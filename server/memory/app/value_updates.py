@@ -30,11 +30,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from server.core.datetimes import to_naive_utc_second
 from server.memory.app import standing as row_standing
 from server.memory.app.auto_resolution import (
     VALUE_UPDATE,
@@ -45,8 +47,13 @@ from server.memory.app.auto_resolution import (
     retired_entry,
 )
 from server.memory.app.conflicts import _writer_scope
-from server.memory.domain import fact_scope
-from server.memory.domain.conflicts import values_differ
+from server.memory.domain import fact_scope, memory_stage, standing
+from server.memory.domain.conflicts import (
+    current_claims,
+    different_readings,
+    plain_claim,
+    reading_change,
+)
 from server.memory.domain.memory_types import judged_alone
 
 log = logging.getLogger(__name__)
@@ -81,8 +88,14 @@ def is_value_update(a: str, b: str, *, min_overlap: float = 0.5) -> bool:
     words and differ only in the day; read as one attribute updated, the
     start would be retired and "how many days did I spend" would lose its
     first date. Two rows that differ only in their dates are two events."""
-    if not values_differ(a, b):
+    # Two imports can name different old limits and agree on the one in force.
+    a, b = plain_claim(a), plain_claim(b)
+    if not different_readings(a, b):
         return False
+    # A change can quote a value in the peer's unit and state a different
+    # unit now. Compare the current readings before counting shared words.
+    if (reading := reading_change(*current_claims(a, b))) is not None:
+        return reading == "update"
     ca, cb = content_tokens(a), content_tokens(b)
     if not ca or not cb:
         return False
@@ -93,11 +106,10 @@ def is_value_update(a: str, b: str, *, min_overlap: float = 0.5) -> bool:
 def _as_dt(v: Any) -> datetime | None:
     if v is None or v == "":
         return None
-    if isinstance(v, datetime):
-        return v.replace(tzinfo=None)
+    # Compare the UTC day and precision both stores will return.
     try:
-        return datetime.fromisoformat(str(v)[:19])
-    except ValueError:
+        return to_naive_utc_second(v if isinstance(v, datetime) else datetime.fromisoformat(str(v)))
+    except (ValueError, OverflowError):
         return None
 
 
@@ -111,6 +123,8 @@ class UpdateLink:
     # The older side's stored value as it was judged: a row that holds another by the
     # time it is retired is left as it is.
     older_value: str
+    newer_value: str
+    newer_at: datetime
 
 
 @dataclass
@@ -160,9 +174,9 @@ def decide_links(
         )
         cos = float(p.get("cos") or 0.0)
         if new_is_newer:
-            out.append(UpdateLink(pid, new_id, pkey, new_key, cos, ptext))
+            out.append(UpdateLink(pid, new_id, pkey, new_key, cos, ptext, new_text, n_at))
         else:
-            out.append(UpdateLink(new_id, pid, new_key, pkey, cos, new_text))
+            out.append(UpdateLink(new_id, pid, new_key, pkey, cos, new_text, ptext, p_at))
     return out
 
 
@@ -232,6 +246,51 @@ async def _peers_codes_first(
     ]
 
 
+@asynccontextmanager
+async def _review_update(
+    org: str, namespace: str, link: UpdateLink, ch: Any
+) -> AsyncIterator[tuple[dict[str, int], float] | None]:
+    """Allow both writes the exception after the status change. Share both
+    review locks through the retirement. The write reads both versions again
+    under the locks and checks them through commit."""
+    import server.memory.store as memory_repo
+    from server.memory.app import conflict_resolver as resolver
+    from server.memory.store.reads import heads_by_ids_for_write
+
+    heads = await heads_by_ids_for_write(
+        org, namespace, [link.older_id, link.newer_id], ch=ch, strong=True
+    )
+    older = heads.get(link.older_id)
+    newer = heads.get(link.newer_id)
+    if not resolver._eligible(older) or not resolver._eligible(newer):
+        yield None
+        return
+    assert older is not None and newer is not None
+    start = _as_dt(older.valid_at)
+    if (
+        older.memory_key != link.older_key
+        or newer.memory_key != link.newer_key
+        or older.memory_type != newer.memory_type
+        or judged_alone(newer)
+        or memory_stage.disputes_nothing(newer)
+        or fact_scope.scope_key(newer.tags, newer.session_id) != fact_scope.EVERYWHERE_KEY
+        or memory_repo.stored_value_text(older) != link.older_value
+        or memory_repo.stored_value_text(newer) != link.newer_value
+        or _as_dt(newer.valid_at) != link.newer_at
+        or start is None
+        or start.date() >= link.newer_at.date()
+    ):
+        yield None
+        return
+    async with resolver._pair_locks(org, namespace, older, newer):
+        if await resolver._allowed(org, namespace, older, newer):
+            yield None
+        else:
+            # The source and attestation can change without changing the words.
+            rank = await row_standing.as_successor(newer, org=org, namespace=namespace, ch=ch)
+            yield {link.older_id: older.version, link.newer_id: newer.version}, rank
+
+
 async def link_value_updates(
     *,
     org: str,
@@ -263,8 +322,8 @@ async def link_value_updates(
         # canonical twin in the same batch; the twin does the linking.
         if str(row.get("status") or "") == "duplicate":
             return None
-        # A row judged alone (a definition, requirement, hypothesis or experiment)
-        # supersedes no row under another key.
+        # A row judged alone (a definition, requirement, hypothesis, experiment or proven
+        # query) supersedes no row under another key.
         if judged_alone(row):
             return None
         return emb
@@ -301,10 +360,8 @@ async def link_value_updates(
     results = await asyncio.gather(*(_one(r) for r in rows))
     report.checked = len(rows)
     links = [ln for sub in results for ln in sub]
-    # One write per older row; if several newer rows supersede it, the latest
-    # newer id wins (the callback reads the newer row's date from the link).
+    # Write a given older row at most once.
     by_older: dict[str, UpdateLink] = {}
-    newer_at: dict[str, Any] = {str(r.get("memory_id") or ""): r.get("valid_at") for r in rows}
     for ln in links:
         by_older[ln.older_id] = ln
     retired: list[dict[str, Any]] = []
@@ -318,7 +375,8 @@ async def link_value_updates(
             {"memory_id": older_id, "superseded_by": ln.newer_id, "superseded_by_key": ln.newer_key}
             for older_id, ln in by_older.items()
         ]
-        behind = await row_standing.behind(org, namespace, planned, ch=ch, known=rows)
+        # Fill each standing from the same successor version as the write guard.
+        behind = dict.fromkeys(by_older, standing.LOWEST)
 
         def _refused(row: Any) -> bool:
             # Revised or rescoped since it was judged: the peer read can trail the head, and
@@ -329,10 +387,16 @@ async def link_value_updates(
 
         async def _supersede(**how: Any) -> None:
             for older_id, ln in by_older.items():
-                inv = _as_dt(newer_at.get(ln.newer_id))
-                await memory_repo.write_versions_by_ids(
-                    org, [older_id], _supersession_update(ln.newer_id, inv), **how
-                )
+                async with _review_update(org, namespace, ln, ch) as checked:
+                    if checked is not None:
+                        versions, behind[older_id] = checked
+                        await memory_repo.write_versions_by_ids(
+                            org,
+                            [older_id],
+                            _supersession_update(ln.newer_id, ln.newer_at),
+                            guard_versions=versions,
+                            **how,
+                        )
 
         tracker = RetirementTracker(_refused, behind=behind)
         try:

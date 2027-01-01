@@ -14,32 +14,48 @@ worker, which the restore drills would verify, remove or refuse, and
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
-refuses it as contended. `as_person` runs an in-process handler call as a person's token.
+refuses it as contended, and `past_pending_publication_sync` one that answered that it is
+committed and its rows have yet to land. `as_person` runs an in-process handler call as a
+person's token, and `as_caller` awaits one as any caller's.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
 sensitivity. `auth_on` tells whether the server checks bearers, and
 `require_mirrored_sources` skips a case on a server that takes no new mirrored source.
 `register_rows` writes namespace registry rows where the server keeps them, and
-`seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
-builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
-a sync helper. `own_scip_batches` keeps a `code_scip_apply` pass to the uploads one org
-staged.
+`seed_namespaces` does so for a sync test seeding an org no server has read.
+`mirror_sender` runs the mirror's sender beside a test under the Postgres authority.
+`grant_row` builds a live grant row, which `grant_rows` writes on the caller's loop and
+`seed_grants` from a sync helper, for a subject no server has read.
+`granted_to_everyone` writes collections every reader of an org reads. `in_postgres` runs
+a Postgres call from a sync helper. `place_org` has a cell hold a fresh org before an
+operator's first request.
+`from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
+`SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
+`add_insert_settings` adds settings to a client's inserts, such as `compatibility =
+LEVEL_WITH_THE_VIEW_SETTING_OFF`, the newest level whose default for a view's deduplication
+is 0.
+`own_scip_batches` keeps a `code_scip_apply` pass to the uploads one org staged.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
 import secrets
 import time
+import typing
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
 
 _ORG_SHAPE = re.compile(r"^it-[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{8}$")
 _minted: set[str] = set()
@@ -102,6 +118,81 @@ async def past_admission_contention(
     return await send()
 
 
+def committed_unpublished(r: httpx.Response) -> bool:
+    """Whether `r` refuses a write that is committed and whose ClickHouse rows did not land
+    while it waited: 503 `PUBLICATION_PENDING` with `committed: true`."""
+    try:
+        detail = r.json()["detail"] if r.status_code == 503 else None
+    except (ValueError, KeyError, TypeError):
+        return False
+    pending = isinstance(detail, dict) and detail.get("code") == "PUBLICATION_PENDING"
+    return pending and detail.get("committed") is True
+
+
+def past_pending_publication_sync(
+    send: Callable[[], httpx.Response], *, within: float = 60.0
+) -> httpx.Response:
+    """The answer to `send()`. A write that is committed but whose ClickHouse rows did not
+    land while it waited (503 `PUBLICATION_PENDING`, `committed: true`) is sent again each
+    second until it answers otherwise or `within` seconds have passed: for a setup write
+    that sets the same state when it is repeated. `namespace.register` and
+    `conversation.set_logging` write the row on each call, so their 200 says that it landed.
+    `collection.settings_set` finds the values stored and writes nothing, so its 200 after a
+    refusal says only that they are committed. Any other answer, another code under 503 and
+    the refusal the deadline leaves included, is returned as it came."""
+    until = time.monotonic() + within
+    while True:
+        r = send()
+        if not committed_unpublished(r) or time.monotonic() >= until:
+            return r
+        time.sleep(1)
+
+
+# What a write may declare its content derives from: any one of them is a declaration.
+_DECLARATIONS = ("labels", "derived_from", "derived_from_run")
+
+
+@functools.cache
+def _declaring_ops() -> tuple[frozenset[str], frozenset[str]]:
+    """The ops that compute a write's label from its request's declaration, and those
+    that compute one for each bulk entry from the entry's: from the registry. A write
+    that takes `derived_from_run` declares, `memory.record.write` among them, which stores
+    no content of its own; an ingest op stands on its implicit `labels: []`."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    writes: set[str] = set()
+    bulk: set[str] = set()
+    for op in ALL_OPERATIONS:
+        fields = op.input_model.model_fields
+        if "derived_from_run" in fields and not op.ingest:
+            writes.add(op.name)
+            continue
+        if not op.stores_content:
+            continue
+        (entry,) = typing.get_args(fields["entries"].annotation)
+        if "labels" in entry.model_fields:
+            bulk.add(op.name)
+    return frozenset(writes), frozenset(bulk)
+
+
+def from_outside(op: str, body: dict[str, Any]) -> dict[str, Any]:
+    """`body` of `op`, with `labels: []` on the write, or on each bulk entry, that
+    declares nothing: content from outside Loom, such as a test's seed. With auth on, a
+    bot's write that declares nothing after reading nothing is refused 422
+    `derivation_required`; one that declares `labels: []` after reading another namespace
+    is too, so a caller sends it only from a token that read nothing else."""
+
+    def declared(item: dict[str, Any]) -> dict[str, Any]:
+        return item if any(k in item for k in _DECLARATIONS) else {**item, "labels": []}
+
+    writes, bulk = _declaring_ops()
+    if op in writes:
+        return declared(body)
+    if op in bulk:
+        return {**body, "entries": [declared(e) for e in body["entries"]]}
+    return body
+
+
 def unique_org(label: str) -> str:
     """A fresh org id `it-<label>-<8 hex>`, registered for the session purge."""
     org = f"it-{label}-{secrets.token_hex(4)}"
@@ -149,9 +240,10 @@ def auth_on_sync(url: str) -> bool:
 
 def require_mirrored_sources(url: str, token: str) -> None:
     """Skip unless the server takes new mirrored sources, as `ops.capabilities` answers:
-    one with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED off refuses a new mirrored assignment
-    with `mirrored_sources_off`. CI runs the cases that make one on servers with the
-    setting on; `make test` runs against one with it off (docs/development/testing.md)."""
+    one with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED off, or whose mirror readiness is not
+    green, refuses a new mirrored assignment with `mirrored_sources_off`. CI runs the cases
+    that make one on servers with the setting on; `make test` runs against one with it off
+    (docs/development/testing.md)."""
     caps = httpx.post(
         f"{url}/v1/ops.capabilities",
         json={},
@@ -160,7 +252,23 @@ def require_mirrored_sources(url: str, token: str) -> None:
     )
     assert caps.status_code == 200, caps.text[:300]
     if caps.json().get("mirrored_sources") is not True:
-        pytest.skip("needs a server with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true")
+        pytest.skip(
+            "needs a server with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true and mirror "
+            "readiness green"
+        )
+
+
+def mirrored_sources_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mirrored sources on in this process: the switch set and mirror readiness kept green,
+    as on a deployment past its fleet mark, so a handler run here serves them whatever the
+    fleet this test's ClickHouse records."""
+    import math
+
+    from server.knowledge.app import mirror_readiness
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(mirror_readiness, "_kept", (math.inf, True))
 
 
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:
@@ -233,6 +341,39 @@ def ch_target() -> dict[str, Any]:
     }
 
 
+# Insert settings for a client whose rows a test reads back at once: each insert is
+# stored before it returns, and no block is dropped as a duplicate, since two identical
+# event rows are two events.
+SYNCHRONOUS_INSERTS: typing.Final = {
+    "async_insert": 0,
+    "wait_for_async_insert": 1,
+    "insert_deduplicate": 0,
+}
+
+
+# The newest `compatibility` level at which the server's default for
+# `deduplicate_blocks_in_dependent_materialized_views` is 0. A setting an insert names
+# itself wins over the level.
+LEVEL_WITH_THE_VIEW_SETTING_OFF: typing.Final = "26.1"
+
+
+def add_insert_settings(
+    client: Any, monkeypatch: pytest.MonkeyPatch, added: dict[str, Any], into: str | None = None
+) -> None:
+    """Make `client`'s inserts into the table `into`, or all of them without one, send
+    `added` over the settings each names."""
+    send = client.insert
+
+    async def insert(
+        table: str, rows: list[dict[str, Any]], settings: Any = None, **kw: Any
+    ) -> None:
+        if into is None or table == into:
+            settings = {**(settings or {}), **added}
+        await send(table, rows, settings, **kw)
+
+    monkeypatch.setattr(client, "insert", insert)
+
+
 def ch_client_from_env(**kwargs: Any) -> Any:
     """A ClickHouse client on the store the server under test writes to;
     `kwargs` add to or replace its arguments (another user, say). The only
@@ -266,6 +407,29 @@ async def register_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
         await pg_registry.land(owed)
     else:
         await ch.insert("loom.namespaces", rows)
+
+
+@asynccontextmanager
+async def mirror_sender() -> AsyncIterator[None]:
+    """Under the Postgres authority a write waits for its rows to land in the mirror, and a
+    test's own database has no sender process: one runs beside the block, over every
+    mirrored table. Nothing runs under ClickHouse alone."""
+    from server.core import pg, pg_mirrors
+
+    async def send() -> None:
+        while True:
+            for table in pg_mirrors.tables():
+                await pg_mirrors.send_pass(table)
+            await asyncio.sleep(0.1)
+
+    pump = asyncio.create_task(send()) if pg.enabled() else None
+    try:
+        yield
+    finally:
+        if pump is not None:
+            pump.cancel()
+            with suppress(asyncio.CancelledError):
+                await pump
 
 
 def seed_namespaces(ch_client: Any, rows: list[dict[str, Any]]) -> None:
@@ -303,6 +467,22 @@ def _copy_to_heads(ch_client: Any, keys: set[tuple[str, str]]) -> None:
     in_postgres(lambda conn: conn.executemany(sql, heads))
 
 
+def place_org(base: str, org: str) -> None:
+    """A read of `org` with a token of its own, which a cell takes the org in for. An
+    operator's request never does, so a case whose first request is one places the org
+    before it. A server that is no cell answers the read alone."""
+    from server.auth.jwt import mint_token
+
+    token = mint_token(subject="placer", org=org, namespaces=["*"], roles=["viewer"])
+    r = httpx.post(
+        f"{base}/v1/memory.get",
+        json={"org": org, "namespace": "placed", "agent": "a", "memory_key": "none"},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=60.0,
+    )
+    assert r.status_code == 200, r.text[:400]
+
+
 def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
     """`work(conn)` on a Postgres connection and a loop of its own, so a sync helper runs
     it from a sync or an async test alike and leaves the pool of the test's loop alone."""
@@ -311,9 +491,11 @@ def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
     async def run() -> T:
         import asyncpg
 
+        from server.core import pg
         from server.settings import settings
 
-        conn = await asyncpg.connect(settings.pg_dsn)
+        # Marked as the server marks its own sessions, or a cell refuses a seed's new org.
+        conn = await asyncpg.connect(settings.pg_dsn, server_settings=pg.marker_settings())
         try:
             return await work(conn)
         finally:
@@ -328,7 +510,8 @@ GRANT_COLUMNS = ("org", "namespace", "subject", "role", "granted_by", "version")
 
 
 def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, Any]:
-    """A live grant of `role` on `namespace` to `subject`, for `grant_rows` to write."""
+    """A live grant of `role` on `namespace` to `subject`, for `grant_rows` or
+    `seed_grants` to write."""
     return {
         "org": org,
         "namespace": namespace,
@@ -340,6 +523,29 @@ def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, An
         "reason": "",
         "version": time.time_ns(),
     }
+
+
+def seed_grants(ch_client: Any, rows: list[dict[str, Any]]) -> None:
+    """Grant rows (`grant_row`) where the server keeps them, from a sync or an async test: in
+    `loom.namespace_grants` through the sync client `ch_client`, or under the Postgres
+    authority in the head. A seed names a subject no server has read in the org, so no cache
+    holds its grants and no generation moves."""
+    from server.core import pg, pg_grants
+    from server.core.grant_cache import Writing
+
+    if not pg.enabled():
+        ch_client.insert(
+            "loom.namespace_grants",
+            [list(r.values()) for r in rows],
+            column_names=list(rows[0]),
+        )
+        return
+
+    async def write(conn: Any) -> None:
+        async with conn.transaction():
+            await pg_grants.put(Writing(conn, []), rows)
+
+    in_postgres(write)
 
 
 async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
@@ -354,6 +560,40 @@ async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
         await pg_grants.write(rows)
     else:
         await ch.insert("loom.namespace_grants", rows)
+
+
+async def public_grants_on(ch: Any, org: str) -> None:
+    """The org's public grants switch turned on, as `org.set_public_grants` stores it, and
+    every server process told (`public_grants.change`): a grant to `public` serves only
+    while it is on. The switch is ClickHouse's under either authority, written through
+    `ch`, a `server.core.ch` client."""
+    from server.core import public_grants
+
+    row = {
+        "org": org,
+        "enabled": 1,
+        "reason": "",
+        "updated_by": "it",
+        "updated_at": datetime.now(UTC).replace(tzinfo=None),
+        "version": time.time_ns(),
+    }
+    async with public_grants.change(org):
+        await ch.insert(public_grants.TABLE, [row], settings={"async_insert": 0})
+
+
+async def granted_to_everyone(org: str, *names: str) -> None:
+    """Collections of `org`, each granted to everyone in it, as collection.create and
+    grants.create write them: a row that reads one carries a removal of it, and
+    every reader of a namespace linked to one reads it too, so mining may compare their
+    decisions."""
+    from server.core import grant_cache
+    from server.identity.store import collections as collections_repo
+    from server.identity.store import grants as grants_repo
+
+    for n in names:
+        await collections_repo.write(collections_repo.collection_row(org, n))
+    await grant_cache.changed(org, kind=grant_cache.COLLECTIONS)
+    await grants_repo.insert_rows([grant_row(org, n, "everyone", "viewer") for n in names])
 
 
 async def stored_grants(ch: Any, org: str) -> list[dict[str, Any]]:
@@ -579,15 +819,17 @@ _PG_KEPT_PURGED = ("loom.scope_generations", "loom.erased_memories", "loom.erase
 
 
 def _pg_tables() -> tuple[str, ...]:
-    """The Postgres tables `purge_pg` empties: those an org's deletion empties, in its order
-    (children before parents), its audit outbox and `_PG_KEPT_PURGED`. A test org's row
+    """The Postgres tables `purge_pg` empties: those an org's deletion empties but its
+    content directory rows, in its order (children before parents), its audit outbox and
+    `_PG_KEPT_PURGED`. A test org's row
     left in one outlives the session, and the drills that run after it read the whole
     database: a restore's republication reads the journal (`restore_backlog`), and a live
     mirror row sets the mirror latch again (`latch_boot.reassert_after_restore`)."""
     from server.erasure.store import org_scope
 
     batches = (b.table for b in org_scope.PG_ORG_BATCHES)
-    return (*batches, org_scope.PG_ORG_PUBLISHED, *_PG_KEPT_PURGED)
+    keys = org_scope.CONTENT_KEY_TABLES  # the content key step's, before every batch
+    return (*keys, *batches, org_scope.PG_ORG_PUBLISHED, *_PG_KEPT_PURGED)
 
 
 async def purge_pg(dsn: str, orgs: frozenset[str]) -> dict[str, int]:
@@ -639,6 +881,17 @@ def as_person(subject: str, org: str, namespace: str) -> Iterator[None]:
         yield
     finally:
         set_current_auth(before)
+
+
+async def as_caller[T](caller: AuthInfo, call: Callable[[], Awaitable[T]]) -> T:
+    """`call()` awaited in process as `caller`, whose token it acts under."""
+    from server.auth.context import current_auth_var
+
+    token = current_auth_var.set(caller)
+    try:
+        return await call()
+    finally:
+        current_auth_var.reset(token)
 
 
 @contextmanager

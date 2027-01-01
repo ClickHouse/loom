@@ -43,7 +43,8 @@ Four sub-commands, run in order:
            above --gate-failure-limit, and the summary is then the gate
            blocks and the config alone: no table, cost or accuracy.
            Otherwise every table leaves out the questions a pair excluded
-           (`excluded_qids`). --gate prints the statistical verdict block.
+           (`excluded_qids`). The verdicts read advisory and --gate is
+           refused: a model wrote the questions and no person checked them.
            With --judge '' no gate runs and the cost and latency report
            stands alone.
 
@@ -82,7 +83,7 @@ import statistics
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -90,13 +91,16 @@ from typing import Any
 # Runnable from anywhere: the server package lives at the repo root.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench._gate import (
+    JudgeContext,
     add_gate_arguments,
     agreement,
     flip_rate,
     gate_from_args,
+    judge_context,
     majority_label,
     measurement_fields,
     normalize_label,
+    people_gold_refusal,
     printed_lines,
 )
 
@@ -996,8 +1000,49 @@ def _print_summary(s: dict[str, Any]) -> None:
         )
 
 
+def arm_models(strong: str, cheap: str, mid: str = "") -> dict[str, tuple[str, ...]]:
+    """The models that answer in each arm: a cascade routes between its tiers."""
+    arms = {
+        "strong": (strong,),
+        "cheap": (cheap,),
+        "cascade": (cheap, strong),
+        "mid": (mid,),
+        "cascade_mid": (cheap, mid, strong),
+    }
+    return {arm: tuple(m for m in models if m) for arm, models in arms.items()}
+
+
+def arm_judges(
+    a: argparse.Namespace, arms: Collection[str], models: Mapping[str, tuple[str, ...]]
+) -> dict[str, JudgeContext]:
+    """The judge of each arm's comparison with strong, built before anything is spent:
+    the circular check reads the models of the two arms it compares. Empty without a judge.
+    Raises ValueError for an unreadable `--trust-snapshot` or `--trust-thresholds`."""
+    if not getattr(a, "judge", ""):
+        return {}
+    # Imported here: the registry imports this module to read the judge's inputs.
+    from bench.judge_configs import fingerprint_of
+
+    fingerprint = fingerprint_of("route_replay", models=(a.judge,))
+    return {
+        arm: judge_context(
+            a,
+            fingerprint=fingerprint,
+            judge_models=(a.judge,),
+            arms={"strong": models.get("strong", ()), arm: models.get(arm, ())},
+            gold=None,
+        )
+        for arm in arms
+        if arm != "strong"
+    }
+
+
 def validated_summary(
-    results: dict[str, list[ArmResult]], frozen: list[Frozen], a: argparse.Namespace
+    results: dict[str, list[ArmResult]],
+    frozen: list[Frozen],
+    a: argparse.Namespace,
+    *,
+    judges: Mapping[str, JudgeContext],
 ) -> dict[str, Any]:
     """The summary of a replay over `frozen`, the questions it ran, by the
     state of each arm's pair with strong (the three states in `bench/_gate.py`).
@@ -1011,7 +1056,8 @@ def validated_summary(
     the rows left: a question any pair excluded leaves every table, so the
     arms stay comparable row for row. A question that was never to be judged
     keeps its row in the tables, judged replay or not, and an abstention on
-    it is out of `accuracy_abstain_wrong`, the denominator the gate reads."""
+    it is out of `accuracy_abstain_wrong`, the denominator the gate reads.
+    `judges` holds each compared arm's judge (`arm_judges`)."""
     judging = bool(getattr(a, "judge", ""))
     judged = [fz.q.qid for fz in frozen if fz.q.reference] if judging else []
     items = set(judged)
@@ -1039,6 +1085,7 @@ def validated_summary(
             a,
             labels(results["strong"]),
             labels(results[arm]),
+            judge=judges[arm],
             expected=judged,
             broken_a=capture_errors,
             broken_b=capture_errors,
@@ -1069,9 +1116,16 @@ async def cmd_replay(a: argparse.Namespace) -> int:
     if not frozen:
         print("no frozen items", file=sys.stderr)
         return 2
+    arms = [x.strip() for x in a.arms.split(",") if x.strip()]
+    try:
+        judges = _judges_or_refuse(
+            a, arms, arm_models(a.strong, a.cheap, getattr(a, "mid", "") or "")
+        )
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
     _install_replay_patches()
     by_qid = {fz.q.qid: fz for fz in frozen}
-    arms = [x.strip() for x in a.arms.split(",") if x.strip()]
     results: dict[str, list[ArmResult]] = {}
     judge_cost = 0.0
     repeats = max(1, int(getattr(a, "repeats", 1) or 1))
@@ -1089,7 +1143,7 @@ async def cmd_replay(a: argparse.Namespace) -> int:
                 judge_cost += await _judge(rows, by_qid, a)
             runs.append(rows)
         results[arm] = fold_arm_repeats(runs)
-    summary = validated_summary(results, frozen, a)
+    summary = validated_summary(results, frozen, a, judges=judges)
     summary["config"] = {
         "strong": a.strong,
         "cheap": a.cheap,
@@ -1133,6 +1187,18 @@ def replayed_questions(
     return [by_qid[q] for q in qids if q in by_qid], [q for q in qids if q not in by_qid]
 
 
+def _judges_or_refuse(
+    a: argparse.Namespace, arms: Collection[str], models: Mapping[str, tuple[str, ...]]
+) -> dict[str, JudgeContext]:
+    """`arm_judges`, after refusing `--gate`. This harness has no gold provenance: a
+    model writes each question from a sampled memory, the reference, and no person checks
+    the pair, so every verdict reads advisory. Raises ValueError with the line to print."""
+    refusal = people_gold_refusal(a, None) if getattr(a, "judge", "") else ""
+    if refusal:
+        raise ValueError(refusal)
+    return arm_judges(a, arms, models)
+
+
 async def cmd_rejudge(a: argparse.Namespace) -> int:
     """Re-grade the answers in an existing results file with the current judge
     prompt (or a different judge) — no synthesis, so a judge iteration costs
@@ -1142,6 +1208,17 @@ async def cmd_rejudge(a: argparse.Namespace) -> int:
     data = json.loads(Path(a.results).read_text())
     cfg = data.get("summary", {}).get("config", {})
     results = {arm: [ArmResult(**r) for r in rows] for arm, rows in data["rows"].items()}
+    try:
+        judges = _judges_or_refuse(
+            a,
+            results,
+            arm_models(
+                str(cfg.get("strong") or ""), str(cfg.get("cheap") or ""), str(cfg.get("mid") or "")
+            ),
+        )
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
     frozen, missing = replayed_questions(
         _load_frozen(a.frozen or cfg.get("frozen", "")), results, cfg.get("qids")
     )
@@ -1177,7 +1254,7 @@ async def cmd_rejudge(a: argparse.Namespace) -> int:
             else:
                 r.verdict = first_run
         judge_cost += await _judge(rs, by_qid, a)
-    summary = validated_summary(results, frozen, a)
+    summary = validated_summary(results, frozen, a, judges=judges)
     summary["config"] = {
         **cfg,
         "judge": a.judge,

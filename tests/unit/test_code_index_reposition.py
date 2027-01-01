@@ -25,11 +25,19 @@ class _Repo:
         return self.chunks
 
     async def live_chunk_index_for_path(self, *_: Any):
-        # The reconcile reads only ids, spans and the rows a doc stands on …
+        # The reconcile reads only metadata and symbol tags …
         return [
             {
                 k: r[k]
-                for k in ("chunk_id", "start_line", "end_line", "kind", "doc_lines", "version")
+                for k in (
+                    "chunk_id",
+                    "start_line",
+                    "end_line",
+                    "kind",
+                    "doc_lines",
+                    "symbol_ids",
+                    "version",
+                )
                 if k in r
             }
             for r in self.chunks
@@ -80,6 +88,23 @@ def _ingest(repo: _Repo, src: bytes) -> ingest_stats.FileIngestStats:
             embedder=None,
         )
     )
+
+
+def test_retagged_chunk_keeps_its_body_and_vector() -> None:
+    first = _Repo()
+    _ingest(first, V1)
+    chunks = first.rows("code_chunks")
+    target = next(c for c in chunks if c["kind"] == "function" and c["symbol_ids"])
+    expected = list(target["symbol_ids"])
+    target["symbol_ids"] = ["retired"]
+    target["embedding"] = [0.5] * 4
+    second = _Repo(chunks, first.rows("code_symbols"))
+    stats = _ingest(second, V1)
+    assert stats.chunks_moved == 1 and stats.chunks_new == stats.embedded == 0
+    assert second.full_chunk_reads == [[target["chunk_id"]]]
+    (written,) = second.rows("code_chunks")
+    assert written["version"] > target["version"]
+    assert written == target | {"version": written["version"], "symbol_ids": expected}
 
 
 def test_fast_tier_refreshes_spans_of_moved_chunks_and_symbols():

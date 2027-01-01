@@ -155,14 +155,14 @@ def test_a_pr_fact_whose_closure_a_sources_link_adds_to_is_no_precedent(
     async def own(org: str, ns: str, ends: list[str], **k: Any) -> dict[str, Any]:
         return {}
 
-    async def readable(org: str, ns: str, ends: Any, *a: Any) -> dict[str, list[str]]:
-        return {e: [pr_links.issue_address(repository, n) for n in theirs] for e in ends}
+    async def readable(org: str, ns: str, ends: Any, *a: Any) -> dict[str, list[Any]]:
+        return {e: [(pr_links.issue_address(repository, n), ()) for n in theirs] for e in ends}
 
     import server.code.store.index as cr
 
     monkeypatch.setattr(cr, "CodeRepo", _OneMergedPr)
     monkeypatch.setattr(
-        closing, "repo_for_namespace", lambda o, n: SimpleNamespace(repo=repository)
+        closing, "repo_for_namespace", lambda o, n: SimpleNamespace(remote_repo=repository)
     )
     monkeypatch.setattr(item_links_read, "owned_ends", own)
     monkeypatch.setattr(closing, "_readable", readable)

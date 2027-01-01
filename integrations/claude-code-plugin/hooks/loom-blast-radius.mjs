@@ -47,8 +47,6 @@ import {
   planeEnabled,
   postBounded,
   readStdinJson,
-  DIFF_ARGS,
-  diffHeaders,
   resolveServerUrl,
   resolveToken,
   runHookMain,
@@ -63,7 +61,7 @@ import { radiusWarning } from "../lib/run-intent.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 import { blastPayload, blastSignature, decideEmit, impactBody, renderBlast } from "../lib/blast-radius.mjs";
 import { offView } from "../lib/session-switches.mjs";
-import { adviceFiles, adviceLines } from "../lib/test-gate.mjs";
+import { adviceFiles, editDiffs } from "../lib/test-gate.mjs";
 
 const CODE = planeEnabled("code");
 const ENABLED = CODE && envSwitch("LOOM_BLAST_RADIUS", true);
@@ -127,37 +125,40 @@ async function main() {
     return;
   }
 
+  // A write during the checkout scan belongs in both the outline and the test advice.
+  const files = ADVISE ? adviceFiles(payload, { root, cwd }).files : [];
+
   // The session's edits to this file, as the index will see them: post-image
   // line numbers, no context lines to subtract. Untracked = nothing depends
   // on it yet; empty = the edit was a no-op or already committed. The outline is
   // sent in its place; with no `+++` path in it (a mode-only change, a binary file,
   // a header dropped for a line end) the server has nothing to read.
-  const diff =
-    ENABLED || diffIntent
-      ? git(["diff", ...DIFF_ARGS, "--unified=0", "HEAD", "--", rel], root, { timeoutMs: 2000, raw: true })
-      : "";
-  const outline = diffHeaders(diff, 200_000);
+  const { outline, adviceLines } = editDiffs(root, ENABLED || diffIntent ? rel : "");
   const changed = /^\+\+\+ /m.test(outline);
-  const files = ADVISE ? adviceFiles(payload, { root, cwd }).files : [];
   const [impact, advice, overlaps] = await Promise.all([
     ENABLED && changed
       ? postBounded("code.impact", impactBody(repo, outline, { depth: DEPTH, perHop: PER_HOP }), { token, serverUrl })
       : null,
-    files.length ? adviceLines(payload, files, { root, repo, token }) : [],
+    files.length ? adviceLines(payload, files, { repo, token }) : [],
     diffIntent && changed ? radiusWarning(payload, { file, rel, outline, root, token, serverUrl }) : "",
   ]);
 
   let blast = "";
   if (impact) {
-    const touchedPaths = git(["diff", "--name-only", "HEAD"], root, { timeoutMs: 2000 })
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
     const decision = decideEmit(readSessionState("blast", payload.session_id), rel, blastSignature(rel, impact));
     writeSessionState("blast", payload.session_id, decision.cache);
-    // A test line for this file names a command, so the radius does not count tests too.
-    const named = advice.some((a) => a.rel === rel);
-    if (decision.emit) blast = renderBlast(rel, impact, { maxNames: MAX_NAMES, touchedPaths, tests: !named });
+    if (decision.emit) {
+      // A partner may have changed while the server answered.
+      const touchedPaths = impact.co_change_missing?.length
+        ? git(["diff", "--name-only", "HEAD"], root, { timeoutMs: 2000 })
+            .split("\n")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+      // A test line for this file names a command, so the radius does not count tests too.
+      const named = advice.some((a) => a.rel === rel);
+      blast = renderBlast(rel, impact, { maxNames: MAX_NAMES, touchedPaths, tests: !named });
+    }
   }
   const line = [blast, advice.map((a) => a.text).join("\n")].filter(Boolean).join(" ");
   const text = [line, overlaps].filter(Boolean).join("\n");

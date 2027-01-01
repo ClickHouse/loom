@@ -16,7 +16,15 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from server.core import sentence_cut
 from server.memory.domain.prompt_fence import UNTRUSTED_ANY_CLASS_FIELDS, UNTRUSTED_TEXT_FIELDS
+from server.operations.base import (
+    mcp_hidden_names,
+    nested_unmarked,
+    strip_titles,
+    without_keywords,
+    without_properties,
+)
 from server.transport.arg_check import asks_namespace
 from server.transport.mcp_runs import CLAIM_RUN_OPS
 
@@ -24,9 +32,11 @@ if TYPE_CHECKING:
     from server.operations.base import Operation
 
 # The fields an MCP answer fences under any key: on a record copied from outside Loom, or
-# on any. A field fenced only on a record under one key (`UNTRUSTED_FIELDS_UNDER`,
-# `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) shares its name with fields that are not, so it
-# keeps its schema here and sets no length bound (`tests/unit/test_untrusted_fence.py`).
+# on any. A field fenced only on a record under one key or pair of keys, or beside a field
+# its record is told by (`UNTRUSTED_FIELDS_UNDER`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`,
+# `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER`, `UNTRUSTED_ANY_CLASS_FIELDS_BESIDE`) shares its
+# name with fields that are not, so it keeps its schema here and sets no length bound
+# (`tests/unit/test_untrusted_fence.py`).
 _FENCED_NAMES = frozenset({*UNTRUSTED_TEXT_FIELDS, *UNTRUSTED_ANY_CLASS_FIELDS})
 
 
@@ -97,35 +107,6 @@ def _leaf_widen_integer(node: dict[str, Any]) -> dict[str, Any] | None:
     if node.get("type") == "integer" and "anyOf" not in node:
         return {**node, "type": ["integer", "string"]}
     return None
-
-
-def _without_keywords(
-    schema: Any, keywords: frozenset[str], *, _in_properties: bool = False
-) -> Any:
-    """Drop the schema ``keywords`` everywhere. A key inside a ``properties`` mapping is
-    a field NAME, so a model with a field called ``title`` (``task.create``) or
-    ``required`` keeps it — only the keyword goes."""
-    if isinstance(schema, dict):
-        return {
-            k: _without_keywords(v, keywords, _in_properties=(k == "properties"))
-            for k, v in schema.items()
-            if _in_properties or k not in keywords
-        }
-    if isinstance(schema, list):
-        return [_without_keywords(v, keywords) for v in schema]
-    return schema
-
-
-_TITLE = frozenset({"title"})
-
-
-def strip_titles(schema: Any) -> Any:
-    """Drop pydantic's auto-generated per-field `title` keys everywhere.
-
-    694 of them across the roster ("Top K", "User Id", …) — pure token
-    noise for an LLM that already sees the property name. Field semantics
-    live in `description`; titles carry nothing."""
-    return _without_keywords(schema, _TITLE)
 
 
 # A continuation as an MCP result names it (`next_render.render_nexts`): `{tool,
@@ -234,7 +215,7 @@ def _structured_output_schema(model: type[BaseModel]) -> dict[str, Any]:
     schema: Any = model_schema(model)
     for leaf in (*_SCHEMA_LEAF_RULES, _leaf_served_next):
         schema = _walk_schema(schema, leaf)
-    out: dict[str, Any] = _without_keywords(
+    out: dict[str, Any] = without_keywords(
         collapse_nullable(schema, keep_null=True), _OUTPUT_DROPPED
     )
     return out
@@ -343,42 +324,6 @@ _HIDDEN_OP_PROPS: dict[str, frozenset[str]] = {
 }
 
 
-def _marked_hidden(schema: dict[str, Any]) -> frozenset[str]:
-    """Top-level properties carrying `MCP_HIDDEN`."""
-    props = schema.get("properties")
-    if not isinstance(props, dict):
-        return frozenset()
-    return frozenset(k for k, v in props.items() if isinstance(v, dict) and v.get("x-mcp-hidden"))
-
-
-def _without(schema: dict[str, Any], hidden: frozenset[str]) -> dict[str, Any]:
-    """`schema` without the properties `hidden` names."""
-    out = dict(schema)
-    props = out.get("properties")
-    if isinstance(props, dict):
-        out["properties"] = {k: v for k, v in props.items() if k not in hidden}
-    req = out.get("required")
-    if isinstance(req, list):
-        out["required"] = [r for r in req if r not in hidden]
-    return out
-
-
-def _nested_unmarked(schema: dict[str, Any]) -> dict[str, Any]:
-    """`schema` with each nested model in `$defs` stripped of its fields marked
-    `MCP_HIDDEN`, as the top level is."""
-    defs = schema.get("$defs")
-    if not isinstance(defs, dict):
-        return schema
-    marked = {name: _marked_hidden(body) for name, body in defs.items() if isinstance(body, dict)}
-    if not any(marked.values()):
-        return schema
-    stripped = {
-        name: _without(body, marked[name]) if marked.get(name) else body
-        for name, body in defs.items()
-    }
-    return {**schema, "$defs": stripped}
-
-
 def _strip_blob_fields_from_knowledge(op_name: str, schema: Any) -> Any:
     """Hide the op's dashboard-only input fields (`_HIDDEN_OP_PROPS`) from
     its MCP schema.
@@ -392,12 +337,12 @@ def _strip_blob_fields_from_knowledge(op_name: str, schema: Any) -> Any:
     """
     if not isinstance(schema, dict):
         return schema
-    schema = _nested_unmarked(schema)
-    marked = _marked_hidden(schema)
+    schema = nested_unmarked(schema)
+    marked = mcp_hidden_names(schema)
     hidden = (_HIDDEN_OP_PROPS.get(op_name) or frozenset()) | marked
     if not hidden:
         return schema
-    return _without_unused_defs(_without(schema, hidden))
+    return _without_unused_defs(without_properties(schema, hidden))
 
 
 def _refs(node: Any) -> set[str]:
@@ -481,30 +426,41 @@ _COMPACT_KEEP_KEYS = frozenset(
 
 
 def _first_sentence(text: str, limit: int) -> str:
+    """`text` on one line, whole if it fits in `limit` characters. Else it ends at its last
+    sentence end in the second half of the limit, with the stop; else before a clause
+    separator there, the last `; ` if it holds one, else the last ` — `, else the last
+    `, `; else at the limit, as a cut ends (`sentence_cut.cut_end`), with "…". A sentence
+    whose stop is the last character that fits ends there. A stop inside a code span or of
+    an "e.g." or "i.e." ends no sentence (`sentence_cut.stops`), and a clause that ends
+    there (`sentence_cut.unfinished`) is ended as a cut."""
     text = " ".join(text.split())
     if len(text) <= limit:
         return text
     cut = text[:limit]
-    kept = cut.rstrip() + "…"
-    for sep in (". ", "; ", " — ", ", "):
-        i = cut.rfind(sep)
-        if i >= limit // 2:
-            kept = cut[: i + (1 if sep == ". " else 0)].rstrip()
-            break
-    if kept.count("`") % 2 and not text.count("`") % 2:
-        # The cut falls inside a code span, and half a span names half an identifier:
-        # end before the span and the bracket around it.
-        kept = kept[: kept.rfind("`")].rstrip(",;:—-/([ ") + "…"
-    return kept
+    kept = ""
+    # The stops of the whole text: the last character of the cut is one when a space follows.
+    ends = [i for i in sentence_cut.stops(text) if i < limit]
+    if ends and ends[-1] >= limit // 2:
+        kept = cut[: ends[-1] + 1]
+    else:
+        for sep in ("; ", " — ", ", "):
+            i = cut.rfind(sep)
+            if i >= limit // 2:
+                kept = cut[:i].rstrip()
+                break
+    if kept and not sentence_cut.unfinished(kept, text):
+        return kept
+    return sentence_cut.cut_end(kept or cut, text) + "…"
 
 
 def _one_sentence(text: str, limit: int) -> str:
     """The first sentence only (field descriptions: what the argument IS;
-    guidance about how to fill it belongs to the tool description)."""
+    guidance about how to fill it belongs to the tool description). The stop of an
+    "e.g." or "i.e." and a stop inside a code span end none (`sentence_cut.stops`)."""
     text = " ".join(text.split())
-    i = text.find(". ")
-    if i != -1:
-        text = text[: i + 1]
+    ends = sentence_cut.stops(text)
+    if ends:
+        text = text[: ends[0] + 1]
     return _first_sentence(text, limit)
 
 
@@ -652,11 +608,17 @@ def plugin_plane(schema_profile: str | None) -> str:
     return next((p for p, name in PLUGIN_PLANE_PROFILES.items() if name == profile), "")
 
 
+# URL-only projection for a coding connection with a bound repository.
+CODE_GRAPH_PROFILE = "graph"
+
+
 def resolve_schema_profile(requested: str | None, configured: str | None) -> str:
     default = str(configured or DEFAULT_SCHEMA_PROFILE).lower()
     if default not in SCHEMA_PROFILES:
         default = DEFAULT_SCHEMA_PROFILE
     profile = str(requested or default).lower()
+    if profile == CODE_GRAPH_PROFILE:
+        return "compact"
     return profile if profile in (*SCHEMA_PROFILES, *PLUGIN_SCHEMA_PROFILES) else default
 
 

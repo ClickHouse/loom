@@ -2,8 +2,9 @@
 refused in the words of one that does not exist, the cached gate agrees, a check by
 `claims_reach` is decided without the audience, and a repository branch that takes its
 trunk's readers is decided for the audience as for the caller, on its trunk, while an
-org-readable entry a directory row restricts reaches no audience. Pure unit: no grant is
-held, the gate's own restricted check passes, and ClickHouse is unreachable."""
+org-readable entry a directory row restricts reaches no audience, and a cut made because
+the public-grant switch could not be read is the server's. Pure unit: no grant is held,
+the gate's own restricted check passes, and ClickHouse is unreachable."""
 
 from __future__ import annotations
 
@@ -15,8 +16,13 @@ import pytest
 import server.auth.authz as authz
 from server.auth import aliases, reach, sharing
 from server.auth.jwt import AuthInfo
+from server.code.app import repo_audience
+from server.code.domain.audience import Stored
+from server.core import public_grants
 from server.core.grant_cache import GrantMap
+from server.core.principals import PUBLIC
 from server.identity.app.directory import IdentityDirectory
+from server.observability import sli
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
@@ -290,3 +296,47 @@ async def test_an_org_readable_entry_its_directory_row_restricts_is_withheld(
     assert not await _admitted(audience, OPEN)
     assert not await _admitted(audience, OPEN_BRANCH)
     assert await _admitted(reach.SELF, OPEN)
+
+
+@pytest.mark.parametrize(
+    "audience",
+    [reach.Audience("public", sent="public"), reach.Audience("group", name="g", sent="group:g")],
+    ids=["the public", "a group"],
+)
+@pytest.mark.usefixtures("repositories")
+async def test_a_cut_made_on_an_unread_public_grant_switch_is_the_server_s(
+    monkeypatch: pytest.MonkeyPatch, audience: reach.Audience
+) -> None:
+    """Fails when the audience's read of what it reads, a task of its own that the
+    request's checks share, keeps the note of an unread public-grant switch to itself: a
+    repository cut because its grant to `public` could not be served would be refused as a
+    verified refusal, and an outage of the switch's table would leave the SLOs green."""
+    from server.code.domain.index import repos
+    from server.code.domain.index.repos import EntryIndex
+
+    async def stored_rows(org: str) -> dict[str, Stored]:
+        return {TRUNK: Stored((PUBLIC,), "op", 1, "")}
+
+    async def unread(org: str) -> bool:
+        raise RuntimeError("ClickHouse client not connected")
+
+    index = EntryIndex(
+        entries={(ORG, TRUNK): (repo_config(org=ORG, namespace=TRUNK), None)},
+        branches={},
+        kept_own={},
+        trunks=frozenset(),
+    )
+    monkeypatch.setattr(repo_audience, "stored_rows", stored_rows)
+    monkeypatch.setattr(repos, "entry_index", lambda: index)
+    # the fixture's directory: TRUNK keeps its own readers and is not restricted
+    monkeypatch.setattr(repo_audience, "directory", authz.directory)
+    monkeypatch.setattr(_Directory, "audience_granted", IdentityDirectory.audience_granted)
+    monkeypatch.setattr(public_grants, "_enabled", unread)
+    monkeypatch.setattr(public_grants, "_unread_logged", set())
+    with reach.bound(reach.Reach(org=ORG, audience=audience)):
+        # the second check awaits the read the first one started
+        refusals = [await _refusal(_scoped(TRUNK), ns) for ns in (TRUNK, BRANCH)]
+    for refused in refusals:
+        assert isinstance(refused, reach.AudienceWithheld)
+        assert getattr(refused, "unverified", False) is True
+        assert sli.status_class(False, "", refused) == "server"

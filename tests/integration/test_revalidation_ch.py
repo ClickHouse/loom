@@ -2,8 +2,10 @@
 own live copies, in address order, leaves out a copy retired after the address read while
 its last address still moves past it, sends both statements with the query condition cache
 off and reads near its page alone however many copies lie past it; and a whole sync turn
-of a kind with a revalidator writes the changed record as a new version and
-retires nothing. In this process, on this test's org only; skips without LOOM_CH_HOST."""
+of a kind with a revalidator writes the changed record as a new version, retires a copy
+the revalidator reports gone and the address a moved copy left, once the new address holds
+its `moved` alias, and retires nothing else. In this process, on this test's org only;
+skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -16,15 +18,16 @@ import pytest
 
 from server.clients import upstream_draw
 from server.core.ch import get_client, query_tag
-from server.knowledge.app import revalidation, source_sync
+from server.knowledge.app import item_links_write, revalidation, source_sync
 from server.knowledge.app.revalidation import (
+    Moved,
     RevalidateResult,
     RevalidationCopy,
     RevalidationRun,
 )
 from server.knowledge.domain.revalidation import PAGE
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
-from server.knowledge.store import sources
+from server.knowledge.store import item_links, sources
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 from tests.integration._sources import seed_source
@@ -81,15 +84,16 @@ def _write_copies(
     )
 
 
-def _statements(ch: Any, tag: str) -> list[tuple[int, int]]:
-    """Each statement tagged `tag`: its rows read and its query condition cache setting."""
+def _statements(ch: Any, tag: str) -> list[tuple[int, int, int]]:
+    """Rows read, parts selected and query condition cache setting of each tagged read."""
     ch.command("SYSTEM FLUSH LOGS query_log")
     rows = ch.query(
-        "SELECT read_rows, Settings['use_query_condition_cache'] FROM system.query_log "
+        "SELECT read_rows, ProfileEvents['SelectedParts'], Settings['use_query_condition_cache'] "
+        "FROM system.query_log "
         "WHERE type = 'QueryFinish' AND startsWith(log_comment, {tag:String})",
         parameters={"tag": tag},
     ).result_rows
-    return [(int(read), int(cache or 1)) for read, cache in rows]
+    return [(int(read), int(parts), int(cache or 1)) for read, parts, cache in rows]
 
 
 async def _page(org: str, after: str, limit: int, tag: str) -> tuple[list[dict[str, Any]], str]:
@@ -127,7 +131,7 @@ async def test_a_page_reads_the_sources_own_live_copies_with_the_cache_off(ch_cl
     assert await _page(org, last, 50, tag) == ([], "")
     statements = _statements(ch_client, tag)
     assert len(statements) == 3  # two for the page, one for the empty page past it
-    assert {cache for _, cache in statements} == {0}
+    assert {cache for _, _, cache in statements} == {0}
 
 
 @pytest.mark.slow
@@ -137,16 +141,17 @@ async def test_a_page_reads_near_its_own_range(ch_client: Any) -> None:
     org = unique_org("revalidate")
     _write_copies(ch_client, org, 0, PAGE)
     _write_copies(ch_client, org, PAGE, 200_000)
-    [[parts]] = ch_client.query(
-        "SELECT uniqExact(_part) FROM loom.documents WHERE org = {org:String}",
-        parameters={"org": org},
-    ).result_rows
     tag = f"it-revalidate-{uuid.uuid4().hex}"
     rows, last = await _page(org, "", PAGE, tag)
     assert len(rows) == PAGE and last == _uri(PAGE - 1)
-    read = sum(r for r, _ in _statements(ch_client, tag))
-    # Each statement reads its page and at most two granules of 64 rows a part past it.
-    assert read <= 2 * (PAGE + 2 * 64 * int(parts)), read
+    statements = _statements(ch_client, tag)
+    assert len(statements) == 2
+    # A part whose key range overlaps the page can cost a granule even if it returns
+    # no row of the org. Count the parts selected by each read, including those. A page
+    # more leaves room for the blocks a read in key order has begun; an open range reads
+    # all 200,000.
+    read = sum(r for r, _, _ in statements)
+    assert read <= sum(2 * PAGE + 2 * 64 * parts for _, parts, _ in statements), statements
 
 
 class _Changes:
@@ -226,5 +231,83 @@ async def test_a_sync_turn_ends_with_the_pass_and_retires_nothing(
         "skipped": 0,
         "gone": 0,
         "moved": 0,
+        "retired": 0,
+        "relocated": 0,
+        "held": 0,
     }
     assert entry["previous_marks"][-1][0] == _uri(2)
+
+
+_RENAMED = "https://docs.example.com/p/renamed"
+
+
+class _GoneAndMoved:
+    """A revalidator that answers the second copy gone, and finds the third moved: it
+    writes that copy at its new address through the sync's own write, then reports it."""
+
+    kind = "gdrive"
+
+    def reads(self, src: KnowledgeSource) -> bool:
+        return True
+
+    def selects(self, copy: RevalidationCopy) -> bool:
+        return True
+
+    async def revalidate(
+        self, src: KnowledgeSource, copies: Sequence[RevalidationCopy], run: RevalidationRun
+    ) -> RevalidateResult:
+        first, gone, moved, *rest = copies
+        f = {"id": moved.file_id, "name": "Leave policy", "modifiedTime": "r2"}
+        await source_sync.write_document(
+            src, f, _RENAMED, "Leave policy, moved.", ingested_format="markdown"
+        )
+        return RevalidateResult(
+            checked=1 + len(rest),
+            gone=[gone.file_id],
+            moved=[Moved(moved.file_id, _RENAMED)],
+        )
+
+
+async def test_a_sync_turn_retires_what_its_complete_pass_confirmed(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn's complete pass keeps a copy its revalidator answered gone or the
+    address a moved copy left, retires another copy, or leaves the new address without the
+    `moved` alias a link to the old one resolves through."""
+    org = unique_org("revalidate")
+    ns = f"rv-{uuid.uuid4().hex[:8]}"
+    seed_source(ch_client, org, ns, NAME)
+    _write_copies(ch_client, org, 0, 4, ns=ns)
+    rv = _GoneAndMoved()
+    monkeypatch.setattr(revalidation, "revalidator_for", {rv.kind: rv}.get)
+
+    async def opened() -> bool:  # every live replica runs the link writers
+        return True
+
+    monkeypatch.setattr(item_links_write, "links_open", opened)
+    monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
+
+    async def listed_nothing(
+        src: KnowledgeSource, state: dict[str, str], run: source_sync.Pass
+    ) -> source_sync.TurnResult:
+        return source_sync.TurnResult()
+
+    monkeypatch.setattr(source_sync, "_turn_of", lambda src: listed_nothing)
+    async with stores():
+        src = await sources.get_source(org, ns, NAME)
+        assert src is not None
+        run = source_sync.Pass(budget=source_sync._budget(), left=40)
+        turn = await source_sync._sync_turn(src, run, source_sync.PassResult())
+        states = await sources.read_states(org, ns, {NAME: src.source_id})
+        aliases = (await item_links.live_aliases(org, ns, [_RENAMED])).get(_RENAMED, {})
+    assert turn is not None and turn.status == "ok" and turn.removed == 2
+    moved = [a for a in aliases.values() if a.reason == "moved"]
+    assert [(a.alias_address, a.removed) for a in moved] == [(_uri(2), 0)]
+    live = ch_client.query(
+        "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND superseded_at IS NULL ORDER BY source_uri",
+        parameters={"org": org, "ns": ns},
+    ).result_rows
+    assert [uri for (uri,) in live] == [_uri(0), _uri(3), _RENAMED]
+    last = json.loads(states[NAME]["detail"])[revalidation.STATE_KEY]["last"]
+    assert (last["pass"], last["retired"], last["relocated"]) == ("complete", 1, 1)

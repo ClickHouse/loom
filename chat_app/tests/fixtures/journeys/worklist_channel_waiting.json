@@ -1,0 +1,36 @@
+{
+  "op": "namespace.worklist",
+  "answer": {
+    "org": "acme",
+    "namespace": "handbook",
+    "computed_at": "2026-05-04T09:00:00Z",
+    "window_days": 30,
+    "kinds": [
+      {
+        "kind": "channel_pending_notice",
+        "total": 1,
+        "truncated": false,
+        "reason": "The source's app joined a channel its follow item matches, and nothing of the channel is read until a namespace admin confirms it.",
+        "settle_op": "knowledge.source.update",
+        "settle_role": "admin",
+        "listing_role": "admin"
+      }
+    ],
+    "items": [],
+    "entries": [
+      {
+        "kind": "channel_pending_notice",
+        "target_kind": "channel",
+        "target_key": "team-chat",
+        "agent": "-",
+        "ref": "C0DESIGN",
+        "revision": null,
+        "state": "pending_notice",
+        "label": "#design",
+        "waiting_since": "2026-05-01T08:00:00"
+      }
+    ],
+    "served_recorded": false,
+    "served_covers": ""
+  }
+}

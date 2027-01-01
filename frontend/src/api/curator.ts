@@ -3,6 +3,7 @@
 // dialog call it.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import type { TuneApply } from "./assistant";
 
 /** The most findings `curator.status` lists a section: the upper bound of its `limit`. */
 export const CURATOR_FINDINGS_MAX = 50;
@@ -22,6 +23,9 @@ export interface CuratorProposals {
   rejected_7d?: number;
   accepted_30d?: number;
   rejected_30d?: number;
+  /** Why the four counts above and `decided_7d` were not computed, or "". A server on an
+   *  earlier build sends none, and its counts are computed. */
+  decided_unavailable?: string;
   /** Decisions a person made against the model's stored opinion, in the last 30 days or
    *  since `overridden_since` when that is later. */
   overridden_30d?: number;
@@ -66,6 +70,10 @@ export interface CuratorCorrectionLink {
 export interface CuratorFinding {
   memory_id: string;
   memory_key: string;
+  /** The writer at this key. An older server can omit these fields. */
+  agent?: string | null;
+  user_id?: string | null;
+  session_id?: string | null;
   code: string;
   title: string;
   /** What the code counts for the fact; 0 for a code that counts nothing. For a pin
@@ -82,6 +90,10 @@ export interface CuratorFinding {
    *  names it or the corrections were not read, and absent from a server one release
    *  behind. */
   correction?: CuratorCorrectionLink | null;
+  /** The write that applies the finding, which the tab does not show. Null when no write
+   *  applies to the fact alone; for an `unused_pin` or `over_budget_pin` that means another
+   *  copy a write could reach holds the id, and a read by id can serve that copy. */
+  apply?: TuneApply | null;
 }
 
 export interface CuratorFindings {
@@ -132,6 +144,7 @@ export interface CuratorFlagged extends CuratorFindings {
 
 /** The namespace's newest scheduled pass, from its row of the run ledger. */
 export interface CuratorLastPass {
+  maintenance?: Record<string, number>;
   run_id: string;
   started_at: string;
   /** The row's status: `active` while the pass runs, then `completed` or `failed`. */
@@ -151,6 +164,10 @@ export interface CuratorLastPass {
   /** How many reported facts the correction step of the pass ended each way, with the
    *  server's words for each code; absent from an earlier build. */
   corrections?: { code: string; title: string; count: number }[];
+  /** True when the caller's labels may hide a row of the namespace: the pass reads every
+   *  row, so its outcome, duration, counts, model work, questions and corrections are
+   *  empty, not counted; absent from an earlier build. */
+  counts_withheld?: boolean;
 }
 
 /** How many of its questions a pass decided one way: the questions people keep asking
@@ -230,6 +247,10 @@ export interface CuratorRequest {
    *  "" when it did not. */
   model: string;
   model_title: string;
+  /** True when the caller's labels may hide a row of the namespace, or the org may hold a
+   *  labelled row: the counts are 0, the cost null and the stop code "", not counted;
+   *  absent from an earlier build. */
+  counts_withheld?: boolean;
 }
 
 /** What the report says about one proposal's opinion: the verdict served, or why none is. */

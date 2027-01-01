@@ -41,7 +41,7 @@ type Page<T> = { rows: T[]; cursor: string | null; answer?: HistoryAnswer };
 export function EntityIdentityPanel({ readReason, decideReason }: { readReason: Reason; decideReason: Reason }) {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
-  // A server a release behind answers UNKNOWN_OP: every list waits for the rollout.
+  // A server a release behind answers as `E.rollingOut` reads: every list waits for the rollout.
   const [rollout, setRollout] = useState(false);
   // A commit hosted here for another surface (a toast's Revoke… whose surface is gone) moves
   // every list: each reads its first page again behind its rows.

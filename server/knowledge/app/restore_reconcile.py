@@ -41,8 +41,14 @@ log = logging.getLogger(__name__)
 
 Key = tuple[str, str, str]  # (org, namespace, source_uri)
 
+# not a setting: the heads one reconcile statement reads or holds by key and version
+PAGE = 2000
+# not a setting: the heads one `documents.follow_newest` reads whole, text included, and
+# copies in one Postgres transaction
+FOLLOW_PAGE = 200
 
-async def hold(after: datetime, ch: Any, *, page: int = 2000) -> int:
+
+async def hold(after: datetime, ch: Any, *, page: int = PAGE) -> int:
     """Owe again every knowledge head committed after `after`, held parked; returns how
     many. The head of a document whose privacy removal record reads `purged` is left as
     it is (`purged_heads`), read a page of those heads at a time. A delivery parked with
@@ -62,7 +68,7 @@ class Behind(NamedTuple):
     uncovered: list[Uncovered]
 
 
-async def hold_documents_behind(ch: Any, *, page: int = 2000, apply: bool = True) -> Behind:
+async def hold_documents_behind(ch: Any, *, page: int = PAGE, apply: bool = True) -> Behind:
     """Every Postgres document head ClickHouse holds at an older version, or not at all,
     owed again and held, a page at a time, and those of them no hold covers. The head of
     a document whose privacy removal record reads `purged` is left as it is
@@ -185,7 +191,7 @@ class PurgedHeads(NamedTuple):
     more_by_time: int
 
 
-async def delete_purged_heads(ch: Any, *, apply: bool, page: int = 2000) -> PurgedHeads:
+async def delete_purged_heads(ch: Any, *, apply: bool, page: int = PAGE) -> PurgedHeads:
     """After a Postgres restore: each head, live or deleted, of a document whose privacy
     removal record reads `purged` (`purged_heads`), deleted with every delivery and
     published copy of its address and its source's content key and taken from the org's
@@ -226,7 +232,7 @@ async def delete_purged_heads(ch: Any, *, apply: bool, page: int = 2000) -> Purg
 
 
 async def past_horizon(
-    after: datetime, behind: Sequence[Uncovered], ch: Any, *, page: int = 2000
+    after: datetime, behind: Sequence[Uncovered], ch: Any, *, page: int = PAGE
 ) -> list[Uncovered]:
     """The heads the holds leave, each once, their text older than the restore horizon
     (`effective_horizon_minutes`): those behind ClickHouse (`behind`) and those committed
@@ -253,13 +259,24 @@ class Settled(NamedTuple):
     dropped: int  # live heads deleted, as ClickHouse holds no row of their source
 
 
-async def settle_past_horizon(past: Sequence[Uncovered], ch: Any) -> Settled:
+async def _follow(org: str, namespace: str, read: Mapping[str, int], ch: Any) -> tuple[int, int]:
+    """`documents.follow_newest` over the heads of `read` (source -> the version its caller
+    read), `FOLLOW_PAGE` at a time: how many heads it moved and how many it dropped."""
+    followed = dropped = 0
+    for chunk in batched(sorted(read.items()), FOLLOW_PAGE):
+        moved, deleted = await documents.follow_newest(org, namespace, dict(chunk), ch)
+        followed += len(moved)
+        dropped += len(deleted)
+    return followed, dropped
+
+
+async def settle_past_horizon(past: Sequence[Uncovered], ch: Any, *, page: int = PAGE) -> Settled:
     """Once the erasures ran, each head of `past` (`past_horizon`'s, which ClickHouse holds
-    an older row of or none): a deleted one is owed again with no text, held
-    (`pg_documents.hold_tombstones`), so its publication keeps the document deleted; a live
-    one follows ClickHouse's newest row of its source, or is dropped where ClickHouse holds
-    none (`documents.follow_newest`). A head these steps leave is in no count, so the
-    counts may sum to fewer than `past`."""
+    an older row of or none): a deleted one is owed again with no text, held a page at a
+    time (`pg_documents.hold_tombstones`), so its publication keeps the document deleted; a
+    live one follows ClickHouse's newest row of its source, or is dropped where ClickHouse
+    holds none (`_follow`). A head these steps leave is in no count, so the counts may sum
+    to fewer than `past`."""
     scopes: dict[tuple[str, str], list[Uncovered]] = defaultdict(list)
     for h in past:
         scopes[(h.org, h.namespace)].append(h)
@@ -267,23 +284,33 @@ async def settle_past_horizon(past: Sequence[Uncovered], ch: Any) -> Settled:
     for (org, namespace), heads in sorted(scopes.items()):
         gone = {h.source_uri: h.version for h in heads if h.deleted}
         live = {h.source_uri: h.version for h in heads if not h.deleted}
-        held += await pg_documents.hold_tombstones(org, namespace, gone)
-        if live:
-            moved, deleted = await documents.follow_newest(org, namespace, live, ch)
-            followed += len(moved)
-            dropped += len(deleted)
+        for chunk in batched(sorted(gone.items()), page):
+            held += await pg_documents.hold_tombstones(org, namespace, dict(chunk))
+        moved, deleted = await _follow(org, namespace, live, ch)
+        followed += moved
+        dropped += deleted
     return Settled(held, followed, dropped)
 
 
-async def documents_ahead(after: datetime, ch: Any, *, apply: bool) -> int:
+class Ahead(NamedTuple):
+    """What `documents_ahead` found, or with `apply` did."""
+
+    followed: int  # heads behind ClickHouse's newer row, moved with `apply`
+    # With `apply`, heads deleted as ClickHouse no longer held a row of their source; 0 in
+    # the dry run, which reads no row whole.
+    dropped: int
+
+
+async def documents_ahead(after: datetime, ch: Any, *, apply: bool, page: int = PAGE) -> Ahead:
     """After a Postgres restore, the heads ClickHouse holds a newer row of: one scan of the
-    rows written at or after `after`, whose versions are their commit's time in
-    nanoseconds, then their sources' heads. With `apply` each such head follows the newer
-    row (`documents.follow_newest`), owed or not: a restored delivery of its older version
-    still publishes, which changes no read, and keeps no copy, since the head is no longer
-    at that version. How many it found, or with `apply` moved; the dry run leaves out the
-    heads of purged documents (`purged_heads`), which an applied run deletes before this
-    step (`delete_purged_heads`)."""
+    rows written at or after `after`, whose versions are their commit's time in nanoseconds,
+    then their sources' heads, a page of a namespace's sources at a time. With `apply` each
+    such head is moved or dropped by `_follow`, owed or not: a restored delivery of its
+    older version still publishes, which changes no read, and keeps no copy, since the head
+    is no longer at that version. How many it found, or with `apply` moved and dropped; a
+    head the step leaves is in no count, so the two may sum to fewer than the dry run's. The
+    dry run leaves out the heads of purged documents (`purged_heads`), which an applied run
+    deletes before this step (`delete_purged_heads`)."""
     rows = await ch.query_all(
         "SELECT org, namespace, source_uri, max(version) AS v FROM loom.documents "
         "WHERE version >= {since:UInt64} GROUP BY org, namespace, source_uri "
@@ -293,40 +320,44 @@ async def documents_ahead(after: datetime, ch: Any, *, apply: bool) -> int:
     scopes: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
     for r in rows:
         scopes[(r["org"], r["namespace"])][r["source_uri"]] = int(r["v"])
-    found = 0
+    followed = dropped = 0
     for (org, namespace), newest in sorted(scopes.items()):
-        heads = await pg_documents.heads(org, namespace, sorted(newest), columns=("version",))
-        behind = {
-            uri: int(h.row["version"])
-            for uri, h in heads.items()
-            if int(h.row["version"]) < newest[uri]
-        }
-        if not behind:
-            continue
-        if apply:
-            moved, _ = await documents.follow_newest(org, namespace, behind, ch)
-            found += len(moved)
-        else:
-            purged = await purged_heads(ch, [(org, namespace, uri) for uri in sorted(behind)])
-            found += len(behind) - len(purged)
-    return found
+        for uris in batched(sorted(newest), page):
+            heads = await pg_documents.heads(org, namespace, uris, columns=("version",))
+            behind = {
+                uri: int(h.row["version"])
+                for uri, h in heads.items()
+                if int(h.row["version"]) < newest[uri]
+            }
+            if not behind:
+                continue
+            if apply:
+                moved, deleted = await _follow(org, namespace, behind, ch)
+                followed += moved
+                dropped += deleted
+            else:
+                purged = await purged_heads(ch, [(org, namespace, uri) for uri in sorted(behind)])
+                followed += len(behind) - len(purged)
+    return Ahead(followed, dropped)
 
 
 async def count_document_indexes() -> int:
     """How many document vector indexes `reset_document_indexes` asks to be built again: the
-    namespaces whose method is `hnsw` or `ivf`."""
+    namespaces whose graph is asked for (`IndexState.asks_graph`) or whose method is
+    `ivf`."""
     states = await index_state.build_states(DOCUMENT_INDEX)
-    return sum(state.method in (vi.HNSW, vi.IVF) for state in states)
+    return sum(state.method == vi.IVF or state.asks_graph() for state in states)
 
 
 async def reset_document_indexes() -> None:
-    """Ask every document vector index, `hnsw` and `ivf`, to be built again, once the
-    erasures ran again. Under the Postgres authority the index's state is in Postgres and
-    its partitions and centroids in ClickHouse, so a restore of either leaves `ready` rows
-    that vouch for partitions, or a generation, they no longer describe. The reset is
-    written over an erasure's pending drop too (`pg_state.WRITE_RESTORE_RESET` says why);
-    an open erasure's resumed step still finds the user's namespaces by the user's rows in
-    `loom.chunk_vectors`, and those of the vector copy by the user's documents."""
+    """Ask every document vector index, each graph asked for and `ivf`, to be built
+    again, once the erasures ran again. Under the Postgres authority the index's state is
+    in Postgres and its partitions and centroids in ClickHouse, so a restore of either
+    leaves `ready` rows that vouch for partitions, or a generation, they no longer
+    describe. The reset is written over an erasure's pending drop too
+    (`pg_state.WRITE_RESTORE_RESET` says why); an open erasure's resumed step still finds
+    the user's namespaces by the user's rows in the document graph tables, and those of
+    the vector copy by the user's documents."""
     await index_state.request_restore_reset(DOCUMENT_INDEX, actor=cli_actor("reconcile"))
 
 

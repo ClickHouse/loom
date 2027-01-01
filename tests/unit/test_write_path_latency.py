@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.llm.embedding_route import Stored
 from server.memory.app import after_write
 from server.memory.app import set_commit as set_commit
 from server.memory.app import update as update_mod
@@ -175,14 +176,29 @@ async def test_a_plain_insert_projects_its_edges_as_an_embedded_write_does(
     monkeypatch.setattr(memory_repo, "tombstone_vectors_of", _nothing)
     w = set_commit._SetWrite(
         input=MemorySetInput(
-            org="o", namespace="n", agent="a", memory_key="k", value="Alice works with Bob"
+            org="o",
+            namespace="n",
+            agent="a",
+            memory_key="k",
+            memory_type="episodic",
+            value="Alice works with Bob",
         ),
         version=2,
         retyped_from="",
         existing=None,
         expires_at=None,
         new_sha="sha",
-        memory_row={"version": 2},
+        memory_row={
+            "org": "o",
+            "namespace": "n",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "k",
+            "memory_type": "episodic",
+            "sensitivity": "",
+            "version": 2,
+        },
         memory_id="m1",
         had_existing_row=revised,
     )
@@ -356,6 +372,7 @@ def _revision(*, relations: bool = False, restated: bool = False, memory_type: s
         valid_at=None,
         valid_to=None,
         sensitivity="",
+        entities=[],
         files=[],
         source_resource_id="",
         source_class="",
@@ -583,10 +600,17 @@ class _OneCallEmbedder:
 @pytest.mark.asyncio
 async def test_value_and_key_embed_in_one_round_trip() -> None:
     e = _OneCallEmbedder()
-    value, key, _ = await update_mod._embed_value_and_key(e, "value text", "deploy day")
+    stored = Stored("o", "ns")
+    value, key, _ = await update_mod._embed_value_and_key(
+        e, "value text", "deploy day", stored=stored
+    )
     assert e.calls == [["value text", "deploy day"]] and value and key
 
-    assert await update_mod._embed_value_and_key(e, "v", "") == ([0.1, 0.2, 0.3], [], [])
+    assert await update_mod._embed_value_and_key(e, "v", "", stored=stored) == (
+        [0.1, 0.2, 0.3],
+        [],
+        [],
+    )
     assert e.calls == [["value text", "deploy day"], ["v"]]
 
 

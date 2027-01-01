@@ -960,6 +960,39 @@ describe("ErasuresPanel", () => {
     },
   );
 
+  // Fails when a failed erasure whose counts are withheld reads as having left nothing: an
+  // empty residue beside a census time then says nothing of what it left.
+  it.each([
+    ["session", '{"namespace": "ns1", "session_id": "s1"}', "failed", "Counts withheld"],
+    ["session", '{"namespace": "ns1", "session_id": "s1"}', "completed", "Nothing"],
+    ["namespace", "ns1", "failed", "Counts withheld"],
+    ["namespace", "ns1", "completed", "Nothing"],
+  ] as const)(
+    "says what a %s erasure of %s that %s left behind without its counts",
+    async (scopeType, scopeValue, status, left) => {
+      const row = { ...ROW, scope_type: scopeType, scope_value: scopeValue };
+      const dialog = await openDetails(row, {
+        found: true,
+        erasure_id: "e1",
+        scope_type: scopeType,
+        scope_value: scopeValue,
+        requester: "alice",
+        status,
+        current_step: status === "failed" ? 14 : 99,
+        requested_at: "2000-01-01 00:00:00",
+        completed_at: "2000-01-01 00:00:09",
+        failure_reason: status === "failed" ? "verify.residue: ErasureResidueError" : null,
+        residue_count: 0,
+        residue: {},
+        verified_at: "2000-01-01 00:00:09",
+        counts_withheld: true,
+        copies_reached: null,
+      });
+      expect(within(dialog).getByText(left)).toBeInTheDocument();
+      if (status === "failed") expect(within(dialog).queryByText("Nothing")).toBeNull();
+    },
+  );
+
   it("names each source under the present-state heading", async () => {
     const dialog = await openDetails(
       USER_ROW,
@@ -979,7 +1012,7 @@ describe("ErasuresPanel", () => {
     expect(within(section).getByText("More sources than are listed here.")).toBeInTheDocument();
     expect(
       within(section).getByText(
-        "Nothing was retired: each source keeps syncing. Erase the collection, or ask a platform administrator to grant a reader.",
+        "Nothing was retired: each source keeps syncing. Erase the collection, or grant it a reader as an org admin.",
       ),
     ).toBeInTheDocument();
   });
@@ -1099,6 +1132,64 @@ describe("ErasuresPanel", () => {
     expect(navigate).toHaveBeenCalledWith("admin:legal_holds", { query: { hold: "H-7", hold_ns: "ns1" } });
   });
 
+  // Fails when a receipt whose counts are withheld drops its stores reached, shows one as
+  // "not counted" or a hold's wait as 0 documents: the counts are withheld, not zero.
+  it("names the stores and holds of a receipt whose counts are withheld, without a count", async () => {
+    const waiting = [{ hold_id: "H-7", namespace: "ns1", documents: 0, turns: 0 }];
+    const dialog = await openDetails(
+      { ...ROW, counts_withheld: true, waiting_on_holds: waiting },
+      userStatus({
+        scope_type: "namespace",
+        scope_value: "ns1",
+        counts_withheld: true,
+        waiting_on_holds: waiting,
+        copies_reached: [
+          { store: "loom.knowledge_chunks", label: "Knowledge chunks", residue: null, rows: null, step: "x" },
+          { store: "loom.memory", label: "Memory", residue: null, rows: null, step: "y" },
+          {
+            store: "process_caches",
+            label: "Server caches",
+            residue: null,
+            gone_by: "2000-01-01T00:05:09.000Z",
+            note: "ttl",
+          },
+        ],
+      }),
+    );
+    expect(within(dialog).getByText(/^Server caches: withheld · gone by .* · expire by time$/)).toBeInTheDocument();
+    expect(within(dialog).getByText("2 more stores, counts withheld")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/not counted/)).toBeNull();
+    expect(within(dialog).getByText(/documents wait on/)).toBeInTheDocument();
+    expect(screen.getAllByText("On legal hold").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(/0 documents|0 on legal hold|finishing/)).toBeNull();
+  });
+
+  // Fails when a receipt that tells an org admin its scope counts beside withheld ones
+  // (`counts_withheld` with `held_skipped` set) shows a hold's wait or a told store without
+  // its count, or a list row that tells its counts as withheld.
+  it("counts the holds and stores a receipt tells beside withheld counts", async () => {
+    const waiting = [{ hold_id: "H-7", namespace: "ns1", documents: 2, turns: 0 }];
+    const dialog = await openDetails(
+      { ...ROW, counts_withheld: false, held_skipped: 3, waiting_on_holds: waiting },
+      userStatus({
+        scope_type: "namespace",
+        scope_value: "ns1",
+        counts_withheld: true,
+        held_skipped: 3,
+        waiting_on_holds: waiting,
+        copies_reached: [
+          { store: "loom.memory", label: "Memory", residue: 0, rows: 5, step: "memory.tombstone" },
+          { store: "loom.idempotency", label: "Replays", residue: null, rows: null, step: "idempotency.delete" },
+        ],
+      }),
+    );
+    expect(screen.getAllByText("2 on legal hold").length).toBeGreaterThanOrEqual(2);
+    expect(within(dialog).getByText(/2 documents wait on/)).toBeInTheDocument();
+    expect(within(dialog).getByText("Memory: 0")).toBeInTheDocument();
+    expect(within(dialog).getByText("1 more store, counts withheld")).toBeInTheDocument();
+    expect(screen.queryByText("On legal hold")).toBeNull();
+  });
+
   it("says what it counts when the scope reaches namespaces whose holds the caller can't read", async () => {
     invalidateSharedCollections();
     vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [USER_ROW] });
@@ -1144,6 +1235,15 @@ describe("ErasuresPanel", () => {
       expect(await screen.findByText("22 documents, 312 turns, 9 decisions, 3 derived records")).toBeInTheDocument();
     });
 
+    it("counts the kept decisions a speaker erasure removed the person from", async () => {
+      const row = { ...SPEAKER_ROW, decisions_person_removed: 2 };
+      vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [row] });
+      render(<ErasuresPanel />);
+      expect(
+        await screen.findByText("22 documents, 312 turns, 9 decisions, 2 decisions kept with this person removed"),
+      ).toBeInTheDocument();
+    });
+
     it("finds the speaker erasures of one email for an admin", async () => {
       signIn(["writer"], "admin");
       render(<ErasuresPanel />);
@@ -1185,6 +1285,7 @@ describe("ErasuresPanel", () => {
         titles_rewritten: 3,
         titles_kept: 1,
         decisions_purged: 9,
+        decisions_person_removed: 1,
         decisions_outside_scope: 2,
         found_after_preview: 1,
         name_only_not_erased: 2,
@@ -1193,7 +1294,7 @@ describe("ErasuresPanel", () => {
       expect(within(dialog).getByText("Speaker · a person (2 emails, 1 name)")).toBeInTheDocument();
       expect(
         within(dialog).getByText(
-          "22 documents rewritten · 312 turns removed · 3 titles rewritten · 9 decisions deleted",
+          "22 documents rewritten · 312 turns removed · 3 titles rewritten · 9 decisions deleted · 1 decision kept with this person removed",
         ),
       ).toBeInTheDocument();
       expect(within(dialog).getByText("Deleted documents purged")).toBeInTheDocument();
@@ -1266,6 +1367,18 @@ describe("ErasuresPanel", () => {
       expect(
         within(dialog).getByText("A derived record is judged against the person's words in its sources."),
       ).toBeInTheDocument();
+    });
+
+    it("names the first held derived documents and counts the rest", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        derived_erased: { document: 0, memory: 0, shadow: 0 },
+        held_derived: [{ namespace: "wiki", source_uri: "wiki://acme/notes" }],
+        held_derived_total: 1201,
+      });
+      expect(within(dialog).getByText("wiki/wiki://acme/notes, and 1,200 more")).toBeInTheDocument();
     });
 
     // Fails when a platform admin's receipt hides the rows behind its mirrors, or a receipt

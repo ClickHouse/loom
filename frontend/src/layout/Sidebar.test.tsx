@@ -6,6 +6,8 @@ import userEvent from "@testing-library/user-event";
  *  behind them: it ends once every read scheduled before it has left and the answers that
  *  were ready are drawn, however late the runner is. */
 async function painted(): Promise<void> {
+  // On the first render the poll loads before it can schedule its own afterPaint.
+  await act(() => vi.dynamicImportSettled());
   await act(async () => {
     await new Promise<void>((resolve) => {
       afterPaint(resolve);
@@ -16,9 +18,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { afterPaint } from "../lib/afterPaint";
 import { DOCS_URL } from "../lib/docsLinks";
-import { readReviewCounts, reviewDecided, useStore, viewHref } from "../lib/state";
+import { readReviewCounts } from "../lib/reviewCounts";
+import { reviewDecided, useStore, viewHref } from "../lib/state";
 import { SourcesList } from "../views/SourcesList";
 import { Sidebar } from "./Sidebar";
+import { SidebarPoll } from "./SidebarPoll";
 import { MobileNav } from "./MobileNav";
 import { invalidateShared, resetReviewWork } from "../lib/sharedReads";
 
@@ -37,10 +41,17 @@ vi.mock("../api", async (importOriginal) => {
     countNewAgents: vi.fn(async () => 0), // The badge asks for a number
   };
 });
-// The Review queue's count: nothing waits unless a test says so.
+// The Review queue's count: nothing waits unless a test says so. The labelled outputs'
+// own count, read for a caller whose whoami says it reviews some: two wait.
 vi.mock("../api/reviewWork", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/reviewWork")>()),
-  readReviewWork: vi.fn(async () => ({ counts: {}, hidden: [], unknown: [] })),
+  readReviewWork: vi.fn(async (_id: unknown, _opts?: unknown, kinds?: readonly string[]) => ({
+    counts: kinds?.includes("labelled_output")
+      ? { labelled_output: { n: 2, capped: false, settleRole: "viewer" } }
+      : {},
+    hidden: [],
+    unknown: [],
+  })),
 }));
 // The Review queue's count of pending suggestions, which the page reads and the badge does
 // not: some wait.
@@ -95,7 +106,10 @@ const counted = (counts: Record<string, [number, string]>): ReviewWork => ({
   hidden: [],
   unknown: [],
 });
-const team = { org: "dev", namespace: "team-a" };
+/** The identity the poll reads with. */
+const team = { org: "dev", namespace: "team-a", agent: "loom-ui" };
+/** The labelled outputs' count asks their kind alone. */
+const LABELLED = [{}, ["labelled_output"]] as const;
 
 const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   namespace,
@@ -202,6 +216,29 @@ describe("Sidebar admin drawer", () => {
     expect(getBudgetStatus).not.toHaveBeenCalled();
   });
 
+  it("keeps the page open and sends no badge reads when session storage is blocked", async () => {
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+    const read = Storage.prototype.getItem;
+    const saved = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key: string) {
+      if (key === "loom_token_v1") throw new DOMException("Storage blocked", "SecurityError");
+      return read.call(this, key);
+    });
+    try {
+      const { rerender } = render(<Sidebar />);
+      await painted();
+      expect(screen.getByRole("link", { name: "Review queue" })).toBeInTheDocument();
+      expect(readReviewWork).not.toHaveBeenCalled();
+      expect(getBudgetStatus).not.toHaveBeenCalled();
+      expect(countNewAgents).not.toHaveBeenCalled();
+      saved.mockRestore();
+      rerender(<Sidebar />);
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(1);
+    } finally {
+      saved.mockRestore();
+    }
+  });
+
   // Fails if an admin's count leaves a kind out, or counts conflicted rows where the server
   // counts the conflicts.
   it("an admin's entry counts every decision", async () => {
@@ -286,6 +323,91 @@ describe("Sidebar admin drawer", () => {
     expect(within(entry).getByRole("img", { name: "1 item you can decide" })).toHaveTextContent("1");
     act(() => entry.focus());
     expect(await screen.findByRole("tooltip")).toHaveTextContent("1 item you can decide");
+  });
+
+  // Fails if a caller with labelled outputs to review does not have them in the badge, if
+  // a count that could not be read adds anything, or if any other caller reads the count.
+  it("adds the labelled outputs waiting for the caller's review to the badge", async () => {
+    sessionStorage.clear();
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ document_draft: [3, "writer"] }));
+    seed({ ...viewer, roles: ["WRITER"], declassifies: true }, [row("team-a", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(readReviewWork).toHaveBeenCalledWith(team, ...LABELLED);
+    expect(screen.getByRole("link", { name: /^Review queue/ })).toHaveTextContent("5");
+    expect(useStore.getState().adminBadges).toMatchObject({ review: 3, labelled: 2 });
+  });
+
+  it("ignores a labelled count that could not be read", async () => {
+    sessionStorage.clear();
+    // The Review queue's read goes first, then the labelled outputs' count, which fails.
+    vi.mocked(readReviewWork)
+      .mockResolvedValueOnce(counted({ document_draft: [3, "writer"] }))
+      .mockRejectedValueOnce(new Error("the worklist is unavailable"));
+    seed({ ...viewer, roles: ["WRITER"], declassifies: true }, [row("team-a", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /^Review queue/ })).toHaveTextContent("3");
+  });
+
+  it("reads no labelled count for a caller with none to review", async () => {
+    sessionStorage.clear();
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ document_draft: [3, "writer"] }));
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(readReviewWork).not.toHaveBeenCalledWith(expect.anything(), ...LABELLED);
+    expect(screen.getByRole("link", { name: /^Review queue/ })).toHaveTextContent("3");
+  });
+
+  // Fails if a writer of a target that publication requests name is not sent to them, or if
+  // their count, which whoami answers, starts the labelled outputs' poll.
+  it("counts the publication requests naming a writer, with no labelled count read", async () => {
+    sessionStorage.clear();
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({}));
+    seed({ ...viewer, roles: ["WRITER"], declassifies: false, publication_requests: 2 }, [row("team-a", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /^Review queue/ })).toHaveTextContent("2");
+    expect(readReviewWork).not.toHaveBeenCalledWith(expect.anything(), ...LABELLED);
+    expect(useStore.getState().adminBadges).toMatchObject({ publicationRequests: 2 });
+  });
+
+  // Fails if a namespace that holds no memory hides the entry from a caller whom publication
+  // requests name.
+  it("lists the entry on a collection for a caller whom publication requests name", async () => {
+    sessionStorage.clear();
+    seed({ ...viewer, publication_requests: 1 }, [{ ...row("col-x", "viewer"), kind: "collection" }]);
+    useStore.setState({ identity: { org: "dev", namespace: "col-x", agent: "loom-ui" } });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /^Review queue/ })).toHaveTextContent("1");
+    expect(readReviewWork).not.toHaveBeenCalled();
+  });
+
+  // Fails if a collection, which holds no memory, hides the entry from a caller with
+  // labelled outputs to review, or reads the memory queues' count there.
+  it("lists the entry on a collection for a caller who declassifies, with its count", async () => {
+    sessionStorage.clear();
+    seed({ ...viewer, declassifies: true }, [{ ...row("col-x", "viewer"), kind: "collection" }]);
+    useStore.setState({ identity: { org: "dev", namespace: "col-x", agent: "loom-ui" } });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /^Review queue/ })).toHaveTextContent("2");
+    // The labelled outputs' count is the one worklist read: the memory queues' is not made.
+    expect(vi.mocked(readReviewWork).mock.calls).toEqual([
+      [{ org: "dev", namespace: "col-x", agent: "loom-ui" }, ...LABELLED],
+    ]);
+  });
+
+  it("lists no entry on a collection for an admin with no labelled output to review", async () => {
+    sessionStorage.clear();
+    seed({ ...viewer, roles: ["ADMIN"], declassifies: false }, [{ ...row("col-x", "admin"), kind: "collection" }]);
+    useStore.setState({ identity: { org: "dev", namespace: "col-x", agent: "loom-ui" } });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.queryByRole("link", { name: /Review queue/ })).not.toBeInTheDocument();
+    expect(readReviewWork).not.toHaveBeenCalled();
   });
 
   // Fails if the badge counts the pending suggestions: its worklist read leaves them out,
@@ -524,7 +646,10 @@ describe("Sidebar admin drawer", () => {
     act(() => reviewDecided());
     await painted();
     expect(readReviewWork).toHaveBeenCalledTimes(3);
-    expect(readReviewWork).toHaveBeenLastCalledWith({ org: "dev", namespace: "team-b" }, { fresh: true });
+    expect(readReviewWork).toHaveBeenLastCalledWith(
+      { org: "dev", namespace: "team-b", agent: "loom-ui" },
+      { fresh: true },
+    );
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("2");
   });
 
@@ -578,6 +703,43 @@ describe("Sidebar admin drawer", () => {
     await painted();
     expect(readReviewWork).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("2");
+  });
+
+  it("retries a refused count on the next minute for a decision made while the poll loaded", async () => {
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    try {
+      sessionStorage.clear();
+      seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+      const { reviewDecisions, identity, whoami } = useStore.getState();
+      reviewDecided();
+      vi.mocked(readReviewWork)
+        .mockRejectedValueOnce(new Error("refused"))
+        .mockResolvedValueOnce(counted({ proposal: [2, "admin"] }));
+      render(
+        <SidebarPoll
+          initialDecisions={reviewDecisions}
+          identity={identity}
+          pollsBadges
+          roleHere="admin"
+          whoami={whoami}
+          badgeKey="admin-badges:dev/team-a"
+          wholeNamespace
+          memoryHere
+        />,
+      );
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(1);
+      const [minute] = intervals.mock.calls.find(([, ms]) => ms === 60_000) ?? [];
+      act(() => (minute as () => void)());
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(2);
+      expect(useStore.getState().reviewWork["dev/team-a"]).toEqual(counted({ proposal: [2, "admin"] }));
+      act(() => (minute as () => void)());
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(2);
+    } finally {
+      intervals.mockRestore();
+    }
   });
 
   // A refused read after a decision shows no count, so the next draw reads again.
@@ -650,7 +812,7 @@ describe("the admin list on every width", () => {
 
   it("is the same on the phone's More sheet: the drawer's entries in its order, and the rail's Review queue with its count", async () => {
     vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ conflict: [3, "admin"] }));
-    seed({ ...viewer, roles: ["PLATFORM_ADMIN"] }, [row("team-a", "admin")]);
+    seed({ ...viewer, roles: ["ORG_ADMIN", "PLATFORM_ADMIN"] }, [row("team-a", "admin")]);
     useStore.setState({ view: "admin:health" });
     render(<Sidebar />);
     await painted();
@@ -718,15 +880,26 @@ describe("the admin list on every width", () => {
 
   it("shows no badge from the other org after an org switch", async () => {
     vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ conflict: [3, "admin"] }));
-    seed({ ...viewer, roles: ["PLATFORM_ADMIN"] }, null);
+    seed({ ...viewer, roles: ["ORG_ADMIN"], reads_org: true }, null);
     useStore.setState({ view: "admin:health" });
     render(<Sidebar />);
+    // The token names the namespace, so its rows are read first (the read fails here) and
+    // the badge reads leave once the role settles: one paint for the rows, one for the count.
+    await painted();
     await painted();
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
     act(() => useStore.setState({ identity: { org: "other", namespace: "team-a", agent: "loom-ui" } }));
+    // The other org's rows are read first, and a role still being read lists no entry: the
+    // count of the org left behind is not drawn.
+    expect(screen.queryByRole("link", { name: /Review queue/ })).toBeNull();
+    await painted();
+    // The entry is back once the rows answer, before the other org's count is read.
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
     await painted();
-    expect(readReviewWork).toHaveBeenLastCalledWith({ org: "other", namespace: "team-a" }, { fresh: false });
+    expect(readReviewWork).toHaveBeenLastCalledWith(
+      { org: "other", namespace: "team-a", agent: "loom-ui" },
+      { fresh: false },
+    );
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
   });
 
@@ -902,6 +1075,26 @@ describe("the Runs rail badge", () => {
     });
   });
 
+  it.each(["own_session", "own_user"] as const)("skips a namespace-wide run count for a %s token", async (scope) => {
+    seed({ ...viewer, read_scope: scope }, [row("team-a", "viewer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(runsNeedingYou).not.toHaveBeenCalled();
+    expect(useStore.getState().runsNeedYou).toBeNull();
+  });
+
+  it("clears the last run count if a replacement token can only read one user", async () => {
+    vi.mocked(runsNeedingYou).mockResolvedValueOnce(2);
+    seed(viewer, [row("team-a", "viewer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(useStore.getState().runsNeedYou).toBe(2);
+    act(() => useStore.setState({ whoami: { ...viewer, read_user_pinned: true } }));
+    await painted();
+    expect(runsNeedingYou).toHaveBeenCalledTimes(1);
+    expect(useStore.getState().runsNeedYou).toBeNull();
+  });
+
   // Fails when the badge counts one namespace, or draws a bare number with no name.
   it("counts the viewer's runs that need them in every namespace they read", async () => {
     vi.mocked(runsNeedingYou).mockResolvedValueOnce(2);
@@ -965,10 +1158,7 @@ describe("the Runs rail badge", () => {
   });
 });
 
-// Fails when Document sources opens anything but the Library with its Sources panel, when
-// both of the Library's entries read as current, or when Documents opened from the panel
-// leaves it open.
-describe("Document sources in the rail", () => {
+describe("Documents in the rail", () => {
   beforeEach(() => {
     seed(viewer, [row("team-a", "viewer")]);
     history.replaceState(null, "", "/memories?namespace=team-a");
@@ -977,27 +1167,18 @@ describe("Document sources in the rail", () => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
     history.replaceState(null, "", "/");
   });
-  /** The Library's entries that read as the current page. */
-  const current = () =>
-    ["Documents", "Document sources"].filter(
-      (name) => screen.getByRole("link", { name }).getAttribute("aria-current") === "page",
-    );
-
-  it("links to the Library with its Sources panel open, for the namespace picked", () => {
+  const current = () => screen.getByRole("link", { name: "Documents" }).getAttribute("aria-current");
+  it("has one destination for the library and its sources", () => {
     render(<Sidebar />);
-    const link = screen.getByRole("link", { name: "Document sources" });
-    expect(link).toHaveAttribute("href", "/library?namespace=team-a&sources=open");
-    expect(link).toHaveAccessibleDescription(/picked above/);
+    expect(screen.queryByRole("link", { name: "Document sources" })).toBeNull();
     expect(screen.getByRole("link", { name: "Documents" })).toHaveAttribute("href", "/library");
   });
 
-  it("opens the panel and becomes the one current entry, and Documents closes it", async () => {
+  it("returns to documents in the same collection", async () => {
     const user = userEvent.setup();
     render(<Sidebar />);
-    await user.click(screen.getByRole("link", { name: "Document sources" }));
+    await user.click(screen.getByRole("link", { name: "Documents" }));
     expect(useStore.getState().view).toBe("knowledge");
-    expect(new URLSearchParams(window.location.search).get("sources")).toBe("open");
-    expect(current()).toEqual(["Document sources"]);
     // Documents closes the panel and its tab, and keeps the place and the document in view.
     history.replaceState(null, "", "/library?namespace=team-a&collection=c1&doc=d1&sources=open&sources_tab=live");
     await user.click(screen.getByRole("link", { name: "Documents" }));
@@ -1007,16 +1188,14 @@ describe("Document sources in the rail", () => {
       doc: "d1",
     });
     expect(useStore.getState().pendingDocSourceUri).toBeNull();
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
     // Documents again keeps the Library's address, as before.
     history.replaceState(null, "", "/documents?namespace=team-a&collection=c1");
     await user.click(screen.getByRole("link", { name: "Documents" }));
     expect(new URLSearchParams(window.location.search).get("collection")).toBe("c1");
   });
 
-  // Fails when the panel's toggle patches the address without a navigation, so the rail's
-  // current entry goes stale, or when a press moves the focus off the toggle.
-  it("moves the current entry with the panel's toggle, and the focus stays on it", async () => {
+  it("keeps Documents current and the toggle focused while opening and closing sources", async () => {
     useStore.setState({ view: "knowledge" });
     history.replaceState(null, "", "/library?namespace=team-a");
     const user = userEvent.setup();
@@ -1039,23 +1218,23 @@ describe("Document sources in the rail", () => {
     }
     render(<Library />);
     const toggle = await screen.findByRole("button", { name: "Sources (1)" });
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
     await user.click(toggle);
-    expect(current()).toEqual(["Document sources"]);
+    expect(current()).toBe("page");
     expect(toggle).toHaveFocus();
     await user.click(toggle);
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
     expect(toggle).toHaveFocus();
   });
 
-  it("follows the panel when it is opened or closed on the page", () => {
+  it("keeps the same destination for a source link", () => {
     useStore.setState({ view: "knowledge" });
     history.replaceState(null, "", "/library?namespace=team-a");
     render(<Sidebar />);
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
     act(() => useStore.getState().navigate("knowledge", { changes: { sources: "open" } }));
-    expect(current()).toEqual(["Document sources"]);
+    expect(current()).toBe("page");
     act(() => useStore.getState().navigate("knowledge", { changes: { sources: null } }));
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
   });
 });

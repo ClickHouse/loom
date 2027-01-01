@@ -7,8 +7,9 @@ text. A rewrite of that text, as the older build writes the text it reads, keeps
 as text. Once every replica screens, the same value is held apart behind an unembedded
 placeholder.
 
-The fleet gate is answered by the test (`screening.fleet_at`); the mixed-version gate
-(`make test-mixed-version`) boots no build that holds a value, so it does not check this.
+The screen's fleet gate is answered by the test (`instances.fleet_state_cached`); the
+mixed-version gate (`make test-mixed-version`) boots no build that holds a value, so it
+does not check this.
 """
 
 from __future__ import annotations
@@ -33,26 +34,25 @@ MASK = "[secret removed: cloud_key]"
 @pytest_asyncio.fixture
 async def fleet(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[[bool], None]]:
     """Call it with whether every live replica screens; the deployment holds values."""
-    from server.knowledge.app import screening
+    from server.core import instances
+    from server.knowledge.domain.source_controls import SCREEN_MIGRATION
     from server.settings import settings
 
     ready = {"at": False}
+    cached = instances.fleet_state_cached
 
-    async def fleet_at(_ch: Any, _migration: int) -> bool:
-        return ready["at"]
+    async def fleet_state_cached(migration: int) -> bool | None:
+        if migration == SCREEN_MIGRATION:
+            return ready["at"]
+        return await cached(migration)
 
     def screens(at: bool) -> None:
         ready["at"] = at
-        screening._fleet.clear()
 
-    monkeypatch.setattr(screening, "fleet_at", fleet_at)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
     monkeypatch.setattr(settings, "knowledge_secret_policy_default", "hold")
-    screens(False)
     async with stores():
-        try:
-            yield screens
-        finally:
-            screening._fleet.clear()
+        yield screens
 
 
 async def _write(ns: str, uri: str, text: str) -> None:

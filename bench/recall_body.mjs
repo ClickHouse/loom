@@ -14,8 +14,9 @@
 
 import { readFileSync } from "node:fs";
 
+import { automaticPerItemSetting, automaticRead } from "../integrations/claude-code-plugin/lib/automatic-reads.mjs";
 import { lineHeaders } from "../integrations/claude-code-plugin/lib/line-of-work.mjs";
-import { repoHeader, repoIdentity } from "../integrations/claude-code-plugin/lib/loom-client.mjs";
+import { loomConfig, repoHeader, repoIdentity } from "../integrations/claude-code-plugin/lib/loom-client.mjs";
 import { shouldRecall } from "../integrations/claude-code-plugin/lib/prompt-pack.mjs";
 import {
   acceptedSections,
@@ -25,19 +26,32 @@ import {
   renderRecall,
 } from "../integrations/claude-code-plugin/lib/prompt-recall.mjs";
 import { recallHeaders } from "../integrations/claude-code-plugin/lib/recall-gate.mjs";
+import { pluginBuild } from "../integrations/claude-code-plugin/lib/server-version.mjs";
 
 const { minConf, topK, budget, maxChars, format } = recallSettings();
+const perItem = automaticPerItemSetting(process.env, loomConfig()).value;
+// The build the plugin's transport names on every request (requestJson in lib/loom-client.mjs).
+const build = pluginBuild();
 
 function body({ remote, session_id, prompt, ...identity }) {
   if (!shouldRecall(prompt, false)) throw new Error(`the hook asks nothing for this prompt: ${prompt}`);
   const scope = { ...identity, repo: repoIdentity(remote) };
   const payload = { session_id };
+  // The plugin's transport marks a hook's read as one the client made on its own and names
+  // the per-item content it asks for (requestJson in lib/loom-client.mjs).
+  const asked = automaticRead(
+    "context.pack",
+    recallBody(scope, payload, prompt, { budget, topK, deadlineMs: recallBoundMs() }),
+    perItem,
+  );
   return {
-    body: recallBody(scope, payload, prompt, { budget, topK, deadlineMs: recallBoundMs() }),
+    body: asked.body,
     headers: {
+      ...(build ? { "x-loom-sdk": build } : {}),
       ...lineHeaders({ lineage: session_id }),
       ...repoHeader(scope),
       ...recallHeaders(payload, { trigger: "first_prompt", repoIds: [scope.repo.id] }),
+      ...asked.headers,
     },
   };
 }

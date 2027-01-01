@@ -22,7 +22,9 @@ from bench.models_used import (
     pinned_settings,
     policy_violations,
 )
+from server.llm.job_models import JOBS
 from server.settings import catalog
+from tests._inner_run import run_inner
 
 M = "claude-sonnet-5-5"
 REPO = Path(__file__).resolve().parents[2]
@@ -45,14 +47,8 @@ def _cli(*args: str, env_file: Path) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
     env["PYTHONPATH"] = str(REPO)
     env["LOOM_ENV_FILE"] = str(env_file)
-    return subprocess.run(
-        [sys.executable, "-m", "bench.models_used", *args],
-        cwd=env_file.parent,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=60,
-        check=False,
+    return run_inner(
+        [sys.executable, "-m", "bench.models_used", *args], cwd=env_file.parent, env=env
     )
 
 
@@ -109,6 +105,12 @@ def test_an_empty_answer_judge_model_is_off_and_never_pinned() -> None:
     assert policy_violations(_snap(answer_judge_model="gpt-6.1-sol"), M) == [
         ("answer_judge_model", "gpt-6.1-sol", M)
     ]
+
+
+def test_every_job_an_empty_model_turns_off_records_as_off() -> None:
+    """A job whose empty model setting is off (`server.llm.job_models`) is never recorded
+    as running on llm_model."""
+    assert {job.setting for job in JOBS if job.empty == "off"} <= models_used.OFF_WHEN_EMPTY
 
 
 def test_llm_model_inherit_is_allowed() -> None:

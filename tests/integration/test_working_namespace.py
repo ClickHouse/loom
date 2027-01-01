@@ -10,19 +10,26 @@ Under an audience that does not read `k` the namespace is withheld for its label
 on `memory.get`, and counted withheld for its label in a search of every namespace the run
 reads; under one that reads `k` and holds no grant on `w`, it is read. Ada's own token, bot
 y's run for her and x's run once `working_for` is cleared read `w` as missing, and x's run
-cannot register `w`, as the rule never grants admin.
+cannot register `w`, as the rule never grants admin. Bot x's own token, under a group that
+reads the collection `w`'s default label names and holds no grant on `w`, reads `w` too,
+and a row of `w` labelled with another collection only under a group that reads both.
 """
 
 from __future__ import annotations
 
+import uuid
+
 import jwt as pyjwt
 import pytest
 
-from tests.integration._working import OWNER, World, note
+from tests.integration._working import OWNER, World, group, note
 from tests.integration._working import served as served  # the fixture
 from tests.integration._working import world as world  # the fixture
 
 pytestmark = pytest.mark.asyncio
+
+# The note x writes in a run that has read nothing: content from outside Loom.
+ROTA = {"value": "Ship the rota on Monday.", "labels": []}
 
 
 async def _found(w: World, token: str, **headers: str) -> int | bool:
@@ -45,7 +52,7 @@ async def test_a_bots_run_for_a_person_reads_and_writes_its_working_namespace(
     assert claims["ns_roles"] == {w.k: "viewer", w.r: "viewer"}
     assert claims["ns_working"] == {w.w: "writer"}
 
-    rota = {**note(w), "value": "Ship the rota on Monday.", "wait_for_verdict": True}
+    rota = {**note(w), **ROTA, "wait_for_verdict": True}
     stored = await w.ok(token, "memory.set", rota)
     assert stored["namespace"] == w.w, stored
     assert await _found(w, token) is True
@@ -59,7 +66,9 @@ async def test_a_bots_run_for_a_person_reads_and_writes_its_working_namespace(
 
     # `loom_search` names no namespace and reads every one the run reads (`all_mine`): MCP
     # addresses it among them before it binds the call's reach, and `w` is among them.
-    served = await w.mcp(token, "loom_search", {"query": "rota"})
+    # The query repeats the note: with the test embedder one word of it scores under the
+    # similarity `loom_search` asks of a memory in any namespace (`apply_precision_floor`).
+    served = await w.mcp(token, "loom_search", {"query": "Ship the rota on Monday"})
     assert [hit["memory_key"] for hit in served["memory"]["results"]] == ["plan"], served
 
     # A bot `working_for` does not name reads it as missing in its run for ada too.
@@ -79,7 +88,7 @@ async def test_an_audience_that_does_not_read_the_label_withholds_the_working_na
     w = world
     await w.label(working_for=[w.x], default_label=[w.k])
     token = await w.delegated(w.x)
-    await w.ok(token, "memory.set", {**note(w), "value": "Ship the rota on Monday."})
+    await w.ok(token, "memory.set", {**note(w), **ROTA})
     shared = {"namespace": w.r, "agent": "desk", "memory_key": "plan", "wait_for_verdict": True}
     await w.ok(w.admin(), "memory.set", {**shared, "value": "The rota is shared."})
 
@@ -101,7 +110,9 @@ async def test_an_audience_that_does_not_read_the_label_withholds_the_working_na
     # Carol reads `k` and holds no grant on `w`: for her the run reads `w` through its label.
     carol = {"X-Loom-Audience": f"user:{w.carol}"}
     assert await _found(w, token, **carol) is True
-    for_carol = await w.ok(token, "memory.search", search, **carol)
+    # She does not read `r` either, so her search is addressed to `k`: the gate refuses a
+    # namespace the audience does not read.
+    for_carol = await w.ok(token, "memory.search", {**search, "namespace": w.k}, **carol)
     assert w.w in for_carol["namespaces_searched"], for_carol["namespaces_searched"]
 
 
@@ -111,7 +122,7 @@ async def test_a_bot_taken_out_of_working_for_reads_its_namespace_as_missing(
     w = world
     await w.label(working_for=[w.x], default_label=[w.k])
     token = await w.delegated(w.x)
-    await w.ok(token, "memory.set", {**note(w), "value": "Ship the rota on Monday."})
+    await w.ok(token, "memory.set", {**note(w), **ROTA})
 
     await w.label(working_for=[])
     # The token still carries `w` in its working claim, which only the rule reads.
@@ -119,3 +130,56 @@ async def test_a_bot_taken_out_of_working_for_reads_its_namespace_as_missing(
     renewed = await w.delegated(w.x)
     assert "ns_working" not in pyjwt.decode(renewed, options={"verify_signature": False})
     assert await _found(w, renewed) == 403
+
+
+async def test_a_bots_own_read_for_a_group_reads_its_working_namespace_through_its_label(
+    world: World,
+) -> None:
+    """`w`'s default label names the collection `kc`. Bot x reads `kc` and `rc` by grants,
+    and its own token writes a note in `w` and a row labelled `rc`. One group reads `kc`,
+    one `rc` and one both; none holds a grant on `w`."""
+    w = world
+    admin = w.admin()
+    tag = uuid.uuid4().hex[:6]
+    kc, rc = f"col-kc-{tag}", f"col-rc-{tag}"
+    reads_label, reads_other, reads_both = [await group(w, w.carol) for _ in range(3)]
+    readers = {kc: (reads_label, reads_both), rc: (reads_other, reads_both)}
+    for col, groups in readers.items():
+        await w.ok(admin, "collection.create", {"namespace": col})
+        for subject in (f"sa:{w.x}", *(f"group:{g}" for g in groups)):
+            share = {"namespace": col, "subject": subject, "role": "viewer"}
+            await w.ok(admin, "grants.create", share)
+    await w.label(working_for=[w.x], default_label=[kc])
+
+    own = await w.bot_token(w.x, role="writer")
+    stored = await w.ok(own, "memory.set", {**note(w), **ROTA, "wait_for_verdict": True})
+    assert stored["namespace"] == w.w, stored
+    vendor = {"value": "Keep the vendor contract in the shared drive.", "labels": [rc]}
+    await w.ok(own, "memory.set", {**note(w, "vendor"), **vendor, "wait_for_verdict": True})
+
+    # The group reads `kc`: `w` is read through its label, its row labelled `rc` is not.
+    for_label = {"X-Loom-Audience": f"group:{reads_label}"}
+    assert await _found(w, own, **for_label) is True
+    vendor_row = await w.ok(own, "memory.get", note(w, "vendor"), **for_label)
+    assert vendor_row["found"] is False, vendor_row
+    search = {"query": "rota", "namespace_scope": "all_mine", "coverage": "full"}
+    served = await w.ok(own, "memory.search", {**search, "namespace": kc}, **for_label)
+    assert w.w in served["namespaces_searched"], served["namespaces_searched"]
+    assert not (served["coverage"].get("withheld") or {}).get("labelled_namespace")
+    arguments = {"query": "Ship the rota on Monday", "audience": f"group:{reads_label}"}
+    found = await w.mcp(own, "loom_search", arguments)
+    assert [hit["memory_key"] for hit in found["memory"]["results"]] == ["plan"], found
+    # Bot y, which `working_for` does not name, is withheld `w` under the same group.
+    assert await _found(w, await w.bot_token(w.y), **for_label) == 403
+
+    # The group reads `rc` alone: `w` is withheld for its label.
+    for_other = {"X-Loom-Audience": f"group:{reads_other}"}
+    assert await _found(w, own, **for_other) == 403
+    cut = await w.ok(own, "memory.search", {**search, "namespace": rc}, **for_other)
+    assert w.w not in cut["namespaces_searched"], cut["namespaces_searched"]
+    assert (cut["coverage"].get("withheld") or {}).get("labelled_namespace") == 1, cut
+
+    # The group reads both: the row labelled `rc` is served too.
+    for_both = {"X-Loom-Audience": f"group:{reads_both}"}
+    vendor_row = await w.ok(own, "memory.get", note(w, "vendor"), **for_both)
+    assert vendor_row["found"] is True, vendor_row

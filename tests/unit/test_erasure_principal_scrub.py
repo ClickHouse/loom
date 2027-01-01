@@ -441,6 +441,8 @@ class _Journal:
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         if "FROM loom.service_accounts" in sql:
             return [_BO_TOKEN]
+        if "octet_length(v) > length(v)" in sql:
+            return []  # no writer with a capital beyond ASCII
         if "FROM loom.memory_current" in sql and "$3" in sql:
             assert args[2] == [_BO_TOKEN_ACTOR]
             return [{"namespace": "team", "memory_id": m} for m in self.by_token if m in args[1]]
@@ -517,14 +519,18 @@ def test_the_postgres_rewrite_takes_each_principal_and_the_writer_and_marker_by_
     assert ", actor =" not in heads and "jsonb_strip_nulls" in heads
     assert "'actor', CASE WHEN" in heads and "'locked_by', CASE WHEN" in heads
     assert "(c.namespace, c.memory_id) IN (SELECT * FROM unnest($4::text[], $5::uuid[]))" in heads
-    assert "regexp_replace((row)->>'source_trace', $3, '\\1<erased>\\2', 'g')" in heads
+    erased = "regexp_replace(((row)->>'source_trace') COLLATE \"C\", $3, '\\1<erased>\\2', 'g')"
+    assert erased in heads
     journal = steps_pg._erased_principals("loom.memory_journal", "<")
     assert journal.startswith("payload = jsonb_set(payload, '{row}', (payload->'row') || ")
     assert ", actor = CASE WHEN" in journal
     writer = steps_pg._names_principal("loom.memory_journal", WRITER, "<")
     assert "unnest($4::text[], $5::uuid[])" in writer and "$8" not in writer
     resolver = steps_pg._names_principal("loom.memory_journal", RESOLVER, ">")
-    assert "->>'source_trace') ~ $3" in resolver and "unnest($6::text[], $7::uuid[])" in resolver
+    assert (
+        "->>'source_trace') COLLATE \"C\" ~ $3" in resolver
+        and "unnest($6::text[], $7::uuid[])" in resolver
+    )
     assert "((payload->'row')->>'updated_at')::timestamp > $8" in resolver
     lock = steps_pg._names_principal("loom.memory_journal", "locked_by", ">")
     assert "->>'locked_at')::timestamp > $8" in lock and "unnest" not in lock
@@ -533,9 +539,12 @@ def test_the_postgres_rewrite_takes_each_principal_and_the_writer_and_marker_by_
     # the same after the rewrite, and its marker by the pattern alone.
     copied = steps_pg.pg_people()["memory_current"]
     assert "lower(regexp_replace(row->>'locked_by'" in copied
-    assert "->>'actor', '^(human:(user:)?|process:)', '')) = ANY($3::text[]) AND " in copied
+    assert (
+        "->>'actor', '^(human:(user:)?|process:)', '') COLLATE \"C\") = ANY($3::text[]) AND "
+        in copied
+    )
     assert "(namespace, memory_id) NOT IN (SELECT * FROM unnest($5::text[], $6::uuid[]))" in copied
-    assert "(row->>'source_trace') ~ $4" in copied and "$7" not in copied
+    assert "(row->>'source_trace') COLLATE \"C\" ~ $4" in copied and "$7" not in copied
     own = memory_names.Named(writes=[("team", OTHER)], own=[("team", OWN)])
     args = steps_pg.pg_people_args(SPELLINGS, own)["memory_current"]
     assert args == [predicates.resolver_pattern(SPELLINGS), ["team"], [OWN]]

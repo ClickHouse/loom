@@ -86,7 +86,9 @@ def test_a_stored_report_proves_its_words_to_the_card(
     own digest, or when its approval does not carry the report that qualified it."""
     base = control_plane_url
     org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "qualify")
-    admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    admin = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
     # With no report the source declares nothing.
     assert not any(state["declared"] for state in _words(base, admin, org).values())
@@ -134,6 +136,7 @@ def test_a_stored_report_proves_its_words_to_the_card(
     assignment = {
         **at,
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "notes-1",
         "generation": 1,
@@ -169,7 +172,9 @@ def test_a_report_of_another_spec_or_a_claim_not_the_callers_proves_nothing(
     that holds a source of the same name."""
     base = control_plane_url
     org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "qualify-other")
-    admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    admin = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     # Another agent's home holds a source of the same name, assigned to its own worker.
     elsewhere = "fleet-x"
     _assign_notes(base, mint_test_token, ch_client, org, "sa:fleet:x", elsewhere)
@@ -187,7 +192,9 @@ def test_a_report_of_another_spec_or_a_claim_not_the_callers_proves_nothing(
         refused = _post(base, token, _COMMIT, body)
         assert refused.status_code == 409, refused.text[:300]
         assert refused.json()["detail"]["code"] == "CLAIM_LOST"
-    host = mint_test_token(org=org, namespaces=[elsewhere], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[elsewhere], roles=["admin"], subject=HOST, is_service_account=False
+    )
     for token, namespace in ((admin, HOME), (host, elsewhere)):
         assert not any(s["declared"] for s in _words(base, token, org, namespace).values())
     other = _report("cd" * 32)
@@ -201,3 +208,29 @@ def test_a_report_of_another_spec_or_a_claim_not_the_callers_proves_nothing(
     at = {"org": org, "namespace": HOME, "name": "notes"}
     assert _post(base, writer, "knowledge.source.sync_now", at).status_code == 200
     assert "qualify" not in _claimed(base, worker, org)["source"]
+
+
+def test_a_proven_person_listing_shows_every_reader_whether_enumeration_is_complete(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a claim from a server whose every process reads `person_listing` leaves
+    the word out of its features, when the stored report drops a proven result's flag, or
+    when the card does not show the flag to a reader who is no admin."""
+    base = control_plane_url
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "persons")
+    viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    turn = _claimed(base, worker, org)
+    assert "person_listing" in turn["server_features"]
+    report = _report()
+    report["results"][WORDS.index("person_listing")] = {
+        "word": "person_listing",
+        "outcome": "proven",
+        "fixture": "fixtures",
+        "enumeration_complete": False,
+    }
+    ended = _ended(base, worker, org, turn["claim"], qualification=report)
+    assert ended["qualification"] == "stored"
+    words = _words(base, viewer, org)
+    listing = words["person_listing"]
+    assert (listing["proven"], listing["enumeration_complete"]) == (True, False)
+    assert words["listing"]["proven"] and words["listing"]["enumeration_complete"] is None

@@ -4,7 +4,8 @@ A token's claim on a namespace stands only where its subject holds no grant
 row there; where it holds one, the claim is capped at that grant
 (`authz.claim_cap`). That needs the subject's rows on every request, so one
 read per (org, subject), every spelling of the person included, is kept for
-`grant_cache_ttl_seconds`.
+`grant_cache_ttl_seconds`. The public principal's rows count only while its org's
+public grants are on (`server.core.public_grants`).
 
 A grant write in this process drops the entries whose read covered the
 spelling it wrote, at once; a write to the accounts that tie a person's
@@ -28,6 +29,15 @@ no watermark move announces it: an entry past the earliest expiry among the
 grants it counted is read again before it is served, and never stands in for a
 failed read. A check that must see what any process committed before it reads in
 a `stored_reads` block, which serves no entry and keeps none.
+
+Every read of an entry or an org value is the request's private work
+(`ch.uncounted_in_request`), whichever request starts it: a grant map under
+ClickHouse-only takes in every grant row of the org, an org value is the org's whole
+tree, groups or labels, and whether a request reads at all depends on what other
+principals changed since the last read. So the request that misses counts no part of
+it, as one that joins the read or is served the entry does not. A worker pass or a CLI,
+which reads for no caller, counts a read it waits for; a read-ahead it starts runs with
+no work bag bound (`_read_ahead`), so nothing counts that one.
 
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen
@@ -81,13 +91,21 @@ NAMESPACES = "namespaces"
 # The repositories' audience grants (`server/code/app/repo_audience.py`): an org value of
 # its own, so a maintainer's change reaches every process within the watermark poll.
 CODE_AUDIENCE = "code_audience"
+# The org's switch for its grants to `public` (`server.core.public_grants`): an org value
+# of its own, so an org admin's change reaches every process within the watermark poll. A
+# write's labels read the public's grants, so it moves the org's policy as a grant does.
+PUBLIC_GRANTS = "public_grants"
 # The org's field class declarations (`server.knowledge.app.field_masking.org_classes`): no
 # policy, but kept and dropped as an org value is. They govern reads only, so `changed`
 # leaves the policy where it is for them.
 FIELD_CLASSES = "field_classes"
+# The open publication requests of the org, by holder (`server.auth.namespace_labels.
+# open_request_count`): they govern reads only, as the field classes do.
+PUBLICATION_REQUESTS = "publication_requests"
 # The kinds whose change in a batch (`announced`) also moves the org's policy; `changed`
-# moves it for every kind but `FIELD_CLASSES`.
+# moves it for every kind but those of `_READS_ONLY`, which no write's verdict reads.
 _POLICY_KINDS = frozenset({GRANTS, GROUPS, COLLECTIONS})
+_READS_ONLY = frozenset({FIELD_CLASSES, PUBLICATION_REQUESTS})
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,11 +234,12 @@ async def _stored_value(
 ) -> Any:
     """`key`'s value as the current `stored_reads` block reads it: the first reader starts
     the read and every other, concurrent or later, awaits that one. The read is a task of
-    its own, so a cancelled reader does not fail the others; a failed one leaves the block,
-    so the next reader reads again and nothing stands in for it."""
+    its own, so a cancelled reader does not fail the others, and private work
+    (`_uncounted`); a failed one leaves the block, so the next reader reads again and
+    nothing stands in for it."""
     task = stored.get(key)
     if task is None:
-        task = stored[key] = asyncio.ensure_future(read())
+        task = stored[key] = asyncio.ensure_future(_uncounted(read))
         _running.add(task)
         task.add_done_callback(functools.partial(_stored_done, stored, key))
     return await asyncio.shield(task)
@@ -236,7 +255,27 @@ def _stored_done(
 
 
 async def grant_map(org: str, subject: str) -> GrantMap:
-    """The grants `subject`, under any of its spellings, holds on `org`."""
+    """The grants `subject`, under any of its spellings, holds on `org`. The public
+    principal holds none while the org's public grants are off (`public_grants.serves`):
+    its stored grants stay as they are and open nothing. The switch is read only when the
+    public principal holds a live grant, so an org that holds none never reads it."""
+    held = await stored_map(org, subject)
+    if is_public(subject) and any(held.ranks.values()):
+        from server.core import public_grants  # it reads its switch through this module
+
+        if not await public_grants.serves(org):
+            return _PUBLIC_OFF
+    return held
+
+
+# The public principal's map while its org's public grants are off.
+_PUBLIC_OFF = GrantMap(ranks={}, spellings=frozenset({PUBLIC}), held=(PUBLIC,))
+
+
+async def stored_map(org: str, subject: str) -> GrantMap:
+    """The grants `subject` holds on `org` as stored, whatever the org's public-grant
+    switch says: `grant_map` but for the public principal while its org's public grants
+    are off. Counts what the switch withholds; never decides access."""
     key: _Key = (org, subject.lower())
     if (stored := _stored.get()) is not None:
         read: GrantMap = await _stored_value(stored, (GRANTS, *key), lambda: _read_now(*key))
@@ -314,12 +353,14 @@ def _read_ahead(
     (`ch.pool_has_room`), so a read-ahead never starts while the pool is full; a request's
     next statement may still take the slot first, and the read-ahead then waits its turn.
     The read replaces the entry before it ages out, as any read does, and the request that
-    starts it does not wait for it. Its statements carry the step `grant_cache.read_ahead`
-    after the request's tag, but a loader that sets a tag of its own (the label removals,
-    the field classes) sends that one, and no request's work bag counts them. Under the
-    Postgres authority nothing is read ahead: the grant and group reads are index lookups on
-    the requests' own pool, where an optional one would only compete with them, and a
-    request past an org value's TTL waits for its read."""
+    starts it does not wait for it. Its query tag is the request's with the step
+    `grant_cache.read_ahead` after it, but a loader that sets a tag of its own (the label
+    removals, the field classes) sends that one, and no request's work bag counts them;
+    inside a request it is private work, as every read is (`_start`), so its statements send
+    the tag's first word alone. Under the Postgres authority nothing is read ahead: the
+    grant and group reads are index lookups on the requests' own pool, where an optional one
+    would only compete with them, and a request past an org value's TTL waits for its
+    read."""
     from server.core import pg, request_work
     from server.core.ch import pool_has_room, query_step_tag
 
@@ -365,15 +406,25 @@ def _start[K: Hashable](
     key: K,
     start: Callable[[], Coroutine[Any, Any, Any]],
 ) -> asyncio.Task[Any]:
-    """The read of `key`, started; it leaves `loading` when it ends, and the caller records
-    it there with its mark."""
+    """The read of `key`, started as private work (`_uncounted`); it leaves `loading` when it
+    ends, and the caller records it there with its mark."""
     from server.core.ch import shared_context
 
     # shared: the read runs outside the starter's best-effort block
-    task = asyncio.get_running_loop().create_task(start(), context=shared_context())
+    task = asyncio.get_running_loop().create_task(_uncounted(start), context=shared_context())
     _running.add(task)
     task.add_done_callback(functools.partial(_loaded, loading, key))
     return task
+
+
+async def _uncounted[T](read: Callable[[], Awaitable[T]]) -> T:
+    """`read()` as the private work of the request that starts it
+    (`ch.uncounted_in_request`), for the reasons the module docstring gives. A failure
+    still raises to every reader."""
+    from server.core.ch import uncounted_in_request
+
+    with uncounted_in_request():
+        return await read()
 
 
 def _loaded[K: Hashable](
@@ -506,7 +557,7 @@ async def _changed_in_postgres(org: str, subjects: Iterable[str] | None, kind: s
     try:
         async with pg.transaction() as conn:
             notices = await pg_generations.bump(conn, org, [kind])
-            if kind != FIELD_CLASSES:
+            if kind not in _READS_ONLY:
                 await pg.bump_policy_in(conn, org)
     finally:
         invalidate(org, subjects, kind=kind)
@@ -523,10 +574,13 @@ class _Change:
 
 @dataclass(slots=True)
 class Writing:
-    """One `writing` transaction: its connection, and the changes its block records."""
+    """One `writing` transaction: its connection, the changes its block records, and the
+    steps its block hands back to run once it commits (a namespace's creation hooks,
+    `server.core.namespace_creation`)."""
 
     conn: Any
     changes: list[_Change]
+    after: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
 
     def changing(
         self,
@@ -548,14 +602,15 @@ async def writing() -> AsyncIterator[Writing]:
     each change (`Writing.changing`). Its tail bumps the generations, then the policy last,
     since every memory commit of the org waits on that lock. Once the commit returns, or
     fails with an unknown outcome, this process drops the changes; only a commit sends the
-    notices."""
+    notices and runs the block's steps (`Writing.after`)."""
     from server.core import pg, pg_generations
 
     changes: list[_Change] = []
+    after: list[Callable[[], Awaitable[None]]] = []
     notices: list[str] = []
     try:
         async with pg.transaction() as conn:
-            yield Writing(conn, changes)
+            yield Writing(conn, changes, after)
             notices = await _bump(conn, changes)
     except BaseException as e:
         if pg.may_have_committed(e):
@@ -563,6 +618,8 @@ async def writing() -> AsyncIterator[Writing]:
         raise
     _drop(changes)
     await pg_generations.notify(notices)
+    for step in after:
+        await step()
 
 
 async def _bump(conn: Any, changes: list[_Change]) -> list[str]:
@@ -844,9 +901,11 @@ async def _read(org: str, subject: str) -> GrantMap:
     the statement's less an address that spells another subject (`account_address_refusal`).
     Under Postgres it reads the registry's, the links', the aliases' and the grants' heads
     (`_read_in_postgres`); a subject of one spelling (an agent, a service account, a group)
-    has no ties to read, nor has the public principal. A row under a tied `public` ranks 0
-    for anyone but the public principal: that row is its grant, which opens a collection to
-    every caller (`sharing`), never this subject's."""
+    has no ties to read, nor has the public principal, and under ClickHouse-only reads its
+    rows alone (`_ONE_SPELLING_GRANTS`). A row under a tied `public` ranks 0 for anyone but
+    the public principal: that row is its grant, which opens a collection to every caller
+    (`sharing`), never this subject's. No row refuses, as a failed read does: the statement
+    always answers one."""
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
@@ -855,16 +914,16 @@ async def _read(org: str, subject: str) -> GrantMap:
         return await _read_in_postgres(org, subject, human)
     with own_write_reads():
         row = await get_client().query_one(
-            _TIES_AND_RANKS,
+            _PERSON_GRANTS if human else _ONE_SPELLING_GRANTS,
             params={
                 "org": org,
                 "sub": subject,
-                "human": human,
                 "public": PUBLIC,
                 "aliases": _alias_limit(),
             },
         )
-    row = row or {}
+    if row is None:
+        raise _grants_unread()
     grants = row.get("grants") or []
     return GrantMap(
         ranks={str(ns): int(rank) for ns, rank, _ in grants},
@@ -883,7 +942,7 @@ def _held(read: list[str]) -> tuple[str, ...]:
 
 
 async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
-    """`_read` under Postgres: one statement (`_pg_read_sql`), as `_TIES_AND_RANKS` is
+    """`_read` under Postgres: one statement (`_pg_read_sql`), as `_GRANTS` is
     ClickHouse-only's."""
     from server.core import pg
 
@@ -912,52 +971,72 @@ def _pg_read_sql() -> str:
     """`_read_in_postgres`'s statement: the person's rows of the registry's head, read only
     when `$3` (the subject has aliases) is true, the held and capping spellings folded from
     them as `_read` describes, the verified aliases of the held accounts' persons that tie
-    them (`GrantMap`: at most `$5`, read on the aliases' primary key; the org's registry
-    rows are read once for the accounts that hold one of their addresses, `holders`, and
-    only when there is one), and the grants of those spellings, one
+    them (`GrantMap`: at most `$5`, read on the aliases' primary key, each address then
+    probed for another account that holds it, one probe of the org's handles and one of its
+    emails, on the indexes of their address forms), and the grants of those spellings, one
     `namespace_grants_by_subject` descent each, with the field classes their live rows of
     held spellings list, joined by commas. `released_aliases <> '{}'` is the predicate of
     the index that holds the released spellings' keys; `$4` is the public principal, whose
     tied row ranks 0 for any other subject. The helpers are imported here: their modules
-    import this one."""
+    import this one. Each person index that holds `org` is probed with the org and one
+    spelling (`pg_grants.person_grants`, docs/architecture/storage-layout.md)."""
     from server.core import pg_grants
     from server.core.pg_registry import equals, folded, index_key, index_keys
 
     owner, contact = folded("n.owner_email"), folded("n.contact_email")
-    # Each address folded as `GrantMap` compares it with an ASCII address.
+    # Each address folded as `GrantMap` compares it with an ASCII address: the expressions
+    # of the `namespaces_owner_address` and `namespaces_contact_address` indexes.
     as_owner = folded("replace(n.owner_email, U&'\\212A', 'k')")
     as_contact = folded("replace(n.contact_email, U&'\\212A', 'k')")
 
     held = f"{LIVE_GRANT} AND lower(subject) = ANY(t.held) AND (lower(subject) <> $4 OR $2 = $4)"
-    return f"""WITH ties AS (
-    SELECT {owner} AS owner, {contact} AS contact, n.released_aliases,
-        n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,
-        n.active AND {pg_grants.VERIFIED_EMAIL} AS holds
-    FROM loom.namespaces AS n
-    WHERE $3 AND n.org = $1
-        AND ((n.contact_email <> '' AND ({equals(owner, "$2")} OR {equals(contact, "$2")}))
-            OR (n.released_aliases <> '{{}}'
-                AND {index_keys("n.released_aliases")} @> ARRAY[{index_key("$2::text")}]
-                AND n.released_aliases @> ARRAY[$2::text]))
+    grants = pg_grants.person_grants(
+        "namespace, subject, role, status, revoked_at, expires_at, field_classes",
+        spellings="t.held || t.capping",
+    )
+    # `ties`' columns, computed in each part: over the parts' union, the planner may check
+    # `holds` by reading every link once rather than each row's link by its key. The parts
+    # hold no row twice, so none is checked twice.
+    tie = (
+        f"{owner} AS owner, {contact} AS contact, n.released_aliases,"
+        f" n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,"
+        f" n.active AND {pg_grants.VERIFIED_EMAIL} AS holds"
+    )
+    # `aliased` probes the two address indexes once per alias; its `OFFSET 0` is the rule
+    # `pg_registry.each_spelling` states. MATERIALIZED runs the probes once: the statement
+    # inlines `tied`, which copies `t.held`, and with it `aliased`, into each use.
+    return f"""WITH released AS MATERIALIZED (
+    SELECT n.org, {tie} FROM loom.namespaces AS n
+    WHERE $3 AND n.released_aliases <> '{{}}'
+        AND {index_keys("n.released_aliases")} @> ARRAY[{index_key("$2::text")}]
+        AND n.released_aliases @> ARRAY[$2::text]
+), ties AS (
+    SELECT {tie} FROM loom.namespaces AS n
+    WHERE $3 AND n.org = $1 AND n.contact_email <> '' AND {equals(owner, "$2")}
+    UNION ALL
+    SELECT {tie} FROM loom.namespaces AS n
+    WHERE $3 AND n.org = $1 AND n.contact_email <> '' AND {equals(contact, "$2")}
+        AND {owner} <> $2
+    UNION ALL
+    SELECT owner, contact, released_aliases, own, holds FROM released
+    WHERE org = $1 AND NOT own
 ), proved AS (
     SELECT a.person, a.address FROM loom.person_aliases AS a
     WHERE a.org = $1 AND a.state = 'verified'
         AND a.person = ANY(ARRAY(SELECT owner FROM ties WHERE own AND holds))
         AND octet_length(a.address) = length(a.address)
     ORDER BY a.person, a.address LIMIT $5
-), holders AS MATERIALIZED (
-    SELECT {owner} AS holder, {as_owner} AS owned,
-        CASE WHEN n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}
-            THEN {as_contact} END AS verified
-    FROM loom.namespaces AS n
-    WHERE EXISTS (SELECT 1 FROM proved) AND n.org = $1
-        AND ({as_owner} = ANY(ARRAY(SELECT address FROM proved))
-            OR {as_contact} = ANY(ARRAY(SELECT address FROM proved)))
-), aliased AS (
+), aliased AS MATERIALIZED (
     SELECT p.person, p.address FROM proved AS p
     WHERE NOT EXISTS (
-        SELECT 1 FROM holders AS h
-        WHERE h.holder <> p.person AND p.address IN (h.owned, h.verified)
+        SELECT 1 FROM loom.namespaces AS n
+        WHERE n.org = $1 AND {equals(as_owner, "p.address")} AND {owner} <> p.person
+        OFFSET 0
+    ) AND NOT EXISTS (
+        SELECT 1 FROM loom.namespaces AS n
+        WHERE n.org = $1 AND {equals(as_contact, "p.address")} AND {owner} <> p.person
+            AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}
+        OFFSET 0
     )
 ), tied AS (
     SELECT ARRAY[$2::text]
@@ -978,18 +1057,18 @@ FROM tied AS t, LATERAL (
             coalesce(string_agg(array_to_string(field_classes, ','), ',')
                 FILTER (WHERE {held} AND cardinality(field_classes) > 0), '') AS classes,
             min(expires_at) FILTER (WHERE {held}) AS ends
-        FROM loom.namespace_grants
-        WHERE org = $1 AND lower(subject) = ANY(t.held || t.capping)
+        FROM {grants} AS x
         GROUP BY namespace
     ) AS r
 ) AS g"""
 
 
-# The grant map's read under ClickHouse-only: the spellings that tie to the subject
+# A person's spellings under ClickHouse-only, as one row: those that tie to the subject
 # (`ties`), from the registry beside `loom.sso_links`, with the persons of its held accounts
 # (`ties.3`) and the verified aliases that tie them (`aliased`, by the rule `GrantMap`
-# states), then its rows folded per namespace.
-_TIES = """
+# states). A `held` spelling sets the rank, a `capping` one only caps.
+_SPELLINGS = (
+    """
             WITH (
                 SELECT (
                     arrayFlatten(groupArrayIf(pair, own AND live AND verified)),
@@ -1008,7 +1087,7 @@ _TIES = """
                            active AS live,
                            {verified} AS verified
                     FROM loom.namespaces FINAL
-                    WHERE {human:Bool} AND org = {org:String}
+                    WHERE org = {org:String}
                       AND ((contact_email != ''
                             AND has([lower(owner_email), lower(contact_email)], {sub:String}))
                            OR has(released_aliases, {sub:String}))
@@ -1038,38 +1117,59 @@ _TIES = """
             ) AS holders,
             arrayMap(p -> p.2, arrayFilter(
                 p -> NOT arrayExists(h -> h.2 = p.2 AND h.1 != p.1, holders), proved
-            )) AS aliased,
-            arrayConcat(arrayPushFront(ties.1, {sub:String}), aliased) AS held,
-            ties.2 AS capping
-"""
-_TIES_AND_RANKS = (
-    (
-        _TIES
-        + """            SELECT groupArray((namespace, rank, classes)) AS grants,
-                   arrayConcat(held, capping) AS spellings,
-                   held,
+            )) AS aliased
+            SELECT arrayConcat(arrayPushFront(ties.1, {sub:String}), aliased) AS held,
+                   ties.2 AS capping
+""".replace("{verified}", VERIFIED_EMAIL_SQL)
+    .replace("{as_address_owner}", "lower(replaceAll(owner_email, '\\xE2\\x84\\xAA', 'k'))")
+    .replace("{as_address_contact}", "lower(replaceAll(contact_email, '\\xE2\\x84\\xAA', 'k'))")
+)
+# A subject of one spelling (an agent, a service account, a group) and the public principal
+# have no ties to read.
+_ONE_SPELLING = "SELECT [{sub:String}] AS held, CAST([], 'Array(String)') AS capping"
+# The subject's rows under ClickHouse-only, folded per namespace: the org's grants joined to
+# the spellings row (`{spellings}`), a FROM subquery the analyzer resolves once, where it
+# resolves an aliased scalar subquery at each use. The join is `ALL`, whatever strictness a
+# profile sets. A spelling with no row joins with no namespace ('', or NULL under
+# `join_use_nulls`), which `grants` leaves out. Setting
+# `empty_result_for_aggregation_by_empty_set` to 0 keeps the row of an aggregation over no
+# rows, which a person's scalar subqueries need.
+_GRANTS = """
+            SELECT arrayFilter(
+                       n -> n.1 != '', groupArray((namespace, rank, classes))
+                   ) AS grants,
+                   arrayConcat(any(tied_held), any(tied_capping)) AS spellings,
+                   any(tied_held) AS held,
                    min(ends) AS expires_at
             FROM (
                 SELECT namespace,
+                       any(held) AS tied_held,
+                       any(capping) AS tied_capping,
                        max(if(admits, {rank}, 0)) AS rank,
                        arraySort(groupUniqArrayArrayIf(field_classes, admits)) AS classes,
                        minIf(expires_at, admits) AS ends
                 FROM (
-                    SELECT namespace, role, field_classes, expires_at,
-                           {live} AND has(held, lower(subject))
-                               AND (lower(subject) != {public:String}
+                    SELECT s.held AS held, s.capping AS capping, g.namespace AS namespace,
+                           g.role AS role, g.field_classes AS field_classes,
+                           g.expires_at AS expires_at,
+                           g.live AND has(s.held, s.spelling)
+                               AND (s.spelling != {public:String}
                                     OR {sub:String} = {public:String}) AS admits
-                    FROM loom.namespace_grants FINAL
-                    WHERE org = {org:String}
-                      AND (has(held, lower(subject)) OR has(capping, lower(subject)))
+                    FROM (
+                        SELECT namespace, lower(subject) AS spelling, role, field_classes,
+                               expires_at, {live} AS live
+                        FROM loom.namespace_grants FINAL
+                        WHERE org = {org:String}
+                    ) AS g
+                    ALL RIGHT JOIN (
+                        SELECT held, capping, spelling
+                        FROM ({spellings})
+                        ARRAY JOIN arrayDistinct(arrayConcat(held, capping)) AS spelling
+                    ) AS s ON g.spelling = s.spelling
                 )
                 GROUP BY namespace
             )
-            """
-    )
-    .replace("{live}", LIVE_GRANT)
-    .replace("{rank}", GRANT_RANK_SQL)
-    .replace("{verified}", VERIFIED_EMAIL_SQL)
-    .replace("{as_address_owner}", "lower(replaceAll(owner_email, '\\xE2\\x84\\xAA', 'k'))")
-    .replace("{as_address_contact}", "lower(replaceAll(contact_email, '\\xE2\\x84\\xAA', 'k'))")
-)
+            SETTINGS empty_result_for_aggregation_by_empty_set = 0
+            """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL)
+_PERSON_GRANTS = _GRANTS.replace("{spellings}", _SPELLINGS)
+_ONE_SPELLING_GRANTS = _GRANTS.replace("{spellings}", _ONE_SPELLING)

@@ -30,7 +30,7 @@ import json
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from server.code.app.index.dependents import DependentsResult
     from server.code.app.index.ingest_stats import FileIngestStats
     from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.app.index.round_reads import RoundReads
 
 logger = logging.getLogger("loom.code_index.reconcile")
 
@@ -82,6 +83,9 @@ class ReconcileResult:
     # narrowed since. Reported gone with the paths head no longer has, so the heal
     # tombstones them and never re-indexes what the rules exclude.
     dropped: list[str] = field(default_factory=list)
+    # The refusals the caller passed whose path the listed head tree no longer holds, that
+    # the scope excludes or that has a row: {path: blob}, for the caller to retire.
+    retired: dict[str, str] = field(default_factory=dict)
 
     @property
     def stale_count(self) -> int:
@@ -139,16 +143,18 @@ async def find_stale_paths(
     max_commits: int = 1000,
     concurrency: int = 8,
     in_scope: Callable[[str], bool] | None = None,
-    unindexable: Mapping[str, str] | None = None,
+    refusals: Mapping[str, str] | None = None,
 ) -> ReconcileResult:
     """Paths whose last full parse predates a change to the file at `head`.
 
-    With `in_scope`, also the paths at head the index has no row for (`missing`),
-    leaving out each path `unindexable` records at the same blob — a file an earlier
-    backfill read and ingest refused (binary, generated, no parser) stays out until
-    its bytes change — and the indexed paths `in_scope` refuses (`dropped`), which are
-    judged gone: the entry's rules, not the row, say what its namespace holds, so a row
-    an earlier build wrote under a wider profile does not keep its path settled."""
+    With `in_scope`, also the paths at head the index has no row for (`missing`), leaving
+    out each path `refusals` records at the same blob — a file an earlier backfill read and
+    ingest refused (a binary, a file of no language) stays out until its bytes change — and
+    the indexed paths `in_scope` excludes (`dropped`), which are judged gone: the entry's
+    rules, not the row, say what its namespace holds, so a row an earlier build wrote under
+    a wider profile does not keep its path settled. A refusal of a path the head no longer
+    holds, that has a row or that the scope excludes is `retired`; one of a path at another
+    blob waits for the backfill."""
     if diff_files is None:
         from server.code.app.index.gitrepo import diff_files as _df
 
@@ -171,13 +177,18 @@ async def find_stale_paths(
     if in_scope is not None:
         indexed = {p for p, _c, _b in rows3}
         res.indexed = indexed
-        refused = unindexable or {}
+        refused = refusals or {}
         res.missing = {
             p: b
             for p, b in sorted(tree.items())
             if p not in indexed and refused.get(p) != b and in_scope(p)
         }
         res.dropped = sorted(p for p in indexed if not in_scope(p))
+        if res.tree_ok:
+            # A refusal of a path at head under another blob waits for the backfill.
+            res.retired = {
+                p: b for p, b in refused.items() if p not in tree or p in indexed or not in_scope(p)
+            }
     # -- diff walk for the rest (rows without a blob, or a head the mirror could not list)
     groups: dict[str, set[str]] = defaultdict(set)
     for path, commit, blob in rows3:
@@ -214,49 +225,6 @@ async def find_stale_paths(
     return res
 
 
-async def drain_dependents_pending(
-    repo: Any,
-    cfg: Any,
-    head: str,
-    *,
-    budget: int,
-    embedding_model: str,
-    ingest_file: Any = None,
-    show_file: Any = None,
-    stop_after: float | None = None,
-) -> Any:
-    """Re-extract up to `budget` paths a commit's dependents cap left in
-    code_index_state `dependents_pending`, at `head` and edges-only, before the
-    stale-path heal spends the rest of the budget. Never touches the git_head watermark."""
-    if ingest_file is None:
-        from server.code.app.index.ingest import ingest_file as _if
-
-        ingest_file = _if
-    if show_file is None:
-        from server.code.app.index.gitrepo import show_file as _sf
-
-        show_file = _sf
-    from server.code.app.index.denylist import load_denylist
-    from server.code.app.index.dependents import drain_pending
-
-    async def rules() -> Any:
-        return await load_denylist(cfg, head, show_file)
-
-    return await drain_pending(
-        repo,
-        cfg.org,
-        cfg.namespace,
-        head=head,
-        git_dir=cfg.git_dir,
-        budget=budget,
-        show_file=show_file,
-        ingest_file=ingest_file,
-        embedding_model=embedding_model,
-        load_rules=rules,
-        stop_after=stop_after,
-    )
-
-
 async def resolve_heal_dependents(
     repo: Any,
     cfg: Any,
@@ -266,14 +234,16 @@ async def resolve_heal_dependents(
     result: CodeIngestResult,
     stop_after: float | None = None,
     reraise: bool = False,
+    at_head: bool = False,
 ) -> DependentsResult | None:
     """The files a heal re-ingested, backfilled or tombstoned at `head` (their `stats`)
     change the name table as a commit's files do, so the untouched files whose edges or
     declined sites name what they added, removed or retired are re-resolved the same way
     (`pass_commit.resolve_dependents`): the per-commit caps, the overflow queued in
-    `dependents_pending` for the next reconcile to drain. None when nothing ran; with
-    `reraise`, a failed step raises once it is recorded. A failure reading what the step
-    needs (the denylist, the embedder) is recorded the same way."""
+    `dependents_pending` for the next pass's drain. None when nothing ran; with `reraise`, a
+    failed step raises once it is recorded. A failure reading what the step needs (the
+    denylist, the embedder) is recorded the same way. With `at_head`, `head` is the branch
+    head the heal wrote at, past which no row was written."""
     if not stats:
         return None
     from server.code.app.index import gitrepo
@@ -306,6 +276,7 @@ async def resolve_heal_dependents(
         result=result,
         stop_after=stop_after,
         reraise=reraise,
+        at_head=at_head,
     )
 
 
@@ -364,13 +335,16 @@ async def resolve_owed_dependents(
     result: CodeIngestResult,
     stop_after: float | None = None,
     reraise: bool = False,
+    at_head: bool = False,
 ) -> DependentsResult | None:
-    """The dependents step over the files a reconcile changed, from `owed`: each
-    path's `symbol_keys` as the reconcile recorded them (`dependents.OWED_KEY`) before
-    writing the path. The delta is what the rows say changed since, so the record, not
-    memory, carries the work: its paths are cleared once the step has run, and a
-    reconcile that died after its writes, or whose step failed, leaves them for the next
-    one. With `reraise`, a failed step raises once it is recorded."""
+    """The dependents step over the files a reconcile changed, from `owed`: each path's
+    `symbol_keys` as the reconcile recorded them (`dependents.OWED_KEY`) before writing the
+    path. The delta is what the rows say changed since, so the record, not memory, carries
+    the work: its paths are cleared once the step has run, and a reconcile that died after
+    its writes, or whose step failed, leaves them for the next one. With `reraise`, a failed
+    step raises once it is recorded. With `at_head`, `head` is the branch head the reconcile
+    healed at; a record an earlier step left runs at its own revision, which may be behind
+    rows a later heal wrote."""
     if not owed:
         return None
     from server.code.app.index.dependents import settle_owed
@@ -385,6 +359,7 @@ async def resolve_owed_dependents(
             result=result,
             stop_after=stop_after,
             reraise=True,
+            at_head=at_head,
         )
     except Exception:  # recorded in result.errors; the record stays
         if reraise:
@@ -445,11 +420,17 @@ class HealResult:
     attempted: int = 0
     partial: bool = False
     rounds: int = 0
+    # Rounds whose writes were dropped (`RoundReads.unwritten`), each one of `errors` too,
+    # and the first failed INSERT's `caller_text` (`RoundReads.dropped`; empty when only a
+    # cancelled flush lost rows).
+    lost_rounds: int = 0
+    lost_error: str = ""
     # Per-file resolution reads the rounds answered from memory / sent on.
     read_hits: int = 0
     read_misses: int = 0
     # Paths ingest took on and indexed nothing for (absent at head, refused by the
-    # denylist or its content rules, or no parser claims them).
+    # denylist or its content rules, or no parser claims them), none of a round whose writes
+    # were dropped.
     skipped_paths: list[str] = field(default_factory=list)
     # Paths no ingest call ran for because show_file had no bytes at head: the other
     # `skipped_paths` producer, counted in neither `files` nor `errors`.
@@ -499,6 +480,7 @@ async def heal(
     live_hashes: Mapping[str, str] | None = None,
     stop_after: float | None = None,
     round_files: int | None = None,
+    before_write: Callable[[list[str]], Awaitable[None]] | None = None,
 ) -> HealResult:
     """Re-ingest `paths` at `head` — the repair half. Never touches the
     git_head watermark: a targeted repair proves nothing about the rest.
@@ -515,6 +497,10 @@ async def heal(
     result says how many paths were attempted and that it is partial — the caller's
     cursor advances by `attempted`. A held model call or file-row write (`INGEST_HOLDS`)
     raises instead, its round's peers cancelled, so the caller's cursor stays.
+
+    `before_write` is awaited with each round's paths, before their blobs are read: an
+    indexed file rewrites its symbols, and a refused file (an oversize one included, as its
+    blob is read) or one read as no language may retire those of its earlier content.
 
     Once a file's rows may have been written, the heal records `name_table` on its way
     out, when it raises too, so every caller (the server's reconcile and re-chunk, and
@@ -549,6 +535,7 @@ async def heal(
                 live_hashes=live_hashes,
                 stop_after=stop_after,
                 round_files=round_files,
+                before_write=before_write,
             )
     except BaseException:
         if started or out.files or out.errors:
@@ -599,6 +586,7 @@ async def _heal_rounds(
     live_hashes: Mapping[str, str] | None = None,
     stop_after: float | None = None,
     round_files: int | None = None,
+    before_write: Callable[[list[str]], Awaitable[None]] | None = None,
 ) -> None:
     """The heal's rounds, counted into `out` (see `heal`)."""
     if show_file is None:
@@ -671,6 +659,8 @@ async def _heal_rounds(
             break
         out.rounds += 1
         out.attempted += len(batch)
+        if before_write is not None:
+            await before_write(batch)
         found = dict(await gather_or_cancel(*(_source(p) for p in batch)))
         sources = {p: src for p, src in found.items() if src is not None}
         no_source = [p for p in batch if p not in sources and p not in oversize]
@@ -679,15 +669,30 @@ async def _heal_rounds(
         out.no_source_paths.extend(no_source)
         async with RoundReads(repo, cfg.org, cfg.namespace) as reads:
             if size > 0:
-                await reads.prefetch(sources, denylist, embedding_model=embedder.model_name)
+                await reads.prefetch(
+                    sources,
+                    denylist,
+                    embedding_model=embedder.model_name,
+                    edge_stage=stages is None or "edge" in stages,
+                )
             # A held file ends the heal, its peers cancelled before the reads close.
             await gather_or_cancel(*(_one(reads, p, sources[p]) for p in batch if p in sources))
-        _count_round_reads(out, head, reads)
+        _close_round(out, head, reads, batch)
 
 
-def _count_round_reads(out: HealResult, head: str, reads: Any) -> None:
+def _close_round(out: HealResult, head: str, reads: RoundReads, batch: list[str]) -> None:
     if reads.unwritten:
         out.errors += 1
+        out.lost_rounds += 1
+        if reads.dropped is not None:
+            out.lost_error = out.lost_error or caller_text(reads.dropped)
+        # No file row of the round lands behind the lost write (`RoundReads.flush`), so a
+        # path whose rows were dropped keeps the file row it had: the next measure sends
+        # it again, or the re-chunk walk heals the batch again (`_rechunk_batch`). A
+        # refused file's retire may be among those rows, so none of the round's paths is
+        # recorded as refused (`backfill_missing`).
+        cut = set(batch)
+        out.skipped_paths = [p for p in out.skipped_paths if p not in cut]
         logger.warning(
             "reconcile heal: writes left unwritten at %s: %s", head[:12], reads.unwritten
         )
@@ -705,20 +710,28 @@ async def backfill_missing(
     embedder: Any,
     stop_after: float | None = None,
     heal_fn: Any = None,
+    before_write: Callable[[list[str]], Awaitable[None]] | None = None,
 ) -> tuple[HealResult | None, dict[str, str]]:
-    """Ingest up to `limit` of the `missing` paths at `head` through `heal`, and
-    return (the heal, {path: blob} of the attempted paths ingest indexed nothing for).
-    The caller keeps that map so the next measure leaves those files out until their
-    bytes change, instead of re-reading a binary every interval."""
+    """Ingest up to `limit` of the `missing` paths at `head` through `heal`, and return (the
+    heal, {path: blob} of the attempted paths ingest indexed nothing for). The caller
+    records them in `code_ingest_refusals` so the next measure leaves those files out until
+    their bytes change, instead of re-reading a binary every interval. `before_write` is
+    passed to `heal`."""
     paths = list(missing)[: max(0, limit)]
     if not paths:
         return None, {}
     healed = await (heal_fn or heal)(
-        repo, cfg, head, paths, embedder=embedder, stop_after=stop_after
+        repo,
+        cfg,
+        head,
+        paths,
+        embedder=embedder,
+        stop_after=stop_after,
+        before_write=before_write,
     )
     tried = set(paths[: healed.attempted])
     # A path whose blob read answered missing is not a refusal: git lists it and its bytes
-    # are not there, so it stays owed (`blob_missing`) and the cache never records it.
+    # are not there, so it stays owed (`blob_missing`) and is never recorded as a refusal.
     unread = set(healed.no_source_paths)
     refused = {p: missing[p] for p in healed.skipped_paths if p in tried and p not in unread}
     return healed, refused

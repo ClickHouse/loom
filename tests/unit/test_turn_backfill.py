@@ -711,9 +711,9 @@ def test_a_maps_participants_are_stamped_after_the_suppression_and_before_the_in
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The backfill holds its source, so it stamps each participant's person identity in
-    the registration's scope, from the participant's verified email alone. Cy, a silent
-    attendee a speaker erasure keeps out, is gone from the stored map and never reaches
-    identification."""
+    the registration's scope (its identity stream is on), from the participant's verified
+    email alone. Cy, a silent attendee a speaker erasure keeps out, is gone from the
+    stored map and never reaches identification."""
     from server.erasure.app import speaker_entries
     from server.knowledge.app import identity_stream
     from server.memory.app import person_identity
@@ -742,7 +742,7 @@ def test_a_maps_participants_are_stamped_after_the_suppression_and_before_the_in
     monkeypatch.setattr(speaker_entries, "active_entries", active_entries)
     monkeypatch.setattr(speaker_entries, "entry_ids", entry_ids)
     monkeypatch.setattr(person_identity, "identify", identify)
-    world.sources = [_zoom_src()]
+    world.sources = [_zoom_src(identity_stream=True)]
     world.zoom.scopes["zoom.us"] = f"{ZOOM_SCOPES} {PARTICIPANTS_SCOPE}"
     doc = world.zoom_doc("r000")
     world.zoom.participants["r000"] = [

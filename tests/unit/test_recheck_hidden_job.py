@@ -12,6 +12,7 @@ counted under another outcome than the state it left its job in."""
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 import pytest
@@ -257,6 +258,97 @@ def test_each_run_is_counted_by_how_it_ended(
     monkeypatch.setattr(chunk_writes, "copy_revision", copy)
     assert _run(world, job_id) == "ready"
     assert counted == ["retried", "reflagged"]
+
+
+def _gone_after_its_copy(w: World, monkeypatch: pytest.MonkeyPatch, job_id: str) -> list[int]:
+    """The job's row is deleted once its recheck copied the chunks: the version of each
+    copy made."""
+    copy = chunk_writes.copy_revision
+    copied: list[int] = []
+
+    async def copy_then_the_job_goes(*a: Any, **k: Any) -> bool:
+        landed = await copy(*a, **k)
+        copied.append(k["to_version"])
+        w.jobs[:] = [j for j in w.jobs if j["ingestion_id"] != job_id]
+        return landed
+
+    monkeypatch.setattr(chunk_writes, "copy_revision", copy_then_the_job_goes)
+    return copied
+
+
+def test_a_recheck_whose_job_row_is_gone_deletes_the_chunk_version_it_copied(
+    world: World,  # noqa: F811
+    copies: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recheck whose job's row is deleted after its copy deletes the chunk version it
+    copied, its own clock stamp: the published version stays whole and nothing is
+    retired."""
+    before = _written_unchecked(world, HIDDEN_PAGE)
+    stored = len(world.chunks)
+    job_id = _recheck(world)
+    copied = _gone_after_its_copy(world, monkeypatch, job_id)
+    assert _run(world, job_id) is None
+
+    [version] = copied
+    assert version > before["version"] + 1 and world.deleted == [(URI, version)]
+    # the copied version is gone, the published one is whole, and nothing is retired
+    assert len(world.chunks) == stored
+    assert {c["doc_version"] for c in world.chunks} == {before["version"]}
+    assert world.retired == [] and len(world.documents) == 1
+
+
+def test_a_recheck_whose_job_row_is_gone_leaves_a_copy_numbered_one_past_the_live_row(
+    world: World,  # noqa: F811
+    copies: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The live row carries a version ahead of this host's clock, so the recheck numbers
+    its copy one past it, a number another writer that read the same row takes too: once
+    its job's row is gone the recheck deletes nothing and the copy stays as stored."""
+    before = _written_unchecked(world, HIDDEN_PAGE)
+    ahead = time.time_ns() + 10**12  # written by a host 1000 s ahead
+    before["version"] = ahead
+    for c in world.chunks:
+        c["doc_version"] = ahead
+    stored = len(world.chunks)
+    job_id = _recheck(world)
+    copied = _gone_after_its_copy(world, monkeypatch, job_id)
+    assert _run(world, job_id) is None
+
+    assert copied == [ahead + 1] and world.deleted == [] and world.retired == []
+    assert [c["doc_version"] for c in world.chunks].count(ahead + 1) == stored
+    assert len(world.documents) == 1
+
+
+def test_a_recheck_an_unfinished_erasure_holds_back_deletes_its_copy(
+    world: World,  # noqa: F811
+    copies: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a recheck whose row an unfinished erasure of the namespace held back
+    leaves the chunk version it copied, or waits as for an insert that may yet land: the
+    refusal is raised before the row is sent, so the copy is deleted, the published
+    version stays whole and the job retries."""
+    from server.core.errors import ErasureUnfinished
+
+    resets: list[tuple[str, str]] = []
+
+    async def reset(org: str, ns: str) -> None:
+        resets.append((org, ns))
+
+    monkeypatch.setattr(chunk_writes, "reset_after_erasure", reset)
+    before = _written_unchecked(world, HIDDEN_PAGE)
+    stored = len(world.chunks)
+    job_id = _recheck(world)
+    world.fail_document = ErasureUnfinished("held", whole_namespace=True)
+    assert _run(world, job_id) == "pending" and world.left_to_expire == 0
+    [(uri, version)] = world.deleted
+    assert uri == URI and version > before["version"]
+    assert len(world.chunks) == stored
+    assert {c["doc_version"] for c in world.chunks} == {before["version"]}
+    assert len(world.documents) == 1 and resets == [("o", "ns")]
+    assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
 
 
 @pytest.mark.parametrize(

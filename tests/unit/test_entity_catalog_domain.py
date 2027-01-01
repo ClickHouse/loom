@@ -296,7 +296,8 @@ def _leg(
         # Short of the run's row bound with more upstream: a mapped operation's own max_rows.
         (_leg("searched", exact=False), "operation_cap"),
         (_leg("searched", table=False), "failed"),
-        (_leg("partial"), "row_cap"),
+        # cut at the engine's own bound, short of the run's
+        (_leg("partial"), "operation_cap"),
         (_leg("cut_off", reason="bytes"), "too_large"),
         (_leg("cut_off", reason="deadline"), "timeout"),
         (_leg("cut_off", reason="series"), "operation_cap"),

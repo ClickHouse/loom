@@ -1,9 +1,10 @@
-// Thin fetch wrapper. In proxy mode, an upstream reverse proxy adds
-// Authorization on every request; in paste mode, we use the token from
-// localStorage.
+// The proxy supplies Authorization in proxy mode. Otherwise the page reads its own session.
 
+import { KEY_TOKEN, KEY_SESSION, KEY_REFRESH, KEY_SIGNED_OUT, DASHBOARD_CLIENT } from "./lib/sessionKeys";
+export { signedOut } from "./lib/sessionKeys";
+import { version } from "../package.json";
 import { noteCallEnd, noteCallStart } from "./lib/vitalsCounter";
-import { claimsFromToken } from "./lib/boot";
+import { claimsFromToken, tokenPayload } from "./lib/boot";
 import { ApiError, apiErrorFromResponse } from "./lib/errors";
 import { DECLARATION, observe } from "./lib/sessionProtection";
 import { wait } from "./lib/wait";
@@ -12,11 +13,11 @@ export { ApiError } from "./lib/errors";
 import type { CodeRepoSummary } from "./api/code";
 import type { KindState } from "./api/kinds";
 import type { ReadCoverage } from "./api/knowledge";
+import type { LabelView } from "./api/labels";
 import type { NamesReplaced } from "./api/namesReplaced";
 import type { UpstreamChange } from "./api/upstream";
 
 const PROXY_MODE: boolean = !!window.__LOOM_PROXY_AUTH;
-const KEY_TOKEN = "loom_token_v1";
 const KEY_NAMESPACE = "loom_namespace_v1";
 
 export function getSavedNamespace(): string | null {
@@ -94,36 +95,91 @@ export function authOffWhoami(): WhoAmI {
   };
 }
 
+// Pages using proxy or single-user auth need no session storage code.
+let vault: typeof import("./lib/sessionVault") | undefined;
+async function sessionVault() {
+  return (vault ??= await import("./lib/sessionVault"));
+}
+
 function token(): string | null {
   if (PROXY_MODE) return null;
-  return localStorage.getItem(KEY_TOKEN);
+  return vault?.current()?.access ?? localStorage.getItem(KEY_TOKEN);
 }
 
 export function authHeader(t: string | null = token()): Record<string, string> {
-  if (PROXY_MODE) return {};
-  return t ? { Authorization: `Bearer ${t}` } : {};
+  return !PROXY_MODE && t ? { Authorization: `Bearer ${t}` } : {};
 }
 
-export function setToken(jwt: string): void {
-  // Strip all whitespace before persisting — a pasted JWT can carry
-  // internal newlines/spaces that make the Authorization header invalid.
-  const cleaned = jwt.replace(/\s+/g, "");
-  localStorage.removeItem(KEY_SIGNED_OUT);
-  localStorage.setItem(KEY_TOKEN, cleaned);
+export function setToken(jwt: string): Promise<boolean> {
+  return setSession(jwt, null);
 }
 
-// Set by a sign-out in this browser and cleared by the next sign-in: until then, a tab that
-// loses the token or reloads goes to a plain sign-in, not "your session ended", whose SSO
-// gate would sign the person back in.
-const KEY_SIGNED_OUT = "loom_signed_out_v1";
+export async function setSession(access: string, refresh: string | null | undefined): Promise<boolean> {
+  return (await sessionVault()).setSession(access, refresh);
+}
 
-/** Whether the person signed out in this browser (in any tab) and has not signed in since. */
-export function signedOut(): boolean {
-  return localStorage.getItem(KEY_SIGNED_OUT) !== null;
+export async function restoreSession(): Promise<void> {
+  if (!PROXY_MODE) await (await sessionVault()).restoreSession();
+}
+
+function refreshFor(t: string | null): string | null {
+  return vault?.refreshFor(t) ?? null;
 }
 
 export function clearToken(): void {
-  localStorage.removeItem(KEY_TOKEN);
+  if (vault) vault.clearToken();
+  else {
+    localStorage.removeItem(KEY_TOKEN);
+    localStorage.removeItem(KEY_REFRESH);
+  }
+}
+
+// The refresh this tab has in flight: every call that needs one waits for it.
+let refreshing: Promise<Refreshed> | null = null;
+
+/** What a refresh of the stored session came to: `fresh`, a fresh token is stored, by this
+ *  tab or another; `ended`, the server refused its refresh token, or none is held;
+ *  `unanswered`, no answer said either (the server or the network away), and the refresh
+ *  token stays for the next try. */
+export type Refreshed = "fresh" | "ended" | "unanswered";
+
+/** Whether `t` has less than a quarter of its lifetime left, or none. */
+function nearItsEnd(t: string): boolean {
+  const { iat, exp } = tokenPayload(t) ?? {};
+  return (
+    typeof iat === "number" &&
+    typeof exp === "number" &&
+    exp - (Date.now() + (vault?.clockSkewMs ?? 0)) / 1000 < (exp - iat) / 4
+  );
+}
+
+/** The stored access token when a refresh token is held beside it and the token nears its
+ *  end; null when it needs no refresh. */
+function dueForRefresh(): string | null {
+  const t = token();
+  return t && refreshFor(t) && nearItsEnd(t) ? t : null;
+}
+
+/** Replace `stale`, the stored access token of a password sign-in's session, with the next
+ *  one its refresh token gets: one refresh at a time in this tab, and one tab at a time in
+ *  this browser (`lib/sessionRefresh`), since a refresh token spent twice ends its session.
+ *  A refusal drops the refresh token. */
+export function refreshSession(stale: string): Promise<Refreshed> {
+  refreshing ??= import("./lib/sessionRefresh")
+    .then((m) =>
+      m.oneTabAtATime(KEY_REFRESH, async () => (await sessionVault()).refreshOnce(stale, m.exchange, boundedSignal())),
+    )
+    .catch((): Refreshed => "unanswered")
+    .finally(() => {
+      refreshing = null;
+    });
+  return refreshing;
+}
+
+/** The error of a call whose refused token's refresh no one answered: the session may well
+ *  live, so it reads as the server being away, which a retry asks again. */
+function refreshUnanswered(): ApiError {
+  return new ApiError({ status: 503, code: "AUTH_UNAVAILABLE" });
 }
 
 /** Call `fn` with each token another tab of this origin stores (a sign-in there), or null
@@ -131,11 +187,9 @@ export function clearToken(): void {
  *  stops listening. */
 export function onTokenStored(fn: (token: string | null, before: string | null) => void): () => void {
   const listener = (e: StorageEvent) => {
-    // A browser fires it only on a change. A sign-out elsewhere counts even when this tab's
-    // token was already gone (its own removal, when there was one, follows as a token
-    // event), and so does a clear of the whole storage (no key), which drops the token.
-    if (e.key === KEY_TOKEN || e.key === null || (e.key === KEY_SIGNED_OUT && !!e.newValue && !token()))
-      fn(token(), e.oldValue);
+    if (e.key && e.key !== KEY_SESSION && e.key !== KEY_TOKEN && e.key !== KEY_SIGNED_OUT) return;
+    if (vault) vault.storageChanged(e, fn);
+    else void sessionVault().then((m) => m.storageChanged(e, fn));
   };
   window.addEventListener("storage", listener);
   return () => window.removeEventListener("storage", listener);
@@ -172,7 +226,9 @@ export function forgetToken(): void {
 }
 
 /** Sign out: forget the stored token here at once, and end its session on the server
- *  when it belongs to one (the dashboard's SSO token, or a `loom login` token pasted in).
+ *  when it belongs to one (the dashboard's sign-in, or a `loom login` token pasted in): a
+ *  password sign-in's through its refresh token, which still ends the session after the
+ *  access token ran out, any other through its access token.
  *  The revocation is sent without waiting for it: `keepalive` lets it finish across the
  *  page reload that follows, and it gives up after a few seconds. A token with no
  *  sign-in session (a minted one, maybe a CI job's too) is only forgotten here. Returns
@@ -180,13 +236,15 @@ export function forgetToken(): void {
  *  moment ago): it is not this page's to end, and the reload that follows opens their page. */
 export function signOut(): boolean {
   const t = token();
-  if (!ownsToken(t)) return false;
+  if ((!t && hasToken()) || !ownsToken(t)) return false;
+  const refresh = refreshFor(t);
   forgetToken();
-  if (!t || !claimsFromToken(t)?.session) return true;
+  const ending = refresh ?? (t && claimsFromToken(t)?.session ? t : null);
+  if (!ending) return true;
   fetch("/oauth/revoke", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ token: t, client_id: "loom-dashboard" }),
+    body: new URLSearchParams({ token: ending, client_id: DASHBOARD_CLIENT }),
     keepalive: true,
     signal: AbortSignal.timeout(5000),
   }).catch(() => {
@@ -199,7 +257,9 @@ export function signOut(): boolean {
 // skip painting the login gate before whoami resolves (otherwise a refresh flashes
 // TokenGate, then snaps back to the app).
 export function hasToken(): boolean {
-  return typeof localStorage !== "undefined" && !!localStorage.getItem(KEY_TOKEN);
+  if (typeof localStorage === "undefined") return false;
+  const record = localStorage.getItem(KEY_SESSION);
+  return !!localStorage.getItem(KEY_TOKEN) || (!!record && (!record.startsWith("tab:") || !!vault?.current()));
 }
 
 /** The stored token itself, for boot to read its own claims; null in proxy mode or when
@@ -236,19 +296,26 @@ export interface WhoAmI {
   /** Where a call that names no namespace saves, when the token records one. */
   saves_to?: string;
   /** The server admits the token in its own org past the namespaces its claim names and its
-   *  grants: an org or platform admin's reach, or a `*` claim (`readsOrg`); absent from an
-   *  older replica. */
+   *  grants: an org admin's reach, or a `*` claim (`readsOrg`); absent from an older
+   *  replica. */
   reads_org?: boolean;
   /** Whether the caller can keep a note private to them (`setMemory`'s `private`), and if not,
    *  why and what to do; `fix` holds commands in backticks. Absent from an older replica. */
   private_notes?: { available: boolean; why: string; fix: string } | null;
+  /** The caller has labelled outputs to review: it holds the declassify role of a namespace
+   *  a label names, or answers for a target that holds derived rows or asks for review.
+   *  Absent from an older replica, which reads as false. */
+  declassifies?: boolean;
+  /** The open publication requests naming the caller as one who could publish a kept row, at
+   *  most 100. Absent from an older replica, which reads as 0. */
+  publication_requests?: number;
   kid?: string;
   exp?: number;
   iat?: number;
 }
 
 /** Only an omitted token asks about the stored account. A link's token is checked before storage. */
-export async function whoami(asToken?: string | null): Promise<WhoAmI> {
+export async function whoami(asToken?: string | null, refreshed = false): Promise<WhoAmI> {
   const headers = { ...DECLARATION, ...authHeader(asToken) };
   const r = await fetch("/v1/whoami", { headers, signal: boundedSignal() });
   // A refused token answers 200 with authenticated=false. Anything else not ok (a replica
@@ -256,7 +323,15 @@ export async function whoami(asToken?: string | null): Promise<WhoAmI> {
   // Behind a proxy a refusal is the proxy's own 401 or 403: signed out, as before.
   if (PROXY_MODE && (r.status === 401 || r.status === 403)) return { authenticated: false };
   if (!r.ok) throw await apiErrorFromResponse(r);
-  return readJson(r);
+  const w = await readJson<WhoAmI>(r);
+  // The stored token of a password session, refused (it ran out while the browser was away):
+  // whoami asks again about the token its refresh gets, and a refresh no one answered says
+  // nothing of the session, which whoami's callers keep.
+  const asked = asToken === undefined ? token() : asToken;
+  if (w.authenticated || refreshed || !asked || asked !== token() || !refreshFor(asked)) return w;
+  const got = await refreshSession(asked);
+  if (got === "unanswered") throw refreshUnanswered();
+  return got === "fresh" ? whoami(token(), true) : w;
 }
 
 /** `undecided`: an idea put forward in a session and never decided, which session start,
@@ -295,6 +370,10 @@ export interface MemoryListEntry extends FactScopeFields {
   tombstoned_at?: string | null;
   /** Its expiry has passed and its deletion is not written yet: no read serves it. */
   expired?: boolean;
+  /** A deleted row whose text is refused, so no restore brings it back: only on a list of
+   *  deleted rows, for someone with the role a restore needs. Absent says nothing: a server
+   *  a release behind sends none, and neither does a row the list did not check. */
+  restore_refused?: boolean;
   pinned: boolean;
   tags: string[];
   // Writer identity, so cross-agent list views can re-issue memory.get
@@ -347,6 +426,9 @@ export interface MemoryListEntry extends FactScopeFields {
   /** The worst state of the code this memory is linked to; absent when it has none the
    *  caller may read, when the links could not be read, and on a list of another time. */
   code_state?: string;
+  /** Who else the row is hidden from; absent from an unlabelled row and from a server a
+   *  release behind. */
+  label?: LabelView;
 }
 
 /** One repository's instruction-file state of a memory: `present` while a line on its
@@ -409,9 +491,10 @@ export interface MemoryListResponse {
   total: number;
   // Of `total`, how many were created since UTC midnight today.
   today: number;
-  // The namespace's newest memory version; send it back as `known_version` and an
-  // unchanged namespace answers `unchanged: true` with no rows, total or today. A decimal
-  // string: the value is above 2^53, which a JS number would round.
+  // The newest memory version among the rows of the namespace and of its derived shadow
+  // the caller may read; send it back as `known_version` and, while it stands, the answer
+  // is `unchanged: true` with no rows, total or today. A decimal string: the value is
+  // above 2^53, which a JS number would round.
   namespace_version?: string;
   unchanged?: boolean;
   // Inputs this server does not know (a release behind), named rather than refused.
@@ -581,11 +664,16 @@ const REQUEST_TIMEOUT_MS = 60_000;
 /** The bound for a call that runs a whole erasure, clear or consolidation inside it, or
  *  waits out publishers there: up to the shipped proxy's 600 s read timeout. */
 export const LONG_CALL_MS = 10 * 60_000;
-/** The long bound, which the caller's own signal can still cancel sooner. */
-export function longSignal(signal?: AbortSignal): AbortSignal {
-  const bound = AbortSignal.timeout(LONG_CALL_MS);
+/** A call that aborts after `ms`, or sooner when the caller's own signal does. */
+function withBound(ms: number, signal?: AbortSignal): AbortSignal {
+  const bound = AbortSignal.timeout(ms);
   return signal ? AbortSignal.any([signal, bound]) : bound;
 }
+/** The long bound, which the caller's own signal can still cancel sooner. */
+export const longSignal = (signal?: AbortSignal): AbortSignal => withBound(LONG_CALL_MS, signal);
+/** The caller's signal and the 60 s bound, which `boundedSignal` drops: a read its view
+ *  can cancel must still end on its own. */
+export const withRequestBound = (signal?: AbortSignal): AbortSignal => withBound(REQUEST_TIMEOUT_MS, signal);
 export function boundedSignal(signal?: AbortSignal): AbortSignal | undefined {
   if (signal) return signal;
   try {
@@ -597,6 +685,10 @@ export function boundedSignal(signal?: AbortSignal): AbortSignal | undefined {
   }
 }
 
+/** The dashboard's build, which the server reads to serve each read the defaults of the
+ *  release it was built for (`server/core/client_build.py`). It carries the server's version. */
+const BUILD_HEADERS: Readonly<Record<string, string>> = { "X-Loom-SDK": `loom-dashboard/${version}` };
+
 /** The dashboard's consumer: usage reports leave out a person's reads through it
  *  (`namespace.audit` and `namespace.summary` still count a change the person makes). */
 export const UI_CONSUMER = "loom-ui";
@@ -605,10 +697,51 @@ export const UI_CONSUMER = "loom-ui";
 // (`/v1/admin/...`, `/v1/me/...`) have their own bodies, and some refuse an unknown field.
 const OP_PATH = /^\/v1\/[^/]+$/;
 
+/** The bulk and recall reads, and the reads an earlier client made on its own that can
+ *  serve a labelled row: with no `include_per_item` they serve a person less than their
+ *  access admits, so the dashboard asks for all of it. No collection limit binds a
+ *  dashboard session.
+ *  `namespace.snapshot` is left out: a download keeps no per-item content.
+ *  `tests/unit/test_per_item_scope.py` holds this equal to the server's census. */
+export const PER_ITEM_READS: ReadonlySet<string> = new Set([
+  "code.bisect_candidates",
+  "code.callees",
+  "code.callers",
+  "code.edit_context",
+  "code.enclosing",
+  "code.grep",
+  "code.impact",
+  "code.outline",
+  "code.read",
+  "code.search",
+  "code.symbol",
+  "context.pack",
+  "conversation.get",
+  "conversation.threads",
+  "knowledge.get",
+  "knowledge.list",
+  "knowledge.search",
+  "memory.bulk_get",
+  "memory.export_evidence",
+  "memory.for_file",
+  "memory.get",
+  "memory.keys",
+  "memory.list",
+  "memory.proposals",
+  "memory.search",
+  "memory.user_corrections.list",
+  "namespace.validate",
+  "session.brief_get",
+  "session.brief_list",
+  "tracker.duplicate_check",
+]);
+
 function asDashboardCall(path: string, body: unknown): unknown {
   if (!OP_PATH.test(path) || body === null || typeof body !== "object" || Array.isArray(body)) return body;
-  // A body's own `consumer` is kept: some ops take it as an input (a cost summary's filter).
-  return { consumer: UI_CONSUMER, ...(body as Record<string, unknown>) };
+  // A body's own `consumer` and `include_per_item` are kept: some ops take `consumer` as an
+  // input (a cost summary's filter).
+  const perItem = PER_ITEM_READS.has(path.slice("/v1/".length)) ? { include_per_item: true } : {};
+  return { consumer: UI_CONSUMER, ...perItem, ...(body as Record<string, unknown>) };
 }
 
 /** The one request path every authenticated call rides: the inflight counter, the view's
@@ -657,8 +790,13 @@ async function send(
   signal: AbortSignal | undefined,
   retried: boolean,
   headers: Record<string, string>,
-  keepalive = false,
+  keepalive: boolean,
 ): Promise<Response> {
+  // Awaited only when due: any other call reaches fetch with no await before it. A call sent
+  // as the page goes away waits for nothing: the refresh's answer would be lost with it.
+  if (!keepalive && !PROXY_MODE && !token() && hasToken()) await restoreSession();
+  const due = keepalive ? null : dueForRefresh();
+  if (due) await refreshSession(due);
   const sent = token();
   // Another tab may have stored another person's token a moment ago, before this one heard
   // of it (and reloads): this page's call never carries it.
@@ -668,42 +806,51 @@ async function send(
     err.sessionEnded = true;
     throw err;
   }
+  // Send the token whose owner we checked. Another tab can change storage before fetch.
+  const auth = authHeader(sent);
   // A file goes as its bytes (`knowledge.upload`); any other body is the op's JSON.
   const raw = body instanceof Blob;
-  const r = await fetch(
-    path,
-    method === "POST"
-      ? {
-          method,
-          headers: {
-            "Content-Type": raw ? "application/octet-stream" : "application/json",
-            ...headers,
-            ...DECLARATION,
-            ...authHeader(),
-          },
-          body: raw ? body : JSON.stringify(asDashboardCall(path, body)),
-          signal: boundedSignal(signal),
-          ...(keepalive ? { keepalive } : {}),
-        }
-      : { method, headers: { ...headers, ...DECLARATION, ...authHeader() }, signal: boundedSignal(signal) },
-  );
-  if (r.status === 401 && sent) {
-    // The first refusal of the stored token ends the session, before any await, so
-    // concurrent ones end it once.
-    const ending = sent === token();
+  const posting = method === "POST";
+  const r = await fetch(path, {
+    method,
+    headers: {
+      ...(posting ? { "Content-Type": raw ? "application/octet-stream" : "application/json" } : {}),
+      ...headers,
+      ...BUILD_HEADERS,
+      ...DECLARATION,
+      ...auth,
+    },
+    ...(posting
+      ? { body: raw ? body : JSON.stringify(asDashboardCall(path, body)), ...(keepalive ? { keepalive } : {}) }
+      : {}),
+    signal: boundedSignal(signal),
+  });
+  if (r.ok) return r;
+  const refused = r.status === 401 && Object.hasOwn(auth, "Authorization");
+  if (refused) {
+    // A password session's token refused (it ran out while the browser was away, or this
+    // browser's clock is behind the server's): its refresh token is asked once, and the call
+    // goes with the next token. A refresh no one answered ends nothing.
+    if (!retried && !keepalive && sent !== null && refreshFor(sent)) {
+      const got = await refreshSession(sent);
+      if (got === "fresh") return send(method, path, body, signal, true, headers, keepalive);
+      if (got === "unanswered") throw refreshUnanswered();
+    }
+    // The first refusal of the stored token ends the session, with no await between the
+    // check and the end, so concurrent ones end it once.
+    const current = token();
+    const ending = sent === current;
     if (ending) signInRejected?.();
     // A single-user install has no sign-in: the stale token is gone (this refusal or a
     // concurrent one dropped it), so the call goes again without it.
     if (isAuthDisabled() && !retried) return send(method, path, body, signal, true, headers, keepalive);
     // A call raced by another tab's sign-in is not sent again under a token this tab has
     // not checked: Retry sends it, and the error says so instead of "sign in again".
-    if (!ending && token() && ownsToken(token())) throw new ApiError({ status: 401, code: "SIGNED_IN_ELSEWHERE" });
-    const err = await apiErrorFromResponse(r);
-    err.sessionEnded = true;
-    throw err;
+    if (!ending && current && ownsToken(current)) throw new ApiError({ status: 401, code: "SIGNED_IN_ELSEWHERE" });
   }
-  if (!r.ok) throw await apiErrorFromResponse(r);
-  return r;
+  const err = await apiErrorFromResponse(r);
+  err.sessionEnded = refused;
+  throw err;
 }
 
 /** An ok answer's JSON body, its privacy flag observed before anything shows it. A body
@@ -746,21 +893,43 @@ export async function getJson<T>(path: string, opts: RequestOpts = {}): Promise<
   return readJson(await request("GET", path, undefined, opts.signal));
 }
 
-/** The namespace's memory total, and nothing else: `memory.list` with `count_only`, two
- *  cached counts and no page — asking for `limit 1` instead would cost the whole page
- *  statement. */
-export async function countMemories(id: Identity, opts: RequestOpts = {}): Promise<number> {
-  const r = await post<{ total?: number | null }>(
-    "/v1/memory.list",
-    { ...id, agent: "*", limit: 1, count_only: true },
-    opts.signal,
-  );
-  return r.total ?? 0;
+/** Where a decision came from: a meeting transcript, a chat thread or channel-day, an email
+ *  thread, an issue thread, any other document, or `decision.record` by an agent or a
+ *  person. */
+export type DecisionOrigin = "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
+
+/** How a decision's decision maker, owner or due date is known; the server sets it. */
+export type DecisionBasis = "stated" | "field" | "asserted" | "reviewed" | "self";
+
+/** Who decided, who carries the decision out and when it is due, as its record holds them,
+ *  each with its basis (`DecisionPeopleOut`); a field the record does not hold is absent. */
+export interface DecisionPeople {
+  decision_maker?: string;
+  decision_maker_basis?: DecisionBasis;
+  owner?: string;
+  owner_basis?: DecisionBasis;
+  /** The date the owner committed to, `YYYY-MM-DD`. */
+  due?: string;
+  due_basis?: DecisionBasis;
 }
 
-/** Where a decision came from: a meeting transcript, a Slack thread or channel-day, any
- *  other document, or `decision.record` by an agent or a person. */
-export type DecisionOrigin = "meeting" | "chat" | "document" | "recorded";
+/** A version of a confirmed decision a later statement made, waiting for a writer to accept
+ *  or decline it (`ProposedRevisionOut`). On a list that serves no words of the decision (its
+ *  sensitivity is high), each change's `current` and `proposed` and each quote's `text` are
+ *  ''. */
+export interface DecisionProposedRevision {
+  /** The id decision.review's accept and decline take. */
+  proposed_revision_id: string;
+  base_record_id: string;
+  said_at: string | null;
+  /** The decision changed after it was proposed: it can only be declined. Absent when false. */
+  stale?: boolean;
+  /** The document that stated it; `title` '' when the caller cannot read its namespace. */
+  source: { title: string; origin: DecisionOrigin; link: string };
+  quotes: DecisionQuote[];
+  /** The fields it changes, as display text, in a fixed order. */
+  changes: { field: string; current: string; proposed: string }[];
+}
 
 /** A mined decision's outcome quote as the document holds it, with the turn it was said in
  *  (`QuoteOut`). Offsets count from the start of the turn's own recording file. */
@@ -861,7 +1030,7 @@ export interface DecisionReview {
 
 /** The fields a decision row carries on a read by key or by id; absent on every other row
  *  and from a server a release behind. */
-export interface DecisionTrustFields {
+export interface DecisionTrustFields extends DecisionPeople {
   origin?: DecisionOrigin;
   confirmation?: DecisionConfirmation;
   /** The review records, oldest first, on a read with `include_reviews`. */
@@ -872,6 +1041,11 @@ export interface DecisionTrustFields {
   /** The document the decision was mined from was removed while a person kept the
    *  decision. */
   source_gone?: boolean;
+  /** One of its versions is being stated again from its remaining sources after a privacy
+   *  removal took the document its words came from: every review action is refused
+   *  (`rederiving`), and when that version is the current one it holds no text and its
+   *  quote is a remaining source's. */
+  rederiving?: boolean;
   /** On a read of one decision: the review actions (decision.review) the caller may take,
    *  absent from a server a release behind. */
   review_actions?: string[];
@@ -880,11 +1054,24 @@ export interface DecisionTrustFields {
   /** action -> the sentence a person reads for that refusal; the dashboard has none of
    *  its own. */
   review_refusal_text?: Record<string, string>;
-  /** One of the caller's verified emails is on the meeting's or Slack conversation's
-   *  participant list. */
+  /** One of the caller's verified emails is on the participant list of the item the
+   *  decision was mined from. */
   caller_participant?: boolean;
   /** The action of the caller's standing review: "confirm", "correct" or "" for none. */
   caller_review?: string;
+  /** On a read of one decision: what it waits for in the Review queue (`proposed_revision`,
+   *  `unconfirmed`, `people_lead`, `owner_inactive`, `owner_unadmitted`), the first the one
+   *  its row names; [] when nothing. Absent from a server a release behind. */
+  review_kinds?: string[];
+  /** On a read of one decision: its pending proposed revision, which accept takes beside
+   *  the read's `content_sha256`; absent when it holds none. */
+  proposed_revision?: DecisionProposedRevision | null;
+  /** How many of a mined decision's sources were folded past the lineage limit; absent at
+   *  0. */
+  lineage_folded?: number;
+  /** `per_item` for a decision read on its collection that only the people the list of the
+   *  item it came from admit read; absent for one every reader of the namespace reads. */
+  access?: string;
 }
 
 /** Wire shape returned by /v1/memory.get. `found=false` means the row
@@ -892,6 +1079,9 @@ export interface DecisionTrustFields {
 export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   found: boolean;
   memory_id?: string;
+  /** Who else the row is hidden from; absent from an unlabelled row and from a server a
+   *  release behind. */
+  label?: LabelView;
   value: unknown;
   memory_type: string | null;
   confidence: number | null;
@@ -940,6 +1130,9 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** Entity names on the row (memory.get returns them; the drill-down into the Graph
    *  starts from one). */
   entities?: string[];
+  /** Only with with_entity_types: the served type of each entity that has one. null when
+   *  the type read failed; absent from a server that does not read them. */
+  entity_types?: Record<string, string> | null;
   status?: string;
   /** For a `status='superseded'` row, the memory_id of the row it retired behind. */
   superseded_by?: string;
@@ -962,6 +1155,8 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
    *  hash-collapsed duplicate, or the destination of a `memory.move` redirect). Absent
    *  otherwise. */
   canonical_key?: string;
+  /** ID of the original memory when status is duplicate. */
+  duplicate_of?: string;
   /** Only on a `follow: true` read — the key that was asked for when the canonical was
    *  served instead. */
   resolved_from?: string;
@@ -1105,10 +1300,28 @@ export interface EventRef {
 /** One memory by its org-wide id (`memory.get_by_id`), the shape a conflict's
  *  `conflict_with` names its peer by. `found` is false when no live row carries the id
  *  or the caller cannot read its namespace. */
-export interface MemoryById extends DecisionTrustFields {
+export interface MemoryById
+  extends DecisionTrustFields,
+    Pick<
+      MemoryDetail,
+      | "verdict"
+      | "coverage"
+      | "since"
+      | "recorded_at"
+      | "valid_from"
+      | "valid_to"
+      | "valid_basis"
+      | "actor"
+      | "redaction_reason"
+      | "withheld"
+    > {
   found: boolean;
   content_sha256?: string;
   memory_id: string;
+  memory_type?: string | null;
+  version_text?: string | null;
+  review_text?: { outcome: string; reasoning: string; alternatives: string[] };
+  review_record_version?: string;
   namespace: string;
   /** The identity that holds the row under its key; a read by key names all three. */
   agent?: string;
@@ -1364,12 +1577,19 @@ export interface ClaimReleaseResponse {
 }
 
 export interface MyNamespaceEntry {
+  /** Known from namespace.get when checking a link under a replacement token. */
+  restricted?: boolean;
   namespace: string;
   role: "viewer" | "writer" | "admin" | "jwt";
   /** The role the token holds there, as the server's gate answers it: on a `jwt` row, and on
    *  every active row of a token scoped per namespace or delegated, whose own role can be
-   *  below the grant's. Null on other rows, and when it holds none or it was not read. */
+   *  below the grant's. Null on other rows, and when it holds none or it was not read:
+   *  list_mine's `token_roles_read` tells those two apart (`rowRole`). */
   token_role?: "viewer" | "writer" | "admin" | null;
+  /** Set by the dashboard on a row it built itself: a namespace the server admits the token
+   *  to past its rows (`lib/ownReach.ts`). list_mine did not answer such a row, so it says
+   *  nothing of a role the token does not hold there (`rowRole`). Never sent by the server. */
+  added?: true;
   status?: "active" | "pending";
   pending_role?: "viewer" | "writer" | "admin" | null;
   pending_since?: string | null;
@@ -1409,11 +1629,20 @@ export interface CompletableEntry {
 /** list_mine's rows, with its `completes_registration` and `token_roles_read` beside them on
  *  the array: one read answers all three, and a caller that reads only the rows sees an
  *  array. `completes_registration` is absent from a server a release behind.
- *  `token_roles_read` false: the token's own role on each row could not be read, so a null
- *  `token_role` there is not "no role" (`tokenRolesUnread`). */
+ *  `token_roles_read` true: the gate answered the token's own role on each row it is asked
+ *  on, so a null `token_role` there is "no role". False, or absent from an older replica:
+ *  the roles were not read, and a null there is unknown (`rowRole`, `tokenRolesUnread`). */
 export type MineRows = MyNamespaceEntry[] & {
   completes_registration?: CompletableEntry[];
   token_roles_read?: boolean;
+  /** Denials already confirmed in this tab when a later list could not check roles. */
+  denied?: ReadonlySet<string>;
+  /** A new direct grant on a previously restricted namespace limits any broader claim. */
+  grantOnly?: ReadonlySet<string>;
+  /** Held restrictions while a replacement sign-in still needs its membership list. */
+  listUnread?: boolean;
+  /** A previously refused link whose new grant could not be verified yet. */
+  reachUnread?: string;
 };
 
 /** POST /v1/namespace.mark_seen: the caller's visit to `namespace`, which takes it up:
@@ -1661,6 +1890,7 @@ const CODE_REPOS_FIELDS = [
   "org",
   "namespace",
   "repo",
+  "repo_key",
   "branch",
   "git_head",
   "clone_head",

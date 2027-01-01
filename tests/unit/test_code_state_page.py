@@ -22,7 +22,15 @@ from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_crud import MemoryGetByIdInput, MemoryGetInput, MemoryListInput
 from server.memory.api.models_procedure import ProcedureListInput
 from server.memory.api.ops_crud import memory_get_by_id
-from server.memory.app import code_link_reads, code_state, handlers, private_notes, procedure, query
+from server.memory.app import (
+    code_link_reads,
+    code_state,
+    handlers,
+    private_notes,
+    procedure,
+    query,
+    restore_marks,
+)
 from server.memory.domain import code_change
 from server.memory.store import pg_memory
 from server.memory.store.rows import MemoryRow, _hydrate
@@ -85,6 +93,7 @@ def _row(key: str, n: int, **over: Any) -> MemoryRow:
 def _link(n: int, state: str, **over: Any) -> dict[str, Any]:
     """A link made from memory `n` as `_columns` stores it."""
     return code_link_reads.store.LINK_COLS | {
+        **_WHO,
         "memory_id": _mid(n),
         "code_namespace": "code-a",
         "path": "src/a.py",
@@ -154,6 +163,21 @@ async def test_a_page_reads_its_links_once_and_each_memory_takes_its_worst_state
     }
     assert [a["state"] for a in states[_mid(1)].links] == ["changed", "fresh", "moved"]
     assert links.reads == [[_mid(1), _mid(2), _mid(4), _mid(5)]]  # memory 3 names no repository
+
+
+@pytest.mark.asyncio
+async def test_a_restored_memory_takes_only_its_own_code_links(links) -> None:
+    # A restore preserves both the memory id and the inputs used to match a link.
+    links.rows = [_link(1, "changed"), _link(2, "missing"), _link(2, "fresh", namespace="copy")]
+    originals = [_row("one", 1), _row("two", 2)]
+    copies = [_row("one", 1, namespace="copy"), _row("two", 2, namespace="copy")]
+    source = await code_state.read_states("skill.evidence", "o", originals)
+    restored = await code_state.read_states("skill.evidence", "o", copies)
+    assert {mid: s.code_state for mid, s in source.items()} == {
+        _mid(1): "changed",
+        _mid(2): "missing",
+    }
+    assert {mid: s.code_state for mid, s in restored.items()} == {_mid(2): "fresh"}
 
 
 @pytest.mark.asyncio
@@ -436,14 +460,19 @@ async def test_a_stalled_link_read_is_cut_and_the_answer_goes_out_without_it(
 
 @pytest.mark.parametrize("op", ["memory.list", "memory.bulk_get", "memory.get_by_id"])
 def test_the_shape_prices_the_wait_on_top_of_what_it_follows(op: str) -> None:
-    """The links are read last: after the op's other reads, at their largest shape. The
-    caller's own private notes are read beside the page and noted after its links, so the
-    "private" shape prices the links' wait on top of the base budget."""
+    """The links are read after the op's other reads, at their largest shape. The caller's
+    own private notes are read beside the page and noted after its links, so the "private"
+    shape prices the links' wait on top of the base budget. A list of deleted rows reads
+    the refusal policy for its marks after its links, so that shape prices its own wait
+    on top of the links'."""
     # a page at another time ("past_time") reads no link
-    not_followed = {code_state.SHAPE, "past_time", "private"}
+    not_followed = {code_state.SHAPE, "past_time", "private", restore_marks.SHAPE}
     shapes = OP_SHAPE_BUDGETS_P99_MS[op]
     followed = [OP_BUDGETS_P99_MS[op], *(shapes[s] for s in shapes.keys() - not_followed)]
     assert shapes[code_state.SHAPE] >= max(followed) + code_state.WITHIN_S * 1000
+    if restore_marks.SHAPE in shapes:
+        marks_ms = restore_marks.PROBE_WITHIN_S * 1000
+        assert shapes[restore_marks.SHAPE] >= shapes[code_state.SHAPE] + marks_ms
     if "private" in shapes:
         assert shapes["private"] >= OP_BUDGETS_P99_MS[op] + code_state.WITHIN_S * 1000
         assert shapes["private"] >= private_notes.READ_S * 1000

@@ -73,11 +73,7 @@ def loom_row(
     namespace: str = NAMESPACE,
 ) -> DbSource:
     """The registry row of a binding on Loom's store."""
-    stored = (
-        raw_spec
-        if raw_spec is not None
-        else store_loom.spec_json(spec or store_loom.default_spec(READ))
-    )
+    stored = raw_spec if raw_spec is not None else (spec or store_loom.default_spec(READ)).stored
     return DbSource(
         org=ORG,
         name=name,

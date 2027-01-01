@@ -3,6 +3,9 @@ ClickHouse server in this process: the pass's insert waits for the whole saga, t
 writes the check rows of links the saga has just deleted. Its erasure fence finds those
 links gone and deletes the rows, so the user's census counts none once the pass ends,
 another writer's row stays, and the pass's next run writes no row for the erased links.
+The erasure of a label namespace takes the documents that carry its removal with the check
+rows of their links, and keeps a document's rows that only record it among their target
+holders'.
 
 A defect these fail on: a fence that misses an erasure that ended during the page, a
 fence read that answers a deleted link as present, or a delete that leaves a version of
@@ -160,3 +163,62 @@ async def test_a_user_erasure_during_a_page_leaves_no_check_row_of_its_links(
     # the fence kept the row of the link the erasure left
     assert after_first == {KEPT: "sync@example.com"}
     assert after_next == {KEPT: "sync@example.com"}
+
+
+async def test_the_erasure_of_a_label_namespace_deletes_the_checks_of_a_document_it_takes(
+    ch_client: Any,
+) -> None:
+    from server.erasure.app import label_reach
+    from server.knowledge.domain.addresses import key
+    from server.knowledge.domain.link_checks import LinkEnd, check_row
+    from server.memory.app.labels import Reached
+    from tests.integration import _mirrored_copy
+
+    org = unique_org("linkreach")
+    entry = f"x-{uuid.uuid4().hex[:6]}#0:default_label"
+
+    def row(owner: str, to: str, **carried: list[str]) -> dict[str, Any]:
+        end = LinkEnd(
+            org=org,
+            namespace=NS,
+            owner_uri=owner,
+            asserter=field_asserter("refs"),
+            relation="references",
+            to_key=key(org, to),
+            from_key=key(org, owner),
+            to_address=to,
+            link_version=time.time_ns(),
+            removed=False,
+            agent="-",
+            user_id="sync@example.com",
+            session_id="-",
+            actor="process:sync",
+            source_class="imported",
+        )
+        at = _now()
+        return (
+            check_row(
+                end, source_name=SOURCE, state="resolved", holders=[NS], mirrored=False, at=at
+            )
+            | carried
+        )
+
+    _insert(
+        ch_client,
+        "loom.link_target_checks",
+        [
+            row(OWNER, "issue://example/app/1", reach_removed=[entry]),
+            row(KEPT, "issue://example/app/2", holder_removed=[entry]),
+            row(KEPT, "issue://example/app/3"),
+        ],
+    )
+    async with stores():
+        await _mirrored_copy.document(
+            org, NS, OWNER, "the ticket", title="t", reach_removed=(entry,)
+        )
+        await _mirrored_copy.document(org, NS, KEPT, "the plan", title="p")
+        taken, held = await label_reach._erase(
+            org, uuid.uuid4().hex, NS, Reached((), (entry,)), None, reference=""
+        )
+    assert (taken, held) == (1, {})
+    assert set(_checks(ch_client, org)) == {"issue://example/app/2", "issue://example/app/3"}

@@ -8,7 +8,7 @@ import logging
 import time
 from typing import Any
 
-from server.auth.context import current_caller
+from server.auth.context import caller_in
 from server.code.app.index.entry_lock import entry_fenced
 from server.code.app.index.holds import INGEST_HOLDS
 from server.code.app.index.pass_budget import (
@@ -253,6 +253,7 @@ class CommitStream:
         await self.repo.set_state(org, ns, SLICE_KEY, "")
         self.result.commits += 1
         self.result.commits_done += 1
+        self.result.unblocked.add((org, ns))
         self.landed += 1
         self.index += 1
         self.base = sha
@@ -328,11 +329,12 @@ async def ingest_round_robin(
         # Attribution is ContextVar state, so each lane task tags its own entry.
         pass_context.set_namespace(stream.cfg.namespace)
         set_worker_identity("code_ingest", org=stream.cfg.org, namespace=stream.cfg.namespace)
-        # The caller's model calls when code.refresh runs the pass (its token's subject).
+        # When code.refresh runs the pass, its model calls are the caller's, as `caller_in`
+        # names it in the repository's org.
         with (
             entry_fenced(stream.cfg.org, stream.cfg.namespace),
             customer.for_org(
-                stream.cfg.org, namespace=stream.cfg.namespace, subject=current_caller()[0]
+                stream.cfg.org, namespace=stream.cfg.namespace, subject=caller_in(stream.cfg.org)
             ),
         ):
             landed = await stream.step(clock=clock)

@@ -15,9 +15,10 @@ from typing import Any
 import pytest
 
 from server.auth import namespace_labels
+from server.auth.namespace_labels import ShadowSet
 from server.core import ch, ch_params, pg, set_ids
 from server.core.ch_writes import sequential_quorum_insert_settings
-from server.core.errors import DerivationPendingError
+from server.core.errors import DerivationPendingError, ValidationError
 from server.core.label_scope import (
     RETIRED_ITEM,
     AdmitContext,
@@ -321,6 +322,29 @@ async def test_a_label_set_that_carries_items_is_stored_only_under_its_labels_id
 # --- the Postgres twin ----------------------------------------------------------------
 
 
+async def test_an_item_postgres_cannot_store_is_refused_for_good(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an item holding a NUL is answered 503 `derivation_pending` under the
+    Postgres authority: no retry can store it, so it is refused 422 and nothing is
+    written."""
+    written: list[tuple[Any, ...]] = []
+
+    async def execute(sql: str, *args: Any) -> None:
+        written.append(args)
+
+    async def fetchval(sql: str, *args: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_item_sets_pg.pg, "execute", execute)
+    monkeypatch.setattr(label_item_sets_pg.pg, "fetchval", fetchval)
+    with pytest.raises(ValidationError, match="source_uri holds a NUL") as refused:
+        await labels.record_item_set(ORG, [A, ItemRef(A.mirror, "https://docs.example.com/\x00")])
+    assert not isinstance(refused.value, DerivationPendingError)
+    assert written == []
+
+
 async def test_the_postgres_twin_binds_the_id_as_a_bigint(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
@@ -411,6 +435,29 @@ async def test_the_postgres_twins_read_from_an_item_to_its_label_sets(
     assert len(sent) == 2
 
 
+async def test_the_items_a_label_set_carries_are_read_by_its_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A set the shadow loader left out is read on its primary key, live only, its ids
+    bound and answered as bigints of the same bits; an empty ask reads nothing."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    big = 2**63 + 5
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        row = {"namespace": "eng~derived", "label_set_id": args[2][0], "item_count": 2}
+        return [{**row, "item_set_id": set_ids.pg_int64(big)}]
+
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    got = await label_sets_pg.items_carried(ORG, [("eng~derived", 2**64 - 1)])
+    assert got == {("eng~derived", 2**64 - 1): (big, 2)}
+    ((sql, args),) = sent
+    assert "JOIN unnest($2::text[], $3::bigint[])" in sql and "NOT s.removed" in sql
+    assert args == (ORG, ["eng~derived"], [-1])
+    assert await label_sets_pg.items_carried(ORG, []) == {}
+    assert len(sent) == 1
+
+
 # --- the statements on clickhouse-local ------------------------------------------------
 
 
@@ -475,3 +522,78 @@ async def test_the_live_label_sets_carrying_a_set_are_found_in_any_shadow(
         ("ops~derived", 42, big),
     ]
     assert await label_sets.carrying(ORG, [9]) == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_live_label_sets_of_ids_are_read_with_their_item_sets_in_parts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run on clickhouse-local over the table's definition, the ids sent in parts that each
+    fit a field as wide as `[10,11]` (`namespace_labels.live_sets_by_id`): each live set of
+    an asked id in the shadow is read with its entries, its item set and its item count,
+    an id past the signed range included; a set removed, or removed by a later version, a
+    set of another shadow or org and an id no set holds are not."""
+    kept = KeptCH(tmp_path, ddl("label_sets"))
+    sent: list[list[int]] = []
+    query_all = kept.query_all
+
+    async def counted(sql: str, params: dict[str, Any], **kw: Any) -> list[dict[str, Any]]:
+        sent.append(list(params["ids"]))
+        return await query_all(sql, params, **kw)
+
+    chunks = ch_params.chunks
+    monkeypatch.setattr(kept, "query_all", counted)
+    monkeypatch.setattr(ch, "get_client", lambda: kept)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(
+        ch_params,
+        "chunks",
+        lambda ids: chunks(ids, limit=ch_params.rendered_width([10, 11])),
+    )
+    big, shadow = 2**63 + 5, "c~derived"
+
+    async def put(label: int, *, ns: str = shadow, org: str = ORG, **row: Any) -> None:
+        entries = {"input_namespaces": [f"r{label % 100}#0"]}
+        await kept.insert(
+            label_sets.SETS,
+            [{"org": org, "namespace": ns, "label_set_id": label, **entries, **row}],
+        )
+
+    await put(7, item_set_id=big, item_count=3)
+    await put(big)
+    await put(8, removed=1)
+    await put(9, version=1)
+    await put(9, removed=1, version=2)
+    await put(10, ns="d~derived")
+    await put(11, org="globex")
+    found = await namespace_labels.live_sets_by_id(ORG, shadow, [big, 12, 11, 10, 9, 8, 7, 0])
+    assert found == (ShadowSet(7, ("r7#0",), big, 3), ShadowSet(big, (f"r{big % 100}#0",)))
+    assert sent == [[7, 8], [9, 10], [11, 12], [big]]
+
+
+async def test_the_live_label_sets_of_ids_are_read_from_postgres_as_bigints(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the ids go in one statement as the bigints of the same
+    64 bits, the live sets alone, and a set's id and item set id come back unsigned."""
+    big = 2**63 + 5
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return [
+            {
+                "label_set_id": set_ids.pg_int64(big),
+                "input_namespaces": ["r1#0"],
+                "item_set_id": set_ids.pg_int64(big + 1),
+                "item_count": 2,
+            }
+        ]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    found = await namespace_labels.live_sets_by_id(ORG, "c~derived", [big, 7, 0])
+    assert found == (ShadowSet(big, ("r1#0",), big + 1, 2),)
+    [(sql, args)] = sent
+    assert "label_set_id = ANY($3::bigint[]) AND NOT removed" in sql
+    assert args == (ORG, "c~derived", [7, set_ids.pg_int64(big)])

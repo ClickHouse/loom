@@ -10,7 +10,9 @@ name; sending a stored `document` rule again finishes a removal an earlier confi
 undone (`_unswept`). Every scan, count and hash is read outside the namespace's sources
 lease; under it the op re-reads the rules and the change rows, compares them with what
 the plan read and writes (`preview_stale` when they moved). A held document is no reason
-to refuse a rule: its deletion is deferred on the hold.
+to refuse a rule: its deletion is deferred on the hold. A `document` rule of a source
+whose copies live in its namespace names a copy the caller's label scope keeps: one it
+leaves out is refused as an address that holds no document (`_resolve_documents`).
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
+from server.core import request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
@@ -31,6 +34,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.identity.app import admin_mail
 from server.knowledge.api.models_sources import (
     KnowledgeSourceSetRulesInput,
@@ -131,12 +135,15 @@ async def handle_knowledge_source_set_rules(
         src = await source_ops._source_or_404(input.org, input.namespace, name)
     require_governable(src)
     src = await mirrors.homed(src)
+    scope = await _copies_scope(src, input)
     rows = await _rule_rows(src)
     ruleset, bad = source_rules.decoded(src, rows)
     state = await read_state(src)
     if not state.changes_readable:
         raise source_controls._change_unreadable(state)
-    parsed = await _resolve_documents(src, [_parsed(src, i, r) for i, r in enumerate(input.add)])
+    parsed = await _resolve_documents(
+        src, [_parsed(src, i, r) for i, r in enumerate(input.add)], scope
+    )
     if not input.dry_run:
         await source_rules.require_rules_fleet(parsed)
         if any(r.reason or r.requester for r in parsed):
@@ -164,7 +171,7 @@ async def handle_knowledge_source_set_rules(
     now = utc_now()
     as_of = bucket_of(now)
     previews = _previews(
-        input, added, removed, duplicates, matches, titled=src.access != domain.MIRRORED_ACCESS
+        input, added, removed, duplicates, matches, titled=src.access not in domain.MIRROR_ACCESS
     )
     if input.dry_run:
         would = (
@@ -188,7 +195,7 @@ async def handle_knowledge_source_set_rules(
         return await _answer(src, previews=previews, would_delete=deleted, changed=bool(redo))
     await _confirmed(src, input, matches, held, now, values, hashed, removed)
     written, changes, cancelled, matches = await _under_lease(
-        src, input, planned, added, removed, matches, held
+        src, input, planned, added, removed, matches, held, scope
     )
     matches = matches.with_documents(redo, redo_copies, kind=src.kind)
     docs = [*redo, *written]
@@ -236,17 +243,37 @@ async def _rule_rows(src: KnowledgeSource) -> list[dict[str, Any]]:
         return await store.read_active(src.org, src.namespace, [src.name])
 
 
-async def _resolve_documents(src: KnowledgeSource, rules: Sequence[Rule]) -> list[Rule]:
+async def _copies_scope(
+    src: KnowledgeSource, input: KnowledgeSourceSetRulesInput
+) -> LabelScope | None:
+    """The caller's label scope of the namespace where the call's `document` rules name
+    copies, its store figures held back first (`request_work.scope_and_withhold`): a copy
+    it leaves out is no document (`_resolve_documents`). None for a call that adds no
+    `document` rule, and for a source whose copies live in the mirror, which carry no
+    label column."""
+    if src.access != domain.NAMESPACE_ACCESS or all(r.kind != "document" for r in input.add):
+        return None
+    return await request_work.scope_and_withhold(src.org, [src.namespace])
+
+
+async def _resolve_documents(
+    src: KnowledgeSource, rules: Sequence[Rule], scope: LabelScope | None
+) -> list[Rule]:
     """Each parsed `document` rule's value, a stored address or a Drive or Slack link,
     resolved to the stored address in one read, so only the address is stored and
-    matched; `unknown_document` when no document of the namespace has it."""
+    matched; `unknown_document` when no document of the namespace has it. A document the
+    caller's label scope `scope` leaves out (`_copies_scope`) is none: its rule is refused
+    as one on an address that holds nothing, before any copy, count or sample is read, so
+    every later read of the call names only addresses the caller reads."""
     asked = [str(r.value["address"]) for r in rules if r.kind == "document"]
     if not asked:
         return list(rules)
     found: Mapping[str, str | None] = {}  # a namespace with no mirror holds no mirrored copy
     if domain.has_home(src):
         namespace, _tag = domain.home(src)
-        found = await source_ops.document_addresses_in(src.org, namespace, asked, src=src)
+        found = await source_ops.document_addresses_in(
+            src.org, namespace, asked, src=src, scope=scope
+        )
     return [_resolved(src, r, found) if r.kind == "document" else r for r in rules]
 
 
@@ -267,9 +294,10 @@ def _resolved(src: KnowledgeSource, rule: Rule, found: Mapping[str, str | None])
 def _parsed(src: KnowledgeSource, i: int, r: RuleInput) -> Rule:
     """An added rule under its provisional id `add:<i>`; BAD_CONFIG names `add[i]`. A
     `document` rule keeps its reason (default privacy) and its requester (default the
-    caller); another kind takes neither, and a mirrored source takes no other kind. A
-    mirrored source's rule keeps no note: every admin reads the rules, and a document's
-    note is its title, which only the readers the copy's access admits may know."""
+    caller); another kind takes neither, and a source whose copies live in the mirror
+    (mirrored or observed) takes no other kind. Its rule keeps no note: every admin reads
+    the rules, and a document's note is its title, which only the readers the copy's
+    access admits may know."""
     if r.kind != "document":
         if r.reason is not None or r.requester.strip():
             raise BadConfigError(
@@ -279,12 +307,13 @@ def _parsed(src: KnowledgeSource, i: int, r: RuleInput) -> Rule:
             )
         if not domain.served(src):
             raise BadConfigError(
-                f"add[{i}]: a mirrored source takes document rules only; the deletions "
-                "other rules open run in namespace sources alone",
+                f"add[{i}]: a source whose copies live in the namespace's mirror takes "
+                "document rules only; the deletions other rules open run in namespace "
+                "sources alone",
                 reason="rule_kind",
                 index=i,
             )
-    note = "" if src.access == domain.MIRRORED_ACCESS else r.note.strip()
+    note = "" if src.access in domain.MIRROR_ACCESS else r.note.strip()
     reason, requester = "", ""
     try:
         kind, value, keys = parse_rule(src.kind, r.kind, r.value, note)
@@ -352,7 +381,8 @@ async def _unswept(
     """The stored `document` rules a confirm sends again whose removal never finished, and
     their live copies: not marked swept (a confirm that failed after writing the rule) and
     still holding a copy where the source's copies live. The call removes them now, since
-    a mirrored source has no governance pass to; the rule was confirmed when written."""
+    a source whose copies live in the mirror has no governance pass to; the rule was
+    confirmed when written."""
     # not served: the copies are read without their content
     stored = {r.rule_id: r for r in ruleset.rules if r.kind == "document"}
     named = [stored[rid] for rid in dict.fromkeys(duplicates.values()) if rid in stored]
@@ -369,9 +399,10 @@ async def _unswept(
 
 
 async def _require_live_copies(src: KnowledgeSource, docs: Sequence[Rule]) -> dict[str, StoredItem]:
-    """Each `document` rule's live copy of this source: one read. A resolved address that
-    is no live copy (a tombstone in its restore window, another writer's document) has
-    nothing to delete."""
+    """Each `document` rule's live copy of this source: one read, at the addresses
+    resolved under the caller's label scope (`_resolve_documents`). A resolved address
+    that is no live copy (a tombstone in its restore window, another writer's document)
+    has nothing to delete."""
     # not served: the copies are read without their content
     if not docs:
         return {}
@@ -401,10 +432,12 @@ async def _under_lease(
     removed: Sequence[RemovedRule],
     matches: StoredMatches,
     held: HeldSet,
+    scope: LabelScope | None,
 ) -> tuple[list[Rule], list[Change], list[str], StoredMatches]:
     """Under the sources lease: re-read the source, its rules and its state, compare them
     with `planned`, then write (`_write_rules`, `_sync_after_rules`). Rules or changes
-    that moved since the plan refuse (`_refusal_on_rules`, read after the lease)."""
+    that moved since the plan refuse (`_refusal_on_rules`, read after the lease, under
+    the caller's label scope `scope`)."""
     async with source_ops.sources_lease(input.org, input.namespace):
         with sequential_reads():
             again = await source_ops._source_or_404(input.org, input.namespace, src.name)
@@ -422,7 +455,7 @@ async def _under_lease(
                 src, full_turn=bool(removed), clear=() if left else (RULES_UNREADABLE,)
             )
             return written, changes, cancelled, keyed
-    raise await _refusal_on_rules(replace(again, mirror=src.mirror), fresh, input, held)
+    raise await _refusal_on_rules(replace(again, mirror=src.mirror), fresh, input, held, scope)
 
 
 def _matched_items(matches: StoredMatches) -> list[StoredItem]:
@@ -543,14 +576,18 @@ async def _refusal_on_rules(
     fresh: SourceState,
     input: KnowledgeSourceSetRulesInput,
     held: HeldSet,
+    scope: LabelScope | None,
 ) -> Exception:
     """The refusal of a confirm whose rules or changes moved after its plan: an unreadable
-    change, else `preview_stale` with the counts of the rules as they read now."""
+    change, else `preview_stale` with the counts of the rules as they read now, a
+    document `scope` leaves out counted as none (`_resolve_documents`)."""
     # not served: the refusal answers counts only
     if not fresh.changes_readable:
         return source_controls._change_unreadable(fresh)
     ruleset, _ = source_rules.decoded(src, await _rule_rows(src))
-    parsed = await _resolve_documents(src, [_parsed(src, i, r) for i, r in enumerate(input.add)])
+    parsed = await _resolve_documents(
+        src, [_parsed(src, i, r) for i, r in enumerate(input.add)], scope
+    )
     added, _ = _without_duplicates(parsed, ruleset, input.remove)
     docs = [a for a in added if a.kind == "document"]
     scanned = [a for a in added if a.kind != "document"]
@@ -801,8 +838,8 @@ def _previews(
     titled: bool,
 ) -> list[RulePreview]:
     """One preview per entry of `add` (a duplicate names the stored rule), then one per
-    removed rule. Without `titled` (a mirrored source) a sample names no title: the copy's
-    title is for the readers its access admits, not every admin."""
+    removed rule. Without `titled` (a mirrored or observed source) a sample names no
+    title: the copy's title is for the readers its access admits, not every admin."""
     by_index = {_index(a): a for a in added}
     out: list[RulePreview] = []
     for i in range(len(input.add)):
@@ -904,9 +941,9 @@ async def _answer(
     removed: str = "",
 ) -> KnowledgeSourceSetRulesOutput:
     """The answer with the source's rules as they read now: three reads (rules, the
-    governance row, the sync state) and the change rows. A mirrored source's rules carry
-    no value: a document rule's address names a copy only the readers its access admits
-    may know of, and every admin reads the rules."""
+    governance row, the sync state) and the change rows. A mirrored or observed source's
+    rules carry no value: a document rule's address names a copy only the readers its
+    access admits may know of, and every admin reads the rules."""
     ruleset, bad = source_rules.decoded(src, await _rule_rows(src))
     gov = (await gov_store.read_states(src.org, src.namespace, [src.name])).get(src.name)
     sync = await source_ops._read_state(src)
@@ -922,7 +959,7 @@ async def _answer(
             if c.cause == "rule" and c.state == "pending"
         },
     )
-    if src.access == domain.MIRRORED_ACCESS:
+    if src.access in domain.MIRROR_ACCESS:
         rules = [r.model_copy(update={"value": {}}) for r in rules]
     return KnowledgeSourceSetRulesOutput(
         name=src.name,

@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from server.knowledge.domain import email_thread
 from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.kinds.mail import (
     ENCRYPTED_TEXT,
@@ -23,6 +24,7 @@ from server.knowledge.domain.kinds.mail import (
     strip_signature,
     thread_records,
 )
+from server.knowledge.domain.speaker_text import PLACEHOLDER, remove_turns
 from server.settings import settings
 
 SENT = datetime(2025, 3, 4, 9, 30, tzinfo=UTC)
@@ -515,3 +517,40 @@ def test_a_message_needs_an_id_a_zoned_time_and_lower_cased_addresses() -> None:
         _message(0, sent_at=datetime(2025, 3, 4, 9, 30))
     with pytest.raises(ValueError, match="lower-cased"):
         EmailAddress("Ana Ruiz", "Ana@Example.com")
+
+
+def test_a_person_erasure_takes_a_participant_off_the_head_and_the_mailbox() -> None:
+    """Fails when a speaker erasure's rewrite of a thread keeps a removed participant's name
+    or address on the head's line of participants, drops another's, keeps the line once
+    nobody is left or moves a kept turn off its message; or when a copy keeps a mailbox
+    that is a removed participant's address, or loses another."""
+    first = _message(1, "Shall we launch the beta on Monday morning for everyone?")
+    reply = _reply(2, "Monday works for the whole support team on our side.", first, sender=BEN)
+    part = compose_thread(_one([first, reply]))
+    tm = part.turn_map()
+    assert [p.email for p in tm.participants] == [ANA.address, BEN.address, TEAM.address]
+    ana = [t.turn_id for t in tm.turns if t.speaker_ref == 0]
+    r = remove_turns(
+        part.text, tm, part.title, turn_ids=ana, participants=[0], retitle_at=None, unfurled=None
+    )
+    assert ANA.address not in r.text and ANA.name not in r.text
+    assert r.text.startswith(
+        "# Launch plan\nParticipants: Ben Ode <ben@example.com>, team@example.com\n\n"
+    )
+    assert [p.email for p in r.turn_map.participants] == [BEN.address, TEAM.address]
+    (kept,) = [t for t in r.turn_map.turns if t.speaker]
+    assert r.text[kept.char_start : kept.char_end].startswith("Ben Ode <ben@example.com> wrote")
+    gone = remove_turns(
+        part.text,
+        tm,
+        part.title,
+        turn_ids=[t.turn_id for t in tm.turns],
+        participants=range(len(tm.participants)),
+        retitle_at=None,
+        unfurled=None,
+    )
+    assert gone.text == f"# Launch plan\n\n{PLACEHOLDER}\n\n{PLACEHOLDER}"
+
+    metadata = {email_thread.MAILBOX_KEY: TEAM.address, email_thread.PART_KEY: 0}
+    assert email_thread.mailbox_kept(metadata, {TEAM.address}) == {email_thread.PART_KEY: 0}
+    assert email_thread.mailbox_kept(metadata, {ANA.address, ""}) == metadata

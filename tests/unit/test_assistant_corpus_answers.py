@@ -16,10 +16,12 @@ from typing import Any
 import pytest
 from starlette.responses import JSONResponse, Response
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import catalogue, citations, evidence, tools
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, corpus, corpus_context, instructions, names
 from server.assistant.domain import support as rule
+from server.assistant.domain.corrections import REASON_TEXT
 from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import Applied, Cut, LegCoverage, NextCall, present_coverage
 from server.help.app import docs
@@ -31,18 +33,32 @@ from server.knowledge.api.models_query import (
     QueryResultColumn,
 )
 from server.knowledge.app import facet_reads
+from server.knowledge.domain.docset import DocSetFilter, docset_sql
 from server.knowledge.domain.facet_counts import DeclaredField
+from server.knowledge.domain.facet_query import resolve_facets
+from server.knowledge.domain.query import param_text
+from server.knowledge.store import facet_query as facet_query_store
 from server.llm import agent as model
 from server.memory.app.loom_search import fanout
 from server.memory.domain import prompt_fence
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_FORCED_ARGS, ASSISTANT_OP_INPUTS
 from server.settings import settings
-from tests.unit._assistant_script import NAMESPACE, ORG, ScriptedModel, Turn, run_answer, tool_call
+from tests.unit._assistant_script import (
+    NAMESPACE,
+    ORG,
+    ScriptedModel,
+    Turn,
+    citations_of,
+    run_answer,
+    tool_call,
+    unlabelled,
+)
 
 SOURCE = {"type": "source", "namespace": NAMESPACE, "name": "handbook", "kind": "web"}
-# The tools every corpus answer is offered; the facet query tool joins them.
+# The corpus roster before the deployment and audience gates.
 ROSTER = {
+    "knowledge.query",
     "search.query",
     "knowledge.get",
     "insights.catalog",
@@ -51,6 +67,7 @@ ROSTER = {
     "help.get",
     "memory.get",
     "memory.history",
+    "memory.chain",
     "namespace.inventory",
     "namespace.worklist",
     "code.search",
@@ -71,7 +88,24 @@ PLAN = _facet_plan(
     group_by=[{"column": {"column": "priority"}}],
     aggregates=[{"fn": "count", "name": "n"}],
 )
-PLAN_SQL = "SELECT priority, count() AS n FROM facets_d GROUP BY priority ORDER BY n DESC"
+
+
+def _compiled(plan: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    """`plan`'s statement and parameters as the facet query writes them into its receipt,
+    over a count set of every visible chunk."""
+    body = KnowledgeQueryInput.model_validate({"org": ORG, "namespace": NAMESPACE, **plan})
+    fp = resolve_facets(
+        body.model_dump(exclude={"org", "namespace"}),
+        {"priority": DeclaredField(frozenset({"keyword"}))},
+    )
+    bound = {"org": ORG, "nss": [NAMESPACE]}
+    sql, params = facet_query_store.compile_facet_plan(fp, ["hidden = 0"], bound, mirrors=False)
+    return sql, {k: param_text(v) for k, v in params.items()}
+
+
+# The statement the compiler writes: the field it groups by, like every value, is a
+# parameter, so a count grouped by another field returns the same text.
+PLAN_SQL, PLAN_PARAMS = _compiled({**PLAN, "limit": 50})
 FACET_ROWS = KnowledgeQueryOutput(
     columns=[
         QueryResultColumn(name="priority", type="string"),
@@ -79,7 +113,7 @@ FACET_ROWS = KnowledgeQueryOutput(
     ],
     rows=[["high", 4], ["low", 2]],
     complete=True,
-    receipt=QueryReceipt(snapshots=[], plan=PLAN, sql=PLAN_SQL, params={}),
+    receipt=QueryReceipt(snapshots=[], plan=PLAN, sql=PLAN_SQL, params=PLAN_PARAMS),
 ).model_dump(mode="json")
 DOC = "kb://acme/timeouts.md"
 FETCHED = {
@@ -116,7 +150,7 @@ def declared(monkeypatch: pytest.MonkeyPatch) -> Declared:
         return dict(seam.answer)
 
     monkeypatch.setattr(facet_reads, "declared", read)
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     return seam
 
 
@@ -156,6 +190,11 @@ class _Recording(ScriptedModel):
 def _catalogue(op: str, _body: dict[str, Any]) -> dict[str, Any]:
     assert op == "knowledge.catalog"
     return {"sources": [SOURCE], "truncated": False}
+
+
+# An answer whose name or citation fails its check keeps its one text: the model plays no
+# correction turn.
+NO_RETRY = AskOptions(citation_retry=False)
 
 
 def _answer(
@@ -201,27 +240,25 @@ def _offered(ops: frozenset[str]) -> dict[str, dict[str, Any]]:
 # ---- the roster
 
 
-def test_the_corpus_roster_counts_by_facet_only_when_its_sources_declare_facets() -> None:
-    assert corpus.roster() == corpus.ROSTER == ROSTER
-    assert corpus.roster(facets=True) == ROSTER | {"knowledge.query"}
-    for roster in (corpus.roster(), corpus.roster(facets=True)):
-        assert not roster & {"knowledge.search", "knowledge.list", "knowledge.grep"}
-        assert "memory.search" not in roster
+def test_the_corpus_roster_counts_documents_even_without_facets() -> None:
+    assert corpus.ROSTER == ROSTER
+    assert not corpus.ROSTER & {"knowledge.search", "knowledge.list", "knowledge.grep"}
+    assert "memory.search" not in corpus.ROSTER
     assert "knowledge.query" not in context.ROSTER
 
 
 @pytest.mark.parametrize("sql", [True, False])
-def test_the_sql_tool_is_offered_only_with_a_user_per_statement(
+def test_the_sql_tool_is_offered_only_when_enabled(
     monkeypatch: pytest.MonkeyPatch, sql: bool
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: sql)
-    offered = _offered(corpus.roster(facets=True))
+    monkeypatch.setattr(settings, "ch_analysis_enabled", sql)
+    offered = _offered(corpus.ROSTER)
     assert "loom_knowledge_query" in offered
     assert ("loom_insights_query" in offered) is sql
 
 
 def test_each_counting_tool_offers_exactly_its_inputs(declared: Declared) -> None:
-    offered = _offered(corpus.roster(facets=True))
+    offered = _offered(corpus.ROSTER)
     assert set(offered["loom_insights_query"]["properties"]) == {"sql", "limit", "doc_sets"}
     plan = set(offered["loom_knowledge_query"]["properties"])
     assert plan == ASSISTANT_OP_INPUTS["knowledge.query"]
@@ -250,6 +287,18 @@ def test_a_call_naming_document_sets_outside_the_sql_tool_is_refused(
         asyncio.run(tool_call(_tools(), tool, {**args, "doc_sets": {}}, origin="model_tool"))
 
 
+def test_a_corpus_without_facets_only_offers_document_counts(declared: Declared) -> None:
+    answer = _tools()
+    answer.document_counts_only = True
+    (tool,) = answer.descriptors({"knowledge.query"})
+    schema = tool["function"]["parameters"]
+    assert set(schema["properties"]) == {"datasets", "aggregates", "where"}
+    assert schema["$defs"]["QueryDataset"]["properties"]["kind"]["enum"] == ["documents"]
+    assert schema["$defs"]["QueryAggregate"]["properties"]["fn"]["enum"] == ["count"]
+    with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
+        asyncio.run(tool_call(answer, "loom_knowledge_query", PLAN, origin="model_tool"))
+
+
 def test_a_facet_query_is_sent_the_row_bound_whatever_the_model_names(
     monkeypatch: pytest.MonkeyPatch, declared: Declared
 ) -> None:
@@ -259,7 +308,7 @@ def test_a_facet_query_is_sent_the_row_bound_whatever_the_model_names(
         sent.append(args)
         return FACET_ROWS
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     call = {**PLAN, "limit": 1_000}
     asyncio.run(tool_call(_tools(), "loom_knowledge_query", call, origin="model_tool"))
     (args,) = sent
@@ -286,12 +335,41 @@ def test_a_corpus_search_reads_the_answers_own_namespace_whatever_the_model_send
 def test_the_corpus_tools_with_facets_and_sql_fit_their_prompt_budget(
     declared: Declared,
 ) -> None:
-    offered = _tools().descriptors(corpus.roster(facets=True))
+    offered = _tools().descriptors(corpus.ROSTER)
     assert {"loom_knowledge_query", "loom_insights_query"} <= {
         d["function"]["name"] for d in offered
     }
     # Counted as test_mcp_listing_budget.py counts a listing: four characters a token.
     assert len(json.dumps(offered, separators=(",", ":"))) // 4 <= 6_000
+
+
+def _titled(node: Any, names: bool = False) -> bool:
+    """Whether a schema holds the `title` keyword at any depth; a key of a `properties`
+    mapping (`names`) is a field's name, never the keyword, and what it holds is a schema
+    again."""
+    if isinstance(node, dict):
+        return any(
+            (key == "title" and not names) or _titled(value, key == "properties" and not names)
+            for key, value in node.items()
+        )
+    return isinstance(node, list) and any(_titled(value) for value in node)
+
+
+def test_no_offered_tool_lists_a_title_its_input_model_generates(declared: Declared) -> None:
+    """Fails when the schema of a tool an answer may be offered lists a `title` pydantic
+    generates, at any depth: the model reads each property's name, and the budget above
+    counts every title."""
+    answer = _tools()
+    every = context.ROSTER | corpus.ROSTER | {"live.query"}
+    for live_sql in (False, True):
+        answer.live_sql = live_sql
+        offered = {
+            d["function"]["name"]: d["function"]["parameters"] for d in answer.descriptors(every)
+        }
+        assert set(offered) == {OPERATIONS_BY_NAME[op].mcp_tool_name for op in every}
+        assert [name for name, schema in offered.items() if _titled(schema)] == []
+    # The input models generate them: the descriptors are what leaves them out.
+    assert _titled(OPERATIONS_BY_NAME["search.query"].input_model.model_json_schema())
 
 
 # ---- facet fields
@@ -309,16 +387,18 @@ def test_declared_facets_offer_the_facet_tool_and_list_the_fields(
     assert declared.asked == [(ORG, [NAMESPACE])]
 
 
-def test_unread_facets_leave_the_facet_tool_out_and_say_so(
+def test_unread_facets_keep_document_counts_and_say_the_fields_are_unread(
     monkeypatch: pytest.MonkeyPatch, declared: Declared, caplog: pytest.LogCaptureFixture
 ) -> None:
     declared.answer = RuntimeError("facet rules unreachable")
     with caplog.at_level(logging.WARNING, logger=catalogue.__name__):
         for _ in range(2):
             _, _, played = _answer(monkeypatch, [ABSTAIN])
-            assert "loom_knowledge_query" not in played.offered[0]
+            assert "loom_knowledge_query" in played.offered[0]
             assert corpus_context.FACETS_UNREAD in played.system[0]
-            assert "loom_knowledge_query" not in played.system[0]
+            assert "Count documents by text or URI prefix with loom_knowledge_query" in _flat(
+                played.system[0]
+            )
     # A failed read is not kept: the second answer read again.
     assert len(declared.asked) == 2
     # Each failure is a warning naming the error's class, never its text.
@@ -328,12 +408,12 @@ def test_unread_facets_leave_the_facet_tool_out_and_say_so(
     ]
 
 
-def test_no_declared_field_offers_no_facet_tool_and_adds_no_line(
+def test_no_declared_field_keeps_document_counts_and_adds_no_facet_line(
     monkeypatch: pytest.MonkeyPatch, declared: Declared
 ) -> None:
     declared.answer = {}
     _, _, played = _answer(monkeypatch, [ABSTAIN])
-    assert "loom_knowledge_query" not in played.offered[0]
+    assert "loom_knowledge_query" in played.offered[0]
     assert "Facet fields" not in played.system[0]
 
 
@@ -382,37 +462,39 @@ def _facet_receipt(result: dict[str, Any] = FACET_ROWS) -> Receipt:
 
 
 def test_a_fenced_plan_statement_verifies_against_its_receipt() -> None:
-    (cited,) = evidence.verify(_fenced(PLAN_SQL), [_facet_receipt()])
+    (cited,) = citations_of(_fenced(PLAN_SQL), [_facet_receipt()])
     assert cited.verified and cited.complete
-    (other,) = evidence.verify(_fenced(PLAN_SQL.replace("DESC", "ASC")), [_facet_receipt()])
-    assert not other.verified and other.reason == evidence._UNREAD
+    another = PLAN_SQL.replace("ORDER BY c0", "ORDER BY c1")
+    (other,) = citations_of(_fenced(another), [_facet_receipt()])
+    assert not other.verified and other.reason == REASON_TEXT["not_read"]
 
 
-def _counted(params: dict[str, str], *, complete: bool = True) -> Receipt:
-    """A facet count of `PLAN` whose statement ran with `params`."""
+def _counted(field: str, *, complete: bool = True) -> Receipt:
+    """A facet count of `PLAN`'s shape grouped by `field`."""
+    params = {**PLAN_PARAMS, "fq0": field, "fq2": f'["{field}"]'}
     receipt = {**FACET_ROWS["receipt"], "params": params}
     return _facet_receipt({**FACET_ROWS, "complete": complete, "receipt": receipt})
 
 
-def test_a_plan_statement_run_with_different_values_binds_neither_run() -> None:
-    """A facet statement writes its values as parameters, so two runs with different
-    values return the same text, which names neither of them."""
-    runs = [_counted({"p2": "high"}), _counted({"p2": "low"}, complete=False)]
-    (cited,) = evidence.verify(_fenced(PLAN_SQL), runs)
-    assert not cited.verified and cited.reason == evidence._PARAMS_AMBIGUOUS
+def test_a_plan_statement_run_with_different_fields_binds_neither_run() -> None:
+    """A facet statement writes its fields and values as parameters, so two counts
+    grouped by different fields return the same text, which names neither of them."""
+    runs = [_counted("priority"), _counted("component", complete=False)]
+    (cited,) = citations_of(_fenced(PLAN_SQL), runs)
+    assert not cited.verified and cited.reason == REASON_TEXT["params_ambiguous"]
     assert not cited.complete
 
 
 def test_a_plan_statement_run_twice_with_the_same_values_verifies() -> None:
-    runs = [_counted({"p2": "high"}), _counted({"p2": "high"})]
-    (cited,) = evidence.verify(_fenced(PLAN_SQL), runs)
+    runs = [_counted("priority"), _counted("priority")]
+    (cited,) = citations_of(_fenced(PLAN_SQL), runs)
     assert cited.verified and cited.complete
 
 
 def test_a_result_without_its_statement_binds_no_citation() -> None:
     unread = {**FACET_ROWS, "receipt": {"plan": PLAN}}
     for text in (_fenced(""), _fenced(PLAN_SQL)):
-        (cited,) = evidence.verify(text, [_facet_receipt(unread)])
+        (cited,) = citations_of(text, [_facet_receipt(unread)])
         assert not cited.verified
 
 
@@ -421,7 +503,48 @@ def test_an_answer_over_found_facet_rows_must_cite_the_plan_statement() -> None:
     uncited = "Four tickets are high priority."
     assert evidence.support(uncited, receipts, []) == rule.UNSUPPORTED
     cited = f"{uncited}\n\n{_fenced(PLAN_SQL)}"
-    assert evidence.support(cited, receipts, evidence.verify(cited, receipts)) == rule.SUPPORTED
+    assert evidence.support(cited, receipts, citations_of(cited, receipts)) == rule.SUPPORTED
+
+
+def test_a_statement_shared_by_different_document_filters_verifies_neither_count() -> None:
+    runs = []
+    for i, value in enumerate(("timeout", "refused")):
+        where, params = docset_sql(DocSetFilter(contains=value))
+        sql = facet_query_store.document_count(where, mirrors=False)
+        result = {"receipt": {"sql": sql, "params": params}, "rows": [[i]], "complete": True}
+        runs.append(Receipt("knowledge.query", {}, result, "model_tool", i))
+    (cited,) = citations_of(_fenced(sql), runs)
+    assert not cited.verified and cited.reason == REASON_TEXT["params_ambiguous"]
+
+
+def test_a_corpus_answer_counts_and_cites_without_facets_or_sql(
+    monkeypatch: pytest.MonkeyPatch, declared: Declared
+) -> None:
+    declared.answer = {}
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    plan = {
+        "datasets": [{"kind": "documents"}],
+        "aggregates": [{"fn": "count", "name": "n"}],
+    }
+    sql = facet_query_store.document_count(["hidden = 0"], mirrors=False)
+
+    def answer(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name != "loom_knowledge_query":
+            return {}
+        assert {k: args[k] for k in plan} == plan
+        return {
+            "columns": [{"name": "n", "type": "number"}],
+            "rows": [[3]],
+            "complete": True,
+            "receipt": {"sql": sql, "params": {}, "plan": plan, "items": 3},
+        }
+
+    text = f"Three documents.\n\n{_fenced(sql)}"
+    _, events, played = _answer(
+        monkeypatch, [Turn(calls=[("loom_knowledge_query", plan)]), text], tools_answer=answer
+    )
+    assert "loom_insights_query" not in played.offered[0]
+    assert _citations(events)["support"] == rule.SUPPORTED
 
 
 def test_a_corpus_answer_counts_by_facet_and_cites_the_plan_statement(
@@ -465,7 +588,7 @@ def test_an_invented_name_stays_unknown(
     monkeypatch: pytest.MonkeyPatch, declared: Declared, shipped: Path
 ) -> None:
     text = f"Call `knowledge.frobnicate` to change `session.timeout_ms` [doc:{DOC}]."
-    _, events, _ = _answer(monkeypatch, _fetch_then(text), tools_answer=_fetching)
+    _, events, _ = _answer(monkeypatch, _fetch_then(text), tools_answer=_fetching, options=NO_RETRY)
     event = _citations(events)
     assert event["unknown_names"] == ["knowledge.frobnicate"]
     assert event["support"] == rule.UNSUPPORTED
@@ -487,12 +610,12 @@ def test_a_name_only_a_refusal_a_miss_or_the_history_holds_stays_unknown(
     monkeypatch: pytest.MonkeyPatch, declared: Declared, shipped: Path
 ) -> None:
     text = "The timeout is set in `context.go`."
-    _, events, _ = _answer(monkeypatch, _fetch_then(text), tools_answer=_refused)
+    _, events, _ = _answer(monkeypatch, _fetch_then(text), tools_answer=_refused, options=NO_RETRY)
     assert _citations(events)["unknown_names"] == ["context.go"]
     # A fetch that found nothing echoes the identifier it was sent, and read nothing.
     guessed = "kb://acme/server/context.go"
     missed: list[Turn | str] = [Turn(calls=[("loom_fetch", {"source_uri": guessed})]), text]
-    _, events, _ = _answer(monkeypatch, missed, tools_answer=_missing)
+    _, events, _ = _answer(monkeypatch, missed, tools_answer=_missing, options=NO_RETRY)
     assert _citations(events)["unknown_names"] == ["context.go"]
     items = [
         {"found": False, "source_uri": guessed},
@@ -505,7 +628,7 @@ def test_a_name_only_a_refusal_a_miss_or_the_history_holds_stays_unknown(
         {"role": "user", "content": "Is it in `context.go`?"},
         {"role": "assistant", "content": "Yes, `context.go` holds it."},
     ]
-    _, events, _ = _answer(monkeypatch, [text], history=said)
+    _, events, _ = _answer(monkeypatch, [text], history=said, options=NO_RETRY)
     assert _citations(events)["unknown_names"] == ["context.go"]
 
 
@@ -628,22 +751,18 @@ def test_the_corpus_block_names_the_counting_tools_it_offers_and_no_statement() 
     base = {"search.query": "loom_search", "knowledge.get": "loom_fetch"}
     counting = {"insights.query": "loom_insights_query", "knowledge.query": "loom_knowledge_query"}
     both = _flat(instructions.corpus_block({**base, **counting}))
-    assert (
-        "Count documents by what their text holds with loom_insights_query and doc_sets, and "
-        "break documents down by facet with loom_knowledge_query; cite the statement each "
-        "result returns in a fenced sql block. When a document set reports truncated, say "
-        'the count is a lower bound ("at least N"). When a result reports truncated, say '
-        "more rows matched than it lists."
-    ) in both
+    assert "Count documents by text or URI prefix with loom_knowledge_query" in both
+    assert "use loom_insights_query with doc_sets for other document aggregations" in both
+    assert "compare filters in one call" in both
+    assert 'say the count is a lower bound ("at least N")' in both
     facets = _flat(instructions.corpus_block({**base, "knowledge.query": "kq"}))
-    assert (
-        "Break documents down by facet with kq; cite the statement each result returns in a "
-        "fenced sql block. When a result reports truncated, say more rows matched than it "
-        "lists."
-    ) in facets
-    # A facet count is exact whatever its result left out: only a document set's is a
-    # lower bound.
-    assert "doc_sets" not in facets and "lower bound" not in facets
+    assert "Count documents by text or URI prefix with kq using kind documents" in facets
+    assert "break documents down by facet with kq" in facets
+    assert "Report an incomplete count as a lower bound" in facets
+    assert "Run one such count per answer" in facets
+    assert "separate document filters cannot be compared" in facets
+    assert "cite the statement each result returns in a fenced sql block" in facets
+    assert "doc_sets" not in facets and "loom_insights_query" not in facets
     neither = _flat(instructions.corpus_block(base))
     assert "lower bound" not in neither and "fenced sql" not in neither
     for block in (both, facets, neither):

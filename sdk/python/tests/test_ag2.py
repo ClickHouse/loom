@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
+from _automatic_fake import RECALL_PINS, automatic_read, recorded
 from _toolset_fake import LISTING, REPLY, loaded_toolset
 from ag2 import Agent as AG2Agent
 from ag2 import Middleware
@@ -56,6 +57,8 @@ class _TransportState:
 
 class _FakeAgent:
     """A loom.Agent: ``call`` serves the tools, ``memory`` the policy."""
+
+    automatic_read = automatic_read
 
     def __init__(
         self, reply: dict[str, Any] | Exception, memory: _FakeMemory | None = None
@@ -160,12 +163,11 @@ def test_the_policy_adds_loom_s_memories_to_the_prompt_the_model_sees() -> None:
         (
             "Which seat does Alice like?",
             {
+                **RECALL_PINS,
                 "top_k": 3,
+                "namespace_scope": "this",
                 "tags": ["travel"],
                 "user_id": "alice",
-                "namespace_scope": "this",
-                "bodies": "full",
-                "explain": False,
             },
         )
     ]
@@ -231,27 +233,23 @@ def test_the_policy_stays_within_memory_search_s_top_k_bound() -> None:
     assert kw["top_k"] == 500
 
 
-def test_a_real_agent_posts_the_policy_s_memory_search() -> None:
-    posts: list[tuple[str, dict[str, Any]]] = []
-
-    async def post(path: str, payload: dict[str, Any], *a: Any, **kw: Any) -> dict[str, Any]:
-        posts.append((path, dict(payload)))
-        return {"results": []}
-
+def test_a_real_agent_posts_the_policy_s_memory_search_as_an_automatic_read() -> None:
     agent = Agent(org="acme", namespace="support", agent="bot", base_url="http://x", api_key="k")
-    agent.transport.post = post  # type: ignore[method-assign]
+    posts = recorded(agent.transport)
     policy = LoomRecallPolicy(agent, user_id="alice", top_k=2)
     asyncio.run(policy.apply([], _asked("seat"), None))  # type: ignore[arg-type]
-    ((path, body),) = posts
+    ((path, body, headers),) = posts
     assert path == "/v1/memory.search"
-    keys = ("query", "top_k", "user_id", "namespace_scope", "bodies", "explain")
+    # The client's own read: its per-item setting and the mark.
+    assert (body["include_per_item"], headers["X-Loom-Read"]) == ("own", "automatic")
+    # The typed client's wire defaults, whatever the namespace's retrieval defaults.
+    keys = ("query", "top_k", "user_id", "namespace_scope", *RECALL_PINS)
     assert {k: body[k] for k in keys} == {
+        **RECALL_PINS,
         "query": "seat",
         "top_k": 2,
         "user_id": "alice",
         "namespace_scope": "this",
-        "bodies": "full",
-        "explain": False,
     }
 
 

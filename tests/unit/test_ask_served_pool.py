@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from server.core import pg, request_work
-from server.memory.api.models_search import _MemorySearchHit
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.ask import completion, identifiers, pool
 from server.memory.store import pg_memory
 from server.settings import settings
@@ -74,9 +74,7 @@ async def test_an_injected_fact_carries_its_row_and_a_chunk_none(monkeypatch) ->
     monkeypatch.setattr(memory_repo, "find_chunks_by_identifier", _chunks)
     monkeypatch.setattr(settings, "memory_ask_identifier_inject_chunks", 1)
     monkeypatch.setattr("server.embedding.get_embedder", lambda: _Emb())
-    si = SimpleNamespace(
-        query="what is 117831", org="o", namespace="n", scope="private", agent="a", user_id=None
-    )
+    si = MemorySearchInput(org="o", namespace="n", agent="a", query="what is 117831")
     hits = await identifiers._inject_identifier_memories(si, ["117831"], [])
     by_key = {h.memory_key: h for h in hits}
     assert by_key["user_117831"]._row_identity == ("a", "-", "-")
@@ -115,9 +113,7 @@ async def test_an_injected_labelled_row_is_recorded_where_it_is_stored(monkeypat
     monkeypatch.setattr(memory_repo, "find_chunks_by_identifier", _chunks)
     monkeypatch.setattr(settings, "memory_ask_identifier_inject_chunks", 1)
     monkeypatch.setattr("server.embedding.get_embedder", lambda: _Emb())
-    si = SimpleNamespace(
-        query="what is 117831", org="o", namespace="n", scope="private", agent="a", user_id=None
-    )
+    si = MemorySearchInput(org="o", namespace="n", agent="a", query="what is 117831")
     hits = await identifiers._inject_identifier_memories(si, ["117831"], [])
     (completed,) = completion._completion_hits(
         [{**_row("k1", 5), "namespace": shadow, **_label(5)}], [], "facet completion"
@@ -298,8 +294,9 @@ async def test_the_pool_is_checked_after_the_last_leg_that_adds_a_row(monkeypatc
         target_k=5,
         window=5,
         search_input=SimpleNamespace(org="o", namespace="n", as_of=None, reviewed_only=False),
-        # The pool's marks read the ask's settings, as a real run carries them.
+        # The pool's marks read the ask's settings and its hold, as a real run carries them.
         settings=settings,
+        held_out=True,
     )
     await pipeline._fill_pool(run, llm=None, llm_cheap=None, decompose=None)
     assert run.results == [served] and run.synth_pool == [served]

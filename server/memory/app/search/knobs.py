@@ -5,7 +5,94 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.memory.api.models_search import MemorySearchInput
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.domain.context_block import (
+    is_chunk_hit,
+    is_period_hit,
+    next_rows,
+    surplus_chunks,
+    without_held_values,
+)
+
+
+def fill_places(
+    input: MemorySearchInput,
+    kept: list[_MemorySearchHit],
+    ranked: list[_MemorySearchHit],
+    count: int,
+    *,
+    session_cap: int,
+    per_key_cap: int,
+) -> list[_MemorySearchHit]:
+    """Fill a rejected name's places within the limits of the original request."""
+
+    def choose(
+        pool: list[_MemorySearchHit], block: list[_MemorySearchHit], places: int
+    ) -> list[_MemorySearchHit]:
+        return next_rows(
+            pool,
+            block,
+            places,
+            input.namespace,
+            per_key_cap=per_key_cap,
+            settled_only=input._serve_line is not None,
+            session_cap=session_cap,
+            summary_cap=int(getattr(input, "summary_cap", None) or 0),
+            speaker_quota=int(getattr(input, "per_speaker_quota", None) or 0),
+        )
+
+    rows = choose(ranked, kept, count)
+    share = float(getattr(input, "chunk_cap_share", None) or 0)
+    if not share:
+        return rows
+    surplus = surplus_chunks(
+        rows, top_k=input.top_k, max_share=share, held_chunks=sum(is_chunk_hit(h) for h in kept)
+    )
+    if not surplus:
+        return rows
+    # A surplus chunk cannot use the session or text slot of the fact
+    # that would replace it. Recount only the rows that stay.
+    excess = {id(h) for h in surplus}
+    staying = [h for h in rows if id(h) not in excess]
+    pool = [h for h in without_held_values(ranked) if not is_chunk_hit(h) and not is_period_hit(h)]
+    facts = choose(pool, [*kept, *staying], len(surplus))
+    if not facts:
+        return rows
+    staying.extend(facts)
+    if len(staying) < count:
+        # The cap is soft when no further fact fits.
+        staying.extend(choose(ranked, [*kept, *staying], count - len(staying)))
+    return sorted(staying, key=lambda h: -h.rank_score)
+
+
+def tag_demoted(input: MemorySearchInput, hit: _MemorySearchHit) -> bool:
+    """Current tags when available, otherwise the ones used for ranking."""
+    demote = getattr(input, "demote_tags", None)
+    if not demote:
+        return False
+    tags = hit._scope_tags if hit._scope_tags is not None else hit._row_tags
+    return not set(demote).isdisjoint(tags or ())
+
+
+def can_promote(
+    input: MemorySearchInput,
+    hit: _MemorySearchHit,
+    *,
+    by_name: bool,
+    abstain: float = 0.0,
+    filling: bool = False,
+) -> bool:
+    """A row filling a vacancy can have a warning or a demotion. It
+    still needs to pass the unified answer's precision check."""
+    check = getattr(input, "_answer_candidate", None)
+    if filling and check is None and hit.score_components.get("below_floor"):
+        return True
+    minimum = getattr(input, "min_similarity", None) or 0.0
+    if minimum > 0 and 1.0 - hit.distance < minimum:
+        return False
+    if not filling and tag_demoted(input, hit):
+        return False
+    return check is None or check(hit, abstain, by_name)
 
 
 def _mention_boost_weight(input: MemorySearchInput) -> float:

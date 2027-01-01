@@ -15,10 +15,10 @@ was forked from (`lineage_line`), `SKILL.md`, then the files beside it, and with
 prints one of those files alone, under the notice (`render_file`). Exit 0 when the skill
 or the file is printed, 1 when there is no such skill or file.
 
-`diff` reads two revisions with their files, or one revision and a folder, compares
-them here and prints a unified diff a file, then the command that publishes the
-revision and hash it showed. Exit 0 when the diff was printed, 1 when a side does not
-exist, 2 when the folder cannot be read.
+`diff` compares the files in two revisions or a revision and a folder. For an open
+draft it prints the review and publication choices with the revision and hash it
+showed. Exit 0 when the diff was printed, 1 when a side does not exist, 2 when the
+folder cannot be read.
 
 `publish`, `reject` and `archive` name a skill `<namespace>/<name>` and, without
 `--apply`, only read it: the revision, its hash and author, and its state now and after.
@@ -284,10 +284,10 @@ high and one filed under a user are refused, and nothing is saved.
   loom skill save --from-memory team/deploy/rollback --from-memory team/deploy/freeze \
     --namespace team --name deploy-rules --description "Rules to read before a deploy"
 
-A saved revision is a draft: the namespace's writers read it, and no session is served
-it until an administrator signed in as a person publishes it. The command prints what
-the server says happens next: who may publish the draft, and whether you may yourself,
-which an administrator may where the namespace does not require independent review.
+A saved draft is visible to writers. An administrator can publish directly unless the
+namespace requires independent review and they contributed to the draft. A contributor
+can publish after another person with the admin role approves the exact revision.
+Use loom skill diff to review the files and see the next step.
 
 What the server did not apply or could not read is printed on standard error; with
 --json it is in ignored_args and degraded.
@@ -308,8 +308,9 @@ The revision under review is --to M, or the open draft when the flag is absent. 
 compared with revision --from N, or the published revision when the flag is absent, or
 with the folder when one is given. The files are compared here, a unified diff a file.
 
-The last lines are the revision and content_sha256 the diff showed and the command that
-publishes them.
+The diff includes the revision and content_sha256 of the files you read. For the open
+draft, the text also shows how to review or publish it. A printed loom call skill.review
+command submits the decision immediately when you run it. The diff itself only reads.
 
 What the server did not apply or could not read in either read is printed on standard
 error, also with --json, whose object is built from the two reads and holds neither.
@@ -326,10 +327,16 @@ who saved part of it may too, and the publish is recorded as theirs.
 
   loom skill publish team/deploy-notes --revision 3 --sha256 <content_sha256>
   loom skill publish team/deploy-notes --revision 3 --sha256 <content_sha256> --apply
+  loom skill publish team/deploy-notes --revision 1 --sha256 <sha> --note "Bad deploy step" --apply
 
 --sha256 is the content_sha256 of the revision as you read it (loom skill diff prints
-it). The command sends the two flags as given and fills neither from a read: the server
+it). The command sends the flags as given and fills none from a read: the server
 publishes only a revision that still holds the files you saw.
+
+To restore an earlier published revision (superseded, or an earlier withdrawn revision
+of an archived skill), pass its --revision, its --sha256 and --note explaining why it
+is restored. The revision served before becomes superseded, and sessions started after
+the restore load revision N.
 
 Without --apply nothing is published: the server judges the publish without making it
 (skill.decide with dry_run), and the command prints the revision, its hash and author,
@@ -586,6 +593,11 @@ def _add_review_parsers(actions: Any) -> None:
     publish.add_argument(
         "--sha256", required=True, metavar="H", help="the content_sha256 of the revision you read"
     )
+    publish.add_argument(
+        "--note",
+        metavar="TEXT",
+        help="why an earlier published revision is restored (required to restore)",
+    )
     reject = _action(actions, "reject", "reject the open draft, with the reason", _REJECT_HELP)
     reject.add_argument("skill", help="<namespace>/<name>")
     reject.add_argument("--revision", type=int, required=True, metavar="N", help="the revision")
@@ -772,7 +784,8 @@ _UNSERVED = "Unpublished revision. Read the text below for review only."
 def _history_line(entry: dict[str, Any]) -> str:
     note = f"  {entry.get('note')}" if entry.get("note") else ""
     who = entry.get("actor") or "-"
-    act, revision = entry.get("act"), entry.get("revision")
+    act = "restore" if entry.get("act") == "publish" and entry.get("restored") else entry.get("act")
+    revision = entry.get("revision")
     return f"  {entry.get('at')}  {act!s:<8} revision {revision}  {who}{note}"
 
 
@@ -832,11 +845,19 @@ def no_publisher_line(code: object, namespace: object) -> str:
     return _NO_PUBLISHER.get(str(code or ""), "").replace("{namespace}", str(namespace))
 
 
+def _evidence_state(entry: dict[str, Any]) -> str:
+    """Human-readable per-entry evidence state for `loom skill show --evidence`."""
+    raw = str(entry.get("state") or "")
+    if raw:
+        return raw.replace("_", " ")
+    return "available" if entry.get("available") else "gone"
+
+
 def evidence_lines(answer: dict[str, Any]) -> list[str]:
     """The evidence of the revision a `skill.get` with `include_evidence` answered: one
-    line an entry the caller may read, with the position a refused publish names, then
-    how many entries were withheld and who could read them when they saved. Nothing for
-    an answer that holds no revision of a namespace's skill."""
+    line an entry the caller may read, with the position a refused publish names and its
+    current state, then how many entries were withheld and who could read them when they
+    saved. Nothing for an answer that holds no revision of a namespace's skill."""
     if answer.get("kind") != "team" or not answer.get("revision"):
         return []
     count = int(answer.get("evidence_count") or 0)
@@ -845,7 +866,7 @@ def evidence_lines(answer: dict[str, Any]) -> list[str]:
     entries = answer.get("evidence") or []
     lines = ["evidence:"]
     for e in entries:
-        state = "available" if e.get("available") else "gone"
+        state = _evidence_state(e)
         lines.append(
             f"  {e.get('position')}. {e.get('kind')} {e.get('namespace')} {e.get('id')}  {state}"
         )
@@ -1391,8 +1412,7 @@ def render_saved(answer: dict[str, Any], expected: int, *, findings: bool = True
         waits = (
             answer.get("next")
             or no_publisher_line(answer.get("no_publisher"), answer.get("namespace"))
-            or f"The draft is not served until an administrator of {answer.get('namespace')} "
-            "publishes it."
+            or "Only writers can read this draft. Publish it to share it with all readers."
         )
         lines = [*(_note_line("finding", f) for f in found), line, waits]
         return "\n".join(_shown(printed) for printed in lines)
@@ -1684,20 +1704,63 @@ def diff_lines(base: dict[str, str], review: dict[str, str], labels: tuple[str, 
     return lines
 
 
+def _review_steps(skill: str, review: dict[str, Any], session: Sequence[str]) -> list[str]:
+    """Use the choices on the exact draft read, without guessing a role from the author."""
+    revision, sha = review.get("revision"), review.get("content_sha256")
+    current = (review.get("open_draft") or {}).get("revision")
+    if review.get("revision_state") != "draft" or current != revision or not revision or not sha:
+        return []
+    namespace, _, name = skill.rpartition("/")
+    lines: list[str] = []
+    direct = review.get("self_publish")
+    if review.get("can_approve") or (review.get("can_publish_approved") and not direct):
+        approve = review.get("can_approve")
+        command = [
+            "loom",
+            "call",
+            "skill.review",
+            f"name={name}",
+            f"revision:={revision}",
+            f"approved_sha256={sha}",
+            "action=approve" if approve else "action=publish",
+            *cli_output.option("--namespace", namespace),
+        ]
+        lines += [
+            "To record your approval now and leave the draft unpublished:"
+            if approve
+            else "An administrator approved these files. To publish them now:",
+            f"  {cli_output.printed_command(command, session)}",
+        ]
+        if not approve:
+            return lines
+    if direct:
+        publish = ["loom", "skill", "publish", skill, "--revision", str(revision)]
+        publish += ["--sha256", str(sha), "--apply"]
+        lines += [
+            "To publish directly as an administrator without waiting for approval:",
+            f"  {cli_output.printed_command(publish, session)}",
+        ]
+    elif reason := no_publisher_line(review.get("no_publisher"), namespace):
+        lines.append(_shown(reason))
+    else:
+        lines += [
+            "A contributor using a personal account can publish after an administrator "
+            "approves these files.",
+            "An administrator who did not contribute can use loom skill publish.",
+        ]
+    return lines
+
+
 def render_diff(
     skill: str, lines: list[str], review: dict[str, Any], session: Sequence[str]
 ) -> str:
-    """The diff, then the revision and hash it showed and the command that publishes
-    them, which ends with `session`, the session options the run was given."""
+    """The files, their revision and hash, then the choices for the open draft."""
     revision, sha = review.get("revision"), review.get("content_sha256")
-    publish = ["loom", "skill", "publish", skill, "--revision", str(revision)]
-    publish += ["--sha256", str(sha), "--apply"]
     shown = [_shown(line, keep="\t") for line in lines] or ["no file differs"]
     shown += [
         "",
         _shown(f"revision {revision} ({review.get('revision_state')})  content_sha256 {sha}"),
-        "To publish the revision this diff showed:",
-        f"  {cli_output.printed_command(publish, session)}",
+        *_review_steps(skill, review, session),
     ]
     return "\n".join(shown)
 
@@ -1730,7 +1793,10 @@ def _diff(args: argparse.Namespace, server: str | None) -> int:
         missing = "no such skill or revision" if not first.get("found") else "no open draft"
         print(f"loom skill diff: {missing}; name the revision with --to", file=sys.stderr)
         return 1
-    review = _read(args, server, {**asked, "revision": target}, namespace)
+    second = {**asked, "revision": target}
+    if not args.json and target == (first.get("open_draft") or {}).get("revision"):
+        second["include_reviews"] = True
+    review = _read(args, server, second, namespace)
     if review is None:
         return 2
     if not review.get("found"):
@@ -1804,6 +1870,7 @@ def decision_plan(
         "refused": "" if isinstance(judged, dict) else str(judged),
         "changes": bool(after) and after != now,
         "self_published": isinstance(judged, dict) and bool(judged.get("self_published")),
+        "restored": isinstance(judged, dict) and bool(judged.get("restored")),
         "unknown_operations": _unserved(answer) if decision == "publish" else [],
     }
 
@@ -1827,7 +1894,8 @@ def render_decision_plan(skill: str, plan: dict[str, Any], command: str) -> str:
     else:
         if plan["self_published"]:
             lines.append("You contributed to this revision: the publish is recorded as yours.")
-        lines.append(f"nothing was decided. To {plan['decision']}:")
+        verb = "restore" if plan.get("restored") else plan["decision"]
+        lines.append(f"nothing was decided. To {verb}:")
         # A line feed and a tab of the quoted note stay as they are: a shell would send
         # the escape printed in their place. The command holds the caller's own words.
         run = "\n  " + _shown(command, keep="\t\n")
@@ -1892,7 +1960,12 @@ def render_decided(skill: str, answer: dict[str, Any]) -> str:
     left them, then the operations a published revision names that the server does not
     serve."""
     revision, published = answer.get("revision"), answer.get("published_revision")
-    what = f"{skill} revision {revision} is {answer.get('revision_state')}" if revision else skill
+    if answer.get("restored") and revision:
+        what = f"restored {skill} revision {revision}"
+    elif revision:
+        what = f"{skill} revision {revision} is {answer.get('revision_state')}"
+    else:
+        what = skill
     serving = f"revision {published} is served" if published else "no revision is served"
     result = f"{what}; the skill is {answer.get('state')}: {serving}"
     return "\n".join(_shown(line) for line in (result, *_unserved_lines(_unserved(answer))))
@@ -1914,7 +1987,7 @@ def _decide(args: argparse.Namespace, server: str | None) -> int:
     if decision == "publish":
         sent["approved_sha256"] = args.sha256
         words += ["--sha256", args.sha256]
-    elif args.note:
+    if args.note:
         sent["note"] = args.note
         words += ["--note", args.note]
     if args.apply:

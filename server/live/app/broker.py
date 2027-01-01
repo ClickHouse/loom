@@ -3,7 +3,8 @@ budget, span and one audit row each.
 
 `run(legs, deadline, reach)` classifies every leg first, all reads at once:
 
-- the caller's reach on the leg's namespace and the operation's audience;
+- the caller's reach on the leg's namespace and the operation's audience, a namespace the
+  caller reads and the request's audience does not reading `skipped: audience`;
 - whom a leg of a person's credential mode, its operation's own or else its
   registration's (`model.effective_mode`), may run as (`leg_identity.identity_for`);
 - whether the registration serves: one of another environment tier than the
@@ -26,11 +27,12 @@ It then starts every admitted leg in the same loop turn, and each leg:
   `live_breaker_*` settings) and reads `unavailable: breaker_open` with the cooldown left
   when it refuses;
 - runs under its own deadline, the request's cut less a cancel window for a ClickHouse
-  leg, inside a span named after its operation (`live <operation>`, `live search
-  <source>`, `live adhoc <source>`) whose `traceparent` the runner sends upstream, and
-  inside the upstream budget scope of its credential (`budget_scope`), at the limits an
-  admin declared for its source (`Leg.declared`), which every call the runner sends
-  draws from:
+  leg, counted in flight against the run's deadline (`loom.inflight.*`), in a trace of
+  its own (a `live.leg` root linked to its caller's span), inside a span named after its
+  operation (`live <operation>`, `live search <source>`, `live adhoc <source>`) whose
+  `traceparent` the runner sends upstream, and inside the upstream budget
+  scope of its credential (`budget_scope`), at the limits an admin declared for its
+  source (`Leg.declared`), which every call the runner sends draws from:
   a budget that refuses reads `rate_limited` with the wait, a budget store that cannot
   answer reads `unavailable`, and neither sends anything;
 - runs once more after a transient failure, a runner's or a dropped connection under
@@ -73,6 +75,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 import httpx
+from opentelemetry import trace
 
 from server.auth import reach as auth_reach
 from server.auth.context import principal_of
@@ -133,7 +136,7 @@ from server.live.domain.model import (
 )
 from server.live.store import audit_reads
 from server.memory.app.provenance import writer_actor
-from server.observability import audit, metrics, otel
+from server.observability import audit, inflight, invocation, metrics, otel, roots
 from server.operations.base import Role
 from server.settings import settings
 from server.tracker.domain.source_circuit import SourceCircuit
@@ -765,6 +768,9 @@ async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | L
     if reach is not _SERVICE_REACH and reg.org != reach.org and not reach.unreadable:
         return _ended(leg, started, "not_found", None)
     admitted = await reach.admits(reg.namespace)
+    if admitted is False and await reach.cut_for_audience(reg.namespace):
+        # The caller reads the namespace, so the skip tells it nothing new.
+        return _ended(leg, started, "skipped", "audience")
     if admitted and leg.operation is not None and leg.operation.audience:
         admitted = await reach.audience_admits(reg.namespace, leg.operation.audience)
     if admitted is None:
@@ -802,6 +808,23 @@ async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | L
 
 
 async def _one(
+    index: int, leg: Leg, ident: LegIdentity, deadline: float, reach: LiveReach, started: float
+) -> LegResult:
+    """One admitted leg, under a `live.leg` trace root of its own linked to its caller's
+    span, named by its kind and never by a name or a parameter, and counted in flight
+    against the run's deadline under its caller's transport."""
+    caller = trace.get_current_span().get_span_context()
+    budget_s = max(0.0, deadline - time.monotonic())
+    with (
+        inflight.track("live_leg", invocation.call_transport(), budget_s),
+        roots.unit_root(
+            "live_leg", "live.leg", links=[caller], attributes={"loom.live.kind": leg.kind}
+        ),
+    ):
+        return await _served(index, leg, ident, deadline, reach, started)
+
+
+async def _served(
     index: int, leg: Leg, ident: LegIdentity, deadline: float, reach: LiveReach, started: float
 ) -> LegResult:
     """One admitted leg, run as `ident`: from this process's cache, from the call an

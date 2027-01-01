@@ -14,6 +14,9 @@ their `item` field to the record, titled with its `summary`.
   confirmation is not on MCP, and an agent's token is refused it.
 - A finding in a namespace the reader cannot read is not shown, a token bounded to one
   user sees no finding, and an admin token bounded to one user cannot confirm.
+- A finding whose record carries a removal that lapsed for an admin is hidden from them
+  and answers their confirmation as a missing one, while the namespace's other findings
+  are shown and confirmed; an admin who holds the removed namespace sees and confirms it.
 
 Skips without LOOM_BASE_URL or LOOM_CH_HOST, on a server of another storage authority
 than this process, and on a server that does not check bearers: a confirmation is a
@@ -21,6 +24,7 @@ person's."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from dataclasses import dataclass
@@ -29,13 +33,21 @@ from typing import Any
 import httpx
 import pytest
 
-from server.knowledge.domain.findings import parse_finding_address
+from server.core.principals import actor_for
+from server.knowledge.domain.findings import finding_address, parse_finding_address
 from server.knowledge.domain.item_links import agent_asserter, person_asserter
-from server.memory.domain.trust import actor_for
 from server.transport.mcp_op import PERSON_DECISION
 from tests.fixtures import linked_corpus as corpus
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._consolidation import process_stores
+from tests.integration._eventually import eventually
 from tests.integration._resources import auth_on, past_rate_limit, unique_org
+from tests.integration.test_label_lapse_reads import (
+    _ADOPTED_S,
+    _ENTRY,
+    _removals,
+    _skip_under_postgres,
+)
 
 RELATION, SCHEMA = "suspected_cause", "finding"
 ISSUE_2, ISSUE_3 = corpus.ISSUES[1], corpus.ISSUES[2]
@@ -97,8 +109,9 @@ class Space:
     async def write(
         self, item: str, *, key: str = "", namespace: str = corpus.ENG
     ) -> dict[str, Any]:
-        """The agent's finding on `item`: the write's answer."""
-        out = await self.ok(self.agent, "memory.record.write", namespace, **record(item, key))
+        """The agent's finding on `item`, declared as read from nothing: the write's answer."""
+        body = {**record(item, key), "labels": []}
+        out = await self.ok(self.agent, "memory.record.write", namespace, **body)
         return dict(out)
 
     async def graph(self, token: str, item: str = ISSUE_2) -> dict[str, Any]:
@@ -124,7 +137,12 @@ class Space:
             requester="ops@example.com",
         )
         assert out["status"] == "completed", out
+        erasure_counts.withheld(out)
         return dict(out)
+
+    async def census(self, erased: dict[str, Any]) -> dict[str, int]:
+        """The census of an erasure as its ledger row keeps it: its receipt withholds it."""
+        return await asyncio.to_thread(erasure_counts.ledger_census, None, erased["erasure_id"])
 
 
 def record(item: str, key: str = "") -> dict[str, Any]:
@@ -237,7 +255,7 @@ async def test_confirm_makes_the_finding_decided_with_both_asserters(space: Spac
 async def test_erasing_the_records_user_removes_the_finding_link(space: Space) -> None:
     finding = (await space.write(ISSUE_2))["finding"]
     assert (await space.confirm(space.admin, finding)).status_code == 200
-    census = (await space.erase(USER))["census"]
+    census = await space.census(await space.erase(USER))
     assert census["loom.item_links"] == census["loom.item_link_ends"] == 0, census
     assert findings(await space.graph(reader(space))) == []
 
@@ -247,7 +265,7 @@ async def test_erasing_the_confirming_admin_removes_the_confirmation(
 ) -> None:
     finding = (await space.write(ISSUE_2))["finding"]
     assert (await space.confirm(space.admin, finding)).status_code == 200
-    census = (await space.erase(space.admin_subject))["census"]
+    census = await space.census(await space.erase(space.admin_subject))
     assert census["loom.item_links"] == census["loom.item_link_ends"] == 0, census
 
     [edge] = findings(await space.graph(reader(space)))
@@ -298,7 +316,9 @@ async def _mcp(space: Space, token: str, toolset: str, name: str, arguments: Any
 async def test_a_finding_written_on_a_read_only_connection_is_refused_and_stores_nothing(
     space: Space,
 ) -> None:
-    write = {"op": "memory.record.write", "arguments": {"namespace": corpus.ENG, **record(ISSUE_2)}}
+    # Each write declares what it read, as `Space.write` does: nothing.
+    sent = {"namespace": corpus.ENG, "labels": []}
+    write = {"op": "memory.record.write", "arguments": {**sent, **record(ISSUE_2)}}
     stored = await _mcp(space, space.agent, "core", "loom_op", write)
     assert stored["isError"] is False, stored
     at = {"namespace": corpus.ENG, "source_uri": ISSUE_2, "links": {"authority": "all"}}
@@ -307,7 +327,7 @@ async def test_a_finding_written_on_a_read_only_connection_is_refused_and_stores
     [edge] = findings(fetched["structuredContent"]["graph"])
     assert edge["authority"] == "lead"
 
-    again = {"op": "memory.record.write", "arguments": {"namespace": corpus.ENG, **record(ISSUE_3)}}
+    again = {"op": "memory.record.write", "arguments": {**sent, **record(ISSUE_3)}}
     refused = await _mcp(space, space.agent, "readonly", "loom_op", again)
     assert refused["isError"] is True
     assert refused["structuredContent"]["code"] == "UNKNOWN_OP", refused
@@ -365,3 +385,77 @@ async def test_a_narrowed_admin_token_cannot_confirm(space: Space, ch_client: An
     assert refused.status_code == 403, refused.text[:400]
     assert "read scope" in refused.text
     assert person_rows(ch_client, space.org) == 0
+
+
+def carry_removal(ch_client: Any, org: str, finding: dict[str, Any], entry: str) -> None:
+    """A newer version of `finding`'s active record carrying the removal `entry`."""
+    ref = parse_finding_address(finding["to_address"])
+    assert ref is not None
+    ch_client.command(
+        "INSERT INTO loom.memory_records SELECT * REPLACE (version + 1 AS version,"
+        " [{entry:String}] AS reach_removed) FROM loom.memory_records FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND schema_name = {schema:String} AND memory_key = {key:String}"
+        " AND status = 'active' AND tombstoned_at IS NULL",
+        parameters={
+            "org": org,
+            "ns": ref.namespace,
+            "schema": ref.schema,
+            "key": ref.memory_key,
+            "entry": entry,
+        },
+    )
+
+
+@pytest.mark.slow
+async def test_a_lapsed_removal_hides_only_the_finding_whose_record_carries_it(
+    space: Space, ch_client: Any
+) -> None:
+    """`eng` holds two findings, one whose record carries a removal that lapsed. An admin of
+    `eng` who does not hold the removed namespace is shown no link and no record node of
+    that finding, and its confirmation answers as for a finding that does not exist; the
+    other finding, whose record carries no entry, is shown to that admin and confirmed. An
+    admin who holds the removed namespace sees the hidden finding and confirms it (the
+    positive control)."""
+    _skip_under_postgres(space.base)
+    shown = (await space.write(ISSUE_2, key="shown"))["finding"]
+    hidden = (await space.write(ISSUE_3, key="hidden"))["finding"]
+    removed = f"r-{uuid.uuid4().hex[:6]}"
+    carry_removal(ch_client, space.org, hidden, _ENTRY.format(removed=removed))
+    _removals(ch_client, space.org, corpus.ENG, removed)
+
+    async def hidden_from_admin() -> bool:
+        return not findings(await space.graph(space.admin, ISSUE_3))
+
+    await eventually(
+        hidden_from_admin,
+        max_wait=_ADOPTED_S,
+        interval=1.0,
+        description="the lapsed record hidden",
+    )
+    assert hidden["to_address"] not in str(await space.graph(space.admin, ISSUE_3))
+    unknown = {**hidden, "to_address": finding_address(corpus.ENG, SCHEMA, "none")}
+    refused = await space.confirm(space.admin, hidden)
+    absent = await space.confirm(space.admin, unknown)
+    assert refused.status_code == absent.status_code == 404, refused.text[:400]
+    assert refused.json()["detail"] == absent.json()["detail"]
+
+    graph = await space.graph(space.admin)
+    [edge] = findings(graph)
+    assert edge["to"] == shown["to_address"]
+    assert node(graph, shown["to_address"])["title"] == SUMMARY
+    confirmed = await space.confirm(space.admin, shown)
+    assert confirmed.status_code == 200, confirmed.text[:400]
+    assert confirmed.json()["written"] is True
+
+    holder = space.token(
+        f"lee-{removed}@example.com",
+        ["admin"],
+        namespaces=[corpus.ENG, removed],
+        is_service_account=False,
+    )
+    [edge] = findings(await space.graph(holder, ISSUE_3))
+    assert edge["to"] == hidden["to_address"]
+    held = await space.confirm(holder, hidden)
+    assert held.status_code == 200, held.text[:400]
+    assert held.json()["written"] is True

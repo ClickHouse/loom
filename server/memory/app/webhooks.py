@@ -1,10 +1,12 @@
-"""Memory webhooks: the admin ops, and the outbox rows the write paths leave.
+"""Namespace webhooks: the admin ops, and the outbox rows the write paths leave.
 
-A write path calls `announce` after its rows are in. For every webhook of the
-row's namespace that takes the event, it inserts one outbox row — ids and the
-identity tuple, never content — and the memory_webhook_deliver worker POSTs it
-later (server/memory/workers/webhook_deliver.py). No network call is made on
-the request path. A namespace with no webhook pays no outbox insert; the only
+A write path calls `announce` after its rows are in: a memory write, or a source's
+state write that moved the source into or out of a failing state
+(`server/knowledge/app/source_state_notices.py`). For every webhook of the row's
+namespace that takes the event, it inserts one outbox row — ids and the identity tuple,
+never content — and the memory_webhook_deliver worker POSTs it later
+(server/memory/workers/webhook_deliver.py). No network call is made on the request
+path. A namespace with no webhook pays no outbox insert; the only
 cost is the registry read below, once per process per refresh interval, which
 the first write after the interval waits for, 5 seconds at most.
 
@@ -68,9 +70,13 @@ from server.memory.api.models_webhook import (
     WebhookRemoveOutput,
 )
 from server.memory.app import provenance
+from server.memory.domain.decision_filters import names_people
 from server.memory.domain.webhook_events import (
     ERASURE_NOTICE,
+    NO_MEMORY,
     REMOVED_REASON,
+    SOURCE_NOTICE_MIGRATION,
+    STATE_CHANGED,
     EventType,
     NoticeOutcome,
 )
@@ -93,12 +99,22 @@ class Subscription:
     require_tag: str = ""
 
     def accepts(self, event: str, change: Mapping[str, Any]) -> bool:
+        """Whether the subscription takes `change` as `event`. A `require_tag` takes a
+        change that carries the tag. One that names a person
+        (`decision_filters.names_people`) takes it only when the change states its version's
+        sensitivity and that is not `high`: a list serves a `high` decision without its
+        people tags, so no event selects it by one."""
         if event not in self.events:
             return False
         if not self.require_tag:
             return True
         tags = change.get("tags")
-        return isinstance(tags, (list, tuple)) and self.require_tag in tags
+        if not (isinstance(tags, (list, tuple)) and self.require_tag in tags):
+            return False
+        if not names_people((self.require_tag,)):
+            return True
+        stated = change.get("sensitivity")
+        return stated is not None and stated != "high"
 
 
 def _subscription(row: Mapping[str, Any]) -> Subscription:
@@ -203,11 +219,16 @@ async def namespaces_with_hooks(org: str) -> list[str]:
 
 def event_id(webhook_id: str, event: str, change: Mapping[str, Any]) -> str:
     """One id per (webhook, event, memory id, version), per (webhook, erasure) for
-    `memory.erased`, or per (webhook, erasure, source) for a notice: a write path that
-    announces the same version again (a delete_version check that runs twice) repeats
-    the id, and the receiver drops the repeat."""
+    `memory.erased`, per (webhook, erasure, source) for a notice, or per (webhook,
+    source, previous state, state, transition time) for a source's state change: a write
+    path that announces the same change again (a delete_version check that runs twice)
+    repeats the id, and the receiver drops the repeat."""
+    parts: tuple[str, ...]
     if event == ERASURE_NOTICE:
         parts = (str(change["erasure_id"]), str(change["memory_id"]))
+    elif event == STATE_CHANGED:
+        keys = ("source_id", "previous_state", "source_state", "at")
+        parts = tuple(str(change[k]) for k in keys)
     else:
         what = change.get("erasure_id") or change.get("memory_id")
         parts = (str(what), str(change.get("version", 0)))
@@ -239,6 +260,9 @@ def _outbox_row(
         "actor": actor,
         "request_id": request_id,
         "erasure_id": str(change.get("erasure_id", "")),
+        "source_id": str(change.get("source_id", "")),
+        "source_state": str(change.get("source_state", "")),
+        "previous_state": str(change.get("previous_state", "")),
         "occurred_at": now,
     }
 
@@ -261,13 +285,16 @@ async def announce(
     True when a webhook took any change (outbox rows were built),
     whether or not their insert landed. A change is a mapping with the memory's org,
     namespace, agent, user_id, session_id, memory_key, memory_id and version (a memory
-    version row is one). A write or revision carries the new version's tags for the
-    filter only. Without them it reaches unfiltered subscriptions alone.
+    version row is one). A write or revision carries the new version's tags, and its
+    sensitivity, for the filter only. Without the tags it reaches unfiltered subscriptions
+    alone, and without the sensitivity no subscription whose tag names a person.
     The event's actor and request id come from the call, never
     from the row: a version row's `actor` is its writer's, which a background pass or a
-    restore carries forward. `actor` and `request_id` override them. A change in a
-    derived shadow (`<namespace>~derived`) leaves no event: its row carries a label no
-    receiver was checked against. Never raises."""
+    restore carries forward. `actor` and `request_id` override them. A source's state
+    change is a change with its source id, both states and the transition's time
+    (`webhook_events.source_change`). A change in a derived shadow (`<namespace>~derived`)
+    leaves no event: its row carries a label no receiver was checked against. Never
+    raises."""
     changes = [(e, c) for e, c in changes if not naming.is_shadow(str(c.get("namespace", "")))]
     if not changes:
         return False
@@ -309,17 +336,9 @@ async def announce_erasure(org: str, namespaces: Sequence[str] | None, erasure_i
     user_id saga answers only the org-wide view, never a receiver's token."""
     if namespaces is None:
         namespaces = await namespaces_with_hooks(org)
-    no_memory = {
-        "agent": "-",
-        "user_id": "-",
-        "session_id": "-",
-        "memory_key": "",
-        "memory_id": "",
-        "version": 0,
-    }
     await announce(
         [
-            ("memory.erased", {"org": org, "namespace": ns, **no_memory, "erasure_id": erasure_id})
+            ("memory.erased", {"org": org, "namespace": ns, **NO_MEMORY, "erasure_id": erasure_id})
             for ns in namespaces
         ],
         actor="-",
@@ -344,9 +363,7 @@ async def announce_notice(
     change = {
         "org": org,
         "namespace": namespace,
-        "agent": "-",
-        "user_id": "-",
-        "session_id": "-",
+        **NO_MEMORY,
         "memory_key": source,
         "memory_id": source_id,
         "version": documents,
@@ -421,6 +438,11 @@ async def handle_webhook_register(input: WebhookRegisterInput) -> WebhookRegiste
     if ERASURE_NOTICE in events:
         # An older build's webhook.list could not read the event type back.
         await machines.require_fleet(ch.get_client(), OWNER_WEBHOOK_MIGRATION)
+    if STATE_CHANGED in events:
+        # An older build's delivery worker would send the event shaped as a memory event,
+        # and its webhook.list could not read the type back: the registration waits until
+        # every live replica runs the outbox's source columns.
+        await machines.require_fleet(ch.get_client(), SOURCE_NOTICE_MIGRATION)
     if not webhook_secret_ref_ok(input.org, input.secret_ref):
         raise ValidationError(
             "secret_ref must be "
@@ -513,6 +535,9 @@ async def handle_webhook_deliveries(input: WebhookDeliveriesInput) -> WebhookDel
                 memory_key=str(r["memory_key"]),
                 memory_id=str(r["memory_id"]),
                 version=int(r["memory_version"]),
+                source_id=str(r["source_id"]),
+                source_state=str(r["source_state"]),
+                previous_state=str(r["previous_state"]),
                 occurred_at=r["occurred_at"],
                 status=r["status"],
                 attempts=int(r["attempts"]),
@@ -545,6 +570,9 @@ async def _job_deliveries(input: WebhookDeliveriesInput) -> WebhookDeliveriesOut
                 memory_key=r["memory_key"],
                 memory_id=r["memory_id"],
                 version=r["memory_version"],
+                source_id=r["source_id"],
+                source_state=r["source_state"],
+                previous_state=r["previous_state"],
                 occurred_at=to_naive_utc(r["occurred_at"]),
                 status=r["status"],
                 attempts=r["attempts"],

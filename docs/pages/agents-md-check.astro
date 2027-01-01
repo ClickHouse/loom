@@ -1,0 +1,343 @@
+---
+import { Button } from "@clickhouse/click-ui/Button";
+import { Link } from "@clickhouse/click-ui/Link";
+import { Panel } from "@clickhouse/click-ui/Panel";
+import { Text } from "@clickhouse/click-ui/Text";
+import { Title } from "@clickhouse/click-ui/Title";
+import SiteFrame from "../components/SiteFrame.astro";
+import { repositoryUrl } from "../lib/site-identity.mjs";
+
+const sourceUrl = `${repositoryUrl}/blob/main/server/code/app/index/instructions_lint.py`;
+const ref = "ref=agents-md-check";
+const indexedCheck = `/docs/features/integrations/agent-instructions?${ref}#one-source-for-every-client`;
+const prune = `/docs/guides/prune-agents-md-without-losing-rules?${ref}`;
+const rulesPr = `${repositoryUrl}/blob/main/integrations/instructions-ci/README.md?${ref}`;
+const install = `/docs/getting-started/quickstart?${ref}`;
+const guidance = "https://code.claude.com/docs/en/memory";
+---
+
+<SiteFrame
+  title="Check if your CLAUDE.md or AGENTS.md is lying to your coding agent | ClickHouse Loom"
+  description="Paste a public GitHub repo. See which paths your CLAUDE.md, AGENTS.md, Cursor rules and Copilot instructions name that no longer exist, and which files are too long. Free, no signup, runs in your browser."
+  path="/agents-md-check"
+>
+  <Title type="h1" size="xl" family="brand">Check if your CLAUDE.md or AGENTS.md is lying to your coding agent</Title>
+  <Text color="muted" className="lead">
+    Paste a public GitHub repository and see what is wrong with its CLAUDE.md, AGENTS.md, and the other files a coding agent loads. Free, no signup, and it runs in your browser.
+  </Text>
+
+  <div class="check">
+    <form id="repo-form" class="site-panel" hidden>
+      <label for="repo-url">Public GitHub repository</label>
+      <input id="repo-url" name="repo" type="text" placeholder="https://github.com/owner/name" spellcheck="false" autocomplete="off" autocapitalize="off" required />
+      <div class="actions">
+        <Button type="primary" htmlType="submit">Check instruction files</Button>
+        <Button id="show-paste" type="secondary" htmlType="button">Paste one file</Button>
+      </div>
+    </form>
+
+    <form id="paste-form" class="site-panel" hidden>
+      <label for="paste-name">File name</label>
+      <input id="paste-name" name="file" type="text" value="CLAUDE.md" spellcheck="false" autocomplete="off" autocapitalize="off" />
+      <label for="paste-text">File text</label>
+      <textarea id="paste-text" name="text" required></textarea>
+      <Text color="muted">
+        Pasting one file checks its length and lines repeated inside it. Checking paths needs the repository itself, and pasted text doesn't include it. Enter a public GitHub repository URL above to check paths.
+      </Text>
+      <div class="actions">
+        <Button type="primary" htmlType="submit">Check this file</Button>
+      </div>
+    </form>
+
+    <noscript>
+      <Text>Enable JavaScript to run the check. It reads the repository from GitHub in your browser.</Text>
+    </noscript>
+
+    <p id="check-status" class="status" role="status"></p>
+    <div id="report" role="region" aria-live="polite" aria-label="Check result"></div>
+    <div id="copy-row" class="actions" hidden>
+      <Button id="copy-report" type="secondary" htmlType="button">Copy report as Markdown</Button>
+    </div>
+
+    <Panel orientation="vertical" alignItems="start" gap="sm" hasBorder className="site-panel">
+      <Title type="h2" size="lg">On an indexed repository</Title>
+      <Text color="muted">
+        Run <code>loom code lint-instructions --symbols</code> on the instance that indexes the repository to check paths and symbol names at its head.
+        If the instance indexes several repositories, pass <code>--org</code> and <code>--namespace</code> to select one.
+      </Text>
+      <div class="links">
+        <Link href={indexedCheck}>How the indexed check works</Link>
+        <Link href={prune}>Trim a rules file</Link>
+        <Link href={rulesPr}>Open a rules pull request</Link>
+        <Link href={install}>Install ClickHouse Loom</Link>
+      </div>
+    </Panel>
+  </div>
+
+  <section class="questions" aria-label="Common questions">
+    <div>
+      <Title type="h2" size="lg">Why is my CLAUDE.md lying to my agent?</Title>
+      <Text>
+        My CLAUDE.md is stale when it still names a file I moved or deleted, and the agent follows it anyway. This page compares those paths with the repository as it is now.
+      </Text>
+    </div>
+    <div>
+      <Title type="h2" size="lg">How long should CLAUDE.md be?</Title>
+      <Text>
+        <Link href={guidance}>Claude Code's docs</Link> say to target under 200 lines per CLAUDE.md. A longer file uses more of the context window, and the agent follows it less closely.
+      </Text>
+    </div>
+    <div>
+      <Title type="h2" size="lg">How do I keep AGENTS.md up to date?</Title>
+      <Text>
+        AGENTS.md keeps growing when the same line is copied into another instruction file, and when a line still names a path that moved. Check the repository when the code changes. ClickHouse Loom <Link href={`/docs/use-cases/memory-linked-to-code?${ref}`}>keeps a lesson tied to the code it names and flags that lesson when the code changes</Link>.
+      </Text>
+    </div>
+    <div>
+      <Title type="h2" size="lg">How does this check work?</Title>
+      <Text>
+        The check runs in your browser. It asks GitHub for the file list and the instruction files, and it sends nothing to ClickHouse Loom.
+      </Text>
+      <ul>
+        <li><code>GET /repos/{"{owner}"}/{"{repo}"}</code> reads the default branch.</li>
+        <li><code>GET /repos/{"{owner}"}/{"{repo}"}/commits?sha={"{branch}"}&amp;per_page=1</code> finds the branch tip. A directory link such as <code>/tree/main/docs</code> still checks the branch.</li>
+        <li><code>GET /repos/{"{owner}"}/{"{repo}"}/git/trees/{"{commit}"}?recursive=1</code> lists the paths at that commit.</li>
+        <li>Up to 20 matching files at that commit come from <code>raw.githubusercontent.com</code>, root files before nested ones. Those reads are not part of the API limit.</li>
+      </ul>
+      <Text>It reads these files when they are in the tree:</Text>
+      <ul>
+        <li><code>CLAUDE.md</code>, <code>AGENTS.md</code>, <code>AGENTS.override.md</code>, <code>GEMINI.md</code>, <code>.cursorrules</code></li>
+        <li><code>.github/copilot-instructions.md</code>, <code>.github/instructions/*.md</code>, <code>.github/agents/*.md</code>, <code>.github/skills/*.md</code>, <code>.github/prompts/*.md</code></li>
+        <li><code>.claude/**/*.md</code>, <code>.cursor/rules/*.md</code>, <code>.cursor/rules/*.mdc</code>, <code>.agent/**/*.md</code>, <code>.agents/**/*.md</code>, <code>skills/*/SKILL.md</code></li>
+      </ul>
+      <Text>
+        A path is a repository file with a directory and a short extension. The same rule skips a URL, an @handle, a glob, a placeholder such as <code>path/to</code> or <code>example</code>, and a version number. A path counts when it exists at the repository root or beside the instruction file. A name whose first directory is not in the repository, such as a log the file tells the agent to write, is left out.
+      </Text>
+      <Text>
+        Backtick names such as <code>DB::IColumn::insert</code> are counted and not checked. The page skips files over 1,000,000 bytes, the default limit for indexing. A repository whose file list GitHub cuts off is not checked, because a missing path would not be trustworthy. A submodule's files are not in that list.
+      </Text>
+      <Text>
+        The rules are the ones in <Link href={sourceUrl}><code>server/code/app/index/instructions_lint.py</code></Link>.
+      </Text>
+    </div>
+  </section>
+</SiteFrame>
+
+<script>
+  import { checkPaste, checkRepository, reportMarkdown } from "../lib/instructions-lint.mjs";
+  import { fillReport } from "../lib/agents-md-check-view.mjs";
+
+  const repoForm = document.querySelector<HTMLFormElement>("#repo-form");
+  const pasteForm = document.querySelector<HTMLFormElement>("#paste-form");
+  const repoInput = document.querySelector<HTMLInputElement>("#repo-url");
+  const pasteName = document.querySelector<HTMLInputElement>("#paste-name");
+  const pasteText = document.querySelector<HTMLTextAreaElement>("#paste-text");
+  const showPaste = document.querySelector<HTMLButtonElement>("#show-paste");
+  const status = document.querySelector<HTMLElement>("#check-status");
+  const report = document.querySelector<HTMLElement>("#report");
+  const copyRow = document.querySelector<HTMLElement>("#copy-row");
+  const copyButton = document.querySelector<HTMLButtonElement>("#copy-report");
+
+  if (repoForm && pasteForm && repoInput && pasteName && pasteText && showPaste && status && report && copyRow && copyButton) {
+    let current: AbortController | undefined;
+    let markdown = "";
+
+    const show = (result: { ok: true; report: Parameters<typeof fillReport>[1] } | { ok: false; kind: string; message: string; reset?: number | null }) => {
+      if (!result.ok) {
+        report.replaceChildren();
+        copyRow.hidden = true;
+        markdown = "";
+        if (result.kind === "rate_limit") {
+          pasteForm.hidden = false;
+          const when = result.reset ? ` It resets at ${new Date(result.reset * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}.` : "";
+          status.textContent = `${result.message}${when} Paste one file below to check length and repeated lines.`;
+          return;
+        }
+        status.textContent = result.message;
+        return;
+      }
+      fillReport(report, result.report);
+      markdown = reportMarkdown(result.report);
+      copyRow.hidden = false;
+      status.textContent = "";
+      const url = new URL(location.href);
+      url.searchParams.delete("repo");
+      url.searchParams.delete("branch");
+      if (!result.report.paste) {
+        url.searchParams.set("repo", `${result.report.owner}/${result.report.repo}`);
+        if (result.report.branch && result.report.branch !== result.report.defaultBranch) {
+          url.searchParams.set("branch", result.report.branch);
+        }
+      }
+      history.replaceState(null, "", url);
+    };
+
+    const runRepo = async (value: string) => {
+      current?.abort();
+      const controller = new AbortController();
+      current = controller;
+      report.replaceChildren();
+      copyRow.hidden = true;
+      status.textContent = "Reading the repository.";
+      try {
+        const result = await checkRepository(value, {
+          signal: controller.signal,
+          onProgress: (message: string) => {
+            if (current === controller) status.textContent = message;
+          },
+        });
+        if (current !== controller) return;
+        show(result);
+      } catch {
+        if (current === controller && !controller.signal.aborted) {
+          status.textContent = "The browser could not reach GitHub. Check the connection and try again.";
+        }
+      }
+    };
+
+    repoForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void runRepo(repoInput.value);
+    });
+    showPaste.addEventListener("click", () => {
+      pasteForm.hidden = false;
+      pasteText.focus();
+    });
+    pasteForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      // A share URL starts a repository read immediately. Pasting a file is the
+      // other check, so that read must not paint over the paste result.
+      current?.abort();
+      current = undefined;
+      show(checkPaste(pasteText.value, pasteName.value));
+    });
+    copyButton.addEventListener("click", async () => {
+      if (!markdown) return;
+      try {
+        await navigator.clipboard.writeText(markdown);
+        status.textContent = "Report copied.";
+      } catch {
+        status.textContent = "Select the report text above to copy it.";
+      }
+    });
+
+    repoForm.hidden = false;
+    const params = new URLSearchParams(location.search);
+    const repo = params.get("repo");
+    if (repo) {
+      const branch = params.get("branch");
+      repoInput.value = branch ? `${repo}/tree/${branch}` : repo;
+      void runRepo(repoInput.value);
+    }
+  }
+</script>
+
+<style>
+  h1 {
+    max-width: min(22ch, 100%);
+    font-size: clamp(2.1rem, 4.6vw, 4.2rem);
+    text-wrap: balance;
+  }
+  .check,
+  .questions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+    overflow-wrap: anywhere;
+    margin-top: 1.5rem;
+  }
+  .questions {
+    margin-top: clamp(2rem, 5vw, 3.5rem);
+  }
+  form.site-panel {
+    display: grid;
+    gap: 0.65rem;
+  }
+  form.site-panel[hidden],
+  #copy-row[hidden] {
+    display: none;
+  }
+  label {
+    font-weight: 650;
+  }
+  input,
+  textarea {
+    width: 100%;
+    min-width: 0;
+    padding: 0.7rem 0.8rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface-raised);
+    color: inherit;
+    font: inherit;
+  }
+  textarea {
+    min-height: 14rem;
+    resize: vertical;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem 0.85rem;
+  }
+  .status,
+  .questions :global(p),
+  .check :global(p) {
+    max-width: 68ch;
+  }
+  .status:empty {
+    display: none;
+  }
+  .links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55rem 1.2rem;
+  }
+  .questions ul {
+    margin: 0.35rem 0 0.2rem;
+    padding-inline-start: 1.2rem;
+    max-width: 68ch;
+  }
+  .questions li + li {
+    margin-top: 0.25rem;
+  }
+  #report {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+  #report:empty {
+    display: none;
+  }
+  #report :global(details) {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 0.85rem 1rem;
+    background: var(--surface);
+  }
+  #report :global(summary) {
+    cursor: pointer;
+    min-height: 2.75rem;
+    display: flex;
+    align-items: center;
+  }
+  #report :global(ul) {
+    margin: 0.4rem 0 0;
+    padding-inline-start: 1.2rem;
+  }
+  #report :global(li) {
+    display: grid;
+    gap: 0.15rem;
+  }
+  #report :global(li + li) {
+    margin-top: 0.55rem;
+  }
+  #report :global(.line) {
+    color: var(--muted);
+    white-space: pre-wrap;
+  }
+  #report :global(.loom-line) {
+    margin-top: 0.4rem;
+  }
+</style>

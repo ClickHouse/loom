@@ -42,8 +42,6 @@ from server.knowledge.domain.discussion import (
     discussion_kind,
     turn_mapped_doc,
 )
-from server.knowledge.domain.legal_holds import EMPTY as EMPTY_HOLDS
-from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -66,18 +64,18 @@ log = logging.getLogger(__name__)
 
 @dataclass(slots=True)
 class _TurnReads:
-    """What one ungated source turn has read for its source, each once: the suppressor of
-    its namespace (a failed read kept as its SuppressionUnreadable), its attribution
-    opt-out list (likewise) and the held set of where its documents live. Each first read
-    runs under `lock`, so the writes a turn runs at once (a worker copy turn's visits)
-    wait for it rather than read the list again. Gated or not, a turn also keeps the keys
-    of the person record each of its participants' store ids links (`stamp`), so an id
-    already read is not read again; a failed read is not kept. That cache takes no lock:
-    writes running at once may each read an id neither has yet."""
+    """What one source turn has read for its source, each once. An ungated turn keeps the
+    suppressor of its namespace (a failed read kept as its SuppressionUnreadable) and its
+    attribution opt-out list (likewise). Each first read runs under `lock`, so the writes
+    a turn runs at once (a worker copy turn's visits) wait for it rather than read the
+    list again. Gated or not, a turn also keeps the keys of the person record each of its
+    participants' store ids links (`stamp`), so an id already read is not read again; a
+    failed read is not kept. That cache takes no lock: writes running at once may each
+    read an id neither has yet. The legal holds are not kept: each write an entry hits
+    reads them (`_suppressed`)."""
 
     suppressor: suppression.Suppressor | suppression.SuppressionUnreadable | None = None
     optout: OptOut | attribution_optout.OptOutUnreadable | None = None
-    held: HeldSet | None = None
     linked: dict[str, tuple[str, ...]] = field(default_factory=dict)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -87,9 +85,9 @@ _TURN_READS: ContextVar[_TurnReads | None] = ContextVar("turn_reads", default=No
 
 @contextlib.contextmanager
 def turn_reads() -> Iterator[None]:
-    """The block's ungated writes, one source turn's, read the source's suppressor, opt-out
-    list and held set once, and its writes do not read again a store id's person record
-    one of them read (`stamp`). They are dropped when the block ends, so a pass holds the
+    """The block's ungated writes, one source turn's, read the source's suppressor and
+    opt-out list once, and its writes do not read again a store id's person record one of
+    them read (`stamp`). They are dropped when the block ends, so a pass holds the
     keep-out list of each turn in flight and no other, and a later turn reads the entries
     again."""
     token = _TURN_READS.set(_TurnReads())
@@ -162,29 +160,16 @@ async def _read_optout(src: KnowledgeSource) -> OptOut | attribution_optout.OptO
         return e
 
 
-async def _turn_held(src: KnowledgeSource) -> HeldSet:
-    """An ungated turn's held set of where `src`'s documents live (a mirrored source's
-    mirror, which reads its namespace's source targets), read once a turn. HoldsUnreadable
-    fails the item's write: nothing is stored without the person's turns while a hold may
-    keep them."""
-    turn = _TURN_READS.get()
-    if turn is None:
-        return await legal_holds.held_set(src.org, home(src)[0])
-    async with turn.lock:
-        if turn.held is None:
-            turn.held = await legal_holds.held_set(src.org, home(src)[0])
-        return turn.held
-
-
 async def stamp(
     src: KnowledgeSource, maps: Sequence[TurnMap], *, unkeyed: Sequence[Collection[int]] = ()
 ) -> list[TurnMap]:
     """`maps`, one out per map in and in order, with each participant's person identity
-    (`person_identity.identify`): the key of its verified email and the keys of the person
-    record its own upstream id names in `src`'s identity stream, which writes into the
-    registration's namespace, a mirrored source's too. A participant's name is never
-    read, and a store id's record a sync turn read is not read again (`turn_reads`).
-    `unkeyed`, when given, holds per map the indexes of the participants that get no keys:
+    (`person_identity.identify`): the key of its verified email and, while `src`'s
+    identity stream is on, the keys of the person record its own upstream id names in
+    that stream, which writes into the registration's namespace, a mirrored source's too;
+    a source whose stream is off reads no record. A participant's name is never read, and
+    a store id's record a sync turn read is not read again (`turn_reads`). `unkeyed`,
+    when given, holds per map the indexes of the participants that get no keys:
     they go to `identify` with no identifier, so nothing of theirs is hashed or read."""
     skips = unkeyed or [()] * len(maps)
     refs = [
@@ -194,7 +179,9 @@ async def stamp(
         for tm, skip in zip(maps, skips, strict=True)
         for i, p in enumerate(tm.participants)
     ]
-    scope = IdentityScope(src.namespace, identity_stream.origin(src))
+    scope = (
+        IdentityScope(src.namespace, identity_stream.origin(src)) if src.identity_stream else None
+    )
     turn = _TURN_READS.get()
     linked = turn.linked if turn is not None else {}
     found: list[PersonIdentity] = []
@@ -278,22 +265,23 @@ async def _suppressed(
 ) -> tuple[suppression.SuppressionResult, list[int]]:
     """`item` as the namespace's keep-out entries in `suppress` leave it, and the legal
     holds that keep it whole: when an entry drops a turn and a hold of the home namespace
-    covers the address, the held answer, which changes nothing. HoldsUnreadable as
-    `_turn_held`."""
-    from server.knowledge.app import source_gate  # source_gate reaches writes
-
-    gate = source_gate.current()
+    covers the address, the held answer, which changes nothing. Where an entry hits, the
+    holds are read at this call, in a gated turn and an ungated one alike: the held set
+    of where `src`'s documents live (a mirrored source's mirror, which reads its
+    namespace's source targets), then the address where that set covers anything.
+    HoldsUnreadable fails the item's write: nothing is stored without the person's turns
+    while a hold may keep them."""
     address = item.meta.address
     result = suppress.apply(item, held=False)
     hold_ids: list[int] = []
-    held = EMPTY_HOLDS
-    if result.entries:  # the home namespace's holds, read only when a turn is dropped
-        held = gate.held if gate is not None else await _turn_held(src)
-    if not held.empty():
-        stored = await legal_holds.held_documents(src.org, home(src)[0], [address], held=held)
-        hold_ids = sorted({*held.covers({src.name}, address), *stored.get(address, ())})
-        if hold_ids:
-            result = suppress.apply(item, held=True)
+    if result.entries:
+        # Read at this call, for the item an entry hits: the home namespace's holds.
+        held = await legal_holds.held_set(src.org, home(src)[0])
+        if not held.empty():
+            stored = await legal_holds.held_documents(src.org, home(src)[0], [address], held=held)
+            hold_ids = sorted({*held.covers({src.name}, address), *stored.get(address, ())})
+            if hold_ids:
+                result = suppress.apply(item, held=True)
     return result, hold_ids
 
 

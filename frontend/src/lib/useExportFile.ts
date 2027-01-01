@@ -1,6 +1,7 @@
 // An export written page by page into one file (`pagedDownload`), with its progress, Cancel,
 // Resume after a refused page, and Start again once the file was discarded.
 import { useEffect, useRef, useState } from "react";
+import { LONG_CALL_MS } from "../api";
 import type { NextCall } from "../api/knowledge";
 import { errorRequestId } from "./errors";
 import { humanizeError } from "./errorWords";
@@ -35,7 +36,7 @@ export function progressText(p: PagedProgress): string {
   return `${pages}, ${p.rows.toLocaleString()} ${p.rows === 1 ? "row" : "rows"} written`;
 }
 
-export function useExportFile(callMs: number) {
+export function useExportFile() {
   const [state, setState] = useState<ExportFileState>({ kind: "idle" });
   const current = useRef<{ download: PagedDownload; cancel: AbortController; progress: PagedProgress } | null>(null);
   useEffect(() => () => current.current?.cancel.abort(), []);
@@ -75,8 +76,8 @@ export function useExportFile(callMs: number) {
     if (!sink) return "idle";
     const cancel = new AbortController();
     const progress: PagedProgress = { pages: 0, rows: 0 };
-    // Each request gets its own timeout, and Cancel ends whichever is in flight.
-    const signal = () => AbortSignal.any([cancel.signal, AbortSignal.timeout(callMs)]);
+    // Each page gets a long call's timeout of its own, and Cancel ends whichever is in flight.
+    const signal = () => AbortSignal.any([cancel.signal, AbortSignal.timeout(LONG_CALL_MS)]);
     const download = pagedDownload(
       () => request.first(signal()),
       (call) => request.follow(call, signal()),

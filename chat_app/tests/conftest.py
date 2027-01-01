@@ -1,5 +1,6 @@
 """Fixtures: a turn store of each backend, the in-memory platform, a fake Loom, and a
-config with consented delegation on a bot key.
+config with consented delegation on a bot key, with a runner on it. Each config keeps its
+session protection capsule in a directory of its own under the test's.
 
 The Postgres cases need LOOM_CHAT_APP_TEST_DSN; each runs in a schema of its own, dropped
 after the test. The embedded store's clock is the wall clock plus an offset a test moves.
@@ -8,6 +9,7 @@ after the test. The embedded store's clock is the wall clock plus an offset a te
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import os
 import secrets
 import socket
@@ -24,11 +26,12 @@ import loom
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from fake_loom import FakeLoom
+from fake_loom import RETURN_URL, FakeLoom
 from loom_chat_app import metrics
-from loom_chat_app.adapters.base import MessageRef, PlatformEvent, ThreadMessage
-from loom_chat_app.adapters.testing import MemoryPlatform
+from loom_chat_app.adapters.base import MessageRef, PlatformEvent
+from loom_chat_app.adapters.testing import MemoryPlatform, message
 from loom_chat_app.config import ChatAppConfig
+from loom_chat_app.delegation import DelegationState
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import State
@@ -41,8 +44,8 @@ needs_postgres = pytest.mark.skipif(not DSN, reason="LOOM_CHAT_APP_TEST_DSN is n
 T0 = datetime(2026, 5, 4, 9, 0, tzinfo=UTC)
 # A replica whose every readiness check passes.
 READY = State(0.0, (), (), ("handbook",))
-# The bot's redirect URI that reaches the consent callback.
-RETURN_URL = "https://chat.example.com/delegation/callback"
+# A replica whose every readiness check passes, consented delegation included.
+DELEGATING = dataclasses.replace(READY, delegation=DelegationState(True, ""))
 
 
 class Clock:
@@ -230,6 +233,9 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
         limits: dict[str, Any] | None = None,
         audience: dict[str, Any] | None = None,
         loom: dict[str, Any] | None = None,
+        threads: dict[str, Any] | None = None,
+        charts: dict[str, Any] | None = None,
+        feedback: dict[str, Any] | None = None,
         **store: Any,
     ) -> ChatAppConfig:
         return ChatAppConfig.model_validate(
@@ -239,6 +245,7 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
                     "org": "acme",
                     "namespace": "handbook",
                     "token_file": str(token),
+                    "session_protection_dir": str(tmp_path / "session-protection"),
                     **(loom or {}),
                 },
                 "platform": {"adapter": "testing"},
@@ -248,6 +255,9 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
                 "ui": ui or {},
                 "readiness": {"status_file": str(tmp_path / "ready.json")},
                 "audience": audience or {},
+                "threads": threads or {},
+                "charts": charts or {},
+                "feedback": feedback or {},
             }
         )
 
@@ -276,6 +286,7 @@ def delegation_config(tmp_path: Path, fake_loom: FakeLoom) -> ChatAppConfig:
                 "namespace": "handbook",
                 "client_id": "chat-bot",
                 "key_file": str(key_file),
+                "session_protection_dir": str(tmp_path / "session-protection-bot"),
             },
             "platform": {"adapter": "testing"},
             "store": {"embedded_file": str(tmp_path / "turns.db")},
@@ -299,8 +310,53 @@ async def bot(delegation_config: ChatAppConfig) -> AsyncIterator[loom.Agent]:
 
 
 @pytest.fixture
-async def loom_client(make_config: Callable[..., ChatAppConfig]) -> AsyncIterator[LoomClient]:
-    client = LoomClient(make_config())
+async def delegating(delegation_config: ChatAppConfig) -> AsyncIterator[LoomClient]:
+    """The Loom client on the bot's key, which exchanges a person's grant."""
+    client = LoomClient(delegation_config)
+    yield client
+    await client.close()
+
+
+@pytest.fixture
+def make_delegating(
+    backend: Backend,
+    platform: MemoryPlatform,
+    delegating: LoomClient,
+    delegation_config: ChatAppConfig,
+) -> Callable[..., Runner]:
+    def make(
+        holder: str = "replica-a",
+        *,
+        state: State = DELEGATING,
+        clock: Callable[[], datetime] = lambda: T0,
+    ) -> Runner:
+        """A runner with consented delegation on, on the bot's key, whose readiness finds
+        delegation ready unless `state` says otherwise; its clock reads `T0` unless given."""
+        return Runner(
+            delegation_config,
+            backend.store,
+            platform,
+            delegating,
+            lambda: state,
+            holder=holder,
+            clock=clock,
+            monotonic=lambda: clock().timestamp(),
+        )
+
+    return make
+
+
+@pytest.fixture
+def loom_seconds() -> Clock:
+    """The Loom client's monotonic clock, which a test moves."""
+    return Clock()
+
+
+@pytest.fixture
+async def loom_client(
+    make_config: Callable[..., ChatAppConfig], loom_seconds: Clock
+) -> AsyncIterator[LoomClient]:
+    client = LoomClient(make_config(), monotonic=loom_seconds)
     yield client
     await client.close()
 
@@ -320,10 +376,24 @@ def make_runner(
         readiness: Callable[[], State] = lambda: READY,
         audience: dict[str, Any] | None = None,
         loom: dict[str, Any] | None = None,
+        clock: Callable[[], datetime] = lambda: T0,
+        threads: dict[str, Any] | None = None,
+        charts: dict[str, Any] | None = None,
+        feedback: dict[str, Any] | None = None,
         **store: Any,
     ) -> Runner:
+        """A runner on the test's store, platform and fake Loom; its clock reads `T0`,
+        before any question a test asks, so no answer is late unless a test says."""
         cfg = make_config(
-            ui=ui, identity=identity, limits=limits, audience=audience, loom=loom, **store
+            ui=ui,
+            identity=identity,
+            limits=limits,
+            audience=audience,
+            loom=loom,
+            threads=threads,
+            charts=charts,
+            feedback=feedback,
+            **store,
         )
         return Runner(
             cfg,
@@ -332,6 +402,9 @@ def make_runner(
             loom_client,
             readiness,
             holder=holder,
+            clock=clock,
+            # The test's clock ends kept views too, so moving it moves both.
+            monotonic=lambda: clock().timestamp(),
         )
 
     return make
@@ -362,9 +435,10 @@ def ask(
     posted_at: datetime = T0,
 ) -> PlatformEvent:
     """A question posted on the platform, and the event that delivers it."""
-    platform.messages[MessageRef(conversation, key)] = ThreadMessage(
-        MessageRef(conversation, key), requester, text, False
-    )
+    ref = MessageRef(conversation, key)
+    platform.messages[ref] = message(ref, requester, text, posted_at)
+    if thread_key and thread_key != key:
+        platform.thread_of[ref] = thread_key
     return PlatformEvent(
         kind,  # type: ignore[arg-type]
         platform.name,
@@ -378,6 +452,13 @@ def ask(
         "",
         f"tag-{key}",
     )
+
+
+def rotate(token_file: Path, bearer: str) -> None:
+    """Replace the token file in one step, as a renewing process does."""
+    fresh = token_file.with_suffix(".new")
+    fresh.write_text(bearer + "\n")
+    os.replace(fresh, token_file)
 
 
 def free_port() -> int:

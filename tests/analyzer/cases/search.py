@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from server.memory.domain.search_types import SearchQuery
+from server.memory.domain.search_types import SearchQuery, TypeNames
 from tests.analyzer.cases._common import (
     AGENT,
     MODEL,
@@ -20,6 +20,7 @@ from tests.analyzer.cases._common import (
     ORG,
     VEC,
     chunk_cand,
+    decision_filter,
     fact_hit,
     label_for,
     rows_by_substring,
@@ -206,6 +207,21 @@ async def _date_window(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _entity_type(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.search's `entity_type` on the fact leg: the type's entity names, in one bound
+    list or, past one form field, in two."""
+    wide = tuple(f"entity-{i:05d}".ljust(64, "x") for i in range(1_200))
+    names = ("acme", "globex") if c["lists"] == 1 else wide
+    await _vector_search(ch, _q(search_mode=c["search_mode"], entity_names=TypeNames(names)))
+
+
+async def _decision_filter(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A decision read's filter on the fact leg and the lexical legs: the semi-join on the
+    lineage edges for a mined origin and for `recorded`, and a person's tag group."""
+    found = decision_filter(c["decision"])
+    await _vector_search(ch, _q(search_mode=c["search_mode"], decision_filter=found))
+
+
 async def _fact_leg_codes_first(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The thread pin is a setting."""
     await _vector_search(ch, _q(search_mode="semantic", top_k=30))
@@ -250,12 +266,86 @@ async def _set_chunk_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
         parent_memory_key="k1",
         identity=("a", "u", "memory.set:k1"),
     )
-    await read(ch, _q(), [chunk])
+    await read(ch, _q(scope=c["scope"]), [chunk])
+
+
+# A scope whose graph serves: the filter counts keep every row, and the graph
+# proposes two keys, so the fact statement ranks them inside its identity PREWHERE.
+_GRAPH_ROWS = rows_by_substring(
+    {
+        "SELECT count() AS n FROM loom.memory_vectors ": [{"n": 1}],
+        "SELECT count() AS n FROM loom.memory_embeddings AS e FINAL": [{"n": 1}],
+        "count() AS n FROM (SELECT agent": [
+            {"agent": AGENT, "user_id": "u", "session_id": "s", "memory_key": k, "n": 1}
+            for k in ("k1", "k2")
+        ],
+        "loom.memory_embeddings AS e": [fact_hit("k1")],
+    }
+)
+
+
+async def _graph_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The fact leg of a scope whose method is `hnsw` and whose own build is ready and
+    vouched for: the filter counts, the graph's candidates and the keyed statement."""
+    from server.core.vectors.index import state as index_state
+    from server.memory.app.retrieval import memory_vector_leg
+
+    unit = (NS, c["scope"])
+
+    class _Verified:
+        states = {unit: None}
+
+        def refusal(self, namespace: str, scope: str, *, model: str, width: int) -> str:
+            return ""
+
+    class _State:
+        def rescored_rows(self) -> int:
+            return 100
+
+    verified = _Verified()
+    verified.states = {unit: _State()}  # type: ignore[dict-item]
+
+    async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
+        build = f"build/memory/{c['scope']}"
+        return index_state.SlotValues({(NS, "method"): "hnsw", (NS, build): "ready"})
+
+    async def verified_states(spec: Any, org: str) -> Any:
+        return verified
+
+    held = (index_state.slot_values, index_state.verified_states)
+    index_state.slot_values, index_state.verified_states = slot_values, verified_states  # type: ignore[assignment]
+    memory_vector_leg.reset_caches()
+    try:
+        await _vector_search(
+            ch,
+            _q(
+                search_mode=c["search_mode"],
+                scope=c["scope"],
+                agent=AGENT if c["scope"] == "private" else "*",
+                user_id="u" if c["filters"] else None,
+                key_axis=c["key_axis"],
+            ),
+        )
+    finally:
+        index_state.slot_values, index_state.verified_states = held  # type: ignore[assignment]
+        memory_vector_leg.reset_caches()
 
 
 def cases() -> list[Case]:
 
     return [
+        Case(
+            "vector_search.graph_leg",
+            MODULE,
+            _graph_leg,
+            {
+                "search_mode": ("semantic", "rrf"),
+                "scope": ("private", "shared"),
+                "filters": (False, True),
+                "key_axis": (False, True),
+            },
+            rows=_GRAPH_ROWS,
+        ),
         Case(
             "recall_credit.closer_window",
             "server.memory.app.recall_credit",
@@ -266,7 +356,7 @@ def cases() -> list[Case]:
             "pool.set_chunk_rows",
             "server.memory.app.retrieval.pool",
             _set_chunk_rows,
-            {},
+            {"scope": ("private", "shared")},
             # a served row of the key, so the value read runs too
             rows=rows_by_substring(
                 {
@@ -346,6 +436,20 @@ def cases() -> list[Case]:
                 "until": (False, True),
                 "search_mode": ("semantic", "hybrid", "lexical"),
             },
+            rows=_ROWS,
+        ),
+        Case(
+            "vector_search.entity_type",
+            MODULE,
+            _entity_type,
+            {"lists": (1, 2), "search_mode": ("semantic", "hybrid", "lexical")},
+            rows=_ROWS,
+        ),
+        Case(
+            "vector_search.decision_filter",
+            MODULE,
+            _decision_filter,
+            {"decision": ("chat", "recorded", "person"), "search_mode": ("semantic", "hybrid")},
             rows=_ROWS,
         ),
         Case(

@@ -2042,14 +2042,85 @@ class BlobTooLarge(Exception):
         self.head = head
 
 
+def _local_blob_env() -> dict[str, str]:
+    return auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+
+
+async def _start_cat_file(git_dir: str, env: dict[str, str]) -> asyncio.subprocess.Process:
+    return await asyncio.create_subprocess_exec(
+        "git",
+        *UNQUOTED_PATHS,
+        "--git-dir",
+        git_dir,
+        "cat-file",
+        "--batch",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=env,
+    )
+
+
+class LocalBlobBatch:
+    """Read local commit paths in order. Reuse Git only after a complete reply."""
+
+    def __init__(self, git_dir: str) -> None:
+        self.git_dir = git_dir
+        self.proc: asyncio.subprocess.Process | None = None
+        self._directory: os.stat_result | None = None
+
+    async def start(self) -> None:
+        """Open a local reader without sending any revision or path."""
+        self._directory = await asyncio.to_thread(os.stat, self.git_dir)
+        self.proc = await _start_cat_file(self.git_dir, _local_blob_env())
+
+    async def ready_for(self, git_dir: str) -> bool:
+        """A replaced mirror can have the same path as the one Git opened."""
+        return (
+            git_dir == self.git_dir
+            and self._directory is not None
+            and os.path.samestat(self._directory, await asyncio.to_thread(os.stat, git_dir))
+            # Git can exit while the directory check runs.
+            and self.proc is not None
+            and self.proc.returncode is None
+        )
+
+    async def discard(self) -> None:
+        """An unused reader has no reply to wait for."""
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            await _kill(proc)
+
+    async def read(self, commit: str, path: str, *, max_bytes: int) -> bytes | None:
+        if len(commit) not in (40, 64) or not _OBJECT_ID.fullmatch(commit) or max_bytes <= 0:
+            return None
+        env = _local_blob_env()
+        return await _capped_blob(
+            self.git_dir, f"{commit}^{{commit}}", path, max_bytes, env=env, batch=self
+        )
+
+    async def aclose(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        assert proc.stdin is not None
+        proc.stdin.close()
+        try:
+            async with asyncio.timeout(settings.code_git_timeout_s):
+                await proc.wait()
+        except TimeoutError:
+            raise GitTimedOut("git cat-file --batch timed out") from None
+        finally:
+            if proc.returncode is None:
+                await _kill(proc)
+
+
 async def show_local_commit_file(
     git_dir: str, commit: str, path: str, max_bytes: int
 ) -> bytes | None:
     """Read a bounded local blob and establish that its revision is a commit."""
-    if len(commit) not in (40, 64) or not _OBJECT_ID.fullmatch(commit) or max_bytes <= 0:
-        return None
-    env = auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
-    return await _capped_blob(git_dir, f"{commit}^{{commit}}", path, max_bytes, env=env)
+    async with contextlib.aclosing(LocalBlobBatch(git_dir)) as batch:
+        return await batch.read(commit, path, max_bytes=max_bytes)
 
 
 async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes | None:
@@ -2102,7 +2173,13 @@ async def _rev_parse(git_dir: str, spec: str, env: dict[str, str]) -> str | None
 
 
 async def _capped_blob(
-    git_dir: str, sha: str, path: str, max_bytes: int, *, env: dict[str, str] | None = None
+    git_dir: str,
+    sha: str,
+    path: str,
+    max_bytes: int,
+    *,
+    env: dict[str, str] | None = None,
+    batch: LocalBlobBatch | None = None,
 ) -> bytes | None:
     """`show_file` under a cap: one `git cat-file --batch` names the object's type and
     size before its bytes, and the read stops at the cap's verdict."""
@@ -2115,27 +2192,21 @@ async def _capped_blob(
         if oid is None:
             return None
         spec = oid
-    proc = await asyncio.create_subprocess_exec(
-        "git",
-        *UNQUOTED_PATHS,
-        "--git-dir",
-        git_dir,
-        "cat-file",
-        "--batch",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        env=env,
-    )
+    if batch is not None and batch.proc is not None:
+        proc, batch.proc = batch.proc, None
+    else:
+        proc = await _start_cat_file(git_dir, env)
     assert proc.stdin is not None and proc.stdout is not None
-    whole = False  # every byte git writes was read: it exits on its own
+    whole = False  # each complete frame ends at a line feed
     try:
         async with asyncio.timeout(settings.code_git_timeout_s):
             proc.stdin.write(os.fsencode(spec) + b"\n")  # a raw byte as git's argv takes it
             await proc.stdin.drain()
-            proc.stdin.close()
+            if batch is None:
+                proc.stdin.close()
             try:
-                parts = (await proc.stdout.readline()).split()
+                line = await proc.stdout.readline()
+                parts = line.split()
             except ValueError:  # a line past the stream limit echoes a long missing spec
                 return None
             if not parts:  # git died before it answered: no answer of absence
@@ -2143,13 +2214,15 @@ async def _capped_blob(
             if len(parts) != 3 or parts[1] != b"blob" or not parts[2].isdigit():
                 # a missing reply is the whole output; a directory's tree, however
                 # large, is left unread with the process killed
-                whole = len(parts) != 3
+                whole = line == os.fsencode(spec) + b" missing\n"
                 return None  # missing (`<spec> missing`, any path), a directory or a submodule
             size = int(parts[2])
             if size > max_bytes:
                 head = await proc.stdout.readexactly(min(size, OVERSIZE_HEAD_BYTES))
                 raise BlobTooLarge(path, size, parts[0].decode(), max_bytes, head)
             data = await proc.stdout.readexactly(size)
+            if await proc.stdout.readexactly(1) != b"\n":
+                raise GitError("git cat-file --batch: missing blob terminator")
             whole = True
             return data
     except TimeoutError:
@@ -2157,15 +2230,13 @@ async def _capped_blob(
     except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError) as e:
         raise GitError(f"git cat-file {path} failed: {type(e).__name__}") from None
     finally:
-        # It may still be writing the bytes past the cap. Once it is killed, what the pipe
-        # holds is read out: `wait` waits for the pipe to close, which a paused reader
-        # never sees.
-        if not whole and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-        with contextlib.suppress(OSError, asyncio.IncompleteReadError):
-            await proc.stdout.read()
-        await proc.wait()
+        if whole and batch is not None:
+            batch.proc = proc
+        elif not whole:
+            # Discard an unread tree or oversized blob before the next path.
+            await _kill(proc)
+        else:
+            await proc.wait()
 
 
 async def read_blobs(
@@ -2317,7 +2388,7 @@ async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
     return set((await blob_ids_at(git_dir, (sha,), paths))[sha])
 
 
-def _batch_paths(paths: Collection[str]) -> list[str]:
+def batch_paths(paths: Collection[str]) -> list[str]:
     """`paths` a `cat-file` batch line can name, sorted: not one with a line break, nor
     one git reads as relative to its working directory (`./`, `../`), which a bare
     mirror refuses and which no tree holds."""
@@ -2371,11 +2442,11 @@ async def blob_ids_of(
     hold a blob there: only those pairs, `_BLOB_NAMES` of them per `cat-file
     --batch-check`, no blob read. A path that holds none at a revision (absent, a
     directory, a submodule) is left out of its map, as is one the batch input cannot name
-    (`_batch_paths`). With `follow`, a link is read through to the blob it leads to in the
+    (`batch_paths`). With `follow`, a link is read through to the blob it leads to in the
     tree (`--follow-symlinks`), and one that leads out of it, to nothing or round in a loop
     maps to '', which no blob id is."""
     found: dict[str, dict[str, str]] = {_rev(sha): {} for sha in wanted}
-    pairs = ((sha, path) for sha, paths in wanted.items() for path in _batch_paths(paths))
+    pairs = ((sha, path) for sha, paths in wanted.items() for path in batch_paths(paths))
     for part in batched(pairs, _BLOB_NAMES):
         payload = "".join(f"{revision}:{path}\n" for revision, path in part).encode()
         check = "--batch-check=%(objecttype) %(objectname)"
@@ -2402,8 +2473,8 @@ async def blob_meta_at(
 ) -> dict[str, tuple[str, int]]:
     """path -> (blob id, size) at `rev` for each of `paths` that holds a blob there: one
     `cat-file --batch-check`, no blob read. A path that holds none (absent, a directory,
-    a submodule) or that a batch line cannot name (`_batch_paths`) is left out."""
-    wanted = _batch_paths(paths)
+    a submodule) or that a batch line cannot name (`batch_paths`) is left out."""
+    wanted = batch_paths(paths)
     if not wanted:
         return {}
     revision = _rev(rev)

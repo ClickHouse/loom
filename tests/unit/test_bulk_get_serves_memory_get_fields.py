@@ -105,6 +105,27 @@ async def test_bulk_get_serves_sensitivity_and_usage_and_audits_high_rows(served
 
 
 @pytest.mark.asyncio
+async def test_bulk_get_serves_the_people_tags_of_a_high_row_with_its_value(
+    served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read by key serves a `high` row's value in a read that is audited, so it serves
+    the row's tags whole, a decision's people tags among them. Fails when the read drops
+    a people tag of the row, or serves the row without its audit row."""
+    tags = ["deploy", "decision:owner:ka", "decision:maker:kb"]
+    rows = [_row("secret", sensitivity="high", tags=tags)]
+
+    async def _rows(*_a: Any, **_k: Any) -> list[Any]:
+        return rows
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", _rows)
+    out = await query.handle_memory_bulk_get(
+        MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["secret"])
+    )
+    assert (out.results["secret"].value, out.results["secret"].tags) == ("v", tags)
+    assert served["audits"] == [("memory.sensitive_read", ["secret"])]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("key", "shape"), [("secret", "audited"), ("plain", "")])
 async def test_bulk_get_is_held_to_the_audited_budget_only_when_it_audits(
     served, key: str, shape: str
@@ -127,9 +148,44 @@ async def test_bulk_get_reads_usage_only_when_the_projection_serves_it(served) -
 
 
 @pytest.mark.asyncio
+async def test_bulk_get_names_no_successor_id_the_caller_may_not_read(
+    served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.bulk_get, on a read that is not narrowed, names the id of a
+    successor the caller's labels hide: it names a successor's id only when the read
+    resolves that row, live or deleted, inside its scope and label scope, as a search
+    does, so a hidden successor reads as one no row holds. One read for every row."""
+    from server.memory.app import served_superseded
+
+    read, hidden = (f"00000000-0000-0000-0000-0000000000{n}" for n in (21, 22))
+    rows = [
+        _row("old", status="superseded", superseded_by=read),
+        _row("older", status="superseded", superseded_by=hidden),
+    ]
+    asked: list[list[str]] = []
+
+    async def _rows(*_a: Any, **_k: Any) -> list[Any]:
+        return rows
+
+    async def read_ids_in_scope(org: str, nss: Any, ids: Any, **_k: Any) -> set[str]:
+        asked.append(sorted(ids))
+        return {read}
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", _rows)
+    monkeypatch.setattr(memory_repo, "read_ids_in_scope", read_ids_in_scope)
+    monkeypatch.setattr(query, "shown_successors", served_superseded.shown_successors)
+    out = await query.handle_memory_bulk_get(
+        MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["old", "older"])
+    )
+    assert out.results["old"].superseded_by == read
+    assert out.results["older"].superseded_by == ""
+    assert asked == [sorted([read, hidden])]
+
+
+@pytest.mark.asyncio
 async def test_list_serves_the_usage_counters(served) -> None:
     out = await query._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", fields=["recall_count"])
+        MemoryListInput(org="o", namespace="n", agent="a", fields=["recall_count"]), None
     )
     assert [e.recall_count for e in out.entries] == [4, 4]
 
@@ -137,7 +193,7 @@ async def test_list_serves_the_usage_counters(served) -> None:
 @pytest.mark.asyncio
 async def test_list_reads_usage_only_when_the_projection_serves_it(served) -> None:
     out = await query._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", fields=["sensitivity"])
+        MemoryListInput(org="o", namespace="n", agent="a", fields=["sensitivity"]), None
     )
     assert served["overlaid"] == 0
     assert [e.sensitivity for e in out.entries] == ["", "high"]
@@ -172,7 +228,7 @@ async def test_list_names_a_copied_row_s_class_so_its_entry_is_fenced(
         return [copied, _row("ours")]
 
     monkeypatch.setattr(memory_repo, "list_by_namespace", _rows)
-    out = await query._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a"))
+    out = await query._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a"), None)
     sent = out.model_dump(mode="json")
     got, ours = sent["entries"]
     assert got["source_class"] == "imported" and "source_class" not in ours
@@ -188,7 +244,7 @@ async def test_list_names_a_copied_row_s_class_so_its_entry_is_fenced(
     )
     assert kept == ours
     projected = await query._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", fields=["value"])
+        MemoryListInput(org="o", namespace="n", agent="a", fields=["value"]), None
     )
     entry = projected.model_dump(mode="json")["entries"][0]
     assert entry["source_class"] == "imported" and "memory_type" not in entry
@@ -236,7 +292,9 @@ async def test_a_row_that_names_no_class_is_fenced_on_bulk_get_and_today_s_list(
     sent = got.model_dump(mode="json")
     assert sent["results"]["k"]["source_class"] == named
     _fenced_or_kept(sent, named, lambda a: a["results"]["k"])
-    listed = await query._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a"))
+    listed = await query._handle_memory_list(
+        MemoryListInput(org="o", namespace="n", agent="a"), None
+    )
     sent = listed.model_dump(mode="json")
     assert sent["entries"][0].get("source_class") == (None if named == "asserted" else named)
     _fenced_or_kept(sent, named, lambda a: a["entries"][0])
@@ -315,7 +373,7 @@ async def test_emit_many_writes_rows_that_verify_like_emit_rows(monkeypatch) -> 
 @pytest.mark.asyncio
 async def test_list_withholds_a_high_rows_value(served) -> None:
     # Readable by key only: the entry says the value was cut, and a reader asks memory.get.
-    out = await query._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a"))
+    out = await query._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a"), None)
     secret = next(e for e in out.entries if e.memory_key == "secret")
     assert secret.value is None and secret.value_truncated is True
     assert secret.entities == [] and secret.content_sha256 == ""
@@ -327,7 +385,7 @@ async def test_list_withholds_a_high_rows_value(served) -> None:
 async def test_bulk_get_audits_the_reader_named_by_the_token(served) -> None:
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
-    from server.memory.domain.trust import actor_for
+    from server.core.principals import actor_for
 
     set_current_auth(
         AuthInfo(subject="ci-mirror", org="o", namespaces=("n",), roles=(), is_service_account=True)
@@ -359,6 +417,9 @@ def _score_row(key: str, sensitivity: str = "", **columns: Any) -> dict[str, Any
         "tags": [],
         "entities": ["vault"] if sensitivity == "high" else [],
         "source_class": "asserted",
+        "namespace": "n",
+        "label_set_id": 0,
+        "reach_removed": [],
         **columns,
     }
 
@@ -371,7 +432,7 @@ class _ScoreCH:
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         self.sent.append(sql)
-        if sql == usage_counters.TOTALS_BY_ID:
+        if sql == usage_counters.TOTALS_BY_NAME:
             return []  # the served rows' usage, read by id
         return self.rows
 
@@ -384,7 +445,7 @@ async def test_the_score_list_withholds_a_high_rows_value(monkeypatch) -> None:
     ch = _ScoreCH([_score_row("plain"), _score_row("secret", "high")])
     monkeypatch.setattr(query, "get_client", lambda: ch)
     out = await query._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score")
+        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score"), None
     )
     by_key = {e.memory_key: e for e in out.entries}
     assert by_key["secret"].value is None and by_key["secret"].value_truncated is True
@@ -400,7 +461,7 @@ async def test_the_score_list_marks_a_row_past_its_expiry(monkeypatch) -> None:
     ch = _ScoreCH([past, _score_row("kept")])
     monkeypatch.setattr(query, "get_client", lambda: ch)
     out = await query._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score")
+        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score"), None
     )
     assert {e.memory_key: e.expired for e in out.entries} == {"gone": True, "kept": False}
     (listed,) = [sql for sql in ch.sent if "ORDER BY" in sql and "value_preview" in sql]
@@ -415,7 +476,7 @@ async def test_the_score_list_names_a_copied_row_s_class(monkeypatch) -> None:
     ch = _ScoreCH([_score_row("copied", source_class="external"), _score_row("ours")])
     monkeypatch.setattr(query, "get_client", lambda: ch)
     out = await query._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score")
+        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score"), None
     )
     copied, ours = out.model_dump(mode="json")["entries"]
     assert copied["source_class"] == "external" and "source_class" not in ours
@@ -434,7 +495,7 @@ async def test_the_score_list_names_imported_for_a_row_that_names_no_class(
     ch = _ScoreCH([_score_row("k", source_class=stored, value=json.dumps(_SAID))])
     monkeypatch.setattr(query, "get_client", lambda: ch)
     out = await query._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score")
+        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score"), None
     )
     sent = out.model_dump(mode="json")
     assert sent["entries"][0].get("source_class") == (None if named == "asserted" else named)

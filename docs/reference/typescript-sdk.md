@@ -155,6 +155,14 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   ([the version a report names](../features/runs.md#the-version-a-report-names)).
   A fifth argument, `{ membershipCacheS }`, is how long `agent.audience.checkMembers`
   keeps an answer (0 to 600 seconds, default 600).
+  `agent.automaticRead(name, body, scope)` is `call` for a read no model or person chose,
+  such as a recall before each turn: the body carries `include_per_item` set to the
+  client's `automaticPerItem` and the request `X-Loom-Read: automatic`. The LangChain.js
+  retrievers and the Google ADK memory service read through it, and so do the LangGraph.js
+  store, the OpenAI Agents session, the Mastra storage, the Strands store,
+  `Session.resume` and `Session.history` when they read back their own rows
+  ([per-item content in automatic
+  reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
 - **Answering for an audience**
   ([choosing an audience](../guides/audience-scoped-retrieval.md#choosing-an-audience)):
   `agent.withAudience(audience, (scoped) => ...)` runs the callback with an Agent whose
@@ -187,10 +195,41 @@ argument; a content answer that does not echo it rejects with
 `fetch`, `sleep` and `now` for tests. A function given as `fetch` must honour the
 `redirect: "manual"` every request asks it for. Per call (`CallOptions`): `timeoutMs`,
 `idempotencyKey`, `requestId`, `signal`, `retry`, `audience` (this call's
-`X-Loom-Audience`, over the client's) and `runId`, which labels the
+`X-Loom-Audience`, over the client's), `automaticRead` (sends `X-Loom-Read: automatic`,
+the mark of a read the client makes on its own) and `runId`, which labels the
 call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
 `run_id` on a read filters to the run's own rows). An id that is not a header
 value (a character outside printable ASCII) is not sent.
+
+`automaticPerItem` is what a read the client makes on its own sends as `include_per_item`
+(`agent.automaticRead`), `"own"` by default. At `"own"` and `false` a document search
+serves no document read through its own access list; at `true` it serves every one the
+caller's per-item check admits, within each collection's `recall_per_item` limit. Of the
+memory rows drawn from such documents, `"own"` serves the ones the caller wrote, `false`
+none, and `true` every one the check admits, within the same limit, and the caller's own
+ones past it. Any other value throws a `LoomError` of category `input` when the client is
+built. A knowledge reader whose answer left out per-item documents the caller may read
+emits one process warning of type `LoomPerItemWarning` (`PER_ITEM_WARNING`) per reader
+class, or logs a warning where there is no `process`. The LangGraph store and the OpenAI
+Agents session read back at `"own"` and `true` a row kept for the token's person under any
+user. A store or session emits a process warning of type `LoomKeptWriteWarning`
+(`KEPT_WRITE_WARNING`) at each save the answer kept where it does not read it back, or
+logs one. A kept row carries the items it was drawn from, so at `false`, where no read
+serves one, that is every kept save. At `"own"` and `true` it is a save kept in another
+namespace, or under another user than it reads under: the Strands store and `Session`'s
+`resume()` recall under a named user, Mastra reads only its resource's user, and the
+LangGraph store and the OpenAI Agents session compare the namespace alone
+([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
+A store of your own makes the same check with
+`keptElsewhere(answer, namespace, setting, userId?)`, the `withheld` of each row the
+answer kept where it does not read it back (typed `Kept`), and words it with
+`keptMessage(writer, kept)`. Pass the `automaticPerItem` its reads send as `setting`,
+and `userId` for a store whose reads are scoped to that user. One that reads back through
+`memory.get`, `memory.list` or `memory.bulk_get` passes no user: at `"own"` and `true` an
+automatic read of those ops reads the token's own kept rows whatever user it names, on a
+server of the SDK's release or later. An older server reads them only under the person's
+user, and against it such a store at `"own"` or `true` neither reads such a save back
+under another user nor warns of it.
 
 `sessionProtection` binds an application-owned handle that observes every answer and
 stops automatic capture once an answer is marked
@@ -210,24 +249,29 @@ operations.
 once `ops.capabilities` reads `write_labels: "enforced"`, every replica then storing a
 write under the label of what it was derived from. Until then such a call throws
 `NotAppliedError` (`fields` `["write_labels"]`, `stored` false) and sends nothing.
-`enforced` is kept for the transport's life and `pending` for 30 s. Every other write of
-content (`knowledge.add`, `memory.update`, `memory.update_by_id`) computes no label and
-is sent and stored unlabelled whatever the option.
+`enforced` is kept for the transport's life and `pending` for 30 s. Other writes of
+content are sent whatever the option: `knowledge.add` computes no label and is stored
+unlabelled, and `memory.update`, `memory.update_by_id`, `memory.amend` and a
+`memory.move` with a `value`, `tags` or `entities` store what they send under the
+writer's label joined with the row's.
 `Capabilities.writeLabels` holds the value a `capabilities()` call read.
 
 While `timeoutMs` is unset, an op the server declares a longer client timeout for
 (`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets that
 per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,
-`knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview` and
-`erasure.export`, the time Node's built-in `fetch` waits for response headers. Under the
-Postgres storage authority each of the first five can wait inside the call until no server
-process can still be copying what it removes into ClickHouse
+`knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview`, `erasure.export`,
+`knowledge.synthesize` and `memory.bulk_set`, the time Node's built-in `fetch` waits for response headers.
+Under the Postgres storage authority each of the first five can wait inside the call until
+no server process can still be copying what it removes into ClickHouse
 ([publication](../architecture/storage-authority.md#publication)); the preview runs its
 selection proof inline, up to 242 s ([source
-registration](../architecture/mcp-source-worker-boundary.md#source-registration)); and an
-export runs its seven section reads one after another. A client-wide `timeoutMs` applies
-to every op, these included; a per-call `timeoutMs` changes one call alone. On Node, an
-attempt longer than 300 s needs a `fetch` whose dispatcher waits as long for headers.
+registration](../architecture/mcp-source-worker-boundary.md#source-registration)); an
+export runs its seven section reads one after another; a synthesis ends within 240 s,
+the rest being a reserve for the steps before its answer is sent; and a bulk write can
+wait for the publication of each entry it writes alone, about 255 s in all. A client-wide
+`timeoutMs` applies to every op, these included; a per-call `timeoutMs` changes one call
+alone. On Node, an attempt longer than 300 s needs a `fetch` whose dispatcher waits as
+long for headers.
 
 ## Typed operations
 
@@ -319,16 +363,28 @@ const status = await loom.knowledge.ingestFile({
 ### The assistant
 
 `loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
-historyBudgetChars, effort, namespaces, audience, signal, readTimeoutMs })` asks the Loom assistant through
-`POST /v1/assistant/chat/completions` as the client's token and yields
-`{ type: "text", text }` for each piece of the answer, then
-one `{ type: "answer", answer }` with its `runId`, usage and the citations the server
+historyBudgetChars, effort, namespaces, audience, live, citationRetry, requireQuotes,
+clarify, signal, readTimeoutMs })` asks the
+Loom assistant through `POST /v1/assistant/chat/completions` as the client's token and
+yields `{ type: "text", text }` for each piece of the answer, then one
+`{ type: "answer", answer }` with its `runId`, usage and the citations the server
 checked (`{ kind, text, verified, reason, ref, anchor }`, and for a verified one the
 display fields of the item it matched: `title`, `link`, `date`, `dateKind`,
 `modifiedAt`, `createdAt`, `syncedAt`, `status`, `authority`, `complete`, `origin`,
-`namespace`, `source`, `sourceKind`, `tags`, `snippet`, `sqlDigest` and `docSets`
-([citation fields](../architecture/assistant.md#citation-fields); empty from an older
-server)), and its `support` (`AssistantSupport`:
+`namespace`, `source`, `sourceKind`, `tags`, `snippet`, `sqlDigest` and `docSets`; for
+a discussion `discussion` (`chat` or `meeting`) and its `topic`, such as a channel, when
+its store names one, both empty otherwise; and for a `live` citation the call it
+verified against: `operation`, `operationTitle`, `parameterDigest`, `fetchedAt` and
+`rowCount` ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
+server), the `quote` a doc, memory or live citation ends with
+([quotes](../architecture/assistant.md#quotes)), and `decision`, a `CitationDecision`
+for a citation of a decision
+([decision citations](../architecture/assistant.md#decision-citations); null for any
+other citation and from an older server)), its `decisionHistory`, one `DecisionHistory`
+per decision it cites two or more versions of, each `HistoryVersion` naming its
+`citation`'s 1-based number
+([decision answers](../architecture/assistant.md#decision-answers-and-change-histories);
+`[]` from an older server), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it did, one
 `AssistantStep` (`op`, `ok`, `origin`, `durationMs`, `phase`, `label`, and for a SQL
@@ -338,8 +394,8 @@ starting the text
 sends, is left out; keep those whose `origin` is not `"host"` for the calls alone), with
 `stepsCut` when `steps` lists only the run's first steps, and what its searches covered:
 `searched`, one entry per distinct set of filters such as `"all sources"`, and `coverage`,
-the union of their coverage blocks with the server's keys, or `null` when no search
-reported one
+the union of the coverage blocks its searches and live requests returned, with the
+server's keys, or `null` when it holds none
 ([what an answer searched](../architecture/assistant.md#what-an-answer-searched); `[]` and
 `null` from an older server), and `completion`, how it ran (`AssistantCompletion`:
 `costUsd`, null when unknown and never 0 for unknown, `costStatus`, `durationMs`,
@@ -367,21 +423,46 @@ a repeat with the same key while that answer runs, or after it completed, throws
 `runId` ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates
 options sends no completion, so with `completion` null they may not have been read.
 `namespaces` names more namespaces to read and `audience` the reader the answer is written
-for, sent in the body's `loom` object, the audience in the `X-Loom-Audience` header too
-([answer sets](../architecture/answer-sets.md)); the answer's `namespacesRead`,
-`namespacesUnreadCount` and `audience` say what it read (empty from an older server), and
-a server that did not apply either throws `NotAppliedError` once the answer ends, in place
-of the answer. The audience travels as a header, so it must be printable ASCII: for a
-person whose address is not, send `user:<handle>`. The live
-`loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
-server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
-its typed error before any text; an `error` event after the answer began throws the same
-way. An answer that began is never resent, nor one refused with a 429; a 401 with a
-token provider, which comes before the answer starts, is sent once more with a fresh
-token. `readTimeoutMs` (300,000) bounds the request and then each read, as an answer is
-silent while a tool call runs: past it the stream throws `TimeoutError`. An abort through
-`signal` closes the answer on the server too. `loom.assistant.ask` is the op: one whole
-answer.
+for, and `live: false` runs no live operation while `live: true` also has its searches
+read live sources, each sent in the body's `loom` object, the audience in the
+`X-Loom-Audience` header too ([answer sets](../architecture/answer-sets.md)); the answer's
+`namespacesRead`, `namespacesUnreadCount` and `audience` say what it read, and `live` the
+`live` option it applied (empty, or `null`, from an older server), and a server that did
+not apply `namespaces`, `audience` or `live` throws `NotAppliedError` once the answer
+ends, in place of the answer. The audience travels as a header, so it must be printable
+ASCII: for a person whose address is not, send `user:<handle>`. The answer's `charts` are
+the charts it declared over the rows of its own queries (`AssistantChart`: `title`,
+`mark`, `x`, `y`, `color`, `receipt`, `points`, `lowerBound` and `spec`, a Vega-Lite v5
+spec whose inline values are the rows it plots), read from its `loom.chart` events, and
+`chartsDropped` those it left out (`ChartDropped`: `title` and `reason`;
+[charts](../architecture/assistant.md#charts); `[]` from an older server);
+`charts: false`, sent in the `loom` object, offers the answer no chart. With
+`clarify: true`, sent in the `loom` object, an answer to a question with two or more
+readings may ask which one is meant in place of answering: its `clarification`
+(`AssistantClarification`: `question`, `choices`, each a `label` and a `value`, and
+`recommended`, the index of one) holds them, its `text` the question with the numbered
+choices ([asking which one](../architecture/assistant.md#asking-which-one)); `null` for an
+answer, one that is malformed, and from an older server, which answers as usual.
+`screenWithheld` says why the
+[outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen) withheld an
+answer written for an audience wider than its asker, `block` or `unavailable`, with no
+text, citation, chart or clarification; `''` when it did not, and from an older server.
+`citationRetry: true` gives a citation or name that fails its check one correction turn
+([the correction turn](../architecture/assistant.md#the-correction-turn)), which the
+server runs only when asked, and its `loom.text_retry` event yields
+`{ type: "textRetry" }`, as one does when a clarification replaces the text: the text
+yielded so far is void, and the answer's `text` holds only the text after the last one. `requireQuotes: true` refuses an answer whose doc,
+memory or live citation carries no verified quote; an answer from a server that did not
+apply it, one with such a citation without a quote, throws `NotAppliedError`. Both are
+sent in the body's `loom` object when true. The live `loom.step` events, `loom.text_done`
+and any other `loom.*` event, such as one a newer server sends, are skipped, and
+`loom.done` is read into `completion`. A refusal throws its typed error before any text;
+an `error` event after the answer began throws the same way. An answer that began is
+never resent, nor one refused with a 429; a 401 with a token provider, which comes before
+the answer starts, is sent once more with a fresh token. `readTimeoutMs` (300,000) bounds
+the request and then each read, as an answer is silent while a tool call runs: past it
+the stream throws `TimeoutError`. An abort through `signal` closes the answer on the
+server too. `loom.assistant.ask` is the op: one whole answer.
 
 `loom.assistant.feedback(runId, label, { note, org })` labels one answer's run through
 `assistant.feedback.submit`, in `org` or else the token's org: `label` (`AnswerLabel`) is
@@ -390,11 +471,15 @@ caller's label, which takes no note. Send it once the answer's
 `completion.feedbackRecorded` is true. The label is stored under the person the token
 stands for (or acts for) and replaces their earlier label on the run. A run the caller
 cannot read, of another org, past retention or with no record throws the 404
-`RESOURCE_NOT_FOUND` of a missing run. A note longer than `completion.feedbackNoteChars`
-(the server's `answer_feedback_note_chars`, 2,000 by default) throws the 422 with `reason`
-`note_too_long` and the `limit`; it is never cut. It resolves to the server's output
-(`AnswerFeedback`: `run_id`, `label`, `labeler_kind`, `person` or `automation`, and
-`recorded_at`).
+`RESOURCE_NOT_FOUND` of a missing run. A note longer than the server's
+`answer_feedback_note_chars` at submit (2,000 by default; `completion.feedbackNoteChars` is
+its value when the answer finished, so a later change of the setting can move the bound)
+throws the 422 with `reason` `note_too_long` and the `limit`; it is never cut. It
+resolves to the server's output
+(`AnswerFeedback`: `run_id`, `label`, `labeler_kind`, `person` or `automation`,
+`recorded_at`, `drafts_opened`, the review drafts a person's `wrong` filed or found on the
+cited items, and `answer_report`, whether the label waits for the namespace's admins). An
+older server sends neither of the last two.
 
 ### Audience labels
 
@@ -448,7 +533,10 @@ namespace has conversation logging off, the session warns once, sets
 one `execute(name, args)` dispatcher that returns the string the model reads,
 validates required arguments, and truncates past `maxResultChars` (`loom_recall` leaves
 out its lowest-ranked memories whole to fit, counted in `omitted`). The schemas
-match the Python SDK's. A memory `loom_recall` returns carries the marks that say how far
+match the Python SDK's. `loom_remember` and `loom_note` take `labels` (`[]` for the user's
+own words), which a bot's write needs when its run read nothing
+([declaring what a write came from](../guides/headless-bots.md#declaring-what-a-write-came-from)).
+A memory `loom_recall` returns carries the marks that say how far
 it holds, and the caller's private notes are among the memories
 ([the fields](../features/integrations/frameworks.md#what-loom_recall-returns)).
 
@@ -697,14 +785,15 @@ floor, unless `honourAbstain: false`. See
 
 ## Errors
 
-Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`),
-`message`, `requestId`, `detail` and `op`, plus `category` (an `ErrorCategory`) and
-`retryable` from the server's `detail`
+Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`), `reason`
+(its `detail.reason`, `""` when it names none),
+`message`, `requestId`, `detail` (less a `consent_link`) and `op`, plus `category` (an
+`ErrorCategory`) and `retryable` from the server's `detail`
 ([the error envelope](./errors.md#the-error-envelope-over-http)); an assistant error's
 `detail` carries `reason`, `next_step` and `outcome`
 ([failures and next steps](../architecture/assistant.md#failures-and-next-steps)). For an
 error whose body has no `category` or `retryable`, or one the SDK raised itself, the SDK's
-own class answers (`detail` stays what the server sent):
+own class answers (`detail` stays what the server sent, less a `consent_link`):
 
 - an op request whose connection the server never saw (code `NETWORK`) is `dependency`
   and retryable. The fetch must name a connect error: `ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`,
@@ -789,12 +878,17 @@ own class answers (`detail` stays what the server sent):
   `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
   and a resend adds to that load), not retryable;
 - a push turn that cannot go on (`PushError`, `PushNotDue` or `PushTurnExpired`, from
-  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)
-  is `dependency` and retryable when it carries a wait (`retryAfterS` above 0): run the
-  session again after it. With no wait it is not retryable, and has the category the item
-  above gives its code, or `internal` for any other code: the SDK reads its own list, so a
-  code only the server's body classes `configuration`, such as `PROVIDER_REFUSED`, is
-  `internal` here;
+  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes))
+  has the class the server gave the `put_batch` entry that failed, its `category` and
+  `retryable`. With none, from a server that does not send them, as during a rolling
+  upgrade, or for an error the session raised itself, an error that carries a wait
+  (`retryAfterS` above 0) is `dependency` and retryable: run the session again after it.
+  With no wait, `EMPTY_LISTING` (the session named no document) and `PUSH_TURN_EXPIRED`
+  (the session has to be split) are `input`, `PUSH_NOT_DUE` (the source waits for a
+  person) is `configuration`, and `CLAIM_LOST` and `PUSH_FAILED` are `dependency` and
+  retryable: a session run again finds the answered documents stored. An entry the server
+  failed with `CLAIM_LOST` reads the same, whatever class it carries. Any other code is
+  not retryable, and has the category the item above gives it, or `internal`;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
   the server, which also keeps a refusal it makes before dispatch retryable
@@ -803,23 +897,26 @@ own class answers (`detail` stays what the server sent):
 - any other code is classed by its HTTP status alone, so one the server lists with its own
   class (the [error codes](./errors.md#error-codes) say which) can read differently there.
 
-The subclass follows the HTTP status (`errorFromResponse`):
+The subclass follows a `detail.reason` with a class of its own under its code, then the HTTP
+status (`errorFromResponse`); a 429 and a 5xx keep their own classes:
 
-| Class                  | When                                                                                                                                                                                                                    |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ValidationError`      | 400, 422                                                                                                                                                                                                                |
-| `AuthError`            | 401, 403                                                                                                                                                                                                                |
-| `NotFound`             | 404                                                                                                                                                                                                                     |
-| `IdempotentConflict`   | 409 with code `IDEMPOTENT_CONFLICT`; a subclass of `PreconditionFailed`                                                                                                                                                 |
-| `WrongCell`            | 409 with code `WRONG_CELL`: the org lives in another cell and nothing was written; `org` and `cell` (or `""`) name them, and the router's `GET /cells/lookup` gives the cell's host; a subclass of `PreconditionFailed` |
-| `AnswerAlreadyStarted` | 409 with code `ANSWER_ALREADY_STARTED`: an answer with the request's turn key runs or completed; `reason` (`running` or `completed`) and `runId` name it; a subclass of `PreconditionFailed`                            |
-| `PreconditionFailed`   | any other 409 (including `PINNED_CONFLICT`: check `code`) but `OVERRIDE_NOT_STORED` (a `LoomError`), 412                                                                                                                |
-| `Locked`               | 423 (code `LOCKED`): nothing was stored; `reason`, `repo` and `repoPath` name a mirrored document's file to edit and commit, `refusedAction` a locked memory's act                                                      |
-| `RateLimited`          | 429 past the pacing budget; `retryAfterS` is the server's hint                                                                                                                                                          |
-| `IdempotentInProgress` | 503 with code `IDEMPOTENT_IN_PROGRESS` once the retries are spent: the first request with this `Idempotency-Key` still runs; a subclass of `BackendUnavailable` with `retryAfterS`                                      |
-| `BackendUnavailable`   | 5xx after the retries, or no complete response: the message reads `<op>: cannot reach <baseUrl>: …` (or `no response from <baseUrl>: …`, or `response from <baseUrl> cut off: …`) and `code` is `NETWORK_ERROR_CODE`    |
-| `TimeoutError`         | the per-call timeout elapsed                                                                                                                                                                                            |
-| `LoomError`            | any other status; a 2xx body that is not JSON has code `INVALID_RESPONSE_CODE`; a call whose `signal` aborted is a plain `LoomError`                                                                                    |
+| Class                  | When                                                                                                                                                                                                                                                                                                                          |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ValidationError`      | 400, 422                                                                                                                                                                                                                                                                                                                      |
+| `LabelRefused`         | 422 `VALIDATION_FAILED` with a reason the [refusal reasons](./errors.md#refusal-reasons) map to `LabelRefused`: nothing was stored; `namespaces` names what the write read, if any; a subclass of `ValidationError`                                                                                                           |
+| `AuthError`            | 401, 403                                                                                                                                                                                                                                                                                                                      |
+| `DelegationRequired`   | 401 `AUTH_INVALID` with reason `delegation_required`: `consentLink` is the page to show the person the call acts for, alone, and neither `detail`, `JSON.stringify` nor `util.inspect` of the error, short of `customInspect: false`, holds it; no fresh token is asked and the call is not resent; a subclass of `AuthError` |
+| `NotFound`             | 404                                                                                                                                                                                                                                                                                                                           |
+| `IdempotentConflict`   | 409 with code `IDEMPOTENT_CONFLICT`; a subclass of `PreconditionFailed`                                                                                                                                                                                                                                                       |
+| `WrongCell`            | 409 with code `WRONG_CELL`: the org lives in another cell and nothing was written; `org` and `cell` (or `""`) name them, and the router's `GET /cells/lookup` gives the cell's host; a subclass of `PreconditionFailed`                                                                                                       |
+| `AnswerAlreadyStarted` | 409 with code `ANSWER_ALREADY_STARTED`: an answer with the request's turn key runs or completed; `reason` (`running` or `completed`) and `runId` name it; a subclass of `PreconditionFailed`                                                                                                                                  |
+| `PreconditionFailed`   | any other 409 (including `PINNED_CONFLICT`: check `code`) but `OVERRIDE_NOT_STORED` (a `LoomError`), 412                                                                                                                                                                                                                      |
+| `Locked`               | 423 (code `LOCKED`): nothing was stored; `reason`, `repo` and `repoPath` name a mirrored document's file to edit and commit, `refusedAction` a locked memory's act                                                                                                                                                            |
+| `RateLimited`          | 429 past the pacing budget; `retryAfterS` is the server's hint                                                                                                                                                                                                                                                                |
+| `IdempotentInProgress` | 503 with code `IDEMPOTENT_IN_PROGRESS` once the retries are spent: the first request with this `Idempotency-Key` still runs; a subclass of `BackendUnavailable` with `retryAfterS`                                                                                                                                            |
+| `BackendUnavailable`   | 5xx after the retries, or no complete response: the message reads `<op>: cannot reach <baseUrl>: …` (or `no response from <baseUrl>: …`, or `response from <baseUrl> cut off: …`) and `code` is `NETWORK_ERROR_CODE`                                                                                                          |
+| `TimeoutError`         | the per-call timeout elapsed                                                                                                                                                                                                                                                                                                  |
+| `LoomError`            | any other status; a 2xx body that is not JSON has code `INVALID_RESPONSE_CODE`; a call whose `signal` aborted is a plain `LoomError`                                                                                                                                                                                          |
 
 Because the class follows the status, match on `e.code` to tell codes that
 share one (`PRECONDITION_FAILED` from `PINNED_CONFLICT`, `OVERLOADED` from

@@ -23,6 +23,7 @@ import functools
 import json
 import logging
 import time
+from datetime import UTC
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.code.api.models_common import _WorkingTreeOut
@@ -425,11 +426,17 @@ async def _payload_for(
     """The point read — keyed (pr_number, merge_sha), or (pr_number, head) for an open PR —
     then the build on a miss or of a stored brief that is `_outdated`. With
     `history_at_merge`, the build alone: a stored brief's history is not bounded at the
-    merge. A working tree, which is no PR, has no stored brief either."""
+    merge. A working tree, which is no PR, has no stored brief either, and a code namespace
+    whose tracker reads Loom's store has no point read, nor has any on a process that holds
+    no read of the tracker links or of the repository registry."""
+    from server.code.app.index.packs import tracker_on_loom_store
+
     with code_span("review_brief.point_read") as sp:
         try:
             if (is_open and not (pr_number and head_sha)) or history_at_merge:
                 row = None
+            elif await tracker_on_loom_store(org, ns):
+                row = None  # its tracker, history and blame sections follow each caller's reach
             else:
                 row = await repo.review_brief(
                     org, ns, pr_number=pr_number, merge_sha=head_sha if is_open else merge_sha
@@ -1057,12 +1064,29 @@ async def merged_pr_facts(
     return await _mirror_facts(repo, org, ns, cfg, pr_number=pr_number, merge_sha="")
 
 
+async def _merged_before_opened(
+    repo: CodeRepo, org: str, ns: str, git_dir: str, facts: dict[str, Any]
+) -> bool:
+    """Whether the merge the mirror names for a number is older than what the repository
+    holds under it: a fork's history has the merges of the repository it was made from, whose
+    pull requests have numbers of their own. False when the items sync holds no such number."""
+    from server.code.app.index import gitrepo
+
+    number = int(facts["pr_number"])
+    held = (await repo.items_by_number(org, ns, [number], within_head=False)).get(number)
+    if not held:
+        return False
+    opened: float = to_naive_utc(held["opened_at"]).replace(tzinfo=UTC).timestamp()
+    return await gitrepo.commit_time(git_dir, facts["merge_sha"]) < opened
+
+
 async def _mirror_facts(
     repo: CodeRepo, org: str, ns: str, cfg: Any, *, pr_number: int, merge_sha: str
 ) -> dict[str, Any] | None:
     """The facts of the named merge commit, or of the merge the mirror names for the PR
     when no commit is named; None on a miss, a commit whose subject names another PR than
-    the one asked for, a merge the indexed head does not contain (the mirror's branch runs
+    the one asked for, a merge older than the pull request of that number
+    (`_merged_before_opened`), a merge the indexed head does not contain (the mirror's branch runs
     ahead of an index of an older commit) or that this mirror cannot place under it yet
     (noted), a git failure (a miss, noted) or no mirror here."""
     git_dir, gap = await history_dir(cfg)
@@ -1083,6 +1107,9 @@ async def _mirror_facts(
             facts = await review_brief_sources.mirror_merge_facts(
                 git_dir, cfg.git_branch, pr_number
             )
+            if facts and await _merged_before_opened(repo, org, ns, git_dir, facts):
+                logger.info("code.review_brief: PR %s was opened after that merge", pr_number)
+                return None
         if facts:
             head = await repo.get_state(org, ns, "git_head")
             inside = await history_bound.placement(git_dir, head, facts["merge_sha"])

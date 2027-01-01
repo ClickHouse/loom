@@ -29,6 +29,7 @@ or credential-shaped strings.
 | `knowledge_sources_ch_statements.json`      | `test_knowledge_sources_ch_path.py`      | golden output         | object | The ClickHouse statements each store function of the document-source registry, push setup and mirrors sends under the ClickHouse authority, per function (`kind`, SQL, table, parameters, inserted rows), from before those tables had a Postgres twin: the twin must not move a byte of them. Regenerate with `python -m tests.unit.test_knowledge_sources_ch_path --capture` only when one of those statements changes on purpose.                                                                                                                                                                                                                                                   |
 | `record_schemas_ch_statements.json`         | `test_record_schemas_ch_path.py`         | golden output         | object | The ClickHouse statements the record schemas' paths send under the ClickHouse authority, per call (`kind`, SQL, table, parameters, inserted rows): every `memory_schema.*` handler, the schema reads of a record write and of a kind's first use, and the instance export's count of the schemas it leaves behind, from before those tables had a Postgres twin: the twin must not move a byte of them. Regenerate with `python -m tests.unit.test_record_schemas_ch_path --capture` only when one of those statements changes on purpose.                                                                                                                                             |
 | `assistant_citation_streams.json`           | `test_assistant_provider_citations.py`   | provider streams      | object | Two document search hits (`hits`) and, per scenario (`streams`), the stream frames a model provider sends for an answer that cites them through search-result citations, cut to the frames the parser reads, with neutral addresses. Written by hand in the provider's published streaming format, not recorded. `valid_span` cites both blocks of the first hit; the others are edited copies of it: `index_points_elsewhere` names the second hit with the first hit's text, `altered_text` changes one word of the cited text, `index_out_of_range` names a result the request did not send, and `bad_type` sends a citation of another type. Edit a scenario only with the parser. |
+| `unspaced_sentences.json`                   | `test_unspaced_recall.py`                | labelled input corpus | object | Sentences of Chinese, Japanese, Thai and Korean by language, each with words written inside it (`text`, `words`): no Chinese, Japanese or Thai word is a whole run of `splitByNonAlpha`, every Korean one is. `test_word_split.py` reads the sentences too. Hand-written, with no generator; add a sentence, never change one a test found.                                                                                                                                                                                                                                                                                                                                            |
 
 ## The knowledge extraction corpus
 
@@ -79,6 +80,13 @@ than changing one a test pins.
 by `test_dedicated_commands.py`: `credential.txt`, a value that is no credential, for `--credential-file`, and
 `spec.json`, a spec with one operation, for `--spec-file`. The scripted server never reads either; edit them only with
 those rows.
+
+## The guardrails command census input
+
+`guardrails/screen_terms.txt` is the file the `loom guardrails screen-terms set` row of
+`tests/unit/dedicated_commands.json` passes to `--file`, read by `test_dedicated_commands.py`: a comment, a term that
+takes the default action and a `<action><TAB><term>` line. The scripted server answers whatever the command sends; edit
+it only with that row.
 
 ## The headless run streams
 

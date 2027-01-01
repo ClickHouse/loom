@@ -23,6 +23,7 @@ import pytest
 import server.core.ch as ch_core
 from server.code.app.call_identity import OwnPrincipals
 from server.core.errors import ValidationError
+from server.memory.domain.past_time import LadderVersion
 from server.memory.domain.read_receipts import (
     CODE_CATCH_UP,
     DOCUMENT,
@@ -74,6 +75,12 @@ def _served(
     namespace: str = "n",
 ) -> Served:
     return Served(namespace, kind, key, _triples(seen), at)
+
+
+def _listed(key_id: tuple[str, str, str, str], version: int, sha256: str) -> LadderVersion:
+    """A version the memory ladder lists, in the namespace, readable, live and active, counting
+    from its stamp."""
+    return LadderVersion(key_id, version, sha256, "n", True, False, "active", version)
 
 
 def _triples(seen: list[tuple[str, int]]) -> list[tuple[str, int, bool]]:
@@ -459,7 +466,7 @@ def _memory_content(monkeypatch: pytest.MonkeyPatch, admit: Any) -> tuple[Any, l
         sent.append("barrier")
         await admit()
 
-    held = {"k": [(("writer-a", "-", "-", "k"), V1, H1)]}
+    held = {"k": [_listed(("writer-a", "-", "-", "k"), V1, H1)]}
     monkeypatch.setattr(pg_validation, "admit", barrier)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(store, "ladder", statement("ladder", (held, {})))
@@ -499,7 +506,7 @@ async def test_a_fenced_shared_copy_is_not_answered_by_another_version(
     async def admitted(*_a: Any, **_k: Any) -> None:
         return None
 
-    mine = [(("writer-a", "-", "-", "k"), V1, H1)]
+    mine = [_listed(("writer-a", "-", "-", "k"), V1, H1)]
     monkeypatch.setattr(past_time, "_admit", admitted)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(store, "ladder", statement("ladder", ({"k": mine}, {})))
@@ -552,14 +559,14 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     async def admitted(*_a: Any, **_k: Any) -> None:
         return None
 
-    named: list[tuple[Any, int]] = []
+    whole: list[tuple[Any, int]] = []
 
-    async def versions_naming(org: str, namespace: str, asked: Any, *_a: Any, **_k: Any) -> dict:
-        named.extend(asked)
+    async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
+        whole.extend(kw["whole"])
         return {}
 
-    mine = (("writer-a", "-", "-", "k"), V1, H1)
-    theirs = (("writer-b", "-", "-", "k"), V3, H2)
+    mine = _listed(("writer-a", "-", "-", "k"), V1, H1)
+    theirs = _listed(("writer-b", "-", "-", "k"), V3, H2)
     if cut_list == "memory":
         ladder: Any = ({"k": [theirs, mine]}, {"k": V3})
         shared: Any = ({}, {})
@@ -583,8 +590,8 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     [revision] = content.revisions[(MEMORY, "k")]
     assert (revision.match, revision.served) == ("none", None)
     assert content.nearest is False and content.cut == {"memory"}
-    # No version is named for its text: a key read for its guards alone names none.
-    assert [(key[0], version) for key, version in named if version] == []
+    # No version is read for its text: a key read for its guards alone names none whole.
+    assert whole == []
     assert content.not_recorded == {"memory": 1}
 
 
@@ -635,12 +642,12 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
         return read
 
     named: list[tuple[Any, int]] = []
+    whole: list[tuple[Any, int]] = []
 
-    async def versions_naming(
-        org: str, namespace: str, asked: Any, record_ns: int, **_: Any
-    ) -> dict:
+    async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
         named.extend(asked)
-        return {holder: [r for r in history if r.version <= record_ns]}
+        whole.extend(kw["whole"])
+        return {(key, v): [r for r in history if r.version <= v] for key, v in asked}
 
     bounds = store.KeyBounds(
         newest=V3,
@@ -652,17 +659,21 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
         newest_sha256="",
         newest_status="active",
     )
-    heads = {holder: store.Head(V3, None, None, written)}
+    heads = {holder: {"n": store.Head(V3, None, None, written, "active")}}
     fence = past_time.Fence(users=frozenset({"erased-user"})) if erasure else past_time.Fence()
     monkeypatch.setattr(past_time, "_admit", statement(None))
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(past_time.settings, "retention_memory_days", 0)
     monkeypatch.setattr(
-        store, "ladder", statement(({"k": [(holder, V3, H2), (holder, V2, H1)]}, {}))
+        store,
+        "ladder",
+        statement(({"k": [_listed(holder, V3, H2), _listed(holder, V2, H1)]}, {})),
     )
     monkeypatch.setattr(store, "shared_ladder", statement(({}, {})))
     monkeypatch.setattr(store, "versions_naming", versions_naming)
-    monkeypatch.setattr(store, "bounds_and_heads", statement(({holder: bounds}, heads, None)))
+    monkeypatch.setattr(
+        store, "bounds_and_heads", statement(({holder: {"n": bounds}}, heads, None))
+    )
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement((fence, {})))
     monkeypatch.setattr(past_time, "_refused", statement(set()))
 
@@ -675,8 +686,8 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     assert (revision.match, revision.served) == ("none", None)
     today = content.now[(MEMORY, "k")]
     assert (today.found, today.version) == ((False, "") if erasure else (True, str(V3)))
-    # The key's versions are read with no version named for its text.
-    assert named == [(holder, 0)]
+    # The key's versions are read at its newest version, with no version read for its text.
+    assert (named, whole) == ([(holder, V3)], [])
 
 
 def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
@@ -692,11 +703,11 @@ def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
 
     holder = ("writer-a", "-", "-", "k")
     at = T0.replace(tzinfo=UTC)
-    head = Head(V2, None, None, at)
+    head = Head(V2, None, None, at, "active")
 
     def today(*answers: KeyAnswer) -> tuple[bool, str]:
         asked = {(holder, V1 + n): answer for n, answer in enumerate(answers)}
-        shown, _ = _item_now(holder, VersionsRead(asked, {holder: head}, {}, None), at)
+        shown, _ = _item_now(holder, VersionsRead(asked, {holder: {"n": head}}, {}, None), at)
         return shown.found, shown.version
 
     held = KeyAnswer(Decision("no_recorded_assertion"))
@@ -786,6 +797,161 @@ async def test_todays_text_of_many_identities_is_one_read(monkeypatch: pytest.Mo
         "rewritten": (None, ""),
         "k3": (None, ""),
     }
+
+
+# ------------------------------------------- passages under a hidden field class
+
+ONE = "doc://made-up/one"
+STORED = "Renewal call. ACME-7 asked for a second seat."
+SHOWN = "Renewal call. masked asked for a second seat."
+
+
+def _document_content(monkeypatch: pytest.MonkeyPatch, stored_in: str = "n") -> Any:
+    """A call that reads the content of one document item of namespace `n` whose receipt
+    names revision 3 and one passage, which the ingestion `V1`, the live one, stored under
+    `stored_in`, holds as `STORED`."""
+    from server.knowledge.app import past_time
+    from server.tasks.app import run_as_served
+
+    async def receipted(*_a: Any, **_k: Any) -> Any:
+        return {ONE: [(3, V1, 0)]}, False
+
+    async def as_served(org: str, namespace: str, named: Any) -> Any:
+        assert (org, namespace, named) == ("o", "n", {ONE: [(V1, 0)]})
+        return past_time.ServedPassages(
+            text={(ONE, V1, 0): STORED},
+            stored=frozenset({(ONE, V1)}),
+            live={ONE: (3, V1)},
+            retired={},
+            stored_in={(ONE, V1): stored_in},
+        )
+
+    monkeypatch.setattr(runs_store, "receipted_passages", receipted)
+    monkeypatch.setattr(past_time, "passages_as_served", as_served)
+    items = reliance([_served(ONE, [("", 3)], DOCUMENT)], [], "n")
+    label = runs_store.run_label("r1", (T0, T1))
+    return lambda: run_as_served.read_content("o", "n", items, label, None, started_s=0)
+
+
+def _class_declared() -> list[Any]:
+    from server.core.field_classes import Declaration
+
+    return [Declaration("n", "customer", "customer_id", "facet:plans/customer")]
+
+
+async def test_a_reliance_passage_of_the_shadow_is_masked_under_the_shadows_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The passage's ingestion is stored in the namespace's derived shadow, whose document
+    holds the value; the namespace's document at the address holds none. Fails when the
+    text is masked under the namespace's document, which leaves the shadow's value in
+    it."""
+    from tests.unit._field_class_world import classed_world
+
+    classed = classed_world(monkeypatch, _class_declared())
+    classed.value(ONE, "ACME-7", ns="n~derived")
+    read = _document_content(monkeypatch, stored_in="n~derived")
+
+    [masked] = (await read()).revisions[(DOCUMENT, ONE)]
+    assert masked.served is not None
+    assert [(p.chunk_idx, p.text) for p in masked.served.passages] == [(0, SHOWN)]
+    assert [items for items, _, _ in classed.reads] == [[("n~derived", ONE)]]
+
+
+async def test_a_reliance_passage_masks_the_values_of_a_class_the_request_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A passage's `text` is the stored chunk masked under its document, counted under
+    the surface `fetch`, and nothing else of the revision moves: its `match`, `version`
+    and `since` are those a request that reads the class is answered, with the stored
+    text and no values read. A class read while a role it rests on could not be still
+    masks."""
+    from server.core.field_classes import EVERY
+    from tests.unit._field_class_world import classed_world
+
+    classed = classed_world(monkeypatch, _class_declared())
+    classed.value(ONE, "ACME-7", ns="n")
+    read = _document_content(monkeypatch)
+
+    [masked] = (await read()).revisions[(DOCUMENT, ONE)]
+    assert masked.served is not None
+    assert [(p.chunk_idx, p.text) for p in masked.served.passages] == [(0, SHOWN)]
+    assert (masked.match, masked.served.version, masked.served.since) == ("version", "3", "current")
+    assert classed.counted == [("customer_id", "fetch", 1)]
+    assert [items for items, _, _ in classed.reads] == [[("n", ONE)]]
+    classed.unverified.add("n")
+    [unverified] = (await read()).revisions[(DOCUMENT, ONE)]
+    assert unverified == masked
+    classed.held["n"] = EVERY
+    [whole] = (await read()).revisions[(DOCUMENT, ONE)]
+    assert whole.served is not None
+    assert [(p.chunk_idx, p.text) for p in whole.served.passages] == [(0, STORED)]
+    passages = {"served": {"passages"}}
+    assert whole.model_dump(exclude=passages) == masked.model_dump(exclude=passages)
+    assert len(classed.reads) == len(classed.counted) == 2
+
+
+async def test_a_reliance_read_whose_classes_cannot_be_read_answers_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Declarations that cannot be read fail the content read with 503
+    `field_classes_unavailable` and a 5 s retry hint: no passage is answered."""
+    from server.knowledge.app import field_masking
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    read = _document_content(monkeypatch)
+
+    with pytest.raises(field_masking.FieldClassesUnavailable) as refused:
+        await read()
+
+    e = refused.value
+    assert (e.status_code, e.extra["reason"]) == (503, "field_classes_unavailable")
+    assert e.extra["retry_after_s"] == 5 and "ACME-7" not in e.message
+
+
+async def test_a_reliance_read_through_another_party_masks_its_passages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The classes a request reads are those every party of it reads: `read_content` masks
+    the passage for an admin of the namespace whose read runs through a bot or through a
+    trusted caller, and for an agent of a bot, where that party's grant lists no class.
+    The first request is the reach the audience step binds for `run.reliance`, which the
+    read-scope step refuses on a server: `read_content` masks under it all the same. The
+    same person alone reads the stored text, with no values read."""
+    from server.auth import reach
+    from server.knowledge.store import field_classes as store
+    from tests.unit._field_class_world import parties_world, requests_with_another_party
+    from tests.unit.principals import acting_as, principal
+
+    parties_world(monkeypatch, _class_declared())
+    reads: list[list[tuple[str, str]]] = []
+
+    async def item_values(org: str, items: Any, pairs: Any, *, limit: int, **_: Any) -> list[Any]:
+        reads.append(list(items))
+        return [store.ItemValue("n", ONE, "customer", "ACME-7", "keyword")]
+
+    monkeypatch.setattr(store, "item_values", item_values)
+    read = _document_content(monkeypatch)
+
+    async def served(auth: Any, bound: Any) -> str:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            [revision] = (await read()).revisions[(DOCUMENT, ONE)]
+        assert revision.served is not None
+        return revision.served.passages[0].text
+
+    requests = await requests_with_another_party(
+        monkeypatch, "run.reliance", org="o", namespace="n"
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        assert await served(auth, bound) == SHOWN, auth
+    assert reads == [[("n", ONE)]] * 5
+    alone = principal("admin", org="o", namespaces=("n",), subject="u1", service_account=False)
+    assert await served(alone, reach.for_token(alone, "o")) == STORED
+    assert len(reads) == 5
 
 
 # ------------------------------------------------------- the handler and the read

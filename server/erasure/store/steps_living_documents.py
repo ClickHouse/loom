@@ -49,14 +49,14 @@ from typing import Any
 
 from server.code.domain.index import repo_documents
 from server.core.ch import decision_reads, sequential_reads
-from server.core.ch_params import chunks, chunks_multi, rendered_width
+from server.core.ch_params import chunks, chunks_multi, rendered_width, spelled
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.state_keys import org_parts
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.erasure.store import steps_held
-from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
+    count_deadline,
     count_then_mutate,
     current_doc_filter,
     delete_counted,
@@ -70,7 +70,6 @@ from server.erasure.store.predicates import (
     NS_EQ,
     NS_IN,
     label_actors,
-    names_user,
 )
 from server.erasure.store.steps_principals import NEW_VERSION, rewrite_live_rows
 from server.knowledge.domain import marks
@@ -78,6 +77,7 @@ from server.knowledge.domain.anchor_check import CURSOR_NS, FOCUS_PREFIX, LINKS_
 from server.knowledge.domain.decision_links import split_address
 from server.knowledge.domain.decision_marks import addresses_in, namespace_needles
 from server.knowledge.domain.marks import Part
+from server.memory.domain.trust import names_user
 
 PARSES, ANCHORS = "loom.document_parses", "loom.document_anchors"
 OPEN_MARKS, MARKS, MARK_EVENTS = (
@@ -127,7 +127,7 @@ _EDGE_KEY_IN = f"(namespace, source_uri, kind, edge_id) IN {{keys:Array({_EDGE_K
 # version naming one of them
 _LINKS_NS = "(namespace = {ns:String} OR target_namespace = {ns:String})"
 _TARGET_NS_IN = "target_namespace IN {ns:Array(String)}"
-_TARGET_USER = "lowerUTF8(target_user_id) IN {uids:Array(String)}"
+_TARGET_USER = spelled("target_user_id", "uids")
 # what a scrubbed edge names: nothing; its state stays for the links leg to read
 _SCRUBBED = (
     "'' AS target_namespace, '' AS target_uri, toUInt64(0) AS target_key,"
@@ -137,8 +137,8 @@ _SCRUBBED = (
 _COUNTED = (*LIVING_TABLES, *LINK_TABLES)  # what a repair after a completed erasure counts
 _PURGED = (PARSES, ANCHORS, OPEN_MARKS, *LINK_TABLES)  # the tables the tombstone purge pages
 # `uids`: the user's spellings, lower-cased (`folded_spellings`); `user_id` keeps the case
-# the token gave it
-_USER_IN = "lowerUTF8(user_id) IN {uids:Array(String)}"
+# the token gave it, so both are folded with lowerUTF8 (`ch_params.spelled`)
+_USER_IN = spelled("user_id", "uids")
 _BEFORE = "version < toUnixTimestamp64Nano({cut:DateTime64(3)})"
 _EVENT_BEFORE = "at < {cut:DateTime64(3)}"  # an event is a row of its own, with no version
 
@@ -681,7 +681,7 @@ async def count_drafts_before(
     params |= {"org": org, "cut": verified_at}
     # The drafts a legal hold keeps are not the erasure's to have deleted.
     await steps_held.bind_held(params, org, scope_type, scope, ch=ch)
-    with _count_deadline(scope_type), sequential_reads():
+    with count_deadline(scope_type), sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM {DRAFTS}"
             f" WHERE org = {{org:String}} AND {where} AND {_BEFORE}"
@@ -782,7 +782,7 @@ async def count_document_people_before(
     # A user's held namespaces are every held namespace of the org: no scope value is read.
     await steps_held.bind_held(held, org, "user_id", "", ch=ch)
     params = {"org": org, "spellings": list(spellings), "cut": verified_at, **held}
-    with _count_deadline("user"), sequential_reads():
+    with count_deadline("user"), sequential_reads():
         row = await (ch or _default_client()).query_one(_named_before(verified_at, held), params)
     counted = int((row or {}).get("n") or 0)
     if not counted or not kept:
@@ -1054,7 +1054,7 @@ async def count_before(
     # The rows a legal hold keeps are not the erasure's to have deleted.
     await steps_held.bind_held(params, org, scope_type, scope, ch=ch)
     n = 0
-    with _count_deadline(scope_type):
+    with count_deadline(scope_type):
         for table, where in scopes.items():
             row = await (ch or _default_client()).query_one(
                 f"SELECT count() AS n FROM {table}"

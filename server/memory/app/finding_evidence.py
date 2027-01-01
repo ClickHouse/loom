@@ -9,14 +9,17 @@ sample of every finding at once.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from typing import Any, cast
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.repo_base import _CHClient
 from server.identity.domain.read_scope import ReadFilters
-from server.memory.store import pg_memory
+from server.memory.app import provenance
+from server.memory.store import pg_memory, reads
 from server.memory.store.reads import RowKey, live_revisions
+from server.memory.store.rows import LIVE_HEADS_IDS_MAX
 from server.settings import settings
 
 # A row's whole identity, the sort key a citation names it by.
@@ -41,9 +44,17 @@ async def revisions_for(
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
+    for_update: bool = False,
+    hashes: bool = True,
 ) -> dict[str | RowKey, dict[str, Any]]:
     """Each sampled row's ref -> its live revision (identifiers only, no value). A ref
-    whose row is no longer live has no entry."""
+    whose row is no longer live has no entry. When every sample names its row by id,
+    `ambiguous_id` is true on a revision whose id the report reads at several keys.
+    With `for_update`, `not_one_target` is true on a revision whose id has other than
+    exactly one write target: a write by id could reach another row, a row the report
+    does not read included, or the count found none. That flag decides whether a write
+    is offered, and nothing a report lists or counts. Without `hashes` no value is read
+    and no revision carries a hash."""
     refs = {r for r in (sample_ref(s) for s in samples) if r is not None}
     ids = sorted(r for r in refs if isinstance(r, str))
     identities = sorted(r for r in refs if isinstance(r, tuple))
@@ -53,9 +64,28 @@ async def revisions_for(
         scope=scope,
         memory_ids=ids,
         identities=identities,
-        hash_max_bytes=settings.namespace_report_hash_max_bytes,
+        hash_max_bytes=settings.namespace_report_hash_max_bytes if hashes else 0,
         ch=ch,
     )
+    if for_update:
+        # A writer can revise their own hidden copy. An open publication
+        # request can also admit a copy that a report does not cite. Count
+        # possible write targets without returning their fields. An edit
+        # looks up the newest copy before checking its publication status.
+        counts: Counter[str] = Counter()
+        for start in range(0, len(ids), LIVE_HEADS_IDS_MAX):
+            heads = await reads.live_heads(
+                org,
+                ids[start : start + LIVE_HEADS_IDS_MAX],
+                [namespace],
+                strong=True,
+                own_actor=provenance.writer_actor(),
+                ch=ch,
+            )
+            counts.update(head.memory_id for head in heads if head.tombstoned_at is None)
+        for row in rows:
+            if counts[row["memory_id"]] != 1:
+                row["not_one_target"] = True
     out: dict[str | RowKey, dict[str, Any]] = {}
     for row in rows:
         out[row["memory_id"]] = row
@@ -63,12 +93,18 @@ async def revisions_for(
     return out
 
 
-async def keys_held(org: str, namespace: str, keys: Iterable[str]) -> set[str] | None:
-    """Which of `keys` the Postgres authority holds a head under, live or deleted, in
-    any identity, in one statement; None on the ClickHouse authority, whose samples are
-    its own rows. A key ClickHouse matched that has none was written by a commit the
-    authority no longer holds (one a failover lost): a deleted key keeps its tombstone
-    as a head, and a check that samples history lists it."""
+async def keys_held(
+    org: str, label: label_scope.LabelScope, keys: Iterable[str]
+) -> set[str] | None:
+    """Keep sample keys with a visible head under the same scope as the report.
+    A tombstone still supports a history sample. On ClickHouse the samples
+    already come from the authority."""
     if not pg.enabled():
         return None
-    return await pg_memory.live_keys(org, [namespace], sorted(set(keys)), deleted=True)
+    return await pg_memory.live_keys(
+        org,
+        label_scope.read_names(label, table="loom.memory"),
+        sorted(set(keys)),
+        deleted=True,
+        label=label,
+    )

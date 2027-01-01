@@ -6,10 +6,11 @@ batch starts, nothing is handed out after a hold, and a worker that dies names i
 batch. The rest runs the real command, `loom code backfill`, in spawned processes on
 stubbed stores: a worker runs its batches under the same bindings as the command's own
 batch, it stops inside its batch and then retires when the command, its workers or
-their whole process group is signalled or killed, and a worker that cannot start or
-retire fails the command. They need no ClickHouse and no server, so they are unit
-tests; each starts three interpreters and takes a few seconds. Two workers cut 1000
-files every 125 and 600 every 75; one process cuts them every 200 and 150."""
+their whole process group is signalled or killed, a signal to the group while they
+retire leaves the command interrupted, and a worker that cannot start or retire fails
+the command. They need no ClickHouse and no server, so they are unit tests; each
+starts three interpreters and takes a few seconds. Two workers cut 1000 files every
+125 and 600 every 75; one process cuts them every 200 and 150."""
 
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from typing import Any
 import pytest
 
 from server.cli import code_backfill_workers as pool
+from tests.unit.claims_fake import HeldLease
 
 # --- the hand-out, against threads on real pipes -------------------------------------
 
@@ -202,7 +204,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     from server.code.app.index import bootstrap, repo_registry
     from server.code.store.index import CodeRepo
     from server.core import ch as ch_mod
-    from server.core import pg_profile, settings_overrides
+    from server.core import leases, pg_profile, settings_overrides
     from server.core.ch import sequential_reads_active
     from server.embedding import embedder
     from server.embedding.fake import FakeNGramEmbedder
@@ -249,7 +251,14 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     async def _load() -> None:
         embedder._cached = FakeNGramEmbedder(dim=384)
 
+    blocks = bool(opts.get("retire_blocks")) and role == "worker"
+
     async def _retire(*_a: object) -> bool:
+        nonlocal blocks
+        if blocks:  # the first try waits for the group's signal; the retry after it does not
+            blocks = False
+            _note(log, role=role, event="retiring")
+            await asyncio.sleep(120)
         _note(log, role=role, event="retired")
         return not (opts.get("retire_fails") and role == "worker")
 
@@ -266,14 +275,18 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
         if k.get("republish", True):
             await _republish(_repo)
 
+    async def _fill(*_a: object) -> int:
+        _note(log, role=role, event="fill")
+        return 0
+
     async def _republish(*_a: object) -> None:
         _note(log, role=role, event="republished")
 
     class _Run:
         def __init__(self, repo: Any, cfg: Any, args: Any, kw: dict[str, Any]) -> None:
             self.repo, self.cfg, self.args, self.org, self.ns = repo, cfg, args, kw["org"], kw["ns"]
-            emb = kw["embedder"]
-            self.model = self.model_name = emb.model_name if emb else ""
+            assert kw["embedder"] is None  # only the fill after the index embeds
+            self.model = self.model_name = embedder.get_embedder().model_name
             self.counters = code_backfill.index_counters()
             self.edges = code_backfill.edge_counters()
 
@@ -356,6 +369,9 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     async def _open(cls: object, repo: object, cfg: Any, args: Any, head: str, **kw: Any) -> Any:
         return _Run(repo, cfg, args, kw)
 
+    async def _take(name: str, **_k: Any) -> HeldLease:
+        return HeldLease(name)
+
     async def _head(*_a: object) -> str:
         return "f" * 40
 
@@ -364,6 +380,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
         return paths, paths
 
     ch_mod.get_client = lambda: client
+    leases.take = _take  # the entry's refresh lease the command holds
     pg_profile.check_configured = _noop
     _ch.check_acceptance = _noop
     settings_overrides.refresh = _noop
@@ -380,10 +397,12 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     provider_command.drain_task_sets = _true
     provider_command.flush_registered_buffers = _true
     provider_command._retire_until = _retire
+    provider_command.retire_dead_on_host = _noop
     code_backfill.connect_code_plane = _noop
     code_backfill._backfill_head = _head
     code_backfill._backfill_paths = _paths
     code_backfill._close_index = _close_index
+    code_backfill._backfill_embed = _fill
     code_backfill._republish_counts = _republish
     bootstrap.record_backfill_stamps = _noop
     code_backfill._Run.open = classmethod(_open)  # type: ignore[method-assign,assignment]
@@ -492,7 +511,15 @@ def test_a_worker_runs_its_batches_under_the_bindings_the_command_s_own_batch_ru
         "fake-ngram-384",
         True,
     )
-    # each worker read the registry once enrolled, and retired when the run closed
+    # Every worker retires before the parent loads the model for the fill.
+    events = _events(two_log)
+    assert [e["role"] for e in events if e["event"] == "fill"] == ["command"]
+    assert [e["event"] for e in events if e["event"] in ("retired", "fill")] == [
+        "retired",
+        "retired",
+        "fill",
+        "retired",
+    ]
     per_worker: dict[int, list[str]] = {}
     for e in _events(two_log):
         if e["role"] == "worker" and e["event"] in ("enrolled", "registry read", "retired"):
@@ -632,6 +659,32 @@ def test_a_signal_to_the_whole_group_stops_each_batch_before_its_worker_retires(
         mine = [e["event"] for e in _events(log) if e["pid"] == pid]
         # cancelled once: the batch's own cleanup completes before the worker retires
         assert mine.index("cancelled") < mine.index("flushed") < mine.index("retired")
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_signal_to_the_whole_group_while_the_workers_retire_stays_an_interrupt(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], sig: signal.Signals
+) -> None:
+    """The signal lands while both workers retire, and stops them too (143 or 130): the
+    command stays interrupted, exiting 143 for a SIGTERM and raising KeyboardInterrupt
+    for a Ctrl-C (130 from `loom`). Fails while an interrupted worker turns the run into
+    one whose workers did not retire cleanly."""
+    proc, log = _spawn(tmp_path, 2, files=400, retire_blocks=True, group=True)
+
+    def _retiring() -> list[int]:
+        pids = [e["pid"] for e in _events(log) if e["event"] == "retiring"]
+        return pids if len(pids) == 2 else []
+
+    pids = _wait_for(_retiring)
+    os.killpg(proc.pid, sig)
+    proc.join(60)
+    err = capfd.readouterr().err
+    assert "did not retire cleanly" not in err
+    if sig == signal.SIGTERM:
+        assert proc.exitcode == 143
+    else:
+        assert "KeyboardInterrupt" in err
+    _wait_for(lambda: all(_gone(p) for p in pids))
 
 
 async def test_a_sigterm_after_the_parent_pipe_closes_lets_the_batch_flush(

@@ -43,6 +43,8 @@ function harness(options: { root?: SessionProtection; token?: () => Promise<stri
     disappear: false,
     refuseSet: false,
     refuseAbsence: false,
+    // What each memory.set that sends no `labels` is refused with.
+    refuseUndeclared: undefined as Record<string, unknown> | undefined,
     beforeSet: undefined as ((row: Row) => void) | undefined,
     afterGet: undefined as ((body: Call["body"], found: boolean) => Promise<void>) | undefined,
     beforeWrite: undefined as ((body: Call["body"]) => Promise<void>) | undefined,
@@ -72,6 +74,9 @@ function harness(options: { root?: SessionProtection; token?: () => Promise<stri
     let reply: unknown = {};
     const key = id(body);
     if (op === "memory.set") {
+      if (controls.refuseUndeclared && !("labels" in body)) {
+        return new Response(JSON.stringify({ detail: controls.refuseUndeclared }), { status: 422 });
+      }
       await controls.beforeWrite?.(body);
       const value = JSON.parse(body.value as string) as Row["value"];
       const current = rows.get(key);
@@ -92,7 +97,13 @@ function harness(options: { root?: SessionProtection; token?: () => Promise<stri
       const row = { body: { ...body }, value, hash: hash(value), version: String(++version) };
       rows.set(key, row);
       controls.afterWrite?.(row);
-      reply = { version: Number(row.version), memory_key: body.memory_key, content_sha256: row.hash };
+      reply = {
+        version: Number(row.version),
+        memory_key: body.memory_key,
+        content_sha256: row.hash,
+        // A server that labels writes answers whether it applied the labels a write sends.
+        ...("labels" in body ? { label_checked: true } : {}),
+      };
     } else if (op === "memory.get") {
       const row = controls.disappear ? undefined : (rows.get(key) ?? fallback(body));
       const out = row
@@ -237,6 +248,17 @@ describe("LoomMemoryStorage native memory domain", () => {
       ),
     ).toBe(true);
     expect(calls[0].body).toMatchObject({ session_id: "-", memory_type: "episodic", clear_expiry: true });
+  });
+
+  it("declares a thread as from outside Loom once the agent's run is refused for reading nothing", async () => {
+    const h = harness();
+    h.controls.refuseUndeclared = { code: "VALIDATION_FAILED", reason: "derivation_required", namespaces: [] };
+    await h.storage().saveThread({ thread: thread("t1") });
+    expect((await h.storage().getThreadById({ threadId: "t1" }))?.title).toBe("Thread t1");
+    const sets = h.calls.filter((call) => call.op === "memory.set").map((call) => call.body);
+    expect(sets).toHaveLength(2);
+    expect(sets[0]).not.toHaveProperty("labels");
+    expect(sets[1]).toMatchObject({ memory_key: sets[0].memory_key, value: sets[0].value, labels: [] });
   });
 
   it("resolves identical thread/message IDs from a fresh instance within each real user", async () => {

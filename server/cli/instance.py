@@ -11,7 +11,8 @@ from typing import Any
 
 from server.cli._apply import add_apply_flags
 from server.cli.instance_absorb import add_absorb_parser
-from server.cli.instance_merge import add_merge_parser, run_merge
+from server.cli.instance_merge import add_defer_wider_access, add_merge_parser, run_merge
+from server.cli.instance_wait import add_erasure_wait
 
 
 def register_instance_cli(sub: Any) -> None:
@@ -38,6 +39,23 @@ def register_instance_cli(sub: Any) -> None:
         "(repeat; default: every memory namespace of the orgs)",
     )
     e.add_argument("--out", required=True, type=Path, help="A new or empty directory")
+    e.add_argument(
+        "--with-memory-history",
+        action="store_true",
+        help="Include eligible revisions of live memories for import on ClickHouse alone",
+    )
+    e.add_argument(
+        "--with-activity",
+        action="store_true",
+        help="Include eligible turns, saves and pending tasks on ClickHouse alone. "
+        "Claimed work enters triage",
+    )
+    e.add_argument(
+        "--with-mirrored-turns",
+        action="store_true",
+        help="Include activity and turns restricted to matching mirrored documents on ClickHouse",
+    )
+    add_erasure_wait(e)
     e.set_defaults(func=_cmd_export)
     i = isub.add_parser(
         "import",
@@ -53,6 +71,7 @@ def register_instance_cli(sub: Any) -> None:
         default="",
         help="The digest the dry run printed: --apply refuses a plan that changed since",
     )
+    add_defer_wider_access(i)
     add_apply_flags(i, writes="write the plan")
     i.set_defaults(func=cmd_import, apply_gated=False)  # its own hint names the digest
     add_merge_parser(isub, run_merge)
@@ -71,7 +90,16 @@ def _cmd_export(args: argparse.Namespace) -> int:
         await check_mode_steps()
         # SIGTERM unwinds the export too, so its writer removes what it wrote.
         return await cancel_on_sigterm(
-            export(ch, orgs=args.orgs, namespaces=args.namespaces, out=args.out)
+            export(
+                ch,
+                orgs=args.orgs,
+                namespaces=args.namespaces,
+                out=args.out,
+                with_memory_history=args.with_memory_history,
+                with_activity=args.with_activity,
+                with_mirrored_turns=args.with_mirrored_turns,
+                wait_for_erasures=args.wait_for_erasures,
+            )
         )
 
     try:
@@ -125,7 +153,9 @@ def cmd_import(args: argparse.Namespace) -> int:
         # limits, which this process has not read.
         await org_quota.load_once()
         try:  # a record the bundle's reader refuses: named as `Bundle.open` names its refusal
-            planned = await plan_import(ch, bundle, rules)
+            planned = await plan_import(
+                ch, bundle, rules, defer_wider_access=args.defer_wider_access
+            )
         except TransferRefused as e:
             raise SystemExit(f"{args.bundle}: {e}") from None
         p = planned.plan
@@ -158,6 +188,13 @@ def cmd_import(args: argparse.Namespace) -> int:
         except TransferRefused as e:
             raise SystemExit(str(e)) from None
         print(json.dumps(receipt, indent=2, default=str))
+        if p.deferred:
+            print(
+                "Partial import. Keep the bundle. After correcting the destination grants, "
+                "plan and apply this bundle again with the same map.",
+                file=sys.stderr,
+            )
+            return 3
         return 0
 
     return run_connected(_run, orgs=())

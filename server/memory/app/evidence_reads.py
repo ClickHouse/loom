@@ -6,8 +6,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Mapping
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 from server.core import audit_label, label_scope, pg
 from server.core.ifc import copied_class
@@ -26,9 +27,13 @@ from server.memory.api.models_lifecycle import (
 )
 from server.memory.app import evidence_turns
 from server.memory.app.decision_trust import apply_page_trust
+from server.memory.app.filled_pages import filled
+from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
+from server.memory.app.search.named_memories import latest_links_sql
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace, fenced_class
+from server.memory.store import operator_edges
 from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -112,26 +117,38 @@ def evidence_scope(support_type: str, char_start: int, char_end: int, n_links: i
     return scope
 
 
+# The columns of a link `memory.evidence` reads, and the links of the asked key under each
+# name a row of it can be stored in.
+_LINK_COLUMNS = (
+    "namespace, memory_key, evidence_id, memory_id, support_type, char_start, char_end,"
+    " created_at, tombstoned_at IS NOT NULL AS tombstoned"
+)
+_LINKS_OF_KEY = "org = {o:String} AND namespace IN {ns:Array(String)} AND memory_key = {k:String}"
+
+
 async def _belief_links(
-    ch: Any, input: MemoryEvidenceInput, memory_id: str
+    ch: Any, input: MemoryEvidenceInput, memory_id: str, stored_in: str
 ) -> list[dict[str, Any]]:
-    """The belief-source links of the row the read resolved. Versioned, not FINAL: one
-    row per link, latest wins. Keyed on the key, which another user's row can share, so
-    the read keeps the links of `memory_id` alone."""
+    """The belief-source links of the row the read resolved, `memory_id` stored in
+    `stored_in`, under that namespace (a labelled row's derived shadow) and under its
+    target, where a consolidation links a summary's sources. Not FINAL: the inner query is
+    the merge (`named_memories.latest_links_sql`), the latest row of each name and turn of
+    the key, which another user's row can share. The read then keeps the live links whose
+    latest row names `memory_id`, a turn linked under both names once, with its latest
+    span."""
     params: dict[str, Any] = {
         "o": input.org,
-        "n": input.namespace,
+        "ns": sorted({stored_in, input.namespace}),
         "k": input.memory_key,
         "mid": memory_id,
     }
     links: list[dict[str, Any]] = await ch.query_all(
         "SELECT toString(evidence_id) AS eid, argMax(support_type, created_at) AS support_type, "
         "argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end, "
-        "min(created_at) AS first_seen, argMax(tombstoned_at, created_at) AS tomb_latest "
-        "FROM loom.memory_belief_sources "
-        "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
-        "AND memory_id = {mid:UUID} "
-        "GROUP BY evidence_id HAVING tomb_latest IS NULL "
+        "min(created_at) AS first_seen "
+        f"FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_KEY)}) "
+        "WHERE memory_id = {mid:UUID} AND NOT tombstoned "
+        "GROUP BY evidence_id "
         "ORDER BY first_seen, evidence_id LIMIT 1000",
         params,
     )
@@ -166,7 +183,9 @@ async def _key_head(
     identities may hold the key: the row a key read with an open axis serves answers
     (`WILDCARD_KEY_ORDER`)."""
     params: dict[str, Any] = {"o": input.org, "k": input.memory_key}
-    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+    )
     axes = ""
     for column, value in (
         ("agent", input.agent),
@@ -177,9 +196,9 @@ async def _key_head(
             axes += f" AND {column} = {{{column}:String}}"
             params[column] = value
     hit = await ch.query_all(
-        "SELECT toString(memory_id) AS mid, value, sensitivity, memory_type, agent, user_id, "
-        "session_id, source_resource_id, source_class, input_namespaces, label_set_id, "
-        "reach_removed FROM loom.memory FINAL "
+        "SELECT toString(memory_id) AS mid, namespace AS stored_in, value, sensitivity, "
+        "memory_type, agent, user_id, session_id, source_resource_id, source_class, "
+        "input_namespaces, label_set_id, reach_removed FROM loom.memory FINAL "
         f"WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}} "
         "AND tombstoned_at IS NULL"
         + axes
@@ -189,10 +208,12 @@ async def _key_head(
     )
     if not hit:
         return None
+    # The row's own name, a derived shadow's included: its trust fields are read from its
+    # key there (`apply_page_trust`), as for a row a key read finds.
     return {
         **hit[0],
         "memory_id": str(hit[0].get("mid") or ""),
-        "namespace": input.namespace,
+        "namespace": str(hit[0].get("stored_in") or input.namespace),
         "memory_key": input.memory_key,
     }
 
@@ -206,7 +227,9 @@ async def _source_memories(
     if not src_ids:
         return {}
     src_params: dict[str, Any] = {"o": input.org, "ids": src_ids}
-    in_label = await label_scope.where(src_params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(
+        src_params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+    )
     src_rows = await ch.query_all(
         "SELECT toString(memory_id) AS eid, memory_key, value, created_at AS observed_at, "
         "source_class FROM loom.memory FINAL "
@@ -250,6 +273,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     row = await memory_repo.get_by_key(identity, input.memory_key, fresh=True, scope=scope)
     ch = _get_client()
     memory_id = str(getattr(row, "memory_id", "") or "") if row is not None else ""
+    stored_in = str(getattr(row, "namespace", "") or input.namespace)
     # The row a decision's trust fields are read from: the key's head, or its wildcard hit.
     trust_row: Any = row
     value: Any = row.value if row is not None else None
@@ -260,11 +284,12 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         hit = await _key_head(ch, input, scope)
         if hit is not None:
             memory_id, value, trust_row = hit["memory_id"], hit.get("value"), hit
+            stored_in = str(hit.get("stored_in") or input.namespace)
             sensitivity = str(hit.get("sensitivity") or "")
             source_class = str(hit.get("source_class") or "")
     if row is None and not memory_id:
         return MemoryEvidenceOutput(found=False)
-    links = await _belief_links(ch, input, memory_id)
+    links = await _belief_links(ch, input, memory_id, stored_in)
     n_links = len(links)
     counts = {"cited": 0, "lexical": 0, "window": 0, "derived": 0}
     scoped: list[tuple[dict[str, Any], str]] = []
@@ -281,7 +306,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     page = scoped[: int(input.limit)]
     ids = [str(link["eid"]) for link, sc in page if sc != "derived"]
     src_ids = [str(link["eid"]) for link, sc in page if sc == "derived"]
-    ev_by_id = await evidence_turns.evidence_rows(ch, input, ids, scope)
+    ev_by_id = await evidence_turns.evidence_rows(ch, input, ids, scope, stored_in)
     ev_by_id.update(await _source_memories(ch, input, src_ids, scope))
     items: list[Any] = []
     for link, sc in page:
@@ -327,7 +352,9 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         derived=counts["derived"],
     )
     if trust_row is not None:
-        await apply_page_trust(input.org, [(out, trust_row)])
+        # The value is served, a `high` row's under the audit row above, so its people
+        # and check flags are too.
+        await apply_page_trust(input.org, [(out, trust_row)], serves_high_value=True)
     return out
 
 
@@ -364,6 +391,66 @@ async def _live_thread(
     return True, (tt or {}).get("title", "") or ""
 
 
+# not a setting: the authored links memory.provenance lists, newest first
+PROVENANCE_LINKS: Final = 50
+
+
+def _other_end(row: Mapping[str, Any], key: str) -> str:
+    """The key at the other end of a link row touching `key`."""
+    return str((row.get("to_key") if row.get("from_key") == key else row.get("from_key")) or "")
+
+
+def _link_row_at(row: Mapping[str, Any]) -> tuple[str, str, str, str, str]:
+    """A link row's place in the provenance list, the cursor `operator_edges.touching_rows`
+    reads past."""
+    return (
+        str(row["written_at"]),
+        str(row["from_key"]),
+        str(row["to_key"]),
+        str(row["relation"]),
+        str(row["author"]),
+    )
+
+
+async def _served_links(
+    org: str, namespace: str, key: str, scope: ReadFilters
+) -> list[dict[str, Any]]:
+    """The newest `PROVENANCE_LINKS` authored links (`memory.link`) touching `key`, both
+    ways, that the request is served. The link table is read by namespace name alone, so a
+    link is listed only beside the item at its other end (`link_ends.judged_ends`): not at
+    a key the request's label scope hides, nor at a session digest key no live row holds
+    whose session's digest it is not served, as `memory.backlinks` lists one. A request
+    bound below the namespace, which `memory.backlinks` refuses, is listed only the links
+    whose other end a live row inside its read `scope` holds, or a digest it is served
+    there. The list reads on past the links it leaves out (`filled_pages.filled`): its
+    length says nothing of them."""
+
+    async def read(after: tuple[str, str, str, str, str] | None, size: int) -> list[dict[str, Any]]:
+        return await operator_edges.touching_rows(org, namespace, key, limit=size, after=after)
+
+    async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        ends = await judged_ends(org, namespace, {_other_end(r, key) for r in rows}, scope=scope)
+        return [r for r in rows if _other_end(r, key) not in ends.unserved]
+
+    listed, _ = await filled(
+        read, served, _link_row_at, None, PROVENANCE_LINKS, op="memory.provenance"
+    )
+    return listed
+
+
+async def _listed_links(
+    org: str, namespace: str, key: str, scope: ReadFilters
+) -> list[dict[str, Any]]:
+    """`_served_links`, or none when they cannot all be judged, past a scan budget among
+    them, which `degraded` names as `links_unread`: a link is never served unjudged."""
+    try:
+        return await _served_links(org, namespace, key, scope)
+    except Exception as e:  # noqa: BLE001 — the links are a part of the answer; unjudged ones are left out, never served
+        log.warning("memory.provenance: links unread: %s: %s", type(e).__name__, e)
+        degradations.partial("memory.provenance", "links_unread", e)
+        return []
+
+
 async def handle_memory_provenance(
     input: MemoryProvenanceInput,
 ) -> MemoryProvenanceOutput:
@@ -376,7 +463,6 @@ async def handle_memory_provenance(
     dead-ending.
     """
     import server.memory.store as memory_repo
-    from server.core.ch import get_client as _get_client
 
     identity = memory_repo.Identity(
         org=input.org,
@@ -398,29 +484,16 @@ async def handle_memory_provenance(
 
     # The thread check, the copy's source and the edge read are independent: read side
     # by side.
-    ch2 = _get_client()
     (thread_exists, thread_title), copy, edge_rows = await asyncio.gather(
         _live_thread(input, thread_id, scope),
         _copy_source(input.org, copied_from, copied_id, scope),
-        # Authored derivation edges (memory.link → loom.operator_edges), both ways.
-        ch2.query_all(
-            "SELECT from_key, to_key, relation, label, explanation, evidence, "
-            "confidence, author, run_id FROM loom.operator_edges FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String} "
-            "AND (from_key = {k:String} OR to_key = {k:String}) "
-            "AND tombstoned_at IS NULL "
-            "ORDER BY created_at DESC LIMIT 50",
-            {"o": input.org, "n": input.namespace, "k": input.memory_key},
-        ),
+        _listed_links(input.org, input.namespace, input.memory_key, scope),
     )
     copy_named, copied_key = copy
     links = [
         MemoryProvenanceLink(
             direction="out" if r.get("from_key") == input.memory_key else "in",
-            memory_key=(
-                r.get("to_key") if r.get("from_key") == input.memory_key else r.get("from_key")
-            )
-            or "",
+            memory_key=_other_end(r, input.memory_key),
             relation=r.get("relation", "") or "",
             label=r.get("label", "") or "",
             explanation=r.get("explanation", "") or "",

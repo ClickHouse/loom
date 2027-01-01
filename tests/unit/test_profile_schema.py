@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 
 from server.core.errors import ValidationError
+from server.core.principals import actor_for
 from server.memory.domain import profile_schema as ps
-from server.memory.domain import trust
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 
@@ -363,6 +363,23 @@ async def _digest(ch: _LocalCH, user: str) -> tuple[str, int]:
     )
 
 
+async def _profile_reads(monkeypatch: pytest.MonkeyPatch, *setup: str) -> str:
+    """The status `profile.structured` answers for `u1` over `setup`."""
+    from server.memory.api.models_profile import ProfileStructuredInput
+    from server.memory.app import profile_schema as app
+    from server.memory.store import profile_sources as src
+
+    async def schema(org: str, namespace: str) -> dict[str, Any]:
+        return {"schema_json": json.dumps(_schema(tz=_TZ)), "schema_sha256": _SHA}
+
+    monkeypatch.setattr(app.repo, "get", schema)
+    monkeypatch.setattr(src, "_default_client", lambda: _LocalCH(*setup))
+    out = await app.handle_profile_structured(
+        ProfileStructuredInput(org="o", namespace="n", agent="a", user_id="u1")
+    )
+    return out.status
+
+
 async def _profiles_for(setup: list[str], users: list[str], **cols: str) -> list[str]:
     """Each of `users`' profile, built from `setup` and current."""
     from server.memory.store.profile_sources import profile_tags
@@ -378,6 +395,32 @@ async def _built(*facts: str, user: str = "u1", **cols: str) -> list[str]:
     """The setup with `user`'s profile built from `facts`, current."""
     setup = [ddl("memory"), *facts]
     return [*setup, *await _profiles_for(setup, [user], **cols)]
+
+
+@_needs_ch
+@pytest.mark.asyncio
+async def test_a_labelled_fact_its_reader_may_read_leaves_the_profile_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read counts the labelled rows its caller may read, which the worker
+    never builds from: the profile then reads stale after every build, and pending for a
+    user with no other fact. An edit of a plain fact still puts it behind."""
+    from server.core import label_scope, naming
+
+    shadow = naming.shadow_of("n")
+    labelled = _fact(_B, "u1", "home", "b", label_set_id="5").replace(
+        "('o', 'n'", f"('o', '{shadow}'"
+    )
+
+    async def may_read(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={shadow: (5,)})
+
+    built = await _built(_fact(_A, "u1", "tz", "a"), labelled)
+    monkeypatch.setattr(label_scope, "_loader", may_read)
+    assert await _profile_reads(monkeypatch, *built) == "ready"
+    edited = _fact(_A, "u1", "tz", "c", version=2)
+    assert await _profile_reads(monkeypatch, *built, edited) == "stale"
+    assert await _profile_reads(monkeypatch, ddl("memory"), labelled) == "ready"
 
 
 @_needs_ch
@@ -573,10 +616,10 @@ async def test_an_expired_redacted_or_high_profile_is_no_profile(gone: dict[str,
 @pytest.mark.parametrize(
     "actor",
     [
-        trust.actor_for("alice", is_service_account=False),
+        actor_for("alice", is_service_account=False),
         # A service account named after the worker still writes as a `process` actor.
-        trust.actor_for("structured-profile-worker", is_service_account=True),
-        trust.actor_for("structured-profile", is_service_account=True),
+        actor_for("structured-profile-worker", is_service_account=True),
+        actor_for("structured-profile", is_service_account=True),
     ],
 )
 async def test_a_profile_row_a_caller_wrote_is_no_profile(actor: str) -> None:
@@ -784,6 +827,125 @@ async def test_a_set_parses_its_schema_off_the_event_loops_thread(
         ProfileSchemaSetInput(org="o", namespace="n", json_schema=_schema(tz=_TZ))
     )
     assert len(parsed) == 1 and threading.get_ident() not in parsed
+
+
+_TYPES = "type must be one of ['string', 'number', 'integer', 'boolean'] or array"
+# Half of a UTF-16 pair: a JSON body can carry it, and UTF-8 cannot encode it.
+_SURROGATE = "\ud800"
+_HOLDS_A_SURROGATE = "holds a lone surrogate (half of a UTF-16 pair), which UTF-8 cannot encode"
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(_schema(a=_TZ | {"description": f"zone {_SURROGATE}"}), id="description"),
+        pytest.param(_schema(a=_DIET | {"enum": ["vegan", _SURROGATE]}), id="enum-value"),
+        pytest.param(_schema(a=_TZ | {_SURROGATE: 1}), id="keyword"),
+        pytest.param(_schema(a=_TZ) | {_SURROGATE: 1}, id="schema-keyword"),
+        pytest.param(_schema(**{_SURROGATE: _TZ}), id="property-name"),
+    ],
+)
+def test_a_schema_that_holds_a_lone_surrogate_is_refused(schema: dict[str, Any]) -> None:
+    """Fails when `parse` raises an encoding error for a schema that holds a lone surrogate
+    in a name or a value, which a call answers as a 500, or when its refusal repeats a
+    word of the schema: the refusal is the one a schema's other faults get, with one text
+    wherever the surrogate stands."""
+    with pytest.raises(ValidationError) as refused:
+        ps.parse(schema)
+    assert refused.value.status_code == 422
+    assert refused.value.message == f"profile schema: {_HOLDS_A_SURROGATE}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("schema", "told"),
+    [
+        pytest.param(
+            _schema(a=_TZ) | {"it's": 1, 'a "b"': 2},
+            r"unsupported keywords ['a \x22b\x22', 'it\x27s']",
+            id="keywords",
+        ),
+        pytest.param(
+            _schema(a=_TZ) | {"k" * 1_100: 1, "l" * 1_100: 2},
+            "2 unsupported keywords",
+            id="keywords-past-the-bound-together",
+        ),
+        pytest.param(_schema(a=_TZ) | {"": 1}, "1 unsupported keyword", id="keyword-empty"),
+        pytest.param(
+            _schema(a=_TZ) | {"k" * 2_047: 1},
+            "1 unsupported keyword",
+            id="keyword-past-the-bound",
+        ),
+        pytest.param(
+            _schema(a=_TZ | {"it's": 1}),
+            r"a: unsupported keyword ['it\x27s']",
+            id="property-keyword",
+        ),
+        pytest.param(
+            _schema(a=_LANGS | {"it's": 1}),
+            r"property 'a': unsupported keyword ['it\x27s']",
+            id="array-keyword",
+        ),
+        pytest.param(
+            _schema(a=_LANGS | {"items": {"type": "string", "plan\ufe0f": 1}}),
+            r"a.items: unsupported keyword ['plan\ufe0f']",
+            id="items-keyword",
+        ),
+        pytest.param(_schema(a=_TZ | {"type": "date"}), f"a: {_TYPES}, got 'date'", id="type"),
+        pytest.param(
+            _schema(a=_TZ | {"type": "t" * 600}),
+            f"a: {_TYPES}, got '{'t' * 498}…",
+            id="type-long",
+        ),
+        pytest.param(
+            _schema(**{"it's": _TZ}),
+            r"property name 'it\x27s' must match [a-zA-Z_][a-zA-Z0-9_]{0,63}",
+            id="property-name",
+        ),
+        pytest.param(
+            _schema(**{"n" * 2_047: _TZ}),
+            "property name (name not shown) must match [a-zA-Z_][a-zA-Z0-9_]{0,63}",
+            id="property-name-past-the-bound",
+        ),
+        pytest.param(
+            _schema(**{"": _TZ}),
+            "property name (name not shown) must match [a-zA-Z_][a-zA-Z0-9_]{0,63}",
+            id="property-name-empty",
+        ),
+        pytest.param(
+            _schema(a=_TZ | {"description": f"zone {_SURROGATE}"}),
+            _HOLDS_A_SURROGATE,
+            id="lone-surrogate",
+        ),
+    ],
+)
+async def test_a_refused_schema_writes_the_callers_words_within_a_bound(
+    monkeypatch: pytest.MonkeyPatch, schema: dict[str, Any], told: str
+) -> None:
+    """Fails when `profile_schema.set` refuses a schema with a word of the caller's written
+    as `repr` writes it, however long: the message lists the unsupported keywords together
+    between brackets, each quoted with a quote mark and a character that renders as nothing
+    written as its escape, or counts them when they cannot be listed together, one keyword
+    in the singular; it names a property that is no field name as one quoted name, or says
+    the name is not shown; and it quotes a type in at most 500 characters. A schema that
+    holds a lone surrogate is refused too, where an encoding error would answer a 500.
+    Nothing is stored."""
+    from server.memory.api.models_profile import ProfileSchemaSetInput
+    from server.memory.app import profile_schema as app
+    from server.memory.store import profile_schemas
+
+    written: list[dict[str, Any]] = []
+
+    async def insert_row(row: dict[str, Any], **kw: Any) -> None:
+        written.append(row)
+
+    monkeypatch.setattr(profile_schemas, "insert_row", insert_row)
+    with pytest.raises(ValidationError) as refused:
+        await app.handle_profile_schema_set(
+            ProfileSchemaSetInput(org="o", namespace="n", json_schema=schema)
+        )
+    assert refused.value.message == f"profile schema: {told}"
+    assert written == []
 
 
 @pytest.mark.asyncio

@@ -1,7 +1,8 @@
 """`loom authority switch`'s copies, from a live ClickHouse into a Postgres database of the
 test's own (`server/cli/authority_switch.py`): each column of a stored answer lands as
 `idempotency._pg_store` leaves a done one but plain, the roles a replay checks, the
-namespaces it served from and the documents it served included, and once the first boot's
+namespaces it served from, the documents it served and whether it touched a labelled row
+included, and once the first boot's
 seal ran over it the Postgres store's replay opens it with them (`_copy_idempotency`); each
 ended erasure of the ledger lands in the Postgres ledger's shape, completed or abandoned
 (`_copy_ledger`)."""
@@ -62,6 +63,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
         "handler_checks": {"ops": "reader", "notes": "writer"},
         "served_namespaces": ["team", "ops"],
         "served_items": [("docs", "s3://a"), ("docs", "s3://b")],
+        "touched_labelled": 1,
     }
     plain = {
         **checked,
@@ -76,6 +78,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
         "handler_checks": {},
         "served_namespaces": [],
         "served_items": [],
+        "touched_labelled": 0,
     }
     await ch.insert("loom.idempotency", [checked, plain])
 
@@ -131,6 +134,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
             "handler_checks": {"ops": "reader", "notes": "writer"},
             "served_namespaces": ["team", "ops"],
             "served_items": [["docs", "s3://a"], ["docs", "s3://b"]],
+            "touched_labelled": True,
         },
         f"{org}-plain": {
             "org": org,
@@ -151,6 +155,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
             "handler_checks": None,
             "served_namespaces": None,
             "served_items": None,
+            "touched_labelled": None,
         },
     }
     # Sealed by the boot, the replay a retry gets opens the answer and checks the roles
@@ -167,12 +172,14 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
         ItemRef("docs", "s3://a"),
         ItemRef("docs", "s3://b"),
     )
+    assert checked.touched_labelled is True
     assert (plain.body, plain.handler_checks, plain.served_namespaces, plain.served_items) == (
         None,
         {},
         (),
         (),
     )
+    assert plain.touched_labelled is False
 
 
 async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
@@ -188,9 +195,9 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
     page reads on from the last row's `requested_at` and id, bound as read."""
     import asyncpg
 
-    from server.erasure.app.saga_steps import pin_detail
     from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
     from server.erasure.domain.owner_notices import DETAIL_KEY
+    from server.erasure.domain.receipts import pin_detail
 
     org = unique_org("switch-ledger")
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)

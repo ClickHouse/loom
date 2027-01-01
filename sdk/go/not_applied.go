@@ -1,6 +1,7 @@
 package loom
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,6 +24,27 @@ const (
 	// eachEntry is how a row writes a field of each item of the request's entries.
 	eachEntry = "entries[]."
 )
+
+// ignoredArgsKey is the key of an answer's ignored_args, as the bytes of a JSON answer
+// that carries it hold it.
+var ignoredArgsKey = []byte(`"ignored_args"`)
+
+// namesIgnored reports whether answer's bytes hold the ignored_args key with a list for
+// its value, after any blanks around the colon. A key whose value is null names no field,
+// and every live.query answer carries one.
+func namesIgnored(answer []byte) bool {
+	for {
+		at := bytes.Index(answer, ignoredArgsKey)
+		if at < 0 {
+			return false
+		}
+		answer = answer[at+len(ignoredArgsKey):]
+		value := bytes.TrimLeft(answer, " \t\r\n")
+		if len(value) > 0 && value[0] == ':' && bytes.HasPrefix(bytes.TrimLeft(value[1:], " \t\r\n"), []byte("[")) {
+			return true
+		}
+	}
+}
 
 // appliedField is one request field an operation checks was applied, and the answer
 // field only a server that applied it sends ("": ignored_args alone tells).
@@ -69,20 +91,58 @@ func sentFields(checked []appliedField, request map[string]json.RawMessage, audi
 	return sent
 }
 
+// fieldState records presence and a boolean acknowledgment without keeping any value.
+type fieldState struct {
+	given  bool
+	isTrue bool
+}
+
+func (s *fieldState) UnmarshalJSON(raw []byte) error {
+	s.given = string(raw) != "null"
+	s.isTrue = string(raw) == "true"
+	return nil
+}
+
+type shownAnswer struct {
+	given   map[string]fieldState
+	ignored []string
+}
+
+// readAnswer decodes what the check reads of answer; false when answer is not a JSON
+// object. No top-level value is copied, and the answer is read a second time, for
+// ignored_args, only when it carries one.
+func readAnswer(answer []byte) (shownAnswer, bool) {
+	var shown shownAnswer
+	if json.Unmarshal(answer, &shown.given) != nil {
+		return shown, false
+	}
+	if shown.given["ignored_args"].given {
+		var named struct {
+			IgnoredArgs []string `json:"ignored_args"`
+		}
+		// A malformed ignored_args names nothing.
+		_ = json.Unmarshal(answer, &named)
+		shown.ignored = named.IgnoredArgs
+	}
+	return shown, true
+}
+
 // missingFields returns the names of the sent fields that answer shows were not applied,
 // each without its entries[]. prefix: ignored_args names it, or its proof is absent or null.
-func missingFields(sent []appliedField, answer map[string]json.RawMessage) []string {
-	var ignored []string
-	// An absent or malformed ignored_args names nothing.
-	_ = json.Unmarshal(answer["ignored_args"], &ignored)
+func missingFields(sent []appliedField, answer shownAnswer) []string {
 	var missing []string
 	for _, field := range sent {
 		bare := strings.TrimPrefix(field.name, eachEntry)
-		if slices.Contains(ignored, bare) || field.proof != "" && !present(answer[field.proof]) {
+		if slices.Contains(answer.ignored, bare) || field.proof != "" && !answer.given[field.proof].given {
 			missing = append(missing, bare)
 		}
 	}
 	return missing
+}
+
+func decisionPreview(op string, request map[string]json.RawMessage, answer shownAnswer) bool {
+	return op == "decision.review" && string(request["dry_run"]) == "true" &&
+		answer.given["dry_run"].isTrue && !slices.Contains(answer.ignored, "dry_run")
 }
 
 // notAppliedMessage is the message every Loom SDK prints for an answer of op that did not
@@ -113,8 +173,13 @@ func audienceSent(header http.Header) bool {
 // notApplied returns the Error for a status 2xx answer of op that shows a field of its row
 // in appliedFieldOperations, sent in payload with header, was not applied; nil for an
 // operation with no row, a request that sent none of its fields, and a body that is not a
-// JSON object. It decodes the raw answer, which a typed output may not hold all of, and
-// only once a checked field was sent. Stored is true unless the operation is read-only.
+// JSON object. It reads the raw answer, which a typed output may not hold all of, only
+// once a checked field was sent, and, when no sent field has a proof, only when the
+// answer's bytes hold the ignored_args key with a list for its value (namesIgnored): the
+// row of an op with a contract holds every field it takes, required ones too, with no
+// proof, so a call of such an op is decoded a second time only when the server named a
+// field, or when the answer holds a list under that key elsewhere, such as in an item.
+// Reads and acknowledged decision previews store nothing.
 func notApplied(op string, status int, payload, answer []byte, header http.Header, requestID string) *Error {
 	checked, ok := appliedFieldOperations[op]
 	if !ok {
@@ -128,15 +193,21 @@ func notApplied(op string, status int, payload, answer []byte, header http.Heade
 	if len(sent) == 0 {
 		return nil
 	}
-	var decoded map[string]json.RawMessage
-	if json.Unmarshal(answer, &decoded) != nil {
+	// With no proof among the sent fields only ignored_args tells, so an answer that names
+	// no field in it is not decoded.
+	if !slices.ContainsFunc(sent, func(field appliedField) bool { return field.proof != "" }) &&
+		!namesIgnored(answer) {
 		return nil
 	}
-	fields := missingFields(sent, decoded)
+	shown, ok := readAnswer(answer)
+	if !ok {
+		return nil
+	}
+	fields := missingFields(sent, shown)
 	if len(fields) == 0 {
 		return nil
 	}
-	stored := !operationPolicies[op].readOnly
+	stored := !operationPolicies[op].readOnly && !decisionPreview(op, request, shown)
 	return &Error{
 		Op: op, Status: status, Code: CodeNotApplied, Message: notAppliedMessage(op, fields, stored),
 		Category: CategoryDependency, Retryable: !stored, RequestID: requestID,

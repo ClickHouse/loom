@@ -48,6 +48,7 @@ from server.memory.app.type_filter import (
     OntologyUnread,
     TypeFilter,
     entity_set,
+    filter_snapshot,
     resolve,
     too_broad,
 )
@@ -91,22 +92,11 @@ async def _snapshot_for_read(org: str, namespace: str, op: str) -> OntologySnaps
     """The namespace's ontology snapshot (a cache hit, mostly), for the registered names a
     read serves; None when it cannot be read, and the read serves the verbs as stored."""
     try:
-        return await _filter_snapshot(org, namespace)
+        return await filter_snapshot(org, namespace)
     except OntologyUnread as e:
         degradations.partial(op, "ontology_unread", e.__cause__)
         log.warning("%s: ontology unread (%s); serving the verbs as stored", op, e.__cause__)
         return None
-
-
-async def _filter_snapshot(org: str, namespace: str) -> OntologySnapshot:
-    """The namespace's ontology snapshot for a read with a type filter, which never answers
-    unfiltered: one that cannot be read refuses the read (503 `ontology_unread`)."""
-    from server.identity.app.namespace_ontology import load_snapshot
-
-    try:
-        return await load_snapshot(org, namespace)
-    except Exception as e:
-        raise OntologyUnread() from e
 
 
 async def _relation_map_for_read(org: str, namespace: str, op: str) -> RelationMap:
@@ -388,7 +378,7 @@ class _TypedList:
 async def _typed_list(input: FactsListInput, ch: Any) -> _TypedList:
     """The type filters of a `facts.list`, resolved in the namespace's snapshot, which must
     be read (503 `ontology_unread`); refuses a spelling that names no accepted type."""
-    snap = await _filter_snapshot(input.org, input.namespace)
+    snap = await filter_snapshot(input.org, input.namespace)
 
     def pick(spelling: str | None) -> TypeFilter | None:
         return resolve(snap.types, input.namespace, spelling) if spelling is not None else None
@@ -796,10 +786,7 @@ async def handle_facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     inside the replication window after the namespace's last graph write. A request that
     reads none of the namespace's graph (`graph_support.withheld`) is served no neighbour."""
     if await _withheld(input.org, input.namespace):
-        spellings = entity_spellings(input.entity)
-        return _dated(
-            FactsRelatedOutput(entity=spellings[0] if spellings else "", related=[]), input
-        )
+        return _dated(FactsRelatedOutput(entity=_related_name(input.entity), related=[]), input)
     out = await _reads_own_graph_writes(
         "facts.related", input.org, input.namespace, lambda: _facts_related(input)
     )
@@ -816,8 +803,8 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     EMPLOYS alice" (acme is subject); `both` when both are stated.
     """
 
-    spellings = entity_spellings(input.entity)
-    if not spellings:
+    name = _related_name(input.entity)
+    if not name:
         return FactsRelatedOutput(entity="", related=[])  # no canonical form, no node
     ch = get_client()
     # A type filter resolves, or is refused, before the neighbours are read.
@@ -829,7 +816,7 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     block = identity.block() or None
     names = identity.matching(input.entity)
     if not names:
-        return FactsRelatedOutput(entity=spellings[0], related=[], identity=block)
+        return FactsRelatedOutput(entity=name, related=[], identity=block)
     params: dict[str, Any] = {
         "org": input.org,
         "ns": input.namespace,
@@ -874,7 +861,7 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     )
     # The type of the entity returned, from its cluster's votes: another spelling can be
     # another entity ("mar"). Under `neighbor_type` each neighbour served shows its type too.
-    named = spellings[:1] if typed is None else [spellings[0], *(str(r["neighbor"]) for r in rows)]
+    named = [name] if typed is None else [name, *(str(r["neighbor"]) for r in rows)]
     types = await served_types(
         ch,
         input,
@@ -893,8 +880,8 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         for r in rows
     ]
     return FactsRelatedOutput(
-        entity=spellings[0],
-        entity_type=types.get(spellings[0], ""),
+        entity=name,
+        entity_type=types.get(name, ""),
         related=related,
         truncated=cut,
         identity=block,
@@ -925,7 +912,7 @@ async def _typed_neighbours(input: FactsRelatedInput, ch: Any) -> _TypedNeighbou
     """`neighbor_type` resolved in the namespace's snapshot, which must be read (503
     `ontology_unread`); refuses a spelling that names no accepted type."""
     assert input.neighbor_type is not None
-    snap = await _filter_snapshot(input.org, input.namespace)
+    snap = await filter_snapshot(input.org, input.namespace)
     metrics.record_type_filter(kind="anchored")
     return _TypedNeighbours(
         resolve(snap.types, input.namespace, input.neighbor_type),
@@ -941,38 +928,70 @@ async def _typed_neighbours(input: FactsRelatedInput, ch: Any) -> _TypedNeighbou
 
 
 async def read_cluster_types(
-    ch: Any, input: Any, entities: Collection[str], identity: EntityIdentity
+    ch: Any, org: str, namespace: str, entities: Collection[str], identity: EntityIdentity
 ) -> dict[str, str]:
-    """The type of each of `entities` that has one (`entity_type_rows.entity_types`), from
-    the votes of every name of its cluster that `identity` gathered; no read when the
-    namespace accepts no entity type. Raises when a read fails."""
+    """The type of each of `entities` that has one (`entity_type_rows.entity_types`), of
+    the types the namespace's ontology snapshot accepts, from the votes of every name of
+    its cluster that `identity` gathered; no read when the namespace accepts no entity
+    type. Raises when a read fails."""
     from server.identity.app.namespace_ontology import load_snapshot
 
     if not entities:
         return {}
-    types = (await load_snapshot(input.org, input.namespace)).types
+    types = (await load_snapshot(org, namespace)).types
     if types.empty:
         return {}
     return await entity_type_rows.entity_types(
         ch,
-        org=input.org,
-        namespace=input.namespace,
+        org=org,
+        namespace=namespace,
         entities=entities,
         accepted=types.accepted,
         clusters={e: identity.names_for(e) for e in entities},
     )
 
 
+async def _types_or[T](
+    read: Awaitable[dict[str, str]], failed: T, *, op: str
+) -> dict[str, str] | T:
+    """The types `read` answers, or `failed` when it fails, noted `entity_types_unread`."""
+    try:
+        return await read
+    except Exception as e:  # noqa: BLE001 — a type labels an entity; the read answers without it
+        degradations.partial(op, "entity_types_unread", e)
+        log.warning("%s: entity types unread (%s); answering without them", op, e)
+        return failed
+
+
+async def memory_entity_types(
+    org: str, namespace: str, entities: Collection[str], *, op: str
+) -> dict[str, str] | None:
+    """The type of each of `entities`, the names a memory row of `namespace` stores, that
+    has one, as the facts reads label an entity (`read_cluster_types`, over the cluster the
+    namespace's identity gathers for each name); None when a read fails, so an answer
+    tells a failed read from no type."""
+    return await _types_or(_memory_types(org, namespace, entities, op=op), None, op=op)
+
+
+async def _memory_types(
+    org: str, namespace: str, entities: Collection[str], *, op: str
+) -> dict[str, str]:
+    """`memory_entity_types`'s read, which raises when a read fails. While the namespace
+    accepts no entity type the vote reads nothing, so the identity is not read either."""
+    from server.identity.app.namespace_ontology import load_snapshot
+
+    if not entities or (await load_snapshot(org, namespace)).types.empty:
+        return {}
+    identity = await identity_app.resolve_stored(org, namespace, list(entities), op=op)
+    return await read_cluster_types(get_client(), org, namespace, entities, identity)
+
+
 async def cluster_types(
     ch: Any, input: Any, entities: Collection[str], identity: EntityIdentity, *, op: str
 ) -> dict[str, str]:
-    """`read_cluster_types`, and none when a read fails."""
-    try:
-        return await read_cluster_types(ch, input, entities, identity)
-    except Exception as e:  # noqa: BLE001 — a type labels a fact; the read answers without it
-        degradations.partial(op, "entity_types_unread", e)
-        log.warning("%s: entity types unread (%s); answering without them", op, e)
-        return {}
+    """`read_cluster_types` in `input`'s namespace, and none when a read fails."""
+    read = read_cluster_types(ch, input.org, input.namespace, entities, identity)
+    return await _types_or(read, {}, op=op)
 
 
 async def served_types(
@@ -1208,7 +1227,7 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
     snap: OntologySnapshot | None = None
     if input.node_types:
         # Resolved, or refused, before the walk: an unread snapshot refuses it.
-        snap = await _filter_snapshot(input.org, input.namespace)
+        snap = await filter_snapshot(input.org, input.namespace)
         types = NodeTypes.of(snap, input.namespace, input.node_types)
         metrics.record_type_filter(kind="anchored")
     if input.closure:
@@ -1459,8 +1478,7 @@ async def walk_setup(input: FactsTraverseInput, ch: Any) -> WalkSetup:
     written for "alice" and "user", and memory.ask's expansion step passes seeds in the
     question's own words. The walk leaves from every name of the seed's cluster in the
     namespace's identity, in every spelling a node can have for it."""
-    raw = input.seed_entity.strip().lower()
-    spellings = entity_spellings(input.seed_entity) or [raw]
+    spellings = _spelled(input.seed_entity)
     identity = await identity_app.resolve(
         input.org, input.namespace, [input.seed_entity], op="facts.traverse", ch=ch
     )
@@ -1795,6 +1813,12 @@ def _spelled(raw: str) -> list[str]:
     """The spellings a stored node can have for the asked name `raw` (`entity_spellings`),
     or `raw` lower-cased when it has no canonical form."""
     return entity_spellings(raw) or [raw.strip().lower()]
+
+
+def _related_name(raw: str) -> str:
+    """The name `facts.related` answers for the asked name `raw`: its first spelling
+    (`entity_spellings`), '' when it has no canonical form, which names no node."""
+    return next(iter(entity_spellings(raw)), "")
 
 
 def _no_path(a_text: str, b_text: str) -> FactsPathOutput:

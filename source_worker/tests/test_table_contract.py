@@ -21,7 +21,6 @@ from loom_source_worker.readers.table import TableSource
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS, access_of, iso_time
 from loom_source_worker.readers.table_kit import KitResult
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
-from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import ReaderError, SyncAccess
 from object_fakes import credential, objects_block
 from table_fakes import BINDING, START_MS, Row, Table, document, object_profile, profile, secret
@@ -134,7 +133,8 @@ def test_a_refusal_at_start_names_the_profile_file(tmp_path: Path, password: Pat
 
 async def test_access_columns_a_namespace_table_ignores_are_never_read(password: Path) -> None:
     """Fails when a namespace profile that maps access columns under `acl_columns:
-    ignore` reads one of them, or a put of its source carries a list."""
+    ignore` reads one of them, a put of its source carries a list, or a commit of the
+    turn does not say the profile ignores them."""
     rows = _rows(2, acl_emails=["pat@example.com"], acl_checked_at=START_MS)
     table, loom = Table(rows), _Held()
     report = await _turn(loom, table, profile(password, *ACCESS_COLUMNS, acl_columns="ignore"))
@@ -142,6 +142,25 @@ async def test_access_columns_a_namespace_table_ignores_are_never_read(password:
     for _, statement, _ in table.sent:
         assert "acl_" not in statement
     assert all("access" not in put for put in loom.sent("put"))
+    commits = loom.sent("commit")
+    assert commits
+    assert all(commit["table_contract"]["acl_columns"] == "ignore" for commit in commits)
+    # The report precedes every upload, so a server can withhold the source first.
+    ops = [name for name, _ in loom.ops if name in ("commit", "put", "put_batch")]
+    assert ops[0] == "commit" and len(ops) > 1
+    first = commits[0]
+    assert first["done"] is False and first["observations"] == []
+
+
+async def test_a_profile_that_ignores_no_access_column_sends_no_commit_before_its_uploads(
+    password: Path,
+) -> None:
+    """Fails when a turn whose profile ignores none of the table's access columns, which
+    needs no early report, spends a commit before its first upload."""
+    loom = _Held()
+    await _turn(loom, Table(_rows(2)), profile(password))
+    ops = [name for name, _ in loom.ops if name in ("commit", "put", "put_batch")]
+    assert ops and ops[0] != "commit"
 
 
 async def test_a_profile_serves_only_an_assignment_of_its_access_mode(
@@ -311,7 +330,9 @@ class _Mirrored(_Held):
 
 async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(password: Path) -> None:
     """Fails when a mirrored turn sends a row without a usable list, does not count it by
-    its reason, ends on it, or sends a fresh row without the list it carries."""
+    its reason, ends on it, sends a fresh row without the list it carries, or reads the
+    body of a row the listing already showed has no list or one too old: such a row is
+    never stored, so every turn would read its body again."""
     now = int(time.time() * 1000)
     rows = [
         _acl_row("emails", now - 60_000, acl_emails=["pat@example.com"]),
@@ -322,7 +343,9 @@ async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(passwor
     for n, row in enumerate(rows):
         row.at = START_MS + n
     loom = _Mirrored()
-    report = await _turn(loom, Table(rows), _per_document(password))
+    table = Table(rows)
+    report = await _turn(loom, table, _per_document(password))
+    assert sorted(values["id"] for values in table.of("body")) == ["emails", "groups"]
     assert (report.error, report.outcome) == ("", "done")
     counts = report.counts
     assert (counts["uploaded"], counts["access_missing"], counts["acl_stale"]) == (2, 1, 1)
@@ -450,22 +473,43 @@ async def test_a_snapshot_listing_is_complete_only_while_its_count_holds(
 
 
 @pytest.mark.parametrize(
-    "answer",
+    ("answer", "changed"),
     [
-        httpx.Response(200, json={"meta": [], "data": [{"total": "x"}], "rows": 1}),
-        httpx.Response(200, json={"meta": [], "data": [], "rows": 0}),
-        httpx.Response(200, json={"meta": [], "data": [{"total": "4"}], "rows": 1}),
+        (httpx.Response(200, json={"meta": [], "data": [{"total": "x"}], "rows": 1}), False),
+        (httpx.Response(200, json={"meta": [], "data": [], "rows": 0}), False),
+        (httpx.Response(500, content=b"TIMEOUT_EXCEEDED"), False),
+        (httpx.Response(200, json={"meta": [], "data": [{"total": "4"}], "rows": 1}), True),
     ],
 )
 async def test_an_end_count_that_cannot_be_read_or_differs_leaves_the_listing_partial(
-    password: Path, answer: httpx.Response
+    password: Path, answer: httpx.Response, changed: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when an end count that is no number, is missing or differs from the first
-    reports the listing complete."""
+    """Fails when an end count that is no number, is missing, fails or differs from the
+    first reports the listing complete, when one that fails takes the listing's last page
+    with it, or when one that was not read is logged as a table that changed or logged
+    more than once."""
     table = Table(_rows(5))
     table.instead[("count", 1)] = answer
-    pages = await _listed(table.reader(profile(password)))
+    with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
+        pages = await _listed(table.reader(profile(password)))
     assert not pages[-1].complete and len(_ids(pages)) == 5
+    assert ("table snapshot changed during its listing" in caplog.text) is changed
+    assert caplog.text.count("table row count unread") == (0 if changed else 1)
+
+
+async def test_a_first_page_that_names_no_count_sends_no_end_count(
+    password: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a snapshot listing whose first page named no count reports the listing
+    complete, sends an end count whose answer could change nothing, or logs the count it
+    did not read more than once."""
+    table = Table(_rows(5))
+    monkeypatch.setattr(table, "_count", lambda statement, values: [{"total": "x"}])
+    with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
+        pages = await _listed(table.reader(profile(password)))
+    assert not pages[-1].complete and len(_ids(pages)) == 5
+    assert "count" not in table.kinds()
+    assert caplog.text.count("table row count unread") == 1
 
 
 async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(password: Path) -> None:
@@ -656,21 +700,3 @@ async def test_a_row_sends_its_author_and_creation_time_to_a_server_that_stores_
     await _pages(reader := profiled.reader(profile(password, "author", fields=fields)))
     assert (await reader.fetch("row-1", deadline=_soon())).author == ""
     assert all("`author`" not in statement for _, statement, _ in profiled.sent)
-
-
-def test_the_contract_binding_defaults_to_a_namespace_source() -> None:
-    """Fails when a binding built without an access mode reads as mirrored."""
-    binding = SyncBinding(
-        org="acme",
-        namespace="team",
-        name="wiki",
-        source_id="source-1",
-        reader="table",
-        profile_digest="d" * 64,
-        ref="docs",
-        generation=1,
-        selection="listed",
-        changed_since=True,
-        items=("*",),
-    )
-    assert (binding.access, binding.permission_lag_bound_s) == ("namespace", 0)

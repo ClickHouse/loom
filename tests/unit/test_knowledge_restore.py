@@ -16,9 +16,10 @@ import anyio
 import anyio.lowlevel
 import pytest
 
-from server.core import governance_journal, pg, shielded
+from server.core import governance_journal, label_scope, naming, pg, shielded
 from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
 from server.core.governance_journal import GovernanceBypass
+from server.core.label_scope import LabelScope
 from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput
@@ -28,6 +29,7 @@ from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    OBSERVED_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
 )
@@ -75,7 +77,10 @@ _LIST = [{"scope_type": "namespace_list", "scope_value": json.dumps({"namespaces
 
 class _World:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, doc: DocumentRow | None) -> None:
+        # The rows each read of the address finds, under the target and under its derived
+        # shadow (the last one repeats).
         self.reads = [doc]
+        self.shadow_reads: list[DocumentRow | None] = [None]
         self.inserted: list[dict[str, Any]] = []
         self.unretired: list[tuple[list[int], datetime]] = []
         self.retired: list[int] = [41]
@@ -125,8 +130,9 @@ class _World:
             assert event_type == "knowledge.restore"
             w.notes.append(subject)
 
-        async def get_one(*_a: Any, **_k: Any) -> DocumentRow | None:
-            return w.reads[0] if len(w.reads) == 1 else w.reads.pop(0)
+        async def get_one(_org: str, namespace: str, *_a: Any, **_k: Any) -> DocumentRow | None:
+            reads = w.shadow_reads if naming.is_shadow(namespace) else w.reads
+            return reads[0] if len(reads) == 1 else reads.pop(0)
 
         async def insert_one(row: dict[str, Any], *, over: int, **_: Any) -> None:
             if w.insert_error is not None:
@@ -277,6 +283,28 @@ def test_a_call_that_restores_nothing_leaves_one_row(monkeypatch: pytest.MonkeyP
             "reason": "not_found",
         }
     ]
+
+
+def test_a_row_the_caller_cannot_read_under_the_claim_is_as_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the re-read under the claim is not judged by the request's label scope as
+    the first read is: a row there that carries a removal entry the caller does not hold
+    would be written back. It answers as a row gone since the first read: the restore is
+    refused, and nothing is recorded or written."""
+    entry = "hr#0:everyone"
+    w = _World(monkeypatch, _doc())
+    w.reads = [_doc(), _doc(reach_removed=[entry])]
+    scope = LabelScope(targets=("team",), unheld={"team": (entry,)})
+
+    async def scope_of(_org: str, names: Any) -> LabelScope:
+        assert list(names) == ["team"]
+        return scope
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    with pytest.raises(PreconditionFailedError):
+        _restore()
+    assert (w.inserted, w.unretired, w.records) == ([], [], [])
 
 
 def test_a_document_never_written_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -888,6 +916,25 @@ def test_an_undo_refused_by_another_write_or_an_erasure_still_retires_the_chunks
     assert len(w.inserted) == 2 and w.retired_again == [(41, _AT)]
 
 
+def test_an_undo_an_unfinished_erasure_holds_back_deletes_the_restored_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the undo, which could not read the ledger, leaves the row it wrote back
+    once an unfinished erasure holds its retired row back (ErasureUnfinished): the
+    restored row would serve and outlive the erasure. It goes as the erasure deletes it,
+    with its Postgres commit, and the chunks are retired again."""
+    from server.core.errors import ErasureUnfinished
+
+    w = _World(monkeypatch, _doc())
+    w.undo_error = ErasureUnfinished("held", whole_namespace=True)
+    _failing_second_read(monkeypatch, None)
+    with pytest.raises(RuntimeError, match="ledger down"):
+        _restore()
+    restored, _held = w.inserted
+    assert w.deleted_rows == [restored["version"]] == w.dropped_commits
+    assert w.retired_again == [(41, _AT)]
+
+
 def test_a_write_back_an_erasure_refused_answers_not_restorable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -998,6 +1045,7 @@ def _retired(mechanism: str) -> Removal:
     [
         (MIRRORED_ACCESS, True, False),
         (MIRRORED_ACCESS, False, False),
+        (OBSERVED_ACCESS, True, False),
         (NAMESPACE_ACCESS, True, True),
         (NAMESPACE_ACCESS, False, True),
     ],
@@ -1007,8 +1055,9 @@ def test_a_namespace_copy_of_a_mirrored_source_is_not_restored(
 ) -> None:
     """Fails when a copy a switch to `mirrored` retired from the namespace is restored
     there, where every reader of the namespace would read it again, while the source is
-    registered or once it was removed; or when a copy of a source that keeps its copies in
-    the namespace is refused."""
+    registered or once it was removed, or a copy of a source whose copies live in the
+    mirror as an observed source's do; or when a copy of a source that keeps its copies
+    in the namespace is refused."""
     w = _World(monkeypatch, _copy())
     asked = _registered(monkeypatch, access, active=active)
     out = _restore(source_uri=_COPY)

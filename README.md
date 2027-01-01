@@ -2,21 +2,20 @@
 
 <p align="center">
   Persistent, symbol-linked memory and code intelligence for Claude Code, Codex, Cursor, and any MCP client.<br>
-  Lessons follow refactors and are flagged automatically when code changes — alongside a code index, docs, decisions, and run history.
+  Lessons follow refactors and are flagged automatically when code changes, alongside a code index, docs, decisions, and run history.
 </p>
 
 <p align="center">
   <a href="https://pypi.org/project/clickhouse-loom/"><img alt="Python SDK on PyPI" src="https://img.shields.io/pypi/v/clickhouse-loom?label=python%20sdk"></a>
   <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="TypeScript SDK on npm" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
   <a href="./LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-  <a href="https://glama.ai/mcp/servers/ClickHouse/loom"><img alt="MCP server score" src="https://glama.ai/mcp/servers/ClickHouse/loom/badges/score.svg"></a>
   <a href="https://github.com/ClickHouse/loom/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush"><img alt="CI on main" src="https://github.com/ClickHouse/loom/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/ClickHouse/loom"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/ClickHouse/loom/badge"></a>
 </p>
 
 <p align="center">
   <!-- languages -->
-  English · <a href="./i18n/zh-CN/README.md">简体中文</a> · <a href="./i18n/ja/README.md">日本語</a> · <a href="./i18n/ko/README.md">한국어</a> · <a href="./i18n/pt-BR/README.md">Português (Brasil)</a> · <a href="./i18n/es/README.md">Español</a>
+  English · <a href="./i18n/zh-CN/README.md">简体中文</a> · <a href="./i18n/ja/README.md">日本語</a> · <a href="./i18n/ko/README.md">한국어</a> · <a href="./i18n/pt-BR/README.md">Português (Brasil)</a> · <a href="./i18n/es/README.md">Español</a> · Русский
   <!-- /languages -->
 </p>
 
@@ -36,6 +35,13 @@
 <p align="center">
   <img src="./docs/assets/screenshots/memory-linked-code.webp" width="88%" alt="A memory's detail in the dashboard: its linked code, one definition current and one changed since a commit">
 </p>
+
+**What:** ClickHouse Loom is the context plane for coding agents: memory, code and docs on one self-hosted ClickHouse server.
+**For:** Claude Code, Codex, Cursor, Gemini CLI and any MCP client, one developer or a whole team.
+**Different:** a lesson that names a function or file is linked to it, follows renames, and is flagged when that code changes.
+**Install:** `curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.sh -o loom-install.sh && sh loom-install.sh && rm loom-install.sh` · or ask your coding agent: "Install ClickHouse Loom by following https://github.com/ClickHouse/loom/blob/main/llms-install.md"
+
+**Let your coding agent install it.** Ask it: "Install ClickHouse Loom by following https://github.com/ClickHouse/loom/blob/main/llms-install.md". It checks for a running Loom, installs, connects itself and saves a test memory.
 
 ClickHouse Loom is an open-source, self-hosted context plane for coding agents: persistent, symbol-linked memory with automatic stale-memory detection tied to AST and code changes, plus a code index, document search, decision records, and run history on one server. Run it locally with no Docker via [Loom Lite](./docs/architecture/loom-lite.md) (embedded chDB and embedded Keeper), or self-host for a team on Docker or Kubernetes. A lesson that names a function or file is linked to that code.
 
@@ -75,6 +81,9 @@ into one place.
 
 ## What happens when code moves
 
+For the full lifecycle, including review, expiry and deletion, see
+[Memory lifecycle](./docs/features/memory/lifecycle.md).
+
 A memory is linked to a definition only when a name matches one. On a later
 indexed commit the link follows that definition when one successor is clearly
 it: the same name after a file move, or a rename whose text is the same or
@@ -105,10 +114,11 @@ An uncommitted or unpushed edit is not on that commit, so it changes no link.
 
 A fact that names no indexed definition is not rechecked when the repository
 does not change. A price that was true on Monday is still served on Friday. A
-default read drops a row past `valid_to`, and past `expires_at` when a writer
-or the namespace set an expiry; with neither, the row stays served. Extraction
-sets `valid_to` only when the text states an end. A read can ask `as_of` for
-what held on a date. On main, not yet in a release, the same reads also take
+search drops a row past `valid_to`, and past `expires_at` when a writer or
+the namespace set an expiry. `memory.get` still returns a row past `valid_to`,
+and answers `found: false` past `expires_at`. With neither end set, the row
+stays served. Extraction sets `valid_to` only when the text states an end. A
+read can ask `as_of` for what held on a date. On main, not yet in a release, the same reads also take
 `known_as_of` for what was recorded by then, and `memory.amend` records a
 correction for a closed past period without changing the current text.
 [Validity](./docs/features/memory/writing.md#validity-time-valid_at-and-valid_to) ·
@@ -116,38 +126,6 @@ correction for a closed past period without changing the current text.
 [expiry](./docs/features/memory/retention-and-erasure.md#writer-set-expiry)
 
 ## Try it
-
-**Fastest solo start — no Docker (Loom Lite, embedded chDB + embedded Keeper):**
-
-Needs at least 4 GiB of memory. No Docker, no separate database server, and no API key needed to start.
-`clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm
-([Loom Lite](./docs/use-cases/loom-lite.md)): a final Loom release publishes both once the Pillow
-release Lite pins is on PyPI, and a release candidate does not. Until then, install with Docker
-([quickstart](./docs/getting-started/quickstart.md#prerequisites)).
-
-```bash
-# Run with Node.js (22.15+ or 23.11+) — installs its own Python 3.13 runtime on first run
-npx @clickhouse/loom-lite
-
-# Or run with uv / pipx (Python 3.12 or 3.13)
-uvx --python 3.13 clickhouse-loom-lite
-pipx install --python 3.13 clickhouse-loom-lite && clickhouse-loom-lite
-```
-
-Loom Lite serves the dashboard at **http://127.0.0.1:7777/**, the HTTP API at `/v1/<op>`, and MCP at `/mcp`, storing data in `~/.loom/lite`. To keep it running across sessions at login on Windows, macOS or Linux (`systemd --user`), run `npx @clickhouse/loom-lite service install` (or `clickhouse-loom-lite service install`).
-Setting `LOOM_ADOPTION_TELEMETRY_ENABLED=false` disables
-[adoption telemetry](./docs/features/observability/telemetry.md#can-i-disable-telemetry);
-[`--ephemeral`](./docs/architecture/loom-lite.md#an-ephemeral-start) sends no report
-unless `LOOM_ADOPTION_TELEMETRY_ENABLED=true`.
-[Loom Lite package guide](./lite/README.md) ·
-[npm launcher guide](./lite/npm/README.md) ·
-[Local memory server without Docker](./docs/guides/local-memory-server-without-docker.md) ·
-[Loom Lite architecture](./docs/architecture/loom-lite.md)
-
-**Try in the browser (nothing installed):**
-
-[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/ClickHouse/loom?quickstart=1)
-([what it runs and who can reach it](./docs/getting-started/quickstart.md#try-it-in-github-codespaces))
 
 **Full server with Docker** (personal or team; on Windows, in a WSL 2
 terminal where `docker` works: Docker Desktop with its WSL integration on, or Docker Engine
@@ -170,6 +148,27 @@ the server, workers, dashboard and Python, TypeScript and Go compiler indexers, 
 C++ one on `amd64`; TypeScript dependencies are prepared automatically.
 [Quickstart and pinned releases](./docs/getting-started/quickstart.md)
 
+**ClickHouse Loom Lite, no Docker:**
+
+Needs at least 4 GiB of memory. No Docker and no separate database server.
+One person runs `loom lite`. The package command is `clickhouse-loom-lite`.
+The engine is chDB and starts its own Keeper
+([Loom Lite](./docs/use-cases/loom-lite.md)).
+Lite serves the dashboard at **http://127.0.0.1:7777/**, the HTTP API at `/v1/<op>`, and MCP at `/mcp`, storing data in `~/.loom/lite`.
+Setting `LOOM_ADOPTION_TELEMETRY_ENABLED=false` disables
+[adoption telemetry](./docs/features/observability/telemetry.md#can-i-disable-telemetry);
+[`--ephemeral`](./docs/architecture/loom-lite.md#an-ephemeral-start) sends no report
+unless `LOOM_ADOPTION_TELEMETRY_ENABLED=true`.
+[Loom Lite package guide](./lite/README.md) ·
+[npm launcher guide](./lite/npm/README.md) ·
+[Local memory server without Docker](./docs/guides/local-memory-server-without-docker.md) ·
+[Loom Lite architecture](./docs/architecture/loom-lite.md)
+
+**Try in the browser (nothing installed):**
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/ClickHouse/loom?quickstart=1)
+([what it runs and who can reach it](./docs/getting-started/quickstart.md#try-it-in-github-codespaces))
+
 ## What Loom is for
 
 ### Core
@@ -191,6 +190,16 @@ C++ one on `amd64`; TypeScript dependencies are prepared automatically.
   [Choose a memory setup](https://loom.clickhouse.com/agent-memory-selector) ·
   [Compare memory options](https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory) ·
   [Connect a coding agent](./docs/getting-started/connect-a-coding-agent.md)
+- **Rules in `AGENTS.md` and `CLAUDE.md`.** Rules a person stated in coding sessions
+  become reviewed lines of `AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md`, and each
+  line carries the memory it came from.
+  [Repository instruction files](./docs/features/memory/repo-instructions.md) ·
+  [Trim a rules file](./docs/guides/prune-agents-md-without-losing-rules.md)
+- **Team vocabulary (ontology):** entity types, relations and attributes with usage notes
+  and code refs checked against the code index, flagged when that code changes, kept as a
+  YAML file planned and applied through pull requests.
+  [Team vocabulary](./docs/features/team-vocabulary.md) ·
+  [Ontology files](./docs/features/ontology-files.md)
 
 ### Also
 
@@ -271,8 +280,8 @@ Results are specific to the tested workloads.
 ### 1. Choose your setup
 
 - **Solo, no Docker (Loom Lite):** single-process local server backed by embedded chDB and
-  embedded Keeper (`npx @clickhouse/loom-lite` or `clickhouse-loom-lite`), bound to `127.0.0.1` with data in
-  `~/.loom/lite`. Move it whole onto a ClickHouse server later with
+  embedded Keeper, bound to `127.0.0.1` with data in
+  `~/.loom/lite`. Start it with `loom lite`. Move it whole onto a ClickHouse server later with
   `clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI)
   ([moving to the full server](./docs/use-cases/loom-lite.md#moving-to-the-full-server)).
 - **Personal use with Docker (default full server):** no login, localhost-only access and a
@@ -394,15 +403,15 @@ the MCP entry and Loom's skills. On the machine running a
 personal installation, the button below adds the [local MCP
 entry](./docs/features/integrations/cursor.md#mcp-tools), which needs no token:
 
-[![Add Loom to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nIn0%3D)
+[![Add Loom to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nJnNjaGVtYV9wcm9maWxlPWNvbXBhY3QifQ%3D%3D)
 
 In VS Code, check for or
 [add Loom in Copilot](./docs/features/integrations/vscode.md#check-for-an-existing-entry)
 from the session's MCP settings. On the machine running a personal installation, the
 buttons below add a local entry to the editor profile, which needs no token:
 
-[![Add Loom to VS Code](https://img.shields.io/badge/VS_Code-Add_Loom-0098FF?logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%2522%257D)
-[![Add Loom to VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Add_Loom-24bfa5?logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect?url=vscode-insiders%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%2522%257D)
+[![Add Loom to VS Code](https://img.shields.io/badge/VS_Code-Add_Loom-0098FF?logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%253Ftoolset%253Dcoding%2526schema_profile%253Dcompact%2522%257D)
+[![Add Loom to VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Add_Loom-24bfa5?logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect?url=vscode-insiders%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%253Ftoolset%253Dcoding%2526schema_profile%253Dcompact%2522%257D)
 
 For a team server, pass
 `--config "server_url=https://<loom>/mcp?toolset=coding&schema_profile=plugin" --config token=…`
@@ -442,6 +451,13 @@ SDK](./docs/getting-started/first-agent.md), are covered there too.
 | [ClickStack / HyperDX](./docs/features/integrations/clickstack.md)                                                                                                                                                                                                                            | OpenTelemetry traces, logs and metrics in ClickHouse.                         |
 
 Langfuse and ClickStack are optional integrations, not bundled services in the Docker stack.
+
+Install the agent skills with `npx skills add ClickHouse/loom`.
+
+- `loom` says how an agent uses ClickHouse Loom for memory, documents, working state, runs and the code index.
+- `loom-code` says where a symbol is defined, who calls it, and what a change touches, before grepping an indexed repository.
+- `loom-memory` says what to save when the user states, decides or corrects a fact, and at the end of a task.
+- `loom-status` says why a tool answers unauthenticated or does not find a fact the user says was saved.
 
 ## Benchmark details
 

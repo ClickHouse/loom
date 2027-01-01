@@ -49,6 +49,7 @@ class World:
     fanout: list[str] = field(default_factory=lambda: ["home"])
     holders: set[tuple[str, str]] = field(default_factory=lambda: {("home", "conversation")})
     turns: dict[int, tuple[str, str]] = field(default_factory=dict)
+    observations: dict[int, dict[str, Any]] = field(default_factory=dict)
     everyone: bool = True
     own: bool = True
     creators: dict[str, str] = field(default_factory=dict)
@@ -98,6 +99,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
                     "writers": [writer],
                     "turn_text": text,
                     "total": total,
+                    **w.observations.get(n, {}),
                 }
                 for n, (text, writer) in sorted(w.turns.items())
                 if n in numbers and (writers is None or writer in writers)
@@ -333,3 +335,58 @@ async def test_refs_of_many_sessions_read_a_few_sessions_at_a_time(
     out = await app.read_turns_around("o", "home", refs, window=0, max_chars=2000)
     assert all(o.found for o in out) and len(world.windows) == 12
     assert peak == app._SESSION_READS_AT_ONCE
+
+
+async def test_evidence_sketch_orders_by_observation_and_keeps_write_refs(world: World) -> None:
+    world.holders = {("home", "evidence")}
+    world.turns = {1: ("reply", ME), 2: ("prompt", ME)}
+    world.observations = {
+        1: {"said": "assistant", "ts": T0 + timedelta(hours=1)},
+        2: {"said": "user", "ts": T0},
+    }
+    ref = "session:s#1"
+
+    result = await _get(ref, window=1, mode="sketch", max_chars=480)
+    assert [(t.ref, t.content) for t in result.turns] == [
+        ("session:s#2", "prompt"),
+        ("session:s#1", "reply"),
+    ]
+    replay = await _get(ref, window=1)
+    assert [t.ref for t in replay.turns] == ["session:s#1", "session:s#2"]
+
+
+async def test_sketch_shares_one_budget_and_keeps_drill_down_refs(world: World) -> None:
+    world.turns = {n: (f"step {n} " + "x" * 100, ME) for n in range(1, 10)}
+    ref = "session:s#5"
+    result = await _get(ref, mode="sketch", max_chars=41, window=2)
+    assert [turn.ref for turn in result.turns] == ["session:s#3", "session:s#7"]
+    assert sum(len(turn.content) for turn in result.turns) == 41
+    assert all(turn.truncated for turn in result.turns)
+    for turn in result.turns:
+        full = await _get(turn.ref, window=0)
+        assert full.turns[0].content.startswith(turn.content)
+        assert not full.turns[0].truncated
+
+    default = await _get(ref, max_chars=41, window=2)
+    assert [len(turn.content) for turn in default.turns] == [41] * 5
+    assert default == await _get(ref, mode="default", max_chars=41, window=2)
+
+
+@pytest.mark.parametrize("source", ["conversation", "evidence"])
+async def test_sketch_compares_whole_turns_before_it_cuts_them(world: World, source: str) -> None:
+    world.holders = {("home", source)}
+    prefix = "note " * 96
+    texts = ["start", prefix + "compile test build deploy", prefix + "fetch records prepare export"]
+    world.turns = {n: (text, ME) for n, text in enumerate([*texts, "done"], 1)}
+    out = await _get("session:s#2", mode="sketch", window=2, max_chars=480)
+    assert [turn.ref for turn in out.turns] == [f"session:s#{n}" for n in (1, 2, 3, 4)]
+    assert sum(len(turn.content) for turn in out.turns) <= 480
+    assert [turn.truncated for turn in out.turns] == [False, True, True, False]
+
+    default = await _get("session:s#2", window=2, max_chars=480)
+    assert [turn.content for turn in default.turns] == ["start", prefix, prefix, "done"]
+    assert [turn.truncated for turn in default.turns] == [False, True, True, False]
+
+    world.turns[3] = world.turns[2]
+    repeated = await _get("session:s#2", mode="sketch", window=2, max_chars=480)
+    assert [turn.ref for turn in repeated.turns] == [f"session:s#{n}" for n in (1, 2, 4)]

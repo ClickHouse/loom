@@ -31,7 +31,7 @@ from itertools import batched
 from typing import Final
 
 from server.auth import machines
-from server.core import governance_journal, leases
+from server.core import governance_journal, instances, leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import OverloadedError, ValidationError
@@ -120,7 +120,7 @@ async def put_records(
     than PUT_ROWS_MAX rows; and EntityKeyUnavailable while the entity hash key cannot
     load."""
     if not (
-        await machines.fleet_at_cached(ENTITY_RECORDS_MIGRATION)
+        await instances.fleet_at_cached(ENTITY_RECORDS_MIGRATION)
         and await item_links_write.links_open()
     ):
         raise OverloadedError(
@@ -139,7 +139,7 @@ async def put_records(
             reason="kind_unknown",
             field="kind",
         )
-    if spec.person and not await machines.fleet_at_cached(ENTITY_PERSON_MIGRATION):
+    if spec.person and not await instances.fleet_at_cached(ENTITY_PERSON_MIGRATION):
         # A replica without the person erasure's entity step would leave such a record.
         raise OverloadedError(
             machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"

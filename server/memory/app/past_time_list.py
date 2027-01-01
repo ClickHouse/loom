@@ -27,9 +27,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 from dataclasses import replace
 from typing import Any
 
+from server.core import per_item_scope
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
@@ -37,12 +39,16 @@ from server.core.past_time import Instants, bound_time, record_bound_ns
 from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.core.tag_sql import TagFilter, list_tag_filter, tags_match
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
+from server.memory.api.models_decision_filters import DECISION_FILTER_FIELDS
 from server.memory.api.models_kinds import kind_state
-from server.memory.app import past_time
+from server.memory.app import past_time, rows_left_out
 from server.memory.app.get_output import item_fields
 from server.memory.app.past_time import KeyAnswer, ReadRule
+from server.memory.app.read_receipts import note_served_rows
 from server.memory.app.served_superseded import served_flags
 from server.memory.domain import memory_stage, trust
+from server.memory.domain.decision_filters import keeps_high
+from server.memory.domain.decision_schema import without_people_tags
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.past_time import list_served_statuses
@@ -144,6 +150,11 @@ def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
             "private_to": input.private_to,
             # The scope filter, which the dashboard's Status select sends on today's list.
             "applies": input.applies,
+            # The person's kept rows, by the label sets their scope reads today.
+            "kept_only": input.kept_only,
+            # The decision filters, read from today's lineage edges and rows: each one sent,
+            # an empty person filter too, as `decision_filters.asked` counts them.
+            **{name: getattr(input, name) is not None for name in DECISION_FILTER_FIELDS},
         },
     )
     if instants is None:
@@ -158,8 +169,14 @@ def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
     return instants, after
 
 
-def _matches(input: MemoryListInput, tag_filter: TagFilter | None, row: MemoryRow) -> bool:
-    """The list's content filters on the version an entry serves."""
+def _matches(
+    input: MemoryListInput, tag_filter: TagFilter | None, row: MemoryRow, *, high: bool
+) -> bool:
+    """The list's content filters on the version an entry serves, of a key that is `high`
+    in some version when `high`: a tag filter that names a people tag keeps no such key,
+    which is listed without its people tags (`decision_filters.keeps_high`)."""
+    if high and not keeps_high(tag_filter):
+        return False
     if input.memory_type and row.memory_type != input.memory_type:
         return False
     if input.source_trace and trace_body(row.source_trace) != input.source_trace:
@@ -177,7 +194,7 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
     """One entry. A version whose text is redacted or refused is a marker with the
     fields a read of the key gives its marker, which hold no confidence (the entry's
     is 0.0) and no tags, so no kind state; a key that is `high` in any version is listed
-    as today's list lists a `high` row, with no value, hash or entities."""
+    as today's list lists a `high` row, with no value, hash, entities or people tags."""
     from server.memory.app.query import _preview_for_list
 
     marker: dict[str, Any] = {
@@ -216,7 +233,7 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
             "evidence_count": row.evidence_count,
             "recall_count": row.recall_count,
             "last_recalled_at": row.last_recalled_at,
-            "tags": list(row.tags or []),
+            "tags": without_people_tags(row.tags) if high else list(row.tags or []),
             "kind_state": kind_state(row.memory_type, row.tags),
             "entities": [] if high else public_entities(row.entities),
             "source_trace": trace_body(row.source_trace),
@@ -266,28 +283,67 @@ async def list_at(
         prefix=input.prefix or None,
         head=head,
     )
-    page = await past_time.read_scope(
-        query,
-        instants,
-        after=after,
-        limit=input.limit,
-        stated_dates_only=input.stated_dates_only,
-        rule=ReadRule(served, served, expiry_applies=False),
-        lists=lambda answer: (
-            answer.found and answer.row is not None and _matches(input, tag_filter, answer.row)
-        ),
-    )
+    # A scope that serves fewer per-item rows than the caller's check admits, of a
+    # namespace that holds such rows, reads them all and leaves its own out here, by the
+    # row each key is judged by: none of it lists or covers, and of those a read would
+    # list it counts the ones of the keys the page covers.
+    label = await rows_left_out.every_label(input.org, input.namespace)
+    scope = per_item_scope.current()
+    hidden: set[KeyId] = set()
+    left: dict[KeyId, str] = {}
+
+    def serves(row: object) -> bool:
+        return label is None or not rows_left_out.left_out(row, label, scope)
+
+    def lists(answer: KeyAnswer) -> bool:
+        row = answer.row
+        high = answer.sensitivity == "high"
+        judged = row or answer.decision.withheld or answer.newest
+        if judged is not None and not serves(judged):
+            key = (judged.agent, judged.user_id, judged.session_id, judged.memory_key)
+            hidden.add(key)
+            if answer.found and _matches(input, tag_filter, judged, high=high):
+                left[key] = str(judged.memory_id)
+            return False
+        return answer.found and row is not None and _matches(input, tag_filter, row, high=high)
+
+    with rows_left_out.reading_every_row() if label is not None else nullcontext():
+        page = await past_time.read_scope(
+            query,
+            instants,
+            after=after,
+            limit=input.limit,
+            stated_dates_only=input.stated_dates_only,
+            rule=ReadRule(served, served, expiry_applies=False),
+            lists=lists,
+            keeps=None if label is None else serves,
+        )
+    if label is not None:
+        # The page counts the keys it covers: the next page judges those after it again.
+        end = page.position
+        per_item_scope.note_left_out(
+            memory_id for key, memory_id in left.items() if end is None or key <= end
+        )
+        covered = {key: a for key, a in page.answers.items() if key not in hidden}
+        page = replace(page, answers=covered)
     next_cursor = None
     if page.position is not None:
         next_cursor = encode_bound_cursor(
             _cursor_scope(input), bound_time(instants.record_ns), _sealed(page.position)
         )
     preview_chars = _preview_chars(input)
+    listed = await past_time.served_answers(
+        input.org, input.namespace, {key: page.answers[key] for key in page.listed}, instants
+    )
     entries = [
         _entry(answer, row, preview_chars)
-        for key in page.listed
-        if (row := (answer := page.answers[key]).row) is not None
+        for answer in listed.values()
+        if (row := answer.row) is not None
     ]
+    if label is not None:
+        # A scope that reads every per-item row notes none of its sets that carry items on
+        # the run's record (`PerItemScope.checks_rows`): each row served notes its own.
+        note_served_rows(answer.row for answer in listed.values() if answer.row is not None)
     return _project_entries(
         MemoryListOutput(
             entries=entries,

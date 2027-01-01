@@ -38,8 +38,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import backup_points, patch_parts, replicas
-from server.core.backup_groups import group_of
-from server.core.ch import get_client, statement_timeout
+from server.core.backup_groups import groups_holding
+from server.core.ch import get_client, mutations_bounded, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendTimeoutError
@@ -294,7 +294,13 @@ async def _submit(
     await recalc_store.record(table, _issued(statement.entries, now, tag), ch=ch)
     with statement_timeout(settings.ch_timeout_ddl_s):
         await submit_mutation(
-            table, mutation=f"UPDATE {set_clause}", where=where, params=params, tag=tag, ch=ch
+            table,
+            orgs={e.org for e in statement.entries},
+            mutation=f"UPDATE {set_clause}",
+            where=where,
+            params=params,
+            tag=tag,
+            ch=ch,
         )
 
 
@@ -337,9 +343,10 @@ async def _run_lightweight(
 ) -> dict[str, int]:
     """Send each statement as lightweight UPDATEs under the patch guard. The run stops at
     a statement the guard cannot take, and the entries it did not finish go on once the
-    fold worker has folded the table. No statement is sent while a backup of the table's
-    group runs: one that starts mid-run stops it before the next statement, since a patch
-    written during the backup makes it take the group again. A statement that writes into
+    fold worker has folded the table. No statement is sent while a backup of a group that
+    holds the table runs (`backup_groups.groups_holding`): one that starts mid-run stops it
+    before the next statement, since a patch written during the backup makes it take the
+    group again. A statement that writes into
     a held partition is left for a later pass, and the run goes on with the next one."""
     used, rows = await store.patch_bytes(table, ch=ch)
     patches = _Patches(
@@ -350,7 +357,7 @@ async def _run_lightweight(
     if not patches.fits(0):
         return {"waiting_for_fold": 1}
     cluster = await replicas.cluster(ch)
-    group = group_of(table)
+    groups = groups_holding(table)
     sent = held = 0
     stopped: dict[str, int] = {}
     started = time.monotonic()
@@ -359,7 +366,7 @@ async def _run_lightweight(
         if time.monotonic() - started > _SEND_BUDGET_S:
             stopped = {"left_for_next_pass": len(statements) - sent}
             break
-        if await backup_points.backup_running(group, ch=ch):
+        if any([await backup_points.backup_running(g, ch=ch) for g in groups]):
             stopped = {"paused_for_backup": 1}
             break
         if time.monotonic() - held_read >= _HELD_READ_S:
@@ -398,7 +405,8 @@ async def _send(
     """Send one statement: 'sent', 'fold' when the guard or ClickHouse refused it for
     patch size until the table's patches are folded, 'held' when it would write into a
     partition of `patches.held`, or 'submitted' when it went out as a mutation. A statement
-    that times out is sent again as two halves; one entry alone that still times out, or
+    that times out is sent again as two halves, or on a cell, where its update runs under
+    `ch.write_limit_s()`, one namespace at a time; one entry alone that still times out, or
     one partition too large for the guard even with no patches, takes the mutation path."""
     set_clause, where, params = store.restamp_sql(
         statement, retention=RETENTION in columns, warm=WARM in columns
@@ -408,7 +416,8 @@ async def _send(
         return "sent"
     try:
         with statement_timeout(settings.ch_timeout_ddl_s):
-            outcome = await _guarded(ch, table, set_clause, where, params, patches)
+            orgs = {e.org for e in statement.entries}
+            outcome = await _guarded(ch, table, set_clause, where, params, patches, orgs)
     except Exception as e:
         if error_code(e) == _TOO_LARGE_PATCHES:
             _refusals[table] += 1
@@ -419,8 +428,11 @@ async def _send(
         if len(statement.entries) == 1:
             await _submit(ch, table, statement, columns, now)
             return "submitted"
-        for half in plan.halves(statement):
-            outcome = await _send(ch, table, half, columns, patches, now)
+        # On a cell the update runs under the write limit a move counts on
+        # (`mutate_org`), so it goes on one namespace at a time, not by halves.
+        parts = plan.by_namespace(statement) if mutations_bounded() else plan.halves(statement)
+        for part in parts:
+            outcome = await _send(ch, table, part, columns, patches, now)
             if outcome != "sent":
                 return outcome
         return "sent"
@@ -433,7 +445,13 @@ async def _send(
 
 
 async def _guarded(
-    ch: Any, table: str, set_clause: str, where: str, params: dict[str, Any], patches: _Patches
+    ch: Any,
+    table: str,
+    set_clause: str,
+    where: str,
+    params: dict[str, Any],
+    patches: _Patches,
+    orgs: set[str],
 ) -> str:
     """The lightweight UPDATE of one statement, whole or one partition at a time, as the
     patch guard allows; none when it would write into a held partition."""
@@ -444,12 +462,14 @@ async def _guarded(
     if not patches.held.isdisjoint(counts):
         return "held"
     if total <= _SPLIT_ROWS and patches.fits(total):
-        await store.lightweight_update(table, set_clause, where, params, ch=ch)
+        await store.lightweight_update(table, set_clause, where, params, orgs=orgs, ch=ch)
         patches.used = (await store.patch_bytes(table, ch=ch))[0]
         return "sent"
     for partition, rows in counts.items():
         if not patches.fits(rows):
             return "fold" if patches.used else "mutation"
-        await store.lightweight_update(table, set_clause, where, params, partition=partition, ch=ch)
+        await store.lightweight_update(
+            table, set_clause, where, params, orgs=orgs, partition=partition, ch=ch
+        )
         patches.used = (await store.patch_bytes(table, ch=ch))[0]
     return "sent"

@@ -221,6 +221,37 @@ def test_summary_band_reads_the_raw_score_not_the_boosted_one() -> None:
     assert [h.memory_key for h in out[:6]] == ["k_top", "k1", "k2", "k3", "k4", "k5"]
 
 
+@pytest.mark.parametrize("cap", [1, 2])
+def test_a_refill_counts_confirmed_rows_and_keeps_the_newest_in_the_remaining_place(
+    cap: int,
+) -> None:
+    from server.memory.domain.context_block import next_rows
+
+    def guide(session: str, score: float, day: str) -> Hit:
+        return Hit(
+            "guide",
+            f"Reviewed in session {session}",
+            rank_score=score,
+            session_id=session,
+            valid_at=day,
+            score_components={"named_match": 1.0},
+        )
+
+    kept = guide("a", 0.95, "2024-01-01")
+    second = guide("b", 0.9, "2024-01-02")
+    newest = guide("c", 0.6, "2024-01-03")
+    other = Hit("policy", "A separate policy", rank_score=0.8)
+    rows = next_rows([second, other, newest], [kept], 2, "ns", per_key_cap=cap)
+    assert rows == ([other] if cap == 1 else [newest, other])
+    assert kept.rank_score == 0.95
+    if cap == 2:
+        assert newest.rank_score == second.rank_score
+        assert NEWEST_OF_KEY in newest.score_components
+    else:
+        assert newest.rank_score == 0.6
+        assert NEWEST_OF_KEY not in newest.score_components
+
+
 def test_per_key_cap_frees_slots_for_the_next_key() -> None:
     # Ten rows of one key at 0.81 and two other keys below: with a cap of 3
     # the block holds three of the key and both other keys; with no cap the

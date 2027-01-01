@@ -350,7 +350,7 @@ async def _unlinked(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, list[str
     async def served(org: str, namespace: str, keys: Any = None, *, limit: int) -> list[Any]:
         return memories
 
-    async def link_states(org: str, namespace: str, ids: list[str]) -> list[Any]:
+    async def link_states(org: str, namespaces: list[str], ids: list[str]) -> list[Any]:
         asked.extend(ids)
         return []
 
@@ -401,6 +401,11 @@ def _head(key: str, text: str, repository: str) -> dict[str, Any]:
 def _moved(head: dict[str, Any]) -> LinkRow:
     """The link made from `head` in `code-widgets`, to a definition renamed since."""
     return link_row(
+        namespace=head["namespace"],
+        agent=head["agent"],
+        user_id=head["user_id"],
+        session_id=head["session_id"],
+        memory_key=head["memory_key"],
         memory_id=head["mid"],
         code_namespace="code-widgets",
         inputs_hash=code_link_reads.memory_inputs(head, "code-widgets"),
@@ -428,7 +433,7 @@ async def _planned(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     async def stale_of_served(org: str, namespace: str, states: list[str], **kw: Any) -> list[Any]:
         assert states == ["moved"] and kw["readable"] == ["code-widgets"]
-        return [{"memory_id": a["memory_id"], "code_namespace": "code-widgets"} for a in links]
+        return [{**a, "stored_namespace": a["namespace"]} for a in links]
 
     async def memory_heads(org: str, ids: list[str]) -> list[Any]:
         return heads
@@ -539,8 +544,8 @@ def _label_state(
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}
 
-    async def org_removals(org: str) -> tuple[Removal, ...]:
-        return removals
+    async def org_removals(org: str) -> Any:
+        return namespace_labels._Removals(removals)
 
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "facts", facts)

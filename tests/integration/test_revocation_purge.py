@@ -10,7 +10,8 @@ and a source whose worker reads its upstream again after being assigned again ca
 purge; and an older build's retirement page never reads the entry.
 
 A Drive source read through a connected account computes `rolling(28)`, its default window
-within its kind's terms, and an assigned source whose stored report proves `listing` and `service_auth`
+within its kind's terms, a Drive source whose terms an org admin attested with no window
+keeps its copies as any source, and an assigned source whose stored report proves `listing` and `service_auth`
 alone computes `rolling`. A connected source's copies are written in this process as the
 sync worker writes them, an assigned source's by its worker's uploads, and the leg runs in
 this process over this test's entry alone (`_leg`: the entry walked, the pass's records
@@ -76,6 +77,8 @@ _COMMIT = "knowledge.source.worker.commit"
 # computes `rolling`.
 _ROLLING_WORDS = ("listing", "service_auth")
 _PAGES = [{"id": "page-1"}, {"id": "page-2"}]
+# A terms attestation with no `rolling_days`: the source has no window.
+_ATTESTED = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}}
 
 
 @pytest.fixture(autouse=True)
@@ -172,9 +175,17 @@ def _access_revoked(url: str, mint: Any, worker: str, org: str) -> None:
     assert ended.status_code == 200, ended.text[:300]
 
 
-async def _rolling_source(org: str, ns: str, *, mode: str = "connected") -> KnowledgeSource:
-    """A Drive source of `ns` read through OWNER's connected account, as stored: its card
-    computes `rolling(28)`; with `mode` "shared" it computes no rung that keeps copies."""
+async def _rolling_source(
+    org: str, ns: str, *, attested: bool = False, shared: bool = False
+) -> KnowledgeSource:
+    """A Drive source of `ns` read through OWNER's connected account, or under a shared
+    credential (`shared`), as stored: its card computes `rolling(28)`; `attested`, it
+    holds a terms attestation with no window, and is not rolling."""
+    read_by: dict[str, Any] = {
+        "credential_mode": "connected",
+        "owner_subject": OWNER,
+        "connection_id": connected_accounts._next_connection(),
+    }
     await source_store.insert_source(
         KnowledgeSource(
             org=org,
@@ -182,15 +193,14 @@ async def _rolling_source(org: str, ns: str, *, mode: str = "connected") -> Know
             name=NAME,
             kind="gdrive",
             source_id=str(uuid.uuid4()),
-            credential_mode=mode,
-            owner_subject=OWNER if mode == "connected" else "",
-            connection_id=connected_accounts._next_connection() if mode == "connected" else "",
             created_by=OWNER,
+            kind_options=_ATTESTED if attested else {},
+            **({} if shared else read_by),
         )
     )
     src = await source_store.latest_source(org, ns, NAME)
     assert src is not None
-    assert await revocation_purge.is_rolling(src) is (mode == "connected")
+    assert await revocation_purge.is_rolling(src) is not attested
     return src
 
 
@@ -413,7 +423,7 @@ async def test_a_hold_defers_the_purge_of_its_copy_until_its_release(
     or a placement naming the source does not warn, or when the release leaves the copy."""
     org, ns = _scope("revhold")
     api = _Api(control_plane_url, mint_test_token, org, ns)
-    src = await _rolling_source(org, ns)
+    src = await _rolling_source(org, ns, shared=True)
     held, free = await _copies(org, ns, 2)
     draft = api.ok(
         "knowledge.legal_hold.place",
@@ -466,18 +476,18 @@ async def test_a_source_that_is_not_rolling_keeps_its_copies(
     org, ns = _scope("revnotroll")
     other = f"{ns}-b"
     api = _Api(control_plane_url, mint_test_token, org, other)
-    shared = await _rolling_source(org, ns, mode="shared")
+    attested = await _rolling_source(org, ns, attested=True)
     learned = datetime.now(UTC)
-    assert not await revocation_purge.queue(shared, cause="credential_revoked", learned_at=learned)
-    assert await _entry(shared) is None
+    assert not await revocation_purge.queue(
+        attested, cause="credential_revoked", learned_at=learned
+    )
+    assert await _entry(attested) is None
 
     src = await _rolling_source(org, other)
     (uri,) = await _copies(org, other, 1)
     assert await revocation_purge.queue(src, cause="credential_revoked", learned_at=learned)
-    # Stopped as a shared source by the time the pass reads it: no rung that keeps copies.
-    await source_store.insert_source(
-        dataclasses.replace(src, credential_mode="shared", active=False)
-    )
+    # Attested with no window and stopped by the time the pass reads it: not rolling.
+    await source_store.insert_source(dataclasses.replace(src, kind_options=_ATTESTED, active=False))
     await _leg(src)
     entry = await _entry(src)
     assert entry is not None and entry.state == "not_rolling"
@@ -495,7 +505,9 @@ async def test_a_pause_after_the_revocation_still_purges(
         base, mint_test_token, ch_client, worker_source_org, "revpause"
     )
     _access_revoked(base, mint_test_token, worker, org)
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     paused = _post(
         base,
         host,
@@ -523,7 +535,9 @@ async def test_a_source_read_again_cancels_its_purge(
     _access_revoked(base, mint_test_token, worker, org)
     entry = await _entry(src)
     assert entry is not None
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     at = {"org": org, "namespace": HOME, "name": "notes"}
     moved = _post(
         base,
@@ -532,6 +546,7 @@ async def test_a_source_read_again_cancels_its_purge(
         {
             **at,
             "worker_subject": WORKER,
+            "upstream_rights": "none",
             "reader": "pages",
             "ref": "notes-1",
             "generation": 1,
@@ -541,6 +556,19 @@ async def test_a_source_read_again_cancels_its_purge(
         },
     )
     assert moved.status_code == 200 and moved.json()["changed"], moved.text[:300]
+    # The report queued the retirement of the copies, which starts no turn until the
+    # retirement worker clears it, once no upload of the ended turn can still land.
+    queued = source_retirements.Retirement(
+        org,
+        HOME,
+        "notes",
+        src.source_id,
+        src.kind,
+        HOME,
+        queued_at=datetime.now(UTC).isoformat(),
+    )
+    assert await source_retirements.pending(queued)
+    await source_retirements.write(queued, pending=False)
     # A turn's stamp is to the second: the turn that reads again ends in a later one.
     await asyncio.sleep(max(0.0, (entry.learned_at - datetime.now(UTC)).total_seconds() + 1.0))
     turn = _claimed(base, worker, org)

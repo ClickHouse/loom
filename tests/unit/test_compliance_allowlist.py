@@ -122,7 +122,7 @@ async def test_the_audit_reader_reads_each_month_newest_first_under_one_scope(
         kept = [
             r
             for r in stored
-            if since <= r.ts < until and (before is None or (r.ts, r.request_id) < before[:2])
+            if since <= r.ts < until and (before is None or (r.ts, r.request_id) < before)
         ]
         return kept[: kw["limit"]]
 
@@ -132,7 +132,7 @@ async def test_the_audit_reader_reads_each_month_newest_first_under_one_scope(
     monkeypatch.setattr(sections, "org_wide_scope", org_wide_scope)
     monkeypatch.setattr(sections, "AUDIT_PAGE", 1)
     monkeypatch.setattr(audit_app.audit_repo, "list_page", list_page)
-    monkeypatch.setattr(audit_app, "readable_sources", nothing_named)
+    monkeypatch.setattr(audit_app, "readable_names", nothing_named)
     monkeypatch.setattr(audit_app, "listed_namespaces", nothing_named)
     window = sections.Window(datetime(2026, 1, 15, tzinfo=UTC), datetime(2026, 3, 10, tzinfo=UTC))
     pages = [page async for page in sections.READERS["audit"].pages("acme", window)]
@@ -152,7 +152,7 @@ async def test_the_audit_reader_reads_each_month_newest_first_under_one_scope(
     )
     assert reads == [
         (*mar, None),
-        (*mar, (stored[0].ts, "r-mar-2", None)),
+        (*mar, (stored[0].ts, "r-mar-2")),
         (*feb, None),
         (*jan, None),
     ]
@@ -276,10 +276,10 @@ async def test_a_person_receipt_is_the_same_whatever_the_person_holds_out_of_vie
     from server.operations.base import Role
     from tests.unit import speaker_world as sw
 
-    async def no_waits(org: str, erasure_ids: list[str]) -> list[Any]:
+    async def no_waits(org: str, erasure_ids: list[str], **kw: Any) -> list[Any]:
         return []
 
-    monkeypatch.setattr(speaker_derived.waits_store, "derived_waits", no_waits)
+    monkeypatch.setattr(speaker_derived.waits_store, "derived_wait_counts", no_waits)
     exporter = AuthInfo(
         subject="dana@acme.com",
         org=sw.ORG,
@@ -413,6 +413,8 @@ _REGISTRY_BOT_KEYS = (
     "label",
     "audience_groups",
     "redirect_uris",
+    "public_client",
+    "client_id_url",
     "quota",
     "updated_by",
 )
@@ -425,6 +427,7 @@ _FLAG_KEYS = (
     "require_audience",
     "companion_writer",
     "declares_derivation",
+    "isolates_contexts",
     "unknown",
     "delegation",
 )
@@ -441,7 +444,7 @@ async def test_a_listed_bot_has_the_keys_the_bots_allowlist_reads(monkeypatch) -
     from server.knowledge.app import source_reads_as
 
     async def view_for(info: Any, org: str) -> OrgWideView:
-        return OrgWideView(hidden=frozenset(), readable=None)
+        return OrgWideView(hidden=frozenset(), readable=frozenset())
 
     async def mapped_sources(org: str, labels: Any, **cut: Any) -> Any:
         return source_reads_as.NO_MAPPINGS
@@ -487,7 +490,7 @@ async def test_a_listed_bot_has_the_keys_the_bots_allowlist_reads(monkeypatch) -
         (bot_activity, "bots_answering_unmapped"),
     ):
         monkeypatch.setattr(module, name, unread)
-    [registry] = await account_admin.registry_bots(None, [row])
+    [registry] = await account_admin.registry_bots(None, [row], platform=False)
     assert tuple(registry) == _REGISTRY_BOT_KEYS
     assert sections.project("bots", registry) == sections.project("bots", listed)
 

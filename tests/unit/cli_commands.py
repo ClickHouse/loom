@@ -16,6 +16,8 @@ from tests.unit.markdown_links import FENCE
 
 # The shell words that end a command.
 _END = {"|", ">", ">>", "<", ";", "&&", "\\"}
+# The end of a line that goes on with the next, and the next line's indent.
+CONTINUED = re.compile(r"\\\n[ \t]*")
 
 
 def parsed(line: str) -> argparse.Namespace:
@@ -33,7 +35,7 @@ def session_of(line: str) -> tuple[str | None, str | None, str | None]:
 
 def page_text(page: Path) -> str:
     """The page, each command that continues on the next line joined into one line."""
-    return re.sub(r"\\\n[ \t]*", "", page.read_text(encoding="utf-8"))
+    return CONTINUED.sub("", page.read_text(encoding="utf-8"))
 
 
 def command_words(command: str) -> list[str]:

@@ -8,7 +8,7 @@ from contextlib import aclosing, asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
-from server.core import label_scope
+from server.core import bm25, label_scope
 from server.core.background import bounded_gather
 from server.core.ch import CHClient, get_client, set_query_tag
 from server.knowledge.domain.assigned_source import counted_columns
@@ -121,17 +121,27 @@ async def chunk_keys(
     return [chunk_key(row) for row in rows]
 
 
+async def revisions(org: str, model: str, keys: Sequence[VersionKey]) -> dict[VersionKey, int]:
+    """The revision of each of `keys` (copy rows a mirror's access-set read ranked) whose
+    chunk is live and embedded under the request's label scope: a key it leaves out has
+    no entry, so no other version stands in."""
+    if not keys:
+        return {}
+    rows = await rows_at(keys, "", *await _scope(org, model, keys, embedded_only=True))
+    return {key: int(row["revision"]) for key, row in rows.items()}
+
+
 async def _scope(
-    org: str, model: str, keys: Sequence[ChunkKey], *, embedded_only: bool
+    org: str, model: str, keys: Sequence[ChunkKey] | Sequence[VersionKey], *, embedded_only: bool
 ) -> tuple[list[str], dict[str, Any]]:
     """The scope of a read at admitted keys: the live chunks of the keys' namespaces under
-    one model, in the label scope's condition for them, embedded ones only unless a
-    document read asks for its stubs."""
+    one model, in the label scope's condition for their targets (`label_scope.where_stored`),
+    embedded ones only unless a document read asks for its stubs."""
     namespaces = sorted({key[0] for key in keys})
     params: dict[str, Any] = {"org": org, "nss": namespaces, "model": model}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=namespaces),
+        await label_scope.where_stored(params, org=org, stored=namespaces),
         "embedding_model = {model:String}",
     ]
     if embedded_only:
@@ -211,6 +221,14 @@ _TOKEN_MATCH = (
     "(hasAnyTokens(content_lc, {toks:Array(String)}) "
     "OR hasAnyTokens(context_lc, {toks:Array(String)})) AND content_lc != ''"
 )
+# The same with the query's words of scripts written without spaces, bound as `utoks`,
+# which no index token stands for: one is matched among the chunk's words, as the ranked
+# leg and `match: "all"` match it (`lexical.held_word`).
+_HELD_MATCH = (
+    "(hasAnyTokens(content_lc, {toks:Array(String)}) "
+    "OR hasAnyTokens(context_lc, {toks:Array(String)}) "
+    f"OR ({lexical.held_word('utoks')})) AND content_lc != ''"
+)
 
 
 def _text_match(params: dict[str, Any], *, list_all: bool = False) -> str:
@@ -220,14 +238,20 @@ def _text_match(params: dict[str, Any], *, list_all: bool = False) -> str:
     which reads no text column."""
     if list_all:
         return "1"
-    return _TOKEN_MATCH if params.get("toks") else HOLDS_NEEDLE
+    if not params.get("toks"):
+        return HOLDS_NEEDLE
+    return _HELD_MATCH if "utoks" in params else _TOKEN_MATCH
 
 
 def _named(params: dict[str, Any]) -> dict[str, Any]:
     """`params` without what a statement ordered by date does not name: the query's
-    vector, a ranked leg's page size, and the words of a query that holds none."""
+    vector, a ranked leg's page size, and the words of a query that holds none; with
+    its words of scripts written without spaces as `utoks`."""
     unnamed = ("q", "top_k") if params.get("toks") else ("q", "top_k", "toks")
-    return {name: value for name, value in params.items() if name not in unnamed}
+    named = {name: value for name, value in params.items() if name not in unnamed}
+    if joined := bm25.unspaced(named.get("toks") or ()):
+        named["utoks"] = joined
+    return named
 
 
 # A row's place in a search ordered by date, and the bound position of a cursor: the
@@ -377,12 +401,29 @@ def answered_statement(
     )
 
 
+def coarse_filter(
+    params: dict[str, Any], access_keys: Sequence[str], observed_tags: Sequence[str] = ()
+) -> str:
+    """The coarse term over `loom.documents` that keeps the copies whose stored keys may
+    admit the reader (`access_keys`), or that are tagged with one of `observed_tags`, the
+    copies of an observed source the reader presents to, whose lists store no key; binds
+    both into `params`. Coarse only: the strict check of each copy still decides."""
+    params["acl_keys"] = list(access_keys)
+    if not observed_tags:
+        return "hasAny(access_keys, {acl_keys:Array(String)})"
+    params["acl_tags"] = list(observed_tags)
+    return (
+        "(hasAny(access_keys, {acl_keys:Array(String)}) OR hasAny(tags, {acl_tags:Array(String)}))"
+    )
+
+
 def statement(
     where: list[str],
     params: dict[str, Any],
     *,
     leg: Leg,
     access_keys: list[str] | None,
+    observed_tags: Sequence[str] = (),
     after: tuple[datetime, str, str, int] | None = None,
     limit: int | None = None,
     list_all: bool = False,
@@ -390,6 +431,8 @@ def statement(
     measured_from: Sequence[float] = (),
 ) -> tuple[str, dict[str, Any]]:
     """Use trusted shared chunk filters; a Postgres head never depends on CH ACL keys.
+    Beside `access_keys`, the coarse filter keeps the copies tagged with one of
+    `observed_tags`, an observed source's, whose lists store no key (`coarse_filter`).
     `after` is the position a later page of the `recent` leg continues from, `list_all`
     makes that leg a listing, and `written_after` keeps its rows written in that time's
     second or after (`recent_statement`). `limit` ends the stream at that many rows,
@@ -398,12 +441,11 @@ def statement(
     (`query_distance_column`)."""
     where, params = list(where), dict(params)
     if access_keys is not None:
-        params["acl_keys"] = access_keys
         where.append(
             "(namespace, source_uri) IN (SELECT namespace, source_uri "
             "FROM loom.documents FINAL WHERE org = {org:String} "
             "AND namespace IN {nss:Array(String)} AND superseded_at IS NULL "
-            "AND hasAny(access_keys, {acl_keys:Array(String)}))"
+            f"AND {coarse_filter(params, access_keys, observed_tags)})"
         )
     if leg == "recent":
         return recent_statement(

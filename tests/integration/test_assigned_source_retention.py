@@ -34,7 +34,8 @@ from loom_source_worker.sync_types import Listed, Page, SyncDocument
 
 from server.knowledge.domain.assigned_source import PUSH_PROFILE_DIGEST
 from tests.integration._eventually import eventually
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._sources import assign_acknowledged
 from tests.integration.test_assigned_source_turn import (
     _MAPPING,
     NAME,
@@ -93,6 +94,7 @@ def _assign(base: str, host: str, org: str, name: str) -> None:
         "namespace": HOME,
         "name": name,
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": f"{name}-1",
         "generation": 1,
@@ -101,7 +103,7 @@ def _assign(base: str, host: str, org: str, name: str) -> None:
         "items": [{"id": "page-1"}, {"id": "page-2"}],
         **CLASSES[name],
     }
-    made = _post(base, host, "knowledge.source.worker_assign", body)
+    made = assign_acknowledged(base, host, body)
     assert made.status_code == 200, made.text[:300]
 
 
@@ -214,7 +216,9 @@ async def test_each_class_of_assigned_source_takes_retention_by_item_time(
     base = control_plane_url
     org = worker_source_org(unique_org("assigned-ret"))
     _assign_notes(base, mint_test_token, ch_client, org, WORKER, HOME)
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     worker = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
     old: dict[str, str] = {}
     kept: dict[str, list[str]] = {}
@@ -239,19 +243,22 @@ async def test_each_class_of_assigned_source_takes_retention_by_item_time(
     # A legal hold keeps each class's second copy past retention.
     _seed_hold(ch_client, org, HOME, 1, *(("document", uri) for uri in held.values()))
 
+    async def change_retention(body: dict[str, Any]) -> Any:
+        return await past_rate_limit(lambda: asyncio.to_thread(_post, base, host, OP, body))
+
     changes: dict[str, str] = {}
     for name in CLASSES:
         at = {"org": org, "namespace": HOME, "name": name}
-        preview = _post(base, host, OP, {**at, "retention_days": RETENTION, "dry_run": True})
+        preview = await change_retention({**at, "retention_days": RETENTION, "dry_run": True})
         assert preview.status_code == 200, preview.text[:300]
         would = preview.json()["would_delete"]
         counts = (would["documents"], would["unknown_time"], would["documents_on_hold"])
         assert counts == (1, 1, 1), name
-        unnamed = _post(base, host, OP, {**at, "retention_days": RETENTION})
+        unnamed = await change_retention({**at, "retention_days": RETENTION})
         assert unnamed.status_code == 422, unnamed.text[:300]
         assert unnamed.json()["detail"]["code"] == "CONFIRM_REQUIRED", name
         confirm = {"confirm": name, "preview_sha256": would["preview_sha256"]}
-        opened = _post(base, host, OP, {**at, "retention_days": RETENTION, **confirm})
+        opened = await change_retention({**at, "retention_days": RETENTION, **confirm})
         assert opened.status_code == 200, opened.text[:300]
         change = opened.json()["pending_change"]
         assert (change["documents"], opened.json()["retention_days"]) == (1, 0), name
@@ -474,6 +481,8 @@ def test_another_namespaces_admin_learns_nothing_and_a_viewer_is_refused(
         refused = _post(base, caller, OP, {**at, "retention_days": 30, "backfill_days": 0})
         assert refused.status_code == 403, refused.text[:300]
         assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     shown = _post(base, host, "knowledge.source.inspect", at).json()
     assert (shown["retention_days"], shown.get("backfill_days")) == (0, None)

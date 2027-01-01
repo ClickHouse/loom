@@ -171,8 +171,8 @@ are on `agent.account` and `agent.deployment`.
 | Documents: collections                  | `collection.list`, `collection.create`, `collection.move`, `collection.delete`, `collection.budget_set` ([collections](../concepts/identities-and-namespaces.md#collections))                                                                                                                                                                                                                                                                                   | `agent.client.collection.create(...)`, `.move(...)`, `.delete(...)`, `.budget_set(...)`                                                                            |
 | Documents: index state                  | `loom knowledge vector-search status --namespace <ns>`, `loom knowledge vector-search set <method> [--class <class>] [--scope <scope>]` (a dry run until `--apply`), `loom call knowledge.inspect namespace=<ns>`                                                                                                                                                                                                                                               | `agent.client.knowledge.vector_search_status(...)`, `.vector_search_set(...)`, `.inspect(...)`                                                                     |
 | A decision's confirmation               | `loom review show <memory_id> --namespace <ns>`, `--history` for its review records; `memory.get_by_id include_reviews:=true` ([check a decision](#check-a-decisions-confirmation))                                                                                                                                                                                                                                                                             | `agent.client.memory.get_by_id(memory_id=memory_id, include_reviews=True)`                                                                                         |
-| Decisions that wait for review          | `loom review list --namespace <ns> --mine`, `--marked-wrong`; `decision.review_queue` ([list them](#list-the-decisions-that-wait-for-review))                                                                                                                                                                                                                                                                                                                   | `agent.decision.review_queue(participant_mine=True)`                                                                                                               |
-| Review a decision                       | `loom review confirm\|correct\|reject <memory_id> --namespace <ns> --from d.json --apply`, `loom review withdraw`; `decision.review` ([review a decision](#confirm-correct-or-mark-wrong-a-decision))                                                                                                                                                                                                                                                           | `agent.decision.review(memory_id, "correct", if_match_sha256=sha, outcome=...)`, `"reject"` with `reason=`, `"withdraw"`                                           |
+| Decisions that wait for review          | `loom review list --namespace <ns> --mine`, `--kind <kind>`, `--marked-wrong`; `decision.review_queue` ([list them](#list-the-decisions-that-wait-for-review))                                                                                                                                                                                                                                                                                                  | `agent.decision.review_queue(participant_mine=True)`                                                                                                               |
+| Review a decision                       | `loom review confirm\|correct\|reject\|accept <memory_id> --namespace <ns> --from d.json --apply`, `loom review decline`, `loom review withdraw`; `decision.review` ([review a decision](#confirm-correct-or-mark-wrong-a-decision))                                                                                                                                                                                                                            | `agent.decision.review(memory_id, "correct", if_match_sha256=sha, outcome=...)`, `"reject"` with `reason=`, `"withdraw"`                                           |
 | Documents: recently deleted             | `knowledge.list deleted_only:=true`, `knowledge.restore source_uri=<address>`; `loom docs deleted` ([restoring](../features/knowledge.md#restoring-a-deleted-document))                                                                                                                                                                                                                                                                                         | `agent.knowledge.list(deleted_only=True)`, `.restore(source_uri)`                                                                                                  |
 | Documents: what a delete retires        | `knowledge.inspect decisions_of:='["<address>"]'`                                                                                                                                                                                                                                                                                                                                                                                                               | `agent.client.knowledge.inspect({"decisions_of": [...]})`                                                                                                          |
 | Load a corpus again                     | `knowledge.bulk_add --data @batch.json replace:=true` ([reloading a corpus](../features/knowledge.md#reloading-a-corpus))                                                                                                                                                                                                                                                                                                                                       | `agent.knowledge.bulk_add(entries, replace=True)`                                                                                                                  |
@@ -183,6 +183,7 @@ are on `agent.account` and `agent.deployment`.
 | Settings: never save (remove)           | `loom guardrails never-save remove <pattern_id> --namespace <ns>`, `loom guardrails never-save sweep <pattern_id> --namespace <ns>`, both dry runs until `--apply`; `blacklist.remove`, `blacklist.sweep`                                                                                                                                                                                                                                                       | `agent.blacklist.remove(...)`, `agent.client.blacklist.sweep(...)`                                                                                                 |
 | Settings: structure, ontology terms     | `loom ontology list --namespace <ns>` (`--kind`, `--status`), `loom ontology show <name>`, `loom ontology set <name> --usage-notes "<text>"`, `loom ontology retire <name>`, `loom ontology restore <name>` (`set`, `retire` and `restore` are dry runs until `--apply`), `loom ontology try "<prompt>" [--file PATH]`; `namespace.list_ontology`, `namespace.register_ontology`, `namespace.try_ontology` ([team vocabulary](../features/team-vocabulary.md))  | `agent.client.namespace.list_ontology(...)`, `.register_ontology(...)`, `.try_ontology(...)`                                                                       |
 | Guardrails: model calls of an org       | `loom call org.model_calls`, `loom call org.set_model_calls enabled=false reason="<why>"`, as an org admin                                                                                                                                                                                                                                                                                                                                                      | `agent.client.org.model_calls()`, `.set_model_calls(...)`                                                                                                          |
+| Guardrails: public grants of an org     | `loom call org.public_grants`, `loom call org.set_public_grants enabled=true reason="<why>"`, as an org admin                                                                                                                                                                                                                                                                                                                                                   | `agent.client.org.public_grants()`, `.set_public_grants(...)`                                                                                                      |
 | Join a namespace                        | `loom namespace join <ns>` (viewer unless `--role` names another); `namespace.browse`, `namespace.join`, `namespace.leave`                                                                                                                                                                                                                                                                                                                                      | `agent.client.namespace.join(...)`                                                                                                                                 |
 | Approve join requests                   | `loom namespace requests`, then `loom namespace approve <ns> <subject>` (`--role` gives another role) or `loom namespace deny <ns> <subject>`; `grants.pending_for_me`, `grants.approve`                                                                                                                                                                                                                                                                        | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                                                                         |
 | Members and grants                      | `grants.list`, `grants.resolve` (the live grant each spelling of a person folds onto), `grants.invite` (a person), `grants.create` (anyone else; a grant of a collection to `public` takes `dry_run:=true`, then `preview_sha256=<hash>`, each a person's act that asks at a terminal before it sends ([public grants](../features/namespaces-and-sharing.md#public-grants))), `grants.revoke`                                                                  | `agent.grants.*`, `agent.client.grants.invite(...)`                                                                                                                |
@@ -199,6 +200,7 @@ are on `agent.account` and `agent.deployment`.
 | Review queue (schema checks)            | `loom knowledge schema-checks list --namespace <ns>`, `loom knowledge schema-checks run <key>` (or `--all`), `loom knowledge schema-checks show <key> --kind <kind>` ([running a check](../architecture/schema-checks.md#running-a-check))                                                                                                                                                                                                                      | `agent.client.knowledge.schema_checks_list(...)`, `.schema_checks_run(...)`, `.schema_checks_get(...)`                                                             |
 | Review queue (set a schema check)       | `loom knowledge schema-checks set <key> --kind <kind> --from <file>`, `loom knowledge schema-checks detach <key> --kind <kind>`, both dry runs until `--apply`; `knowledge.schema_checks.set`                                                                                                                                                                                                                                                                   | `agent.client.knowledge.schema_checks_set(...)`                                                                                                                    |
 | Review queue (curator)                  | `loom curator status --namespace <ns>` (`--section <name>`), `loom curator opinions`, `loom curator mode`, `loom call namespace.findings_history namespace=<ns> days=30` ([what a namespace needs](#what-a-namespace-needs-from-a-person))                                                                                                                                                                                                                      | `agent.client.curator.status(...)`, `agent.client.namespace.findings_history(...)`                                                                                 |
+| Review queue (labelled outputs)         | `loom compliance declassify --namespace <target> --run <run> --drop <ns> --dry-run`, then the same with `--confirm <hash>`; `--reviewed` marks a run's Declared complete writes reviewed; `loom call governance.labelled_list namespace=<ns> view=namespaces` ([labelled outputs](../features/namespaces-and-sharing.md#labelled-outputs-in-the-worklist))                                                                                                      | `agent.client.governance.declassify(...)`, `.labelled_list(...)`, as a signed-in person                                                                            |
 | Review queue (learnings)                | `loom learnings list --namespace <ns>`, `loom learnings accept <id>`, `loom learnings reject <id> --reason "<why>"` (both dry runs until `--apply`) ([learnings](../features/memory/procedures-and-learnings.md#learnings-review-queue))                                                                                                                                                                                                                        | `agent.learnings.list(...)`, `.review(...)`                                                                                                                        |
 | Review queue (suggestions)              | `loom call memory.suggestions namespace=<ns>` (`mine:=true` for the caller's own sessions), `memory.suggestion_decide` ([review and decisions](../features/memory/link-suggestions.md#review-and-decisions))                                                                                                                                                                                                                                                    | `agent.client.memory.suggestions(...)`, `.suggestion_decide(...)`                                                                                                  |
 | Review queue (changes agents ask for)   | `loom call memory.change_requests namespace=<ns>`, `loom call memory.change_request_decide`: a person's act, which needs a terminal and asks before it sends anything ([asking for a change](../features/memory/conflicts-and-refusal.md#asking-for-a-change))                                                                                                                                                                                                  | `agent.client.memory.change_requests(...)`, `.change_request_decide(...)`                                                                                          |
@@ -253,7 +255,8 @@ are on `agent.account` and `agent.deployment`.
 | Repositories: add, index, share         | `code.repos`, `code.index_status`, `code.repo.add`, `code.repo.remove`, `code.repo.set_access`, `code.refresh`                                                                                                                                                                                                                                                                                                                                                  | `agent.code.repos()`, `.index_status()`, `agent.client.code.repo_add(...)`, `.repo_remove(...)`, `.repo_set_access(...)`                                           |
 | Repositories: Markdown documents        | `loom docs enable --repo <repository>` (`--paths <glob>`), as an admin of the repository: a person at a terminal answers before anything changes ([Markdown files](../features/code-index/repositories.md#markdown-files-as-documents))                                                                                                                                                                                                                         | `agent.client.code.repo_set_documents(...)`                                                                                                                        |
 | Repositories: groups                    | `loom repo-group list`, `loom repo-group set <name>`, `loom repo-group delete <name>` (it asks at a terminal; `--yes` deletes without asking) ([repository groups](../features/code-index/repository-groups.md))                                                                                                                                                                                                                                                | `agent.client.code.repo_group_list()`, `.repo_group_set(...)`, `.repo_group_delete(...)`                                                                           |
-| Repositories: def, callers, outline     | `loom lookup def <name>`, `loom lookup callers <name>` and `loom lookup outline <path>` print one `path:line` a line, in a checkout from its repository, elsewhere with `--namespace <code-ns>`; `code.symbol`, `code.callers`, `code.outline` ([operations](../features/code-index/operations.md#calling-a-code-op))                                                                                                                                           | `agent.code.symbol(...)`, `agent.code.callers(...)`, `agent.code.outline(...)`                                                                                     |
+| Repositories: code lookup               | `loom lookup paths "<question>"` lists up to five files in rank order. Use an indexed checkout or `--namespace <code-ns>`. Warnings go to standard error. No hits or abstention exits 4. Only `loom lookup def <name>`, `loom lookup callers <name>` and `loom lookup outline <path>` can use the default repository ([operations](../features/code-index/operations.md#calling-a-code-op)).                                                                    | `agent.code.search(query, bodies="paths", top_k=8)`, `agent.code.symbol(...)`, `agent.code.callers(...)`, `agent.code.outline(...)`                                |
+| Repositories: code preview              | `loom lookup preview "<question>"` shows up to three numbered opening lines per file in up to three files. Each path stands alone on a line, followed by the full range. Hits without source say `[location only]`. Use the `code.read expected_commit` hint to expand a hit at its indexed revision. Use an indexed checkout or `--namespace <code-ns>`. Warnings go to standard error. No hits or abstention exits 4. `--json` keeps the full answer.         | `agent.call("code.search", namespace=ns, query=query, bodies="preview", top_k=8, rerank="none", llm_legs="none", annotate=False, include_lessons=False)`           |
 | Repositories: how agents use it         | `loom agent-use`; `code.agent_use` ([agent use](../features/code-index/agent-use.md))                                                                                                                                                                                                                                                                                                                                                                           | `agent.client.code.agent_use(...)`                                                                                                                                 |
 | Repositories: a session's timeline      | `loom session show <session>` (`--cost`, `--memory`), and `loom session list` prints the ids; `session.receipt`, `session.list`, `code.session_timeline` ([in a terminal](../features/observability/cost-and-usage.md#in-a-terminal))                                                                                                                                                                                                                           | `agent.client.session.receipt(...)`, `.list(...)`, `agent.client.code.session_timeline(...)`                                                                       |
 | Repositories: Catch up                  | `loom catch-up server/tasks/ --repo <owner/name>` lists what merged since your last catch-up and marks it at your terminal or with `--remember`; `code.catch_up` ([catch up](../features/code-index/history-and-prs.md#catch-up-on-an-area))                                                                                                                                                                                                                    | `agent.code.catch_up(prefix=...)`, with `remember=True` to mark it                                                                                                 |
@@ -261,7 +264,7 @@ are on `agent.account` and `agent.deployment`.
 | Repositories: Why on a step             | `loom why <path>:<start>-<end> --repo <owner/name>`; `code.why` ([why a line exists](../features/code-index/history-and-prs.md#why-a-line-exists))                                                                                                                                                                                                                                                                                                              | `agent.code.why(path, start_line, end_line)`                                                                                                                       |
 | Erasure, forgetting                     | `loom erasure request --user-id <id>` (or `--namespace <ns>`, repeatable) and `loom erasure export --user-id <id> --out <file>` from the SDK package; `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                                                                                                                                                                                                     | `agent.erasure.*`                                                                                                                                                  |
 | Erasure: a person's words               | `loom erasure speaker preview --namespace <ns> --email <address> --save <file>`, then `loom erasure speaker erase --preview-file <file> --reference <ticket> --confirm erase`, `loom erasure status <id>` and `loom erasure list --email <address>` from the SDK package; `erasure.speaker_preview`, then `erasure.request` (`scope_type` `speaker`) ([a person's words](../features/memory/retention-and-erasure.md#a-persons-words-and-items-across-sources)) | `agent.erasure.speaker_preview(namespaces=[...], emails=[...])`, then `agent.erasure.request_speaker_from_preview({"request": ..., "answer": ...}, requester=...)` |
-| Erasure: words kept out                 | `loom erasure suppressions list --namespace <ns> [--email <address>] [--cursor <cursor>]` and `loom erasure suppressions remove <id> --namespace <ns> --confirm <id>` from the SDK package; `erasure.suppressions_list`, `erasure.suppressions_remove` ([words kept out](../features/memory/retention-and-erasure.md#words-kept-out-after-erasures))                                                                                                            | `agent.erasure.suppressions_list(namespace=...)`, `agent.erasure.suppressions_remove(namespace=..., entry_id=..., confirm=...)`                                    |
+| Erasure: words kept out                 | `loom erasure suppressions list --namespace <ns> [--email <address>] [--cursor <cursor>]` and `loom erasure suppressions remove <id> --namespace <ns> --confirm <id>`, or `--address <link>` for one document, from the SDK package; `erasure.suppressions_list`, `erasure.suppressions_remove` ([words kept out](../features/memory/retention-and-erasure.md#words-kept-out-after-erasures))                                                                   | `agent.erasure.suppressions_list(namespace=...)`, `agent.erasure.suppressions_remove(namespace=..., entry_id=..., confirm=...[, address=...])`                     |
 | Tasks: read and settle                  | `loom tasks list --namespace <ns> --inbox <name>`, `loom tasks show <id>`, `loom tasks accept <id>`, `loom tasks complete <id>`, `loom tasks dismiss <id> --reason "<why>"` ([task inbox](../features/tasks-and-decisions.md#task-inbox))                                                                                                                                                                                                                       | `agent.tasks.*`                                                                                                                                                    |
 | Tasks: post one, add an inbox           | `loom call task.create --namespace <ns> inbox=<name> kind=<kind> title="<title>"`, `loom call inbox.register --namespace <ns> inbox=<name> owner_agent=<agent>`, `inbox.policy_set`; `loom tasks inboxes` lists the inboxes                                                                                                                                                                                                                                     | `agent.tasks.create(...)`, `.register_inbox(...)`, `.set_policy(...)`                                                                                              |
 | Tasks: questions                        | `loom questions list` (`--all` also lists the questions for other people), `loom questions show <id>`, `loom questions answer <id> <choice>`, `loom questions dismiss <id>` ([answering](../features/tasks-and-decisions.md#answering))                                                                                                                                                                                                                         | `agent.questions.answer(...)`                                                                                                                                      |
@@ -270,13 +273,16 @@ are on `agent.account` and `agent.deployment`.
 | Weekly reminder of reviews due          | `loom curator reminders --namespace <ns> --inbox <name> --apply`, then `loom tasks list --namespace <ns> --inbox <name> kinds=namespace_reminder`                                                                                                                                                                                                                                                                                                               | `agent.client.namespace.register(...)` (`reminder_inbox`), `agent.tasks.*`                                                                                         |
 | Who can read a source's copies          | `loom knowledge source inspect --namespace <ns> --name <source>` (the `access_rule`), `loom knowledge source list`; `knowledge.source.list`, `knowledge.source.inspect`                                                                                                                                                                                                                                                                                         | `agent.client.knowledge.source_list()`, `.source_inspect(...)`                                                                                                     |
 | Whether permissions are current         | `loom knowledge source inspect --namespace <ns> --name <source> --json` on a connected source, as its owner (the answer's `permission_evidence`)                                                                                                                                                                                                                                                                                                                | `agent.client.knowledge.source_inspect(...)`                                                                                                                       |
-| Source details: Explain access          | `loom call knowledge.access.explain item=<address> principal=<email>` (whether the person reads it, and why, as reason codes), as a namespace admin or a platform admin; `knowledge.access.explain`                                                                                                                                                                                                                                                             | `agent.client.knowledge.access_explain(...)`                                                                                                                       |
+| Source details: Explain access          | `loom call knowledge.access.explain item=<address> principal=<email>` (whether the person reads it, and why, as reason codes), as a namespace admin; `knowledge.access.explain`                                                                                                                                                                                                                                                                                 | `agent.client.knowledge.access_explain(...)`                                                                                                                       |
+| Source details: Unresolved references   | `loom knowledge source list --namespace <ns> --unresolved` (each source's links whose target does not resolve, in words; `--json` prints the answer), as a namespace admin; `knowledge.source.list` with `unresolved`                                                                                                                                                                                                                                           | `agent.client.knowledge.source_list(...)`                                                                                                                          |
 | Add a source to a collection            | `collection.list` (pick one you write), then `knowledge.source.add namespace=<it>` with `dry_run:=true`, then without                                                                                                                                                                                                                                                                                                                                           | `agent.client.collection.list()`, `agent.client.knowledge.source_add(...)`                                                                                         |
 | Add a Slack source                      | `loom knowledge source add --kind slack --link <channel> --credential-file <token> --dry-run` prints the notice and the command ending in `--members-notified` ([Slack channels](slack-channels.md))                                                                                                                                                                                                                                                            | `agent.client.knowledge.source_add(...)` with `dry_run`, then `members_notified`                                                                                   |
 | Add a Zoom source                       | `loom knowledge source add --kind recording --meeting-id <id> --credential-file <app.json>`; `--recording-links` for citations with the share link; `--follow-store` deletes what Zoom deletes ([a recording source](../features/knowledge.md#a-recording-source))                                                                                                                                                                                              | `agent.client.knowledge.source_add(...)` with `config` and `recording_links`                                                                                       |
 | Add a Slack channel                     | `loom knowledge source update --name <source> --link <channel>` prints the notice; then the same with `--members-notified`                                                                                                                                                                                                                                                                                                                                      | `agent.client.knowledge.source_update(...)`                                                                                                                        |
 | Read a Slack channel again              | `loom knowledge source update --name <source> --read-again C0123ABCD` prints the notice; then the same with `--members-notified`; `loom knowledge source list` names each stopped channel with its command                                                                                                                                                                                                                                                      | `agent.client.knowledge.source_update(...)` with `read_again`                                                                                                      |
-| Sync a source now                       | `loom knowledge source sync-now --namespace <ns> --name <source>` (`--full`; `--accept-absent` after a held retirement you have checked); `loom call knowledge.source.sync_now --namespace <ns> name=<source> retry:='["dependency"]'` gives the items it gave up for a dependency one more try ([syncing a source](../features/knowledge.md#syncing-a-source))                                                                                                 | `agent.client.knowledge.source_sync_now(...)` (the answer's `starts_after`)                                                                                        |
+| Sync a source now                       | `loom knowledge source sync-now --namespace <ns> --name <source>` (`--full`; `--accept-absent` after a held retirement you have checked) ([syncing a source](../features/knowledge.md#syncing-a-source))                                                                                                                                                                                                                                                        | `agent.client.knowledge.source_sync_now(...)` (the answer's `starts_after`)                                                                                        |
+| A source's contract: qualify            | `loom knowledge source sync-now --namespace <ns> --name <source> --qualify` waits for the report and prints each declared word proven or failed; with `--profile-digest <sha256>` it qualifies a revision, which `loom knowledge source assign ... --profile-digest <sha256>` then approves; `loom knowledge source list` prints each contract ([syncing a source](../features/knowledge.md#syncing-a-source))                                                  | `agent.client.knowledge.source_sync_now(...)` with `qualify`, then `.source_inspect(...)` (the `contract`)                                                         |
+| Health → Sources: Retry failed          | `loom knowledge source sync-now --namespace <ns> --name <source> --retry dependency` (`item`, or `item,dependency`) prints the `requeued` counts; `loom knowledge source list` prints each source's health and failures ([syncing a source](../features/knowledge.md#syncing-a-source))                                                                                                                                                                         | `agent.client.knowledge.source_sync_now(...)` with `retry` (the answer's `requeued`)                                                                               |
 | Check a source's connection             | `loom knowledge source check --namespace <ns> --name <source>` (exit 0 only when the source was reached); `knowledge.source.check`                                                                                                                                                                                                                                                                                                                              | `agent.client.knowledge.source_check(...)`                                                                                                                         |
 | Sources: Worker profiles                | `loom knowledge source worker-profiles --namespace <ns>` lists each profile with the collection's approval; `loom knowledge source worker-approve --namespace <ns> --worker-id <id> --profile-digest <digest> --mode live --expected-generation <n>` sets it and `--revoke` in place of `--mode` ends it, as the collection's administrator at a terminal ([collection approvals](../architecture/mcp-source-worker-boundary.md#collection-approvals))          | `agent.client.knowledge.source_worker_profiles(...)`, `.source_worker_approve(...)`, on an agent built with `declare_session_protection=True`                      |
 | Privacy and retention…                  | `loom sources retention --namespace <ns> --name <source> --retention-days 30 --dry-run`, then the command it prints; `--no-retention` turns it off; `--cancel-pending <id>` stops a deletion; the SDK CLI, signed in with `loom login` ([retention](../features/knowledge.md#retention-of-a-source))                                                                                                                                                            | `agent.client.knowledge.source_set_retention(...)`                                                                                                                 |
@@ -699,7 +705,8 @@ each candidate and the reason for the change in the terminal. Enter skips a
 change. Answer yes only after reading it. Check for secrets and personal data
 before accepting a fact. The command checks your choices again, then writes a
 receipt to the file. Keep plans and receipts private. The server still checks
-your role, review policy and required tests. No pass accepts a proposal on its own.
+your role, review policy and required tests. The CLI accepts only proposals
+you choose. The server can separately [publish team copies by rule](#publish-by-rule).
 
 For a large team, use `loom curator run --namespace support --prefix billing/`
 to review proposals and expiry candidates whose keys start with `billing/`.
@@ -719,11 +726,11 @@ results and the original entries before retrying.
 A saved merge preview names the first original it cannot verify. Check for an
 edit, a missing key, a pin, a lock, an expiry, high sensitivity, an external source
 or a change in scope. A protected fact, a definition, a requirement, a hypothesis,
-an experiment or a record with reserved tags also needs separate review.
-Examples include a decision with a named owner and a fact someone set aside. The server
-checks the whole group on apply. If a source changed, repeat `--merges-only AGENT`
-or `--weekly AGENT` and review the new group. If time ran out before a group,
-select just that group in the saved plan and retry with `--plan`.
+an experiment, a proven query or a record with reserved tags also needs separate
+review. Examples include a decision with a named owner and a fact someone set aside.
+The server checks the whole group on apply. If a source changed, repeat
+`--merges-only AGENT` or `--weekly AGENT` and review the new group. If time ran out
+before a group, select just that group in the saved plan and retry with `--plan`.
 
 A merge can save a summary under an original key before it retires all the other
 originals. If the preview finds that summary, compare it with the active originals.
@@ -791,6 +798,214 @@ guide edit counts even if the following unpin needs attention. No question text,
 memory keys or values leave through that report. A failed delivery returns a nonzero
 exit code and leaves the receipt available.
 
+### Route lessons into a team
+
+Registering a shared memory namespace starts Curator in **Findings only**.
+The worker checks it daily by default. Personal capture stays private.
+An administrator can switch the mode off. The deployment setting
+`LOOM_CURATOR_ENABLED` accepts `findings` (default), `false` (off) or
+`true` (also allow Assist). A team setting alone cannot start model calls.
+
+#### Share future project lessons
+
+Open a team for the first time in the namespace picker or go to
+**Memories → Copy rules**. A signed-in writer with one personal memory
+namespace can choose **Enable automatic sharing**. **Keep private** closes the
+invitation without saving anything. The dashboard previews a fresh key prefix
+and schedules an hourly check only when the preview matches nothing. The team
+can read each full proposal. Pause the rule in **Copy rules** to stop future
+copies. Existing team copies stay.
+
+When closing work for a team the user named, a connected agent calls
+`memory.copy_rule.list` on that team without a rule id. A nonempty
+`project_rule_id` names the caller's active rule. Use its `from_namespace` for
+`memory.set`, its `key_prefix` followed by a stable key, `memory_type: semantic`,
+all of `tags_all` and the matching tag from `tags_any`. Loom checks the
+`project-team:<namespace>` tag and the rule id in the key so another team's
+rule cannot copy the lesson. The topics cover investigations,
+decisions, system limits, runbooks and recurring gotchas. Keep the text to one
+supported conclusion and its evidence. Never copy the conversation. An absent
+or empty id, an unclear destination or a recording restriction leaves the lesson
+out of the sharing flow. Sign in as the member or use their personal token.
+
+An administrator who trusts the grading process can choose **Project lessons**
+under **Automatic publication**. The preset asks for two distinct contributors,
+two passing grades and no failures. Until a trusted trial reports outcomes,
+proposals wait for review. Ordinary recall omits them.
+
+#### Advanced rules
+
+Keep your personal namespace as the default for capture. Each member can
+opt their own memory namespace into a copy rule or use a separate contribution
+namespace to keep their home out of scheduled reads. Curator only reads the team
+copies. Keep transcripts,
+preferences, names, credentials, customer information and temporary observations in
+the private workflow. Grant each contributor read access to their own source and
+write access to the team. The team reviewer only needs access to the team.
+
+1. Open **Memories → Copy rules → Share team lessons** in the
+   team namespace. Choose your source and a topic. The presets include investigations,
+   decisions, limits, recurring gotchas and runbooks. Use **Custom topic** for a different key path and tag.
+2. **Save paused and preview** lists matching keys and explains refusals. Review who
+   can read the destination. Team readers can inspect proposals even though ordinary
+   search omits them. **Enable and schedule** consents to that revision. Each member
+   repeats this step under their own identity.
+3. Use **Copy agent instructions** for a task prompt or **Copy rule JSON** for the scoped settings. At task close, have the agent record
+   each durable lesson once under a stable key. Keep the conclusion, evidence and
+   conditions that change the answer. For an investigation include the first check,
+   where the evidence led and what ruled out another cause. Leave a pointer to longer
+   material in Documents. Before writing, look up the key and correct an existing
+   fact through review. Never make another key to evade a rejection.
+4. Before a similar task, search the team for the symptom and the affected system.
+   Use `memory.for_file` for the paths being changed. During a trial, explicitly read
+   proposals, record with `run.complete` the keys the agent used and grade the run
+   from a known outcome. Normal recall keeps proposals out.
+
+For example, save the following as `investigation.json`. The agent writes a semantic
+fact in `contributions` with a key such as `alerts/howto/replica-delay` and both tags.
+The rule copies the whole fact. It grants the team no access to the source.
+
+```json
+{
+  "rule_id": "investigations",
+  "from_namespace": "contributions",
+  "enabled": false,
+  "conditions": {
+    "memory_type": "semantic",
+    "key_prefix": "alerts/howto/",
+    "tags_all": ["share-with-team", "investigation"]
+  }
+}
+```
+
+An agent can inspect the team's rules with `memory.copy_rule.list` and preview a
+saved rule with `memory.copy_rule.run` and `dry_run: true`. A matching contribution
+must be a current, non-sensitive shared text fact, at most 2,000 characters. The
+screen checks contact and credential patterns and private tags. It cannot recognize
+every name or infer whether a claim is true. Inspect what the agent will share.
+
+### Publish by rule
+
+The default is review by a person. On a deployment requiring sign-in, a team admin
+can choose **Team settings → General**, set Curator to **Findings only** or
+**Assist**, then open **Automatic publication**. Use this only where you trust the
+writers and the process that grades runs. Grades describe outcomes supplied to Loom.
+They do not prove that separate people reviewed a fact.
+
+The administrator chooses a prefix, a topic, the passing grade threshold and the
+number of contributors. **Copy policy JSON** gives the complete `proposal_policy`
+for `namespace.register`. For example, this policy requires two contributors.
+
+```json
+{
+  "mode": "manual",
+  "min_passes": 2,
+  "max_fails": 0,
+  "reject_after_fails": 0,
+  "promotion": {
+    "key_prefix": "alerts/howto/",
+    "topic": "investigation",
+    "min_passes": 2,
+    "min_contributors": 2
+  }
+}
+```
+
+For a custom rule, choose **Only contribute lessons marked for
+automatic publication**. This adds `auto-publish` to `conditions.tags_all`. The
+source fact must also carry that tag. Use different member keys for independent
+contributions. A key collision leaves the existing proposal intact. Curator groups
+identical text and publishes only the first key in sorted order. That key needs
+the higher of the two pass thresholds and zero failures. See
+[the publication checks](../architecture/curator.md#publication-of-team-copies).
+
+Pause a copy rule to withdraw that member's consent for future decisions. Use
+**Turn off publication** to stop automatic acceptance for the team. Existing facts
+stay live. The separate rejection rule uses `mode` and `reject_after_fails`.
+
+### Schedule maintenance
+
+A team administrator can open **Team settings → General → Scheduled maintenance**.
+Choose a prefix and one or more actions, then select **Schedule preview**.
+Check **Curator** after the next scheduled review. To let Loom apply the rule, select
+**Allow automatic changes** and **Enable automatic maintenance**. **Pause maintenance**
+stops future changes and keeps the settings. This runs on the server even when
+the dashboard is closed.
+
+For an agent, read `namespace.get` and keep the existing proposal settings.
+A signed-in administrator saves the following object as `proposal_policy.maintenance`
+with `namespace.register`. Read the rule back to confirm it was saved.
+
+```json
+{
+  "mode": "preview",
+  "key_prefix": "alerts/",
+  "actions": ["episodic", "reject_preferences"],
+  "max_changes": 5,
+  "expiry_days": 21
+}
+```
+
+Inspect `curator.status` → `last_pass.maintenance` for the counts. Use mode `apply`
+to make changes or `paused` to stop. Keep the prefix small enough to fit
+[the scan limits](../architecture/curator.md#scheduled-team-maintenance).
+The scheduled rule can also demote personal preferences (`preference`) or direct
+facts (`direct`), pin verified facts (`pin`) and rotate agent pins (`rotate` with
+`pin`). Search-gap analysis and individually approved conversions are available
+in the CLI. Avoid running a second job with the same rule.
+
+**Build maintenance rules for a scheduled job** on the Curator tab produces a
+file for the CLI. Save it as `curator.json` and replace the example org and team.
+A job uses its caller's permissions. Give it access only to the team.
+
+```json
+{
+  "org": "example",
+  "namespace": "support",
+  "key_prefix": "alerts/",
+  "actions": ["episodic", "preference", "direct", "pin", "rotate", "reject_preferences"],
+  "max_changes": 10,
+  "pin_sessions": 3,
+  "pin_days": 7,
+  "pin_cap": 5,
+  "convert_days": 30,
+  "expiry_days": 14,
+  "gap_count": 2
+}
+```
+
+```sh
+umask 077
+loom curator run --org example --namespace support --rules curator.json --json > preview.json
+loom curator run --org example --namespace support --rules curator.json --apply --json > receipt.json
+loom curator run --org example --namespace support --recover receipt.json
+```
+
+Read `selected` and `rule_reason` on each item first. Schedule the second command
+with your job runner, saving a separate private receipt each night. Each invocation
+rebuilds the preview. An empty action list with no conversions only reports. An
+apply receipt lists selected results under `items` and held changes under `review`.
+Add `--post` to send counts to the configured webhook. Keep the questions from
+`--questions` in the local report. Once a week add `--weekly AGENT` to preview
+duplicate groups for one agent. A rule never selects a merge or approves a proposal.
+
+| Rule                               | Effect                                                                                                                                                                      |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `episodic`, `preference`, `direct` | Schedule demotion of telemetry, preferences or direct writes with complete history and no proposal. Protect pinned, verified and file-bound rows. The delay is 14–365 days. |
+| `reject_preferences`               | Reject preference proposals with a reason. Recovery of rejections and pending timers lasts 14 days.                                                                         |
+| `pin`, `rotate`                    | Count distinct sessions over 1–30 days. At the team limit of 1–5 pins, rotation may replace a less-used pin under the same prefix. Incomplete evidence holds rotation.      |
+| `convert_days`                     | Review still-used pins after 30–365 days. A conversion needs a destination approved for its exact content.                                                                  |
+| `gap_count`                        | Count a question as a gap after this many weak or empty searches in the week's sample.                                                                                      |
+| `max_changes`                      | Select up to 1–100 actions per run. A rotation is one action.                                                                                                               |
+
+For a conversion, add a `conversions` object keyed by memory key. Each entry
+holds the preview's `content_sha256` and one `destination`, for example
+`{"files":["src/queue.py"]}`, `{"repo":"repo:0123456789"}` or
+`{"gotcha":"Check queue lag before restarting a replica."}`. Other content
+stays pinned. The guide edit checks the revision, preserves other sections and
+stops at ten Gotchas or 39 guide lines. Review destinations and merge candidates
+when their meaning depends on context.
+
 ## What a namespace needs from a person
 
 `loom curator status` reports, for a namespace you administer, whether the curator's
@@ -800,8 +1015,8 @@ dashboard shows the same report on the **Review queue**'s **Curator** tab.
 
 ```console
 $ loom curator status --namespace support
-curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 2, stale 1, pin 1, primer 1, unpin 1
+curator: ok, mode findings; the next run is due 2027-01-16T07:59:00.000Z
+last run: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 2, stale 1, pin 1, primer 1, unpin 1
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
   decided: 1 accepted, 1 rejected in the last 7 days; 8 accepted, 30 rejected in the last 30 days; 1 against the model's opinion since 2027-01-02T07:59:00.000Z
 flagged: 2
@@ -824,12 +1039,29 @@ reminders: inbox curation
 `loom curator status --namespace support --json` prints each write's arguments.
 ```
 
-The first line is the [state](../architecture/curator.md#whether-the-pass-runs): `off`,
-`deployment_off` (an operator has not turned the curator on for the deployment),
-`waiting` for the first pass, `overdue`, `failed` or `ok`, with the time the next pass
-is due. The next is the namespace's newest pass, when it has one: its run id, its
-start, how it ended and what it counted. Against a server on a build without the state,
-neither line is printed.
+The first line tells you whether scheduled reviews can run. If a requirement blocks
+them, the command names the problem and who can fix it. For example, when an operator
+has disabled scheduling, the report starts with these lines.
+
+```text
+curator: scheduled reviews blocked, mode findings
+Scheduled reviews are disabled for this deployment. Ask a deployment operator to check LOOM_CURATOR_ENABLED.
+```
+
+Use `--json` to see the [state](../architecture/curator.md#whether-the-pass-runs) and
+`setup` together. A state of `deployment_off` can mean that scheduling is disabled
+or that Loom cannot confirm all servers are ready. Missing worker access can block
+a run even when the response includes a due date.
+
+When nothing blocks the schedule, the command shows `off`, `waiting`, `overdue`,
+`failed` or `ok`, with the next due time when applicable. The `last run` line gives
+the latest run's ID, start time, result and counts, even if a requirement now
+blocks scheduled reviews. A server that omits the state supplies neither line.
+
+Decisions the server did not count, because they carry more labels than one count reads,
+print `decided: not computed (too_large)` in place of the counts, and the proposals line
+leaves out its decided count; the queue's figures are printed as always
+([the `proposals` section](../architecture/curator.md#proposals)).
 
 A fact with an open report that it is incorrect or outdated leads the flagged facts,
 with the id of its newest report. Under them the command prints a line for each reported
@@ -844,11 +1076,10 @@ where it stands, its plan's state, else how it ended, else its state
 ([where a correction shows](../architecture/curator.md#where-a-correction-shows)). When
 the corrections could not be read, the line `prepared corrections: not read` follows the
 `flagged` line and no fact names one. In `assist` mode a `corrections:` line under the
-last pass counts how the pass's correction step ended each reported fact it took up,
+last run shows the result of the correction step for the reported facts it examined,
 such as `corrections: 1 A correction was prepared`.
 
-Between the state and the newest pass the command prints one line for each thing the namespace's mode needs
-that is not met, with who can change it
+Before the last run, the command lists the requirements the namespace still needs and who can meet them
 ([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
 namespace whose mode is `off` prints none, and what model opinions and a draftable
 question need is listed only in `assist` mode. There a questions line follows the last
@@ -858,10 +1089,10 @@ how many the pass drafted an answer to and why not the others, and then a budget
 
 ```console
 $ loom curator status --namespace support
-curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z
+curator: ok, mode assist; the next run is due 2027-01-16T07:59:00.000Z
 not met: The deployment has a model provider (needed for model opinions; an operator can change it)
 not met: The namespace has a guide (needed for model opinions; a namespace admin can change it)
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
+last run: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
 model: no_provider; the deployment has no model provider; 0 calls, $0.0000
 questions: 1 draftable (A shared document could answer it), 2 no_evidence (No shared document answers it)
 budget: the curator spent $0.0000 of its $1.2500 share over the current hour and the 24 before it; the namespace $0.4000 of its $5.0000 daily cost cap
@@ -918,14 +1149,14 @@ was posted and its task's id, then the command that reads the task, `loom tasks 
 and, while the reminder waits, the one that closes it, `loom tasks dismiss`. Neither
 command is printed for an inbox the namespace no longer owns.
 
-A namespace in `assist` mode with drafted answers waiting for review also prints a
-`drafts` line and one line per draft: its id, its key, whether its question is still
-kept, or the id of the missing-knowledge report it answers, and the quote check's
-verdict, with the reason of one that is not `found`. A `decided` line under the `drafts` line says
-how many drafts were accepted, rejected and rewritten by their reviewer in the last 30
-days. After the drafts come the commands that read one draft by its id and list them
-all. A namespace where no draft waits prints the first two lines when a draft was
-decided in that time, in every curator mode:
+A namespace in `assist` mode with drafted answers waiting for review also prints a `drafts` line
+with their count, and one line per draft whose cited document the request's label condition keeps:
+its id, its key, whether its question is still kept, or the id of the missing-knowledge report it
+answers, and the quote check's verdict, with the reason of one that is not `found`. The count can
+pass the lines printed. A `decided` line under the `drafts` line says how many drafts were
+accepted, rejected and rewritten by their reviewer in the last 30 days. After the drafts come the
+commands that read one draft by its id and list them all. A namespace where no draft waits prints
+the first two lines when a draft was decided in that time, in every curator mode:
 
 ```console
 drafts: 3 of 20 waiting for review
@@ -939,18 +1170,20 @@ drafts: 3 of 20 waiting for review
 
 No question, report text, drafted answer or passage is printed. `knowledge.reports.get`
 reads the report a draft answers. `--json` prints the
-[`drafts` section](../architecture/curator.md#drafts), with each draft's question and
-the passage around its quotes, and `learnings.list` serves the drafted answer and its
-hash. To decide a draft, pass that hash to `learnings.review` as `approved_sha256`,
-signed in as a person ([drafted answers](../architecture/curator.md#the-review)).
+[`drafts` section](../architecture/curator.md#drafts), with each listed draft's
+question and the passage around its quotes, and `learnings.list` serves the drafted
+answer and its hash. To decide a draft, pass that hash to `learnings.review` as
+`approved_sha256`, signed in as a person
+([drafted answers](../architecture/curator.md#the-review)).
 
 `--section` computes and prints only the sections named, and repeats: `proposals`,
 `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship` or
 `drafts`. The lines on whether the curator runs, what it still needs and its newest pass
-are printed with every choice. `--limit` is the most findings, reported documents and
-opinions a section lists, 1 to 50, and 20 when it is not given; it does not cut the
-drafts. A list as long as the limit says that it shows the first of them and that there
-may be more:
+are printed with every choice. `--limit` sets a maximum of 1 to 50 entries per list. The default is 20.
+The limit applies separately to flagged facts and reported documents, and to current and
+withheld opinions. With `--section opinions --limit 1` you can see one of each. The limit
+does not apply to drafts. A full list can have more results. To read the first five flagged
+facts and up to five reported documents, run the following command.
 
 ```console
 $ loom curator status --namespace support --section flagged --limit 5
@@ -1009,6 +1242,14 @@ work stopped early. `--json` holds it under `opinions.request`.
 ```console
 request curq-1799999940: done, 2 of 2 answered, $0.0026
 ```
+
+The curator's worker reads every row of the namespace. When the server withholds the
+figures of the last run from you, its line gives the id, the start, the status and
+`its figures are withheld: your labels may hide a row of the namespace` in place of the
+counts and the cost. When it withholds the request's figures, the line gives the id, the
+state and
+`its figures are withheld: labels in this org may hide a proposal the request counted`
+([withheld figures](../architecture/curator.md#withheld-figures)).
 
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you
 administer: `off`, `findings`, under which the pass reports what `loom curator status`
@@ -1095,10 +1336,10 @@ report: 2 waiting, settled by admin (knowledge.reports.update)
   Someone reported that knowledge is missing, incorrect or outdated, and the report is open, taken or waits for evidence. A namespace admin takes it, then resolves it with the revision that corrected the target or dismisses it with a reason.
   read one with `loom reports show REF --namespace support` (REF: a row's first cell, listed with `--kind report`)
 review: 2 waiting, settled by writer (stewardship.review)
-  The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
+  An admin scheduled a check of this memory or document. The review owner follows up. Any signed-in writer or admin with access can record a review. A service account cannot. Open Owners & review dates to see why a review is due. The item may be new, changed, overdue or unavailable. A previous reviewer may have requested a correction or evidence. An admin can stop the schedule if the item is gone.
   read one with `loom stewardship show --kind KIND REF --namespace support` (REF: a row's first cell, listed with `--kind review`; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`, the agent in its brackets)
 discussion_decision: 2 waiting, settled by writer (decision.review)
-  A decision mined from a meeting or a chat conversation in the last 30 days waits for a person: readers are served it as unconfirmed. A writer of the namespace confirms it, corrects it or marks it wrong, and a person who took part in the conversation confirms it with read access. The count can hold a decision a review confirmed moments ago.
+  A decision of the last 30 days waits for a person: a later statement proposed a revision of it, it was mined from a source and no person confirmed it (readers are served it as unconfirmed), or no person confirmed its owner or decision maker. So does one of any date whose confirmed version was stated again from the collection's other sources when its source stopped being read by the whole collection. A writer of the namespace confirms it, corrects it, marks it wrong or accepts or declines its revision, and a person who took part in the item it was mined from confirms it with read access. A private decision counts only for the people its item's list admits, and for no one while none of them may review it. The count can hold a decision a review settled moments ago.
   read one with `loom review show REF --namespace support` (REF: a row's first cell, listed with `--kind discussion_decision`)
 proposal: 3 waiting, settled by admin (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. A signed-in admin of the namespace who did not propose it accepts it, and an admin rejects it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Outside the caller's own namespace a session memory another writer captured waits unseen for its writer and is not counted, as memory.proposals leaves it out. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
@@ -1111,7 +1352,7 @@ change_request: 2 waiting, settled by writer (memory.change_request_decide)
   read one with `loom call memory.change_requests limit:=100 --namespace support` (it lists each memory with its current text, what is asked and the fingerprint `memory.change_request_decide` takes)
 duplicate: 1 waiting, settled by admin (memory.dedup_resolve)
   The row was stored as a duplicate of another live row of the namespace, the same fact in other words, and readers are served the other row in its place. An admin keeps one of the two, which deletes the other (it can be restored for 14 days), or keeps both. A duplicate whose other row was deleted is made active again by memory.resolve_orphan_duplicates.
-  read one with `loom call memory.dedup_list --namespace support` (it lists each duplicate under its canonical, with the ids and the canonical key `memory.dedup_resolve` takes)
+  read one with `loom call memory.dedup_list --namespace support` (it lists the original and its copies. Skip groups with ambiguous_ids. For `memory.dedup_resolve`, use the two ids, the original's key and the copy's pair_revision as if_match_pair)
 learning: 3 waiting, settled by admin (learnings.review)
   A seeder proposed a candidate for promotion: a fact several memories support, a rule people told an assistant, or a definition drafted from the query history or a knowledge gap, which only an admin is shown. It is not a fact, and no reader is served it until an admin promotes or rejects it.
   read one with `loom learnings show REF --source-kind SEEDER --namespace support` (REF: a row's first cell, listed with `--kind learning`; SEEDER: its producer, the cell after REF)
@@ -1129,20 +1370,23 @@ suite_draft: 1 waiting, settled by admin (knowledge.suites.publish)
   read one with `loom suites show REF --namespace support` (REF: a row's first cell, listed with `--kind suite_draft`)
 channel_pending_notice: 2 waiting, settled by admin (knowledge.source.update)
   The source's app joined a channel its follow item matches, and nothing of the channel is read until a namespace admin posts the source's notice in it and confirms it with knowledge.source.update confirm_channels and members_notified. A channel not to be read leaves the list, with nothing read, after two syncs once the app is removed from it, or at once under an exclude pattern. A channel read before the source's decision mining was turned on waits too, with state mining_pending_notice: it is read, and none of its documents is mined until an admin posts the notice, which now says a model reads the channel, and confirms it the same way.
-  settle one with `loom knowledge source update --namespace support --name SOURCE --confirm-channel REF` (REF: a row's first cell, listed with `--kind channel_pending_notice`; SOURCE: its target key, the Slack source. It prints the notice to post in the channel and the command that confirms it. It is the server CLI's command (the server package or image); without it, confirm in the dashboard: Document sources → the source → Channels waiting for their notice. Not to be read? Remove the app from the channel (it leaves this list after two syncs, nothing read), or add an exclude pattern; a channel waiting for the mining notice also leaves it when the source's mining is turned off)
+  settle one with `loom knowledge source update --namespace support --name SOURCE --confirm-channel REF` (REF: a row's first cell, listed with `--kind channel_pending_notice`; SOURCE: its target key, the Slack source. It prints the notice to post in the channel and the command that confirms it. It is the server CLI's command (the server package or image); without it, open Documents → Sources → the source → Channels waiting for their notice. Not to be read? Remove the app from the channel (it leaves this list after two syncs, nothing read), or add an exclude pattern; a channel waiting for the mining notice also leaves it when the source's mining is turned off)
 channel_proposed: 1 waiting, settled by admin (knowledge.source.update)
   A public channel the source's propose item matches. Loom never joins a channel: a namespace admin who wants it read posts the source's notice there, confirms it with knowledge.source.update confirm_channels and members_notified, and adds the app. A channel not to be read leaves the list at once under an exclude pattern.
-  settle one with `loom knowledge source update --namespace support --name SOURCE --confirm-channel REF` (REF: a row's first cell, listed with `--kind channel_proposed`; SOURCE: its target key, the Slack source. It prints the notice to post in the channel and the command that confirms it; after confirming, add the app to the channel: Loom never joins. It is the server CLI's command (the server package or image); without it, confirm in the dashboard: Document sources → the source → Channels waiting for their notice. Not to be read? Add an exclude pattern to the propose item)
+  settle one with `loom knowledge source update --namespace support --name SOURCE --confirm-channel REF` (REF: a row's first cell, listed with `--kind channel_proposed`; SOURCE: its target key, the Slack source. It prints the notice to post in the channel and the command that confirms it; after confirming, add the app to the channel: Loom never joins. It is the server CLI's command (the server package or image); without it, open Documents → Sources → the source → Channels waiting for their notice. Not to be read? Add an exclude pattern to the propose item)
 question: 2 waiting, settled by writer (question.answer)
   An agent asked a person a question and waits for the answer. A writer of the namespace answers it with question.answer, or dismisses it with task.cancel; the list holds the questions for the caller and for anyone.
   settle one with `loom call question.answer --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 correction: 1 waiting, settled by admin (knowledge.corrections.apply)
   The correction stopped before it ended, or ended with a change plan that waits for review. A signed-in admin of the namespace who did not prepare the plan accepts it; the correction's opener or an admin rejects it, or cancels a correction that stopped.
   read one with `loom corrections show REF --namespace support` (REF: a row's first cell, listed with `--kind correction`)
+labelled_output: 1 waiting, settled by viewer (governance.declassify)
+  A run wrote rows labelled with this namespace, or declared rows complete, into a target that asks for review. A holder of the label's declassify role declassifies labelled rows; the target's admins or declassify-role holders mark a declared-complete run reviewed.
+  settle one with `loom call governance.declassify --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 names_replaced: 12 waiting on 1 decision, settled by writer (memory.verify)
   The memory names something a replaced or set-aside decision was about. Read the decision, then correct the memory; if a person says it still holds, confirm it with memory.verify.
   read one with `loom call memory.get_by_id memory_id=REF` (REF: a row's first cell, listed with `--kind names_replaced`; its names_replaced says what was replaced)
-nothing waiting in the other 3 kinds (-v prints each)
+nothing waiting in the other 17 kinds (-v prints each)
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed
@@ -1169,28 +1413,57 @@ loom call namespace.worklist namespace=<ns> kinds:='["conflict"]' limit:=20  # o
 
 ## List the decisions that wait for review
 
-`loom review list` prints the meeting and Slack decisions of a namespace that no person
-has confirmed, newest meeting or conversation first, from `decision.review_queue`. Each
-decision takes two lines. The first holds six fields separated by two spaces: the
-`memory_id`, the confirmation, the origin, the meeting's title and date, who said the quote
-and where in the recording, and the open check flags; an empty field prints `-`. The second
-is the outcome, indented four spaces. A sensitive decision's outcome and check flags are
-left out of the list: its check flags field prints `-`, and its second line is the
-`loom review show` command that reads it.
+`loom review list` prints the decisions of a namespace that wait for a reviewer, newest
+said first, from `decision.review_queue`. Each decision takes a block. The first line
+holds seven fields separated by two spaces: the `memory_id`, the confirmation state, the
+origin, the item's title and date, who said the quote and where in the recording, the
+open check flags, and what the decision waits for; an empty field prints `-`. What it
+waits for is one or more of `proposed revision`, `returned`, `unconfirmed`, `people lead`
+and `owner left`. The second line is the outcome, indented four spaces. A returned
+decision adds a line saying whose kept version was re-derived. A decision whose owner
+or decision maker waits adds a line with its people and how each is known; a proposed
+revision adds its id, the title of the item that stated it and its date, then one line
+per field it changes, and for a revision proposed before the decision changed again, what
+to do with it. A sensitive decision's outcome and check flags are left out of the list:
+its check flags field prints `-`, its second line is the `loom review show` command that
+reads it, and its revision names the changed fields alone. After the rows, the list names
+each person who left owning open decisions of the namespace, with the command that lists
+those decisions.
 
 ```console
-$ loom review list --namespace eng --mine
-6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11  unconfirmed  meeting  Weekly planning 2026-11-03  Ben 12:34 into the recording  check flags: none
+$ loom review list --namespace eng
+6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11  unconfirmed  meeting  Weekly planning 2026-11-03  Ben 12:34 into the recording  check flags: none  unconfirmed
     Drop the Redis session cache
-Next page: loom review list --namespace eng --mine --cursor eyJ0Ijo
+7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22  confirmed  issue  Export ship date 2026-11-02  -  check flags: none  proposed revision, people lead
+    Ship on Friday
+    Owner: Ben (From a tracker field · not confirmed)
+    Proposed revision p1 from Release thread, said 2026-11-04:
+      outcome: Ship on Friday -> Ship on Monday
+8d69e1d9-3b2a-4e73-9f4c-2f5e4b8a0c33  unconfirmed  recorded  -  -  check flags: none  people lead
+    Keep raw transcripts 30 days
+    Owner: Ana Diaz (Not confirmed)
+Cy Park left: 2 open decisions need a new owner; loom review list --namespace eng --kind owner_inactive
+2 private decisions have an owner who can no longer read them; loom review list --namespace eng --kind owner_unadmitted
+Next page: loom review list --namespace eng --cursor eyJ0Ijo
 ```
 
-The list prints no hash: a confirm names the hash `loom review show --save` writes, or the
-`content_sha256` of `--json`. `--mine` keeps the decisions from conversations you took part
-in; `--origin meeting` or `--origin chat`, `--source`, `--with-check-flags` and
-`--needs-evidence` narrow the list, and `--quotes` adds each decision's other quotes to
-`--json`. The list holds the last 30 days (`--window-days`), and `--all-dates` lists every
-date. An empty page says where the rest wait:
+The list prints no hash: a review names the hash `loom review show --save` writes, or
+the `content_sha256` of `--json`. `--kind` keeps one of `proposed_revision`, `returned`
+(at every date), `unconfirmed` and `people_lead`, or lists the open decisions whose owner
+left (`owner_inactive`, at every date) or the private decisions whose owner can no longer
+read them (`owner_unadmitted`, at every date). For an admin, the list ends with a line
+counting the private decisions that no person their item's list admits may review, which
+the list leaves out ([who reviews
+them](../features/tasks-and-decisions.md#reviewing-per-item-decisions)). `--mine` keeps
+the decisions from items you took part in, those whose owner or decision maker is linked
+to you, and those you confirmed; `--origin` (`meeting`, `chat`, `email`, `issue` or
+`document`), `--source`, `--with-check-flags` and `--needs-evidence` narrow the list,
+and `--quotes` adds each decision's other quotes to `--json`. Without `--origin`,
+`--source` or `--source-uri` the list also holds recorded decisions whose owner or
+decision maker no person confirmed; proposed revisions belong to mined decisions. The
+list holds the last 30 days (`--window-days`), and `--all-dates` lists every date. An
+empty page that ends with `Next page:` says that this part of the list holds none, and
+the next page reads on; any other empty page says where the rest wait:
 
 ```console
 $ loom review list --namespace eng
@@ -1198,7 +1471,7 @@ None from the last 30 days. 214 older decisions wait: loom review list --namespa
 ```
 
 `--key <memory_key>` reads one decision and `--source-uri <uri>` the decisions of one
-meeting or Slack conversation; add `--all-dates` to find them at any date.
+meeting, conversation, thread or document; add `--all-dates` to find them at any date.
 `--marked-wrong` lists the decisions whose mark stands, newest mark first, from every
 origin, with who marked each and when:
 
@@ -1210,10 +1483,12 @@ $ loom review list --namespace eng --marked-wrong
 
 ## Check a decision's confirmation
 
-`loom review show` prints a decision mined from a meeting, a chat or a document with the
-quote it was mined from, who confirmed it, one `Check …` line for each word no person
-checked against the recording yet, and its full `content_sha256`, from `memory.get_by_id`. `--save FILE` writes the decision's
-`memory_id`, `namespace` and `content_sha256`, the hash a later review names.
+`loom review show` prints a decision with who confirmed it, what it waits for, the quote
+it was mined from, its decision maker, owner and due date with how each is known, one
+`Check …` line for each word no person checked against the recording yet, its proposed
+revision with its changes, source and quotes, and its full `content_sha256`, from
+`memory.get_by_id`. `--save FILE` writes the decision's `memory_id`, `namespace` and
+`content_sha256`, the hash a later review names.
 
 ```console
 $ loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json
@@ -1231,9 +1506,10 @@ server's words: a person who is not on the meeting's attendee list reads which o
 verified emails Loom looked for.
 
 `--history` adds the decision's review records, oldest first: who confirmed, corrected,
-marked it wrong or withdrew, and when; for a correction, the changed fields and the text
-before and after it, or `(text no longer kept)`. A reject's reason and a reviewer's note
-print for writers of the namespace only. When the server could not read the review
+marked it wrong or withdrew, and when; for a confirm, the people fields it confirmed; for a
+correction (an accepted revision is one), the changed fields and the text before and after
+it, or `(text no longer kept)`. A reject's reason and a reviewer's note print for writers
+of the namespace only. When the server could not read the review
 records, the confirmation reads `reviews could not be read` and the history `The review
 history could not be read.`, never `unconfirmed` or an empty list. `--json` prints the
 server's answer
@@ -1246,9 +1522,10 @@ server's answer
 command prints the operation's arguments. At a terminal you may leave the hash out: the
 command reads the decision, prints it with its full `content_sha256`, and asks before it
 sends that hash; anything but `y` sends nothing. Off a terminal a hash is required (exit
-2). A confirm of a meeting or Slack decision says the conversation decided it, as
-written, not that you agree. `loom review withdraw` takes back your own confirmation;
-the decision's text stays as it is.
+2). A confirm of a decision mined from a discussion says the discussion decided it, as
+written, not that you agree, and also confirms the owner and decision maker it names.
+`loom review withdraw` takes back your own confirmation; the decision's text stays as it
+is.
 
 ```console
 $ loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply
@@ -1257,22 +1534,54 @@ $ loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --ap
 Confirmation withdrawn. The decision's text stays as it is.
 ```
 
-`loom review correct` writes the outcome, reasoning or alternatives you give
-(`--alternative` once per alternative, replacing the list) as the decision's new text and
-confirms it; the category and scenario stay. `loom review reject` marks the decision
-wrong: it leaves search and is not mined again from its quote; `--reason` is kept on the
+`loom review correct` writes the outcome, reasoning, alternatives (`--alternative` once
+per alternative, replacing the list), owner (`--owner`), due date (`--due YYYY-MM-DD`) or
+decision maker (`--decision-maker`) you give as the decision's new version and confirms
+it as written; `--clear owner`, `--clear due` or `--clear decision-maker` clears one (a
+field both set and cleared exits 2), and the category and scenario stay. Loom then stops
+changing the decision from its sources: a later change waits as a proposed revision. An
+owner or decision maker given as an email a Loom account holds verified, or as a person
+address you can read, links the person; other text is kept as a name. The command prints
+each people field it sent as stored, with the address of a linked person you can read.
+`loom review reject`
+marks the decision wrong: it leaves search and is not mined again from its quote; `--reason` is kept on the
 review record only. Both take the hash as `confirm` does; at a terminal without one, a
 correction also prints each changed field as `outcome: <old> -> <new>` before it asks.
 `loom review withdraw` also takes back your own mark, which reopens the decision; a
 namespace admin's withdraw reopens a decision another person marked wrong.
 
 ```console
-$ loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --outcome "Keep the in-process cache at 80 MB" --from d.json --apply
+$ loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --outcome "Keep the in-process cache at 80 MB" --owner ana@acme.com --decision-maker "Ben Ito" --from d.json --apply
 Edited and confirmed by ana@acme.com. content_sha256 4f0c8e1d9b7a6c5e3f2d1a0b9c8e7d6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d
+Decision maker: Ben Ito (not linked to a person)
+Owner: ana@acme.com (linked to entity:person/ana-diaz)
 $ loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --reason "Not decided in this meeting" --sha256 4f0c8e1d9b7a6c5e3f2d1a0b9c8e7d6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d --apply
 Marked as wrong. Withdraw the mark with: loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply
 $ loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply
 Decision reopened.
+```
+
+`loom review accept` makes a proposed revision the decision's current version, confirmed
+as written: it names the revision (`--revision`, the id `list` and `show` print) and takes
+the hash as `confirm` does, and at a terminal without one it prints the decision with the
+revision's changes before it asks. `loom review decline` drops the revision and leaves the
+decision as it is; it names the revision and no hash. A revision proposed before the
+decision changed again can only be declined.
+
+```console
+$ loom review show 7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22 --namespace eng --save p.json
+Decided Ship on Friday.
+From an issue thread · confirmed by ben@acme.com
+Waits for: proposed revision, people lead
+Owner: Ben (From a tracker field · not confirmed)
+Proposed revision p1 from Release thread, said 2026-11-04:
+  outcome: Ship on Friday -> Ship on Monday
+content_sha256 2b7e1f0a9c8d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f
+Saved p.json. Confirm with: loom review confirm 7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22 --namespace eng --from p.json --apply
+$ loom review accept 7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22 --namespace eng --revision p1 --from p.json --apply
+Accepted: the decision now reads as proposed. Confirmed by ana@acme.com. content_sha256 9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d
+$ loom review decline 7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22 --namespace eng --revision p2 --apply
+Declined: the decision stays as it is.
 ```
 
 A service account's confirm prints `Checked by ci-bot (process).`. A refusal prints the
@@ -1505,7 +1814,8 @@ tagged `runbook` in the source:
 A `null` count is a count the caller may not read, never zero: a script tests
 `source_counts` before it reads `matched`, `would_apply`, `noop`, `refused`,
 `already_copied`, `truncated` or `reasons`. `rows` then holds the proposals the run wrote
-and no other row.
+that every reader of the destination reads and no other row: a labelled proposal is
+neither listed nor counted in `applied`. `failed` is 0: a failed write is the source's.
 
 The same preview and run through the TypeScript SDK, with the request and the answer
 typed (`sdk/typescript/examples/copy-rule-preview-and-run/index.ts`):
@@ -1581,7 +1891,7 @@ the rule. The job needs no revision and no person signed in:
 ```console
 $ loom copy-rule run runbooks --namespace team --apply
 copy rule runbooks revision 3, from withheld: run, source counts withheld
-applied 1, failed 0; 2 undecided before this call
+applied 1; 2 undecided before this call
 outcome: ran
   applied: runbook/deploy
 ```
@@ -1607,17 +1917,18 @@ A 503 is a retry: another run of the rule is writing, or a rolling upgrade is un
 A run that was made answers 200 and is recorded, and the job reads its `outcome`:
 
 - `ran`: the rule was evaluated and `applied` proposals were written; exit 0.
-- `waiting`: the rule holds 25 undecided proposals and nothing was proposed; exit 0.
-  The reviewers of the namespace decide some.
+- `waiting`: the rule already held 25 undecided proposals when the run started, so
+  nothing was proposed; exit 0. The reviewers of the namespace decide some.
 - `refused`: the owner lost a grant or was revoked, the source or the destination became
   restricted, the rule became too wide, or this server cannot evaluate its conditions;
   exit 1. The owner or an administrator changes that state.
 - `failed`: the server could not make the run; exit 1. The rule is due again in an hour.
 
 An account that also reads the rule's source is printed every count and the `reason`.
-One that does not is printed `from withheld` and `source counts withheld`, the proposals
-written and no reason: the name of a namespace and the counts over it are told only to a
-reader of it
+One that does not is printed `from withheld` and `source counts withheld`, no reason, and
+only the proposals written that every reader of the destination reads, a labelled one
+neither listed nor counted in `applied`: the name of a namespace and the counts over it
+are told only to a reader of it
 ([what a requester reads](../architecture/copy-rules.md#what-a-requester-reads)).
 
 ## Regression suites
@@ -1646,8 +1957,11 @@ whether `--apply` would be refused, and `submit`, `drafts dismiss` and `retire` 
 what they would do and send nothing; each writes with `--apply`. `results` prints how
 the cases went for one content of a memory key (`--key`) or of a document
 (`--source-uri`), named by the hash the server served for it. `retire` publishes the
-suite's cases with nothing covered, and a dismissed draft cannot be brought back. Every
-action needs the admin role on the namespace.
+suite's cases with nothing covered, and a dismissed draft cannot be brought back. Each
+of these actions needs the admin role on the namespace. `loom suites decisions` draws,
+labels and reports on a
+[deployment decision stratum](../features/memory/decision-strata.md#from-a-terminal):
+its `label` action takes the writer role, and `sample` and `report` the admin role.
 
 `show` marks a case whose [pinned evidence](../features/regression-suites.md#evidence-pins)
 changed since it was published `drifted` and prints each pin, and `results` counts the

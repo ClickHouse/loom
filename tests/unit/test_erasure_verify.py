@@ -12,10 +12,12 @@ from typing import Any
 
 import pytest
 
+from server.core.naming import shadow_of, target_sql
 from server.erasure.app import saga as h
 from server.erasure.app import saga_steps
 from server.erasure.store import census as erasure_census
 from server.erasure.store import steps_graph as graph_steps
+from server.erasure.store import steps_proven
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
@@ -73,16 +75,25 @@ def test_source_links_delete_both_tables_in_namespace_scope() -> None:
 
 
 def test_user_scope_reaches_link_tables_through_parent_keys() -> None:
-    ch = _StubCH([1, 1], rows=[{"namespace": "ns", "memory_key": "k"}])
+    shadow = shadow_of("ns")
+    rows = [{"namespace": "ns", "memory_key": "k"}, {"namespace": shadow, "memory_key": "k2"}]
+    ch = _StubCH([1, 1], rows=rows)
     asyncio.run(graph_steps.delete_source_links_by_user("o", "alice", ch=ch))
     ((read_sql, read_params),) = ch.read_calls
     assert "FROM (SELECT namespace, memory_key FROM loom.memory" in read_sql
     assert "user_id = {uid:String}" in read_sql and read_params["uid"] == "alice"
-    assert len(ch.execute_calls) == 2
-    for sql, params in ch.execute_calls:
-        # Key alone collides across namespaces
-        assert "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}" in sql
-        assert "SELECT" not in sql and params["keys"] == [("ns", "k")]
+    assert _tables(ch) == ["loom.memory_belief_sources", "loom.memory_chunk_sources"]
+    (belief_sql, belief), (chunk_sql, chunk) = ch.execute_calls
+    # Key alone collides across namespaces
+    assert "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}" in belief_sql
+    assert belief["keys"] == [("ns", "k"), (shadow, "k2")]
+    # A chunk link names its key under the target of its namespace, and a restore can bind
+    # one to the user whatever its key.
+    assert "import_user_id = {uid:String} OR (import_user_id = '' AND " in chunk_sql
+    under_target = f"({target_sql()}, memory_key) IN {{target_keys:Array(Tuple(String, String))}}"
+    assert under_target in chunk_sql
+    assert chunk["target_keys"] == [("ns", "k"), ("ns", "k2")] and chunk["uid"] == "alice"
+    assert "SELECT" not in belief_sql and "SELECT" not in chunk_sql
 
 
 def test_graph_links_are_hard_deleted() -> None:
@@ -145,17 +156,38 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # decisions, their review records and proposed versions, the turn maps of meeting and
     # chat documents, the close marks of workstream briefs, the suggestion jobs,
     # suggestions and rejections, what agents asked to change on memories, the stored code
-    # registrations, the approvals of skill revisions, the sources' exclusion rules, the
-    # speaker suppression entries, the rows person erasures left outside their reach, the
-    # live sources' approved operations, the pages of cut live results, the catalogue's
-    # counts and clocks of each source, the record of each source pass, the links, aliases,
-    # facet values, derivation records and audit samples derived from its items, the
-    # catalogue's index lines, the vocabulary refs anchored in a code namespace, the staged
-    # shipments of an index another Loom instance built, the records of its entity kinds,
-    # the label sets and removal entries of the namespace and its derived shadow, the items
-    # of per-item labels in its mirrors, the consents that let a bot read the namespace as a
-    # person, the centroids of its clustered copies, and the runs' reads of the namespace
-    assert len(out) == 181 and sum(out.values()) == 0
+    # registrations, the approvals of skill revisions, the speaker suppression entries, the
+    # rows person erasures left outside their reach, the live sources' approved operations,
+    # the pages of cut live results, the catalogue's counts and clocks of each source, the
+    # record of each source pass, the links, aliases, facet values, derivation records and
+    # audit samples derived from its items, the catalogue's index lines, the vocabulary refs
+    # anchored in a code namespace, the staged shipments of an index another Loom instance
+    # built, the records of its entity kinds, the label sets and removal entries of the
+    # namespace and its derived shadow, the items of per-item labels in its mirrors, the
+    # consents that let a bot read the namespace as a person, the centroids of its clustered
+    # copies, the runs' reads of the namespace, the staging rows of its vector index builds,
+    # the document graph tables its index can be placed in, the copies and staging rows of
+    # its memory chunk index, the memory coded copies, the records and labels of the
+    # assistant answers asked in or reading the namespace, each vector class's graph and
+    # staging tables, the mining state of the documents of its sources and of the documents
+    # stored in it, the publication requests about the rows of its derived shadow, the
+    # record of the shadow's label sets whose items left, and the re-derivation rows of its
+    # decisions
+    assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
+    assert {"loom.memory_chunk_vectors", "loom.memory_chunk_vectors_staging"} <= set(out)
+    assert {"loom.memory_ivf", "loom.memory_chunk_ivf"} <= set(out)
+    assert "loom.answer_feedback" in out
+    assert {"loom.chunk_vectors_2", "loom.chunk_vectors_3", "loom.chunk_vectors_4"} <= set(out)
+    assert {"loom.code_hnsw", "loom.other_hnsw_staging"} <= set(out)
+    assert {"loom.decision_mining", "loom.publication_requests"} <= set(out)
+    assert {"loom.label_items_gone", "loom.decision_rederivations"} <= set(out)
+    assert "loom.vector_access_sets" in out
+    # who presents an account to the namespace's observed sources
+    assert "loom.knowledge_source_presenters" in out
+    # what each presenter's account listed for those sources, and the presenter sets of
+    # the namespace's mirrors
+    assert {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"} <= set(out)
+    assert len(out) == 212 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -166,8 +198,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
         if "FROM loom.idempotency" in sql or "FROM loom.instance_transfer_orgs" in sql:
             assert "namespace" not in sql
             continue
-        # a label's items belong to the namespace of their mirror
-        scoped = "mirror" if "FROM loom.label_item_sets" in sql else "namespace"
+        # a label's items and a presenter set belong to the namespace of their mirror
+        by_mirror = ("FROM loom.label_item_sets", "FROM loom.knowledge_presenter_sets")
+        scoped = "mirror" if any(t in sql for t in by_mirror) else "namespace"
         assert f"{scoped} = {{ns:String}}" in sql and params["ns"] == "ns"
 
 
@@ -217,7 +250,7 @@ def test_census_does_not_count_the_sagas_own_erasure_announcements() -> None:
 
 
 def test_census_user_scope_skips_namespace_only_tables() -> None:
-    ch = _StubCH([0] * 41)
+    ch = _StubCH([0] * 42)
     out = asyncio.run(
         erasure_census.residue_census(
             "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
@@ -227,8 +260,8 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     # llm_response_cache and code_answers through the window or memory keys / the owned
     # entities
     assert "loom.entity_edges" not in out and "loom.entity_triples" not in out
-    assert "loom.search_trace_log" not in out
     assert {
+        "loom.search_trace_log",
         "loom.entity_communities",
         "loom.memory_ask_precedents",
         "loom.llm_response_cache",
@@ -310,18 +343,42 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.knowledge_group_members" in out
     # the rows person erasures left outside their reach whose key names the user
     assert "loom.speaker_outside_rows" in out
-    assert len(out) == 125
+    # the staging rows of the vector index builds that copied the user's vectors, each
+    # document graph table that can hold them, the memory chunk index's copies of the
+    # user's chunk vectors, the memory coded copies, and the conversation and entity
+    # graphs, whose rows carry a user; the code graph's do not
+    assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
+    assert {"loom.memory_chunk_vectors", "loom.memory_chunk_vectors_staging"} <= set(out)
+    assert {"loom.memory_ivf", "loom.memory_chunk_ivf"} <= set(out)
+    # the shared proven queries the user wrote, and their history
+    assert set(steps_proven.PROVEN_RESIDUE) <= set(out)
+    # the answers the user asked or whose audience is the user alone, and the user's labels
+    assert "loom.answer_feedback" in out
+    assert {"loom.chunk_vectors_2", "loom.chunk_vectors_3", "loom.chunk_vectors_4"} <= set(out)
+    assert {"loom.conversations_hnsw", "loom.entities_hnsw_staging"} <= set(out)
+    assert "loom.code_hnsw" not in out
+    # the publication requests that name the user, as their person or as one of the people
+    # they ask
+    assert "loom.publication_requests" in out
+    assert "loom.vector_access_sets" not in out  # a set row names no one
+    # the observed sources the user presents an account to
+    assert "loom.knowledge_source_presenters" in out
+    # what the user's account listed for them, and the presenter sets that name the user
+    assert {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"} <= set(out)
+    assert len(out) == 148
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)
     # Each count is the user's, but the principals', which find any writer's memories by the
-    # user's spellings.
+    # user's spellings, and the proven queries', which find the user's records by them.
     for sql, params in ch.query_one_calls:
         if "verified_by" in sql:
             assert params == {"org": "o", "spellings": ["alice"]}
         else:
             assert params["uid"] == "alice"
+    proven = [p for sql, p in ch.read_calls if "memory_type = 'proven_query'" in sql]
+    assert proven == [{"org": "o", "spellings": ["alice"]}] * len(steps_proven.PROVEN_TABLES)
 
 
 def test_census_propagates_a_read_error() -> None:

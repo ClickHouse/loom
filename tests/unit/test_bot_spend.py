@@ -110,6 +110,47 @@ def test_an_unread_spend_refuses_and_a_stale_entry_still_answers(ch: _CH) -> Non
     asyncio.run(stale_answer())
 
 
+def test_a_spend_read_counts_as_the_orgs_own_and_not_the_callers(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every call of the bot shares its spend read, and the read behind a stale entry runs
+    in a task of its own, so both carry their own tag, the org's quota key and the org's
+    tenant key, and the call keeps its own. Fails when the read behind a stale entry counts
+    under the `-` tenant key: the reads of every org's bots would then share the slots the
+    tenant reserve leaves one key."""
+    from server.core import ch as ch_mod
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+    read, landed = ch.query_one, asyncio.Event()
+
+    async def query_one(sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        seen.append(
+            (ch_mod.current_query_tag(), ch_mod.quota_key_var.get(), tenant_pool.current_key())
+        )
+        landed.set()
+        return await read(sql, params)
+
+    monkeypatch.setattr(ch, "query_one", query_one)
+
+    async def call() -> tuple[str, str, str]:
+        ch_mod.set_query_tag("memory.set req-1")
+        ch_mod.set_quota_key(f"{ORG}:b1")
+        await budget.admit_bot(ORG, "b1")
+        return ch_mod.current_query_tag(), ch_mod.quota_key_var.get(), tenant_pool.current_key()
+
+    async def checked() -> tuple[str, str, str]:
+        landed.clear()
+        caller = await asyncio.create_task(call())
+        await asyncio.wait_for(landed.wait(), timeout=5)
+        return caller
+
+    assert asyncio.run(checked()) == ("memory.set req-1", f"{ORG}:b1", "-")
+    _age("b1", 120.0)  # within the stale window: the entry answers and a read runs behind
+    assert asyncio.run(checked()) == ("memory.set req-1", f"{ORG}:b1", "-")
+    assert seen == [("budget.bot_spend", f"{ORG}:", ORG)] * 2
+
+
 def test_a_bot_with_no_cost_bound_reads_nothing(ch: _CH) -> None:
     asyncio.run(budget.admit_bot(ORG, "b2"))
     asyncio.run(budget.admit_bot("other", "b1"))
@@ -218,12 +259,13 @@ def test_the_chat_route_s_row_names_the_bot_its_quota_reads(
     outside any op's bound reach (a streamed answer writes it once the route returned):
     it names the bot behind the call itself, by the name `admit_bot_of` reads."""
     from server.assistant.app import routes
-    from server.observability import events, ledger
+    from server.observability import events, invocation, ledger
 
     captured: list[events.AgentEvent] = []
     monkeypatch.setattr(ledger, "get_emitter", lambda: SimpleNamespace(emit=captured.append))
     for auth in [*auth_shapes("b1").values(), person()]:
-        routes._Row(auth, ORG, "team", "r").write(None)
+        # With a call root that traces nothing.
+        routes._Row(auth, ORG, "team", "r", invocation.OpenCall(None, None, {})).write(None)
         budget._bot_spends.clear()
         asyncio.run(budget.admit_bot_of(auth, ORG))
     assert [e.bot for e in captured] == ["b1"] * 4 + [""]

@@ -168,7 +168,7 @@ NOT_A_HEAD_READ = {
     # what a person's own edit writes over a text a person verified
     "server/memory/domain/protection.py": {"vouched"},
     # what a run wrote, to keep or expire: an attested row stays
-    "server/memory/app/run_retention.py": {"load_run_rows"},
+    "server/memory/app/run_retention.py": {"_written_rows", "load_run_rows"},
 }
 
 

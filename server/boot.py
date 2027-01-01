@@ -430,6 +430,20 @@ async def require_session_protection(ch: Any) -> None:
     await latch_at_boot(ch)
 
 
+async def log_mirror_readiness() -> None:
+    """Log mirror readiness and each prerequisite that is not green, once. Startup decides
+    nothing: readiness is evaluated where the switch is read (`mirror_readiness.serving`),
+    as the fleet mark turns true only once the last replica of a roll starts."""
+    from server.knowledge.app import mirror_readiness
+
+    readiness = await mirror_readiness.state()
+    logging.getLogger(__name__).log(
+        logging.INFO if mirror_readiness.settled(readiness) else logging.WARNING,
+        "mirror readiness %s",
+        mirror_readiness.describe(readiness),
+    )
+
+
 async def reassert_session_protection(ch: Any) -> None:
     """Persist an on switch again on each beat. A live mirror is not read here: the boot
     set its latch, and a mirror made since set it at its creation."""
@@ -585,6 +599,34 @@ async def carry_clickhouse_only_rows(ch: Any) -> None:
     await latch_boot.copy_at_boot(ch)
     await carry_moved_queues(ch)
     await content_keys.seal_at_boot(sealed_tables())
+
+
+def _captures_landed(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import capture_boot
+
+    # Any entry refuses the boot, one an unfinished erasure reaches too.
+    return capture_boot.mode_step(ch)
+
+
+async def start_content_plane() -> None:
+    """Under the Postgres authority, refuse to start while a content warehouse Loom backs up
+    has no `content_backup_destination` to back its shards up to, or a ClickHouse Cloud one
+    no API key to read its backup configuration with, and log a Cloud configuration that
+    falls short (`content_backups.check_at_boot`). Then the content namespaces that serve
+    another embedding model than `content_embedding_model` names switch to it, a few at a
+    time, and those switching to another model switch to it instead
+    (`model_switch.start_at_boot`). A previous model the settings refuse stops the boot, and
+    so does a content model they refuse in a cell with content namespaces; a namespace
+    serving a model this process cannot embed with switches too, and is logged. Under
+    ClickHouse-only, nothing, and no backup setting is read."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return
+    from server.knowledge.app import content_backups, model_switch
+
+    await content_backups.check_at_boot()
+    await model_switch.start_at_boot()
 
 
 def _carry_delete_version_checks(ch: Any, unfinished: Unfinished) -> Step:
@@ -986,6 +1028,22 @@ def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
     )
 
 
+# Each org's embedding route (`server.core.embedding_routes`), whose ClickHouse rows stay.
+COPY_ROUTES = "table_copied:org_embedding_endpoints"
+
+
+def _copy_embedding_routes(ch: Any, unfinished: Unfinished) -> Step:
+    from server.core import embedding_routes, pg_embedding_routes
+
+    return _org_copy(
+        ch,
+        embedding_routes.TABLE,
+        ("org", "role"),
+        embedding_routes.COLUMNS,
+        pg_embedding_routes.copy_rows,
+    )
+
+
 def _copy_types(ch: Any, unfinished: Unfinished) -> Step:
     from server.core import pg_namespace_types
 
@@ -1050,17 +1108,25 @@ def _record_fields(ch: Any, unfinished: Unfinished) -> Step:
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
 # process runs in chunks, importing its plane's module itself. A CLI command that must not run
 # before the copies refuses until each has passed (`server.cli._ch.check_mode_steps`). A step
-# named `table_copied:<table>` copies the ClickHouse table <table>, which no server statement
-# but org deletion's, and the erasure reclaim pass's `APPLY DELETED MASK`, which drops rows a
-# delete already masked (such as the step's own), reads or writes once the step passed (the
-# Postgres-mode integration runs check it, tests/integration/_moved_tables.py).
+# named `table_copied:<table>` copies the ClickHouse table <table>. Once the step passed, no
+# server statement reads or writes that table but those tests/integration/_moved_tables.py
+# exempts, org deletion's among them; the Postgres-mode integration runs check it.
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
+    # First: refuses the boot while the capture inbox holds an entry, before any step has
+    # copied or emptied a table.
+    "captures_landed": _captures_landed,
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
-    # Before the task copy, which reads from this head the spellings of the users of
-    # unfinished erasures.
+    # These three before the task copy, which reads the spellings of the users of
+    # unfinished erasures from the heads of the first two, in a read that requires the
+    # third's copy: the registry, every single sign-on link, unlinked ones too, and every
+    # person's email alias, removed ones too. An open erasure deletes its person's aliases
+    # from the head when it resumes (pg_person_aliases.delete). The links' and the aliases'
+    # ClickHouse rows stay.
     COPY_NAMESPACES: _copy_namespaces,
+    "table_copied:sso_links": _copy_sso_links,
+    "table_copied:person_aliases": _copy_person_aliases,
     # The live tasks, then the lease KeeperMap emptied and the task stamps moved past
     # ClickHouse's.
     "tasks_copied": _tasks_copied,
@@ -1105,11 +1171,6 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:oauth_state": _copy_oauth_state,
     # Every SCIM user, deactivated and deleted ones too.
     "table_copied:scim_users": _copy_scim_users,
-    # Every single sign-on link, unlinked ones too; the ClickHouse rows stay.
-    "table_copied:sso_links": _copy_sso_links,
-    # Every person's email alias, removed ones too; an open erasure deletes its person's
-    # from the head when it resumes (pg_person_aliases.delete). The ClickHouse rows stay.
-    "table_copied:person_aliases": _copy_person_aliases,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The text each document head held, kept for the restore horizon, then every head
@@ -1133,6 +1194,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     COPY_OVERRIDES: _copy_overrides,
     COPY_PROVIDERS: _copy_providers,
     COPY_MODEL_CALLS: _copy_model_calls,
+    COPY_ROUTES: _copy_embedding_routes,
     COPY_TYPES: _copy_types,
     COPY_ORG_RETENTION: _copy_org_retention,
     COPY_SQL_ACCESS: _copy_sql_access,
@@ -1167,9 +1229,11 @@ async def carry_moved_queues(ch: Any) -> list[str]:
     sagas not completed are read once and handed to each step, which leaves their scopes'
     rows out unless it orders itself against erasure another way or says why it copies
     them. Every open step is made before the first runs, so a step that refuses those
-    scopes stops the boot before any step has copied or cleared a row. The names of the
-    steps it ran: none under the ClickHouse authority."""
-    from server.core import mode_steps, pg
+    scopes stops the boot before any step has copied or cleared a row. The steps run inside
+    `shard_replaced_tables.migrating()`: `state_copied:chunk_vector_state` reads a cell
+    table content shards replace. The names of the steps it ran: none under the ClickHouse
+    authority."""
+    from server.core import mode_steps, pg, shard_replaced_tables
     from server.core.ch import query_tag
 
     if not pg.enabled() or not MODE_STEPS:
@@ -1184,14 +1248,15 @@ async def carry_moved_queues(ch: Any) -> list[str]:
         left_out = unfinished(await pg_ledger.uncompleted_scopes())
     steps: dict[str, Step | Split] = {}
     try:
-        for name in pending:
-            steps[name] = MODE_STEPS[name](ch, left_out)
-        for name, step in steps.items():
-            with query_tag(f"boot.{name}"):
-                if isinstance(step, mode_steps.Split):
-                    await mode_steps.run_split(name, step)
-                else:
-                    await mode_steps.run_once(name, step)
+        with shard_replaced_tables.migrating():
+            for name in pending:
+                steps[name] = MODE_STEPS[name](ch, left_out)
+            for name, step in steps.items():
+                with query_tag(f"boot.{name}"):
+                    if isinstance(step, mode_steps.Split):
+                        await mode_steps.run_split(name, step)
+                    else:
+                        await mode_steps.run_once(name, step)
     except Exception as e:
         # Neither a driver's error nor a step's refusal names the step: the note does, in a
         # boot's traceback and in `loom migrate`'s error.
@@ -1518,12 +1583,15 @@ async def probe_providers(ch: Any) -> None:
     report, the vector capabilities and the similarity gates; none while the model work
     gate is closed."""
     from server.core.model_work_gate import get_model_work_gate
+    from server.observability import roots
 
     if get_model_work_gate().closed:
         return
-    await provider_report()
-    await probe_vector_capabilities(ch)
-    await calibrate_similarity_gates()
+    # One unit of boot work, whose model calls belong to no request.
+    with roots.background("provider_probe"):
+        await provider_report()
+        await probe_vector_capabilities(ch)
+        await calibrate_similarity_gates()
 
 
 async def provider_report() -> None:
@@ -1650,9 +1718,13 @@ async def start_cell_gate() -> list[asyncio.Task[None]]:
     loops = [cell.start_refresh_loop()]
     if settings.cell:
         from server.core import cell_router
+        from server.observability import roots
 
         # What the heartbeat's `router` key reports, and what a new org's recording reads.
-        loops.append(cell_router.start_reader())
+        # The reader's task copies this context: its router reads are plumbing and
+        # export no span.
+        with roots.untraced():
+            loops.append(cell_router.start_reader())
     return loops
 
 
@@ -1687,6 +1759,29 @@ async def ensure_default_namespace() -> None:
     await _warn_of_resting_protection()
 
 
+async def configure_org_directory() -> list[str]:
+    """With no router under the ClickHouse authority and auth on, give each org this
+    deployment's configuration names, and `self_signup_org`, a row in the deployment's own
+    org directory (`local_orgs.configure`), so its owner claim can be issued and its org
+    admins made, and return the orgs it gave one. Nothing elsewhere: a cell's orgs are the
+    router's, a Postgres deployment with no router keeps no directory, and with auth off no
+    org op runs. An absorb's run calls this too (`instance_absorb.give_rows_back`)."""
+    from server.core import cell, org_registry
+
+    if not org_registry.gates_locally():
+        return []
+    from server.auth import local_orgs
+
+    # The orgs of the operator's code and tracker entries count as configured.
+    cell.set_operator_orgs(operator_orgs)
+    written = await local_orgs.configure(local_orgs.configured())
+    if written:
+        logging.getLogger(__name__).info(
+            "gave configured orgs a row in the org directory: %s", log_value(", ".join(written))
+        )
+    return written
+
+
 async def _warn_of_resting_protection() -> None:
     """Say that the memory protection stored for these namespaces keeps nothing while the
     server requires no sign-in: no call can be told from a person's."""
@@ -1719,6 +1814,19 @@ def start_probe_listener() -> Listener | None:
     if not settings.cell_probe_port:
         return None
     return cell_probe.start_listener()
+
+
+async def start_content_writers(ch: Any) -> Any:
+    """This process's writer listener (LOOM_CONTENT_WRITER_PORT), where the content writers
+    it holds take forwarded writes and handover requests; None when the port is unset.
+    Refuses the boot without the Postgres authority or the listener's secret, or when the
+    batch log's table could lose an acknowledged row
+    (docs/architecture/content-writers.md)."""
+    if not settings.content_writer_port:
+        return None
+    from server.knowledge.app import writer_listener
+
+    return await writer_listener.start(ch)
 
 
 async def open_sealed_values() -> list[asyncio.Task[None]]:
@@ -1806,8 +1914,14 @@ _OVERRIDES_ADOPTED = False
 
 async def adopt_runtime_overrides() -> None:
     """Read loom.runtime_overrides once and apply it: the rate-limit, latency-budget,
-    setting, org-limit and org in-flight overrides."""
-    from server.core import org_quota, runtime_overrides, settings_overrides, tenant_slots
+    setting, org-limit, org in-flight and org embedding overrides."""
+    from server.core import (
+        embed_controls,
+        org_quota,
+        runtime_overrides,
+        settings_overrides,
+        tenant_slots,
+    )
     from server.core.ratelimit import get_limiter
     from server.observability.budgets import get_overrides
 
@@ -1817,6 +1931,7 @@ async def adopt_runtime_overrides() -> None:
     settings_overrides.adopt(snapshot)
     org_quota.adopt(snapshot)
     tenant_slots.adopt(snapshot)
+    embed_controls.adopt(snapshot)
 
 
 def start_health_snapshots() -> list[asyncio.Task[None]]:
@@ -2045,10 +2160,22 @@ async def leave_deployment(ch: Any, *, budget_s: float) -> None:
 
 
 async def _disconnect(ch: Any) -> None:
-    from server.core.ch import disconnect_analyst_client
+    from server.core.ch import disconnect_analyst_client, disconnect_content_shard_clients
 
     await ch.disconnect()
     await disconnect_analyst_client()
+    await disconnect_content_shard_clients()
+
+
+def _clickhouse_check(ch: Any) -> Callable[[], Awaitable[Any]]:
+    """The `clickhouse` startup gate: `SELECT 1` answers 1."""
+    from server.core import readiness
+
+    async def check() -> readiness.CheckResult:
+        row = await ch.query_one("SELECT 1 AS one")
+        return readiness.result(bool(row and row.get("one") == 1), "SELECT 1 did not answer 1")
+
+    return check
 
 
 def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:
@@ -2121,12 +2248,9 @@ def register_readiness_checks(ch: Any) -> None:
         readiness,
         restore_state,
     )
+    from server.insights.app import capacity_class as capacity_class_app
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
-
-    async def _clickhouse() -> readiness.CheckResult:
-        row = await ch.query_one("SELECT 1 AS one")
-        return readiness.result(bool(row and row.get("one") == 1), "SELECT 1 did not answer 1")
 
     async def _migrations() -> readiness.CheckResult:
         from server.core.schema.status import schema_status
@@ -2148,7 +2272,7 @@ def register_readiness_checks(ch: Any) -> None:
         pending += SKIPPED_PG_MIGRATIONS
         return readiness.result(not pending, "pending: " + ", ".join(map(str, pending)))
 
-    readiness.register("clickhouse", _clickhouse, ttl_s=2.0, startup=True)
+    readiness.register("clickhouse", _clickhouse_check(ch), ttl_s=2.0, startup=True)
     readiness.register("migrations", _migrations, ttl_s=5.0, startup=True)
     readiness.register("clickhouse_floor", _clickhouse_floor_check(ch), ttl_s=300.0)
     readiness.register("revocation", revocation.readiness_check)
@@ -2156,6 +2280,11 @@ def register_readiness_checks(ch: Any) -> None:
     readiness.register("sealing_root", sealing.readiness_check, startup=True)
     readiness.register("label_scope", label_scope.readiness_check)
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)
+    # Reported, not required: a deployment past its capacity class still serves, and
+    # ops.incidents lists the failing check as the class-bound incident.
+    readiness.register(
+        "capacity_class", capacity_class_app.readiness_check, required=False, ttl_s=300.0
+    )
     readiness.register("tracker_registry", registry_sources.readiness_check)
     readiness.register("code_registry", repo_registry.readiness_check, required=False)
     readiness.register("code_audience_config", audience_config.readiness_check, required=False)

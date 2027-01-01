@@ -1,6 +1,6 @@
-"""Rows of `loom.chunk_vectors` for the tests of its erasure.
+"""Rows of `loom.chunk_vectors` and its staging table for the tests of their erasure.
 
-Nothing in the server writes the table, so a test fills it with one statement.
+Nothing in the server writes either table, so a test fills it with one statement.
 The vectors take the width the table's index was declared at on this ClickHouse,
 read from `system.data_skipping_indices`: ClickHouse refuses a whole insert that
 carries a vector of another width.
@@ -28,6 +28,13 @@ COUNT_BY_NAMESPACE_AND_USER = """
 SELECT namespace, user_id, count() AS n FROM loom.chunk_vectors
 WHERE org = {org:String} GROUP BY namespace, user_id ORDER BY namespace, user_id
 """
+
+# The same rows and counts in the staging table, where a build holds a namespace's rows
+# from its fill until its swap: it repeats the index table's columns and index.
+INSERT_STAGED_VECTORS = INSERT_VECTORS.replace("chunk_vectors", "chunk_vectors_staging")
+COUNT_STAGED_BY_NAMESPACE_AND_USER = COUNT_BY_NAMESPACE_AND_USER.replace(
+    "chunk_vectors", "chunk_vectors_staging"
+)
 
 
 def vectors(org: str, namespace: str, user_id: str, n: int, model: str = "m") -> dict[str, Any]:

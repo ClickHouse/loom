@@ -35,6 +35,17 @@ the text of a version, and what this module scrubs:
     value of the key (a superseded or deleted row, or one the worker has not
     relinked yet) may hold `suggestion`, a rewrite of that value's text; it is
     blanked. The links made from the live head's value keep theirs.
+  loom.derived_facts, the operands a `memory.bulk_set` entry states beside a version's
+    value (`derived`), each stamped with the content hash of the memory row it was
+    stated beside. The facts of the key stamped with the redacted version's hash are
+    deleted, under whichever memory of the key and whichever version they were stated,
+    and those stamped with none, as a build that does not name the column stores them:
+    such a fact goes with any redaction of its key, one written from the live head too,
+    and only an entry that writes a version of the key stores it again. The facts stated
+    beside any other text of the key stay. No fact goes while the key's live head still
+    holds the redacted text; a redaction of the copy that is left deletes them. Nothing
+    is rebuilt, since no column tells a stated operand from an extracted one
+    (`derived_fact_scrub`).
   loom.shared and loom.shared_versions, a copy promoted from the key: every version
     whose `value` is the redacted text is scrubbed in both tables and the key's search
     rows (scope 'shared') below the next shared version after the copy, or all of them
@@ -104,9 +115,10 @@ Out of scope, with the reason:
     a replay of the same request with the same key, by its own caller; an
     erasure removes them.
 
-The version rows are rewritten with ALTER UPDATE (mutations_sync = 2). Each
-derived-row purge has a count twin over the same predicate, so
-a second run finds nothing.
+The version rows are rewritten with ALTER UPDATE (mutations_sync = 2), which stamps
+each with the redaction's time and reason; a row an `anonymize` expiry stamped keeps
+its stored reason (`_REDACTED_REASON`). Each derived-row purge has a count twin over
+the same predicate, so a second run finds nothing.
 """
 
 from __future__ import annotations
@@ -118,12 +130,13 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import label_scope, pg
-from server.core.ch import sequential_reads
+from server.core.ch import mutate_org, sequential_reads
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME as DECISION_SCHEMA
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -134,7 +147,7 @@ from server.memory.domain.redaction_lineage import (
 )
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import pg_memory, pg_records
 from server.memory.store.rows import IdentityKey
 from server.memory.store.sql import _SEQUENTIAL
@@ -155,7 +168,11 @@ _VERSIONS_SCRUB = f"""ALTER TABLE loom.memory_versions UPDATE
 # part's next merge).
 _EMBEDDINGS_PURGE = "DELETE FROM loom.memory_embeddings"
 _PURGE_ACTOR = "process:memory-redact"
-_CHUNKS_PURGE = "DELETE FROM loom.memory_chunks"
+# Public for the scrubs built elsewhere: `run_scrubs` follows a Scrub whose delete is this
+# one with a purge request for the chunk index.
+CHUNKS_PURGE = "DELETE FROM loom.memory_chunks"
+# The index whose copies a delete leaves behind, by the delete.
+_PURGED = {_EMBEDDINGS_PURGE: MEMORY_INDEX, CHUNKS_PURGE: MEMORY_CHUNK_INDEX}
 # A kind's record is deleted whole, as the version's other derived rows are: the
 # redacted version row is the marker that a version existed.
 _RECORDS_PURGE = "DELETE FROM loom.memory_records"
@@ -169,6 +186,9 @@ _KIND_KEY = (
     "org = {org:String} AND namespace = {ns:String} "
     "AND schema_name IN {schemas:Array(String)} AND memory_key = {key:String}"
 )
+# not a setting: the records one writer holds at one key, every one of them needed; a key
+# past it is a defect, not a page
+_KEY_RECORDS_MAX = 200_000
 # A decision key's proposals built on one of the records (`base_record_id`, the record
 # each would supersede).
 _PROPOSALS_OF_KEY = (
@@ -176,11 +196,20 @@ _PROPOSALS_OF_KEY = (
     "AND base_record_id IN {ids:Array(String)}"
 )
 _LINKS_SCRUB = "ALTER TABLE loom.memory_code_links UPDATE suggestion = '', judged_hash = ''"
+# A fact is deleted whole, as the key's search rows are.
+_FACTS_PURGE = "DELETE FROM loom.derived_facts"
 _SHARED_SCRUB = """ALTER TABLE loom.shared UPDATE value = '"[REDACTED]"'"""
 # The history of shared copies holds each version too: `loom.shared_versions_mv` copies
 # an insert, never a mutation.
 _SHARED_VERSIONS_SCRUB = """ALTER TABLE loom.shared_versions UPDATE value = '"[REDACTED]"'"""
-_MARK_REDACTED = ", redacted_at = {ts:DateTime}, redaction_reason = {rb:String}"
+# A row an `anonymize` expiry stamped: its stored reason starts with the expiry's marker.
+# The version the expiry wrote holds it, and so does each copy of that version.
+_EXPIRY_STAMPED = "startsWith(redaction_reason, {anonymized:String})"
+# The reason a stamped row takes: its stored one, whole, on a row an expiry stamped, the
+# call's on any other (`expire_reasons.redacted_reason`). An assignment of an
+# ALTER ... UPDATE reads the stored row, so the test is of the reason the row held.
+_REDACTED_REASON = f"if({_EXPIRY_STAMPED}, redaction_reason, {{rb:String}})"
+_MARK_REDACTED = f", redacted_at = {{ts:DateTime}}, redaction_reason = {_REDACTED_REASON}"
 # The memory's versions on its key, and the named one.
 _KEY = (
     "namespace = {ns:String} AND agent = {agent:String} AND user_id = {u:String}"
@@ -188,11 +217,12 @@ _KEY = (
 )
 _NAMED = _KEY + " AND version = {v:UInt64}"
 # Under Postgres a version already redacted keeps its first time and reason, as its Postgres
-# rows do (storage-authority.md, "Redaction").
-_STAMPS_ANEW = "redacted_at IS NULL OR (" + _NAMED + ")"
+# rows do (storage-authority.md, "Redaction"). A row an expiry stamped takes each call's
+# time, as its Postgres rows do (`pg_memory._redacted_in`).
+_STAMPS_ANEW = "redacted_at IS NULL OR (" + _NAMED + ") OR " + _EXPIRY_STAMPED
 _MARK_FIRST_REDACTED = (
     f", redacted_at = if({_STAMPS_ANEW}, {{ts:DateTime}}, redacted_at)"
-    f", redaction_reason = if({_STAMPS_ANEW}, {{rb:String}}, redaction_reason)"
+    f", redaction_reason = if({_STAMPS_ANEW}, {_REDACTED_REASON}, redaction_reason)"
 )
 # The user's profile versions whose trace names the memory among those they were
 # built from (`profile.fold:<label>:<id>,<id>,...`, a move's marker after it).
@@ -204,13 +234,17 @@ _BUILT_FROM = f"""namespace = {{ns:String}} AND agent = '-' AND user_id = {{u:St
   AND startsWith(source_trace, 'profile.fold:')
   AND has(splitByRegexp('[:,]', {TRACE_BODY_SQL}), toString({{mid:UUID}}))"""
 # A version the scrub has yet to clear: not redacted, or redacted with its rejection
-# reason left, as a build one release behind leaves it.
-_UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '')"
+# reason left, as a build one release behind leaves it, or one an `anonymize` expiry
+# stamped, which holds the columns a redaction clears. A row an expiry stamped keeps its
+# reason, so it stays such a version: every call that reaches it rewrites it and stamps it
+# with its own time, as it does the named version.
+_UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '' OR " + _EXPIRY_STAMPED + ")"
 # The named version and the later versions of its key that copy its text, by the key; the
 # profile versions built from the memory. The copies (`redaction_lineage.later_copies`) are
 # a contiguous run of the key's versions, so they bind as a range ending at {last}: a list
-# outgrows a form field. The named version takes the latest call's time and reason; a copy
-# or a profile version already scrubbed keeps its first.
+# outgrows a form field. The named version takes the latest call's time and reason
+# (`_REDACTED_REASON`), and so does a copy or a profile version an expiry stamped; any other
+# copy or profile version already scrubbed keeps its first.
 _REDACTED_ROWS = (
     "org = {org:String}\n"
     "  AND ((" + _KEY + " AND (version = {v:UInt64}"
@@ -222,15 +256,20 @@ _REDACTED_ROWS = (
 @dataclass(frozen=True)
 class Scrub:
     """One table's rewrite: `update` is the ALTER ... UPDATE or DELETE FROM
-    head, and `where` selects the rows that still hold text."""
+    head, and `where` selects the rows that still hold text. `reported`, when set, is a
+    condition on those rows, its parameters among `params`: the rewrite takes every row,
+    and the number `run_scrubs` answers is of the rows that meet the condition, read by
+    the statement that counts them all."""
 
     table: str
     update: str
     where: str
     params: dict[str, Any] = field(default_factory=dict)
+    reported: str = ""
 
     def count_sql(self) -> str:
-        return f"SELECT count() AS n FROM {self.table} WHERE {self.where}"
+        share = f", countIf({self.reported}) AS reported" if self.reported else ""
+        return f"SELECT count() AS n{share} FROM {self.table} WHERE {self.where}"
 
     def update_sql(self) -> str:
         sync = "mutations_sync" if self.update.startswith("ALTER") else "lightweight_deletes_sync"
@@ -240,61 +279,82 @@ class Scrub:
 async def run_scrubs(
     scrubs: list[Scrub], *, apply: bool, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """Rows holding text per table; with `apply`, rewrite them (a table whose
-    count is 0 is not rewritten). A delete of search documents is followed by a purge
-    request for their namespace: the memory vector index holds copies of their
-    vectors, which its next audit drops with a rebuild. Until then no search serves
-    one, since a search takes its rows from `loom.memory_embeddings`."""
+    """Rows holding text per table, or those of them a scrub reports (`Scrub.reported`);
+    with `apply`, rewrite them (a table whose count is 0 is not rewritten). A delete of
+    search documents, or of memory chunks, is followed by a purge request for their
+    namespace's index (`_PURGED`): the memory vector index and the memory chunk index hold
+    copies of their vectors, which the index's next audit drops with a rebuild. Until then
+    no search serves one, since a search takes its rows from `loom.memory_embeddings` and
+    `loom.memory_chunks`."""
     ch = ch or _default_client()
     counts: dict[str, int] = {}
     for s in scrubs:
-        row = await ch.query_one(s.count_sql(), params=s.params)
-        n = int((row or {}).get("n") or 0)
-        counts[s.table] = counts.get(s.table, 0) + n
+        row = await ch.query_one(s.count_sql(), params=s.params) or {}
+        n = int(row.get("n") or 0)
+        reported = int(row.get("reported") or 0) if s.reported else n
+        counts[s.table] = counts.get(s.table, 0) + reported
         if apply and n:
-            await ch.execute(s.update_sql(), params=s.params)
-            if s.update == _EMBEDDINGS_PURGE:
+            orgs = [s.params["org"]] if "org" in s.params else None
+            await mutate_org(orgs, s.update_sql(), params=s.params, client=ch)
+            if (spec := _PURGED.get(s.update)) is not None:
                 await index_state.request_purge(
-                    MEMORY_INDEX, s.params["org"], s.params["ns"], actor=_PURGE_ACTOR, ch=ch
+                    spec, s.params["org"], s.params["ns"], actor=_PURGE_ACTOR, ch=ch
                 )
     return counts
 
 
 async def delete_by_key(
-    table: str, where: str, params: dict[str, Any], *, ch: _CHClient | None = None
+    table: str,
+    where: str,
+    params: dict[str, Any],
+    *,
+    reported: str = "",
+    ch: _CHClient | None = None,
 ) -> int:
     """Delete `table`'s rows matching `where`; the number deleted (none: no
-    mutation is issued)."""
+    mutation is issued), or the number of them that meet `reported` when it is given
+    (`Scrub.reported`)."""
     counts = await run_scrubs(
-        [Scrub(table, f"ALTER TABLE {table} DELETE", where, params)], apply=True, ch=ch
+        [Scrub(table, f"ALTER TABLE {table} DELETE", where, params, reported=reported)],
+        apply=True,
+        ch=ch,
     )
     return counts[table]
 
 
 async def delete_llm_response_cache_by_key(
-    org: str, memory_key: str, *, ch: _CHClient | None = None
+    org: str, memory_key: str, *, namespace: str, ch: _CHClient | None = None
 ) -> int:
-    """`memory.redact`: every cached answer whose window held the redacted
-    key leaves with the value it quoted."""
+    """`memory.redact`: every cached answer of the org whose window held the redacted
+    key leaves with the value it quoted. Answers the number of them an ask of
+    `namespace`, the redacted memory's, stored: the others are answers to asks of other
+    namespaces."""
     return await delete_by_key(
         "loom.llm_response_cache",
         "org = {org:String} AND has(window_keys, {key:String})",
-        {"org": org, "key": memory_key},
+        {"org": org, "key": memory_key, "ns": namespace},
+        reported="namespace = {ns:String}",
         ch=ch,
     )
 
 
 async def delete_code_answers_by_key(
-    org: str, memory_key: str, *, ch: _CHClient | None = None
+    org: str, memory_key: str, *, namespace: str, ch: _CHClient | None = None
 ) -> int:
-    """`memory.redact`: every cached code.ask answer whose memory excerpts held the
-    redacted key, its tombstone versions included. The count that decides whether to
+    """`memory.redact`: every cached code.ask answer of the org whose memory excerpts held
+    the redacted key, its tombstone versions included. Answers the number of them written
+    from the memory of `namespace`, the redacted memory's (`memory_namespace`): the others
+    quote a key of the same name in another namespace. The count that decides whether to
     delete reads sequentially, so it sees an answer another replica just stored. A
     lightweight delete, gone from every replica's reads when this returns: the table
     carries a vector column a mutation would rewrite."""
     where = "org = {org:String} AND has(memory_keys, {key:String})"
     scrub = Scrub(
-        "loom.code_answers", "DELETE FROM loom.code_answers", where, {"org": org, "key": memory_key}
+        "loom.code_answers",
+        "DELETE FROM loom.code_answers",
+        where,
+        {"org": org, "key": memory_key, "ns": namespace},
+        reported="memory_namespace = {ns:String}",
     )
     with sequential_reads():
         counts = await run_scrubs([scrub], apply=True, ch=ch)
@@ -306,11 +366,13 @@ async def delete_code_answers_quoting(
 ) -> None:
     """Every cached code.ask answer whose memory excerpts held any of `keys`: one
     lightweight delete, which the asking request does not wait on."""
-    await (ch or _default_client()).execute(
+    await mutate_org(
+        [org],
         "DELETE FROM loom.code_answers "
         "WHERE org = {org:String} AND hasAny(memory_keys, {keys:Array(String)}) "
         "SETTINGS lightweight_deletes_sync = 0",
         params={"org": org, "keys": keys},
+        client=ch or _default_client(),
     )
 
 
@@ -329,6 +391,7 @@ async def keys_redacted(
         params,
         org=org,
         targets=[namespace],
+        table="loom.memory_versions",
     )
     with sequential_reads():
         row = await ch.query_one(sql, params=params)
@@ -336,14 +399,17 @@ async def keys_redacted(
 
 
 async def delete_ask_precedents_by_key(
-    org: str, memory_key: str, *, ch: _CHClient | None = None
+    org: str, memory_key: str, *, namespace: str, ch: _CHClient | None = None
 ) -> int:
-    """`memory.redact`: every precedent whose window or citations held the
-    redacted key."""
+    """`memory.redact`: every precedent of the org that lists the redacted key, for a
+    row of its window, a ranked row its window leaves out or a citation. Answers the
+    number of them an ask of `namespace`, the redacted memory's, stored, as
+    `delete_llm_response_cache_by_key` does."""
     return await delete_by_key(
         "loom.memory_ask_precedents",
         "org = {org:String} AND has(arrayConcat(window_keys, cited_keys), {key:String})",
-        {"org": org, "key": memory_key},
+        {"org": org, "key": memory_key, "ns": namespace},
+        reported="namespace = {ns:String}",
         ch=ch,
     )
 
@@ -364,7 +430,10 @@ async def redact_versions(
     on loom.memory and memory_versions. Under Postgres its rows are scrubbed first, only
     while the key's live head is still `head`, with the heads of `profiles` locked: the
     (session_id, memory_key) of the user's profile keys built from the memory
-    (`profile_keys_built_from`). Returns the later copies scrubbed."""
+    (`profile_keys_built_from`). A row it stamps takes `reason_blob`, or keeps its stored
+    reason where an `anonymize` expiry stamped it (`_REDACTED_REASON`); such a row, the
+    named version, a copy or a profile version, is cleared and stamped with `when` by every
+    call, under either authority. Returns the later copies scrubbed."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.enabled():
@@ -400,11 +469,14 @@ async def redact_versions(
         "last": max(copies, default=version),
         "ts": when,
         "rb": reason_blob,
+        "anonymized": ANONYMIZED_REASON,
     }
     for update in (_MEMORY_SCRUB, _VERSIONS_SCRUB):
-        await ch.execute(
+        await mutate_org(
+            [org],
             f"{update}{mark}\nWHERE {_REDACTED_ROWS}\nSETTINGS mutations_sync = 2",
             params=params,
+            client=ch,
         )
     return copies
 
@@ -447,15 +519,18 @@ async def _key_history(
 async def key_versions(
     key: IdentityKey, memory_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[Version]:
-    """Every version of `key` with its content hash, under any memory id (a key written
-    again after a delete takes a new one), in no order: the stamps a kind's records
-    are matched to. Under the Postgres authority the journal's versions of `memory_ids`
-    under the key are added, so a version not yet delivered to ClickHouse counts."""
+    """Every version of `key` with its content hash, whether it deletes the key and whether
+    a redaction scrubbed it, under any memory id (a key written again after a delete takes
+    a new one), in no order: the stamps a kind's records are matched to. Under the
+    Postgres authority the journal's versions of `memory_ids` under the key are added, so
+    a version not yet delivered to ClickHouse counts."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     rows = await ch.query_all(
         f"""
-        SELECT version, toStringCutToZero(content_sha256) AS sha FROM loom.memory_versions
+        SELECT version, toStringCutToZero(content_sha256) AS sha,
+               tombstoned_at IS NOT NULL AS tomb, redacted_at IS NOT NULL AS red
+        FROM loom.memory_versions
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
           AND user_id = {{u:String}} AND session_id = {{sid:String}}
           AND memory_key = {{key:String}}
@@ -470,44 +545,58 @@ async def key_versions(
             "key": memory_key,
         },
     )
-    versions = [Version(int(r["version"]), str(r["sha"])) for r in rows]
+    versions = [
+        Version(
+            int(r["version"]), str(r["sha"]), tombstoned=bool(r["tomb"]), redacted=bool(r["red"])
+        )
+        for r in rows
+    ]
     if pg.enabled():
         versions += await pg_memory.key_versions(key, memory_ids)
     return versions
 
 
 async def kind_records(
-    key: IdentityKey, schemas: Sequence[str], *, ch: _CHClient | None = None
+    key: IdentityKey,
+    schemas: Sequence[str],
+    *,
+    current: bool = False,
+    ch: _CHClient | None = None,
 ) -> list[RecordStamp]:
     """The records of the kind `schemas` that `key`'s writer wrote under the key, each with
-    its schema, the first version stamp it was written at and its fields, oldest first. A
-    kind's record op links no memory, so a record with a `memory_id` is a caller's own and
-    is not read. The current rows are read with the version mirror: a copy a write left
-    after a purge of the mirror is still found. Under Postgres the writer's head of the key
-    and the rows the namespace's pending record jobs carry count too: a record whose send
-    failed is in no ClickHouse table."""
-    ch = ch or _default_client()
+    its schema, the first version stamp it was written at, its fields as first written, or
+    with `current` as they stand at its latest version, and the removal entries of its
+    latest version, oldest first. A kind's record op links no memory, so a record with a
+    `memory_id` is a caller's own and is not read. The current rows are read with the
+    version mirror: a copy a write left after a purge of the mirror is still found. Under
+    Postgres the writer's head of the key and the rows the namespace's pending record jobs
+    carry count too: a record whose send failed is in no ClickHouse table. A key holding
+    more than `_KEY_RECORDS_MAX` records raises."""
     org, namespace, agent, user_id, session_id, memory_key = key
     writer = (
         f"{_KIND_KEY} AND identity_agent = {{agent:String}} "
         "AND user_id = {u:String} AND session_id = {sid:String} AND memory_id IS NULL"
     )
-    rows = await ch.query_all(
+    fields = "argMax" if current else "argMin"
+    rows = await (ch or _default_client()).query_all(
         f"""
         SELECT toString(record_id) AS rid, any(schema_name) AS schema,
-               min(version) AS first_version, argMin(record_json, version) AS fields
+               min(version) AS first_version, max(version) AS last_version,
+               {fields}(record_json, version) AS fields,
+               argMax(reach_removed, version) AS removed
         FROM (
-            SELECT record_id, schema_name, version, record_json
+            SELECT record_id, schema_name, version, record_json, reach_removed
             FROM loom.memory_record_versions WHERE {writer}
             UNION ALL
-            SELECT record_id, schema_name, version, record_json
+            SELECT record_id, schema_name, version, record_json, reach_removed
             FROM loom.memory_records WHERE {writer}
         )
         GROUP BY record_id
         ORDER BY first_version, rid
+        LIMIT {{lim:UInt32}}
         {_SEQUENTIAL}
         """,
-        params={
+        {
             "org": org,
             "ns": namespace,
             "schemas": sorted(schemas),
@@ -515,39 +604,82 @@ async def kind_records(
             "agent": agent,
             "u": user_id,
             "sid": session_id,
+            "lim": _KEY_RECORDS_MAX + 1,
         },
     )
+    if len(rows) > _KEY_RECORDS_MAX:
+        raise RuntimeError(f"key {memory_key!r} holds more than {_KEY_RECORDS_MAX} records")
     stamps = [
-        RecordStamp(str(r["rid"]), int(r["first_version"]), str(r["fields"]), str(r["schema"]))
+        RecordStamp(
+            str(r["rid"]),
+            int(r["first_version"]),
+            str(r["fields"]),
+            str(r["schema"]),
+            _removals(r.get("removed")),
+        )
         for r in rows
     ]
     if not pg.enabled():
         return stamps
-    stamps += await _postgres_records(key, sorted(schemas))
-    # Each record once, at the first version any copy of it holds.
-    first: dict[str, RecordStamp] = {}
-    for stamp in stamps:
-        held = first.get(stamp.record_id)
-        if held is None or stamp.first_version < held.first_version:
-            first[stamp.record_id] = stamp
-    return sorted(first.values(), key=lambda r: (r.first_version, r.record_id))
+    # Each ClickHouse record with the latest version its copies hold, as `current` picks.
+    read = [(s, int(r["last_version"])) for s, r in zip(stamps, rows, strict=True)]
+    read += [(s, s.first_version) for s in await _postgres_records(key, sorted(schemas))]
+    return _each_once(read, current=current)
+
+
+def _each_once(read: Sequence[tuple[RecordStamp, int]], *, current: bool) -> list[RecordStamp]:
+    """Each record of `read` (each copy of a record, with the latest version it holds)
+    once: at the first version any copy holds, with the fields of the copy written first,
+    or with `current` of the copy written last, and the removal entries of every copy, so
+    a reader is counted served a record only when every store would serve it; oldest
+    first."""
+    copies: dict[str, list[tuple[RecordStamp, int]]] = {}
+    for stamp, last in read:
+        copies.setdefault(stamp.record_id, []).append((stamp, last))
+    out: list[RecordStamp] = []
+    for held in copies.values():
+        chosen = max(held, key=_written_last) if current else min(held, key=_written_first)
+        first = min(stamp.first_version for stamp, _ in held)
+        removed = tuple(sorted({e for stamp, _ in held for e in stamp.reach_removed}))
+        out.append(chosen[0]._replace(first_version=first, reach_removed=removed))
+    return sorted(out, key=lambda r: (r.first_version, r.record_id))
+
+
+def _removals(stored: Any) -> tuple[str, ...]:
+    """The removal entries a read row carries, () for none."""
+    return tuple(str(e) for e in stored or ())
+
+
+def _written_first(copy: tuple[RecordStamp, int]) -> int:
+    """The version a copy of a record was first written at."""
+    return copy[0].first_version
+
+
+def _written_last(copy: tuple[RecordStamp, int]) -> int:
+    """The latest version a copy of a record holds."""
+    return copy[1]
 
 
 async def _postgres_records(key: IdentityKey, schemas: list[str]) -> list[RecordStamp]:
     """The writer's head of the key and its rows the namespace's pending record jobs
-    carry, each of a record no caller linked to a memory."""
+    carry, each of a record no caller linked to a memory, with its removal entries: a
+    pending row's own, and a head's writer's memory row's, by which a read judges it."""
     org, namespace, agent, user_id, session_id, memory_key = key
     who = (agent, user_id, session_id)
     heads = await pg_records.writer_heads(org, namespace, [memory_key], schemas, who)
     rows = await pg_records.pending_records(org, namespace, [memory_key], schemas, who)
     held = [
-        RecordStamp(h.record_id, h.version, h.record_json, h.schema_name)
+        RecordStamp(h.record_id, h.version, h.record_json, h.schema_name, h.reach_removed)
         for h in heads
         if h.memory_id is None
     ]
     return held + [
         RecordStamp(
-            str(r["record_id"]), int(r["version"]), str(r["record_json"]), str(r["schema_name"])
+            str(r["record_id"]),
+            int(r["version"]),
+            str(r["record_json"]),
+            str(r["schema_name"]),
+            _removals(r.get("reach_removed")),
         )
         for r in rows
         if r.get("memory_id") is None
@@ -789,7 +921,7 @@ async def key_derivative_scrubs(
         ),
         Scrub(
             "loom.memory_chunks",
-            _CHUNKS_PURGE,
+            CHUNKS_PURGE,
             "org = {org:String} AND namespace = {ns:String} AND agent = {a:String} "
             "AND user_id = {u:String} AND parent_memory_key = {k:String} "
             f"AND {stale_chunk}",
@@ -804,6 +936,52 @@ async def key_derivative_scrubs(
             {**ident, "s": session_id, "live": live_link_inputs},
         ),
     ]
+
+
+def derived_fact_scrub(key: IdentityKey, sha: str) -> Scrub:
+    """The purge of the derived facts stated beside the redacted text on `key`: the rows
+    of `loom.derived_facts` at the key stamped with `sha`, the redacted version's content
+    hash, under whichever memory of the key and whichever version they were stated, and
+    those stamped with none, as a build that does not name the column stores them. A fact
+    stated beside any other text of the key stays, the live head's among them. A `sha`
+    that is not a real content hash (`is_content_hash`) names no text: it is not bound,
+    and only the facts stamped with none go. The table sorts by (org, namespace, subject,
+    predicate, category), so the count and the delete each read every row of the
+    namespace in the columns they name; the delete is sent only when the count finds a
+    fact (`run_scrubs`)."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    stated = "content_sha256 = ''"
+    params = {
+        "org": org,
+        "ns": namespace,
+        "a": agent,
+        "u": user_id,
+        "s": session_id,
+        "k": memory_key,
+    }
+    if is_content_hash(sha):
+        stated = "content_sha256 IN ('', {sha:String})"
+        params["sha"] = sha
+    return Scrub(
+        "loom.derived_facts",
+        _FACTS_PURGE,
+        "org = {org:String} AND namespace = {ns:String} AND agent = {a:String} "
+        "AND user_id = {u:String} AND session_id = {s:String} AND memory_key = {k:String} "
+        f"AND {stated}",
+        params,
+    )
+
+
+async def purge_derived_facts(key: IdentityKey, sha: str, *, ch: _CHClient | None = None) -> int:
+    """Delete the derived facts stated beside the text of content hash `sha` on `key` and
+    those of the key stored with no hash (`derived_fact_scrub`); returns how many the
+    count found. The count, which decides whether the delete runs, reads sequentially, as
+    `delete_code_answers_by_key` does. It finds the facts the table holds on the replica
+    it reads: `write_derived_facts` does not wait for its rows to reach the table, and a
+    repeat of the redaction deletes a fact stored later."""
+    with sequential_reads():
+        counts = await run_scrubs([derived_fact_scrub(key, sha)], apply=True, ch=ch)
+    return counts["loom.derived_facts"]
 
 
 class SharedCopy(NamedTuple):
@@ -941,9 +1119,11 @@ async def redacted_since(after: datetime, *, ch: _CHClient | None = None) -> lis
 
 
 __all__ = [
+    "CHUNKS_PURGE",
     "REDACTED_VALUE",
     "Scrub",
     "SharedCopy",
+    "derived_fact_scrub",
     "key_derivative_scrubs",
     "key_versions",
     "kind_record_scrubs",
@@ -951,6 +1131,7 @@ __all__ = [
     "purge_kind_records",
     "set_chunk_count",
     "profile_keys_built_from",
+    "purge_derived_facts",
     "redact_versions",
     "redacted_since",
     "run_scrubs",

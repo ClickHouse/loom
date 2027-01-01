@@ -9,12 +9,15 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+import server.memory.store as memory_repo
 from server.core.errors import PreconditionFailedError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryTouchInput
 from server.memory.app import handlers as mem_handlers
 from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
+from server.memory.domain import protection
+from server.memory.store import protection_gate
 from server.memory.store.rows import build_memory_version_row, identity_key
 from tests.unit.test_memory_write_path_mirror import _mk_row
 
@@ -236,6 +239,36 @@ async def test_many_keys_with_a_new_ttl(stubs: dict[str, Any]) -> None:
     )
     assert out.touched_count == 2 and out.expires_at is not None
     assert {r.expires_at for r in out.results} == {out.expires_at}
+
+
+@pytest.mark.asyncio
+async def test_many_keys_leave_the_one_held_under_its_other_name_and_touch_a_proposal(
+    stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both keys hold a protected memory under the other name. A proposal serves nothing, so
+    it takes no memory's place, whatever else the batch holds."""
+    rows, ch, commit = stubs["rows"], stubs["ch"], memory_repo.insert_versions_over_heads
+    rows["b"] = rows["b"].model_copy(update={"status": "proposed"})
+    ch.heads = {identity_key(row): row for row in rows.values()}
+    protected = rows["a"].model_copy(update={"pinned": True, "version": rows["a"].version + 1})
+
+    async def beside(keys: list[Any], **_: Any) -> dict[Any, Any]:
+        return {k: protected for k in keys if k[5] in ("a", "b")}
+
+    async def refuses_a(new: list[dict[str, Any]], read: list[Any], **kw: Any) -> Any:
+        if any(r["memory_key"] == "a" for r in new):
+            raise protection.refusal(protected, "pin", "text")
+        return await commit(new, read, **kw)
+
+    monkeypatch.setattr(protection_gate, "memory_rows_by_identity_keys", beside)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", refuses_a)
+    out = await mem_handlers.handle_memory_touch(
+        MemoryTouchInput(
+            org="o", namespace="n", agent="a", memory_keys=["a", "b", "c"], ttl_seconds=60
+        )
+    )
+    assert [r.memory_key for r in out.results if r.touched] == ["b", "c"]
+    assert out.skipped_protected == ["a"]
 
 
 def test_arguments_name_exactly_one_target_and_one_expiry() -> None:

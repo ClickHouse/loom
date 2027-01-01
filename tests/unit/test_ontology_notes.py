@@ -345,6 +345,14 @@ def test_the_accepted_types_resolve_by_canonical_entity() -> None:
     assert out.notes == []
 
 
+def test_two_spellings_of_one_entity_type_it_once_by_the_first() -> None:
+    """One row votes once for an entity: of two spellings, the first by spelling types it."""
+    out = ontology_notes.for_write(
+        SNAP, relations=[], given={"pg": "service", "PG": "team"}, entities=["pg", "PG"]
+    )
+    assert out.types == {"pg": "team"}
+
+
 def test_an_end_of_another_type_than_the_verb_expects_is_noted() -> None:
     (note,) = _write(
         [("platform_team", "depends_on", "billing api")],

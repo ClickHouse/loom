@@ -4,7 +4,6 @@ idempotent, so a row that already holds canonical text keeps it."""
 
 from __future__ import annotations
 
-import subprocess
 import sys
 from typing import Any
 
@@ -19,7 +18,8 @@ from server.memory.domain.graph_quality import (
     entity_spelling,
     entity_spellings,
 )
-from server.memory.workers.entity_extractor import _parse_entities
+from server.memory.workers.entity_extractor import Named, _parse_entities
+from tests._inner_run import run_inner
 
 
 @pytest.mark.parametrize(
@@ -51,10 +51,9 @@ def test_canonical_entities_fold_surface_forms_once_in_order() -> None:
 
 
 def test_the_extractor_reply_is_canonical() -> None:
-    assert _parse_entities('["API Responses", "api response", "Kafka"]') == [
-        "api response",
-        "kafka",
-    ]
+    assert _parse_entities('["API Responses", "api response", "Kafka"]') == Named(
+        ["api response", "kafka"], {}
+    )
 
 
 @pytest.mark.parametrize(
@@ -288,9 +287,7 @@ def test_the_lexicon_is_read_on_first_use_not_at_import() -> None:
         "g.canonical_entities(['Kafka topics', 'Tomas']); seen.append(reads())\n"
         "print(*seen, g._lexicon.cache_info().misses)\n"
     )
-    result = subprocess.run(
-        [sys.executable, "-c", program], text=True, capture_output=True, timeout=60, check=False
-    )
+    result = run_inner([sys.executable, "-c", program])
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.split() == ["0", "0", "1", "1"]
 

@@ -22,8 +22,9 @@ cases/               one module per plane; each exposes cases() -> list[Case]
                      fetches, memory store readers/finders/worker scans, deep evidence
   code.py            CodeRepo: search legs, edges, PR readers, point readers
   erasure.py         every saga step (namespace / list / user, lightweight /
-                     rewrite), census, exports, ledger reads, a person's entity
-                     rows (the plan's reads, the step's deletes and counts)
+                     rewrite), census, exports, ledger reads, the entry list's
+                     reads, a person's entity rows (the plan's reads, the step's
+                     deletes and counts)
   planes.py          handlers through their Input models (`filled` axis fills every
                      optional field with a typed dummy) + the plane repositories
   knowledge_sources.py
@@ -38,7 +39,8 @@ cases/               one module per plane; each exposes cases() -> list[Case]
                      readers, and the projections of a tracker binding on Loom's store
   auth.py            server/auth/: grant and revocation reads, the sign-in state's
                      compare-and-set, the JIT registry reads, SCIM reads, the
-                     namespace label state reads
+                     namespace label state reads, the refresh grant read, the
+                     pages of `loom cell scim`'s provisioning census
   labels.py          the memory read cases again under a label scope that leaves rows
                      out (a lapsed removal not held, an unread removal summary)
 shapes.txt           committed shape list: <shape12>\t<200-char head, literals masked>

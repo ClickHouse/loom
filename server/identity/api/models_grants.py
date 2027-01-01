@@ -36,13 +36,34 @@ GrantReason = Annotated[str, Field(max_length=GRANT_REASON_MAX), AfterValidator(
 # The feeding sources a public grant's dry run lists, at most.
 # not a setting: a reply page bound
 FEEDING_SOURCES_MAX: Final = 200
+# The acknowledged sources a grant's renewal lists, at most.
+# not a setting: a reply page bound
+RENEWALS_MAX: Final = 200
+
+_DRY_RUN = (
+    "Grant nothing and answer what the call would do. For a grant to `public`, `preview` "
+    "names what it would open. For any other subject, `renewal` lists the sources read "
+    "by every reader of the collection whose acknowledged reader count the grant would "
+    "exceed, and its preview_sha256 renews them with the grant."
+)
+_PREVIEW = (
+    "The preview_sha256 of the caller's own dry run. For `public`, within the last 24 "
+    "hours, it grants once the collection's grants, label settings and lapsing removals "
+    "are still what that dry run saw. For any other subject, it renews the "
+    "acknowledgement of each source `renewal` listed at the count the grant leaves, and "
+    "grants; a call whose list is not empty is refused without it (409 "
+    "acknowledgement_stale) and with another hash (409 preview_changed)."
+)
 
 
 class GrantsCreateInput(BaseModel):
     org: str
     namespace: str
     # A login handle, an email (it admits an account once that email is verified: an SSO
-    # account's or a linked one's), or a service-account `sub` claim.
+    # account's or a linked one's), a service-account `sub` claim, or `platform:<subject>`
+    # for an operator of the deployment: a platform grant, which an org admin gives on its
+    # own token, at viewer or writer, on a namespace that is neither restricted nor a
+    # collection, with `expires_at` at most 30 days out and a `reason`.
     subject: str
     # `viewer`, `writer` or `admin`; a code namespace takes only `viewer` (reader) and
     # `admin` (maintainer).
@@ -67,15 +88,46 @@ class GrantsCreateInput(BaseModel):
     # Why the grant is given, shown in grants.list: at most 500 characters, no NUL; empty
     # over a live grant, it keeps that grant's (not with `replace`).
     reason: GrantReason = ""
-    # For the subject `public`: answer what the grant would open (`preview`) and grant
-    # nothing. A grant to `public` sent without `preview_sha256` answers the same. Any
-    # other subject refuses it, 422 `nothing_to_preview`.
-    dry_run: bool = False
-    # For the subject `public`: the `preview.preview_sha256` of the caller's own dry run
-    # within the last 24 hours, which grants once the collection's grants, label settings
-    # and lapsing removals are still what that dry run saw. Any other subject refuses it,
-    # 422 `nothing_to_preview`.
-    preview_sha256: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
+    dry_run: bool = Field(default=False, description=_DRY_RUN)
+    # The audit rows hold a public grant's hash only keyed (`public_previews.keyed`), so
+    # the call's ledger row keeps nothing of it, nor of an argument the input does not
+    # declare, where it could be sent under another name.
+    preview_sha256: Annotated[str, LEDGER_HIDDEN] = Field(
+        default="", pattern=r"^([0-9a-f]{64})?$", description=_PREVIEW
+    )
+
+
+class AckRenewal(BaseModel):
+    """A source read by every reader of its collection whose acknowledged reader count a
+    grant exceeds. A renewal acknowledges the new count, so it names no exposure: a root's
+    title is the upstream's content, which a grant answer never carries."""
+
+    namespace: str
+    name: str
+    # The reader count the acknowledgement holds.
+    reader_count: int
+    # The reader count with the grant.
+    reader_count_after: int
+
+
+class GrantRenewalPreview(BaseModel):
+    """What a grant's dry run would renew: send `preview_sha256` back to renew and grant."""
+
+    renewals: list[AckRenewal] = Field(default_factory=list, max_length=RENEWALS_MAX)
+    # True when more sources than the 200 listed need a renewal.
+    renewals_truncated: bool = False
+    # '' when `renewals` is empty: the call needs none.
+    preview_sha256: str = ""
+
+
+class RenewalAnswer(BaseModel):
+    """The renewal fields a grant, an invitation's grant and an approval answer."""
+
+    # A dry run: what the call would renew; None on a write.
+    renewal: GrantRenewalPreview | None = None
+    # A confirm: the sources it renewed, at most 200.
+    renewed: list[AckRenewal] = Field(default_factory=list, max_length=RENEWALS_MAX)
+    renewed_truncated: bool = False
 
 
 class WithheldTarget(BaseModel):
@@ -173,7 +225,7 @@ class PublicGrantPreview(PublicGrantCounts):
     preview_sha256: str
 
 
-class GrantsCreateOutput(BaseModel):
+class GrantsCreateOutput(RenewalAnswer):
     org: str
     namespace: str
     # The subject as the request spelled it (the row is stored under the login handle
@@ -364,9 +416,15 @@ class GrantsApproveInput(BaseModel):
     # Approve with a different role than was asked for
     # (a maintainer request answered as reader). None = as asked.
     role: GrantRoleStr | None = None
+    dry_run: bool = Field(default=False, description="Decide nothing. " + _DRY_RUN)
+    preview_sha256: str = Field(
+        default="",
+        pattern=r"^([0-9a-f]{64})?$",
+        description="With `approve`: " + _PREVIEW[0].lower() + _PREVIEW[1:],
+    )
 
 
-class GrantsApproveOutput(BaseModel):
+class GrantsApproveOutput(RenewalAnswer):
     # The subject as the request spelled it.
     subject: str
     namespace: str
@@ -375,7 +433,7 @@ class GrantsApproveOutput(BaseModel):
     # The role approved (for `reject`, the role the request would have had); None when
     # no grant row existed for the subject.
     role: GrantRoleStr | None = None
-    # When the decision was written (UTC).
+    # When the decision was written (UTC); on a dry run, now.
     decided_at: datetime
 
 
@@ -431,9 +489,15 @@ class GrantsInviteInput(BaseModel):
     expires_at: GrantExpiry = None
     # Why a grant made at once is given, as grants.create takes it; refused with a link.
     reason: GrantReason = ""
+    dry_run: bool = Field(default=False, description="Invite and email nothing. " + _DRY_RUN)
+    preview_sha256: str = Field(
+        default="",
+        pattern=r"^([0-9a-f]{64})?$",
+        description="For a grant made at once: " + _PREVIEW[0].lower() + _PREVIEW[1:],
+    )
 
 
-class GrantsInviteOutput(BaseModel):
+class GrantsInviteOutput(RenewalAnswer):
     # "granted": the grant is written under `subject`; "invited": no account holds the
     # email, and `link_path` opens the invitation.
     outcome: Literal["granted", "invited"]
@@ -454,10 +518,15 @@ class GrantsInviteOutput(BaseModel):
     # made; on "granted", when the grant ends, None when it never ends.
     expires_at: datetime | None = None
     # True when the mail server took an email to `to`: the link, on "invited", or a notice
-    # of the grant, on "granted" by a verified email. False when no one in the org holds the
-    # address, the request has no token, the server sends no mail, a mail limit was reached
-    # or the send failed.
+    # of the grant, on "granted" by a verified email. False when the request has no token,
+    # the server sends no mail, the link signs nobody up (`signs_up`) and no account of the
+    # org signs in with the address, a mail limit was reached or the send failed.
     emailed: bool = False
+    # On "invited": whether someone with no account can sign up through the link, as its
+    # maker and the settings stand now: the maker is an org admin of the org, or self-signup
+    # makes accounts there. Otherwise only an account accepts it. A dry run leaves it False,
+    # as it leaves the link's other fields empty.
+    signs_up: bool = False
 
 
 class GrantsListInvitesInput(BaseModel):

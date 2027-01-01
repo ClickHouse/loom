@@ -16,6 +16,7 @@
  */
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -35,15 +36,24 @@ import { humanizeError } from "../lib/errorWords";
 import { tierRefusal } from "../lib/environmentTiers";
 import { NotAppliedError, notApplied } from "../lib/notApplied";
 import { canCallOwnConnections } from "../lib/ownConnections";
+import {
+  DUPLICATE_REASON_CHARS,
+  DUPLICATE_REASON_HINT,
+  DUPLICATE_REASON_LABEL,
+  type KnowledgeSourceWarning,
+  registeredWarnings,
+} from "../lib/sourceCovering";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { useReadableRepos } from "../lib/readableRepos";
+import { AcknowledgementPanel } from "./AcknowledgementPanel";
 import { useSourceAccount } from "./SourceAccountField";
-import { DatabaseRefusal, SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
+import { SourceRegistrationFields } from "./SourceRegistrationFields";
+import { DatabaseRefusal } from "./sourceKinds/notion";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { RecordingAttestation, SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { SlackPrivateChannels, useClassification } from "./SlackPrivateChannels";
-import { PRIVATE_TEAMS_ATTESTED_ID } from "./LinearTeamOptions";
+import { PRIVATE_TEAMS_ATTESTED_ID } from "./sourceKinds/linear";
 import { FIRST_ASK, RemovalAskFields } from "./RemovalAskFields";
 import { SourceChecklist } from "./SourceChecklist";
 import {
@@ -54,6 +64,10 @@ import {
   acceptAbsentRequested,
   acceptAbsentTitle,
   accessRuleWords,
+  PATH_POLICY,
+  pathWord,
+  type PathOffer,
+  type SourceExposure,
   actorScope,
   ASSIGN_WORDS,
   CHANNEL_SHORT,
@@ -64,6 +78,7 @@ import {
   copiesWords,
   databaseNotDataSource,
   emptyAssignmentDraft,
+  customerRequestsForm,
   emptySourceForm,
   formFollowStore,
   githubFormChange,
@@ -94,7 +109,7 @@ import {
   noticeFormChange,
   recordingAbout,
   recordingRefusal,
-  SOURCE_ADD_LABELS,
+  SOURCE_FIELD_LABELS,
   SOURCE_FIELD_THEN,
   STORE_WORDS,
   slackRefusalLines,
@@ -119,18 +134,29 @@ import {
   type PendingChange,
   type PlaceNoun,
   type RemovalAsk,
+  type SetField,
   type SourceForm,
   type WorkerKind,
 } from "../lib/knowledgeSources";
+import { miningAppliedLine, miningDefault } from "../lib/decisionMining";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
 import { Loading } from "../components/ui/Loading";
+import type { ModalProps } from "../components/ui/Modal";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 
 // The form of a worker subject's connection, fetched when that account is chosen.
 const AssignedSourceCreate = lazy(() =>
   import("./AssignedSourceEdit").then((m) => ({ default: m.AssignedSourceCreate })),
 );
+
+/** Why Check waits on a tracker form with customer requests: only a restricted place reads
+ *  them, and this one is not read as restricted yet. */
+export const requestsWait = (noun: PlaceNoun) =>
+  `Customer requests are read on a restricted ${noun} only: Check waits until this ${noun} is read as restricted.`;
+/** Why Check waits on such a form once reading the place failed, before the read's error. */
+export const requestsUnread = (noun: PlaceNoun) =>
+  `Customer requests are read on a restricted ${noun} only, and this ${noun} could not be read.`;
 
 interface DialogProps {
   open: boolean;
@@ -273,6 +299,9 @@ function SlackCheck({ result }: { result: KnowledgeSourceCheckResult }) {
   );
 }
 
+/** Who reads, before the first Check. */
+export const WHO_READS_BEFORE_CHECK = "Press Check to see who can read this source.";
+
 /** A kind as the form's Kind choice names it. */
 function kindChoice(kind: SourceForm["kind"]): string {
   return KIND_OPTIONS.find((o) => o.value === kind)?.label ?? kind;
@@ -323,12 +352,15 @@ type AddSourceProps = DialogProps & {
   /** `to`: with a `destination`, where the source was added. `shared`: the stored source's
    *  answer says everyone who can see that place reads the copies. `complete`: false when
    *  the server stored the source without a field the form sent, which the dialog says,
-   *  so the caller shows no success. */
+   *  so the caller shows no success. `mining`: the line for the mining switch the server
+   *  chose by default (`miningAppliedLine`), a slack add's from its check, whose switch the
+   *  add sends; "" when the form sent one other than the default or none was taken. */
   onAdded: (
     name: string,
     to: { namespace: string; title: string } | undefined,
     shared: boolean,
     complete: boolean,
+    mining: string,
   ) => void;
   /** A source was assigned to a worker subject. `answered`: the server answered the save;
    *  false when its answer was lost, so the source may or may not be stored. */
@@ -346,6 +378,16 @@ type AddSourceProps = DialogProps & {
    *  keep its private teams for each team's members. With a `destination`, the answer of the
    *  list of the place picked. */
   linearPrivateTeamMembers?: boolean;
+  /** The form the dialog opens with, in place of an empty one. */
+  seed?: SourceForm;
+  /** Opened over another dialog. */
+  layer?: ModalProps["layer"];
+  /** Opens a second Add a source with this form, for the customer requests of a tracker
+   *  source that the place picked does not read; absent where none can be opened. */
+  onRouteCustomerRequests?: (form: SourceForm) => void;
+  /** Opens the Library's upload for mail exported as files, from a mail source's form;
+   *  absent where the page has none. */
+  onUploadMail?: () => void;
 };
 
 export function AddSourceDialog(props: AddSourceProps) {
@@ -369,6 +411,10 @@ function SourceRegistration({
   slackPrivateChannels = false,
   slackPrivateChannelMembers = false,
   linearPrivateTeamMembers = false,
+  seed,
+  layer,
+  onRouteCustomerRequests,
+  onUploadMail,
 }: AddSourceProps) {
   const allowShared = destination ? destination.admin : fixedShared;
   const noun = destination?.noun ?? openedNoun;
@@ -382,6 +428,7 @@ function SourceRegistration({
   const previewRequest = useRef<AbortController | null>(null);
   useEffect(() => () => previewRequest.current?.abort(), []);
   const [form, setForm] = useState<SourceForm>(() => {
+    if (seed) return seed;
     const f = emptySourceForm();
     return !allowShared || (whoami?.org === org && canCallOwnConnections(whoami))
       ? { ...f, credentialMode: "connected", inputMode: "links" }
@@ -421,10 +468,27 @@ function SourceRegistration({
     /** A slack source: the notice to post and its channels as probed. */
     notice: string;
     channels: KnowledgeSourceChannel[];
+    /** The mining switch the check took by default, which the notice names, and its line;
+     *  null when the form sent one other than the default, or none was taken. */
+    mining: boolean | null;
+    miningLine: string;
     /** A source with media: what transcribing it would take, or that it could not be read. */
     transcription: KnowledgeSourceTranscription | null;
     transcriptionUnread: boolean;
+    /** Another registration of the same upstream already exists in the org. */
+    warnings: KnowledgeSourceWarning[];
+    /** The Who reads offers; null where the source takes none. */
+    paths: PathOffer[] | null;
+    /** What the source exposes, its readers and the hash that acknowledges both; null,
+     *  null and "" when no offer, and with none the source, needs it. */
+    exposure: SourceExposure | null;
+    readerCount: number | null;
+    ackHash: string;
+    /** The `access` the check's body carried: `namespace` when it carried none. */
+    access: string;
   } | null>(null);
+  // The acknowledgement box, ticked for the check it is held with: a new check clears it.
+  const [ackedFor, setAckedFor] = useState<object | null>(null);
   // A refused slack check or add, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
   // A refused github check or add: the checklist's lines it reached.
@@ -477,6 +541,8 @@ function SourceRegistration({
         ...f,
         [key]: value,
         ...(switched ? CLEARED_CREDENTIAL : {}),
+        // The Who reads pick is one of the check's offers for this kind and account.
+        ...(switched ? { access: "" } : {}),
         ...(key === "kind" && sharedOnlyKind(String(value)) ? { credentialMode: "shared" as const } : {}),
       };
       return githubFormChange(f, noticeFormChange(f, next));
@@ -499,6 +565,7 @@ function SourceRegistration({
       kind: sharedOnlyKind(f.kind) ? emptySourceForm().kind : f.kind,
       credentialMode: "connected",
       ...CLEARED_CREDENTIAL,
+      access: "",
       membersNotified: false,
     }));
     setError(saveSaid);
@@ -554,29 +621,53 @@ function SourceRegistration({
   // The check answered for the form, account and destination as they are now.
   const answered =
     checked !== null && checked.fingerprint === fingerprint && accountReady && previewReady && destinationReady;
-  const rule = accessRuleWords(checked?.rule, noun);
-  // Add also needs the answer to state who reads the copies, in a policy this dashboard words.
-  const passed = answered && rule.stated;
+  // The Who reads pick among the check's offers, and whether it, or with no offers the
+  // source itself, needs the acknowledgement panel.
+  const offers = checked?.paths ?? null;
+  const pick = offers?.find((o) => o.access === form.access) ?? null;
+  const panel = checked !== null && (offers ? pick?.needs_ack === true : checked.ackHash !== "");
+  const acked = ackedFor !== null && ackedFor === checked;
+  // The rule lines word the pick: the answer's own when the check sent it, else that rule
+  // with the pick's policy and no limits, which only narrow who reads.
+  const pickedPolicy = checked && form.access && form.access !== checked.access ? PATH_POLICY[form.access] : "";
+  const rule = accessRuleWords(
+    pickedPolicy && checked?.rule ? { ...checked.rule, reader_policy: pickedPolicy, limits: [] } : checked?.rule,
+    noun,
+  );
+  // Add also needs the answer to state who reads the copies, in a policy this dashboard
+  // words, a pick among its offers, and the acknowledgement a pick that needs it takes.
+  const passed = answered && rule.stated && (!offers || pick !== null) && (!panel || acked);
   // A slack source also needs the person's statement that each channel's members were
   // told, given for the notice this check answered; one that follows channels by name and
   // names none needs none, as nothing of a followed channel is read before its notice is
   // confirmed.
   const slack = form.kind === "slack";
   const followOnly = slackFollowOnly(form);
-  // Private channels: offered on a fixed place the deployment allows them on, once
-  // `namespace.get` answers it restricted; namespace access also needs the audience statement.
-  // A tracker source of teams reads customer requests on a restricted place alone.
-  const classification = useClassification(
+  // Private channels: offered on a place the deployment allows them on, the one picked or
+  // the one fixed, once `namespace.get` answers it restricted; namespace access also needs
+  // the audience statement. A tracker source of teams reads customer requests on a
+  // restricted place alone.
+  const {
+    classification,
+    error: classificationError,
+    retry: readClassification,
+  } = useClassification(
     org,
     namespace,
-    !destination && form.credentialMode === "shared" && ((slackPrivateChannels && slack) || linearTeams(form)),
+    namespace !== "" && form.credentialMode === "shared" && ((slackPrivateChannels && slack) || linearTeams(form)),
+    noun,
   );
   const privateOffered = slack && classification === "restricted";
   const restricted = classification === "restricted";
+  // A place read as standard drops customer requests. While the place is unread, or its
+  // read failed, they stay out of sight and Check waits: none is sent where none is shown.
+  // A failed read says why, with Retry.
+  const standard = classification === "standard";
   useEffect(() => {
-    if (!restricted && form.linearInclude.includes("customer_requests"))
+    if (standard && form.linearInclude.includes("customer_requests"))
       setForm((f) => ({ ...f, linearInclude: f.linearInclude.filter((d) => d !== "customer_requests") }));
-  }, [restricted, form.linearInclude]);
+  }, [standard, form.linearInclude]);
+  const requestsUnplaced = linearTeams(form) && form.linearInclude.includes("customer_requests") && !restricted;
   useEffect(() => {
     if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
       setForm((f) => noticeFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
@@ -618,7 +709,8 @@ function SourceRegistration({
     // An add reads every account but the connected one as a shared credential: nothing of
     // a worker subject's connection is sent as one.
     if (worker) return;
-    if (!current() || running.current || problems.length || !accountReady || !destinationReady) return;
+    if (!current() || running.current || problems.length || !accountReady || !destinationReady || requestsUnplaced)
+      return;
     if (!dryRun && (!passed || !attested || !privateOk)) return;
     running.current = true;
     setBusy(dryRun ? "check" : "add");
@@ -671,31 +763,54 @@ function SourceRegistration({
           return;
         }
       }
+      // A slack add sends the switch its notice names, the default the check took: a
+      // replica that defaults otherwise then stores the one the members were told of. One
+      // that follows channels alone posts no notice before each channel waits.
+      const carried = !dryRun && slack && !followOnly && checked?.mining != null ? checked : null;
+      const sent: SourceForm = carried ? { ...form, mineDecisions: carried.mining ? "on" : "off" } : form;
       // Sent from here: until it answers, whether this pick holds a source is not known.
       if (!dryRun && destination) destination.adding.current = namespace;
-      const out = await addKnowledgeSource({ org, namespace }, form, dryRun);
+      const ack = !dryRun && panel && acked && checked ? checked.ackHash : undefined;
+      const out = await addKnowledgeSource({ org, namespace }, sent, dryRun, ack);
       if (!current()) return;
       if (out.tier_check) setDeploymentTier(out.tier_check.deployment_tier);
       if (dryRun && currentFingerprint.current !== fingerprint) {
         setDropped(true);
         return;
       }
-      if (dryRun)
+      if (dryRun) {
+        // A recording source's Who reads is its audience, chosen in the form: an older
+        // server's offers for it are not a second choice.
+        const paths = out.paths?.length && form.kind !== "recording" ? out.paths : null;
         setChecked({
           fingerprint,
           probe: out.probe,
           rule: out.access_rule ?? null,
           notice: out.notice ?? "",
           channels: out.channels ?? out.probe.channels ?? [],
+          mining: miningDefault(out),
+          miningLine: miningAppliedLine(out),
           transcription: out.transcription ?? null,
           transcriptionUnread: out.transcription_unread ?? false,
+          warnings: registeredWarnings(out.warnings),
+          paths,
+          exposure: out.exposure ?? null,
+          readerCount: out.reader_count ?? null,
+          ackHash: out.ack_hash ?? "",
+          access: form.access && form.access !== "namespace" ? form.access : "namespace",
         });
-      else {
+        // A lone offer is picked; a pick the offers no longer hold is cleared.
+        setForm((f) => {
+          const access =
+            paths?.length === 1 ? paths[0].access : paths?.some((o) => o.access === f.access) ? f.access : "";
+          return access === f.access ? f : { ...f, access };
+        });
+      } else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
         // A server a release behind adds the source without the fields it does not read.
-        const missed = notApplied(out, sourceAddSent(form));
+        const missed = notApplied(out, [...sourceAddSent(sent), ...(ack ? ["collection_wide_ack"] : [])]);
         const to = destination ? { namespace, title: destination.title } : undefined;
-        onAdded(out.name, to, shared, missed.length === 0);
+        onAdded(out.name, to, shared, missed.length === 0, carried?.miningLine ?? miningAppliedLine(out));
         // It also drops `retention.follow_store` without naming it (the key is nested): the
         // reloaded source says whether it follows Zoom's deletions.
         if (!missed.includes("retention") && formFollowStore(form)) void followStoreRead(out.name);
@@ -704,9 +819,11 @@ function SourceRegistration({
           // asked to delete or keep private: a failure, not a warning.
           setAddedWithout(
             new NotAppliedError("knowledge.source.add", missed, {
-              governance: missed.includes("retention") || missed.includes("recording_links"),
+              // A source stored wider than asked is a failure too.
+              governance:
+                missed.includes("retention") || missed.includes("recording_links") || missed.includes("access"),
               stored: "Added",
-              labels: SOURCE_ADD_LABELS,
+              labels: SOURCE_FIELD_LABELS,
               then: SOURCE_FIELD_THEN,
             }),
           );
@@ -722,14 +839,14 @@ function SourceRegistration({
       }
       // A refused add preserves the draft; it never switches account or content.
       if (dryRun) setChecked(null);
-      const lines = slack ? slackRefusalLines(e) : null;
+      const channelLines = slack ? slackRefusalLines(e) : null;
       const pasted = notionWorkspace(form) ? databaseNotDataSource(e) : null;
       const said = form.kind === "recording" ? recordingRefusal(e, form) : null;
       // A tier that differs from the deployment's: the alert names both tiers, and the
       // override reason field, or the line for a person who is no admin, shows.
       const tiers = tierRefusal(e);
       if (tiers) setDeploymentTier(tiers.deploymentTier);
-      if (lines) setRefusal(lines);
+      if (channelLines) setRefusal(channelLines);
       else if (pasted) setDatabase(pasted);
       else setError(tiers?.text ?? said ?? humanizeError(e));
       if (github) setRefusedChecks(checkLines(e));
@@ -747,6 +864,7 @@ function SourceRegistration({
       <DialogFrame
         open={open}
         onOpenChange={onOpenChange}
+        layer={layer}
         width={560}
         title={title}
         footer={<CancelButton label="Close" />}
@@ -765,6 +883,7 @@ function SourceRegistration({
       <DialogFrame
         open={open}
         onOpenChange={onOpenChange}
+        layer={layer}
         width={560}
         title="Add a document source"
         footer={<CancelButton label="Close" />}
@@ -780,6 +899,7 @@ function SourceRegistration({
         // A pending Add or Save cannot be dismissed: its answer reports the stored source.
         if (v || (busy !== "add" && assigning !== "saving")) onOpenChange(v);
       }}
+      layer={layer}
       width={560}
       title={title}
       description={
@@ -807,7 +927,9 @@ function SourceRegistration({
                 type="secondary"
                 htmlType="button"
                 loading={busy === "check"}
-                disabled={busy !== null || problems.length > 0 || !accountReady || !destinationReady}
+                disabled={
+                  busy !== null || problems.length > 0 || !accountReady || !destinationReady || requestsUnplaced
+                }
                 onClick={() => void run(true)}
               >
                 Check
@@ -840,13 +962,14 @@ function SourceRegistration({
         repos={repos}
         restricted={restricted}
         teamMembers={linearPrivateTeamMembers}
+        onRouteCustomerRequests={onRouteCustomerRequests && (() => onRouteCustomerRequests(customerRequestsForm(form)))}
         deploymentTier={deploymentTier}
         slackPrivate={
           <SlackPrivateChannels
             form={form}
             set={set}
             namespace={namespace}
-            title={label}
+            title={destination?.title ?? label}
             classification={classification}
             members={slackPrivateChannelMembers}
           />
@@ -868,6 +991,7 @@ function SourceRegistration({
             footer={assignFooter}
             onAssigned={onAssigned}
             onOpenChange={onOpenChange}
+            onUploadMail={onUploadMail}
           />
         </Suspense>
       )}
@@ -887,6 +1011,20 @@ function SourceRegistration({
           Pick where the copies go.
         </p>
       )}
+      {requestsUnplaced &&
+        (!destination || picked !== null) &&
+        (classificationError === null ? (
+          <p className="text-xs text-text-muted" role="status">
+            {requestsWait(noun)}
+          </p>
+        ) : (
+          <div className="flex flex-wrap items-center gap-x-2 text-xs text-text-muted">
+            <p role="status">{`${requestsUnread(noun)} ${classificationError}`}</p>
+            <Button type="empty" htmlType="button" onClick={readClassification}>
+              Retry
+            </Button>
+          </div>
+        ))}
       {problems.length > 0 && problemsShown && (
         <ul
           className="text-xs text-text-muted list-disc pl-5"
@@ -930,7 +1068,55 @@ function SourceRegistration({
           <TranscriptionProjection transcription={checked.transcription} unread={checked.transcriptionUnread} />
         </ProbeResult>
       )}
-      {!worker && lines && <SourceChecklist lines={lines} />}
+      {/* Who reads: before a check, what it will offer; after one, its offers. A recording
+          source chooses it in its fields. */}
+      {!worker && form.credentialMode === "shared" && form.kind !== "recording" && !(checked && answered) && (
+        <p>{WHO_READS_BEFORE_CHECK}</p>
+      )}
+      {!worker && checked && answered && offers && (
+        <ChoiceGroup
+          label="Who reads"
+          value={form.access}
+          onChange={(access) => setForm((f) => ({ ...f, access }))}
+          options={offers.map((o) => ({ value: o.access, label: pathWord(o) }))}
+        />
+      )}
+      {!worker && checked && answered && panel && (
+        <AcknowledgementPanel
+          exposure={checked.exposure}
+          readerCount={checked.readerCount}
+          noun={noun}
+          checked={acked}
+          onChange={(v) => setAckedFor(v ? checked : null)}
+          kind={form.kind}
+        />
+      )}
+      {/* Another source already reads this upstream: the add goes ahead, with a reason. */}
+      {!worker && checked && answered && checked.warnings.length > 0 && (
+        <div className="space-y-2">
+          {checked.warnings.map((w) => (
+            <Alert key={w.message} state="warning" text={w.message} />
+          ))}
+          {!connected && (
+            <div>
+              <TextField
+                id="ksrc-duplicate-reason"
+                label={DUPLICATE_REASON_LABEL}
+                value={form.duplicateReason}
+                maxLength={DUPLICATE_REASON_CHARS}
+                disabled={busy !== null}
+                onChange={(v) => set("duplicateReason", v)}
+                aria-describedby="ksrc-duplicate-reason-help"
+              />
+              <p id="ksrc-duplicate-reason-help" className="mt-1 text-xs text-text-muted">
+                {DUPLICATE_REASON_HINT}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+      {/* A refused add's checklist replaces the one of the check before it. */}
+      {!worker && <SourceChecklist lines={refusedChecks ?? lines} />}
       {/* The statement a github source's private repositories need, for this check's. */}
       {!worker && privateAsked && checked && (
         <Checkbox
@@ -998,7 +1184,6 @@ function SourceRegistration({
           }}
         />
       )}
-      {refusedChecks && <SourceChecklist lines={refusedChecks} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
@@ -1058,7 +1243,7 @@ export function CheckSourceDialog({
         ))}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}
       {/* A github source's checklist, reached or refused. */}
-      {lines && <SourceChecklist lines={lines} />}
+      <SourceChecklist lines={lines} />
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
@@ -1080,12 +1265,15 @@ export function SyncNowDialog({
   name,
   worker = null,
   onRequested,
+  layer,
 }: DialogProps & {
   name: string;
   /** The kind of a worker source: a worker subject syncs an assigned one, and a source
    *  worker's registration has no listing, so the server ignores `full` for it. */
   worker?: WorkerKind | null;
   onRequested: () => void;
+  /** `confirm` where it opens over the source's details. */
+  layer?: ModalProps["layer"];
 }) {
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1110,6 +1298,7 @@ export function SyncNowDialog({
     <DialogFrame
       open={open}
       onOpenChange={onOpenChange}
+      layer={layer}
       width={460}
       title={`Sync ${name} now`}
       // A registration's request waits for its turn in the pass and moves it ahead of no other.
@@ -1273,6 +1462,10 @@ export function RotateSourceDialog({
   );
 }
 
+/** What retiring a rolling source does: its terms keep no copy once it is removed. */
+export const ROLLING_RETIRE_DESCRIPTION =
+  "Loom stops pulling from the source, clears any credential it stored and deletes every copy it wrote for good: its terms keep no copy once it is removed. This cannot be undone.";
+
 export function RetireSourceDialog({
   open,
   onOpenChange,
@@ -1285,6 +1478,7 @@ export function RetireSourceDialog({
   documentsOnHold,
   retentionDays = 0,
   pendingChanges = [],
+  removalPurges = false,
   onRetired,
 }: DialogProps & {
   name: string;
@@ -1299,6 +1493,9 @@ export function RetireSourceDialog({
    *  as the list answers them: retiring it without its documents ends both. */
   retentionDays?: number;
   pendingChanges?: readonly PendingChange[];
+  /** A rolling source's removal deletes every copy it wrote for good, as its entry says
+   *  (`removal_purges`): its terms keep none once it is removed. */
+  removalPurges?: boolean;
   onRetired: () => void;
 }) {
   const [typed, setTyped] = useState("");
@@ -1309,7 +1506,7 @@ export function RetireSourceDialog({
   const [error, setError] = useState<string | null>(null);
   // A mirrored or worker source's copies go with it either way, restorably without
   // `forGood`; a namespace source's stay unless they are removed for good.
-  const always = access === "mirrored" || worker !== null;
+  const always = access === "mirrored" || worker !== null || removalPurges;
   const retireDocuments = always || forGood;
   // What retiring its documents does to the decisions mined from them, read as it opens; a
   // failed read says nothing of them.
@@ -1322,8 +1519,9 @@ export function RetireSourceDialog({
     },
     [open, org, namespace, name],
   );
-  const description =
-    worker === "assigned"
+  const description = removalPurges
+    ? ROLLING_RETIRE_DESCRIPTION
+    : worker === "assigned"
       ? "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then."
       : worker === "registered"
         ? "Loom stops reading this source. Its stored copies, which only its owner reads, are removed."
@@ -1376,13 +1574,14 @@ export function RetireSourceDialog({
             disabled={typed.trim() !== name}
             onClick={() => void submit()}
           >
-            Retire source
+            {removalPurges ? "Retire and delete copies" : "Retire source"}
           </Button>
         </>
       }
     >
-      {/* A worker source's copies go with it, as its kind says above. */}
-      {worker === null && (
+      {/* A worker source's copies go with it, as its kind says above, and a rolling
+          source's are deleted for good whatever the request asks. */}
+      {worker === null && !removalPurges && (
         <Checkbox label={REMOVAL_WORDS.forGood} checked={forGood} onCheckedChange={(v) => setForGood(v === true)} />
       )}
       {forGood && (
@@ -1391,8 +1590,11 @@ export function RetireSourceDialog({
           <RemovalAskFields value={asked} onChange={setAsked} disabled={busy} />
         </>
       )}
-      {/* What a restorable retirement does to the decisions; a removal for good restores nothing. */}
-      {retireDocuments && !forGood && decisions && <p className="text-sm text-text-muted">{decisions}</p>}
+      {/* What a restorable retirement does to the decisions; a removal for good, or a rolling
+          source's purge, restores nothing. */}
+      {retireDocuments && !forGood && !removalPurges && decisions && (
+        <p className="text-sm text-text-muted">{decisions}</p>
+      )}
       {/* The documents stay: the retention that would have deleted them ends with the source. */}
       {!retireDocuments &&
         retireRetentionLines(retentionDays, pendingChanges).map((line) => (

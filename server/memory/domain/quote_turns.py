@@ -1,6 +1,6 @@
 """The turns a mined decision's quotes were said in, and how a quote's time reads.
 
-A quote is located in its document's text (`decision_extract.quote_range`) and takes the
+A quote is located in its document's text (`decision_extract.quote_ranges`) and takes the
 turn holding its first character from the document's turn map: the speaker, offsets, said
 time and permalink come from the map, never from the model. Offsets count from the start
 of the turn's own recording file, so every printed offset names its file when the meeting
@@ -14,15 +14,16 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Final, Literal
 
-from server.knowledge.domain.discussion import TimePrecision, TurnMap, clock_text, offset_text
+from server.knowledge.domain.discussion import TimePrecision, Turn, TurnMap, clock_text, offset_text
 from server.memory.domain.context_layout import label_part
-from server.memory.domain.decision_extract import quote_range
-from server.memory.domain.lineage import QUOTES_MAX, CheckFlag, Quote, cut_quote
+from server.memory.domain.decision_extract import quote_range, quote_ranges
+from server.memory.domain.lineage import QUOTES_MAX, THREAD_ORIGINS, CheckFlag, Quote, cut_quote
 
 # A transcript section heading `mm:ss–mm:ss: <first words>`
 # (server/knowledge/domain/transcripts.py), at the start of a section path or after a `/`.
 _SECTION_HEADING: Final = re.compile(r"(?:^|/)(\d+):(\d{2})–(\d+):(\d{2}):")
-# What a quote's link opens: a meeting's recording, its transcript, or a chat message.
+# What a quote's link opens: a meeting's recording, its transcript, or a message of a
+# written thread (`chat`: a chat, email or issue thread's message).
 LinkKind = Literal["recording", "transcript", "chat", ""]
 
 
@@ -31,13 +32,13 @@ def locate_quotes(
 ) -> tuple[Quote, ...]:
     """The first QUOTES_MAX quotes, outcome first, each cut as an edge stores it, with its
     character range in `doc_text` when it is found there and the turn holding its first
-    character when the map has one (a quote spanning turns takes the first). Not found, or
-    no map: no turn fields."""
+    character when the map has one (a quote spanning turns takes the first). Words found
+    more than once are taken where a turn first holds them: a transcript section's heading
+    repeats its first words, and no one says a heading. Not found, or no map: no turn
+    fields."""
     out = []
     for text in quotes[:QUOTES_MAX]:
-        rng = quote_range(text, doc_text)
-        hits = turn_map.overlapping(rng[0], rng[0] + 1) if rng and turn_map else ()
-        turn = hits[0] if hits else None
+        rng, turn = _located(text, doc_text, turn_map)
         out.append(
             Quote(
                 text=cut_quote(text),
@@ -55,19 +56,44 @@ def locate_quotes(
     return tuple(out)
 
 
+def _located(
+    text: str, doc_text: str, turn_map: TurnMap | None
+) -> tuple[tuple[int, int] | None, Turn | None]:
+    """The first range of `doc_text` that reads as `text` and starts in a turn, with that
+    turn; else the first range that reads as it, with None."""
+    if turn_map is not None:
+        for start, end in quote_ranges(text, doc_text):
+            if hits := turn_map.overlapping(start, start + 1):
+                return (start, end), hits[0]
+    return quote_range(text, doc_text), None
+
+
 def said_time(quotes: Sequence[Quote], item_time: datetime | None) -> datetime | None:
     """When a discussion decision was said: its outcome quote's turn time, else the item
     time."""
     return quotes[0].said_at if quotes and quotes[0].said_at else item_time
 
 
+def speaker_person_keys(quotes: Sequence[Quote], turn_map: TurnMap | None) -> tuple[str, ...]:
+    """The person keys of whoever said the outcome quote: those of the participant the
+    map names as its turn's speaker; none without a turn, a map, a known speaker, or for
+    a bot, app or integration account."""
+    turn_id = quotes[0].turn_id if quotes else None
+    if turn_map is None or turn_id is None:
+        return ()
+    turn = next((t for t in turn_map.turns if t.turn_id == turn_id), None)
+    ref = turn.speaker_ref if turn is not None else -1
+    who = turn_map.participants[ref] if 0 <= ref < len(turn_map.participants) else None
+    return who.person_keys if who is not None and not who.non_human else ()
+
+
 def precision_of(origin: str, quote: Quote) -> TimePrecision:
-    """How precisely the quote's time is known: `section` without a turn, `turn` for a chat
-    message or a meeting turn with an end offset, else `marker` (a Meet export's time
-    markers give a start alone)."""
+    """How precisely the quote's time is known: `section` without a turn, `turn` for a
+    message of a written thread (chat, email or issue) or a meeting turn with an end
+    offset, else `marker` (a Meet export's time markers give a start alone)."""
     if quote.turn_id is None:
         return "section"
-    if origin == "chat" or quote.offset_end_ms is not None:
+    if origin in THREAD_ORIGINS or quote.offset_end_ms is not None:
         return "turn"
     return "marker"
 
@@ -101,10 +127,11 @@ def section_window_text(section: str) -> str:
 def quote_link(
     origin: str, *, permalink: str, recording_link: str, source_link: str
 ) -> tuple[str, LinkKind]:
-    """Where a quote can be opened and what the link opens: a chat message's permalink
-    (`chat`); a meeting's recording link (`recording`), else the transcript's own link
-    (`transcript`); `("", "")` when none is known."""
-    if origin == "chat" and permalink:
+    """Where a quote can be opened and what the link opens: the permalink of a written
+    thread's message (`chat`, for a chat, email or issue thread); a meeting's recording
+    link (`recording`), else the transcript's own link (`transcript`); `("", "")` when none
+    is known."""
+    if origin in THREAD_ORIGINS and permalink:
         return permalink, "chat"
     if origin == "meeting" and recording_link:
         return recording_link, "recording"

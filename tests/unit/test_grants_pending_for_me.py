@@ -106,7 +106,11 @@ def _wire(
         def __init__(self, auth: AuthInfo, org: str) -> None:
             self.org = org
 
-        async def admits(self, namespace: str, role: Role) -> bool:
+        async def admits(
+            self, namespace: str, role: Role, *, administers_access: bool = False
+        ) -> bool:
+            # The check grants.approve makes, which administers access.
+            assert administers_access
             checked.append((self.org, namespace, role))
             return namespace in admitted
 
@@ -249,18 +253,26 @@ async def test_an_org_admin_is_shown_the_requests_on_a_namespace_with_no_admin(
 
 
 @pytest.mark.asyncio
-async def test_the_gate_keeps_a_restricted_namespace_with_no_admin_off_an_org_admins_list(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("roles", "listed"),
+    [
+        ((Role.ORG_ADMIN,), ["secret", "orphan", "team"]),
+        ((Role.ADMIN,), ["orphan", "team"]),
+    ],
+)
+async def test_the_gate_lists_a_restricted_namespace_with_no_admin_to_an_org_admin_alone(
+    monkeypatch: pytest.MonkeyPatch, roles: tuple[Role, ...], listed: list[str]
 ) -> None:
-    """No org authority reaches a restricted namespace, so the real gate leaves its request
-    off the list (the statement leaves out what the directory restricts; the repository
-    config restricts too): to an org admin who may not know the name, it would confirm
-    it."""
+    """The statement reads a restricted namespace with no admin too, and the real gate
+    decides it: it admits an org admin's own token as the namespace's admin, as
+    grants.approve admits it there (`authz._administers_access`), and keeps the request
+    off a flat admin's list, since no claim reaches a restricted namespace and to that
+    caller the row would confirm the name."""
     import server.identity.app.namespace_classification as nc
 
     _wire(
         monkeypatch,
-        _token(),
+        _token(roles=roles),
         [
             _TEAM,
             _request("secret", "dan", datetime(2026, 9, 18, 13)),
@@ -275,7 +287,7 @@ async def test_the_gate_keeps_a_restricted_namespace_with_no_admin_off_an_org_ad
         out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
     finally:
         nc.reset()
-    assert [(r.namespace, r.has_admin) for r in out.rows] == [("orphan", False), ("team", True)]
+    assert [r.namespace for r in out.rows] == listed
 
 
 @pytest.mark.asyncio
@@ -362,12 +374,13 @@ async def test_a_delegated_flat_admin_is_shown_a_request_only_where_its_creator_
 
 
 @pytest.mark.asyncio
-async def test_a_platform_admin_is_shown_the_requests_but_not_a_repositorys(
+async def test_a_platform_admin_of_another_org_is_shown_no_request_with_no_admin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A platform admin passes `org_admin` in any org, and the real gate admits them as an
-    admin of any namespace of it but a repository, which their authority does not
-    administer: a repository's request stays off their list."""
+    """platform_admin is an operations role: the real gate admits a platform admin of
+    another org as the admin of no namespace, so no request is on their list, of a
+    namespace with no admin, a repository, or one the statement counts their subject an
+    admin of."""
     from server.auth.directory import directory
 
     async def _is_repository(org: str, namespace: str, **_: bool) -> bool:
@@ -386,18 +399,17 @@ async def test_a_platform_admin_is_shown_the_requests_but_not_a_repositorys(
     _real_gate(monkeypatch)
     monkeypatch.setattr(directory(), "is_repository", _is_repository)
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
-    assert [(r.namespace, r.subject, r.has_admin) for r in out.rows] == [
-        ("orphan", "bob", False),
-        ("team", "carol", True),
-    ]
+    assert out.rows == []
 
 
 @pytest.mark.asyncio
-async def test_a_platform_admin_whose_own_claim_covers_a_repository_is_shown_its_request(
+async def test_a_platform_admins_own_claim_admits_no_request_without_a_member_role(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """In their own org, a platform admin's `*` claim admits them as the repository's
-    admin, as `grants.approve` does, without their platform authority."""
+    """In their own org, a `*` claim on a token holding platform_admin alone admits them as
+    the admin of no namespace: the claim reaches at the token's member role, and it holds
+    none, so no request is on their list, one the statement counts them an admin of
+    included, which the gate decides."""
     from server.auth.directory import directory
 
     async def _is_repository(org: str, namespace: str, **_: bool) -> bool:
@@ -412,7 +424,7 @@ async def test_a_platform_admin_whose_own_claim_covers_a_repository_is_shown_its
     _real_gate(monkeypatch)
     monkeypatch.setattr(directory(), "is_repository", _is_repository)
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
-    assert [(r.namespace, r.has_admin) for r in out.rows] == [("repo", False), ("team", True)]
+    assert out.rows == []
 
 
 # A request in each of two namespaces the token's subject administers.
@@ -761,27 +773,13 @@ async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
         (_token(namespaces=("a", "b"), session_id="s1"), ["a", "b"]),
         (_token(session_id="s1"), None),
         (_token(org="home", namespaces=("a",)), []),
-        # A platform admin's own authority reaches past its claim, in any org, except the
-        # `write_namespaces` the gate holds it to: those names in its own org, and no
-        # namespace of another org.
-        (_token(org="home", namespaces=("a",), roles=(Role.PLATFORM_ADMIN,)), None),
-        (_token(write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)), ["b"]),
+        # platform_admin is an operations role and reaches no namespace: a token holding it
+        # alone reads none, in its own org or another, wielded or not.
+        (_token(org="home", namespaces=("a",), roles=(Role.PLATFORM_ADMIN,)), []),
+        (_token(write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)), []),
         (_token(org="home", write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)), []),
-        # A third-party client's sign-in session does not wield platform_admin, which
-        # counts as writer there: no org authority, in its own org or another. Loom's own
-        # sign-in session wields it.
         (
             _token(
-                namespaces=("a",),
-                roles=(Role.PLATFORM_ADMIN,),
-                session_id="s1",
-                first_party=False,
-            ),
-            [],
-        ),
-        (
-            _token(
-                org="home",
                 namespaces=("a",),
                 roles=(Role.PLATFORM_ADMIN,),
                 session_id="s1",
@@ -797,7 +795,7 @@ async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
                 session_id="s1",
                 first_party=True,
             ),
-            None,
+            [],
         ),
         # A claim of no namespace admits nothing without that reach. A flat admin token
         # reads the names its claim gives, which the gate admits it to as their admin; a
@@ -822,29 +820,17 @@ async def test_the_statement_reads_what_the_claim_leaves_the_gate_to_admit(
     assert [(r.namespace, r.has_admin) for r in out.rows] == [("team", True)]
 
 
-@pytest.mark.parametrize("org", ["", "-", "*"])
-def test_platform_authority_reaches_past_the_claim_in_a_tenant_org_only(org: str) -> None:
-    """A platform admin's own authority reaches past its claim in a tenant org
-    (`authz.platform_reach`), never in an org of `''`, `-` or `*`: there the bell reads no
-    namespace with no admin for a token of another org."""
-    from server.auth.authz import platform_reach
-
-    auth = _token(org="home", namespaces=("a",), roles=(Role.PLATFORM_ADMIN,))
-    assert platform_reach(auth, ORG) and not platform_reach(auth, org)
-    assert grants_mod._claim_names(auth, ORG) is None
-    assert grants_mod._claim_names(auth, org) == []
-
-
 @pytest.mark.asyncio
 async def test_the_statement_on_clickhouse_local() -> None:
     """The one pass on real SQL. `boss` administers `own`, so its requests (a join and an
     elevation) carry `has_admin`. A claim of None adds the requests on namespaces with no
-    live admin (`orphan`'s admin grant is revoked), a claim of names those within it and
-    a claim of [] none, never on a directory row that is restricted, inactive or missing,
-    never boss's own request, and never on a namespace someone else administers; a
-    namespace boss administers is read with no directory row (`bare`). `within` reads its
-    namespaces alone. A full window's cursor starts the next after its last row, requests
-    in the same second ordered by namespace, then subject."""
+    live admin (`orphan`'s admin grant is revoked; `secret` is restricted, which the gate
+    decides), a claim of names those within it and a claim of [] none, never on a
+    directory row that is inactive or missing, never boss's own request, and never on a
+    namespace someone else administers; a namespace boss administers is read with no
+    directory row (`bare`). `within` reads its namespaces alone. A full window's cursor
+    starts the next after its last row, requests in the same second ordered by namespace,
+    then subject."""
     from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
     if CLICKHOUSE is None:
@@ -903,8 +889,9 @@ async def test_the_statement_on_clickhouse_local() -> None:
 
     own = [("own", "hal", True), ("own", "req", True), ("bare", "jo", True)]
     noon = [("other", "kim", False), ("orphan", "ivy", False), ("orphan", "bob", False)]
+    every = [("secret", "dan", False), *noon, ("other", "fay", False), *own]
     assert await read([]) == own
-    assert await read(None) == [*noon, ("other", "fay", False), *own]
+    assert await read(None) == every
     assert await read(["orphan"]) == [*noon[1:], *own]
     assert await read(None, within=["bare", "orphan"]) == [*noon[1:], ("bare", "jo", True)]
     assert await read(None, within=[]) == []
@@ -918,7 +905,7 @@ async def test_the_statement_on_clickhouse_local() -> None:
         paged += [(r.namespace, r.subject) for r in rows]
         if after is None:
             break
-    assert paged == [(n, s) for n, s, _ in [*noon, ("other", "fay", False), *own]]
+    assert paged == [(n, s) for n, s, _ in every]
 
 
 def test_a_request_read_without_has_admin_is_an_error_not_an_administered_one() -> None:

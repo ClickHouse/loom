@@ -12,13 +12,15 @@ from typing import Any
 import pytest
 
 from server.assistant.api.models import AssistantNotChecked
-from server.assistant.app import ledger_facts, runtime
+from server.assistant.app import agent, ledger_facts, runtime, service
 from server.assistant.domain.budgets import WRAP_UP_MESSAGE, WRAPPED_UP_CODE
 from server.llm import agent as model
 from server.llm import agent_http, agent_vertex
 from server.llm.billing import Usage
 from server.llm.customer import Customer
 from server.observability import cost_accumulator, metrics
+from server.settings import settings
+from server.settings.catalog import AssistantSettings
 from tests.unit import _assistant_script
 from tests.unit._assistant_script import ScriptedModel, Turn, run_answer
 from tests.unit.clock_fake import ManualClock
@@ -121,7 +123,7 @@ def test_a_call_past_the_tool_share_is_refused_and_the_answer_wraps_up(
             ANSWER,
         ],
         tools_answer=_sent(sent),
-        live=True,
+        progress=True,
         assistant_max_tool_calls=8,
     )
     assert len(sent) == 6 and refused not in [args for _, args in sent]
@@ -235,7 +237,7 @@ def test_a_turn_past_the_step_share_wraps_up_before_it_is_sent(
         "When do deploys freeze?",
         turns=[_searches("a"), _searches("b"), _searches("c"), ANSWER],
         tools_answer=_sent([]),
-        live=True,
+        progress=True,
         assistant_max_steps=4,
     )
     assert ticks == ["steps"]
@@ -308,7 +310,7 @@ def test_an_answer_that_fits_its_budgets_never_wraps_up(monkeypatch: pytest.Monk
         "When do deploys freeze?",
         turns=[_searches("a"), ANSWER],
         tools_answer=_sent([]),
-        live=True,
+        progress=True,
     )
     assert ticks == [] and _of(events, "loom.wrap_up") == []
     assert not answer.wrapped_up and answer.not_checked == []
@@ -378,10 +380,177 @@ def test_the_hard_budgets_still_end_a_wrap_up_that_does_not_fit(
         "When do deploys freeze?",
         turns=turns,
         tools_answer=_sent([]),
-        live=True,
+        progress=True,
         **overrides,
     )
     assert events[-1]["error"]["reason"] == reason
     assert not any(isinstance(e, dict) and "completion" in e for e in events)
     assert [e["trigger"] for e in _of(events, "loom.wrap_up")] == ticks
     assert ticks == ([trigger] if trigger else [])
+
+
+# The bounds a first turn is checked against, at their defaults: `run_answer` raises the
+# context and token bounds for the other cases here.
+DEFAULT_BOUNDS = {
+    name: AssistantSettings.model_fields[name].default
+    for name in (
+        "assistant_max_context_bytes",
+        "assistant_max_tokens",
+        "assistant_max_output_tokens",
+        "assistant_answer_ceiling_usd",
+        "assistant_wrap_up_share",
+        "assistant_prompt_cache",
+    )
+}
+# A thread of ten messages, about 17 KB, inside the default history share: with the
+# instructions and tools it makes a first request of about 51 KB.
+THREAD = [
+    {"role": "user" if n % 2 == 0 else "assistant", "content": f"{n:02} " + "w" * 1_647}
+    for n in range(10)
+]
+
+
+@pytest.mark.parametrize(
+    ("provider", "marker", "rate"),
+    [
+        # The marker on the last message can book the whole request as a write at its
+        # lifetime's rate.
+        ("anthropic", {"type": "ephemeral"}, cost_accumulator.CACHE_WRITE_5M_MULT),
+        ("anthropic", {"type": "ephemeral", "ttl": "1h"}, cost_accumulator.CACHE_WRITE_1H_MULT),
+        ("bedrock", {"type": "ephemeral"}, cost_accumulator.CACHE_WRITE_5M_MULT),
+        # Caching off, or a route that sends no marker, books no write: the input rate.
+        ("anthropic", None, 1.0),
+        ("openai", {"type": "ephemeral", "ttl": "1h"}, 1.0),
+        ("vertex", {"type": "ephemeral"}, 1.0),
+        ("fake", {"type": "ephemeral", "ttl": "1h"}, 1.0),
+    ],
+)
+def test_a_turn_is_reserved_at_the_highest_rate_loom_books_its_input_at(
+    monkeypatch: pytest.MonkeyPatch, provider: str, marker: dict[str, str] | None, rate: float
+) -> None:
+    monkeypatch.setattr(settings, "assistant_price_model", PRICED)
+    size, output = 50_000, settings.assistant_max_output_tokens
+    fresh, out = cost_accumulator.price_per_1k_tokens(PRICED)
+    reserved = agent._reservation(size, service.Definition(provider, "model"), marker)
+    assert reserved == pytest.approx((size * fresh * rate + output * out) / 1000)
+
+
+# A price with a long-context tier: five times its rates past 100,000 input tokens.
+LONG_CONTEXT = "claude-haiku-5-5"
+FIVE_MINUTES = {"type": "ephemeral"}
+
+
+@pytest.mark.parametrize(("size", "tier"), [(100_000, 1.0), (100_001, 5.0), (208_000, 5.0)])
+def test_a_reservation_past_its_model_s_long_context_threshold_is_priced_at_the_tier(
+    monkeypatch: pytest.MonkeyPatch, size: int, tier: float
+) -> None:
+    """The reservation counts the request's bytes as tokens, so a request of more bytes
+    than the price's long-context threshold is reserved at the tier's rates, input and
+    output alike, and one at the threshold at the base rates."""
+    monkeypatch.setattr(settings, "assistant_price_model", LONG_CONTEXT)
+    output = settings.assistant_max_output_tokens
+    fresh, out = cost_accumulator.price_per_1k_tokens(LONG_CONTEXT)
+    reserved = agent._reservation(size, service.Definition("anthropic", "model"), FIVE_MINUTES)
+    write = cost_accumulator.CACHE_WRITE_5M_MULT
+    assert reserved == pytest.approx(tier * (size * fresh * write + output * out) / 1000)
+
+
+def test_the_guide_s_long_context_ceiling_holds_the_first_turn_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The operations guide's example: with the context bound at 260,000, a first turn of
+    208,000 bytes priced at `LONG_CONTEXT` on the anthropic route at `5m` reserves about
+    $0.135, so its ceiling is at least $0.17, where the base rates give $0.034."""
+    monkeypatch.setattr(settings, "assistant_price_model", LONG_CONTEXT)
+    monkeypatch.setattr(
+        settings, "assistant_max_output_tokens", DEFAULT_BOUNDS["assistant_max_output_tokens"]
+    )
+    share = DEFAULT_BOUNDS["assistant_wrap_up_share"]
+    reserved = agent._reservation(208_000, service.Definition("anthropic", "model"), FIVE_MINUTES)
+    assert round(reserved, 3) == 0.135
+    assert 0.16 < reserved / share <= 0.17
+    assert round(reserved / 5 / share, 3) == 0.034
+
+
+def test_the_offline_route_books_no_more_input_than_its_turn_reserved() -> None:
+    """Fails when the `fake` route counts a request's input in more bytes than the answer
+    loop sizes it at (`_size`), as an escape of each character outside ASCII would."""
+    messages = [
+        {"role": "system", "content": "Réponds en français."},
+        {"role": "user", "content": "Größe — 東京の締め切りはいつですか? " * 200},
+    ]
+    turn = model.Turn()
+
+    async def played() -> None:
+        async for _ in model.FakeAgentModel().stream(messages, [], 10, turn):
+            pass
+
+    asyncio.run(played())
+    assert turn.usage is not None
+    assert turn.usage.input <= agent._size(messages, [])
+
+
+class _Sized(ScriptedModel):
+    """A scripted model that keeps each request's size as the answer measures it."""
+
+    def __init__(self, turns: Sequence[Turn | str]) -> None:
+        super().__init__(turns)
+        self.sizes: list[int] = []
+
+    async def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int,
+        turn: model.Turn,
+    ) -> AsyncGenerator[str]:
+        self.sizes.append(agent._size(messages, tools))
+        async for text in super().stream(messages, tools, max_tokens, turn):
+            yield text
+
+
+@pytest.mark.parametrize("ttl", ["5m", "1h"])
+def test_a_follow_up_priced_at_haiku_makes_its_first_turn_under_the_default_ceiling(
+    monkeypatch: pytest.MonkeyPatch, ttl: str
+) -> None:
+    """A follow-up whose first request is about 51 KB, on the anthropic route priced at
+    `PRICED`, at the default bounds. With the default five-minute lifetime its first turn
+    is reserved at 1.25 times the input rate, under the wrap-up share of the default
+    ceiling, so it is sent and answers without wrapping up. With the one-hour lifetime the
+    same request is reserved at twice the input rate, past the ceiling: the answer ends on
+    `cost_ceiling` before any model turn."""
+    # The SQL tool's schema puts this follow-up between the two price ceilings.
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
+    ticks = _wrap_ups(monkeypatch)
+    played = _Sized([ANSWER])
+    answer, events = run_answer(
+        monkeypatch,
+        "When do deploys freeze?",
+        agent_model=played,
+        tools_answer=_sent([]),
+        history=THREAD,
+        assistant_provider="anthropic",
+        assistant_model=PRICED,
+        assistant_prompt_cache_ttl=ttl,
+        **DEFAULT_BOUNDS,
+    )
+    if ttl == "1h":
+        assert played.sizes == [] and events[-1]["error"]["reason"] == "cost_ceiling"
+        assert ticks == ["cost"]
+        return
+    assert ticks == [] and not answer.wrapped_up
+    assert _completion(events)["outcome"] == "ok"
+    assert answer.state is not None and answer.state.history_used is not None
+    assert answer.state.history_used.read == 10
+    (size,) = played.sizes
+    # A request whose bytes fit under the share at the five-minute write rate, and pass
+    # the ceiling at the one-hour rate.
+    output = settings.assistant_max_output_tokens
+    five = cost_accumulator.turn_cost_usd(
+        PRICED, input_tokens=0, output_tokens=output, cache_creation_5m_tokens=size
+    )
+    hour = cost_accumulator.turn_cost_usd(
+        PRICED, input_tokens=0, output_tokens=output, cache_creation_1h_tokens=size
+    )
+    ceiling = settings.assistant_answer_ceiling_usd
+    assert five <= settings.assistant_wrap_up_share * ceiling < ceiling < hour

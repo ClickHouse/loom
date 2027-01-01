@@ -100,11 +100,11 @@ def test_a_truncated_preview_row_reads_its_stored_hash_not_the_preview() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("list_counts_day")
 async def test_counts_are_remembered_per_namespace_version(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.api.models_crud import MemoryListInput
-    from server.memory.app.query import _handle_memory_list, reset_list_counts_cache
+    from server.memory.app.query import _handle_memory_list
 
-    reset_list_counts_cache()
     calls = {"counts": 0, "version": 4200}
 
     async def nsv(org: str, ns: str, **kw: Any) -> int:
@@ -121,18 +121,17 @@ async def test_counts_are_remembered_per_namespace_version(monkeypatch: pytest.M
     monkeypatch.setattr(memory_repo, "list_by_namespace", lst)
     monkeypatch.setattr(memory_repo, "count_by_namespace", cnt)
     inp = MemoryListInput(org="acme", namespace="team", agent="*", limit=10)
-    out = await _handle_memory_list(inp)
+    out = await _handle_memory_list(inp, None)
     assert (out.total, out.today) == (7, 7) and calls["counts"] == 2
-    await _handle_memory_list(inp)
+    await _handle_memory_list(inp, None)
     assert calls["counts"] == 2, "same version, same day: no second pair of FINAL counts"
     await _handle_memory_list(
-        MemoryListInput(org="acme", namespace="team", agent="*", limit=10, prefix="p/")
+        MemoryListInput(org="acme", namespace="team", agent="*", limit=10, prefix="p/"), None
     )
     assert calls["counts"] == 4, "a different scope is its own count"
     calls["version"] = 4201
-    await _handle_memory_list(inp)
+    await _handle_memory_list(inp, None)
     assert calls["counts"] == 6, "a moved version recomputes"
-    reset_list_counts_cache()
 
 
 def test_both_tables_carry_the_stored_preview_columns() -> None:

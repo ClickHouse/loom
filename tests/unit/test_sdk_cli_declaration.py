@@ -341,8 +341,13 @@ _NO_NOTES = {
     "cli_holds._text_out": "chooses the stream of a person's lines and prints no answer",
     "cli_instructions._check": "compares local files and holds no answer",
     "cli_instructions._sync": "reads and writes local files and holds no answer",
+    "cli_live._confirm_refused": "prints a refusal, which has no answer",
     "cli_live._refused": "prints a refusal, which has no answer",
     "cli_ontology._using": "chooses the stream of a line that is not an answer",
+    "cli_lookup_batch.run": (
+        "prints paths from a file catalog, which the client refuses when its answer is "
+        "degraded, partial or names a field not applied"
+    ),
     "cli_pr_decisions._run": (
         "words each degraded part in its refusal line and prints the fields not applied "
         "with cli_output.ignored_line"
@@ -554,7 +559,9 @@ _NO_SESSION = {
     "cli_history.run_search": _SENTENCE,
     "cli_history_served._compare_body": _SENTENCE,
     "cli_instructions._check": _LOCAL,
+    "cli_live._add_catalogue": _SUBJECT,
     "cli_live._add_query": _SUBJECT,
+    "cli_live._confirm_refused": _SUBJECT,
     "cli_live._refused": _SUBJECT,
     "cli_live._run_query": _SUBJECT,
     "cli_live._verb": _SUBJECT,
@@ -564,11 +571,12 @@ _NO_SESSION = {
     "cli_namespace._set": _SUBJECT,
     "cli_namespace._set_previewed": _SUBJECT,
     "cli_pr_decisions.<module>": _SENTENCE,
-    "cli_worklist.<module>": _SENTENCE,
     "cli_proposals._named": _SENTENCE,
+    "cli_review.<module>": _SENTENCE,
     "cli_review._review": _SENTENCE,
     "cli_skill._preview": _SENTENCE,
     "cli_skill._session": _SUBJECT,
+    "cli_worklist.<module>": _SENTENCE,
 }
 
 _PRINTERS = {
@@ -891,7 +899,7 @@ def test_op_help_a_capsule_withholds_gives_the_installed_table(
     printed = _printed()
     assert printed.splitlines()[:2] == [
         "memory.set",
-        "POST /v1/memory.set (role writer, idempotent, contract 1 (stable))",
+        "POST /v1/memory.set (role writer, idempotent, contract 2 (stable))",
     ]
     assert "WITHHELD" not in printed + stderr.getvalue()
     assert stderr.getvalue() == (

@@ -45,6 +45,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.principals import HUMAN_PREFIX
 from server.knowledge.api.models_anchors import DocumentRulesOut, ProtectedPrefixOut
 from server.knowledge.app import link_targets
 from server.knowledge.app.code_readers import CodeReaders, readable_repo, repo_display_names
@@ -71,6 +72,10 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# The content leases this module takes (the fault gate's census reads it): none. Its rules
+# lease guards a namespace's rules row, which no content shard holds.
+LEASE_KINDS: tuple[str, ...] = ()
+
 RULES_LEASE_TTL_S = 30  # not a setting: one read and one insert
 RULES_LEASE_WAIT_S = 5  # not a setting: another setter of the same namespace
 RULES_UNREAD_RETRY_S = 5  # not a setting: the wait an unread rules row answers
@@ -90,6 +95,9 @@ PersonAct = Literal[
     "composite",
     "link_confirm",
     "mailbox_attestation",
+    "collection_wide_ack",
+    "consolidation",
+    "upstream_rights",
 ]
 PersonRefusal = Literal["person_only", "include_hidden_person_only"]
 _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
@@ -104,6 +112,9 @@ _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
     "composite": ("person_only", "composite_person_only"),
     "link_confirm": ("person_only", "link_confirm_person_only"),
     "mailbox_attestation": ("person_only", "attestation_person_only"),
+    "collection_wide_ack": ("person_only", "acknowledgement_person_only"),
+    "consolidation": ("person_only", "consolidation_person_only"),
+    "upstream_rights": ("person_only", "declaration_person_only"),
 }
 
 
@@ -646,7 +657,7 @@ async def rules_note(org: str, namespace: str, rules: DocumentRulesOut) -> str:
     if not held and not await documents.holds_protected(org, namespace):
         return ""
     return mark_notes.refusal_text(
-        "person_token_rules", subject=actor.removeprefix(trust.HUMAN_PREFIX), ns=namespace
+        "person_token_rules", subject=actor.removeprefix(HUMAN_PREFIX), ns=namespace
     )
 
 
@@ -786,16 +797,27 @@ def require_person(act: PersonAct, *, actor: str | None = None) -> None:
     call not served over HTTP (MCP, or an internal call that bound no transport) are
     refused, whatever the token: an agent reaches MCP with a person's token too. Runs
     before any read the act makes; counted in `loom.knowledge.person_only_refusals`."""
-    if not document_review.is_person(review_actor() if actor is None else actor):
-        why = "agent"
-    elif invocation.call_transport() != "http":
-        why = "mcp"
-    else:
+    why = _not_a_person(actor)
+    if not why:
         return
     metrics.record_person_only_refusal(act=act, why=why)
     reason, text = _PERSON_REFUSALS[act]
     named = {"refused_action": act} if reason == "person_only" else {}
     raise AuthInsufficientError(mark_notes.refusal_text(text), reason=reason, **named)
+
+
+def person_over_http(*, actor: str | None = None) -> bool:
+    """Whether a person takes the call's act over HTTP, as `require_person` admits one."""
+    return not _not_a_person(actor)
+
+
+def _not_a_person(actor: str | None) -> str:
+    """Why the call's act is no person's over HTTP: `agent` when `actor` (else
+    `review_actor()`) is no person, `mcp` for a call not served over HTTP; '' for a
+    person's."""
+    if not document_review.is_person(review_actor() if actor is None else actor):
+        return "agent"
+    return "mcp" if invocation.call_transport() != "http" else ""
 
 
 async def require_review_ready(*, migration: int) -> None:
@@ -845,9 +867,10 @@ async def judge(
     the write stores) replaces are judged with `links`' (`link_targets.judged`).
     `replaces_existing` says whether the write's `replaces` names a live document, for a
     batch, which judges its entries' `replaces` apart (`replaced_refusals`) and sends no
-    `links`. A caller's text write that would store a new document at a `catalog://`
-    address is refused first, 422 `card_address`, and one at an `entity:` address 422
-    `entity_address` (`document_review.refuse_reserved_address`).
+    `links`. Refused first (`document_review.refuse_reserved_address`): any act but an
+    exempt route's or a removal at a `code:closing/` address, 422 `closing_address`, and a
+    caller's text write that would store a new document at a `catalog://` address, 422
+    `card_address`, or at an `entity:` address, 422 `entity_address`.
     Every text route judges twice: before it embeds, from the row it read then, and inside
     the source's claim, from the head read there."""
     exists = prior is not None and prior.superseded_at is None

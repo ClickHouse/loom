@@ -603,7 +603,7 @@ const TUNE = {
   extraction_policy_unavailable: "",
   skipped: [
     "audit.telemetry_unavailable: window within the ledger lag",
-    "decision_extraction: no instruction is drafted: decision extraction and a source sync's decision mining build their prompt from fixed text, and no request, namespace or org setting carries instructions for them",
+    "decision_extraction: no instruction is drafted: decision extraction and the decision mining worker build their prompt from fixed text, and no request, namespace or org setting carries instructions for them",
   ],
   model_used: false,
 };

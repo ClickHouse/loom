@@ -21,7 +21,9 @@ import {
   RAN_LOCALLY_REASONS,
   TOOL_RE,
   judge,
+  readCheckoutTally,
 } from "../lib/code-policy.mjs";
+import { realPath } from "../lib/loom-client.mjs";
 import { mcpTool } from "../lib/adapters/claude-code.mjs";
 import { judgeTracker } from "../lib/tracker-shunt.mjs";
 import { parseBashBulkSegments, ghIssueSearchInCommand } from "../lib/shell-command.mjs";
@@ -59,7 +61,7 @@ const SYMBOL = {
 const TRACKER = { "/v1/tracker.duplicate_check": { verdict: "none", epistemic: "calibrated", items: [] } };
 
 function checkout() {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-")));
+  const dir = realPath(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-")));
   const files = {
     "src/a.cpp": BIG,
     "src/small.cpp": "int x;\n",
@@ -269,6 +271,33 @@ test("a whole-file read is refused with its declarations: one answered event, sp
   });
 });
 
+test("a parallel hook rotating a full log keeps the last thousand decisions", async (t) => {
+  await inSession({}, {}, async ({ dir }) => {
+    await withEnv({ HOME: process.env.TMPDIR }, async () => {
+      const file = path.join(process.env.HOME, ".loom", "state", "shunt-tally.log");
+      const read = () => judge(readCall(dir, "src/small.cpp"), ample());
+      await read();
+      const line = fs.readFileSync(file, "utf8");
+      fs.writeFileSync(file, line.repeat(5000));
+      // Another hook rotates and appends after this hook sees a full log.
+      const stat = fs.lstatSync;
+      let rotated = false;
+      t.mock.method(fs, "lstatSync", (name, ...args) => {
+        const result = stat(name, ...args);
+        if (name === file && !rotated) {
+          rotated = true;
+          fs.renameSync(file, file + ".previous");
+          fs.writeFileSync(file, line, { mode: 0o600 });
+        }
+        return result;
+      });
+      await read();
+      assert.equal(rotated, true);
+      assert.equal(readCheckoutTally(dir).under_max_lines, 1000);
+    });
+  });
+});
+
 test("every call that runs names its reason from the contract", async () => {
   await inSession(
     { ...OUTLINE, ...SYMBOL },
@@ -463,15 +492,16 @@ test("a lookup the deadline leaves no time for is not made: the read or symbol g
   });
 });
 
-test("a confirming outline the deadline leaves no time for is not made, and the symbol's answer is not spent", async () => {
-  const deadline = Date.now() + 2500;
-  let asked = 0;
-  // The first code.symbol answers with 680 ms left: git still runs, and a
-  // lookup, which needs 700 ms, does not.
-  const symbol = () =>
-    asked++
-      ? SYMBOL["/v1/code.symbol"]
-      : new Promise((r) => setTimeout(() => r(SYMBOL["/v1/code.symbol"]), deadline - 680 - Date.now()));
+test("a confirming outline the deadline leaves no time for is not made, and the symbol's answer is not spent", async (t) => {
+  // The first symbol reply leaves 680 ms for git but too little for another
+  // lookup. Creating the checkout takes none of the call's time.
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const deadline = now + 2500;
+  const symbol = () => {
+    now = deadline - 680;
+    return SYMBOL["/v1/code.symbol"];
+  };
   await inSession({ ...OUTLINE, "/v1/code.symbol": symbol }, {}, async ({ dir, seen }) => {
     const grep = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
     const late = await judge(grep, { deadline, segments: [], mcpTool });
@@ -635,6 +665,7 @@ test("a one-file grep that asks for lines runs as content, and a symbol grep is 
         ["/v1/code.outline", "src/a.cpp"],
       ],
     );
+    assert.equal(seen[0].body.include_relationships, false);
     const sha = headOf(dir).slice(0, 7);
     assert.equal(
       first.text,

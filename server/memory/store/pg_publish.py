@@ -162,6 +162,7 @@ async def commit(
     if added:
         admission = replace(admission or Admission(), generations={**held, **added})
     rules = await review_gate.rules_for(rows, writer=writer, ch=None)
+    key = idempotency.bound_key() if idempotent else None
     try:
         async with protection_gate.refusals():
             committed = await pg_memory.commit_versions(
@@ -174,7 +175,7 @@ async def commit(
                 targets=targets,
                 admission=admission,
                 request_id=rid,
-                idempotency=idempotency.bound_key() if idempotent else None,
+                idempotency=key,
                 documents=documents,
                 follow_ups=follow_ups,
                 refuse_values=refuse_values,
@@ -187,7 +188,13 @@ async def commit(
                 "the namespace's rules changed while the write was checked"
             ) from None
         raise
+    except pg.PostgresUnavailableError as e:
+        if key is not None and pg.may_have_committed(e):
+            idempotency.note_committed(rows, lost=e)
+        raise
     request_work.note_accepted()
+    if key is not None:
+        idempotency.note_committed(committed.rows)
     return committed
 
 
@@ -200,16 +207,21 @@ WAITED = pg_memory.MEMORY_ROW | AUDIT_ROW | pg_memory.SEARCH_DOC | pg_memory.OLD
 # not a setting: a fraction of the lane pass that `LOOM_PG_PUBLISH_INTERVAL_MS` sets
 POLL_S = 0.025
 
-# The commit this request answered before its publication, and its lease's end.
-_own_write: contextvars.ContextVar[tuple[list[tuple[str, str, int]], float] | None] = (
+# The commit this request answered before its publication, its lease's end and the time
+# its deliveries come due (`Committed.due`).
+_own_write: contextvars.ContextVar[tuple[list[tuple[str, str, int]], float, float] | None] = (
     contextvars.ContextVar("pg_publish_own_write", default=None)
 )
 
 
 async def _published(
-    seqs: list[tuple[str, str, int]], deadline: float, *, after_s: float = 0.0
+    seqs: list[tuple[str, str, int]],
+    deadline: float,
+    *,
+    after_s: float = 0.0,
+    targets: int = WAITED,
 ) -> bool:
-    """Wait until these deliveries owe nothing `WAITED`, read from `after_s` on, `POLL_S`
+    """Wait until these deliveries owe none of `targets`, read from `after_s` on, `POLL_S`
     apart for two lane passes and then twice as long after each read, up to a pass; False
     when they still do at `deadline` (monotonic), and at once with
     LOOM_PG_DELIVERY_ENABLED off, when no lane sends them."""
@@ -219,7 +231,7 @@ async def _published(
     interval = max(POLL_S, settings.pg_publish_interval_ms / 1000)
     slow_from = time.monotonic() + 2 * interval
     pause = POLL_S
-    while await pg_memory.owing(seqs, WAITED):
+    while await pg_memory.owing(seqs, targets):
         now = time.monotonic()
         if now >= deadline:
             return False
@@ -238,7 +250,7 @@ async def publish(committed: Committed, *, wait: bool = True) -> None:
     False: return at once, at the commit; the request's graph fences that read
     `loom.memory`, and its entity projection, wait for it (`own_write_published`)."""
     if not wait:
-        _own_write.set((list(committed.seqs), committed.deadline))
+        _own_write.set((list(committed.seqs), committed.deadline, committed.due))
         return
     # A lane claims a delivery once it is due, DUE_AFTER_S after its transaction began,
     # and only then sends it, so a read at the due time finds it still owed: the first
@@ -248,17 +260,23 @@ async def publish(committed: Committed, *, wait: bool = True) -> None:
         raise pg_lease.PublicationPending()
 
 
-async def own_write_published() -> None:
+async def own_write_published(targets: int = WAITED) -> None:
     """Wait until the write this request answered at its commit is published, or its lease
     runs out: what a read of ClickHouse that must see that write (a graph fence), or an
-    insert that must follow it (its edges), waits for. With none pending, returns at once;
-    never raises."""
+    insert that must follow it (its edges), waits for. `targets`: wait for these alone, such
+    as the memory row a writer that inserts the row's search document itself waits for. With
+    none pending, returns at once; never raises. The first read comes `POLL_S` after the
+    deliveries come due, as a writer's at its commit does (`publish`), or at once when that
+    time has passed: a read before it finds them owed."""
     own = _own_write.get()
     if own is None:
         return
-    seqs, deadline = own
+    seqs, deadline, due = own
     try:
-        if await _published(seqs, deadline):
+        after_s = max(due + POLL_S - time.monotonic(), 0.0)
+        published = await _published(seqs, deadline, after_s=after_s, targets=targets)
+        # A wait for some targets leaves the write pending for a full wait.
+        if published and targets == WAITED:
             _own_write.set(None)
     except Exception as e:  # noqa: BLE001 — the caller reads or writes on regardless
         log.warning("own write's publication not confirmed: %s", error_summary(e))

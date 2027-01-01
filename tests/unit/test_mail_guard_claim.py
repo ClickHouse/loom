@@ -4,24 +4,31 @@ decided as it lands."""
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import json
 from datetime import timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-from server.auth import machines
+from server.core import instances
 from server.core.errors import LoomServerError
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerMailboxEvidence
 from server.knowledge.app import mail_guard, source_draw
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import email_thread
 from server.knowledge.domain import mail_guard as rules
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.mail_guard import UNREADABLE, Facts, MailboxEvidence, MailConfig
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
-from tests.unit.test_source_worker_ops import _claim, _done, _Library, _World
+from tests.unit import test_email_thread_put as threads
+from tests.unit.test_email_thread_put import heads as heads  # the fixture
+from tests.unit.test_email_thread_put import maps as maps  # the fixture
+from tests.unit.test_source_worker_ops import _claim, _done, _Library, _put, _World
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 from tests.unit.upstream_budget_fake import FakeBudgets
@@ -57,7 +64,7 @@ class _Pass:
             return Facts(frozenset(self.persons))
 
         monkeypatch.setattr(catalog_store, "read_mail", read_mail)
-        monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+        monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
         monkeypatch.setattr(mail_guard, "facts_for", facts_for)
         monkeypatch.setattr(
             mail_guard, "record_mail_mailbox_refused", lambda *, rule: self.refused.append(rule)
@@ -79,7 +86,7 @@ def _entry(evidence: MailboxEvidence) -> dict[str, Any]:
 async def test_a_source_that_is_no_mail_source_names_no_mailbox(mail_pass: _Pass) -> None:
     assert await mail_guard.claim_mailboxes(SRC, {}) is None
     report = [KnowledgeSourceWorkerMailboxEvidence(address=A, type="shared")]
-    assert await mail_guard.reported(SRC, {}, report) is None
+    assert await mail_guard.reported(SRC, {}, report, None) is None
 
 
 async def test_before_every_process_reads_mail_sources_a_claim_reads_no_card(
@@ -130,7 +137,7 @@ async def test_the_last_commit_stores_each_mailboxs_evidence_and_verdict(
         KnowledgeSourceWorkerMailboxEvidence(address=A, type="group", credential_scope="mailboxes"),
         KnowledgeSourceWorkerMailboxEvidence(address="B@Example.com", failed=True),
     ]
-    entries = await mail_guard.reported(SRC, detail, report)
+    entries = await mail_guard.reported(SRC, detail, report, None)
     assert entries is not None and list(entries) == [A, B, C]
     # The same evidence keeps when it was first reported.
     assert entries[A]["evidence"]["reported_at"] == "earlier"
@@ -150,7 +157,7 @@ async def test_the_last_commit_stores_each_mailboxs_evidence_and_verdict(
 async def test_new_evidence_is_decided_as_it_lands(mail_pass: _Pass) -> None:
     mail_pass.card(A)
     report = [KnowledgeSourceWorkerMailboxEvidence(address=A, type="user")]
-    entries = await mail_guard.reported(SRC, {}, report)
+    entries = await mail_guard.reported(SRC, {}, report, None)
     assert entries is not None
     assert (entries[A]["verdict"], entries[A]["rule"]) == ("refused", "user_mailbox")
     assert entries[A]["evidence_sha256"] == MailboxEvidence(type="user").sha256()
@@ -196,7 +203,7 @@ async def test_a_commit_that_could_not_read_every_person_store_shows_its_verdict
     report = [
         KnowledgeSourceWorkerMailboxEvidence(address=A, type="shared", credential_scope="mailboxes")
     ]
-    entries = await mail_guard.reported(SRC, {}, report)
+    entries = await mail_guard.reported(SRC, {}, report, None)
     assert entries is not None and entries[A]["facts_read"] is False
     assert entries[A]["rule"] == "person_stores_unread"
     config = rules.mail_config(mail_pass.mail)
@@ -211,7 +218,7 @@ async def test_a_commit_that_could_not_read_every_person_store_shows_its_verdict
     assert "attest" not in shown.refusal
     # A commit that reads every store decides on what it read.
     mail_pass.readable = True
-    entries = await mail_guard.reported(SRC, {mail_guard.STATE_KEY: entries}, report)
+    entries = await mail_guard.reported(SRC, {mail_guard.STATE_KEY: entries}, report, None)
     assert entries is not None and entries[A]["facts_read"] is True
     verdicts = mail_guard.decide_all(config, entries, mail_guard.last_facts(entries))
     assert verdicts[A].state == "ok"
@@ -246,10 +253,8 @@ def _no_person_found(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _every_process_reads_mail(world: _World) -> None:
-    """Every live process runs the mail sources migration from now, the cached answer of an
-    earlier claim dropped."""
+    """Every live process runs the mail sources migration from now."""
     world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
-    machines._fleet.clear()
 
 
 def test_a_claim_whose_mailboxes_cannot_be_decided_holds_no_budget_share(
@@ -325,8 +330,9 @@ def test_a_last_commit_whose_card_a_later_build_wrote_is_refused_before_any_writ
     """Fails when a turn's last commit for a mail source whose card a later build wrote
     (a rollback while the turn ran) answers anything but 503 `rollout_incomplete`, or
     writes anything first: the sync state, a retirement of a copy it reports gone, or
-    the turn's end, which gives up its lease. Once the card reads again the same commit
-    lands."""
+    the turn's end, which gives up its lease. The refusal names `retryable`, since nothing
+    was stored and the commit, which is not idempotent, otherwise answers `retryable: false`.
+    Once the card reads again the same commit lands."""
     source = _MailSource(world, monkeypatch, A)
     _no_person_found(monkeypatch)
     _every_process_reads_mail(world)
@@ -346,6 +352,7 @@ def test_a_last_commit_whose_card_a_later_build_wrote_is_refused_before_any_writ
     assert refused.value.extra == {
         "retry_after_s": mail_guard.ROLLOUT_RETRY_S,
         "reason": "rollout_incomplete",
+        "retryable": True,
     }
     assert (world.state_writes, world.states, world.leases, world.queued) == before
     assert uri in library.docs and library.deletes == []
@@ -426,14 +433,11 @@ async def test_list_and_inspect_show_the_mailboxes_to_an_admin_alone(
     src = _MailSource(world, monkeypatch, A, B).src
     checked = {A: {**_entry(MailboxEvidence(type="user")), "rule": "user_mailbox"}}
     states = {src.name: {"detail": json.dumps({mail_guard.STATE_KEY: checked})}}
-    entry = SimpleNamespace(mailboxes=None)
-    await source_ops._fill_mailboxes(
-        [src],
-        [entry],
-        states,
-        _Viewer(admin),
-        op="knowledge.source.list",  # type: ignore[list-item, arg-type]
-    )
+    entry: Any = SimpleNamespace(mailboxes=None)
+    viewer: Any = _Viewer(admin)
+    # Shown the source's sync block, a reader's page reads the cards for its mining view.
+    cards = await source_ops._mail_cards([src], viewer, {src.name}, op="knowledge.source.list")
+    await source_ops._fill_mailboxes([src], [entry], states, viewer, cards, {})
     if not admin:
         assert entry.mailboxes is None
         return
@@ -441,3 +445,89 @@ async def test_list_and_inspect_show_the_mailboxes_to_an_admin_alone(
         (A, "refused", "user_mailbox"),
         (B, "pending", "mailbox_pending"),
     ]
+
+
+def test_a_mailbox_refused_at_a_later_pass_stops_syncing_and_keeps_its_threads(
+    world: _World,
+    library: _Library,
+    maps: Any,
+    heads: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a put racing the change of a mailbox's verdict writes a thread of it,
+    the next claim names it admitted, a thread stored from it before is retired, or the
+    card does not name the rule that refused it."""
+    source = _MailSource(world, monkeypatch, A)
+    src = source.src
+    persons: set[str] = set()
+
+    async def facts_for(org: str, addresses: Any) -> Facts:
+        return Facts(frozenset(persons))
+
+    monkeypatch.setattr(mail_guard, "facts_for", facts_for)
+    world.fleet.update({rules.MAIL_SOURCES_MIGRATION, email_thread.EMAIL_THREAD_SHAPE_MIGRATION})
+    shared = {"address": A, "type": "shared", "credential_scope": "mailboxes"}
+    claim = threads._admitted(world, A)
+    record = {**threads.RECORD, "mailbox": A}
+    assert _put(claim, threads._thread(record)).status == "stored"
+    uri = assigned_uri(src.source_id, "conv-1")
+    stored = dict(library.docs[uri])
+    # The mailbox's address becomes a person's while the turn runs.
+    persons.add(A)
+    longer = {
+        **record,
+        "messages": [*record["messages"], threads._message(3, threads.ANA, "Done.")],
+    }
+    answer = _put(claim, threads._thread(longer, revision="r2"))
+    assert (answer.status, answer.reason) == ("mailbox_refused", "person_address")
+    assert library.docs[uri] == stored
+    _done(claim, mailbox_evidence=[shared])
+    world.now += timedelta(days=1)
+    answer = _claim()
+    assert [(m.address, m.withheld) for m in answer.source.mailboxes] == [
+        (A, "mailbox_refused:person_address")
+    ]
+    assert library.copies(src.source_id) == [uri]
+    entry: Any = SimpleNamespace(mailboxes=None)
+    states = {src.name: world.states[src.name]}
+    viewer: Any = _Viewer(True)
+    cards = asyncio.run(source_ops._mail_cards([src], viewer, set(), op="knowledge.source.list"))
+    asyncio.run(source_ops._fill_mailboxes([src], [entry], states, viewer, cards, {}))
+    assert [(m.verdict, m.rule, m.text) for m in entry.mailboxes or []] == [
+        ("refused", "person_address", rules.CARD_TEXT["person_address"])
+    ]
+
+
+async def test_the_cards_are_read_once_for_the_mailboxes_and_the_mining_view(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mail source's card, which its mining view needs for a caller shown its
+    sync block, is not read in one read, when a reader who is no admin is shown its
+    mailboxes, when a caller shown neither, or a namespace with no assigned source, costs
+    a read, or when a failed read fails the sources' answer instead of being noted as what
+    the caller loses."""
+    source = _MailSource(world, monkeypatch, A)
+    src, reader, admin = source.src, cast(Any, _Viewer(False)), cast(Any, _Viewer(True))
+    cards = await source_ops._mail_cards([src], reader, {src.name}, op="knowledge.source.list")
+    assert cards is not None and set(cards) == {(src.name, src.source_id)}
+    assert len(source.reads) == 1
+    entry: Any = SimpleNamespace(mailboxes=None)
+    await source_ops._fill_mailboxes([src], [entry], {}, reader, cards, {})
+    assert entry.mailboxes is None
+    assert await source_ops._mail_cards([src], reader, set(), op="knowledge.source.list") == {}
+    native = dataclasses.replace(src, worker_subject="")
+    assert await source_ops._mail_cards([native], admin, set(), op="knowledge.source.list") == {}
+    assert len(source.reads) == 1
+
+    async def unread(*_: Any, **__: Any) -> dict[Any, str]:
+        raise RuntimeError("the replica did not answer")
+
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(catalog_store, "read_mail", unread)
+    monkeypatch.setattr(
+        source_ops.degradations, "partial", lambda op, reason, *_: noted.append((op, reason))
+    )
+    op = "knowledge.source.inspect"
+    assert await source_ops._mail_cards([src], admin, set(), op=op) is None
+    assert await source_ops._mail_cards([src], reader, {src.name}, op=op) is None
+    assert noted == [(op, "mailboxes_unread"), (op, "mining_unread")]

@@ -15,6 +15,36 @@ path. Each edge between two shown nodes is served as a sentence (`chain_text`). 
 copied from outside Loom names its class, so the MCP fence fences its excerpt and type, and
 a sentence leaves a copied from node's text out and names a copied node of no kind
 `memory` (`chain_text.COPIED_TYPE`), not by the type its writer chose.
+
+A decision leg then starts from each shown node that holds the extractor's mined decision
+(`decision_history.chain_ends`), on the side the walk placed it and the seed on each:
+on the why side the decisions of other scopes it restates or revises, its current version
+and the versions that version replaces; on the impact side the decisions that restate or
+revise it. Each is a node of its own keyed by namespace, key and version, at its start's
+hop plus its distance. An end the caller cannot read is no node, no edge and no count, and
+the leg's room on each side is what the walks left.
+
+Each row the answer serves goes to the run's record under the namespace it is stored in, a
+derived shadow's with its label set (`_note_rows`): a node's rows, a decision end's, the
+decision row a version is shown on, each version a row's facts are read from, the older
+version of its id under the other name that cuts it, and each writer record a stated status
+is served from, which carries the removals its writer's row had when it was written. An
+experiment an assessment counts is noted too, though the row's own label covers it
+(`record_kinds.assesses`). Each is noted once every node is built, so a leg that fails
+notes nothing. A key's rows are read under both names, and a person's kept version stored
+under the shared row's identity keeps that row's `memory_id`: a node shows the one of the
+two the reader is served (`_served_order`). A row's versions and kind states are read by
+the name it is stored under and its id, each name's list judged, cut and timed apart
+(`upstream_reads.ladder_versions_by_name`), so a version the reader cannot read under one
+name changes nothing of a row under the other. A row reads as cut, naming no first writer,
+when its own list was cut or its id holds an older version the reader can read under the
+other name (`_cut_rows`). What the chain reads without label columns is noted as a row of
+the namespace it is stored in (`request_work.note_served`), which records what any row
+stored there could carry: the seed's decision, read from its record and its writer's row,
+and a version's own statement and stamp, read from the decision's closed record. A
+decision's records and its writer's row are kept in the namespace itself, never in its
+derived shadow, and carry removals alone, so each records its target's removal summary and
+no label set. A suggestion's ends are noted once its answer is built (`link_suggestions`).
 """
 
 from __future__ import annotations
@@ -22,13 +52,16 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Final, Literal, NamedTuple, Protocol
 
+from server.core import naming, request_work
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
+from server.knowledge.domain.addresses import DecisionRef
 from server.memory.api.models_chain import (
     ChainEdge,
     ChainNode,
@@ -40,12 +73,14 @@ from server.memory.api.models_chain import (
 from server.memory.api.models_decision import DecisionRow
 from server.memory.api.models_kinds import KindAssessment, kind_state
 from server.memory.api.models_suggestions import Suggestion
-from server.memory.app import link_suggestions
-from server.memory.app.decision import seed_decision
+from server.memory.app import decision_history, link_suggestions
+from server.memory.app.decision import read_class, seed_decision
+from server.memory.app.decision_history import ChainEnd, ChainLink, NodeId, StartSide
 from server.memory.app.kind_records import no_live_row
 from server.memory.app.kind_status import assessing_experiments, edge_assessment
 from server.memory.app.serve_line import person_label
 from server.memory.domain import chain_text, memory_stage, record_kinds, served_label
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.record_kinds import KINDS, Assessment, KindHead, assesses
 from server.memory.domain.upstream import (
@@ -58,9 +93,13 @@ from server.memory.domain.upstream import (
 )
 from server.memory.store import KindRecord, kind_record_history, operator_edges
 from server.memory.store.operator_edges import ChainEdgeRead
-from server.memory.store.past_time import KeyId
 from server.memory.store.reads import kind_heads
-from server.memory.store.upstream_reads import ladder_versions, version_states
+from server.memory.store.upstream_reads import (
+    NamedLadder,
+    OldestVersion,
+    ladder_versions_by_name,
+    version_states,
+)
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -176,12 +215,12 @@ async def handle_memory_chain(input: MemoryChainInput) -> MemoryChainOutput:
         note_budget_shape("depth_4")
     org, namespace, seed = input.org, input.namespace, input.memory_key
     scope = request_scope()
-    # The live rows read in the caller's scope, by key and id: each hop's, kept for the
-    # answer, so no row is read twice.
+    # The live rows read in the caller's scope, by key and id, each the one of an id the
+    # reader is served: each hop's, kept for the answer, so no row is read twice.
     heads: dict[str, dict[str, KindHead]] = {}
 
     async def shown(keys: list[str]) -> set[str]:
-        for h in await kind_heads(org, namespace, keys, scope=scope):
+        for h in _served(await kind_heads(org, namespace, keys, scope=scope)):
             heads.setdefault(h.memory_key, {})[h.memory_id] = h
         return {k for k in keys if k in heads}
 
@@ -201,86 +240,449 @@ async def handle_memory_chain(input: MemoryChainInput) -> MemoryChainOutput:
             if h.key not in placed or h.hop < placed[h.key].hop:
                 placed[h.key] = h
     keys = [seed, *sorted(placed, key=lambda k: (placed[k].hop, k))]
-    rows = {k: _newest(heads[k].values()) for k in keys}
+    rows = {k: _shown_rows(heads[k].values()) for k in keys}
 
     async def decision() -> DecisionRow | None:
-        if any(h.memory_type == "decision" for h in rows[seed]):
-            return await seed_decision(org, namespace, seed)
-        return None
+        if not any(h.memory_type == "decision" for h in rows[seed]):
+            return None
+        found = await seed_decision(org, namespace, seed)
+        if found is not None:
+            # Its record and its writer's row are kept in the namespace itself, never in
+            # its derived shadow, and are read without label columns.
+            request_work.note_served(namespace)
+        return found
 
-    facts, decided, suggested = await asyncio.gather(
-        _facts(org, namespace, rows, scope), decision(), _suggested(org, namespace, keys)
+    # Only the extractor's mined decision holds lineage links. A node the walks placed is
+    # followed on its own side, the seed on each.
+    starts: dict[DecisionRef, tuple[int, StartSide]] = {
+        DecisionRef(namespace, k): (
+            (placed[k].hop, placed[k].direction) if k in placed else (0, "seed")
+        )
+        for k in keys
+        if any(_mined(h) and h.memory_type == "decision" for h in heads[k].values())
+    }
+    facts, decided, suggested, leg = await asyncio.gather(
+        _facts(org, namespace, rows, scope),
+        decision(),
+        _suggested(org, namespace, keys),
+        _read_leg(
+            org,
+            namespace,
+            starts,
+            heads,
+            scope,
+            depth=input.depth,
+            # The leg's room on each side: MAX_CHAIN_NODES less the nodes both walks placed.
+            limit=MAX_CHAIN_NODES - len(placed),
+            sides=directions,
+        ),
     )
+    walked = [
+        ChainNode(
+            memory_key=k,
+            hop=placed[k].hop if k in placed else 0,
+            direction=placed[k].direction if k in placed else "seed",
+            rows=[_row(org, h, facts) for h in rows[k]],
+        )
+        for k in keys
+    ]
+    _note_rows([*(h for of_key in rows.values() for h in of_key), *facts.drawn])
     return MemoryChainOutput(
         seed=seed,
         seed_decision=decided,
-        nodes=[
-            ChainNode(
-                memory_key=k,
-                hop=placed[k].hop if k in placed else 0,
-                direction=placed[k].direction if k in placed else "seed",
-                rows=[_row(org, h, facts) for h in rows[k]],
-            )
-            for k in keys
-        ],
-        edges=_edges(walks, rows),
+        nodes=[walked[0], *sorted([*walked[1:], *leg.nodes.values()], key=_node_order)],
+        edges=sorted(
+            [*_edges(walks, rows), *_leg_edges(namespace, leg, heads)],
+            key=_edge_order,
+            reverse=True,
+        ),
         suggested=suggested,
+        # The leg counts nothing: an end the caller cannot read is never seen.
         not_shown=len(set().union(*(w.hidden for w in walks)) - placed.keys()),
-        cut=any(w.cut for w in walks),
+        cut=any(w.cut for w in walks) or leg.cut,
     )
 
 
-def _newest(heads: Iterable[KindHead]) -> list[KindHead]:
-    """A node's rows as an answer shows them: newest first, at most ROWS_SHOWN."""
-    return sorted(heads, key=lambda h: (h.created_at, h.memory_id), reverse=True)[:ROWS_SHOWN]
+def _node_order(node: ChainNode) -> tuple[int, str, str, str]:
+    return (node.hop, node.memory_key, node.namespace, node.version_id)
+
+
+def _edge_order(edge: ChainEdge) -> tuple[datetime, str, str, str, str, str, str, str]:
+    return (
+        edge.at,
+        edge.from_key,
+        edge.to_key,
+        edge.relation,
+        edge.from_namespace,
+        edge.to_namespace,
+        edge.from_version,
+        edge.to_version,
+    )
+
+
+class _Leg(NamedTuple):
+    """What the decision leg adds: each end it shows as a node and as a sentence names it,
+    by node; the decision links it read; and whether it stopped at its room."""
+
+    nodes: Mapping[NodeId, ChainNode]
+    names: Mapping[NodeId, chain_text.NodeFacts]
+    links: Sequence[ChainLink]
+    cut: bool
+
+
+_NO_LEG: Final = _Leg({}, {}, [], False)
+
+
+async def _read_leg(
+    org: str,
+    namespace: str,
+    starts: Mapping[DecisionRef, tuple[int, StartSide]],
+    heads: Mapping[str, Mapping[str, KindHead]],
+    scope: ReadFilters,
+    *,
+    depth: int,
+    limit: int,
+    sides: Sequence[Direction],
+) -> _Leg:
+    """`_decision_leg`, or none, noted as partial, when its reads fail: the chain then
+    serves the walk alone."""
+    try:
+        return await _decision_leg(
+            org, namespace, starts, heads, scope, depth=depth, limit=limit, sides=sides
+        )
+    except Exception as e:  # noqa: BLE001 — the decision links never fail the walk's chain
+        log.warning("memory.chain: decision links not read: %s", e)
+        degradations.partial("memory.chain", "decision_links_unread", e)
+        return _NO_LEG
+
+
+async def _decision_leg(
+    org: str,
+    namespace: str,
+    starts: Mapping[DecisionRef, tuple[int, StartSide]],
+    heads: Mapping[str, Mapping[str, KindHead]],
+    scope: ReadFilters,
+    *,
+    depth: int,
+    limit: int,
+    sides: Sequence[Direction],
+) -> _Leg:
+    """The decisions and versions the decision links reach from `starts` (each with its
+    hop and side), each at its start's hop plus its distance, up to `depth`, `limit` at
+    most a side (`decision_history.chain_ends`), less those the walk shows (`heads`, its
+    live rows in the request's namespace by key and id). A decision end serves its live
+    rows in its namespace, read and labelled as the walk's are; a version serves the
+    decision's mined row with that version's outcome as its text (`_version_row`). An end
+    with no such row is dropped. Each row an end serves is noted for the run's record
+    (`_note_rows`), with what their facts draw on (`_Facts.drawn`), and a version's
+    statement or stamp, read without label columns from the closed record kept beside the
+    decision's row, as a row of that row's namespace (`request_work.note_served`). Each is
+    noted once every node is built, so a leg that fails notes nothing."""
+    if not starts:
+        return _NO_LEG
+    chain = await decision_history.chain_ends(
+        org, starts, depth=depth, limit=max(limit, 0), sides=sides
+    )
+    # A decision of the request's namespace the walk shows is the walk's node.
+    walked = {(namespace, k, "") for k in heads}
+    ends = [e for e in chain.ends if e.node not in walked]
+    wanted: dict[str, set[str]] = defaultdict(set)
+    for e in ends:
+        if e.namespace != namespace or e.memory_key not in heads:
+            wanted[e.namespace].add(e.memory_key)
+    read = await asyncio.gather(
+        *(kind_heads(org, ns, sorted(of_ns), scope=scope) for ns, of_ns in wanted.items())
+    )
+    at: dict[tuple[str, str], list[KindHead]] = {
+        (namespace, k): list(of_key.values()) for k, of_key in heads.items()
+    }
+    for ns, of_ns in zip(wanted, read, strict=True):
+        for h in _served(of_ns):
+            at.setdefault((ns, h.memory_key), []).append(h)
+    decided = {e.node: _shown_rows(at.get((e.namespace, e.memory_key), ())) for e in ends}
+    by_ns: dict[str, dict[str, list[KindHead]]] = defaultdict(dict)
+    for e in ends:
+        if not e.version_id and decided[e.node]:
+            by_ns[e.namespace][e.memory_key] = decided[e.node]
+    facts = dict(
+        zip(
+            by_ns,
+            await asyncio.gather(*(_facts(org, ns, of_ns, scope) for ns, of_ns in by_ns.items())),
+            strict=True,
+        )
+    )
+    nodes: dict[NodeId, ChainNode] = {}
+    names: dict[NodeId, chain_text.NodeFacts] = {}
+    # Every node of `by_ns` is built below, with what their facts draw on.
+    noted: list[_Labelled] = [x for of_ns in facts.values() for x in of_ns.drawn]
+    unlabelled: set[str] = set()
+    for e in ends:
+        shown = "" if e.namespace == namespace else e.namespace
+        if e.version_id:
+            head = next((h for h in at.get((e.namespace, e.memory_key), ()) if _mined(h)), None)
+            if head is None:
+                continue
+            served, name = [_version_row(head, e)], _version_name(head, e, shown)
+            noted.append(head)
+            if e.title or e.said is not None:
+                # Read without label columns from the closed record kept beside the row.
+                unlabelled.add(head.namespace)
+        else:
+            if not decided[e.node]:
+                continue
+            served = [_row(org, h, facts[e.namespace]) for h in decided[e.node]]
+            name = _linked(
+                chain_text.node_name(e.memory_key, namespace=shown),
+                at[(e.namespace, e.memory_key)],
+            )
+            noted += decided[e.node]
+        nodes[e.node] = ChainNode(
+            memory_key=e.memory_key,
+            hop=e.hop,
+            direction=e.side,
+            rows=served,
+            namespace=shown,
+            version_id=e.version_id,
+        )
+        names[e.node] = name
+    _note_rows(noted)
+    for ns in sorted(unlabelled):
+        request_work.note_served(ns)
+    return _Leg(nodes, names, chain.links, chain.cut)
+
+
+class _Labelled(Protocol):
+    """A row or record the answer serves, with the label columns it was read with."""
+
+    @property
+    def namespace(self) -> str: ...
+    @property
+    def label_set_id(self) -> int: ...
+    @property
+    def reach_removed(self) -> Sequence[str]: ...
+
+
+def _note_rows(heads: Iterable[_Labelled]) -> None:
+    """Note each of `heads`, rows or records the answer serves, for the run's record under
+    the namespace it is stored in with its label columns (`request_work.note_served_row`):
+    one under a derived shadow adds its label set, and each its removal entries."""
+    for h in heads:
+        request_work.note_served_row(
+            h.namespace, label_set_id=h.label_set_id, reach_removed=h.reach_removed
+        )
+
+
+def _served(rows: Iterable[KindHead]) -> list[KindHead]:
+    """Of `rows`, read at a namespace's keys, the one of each `memory_id` the reader is
+    served (`_served_order`)."""
+    by_id: dict[str, KindHead] = {}
+    for h in rows:
+        by_id[h.memory_id] = max(by_id.get(h.memory_id, h), h, key=_served_order)
+    return list(by_id.values())
+
+
+def _served_order(h: KindHead) -> tuple[int, datetime, bool]:
+    """How a read serves one of a key's rows that share a `memory_id`, a person's kept
+    version stored under the shared row's identity and that row, which it keeps: the newer
+    version, as `labels.pair_of` serves it, then the newer row, and a tie to the target."""
+    return (h.version, h.created_at, not naming.is_shadow(h.namespace))
+
+
+def _mined(h: KindHead) -> bool:
+    """Whether `h` is the decision row the extractor writes, whose versions are records."""
+    return (h.agent, h.user_id, h.session_id) == EXTRACTOR_WRITER
+
+
+def _linked(name: str, rows: Collection[KindHead]) -> chain_text.NodeFacts:
+    """`_named` of a decision a lineage link joins: its mined row, which holds the link,
+    else its newest row."""
+    mined = next((h for h in rows if _mined(h)), None)
+    return _named(name, mined or _shown_rows(rows)[0])
+
+
+def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
+    """A version of a decision as a row: the decision's mined row, with that version's
+    outcome as its text ('' when the row reads high, when the key is `high` in any version
+    (`KeyLife.high`), or when `memory.history` serves no statement of the version), the
+    copied class the version is read by, its record's and that row's (`read_class`), and
+    its said time (its ingest time when it states none) as when its claim was written."""
+    said = (end.said.said_at or end.said.ingested_at) if end.said else None
+    return ChainRow(
+        memory_id=head.memory_id,
+        agent=head.agent,
+        user_id=head.user_id,
+        session_id=head.session_id,
+        memory_type=head.memory_type,
+        excerpt="" if head.sensitivity == "high" else _one_line(end.title),
+        # The end's class is never '': the links read names `imported` for a record that
+        # stores none (`decision_ends`), so here such a version is not read by its row
+        # alone, and neither is it in `_version_name`.
+        source_class=read_class(end.source_class, head),
+        written_at=said,
+    )
+
+
+def _version_name(head: KindHead, end: ChainEnd, namespace: str) -> chain_text.NodeFacts:
+    """What a sentence names of a version: `<key> as said <day>` by its kind alone, with
+    its outcome unless the row reads high, the key is `high` in any version
+    (`KeyLife.high`), `memory.history` serves no statement of it or it is read as copied
+    from outside Loom (`read_class`)."""
+    name = chain_text.node_name(
+        end.memory_key,
+        namespace=namespace,
+        version=end.version_id,
+        said=end.said.said_at if end.said else None,
+    )
+    if read_class(end.source_class, head):
+        return chain_text.NodeFacts(name, chain_text.COPIED_TYPE, None, "")
+    excerpt = "" if head.sensitivity == "high" else _one_line(end.title)
+    return chain_text.NodeFacts(name, head.memory_type, None, excerpt)
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())[:EXCERPT_CHARS]
+
+
+def _leg_edges(
+    namespace: str, leg: _Leg, heads: Mapping[str, Mapping[str, KindHead]]
+) -> list[ChainEdge]:
+    """The decision links whose two ends are shown, each end named by the node it is: an
+    end of the walk by its key (`heads`, its live rows by key and id), one of the leg by
+    its key, its namespace when it is not the request's and its version; a decision by
+    its mined row (`_linked`)."""
+
+    def named(node: NodeId) -> chain_text.NodeFacts | None:
+        if node in leg.names:
+            return leg.names[node]
+        ns, key, version = node
+        if ns == namespace and not version and key in heads:
+            return _linked(key, heads[key].values())
+        return None
+
+    out: list[ChainEdge] = []
+    for x in leg.links:
+        from_node, to_node = named(x.from_node), named(x.to_node)
+        if from_node is None or to_node is None:
+            continue
+        edge = Edge(x.from_node[1], x.to_node[1], x.relation, written_at=x.at, declared=x.at)
+        out.append(
+            ChainEdge(
+                from_key=x.from_node[1],
+                to_key=x.to_node[1],
+                relation=x.relation,
+                from_namespace="" if x.from_node[0] == namespace else x.from_node[0],
+                to_namespace="" if x.to_node[0] == namespace else x.to_node[0],
+                from_version=x.from_node[2],
+                to_version=x.to_node[2],
+                at=x.at,
+                sentence=chain_text.sentence(edge, from_node, to_node),
+            )
+        )
+    return out
+
+
+def _shown_rows(heads: Iterable[KindHead]) -> list[KindHead]:
+    """A node's rows as an answer shows them: newest first, at most ROWS_SHOWN. A mined
+    row older than those takes the last place, since a decision link's sentence names its
+    end by that row (`_linked`) and must name a row its node shows."""
+    ordered = sorted(heads, key=lambda h: (h.created_at, h.memory_id), reverse=True)
+    mined = next((h for h in ordered[ROWS_SHOWN:] if _mined(h)), None)
+    return ordered[:ROWS_SHOWN] if mined is None else [*ordered[: ROWS_SHOWN - 1], mined]
+
+
+# A row as its facts name it: the namespace it is stored in and its id.
+RowId = tuple[str, str]
 
 
 class _Facts(NamedTuple):
-    """What the answer reads beside the rows: each row's versions in version order with
-    their event times and kind states, by id; the identities whose versions were cut short;
-    and each hypothesis row's assessments, by id."""
+    """What the answer reads beside the rows, each fact by the row it is of: each row's
+    versions in version order with their event times and kind states; the rows whose list
+    of versions may miss an older one; each hypothesis row's assessments; and what the
+    facts draw on, noted once every node is built: the writer records each stated status is
+    served from, the experiment rows each assessment counts, each version a shown row's
+    facts are read from, and the version under the other name that cuts a shown row."""
 
-    versions: Mapping[str, list[Version]]
-    cut: Collection[KeyId]
-    assessments: Mapping[str, list[KindAssessment]]
+    versions: Mapping[RowId, list[Version]]
+    cut: Collection[RowId]
+    assessments: Mapping[RowId, list[KindAssessment]]
+    drawn: Sequence[_Labelled]
 
 
 async def _facts(
     org: str, namespace: str, rows: Mapping[str, list[KindHead]], scope: ReadFilters
 ) -> _Facts:
     """The versions of every shown row, the kind states of those refuted or set aside, and
-    each shown hypothesis row's assessments, read at once."""
+    each shown hypothesis row's assessments, read at once. Each version a shown row's
+    facts are read from is noted with its label columns, which an older version may hold
+    beyond the row's own: a share drops the kept entry, `governance.declassify` narrows."""
     keys = list(rows)
     shown = [h for at_key in rows.values() for h in at_key]
     # A state counts only in a run reaching a row's newest version (`state_run_start`), so
     # only the keys of rows that hold one are read, beside the ladder rather than after it.
     held = sorted({h.memory_key for h in shown if record_kinds.state_value(h.memory_type, h.tags)})
     hypotheses = [h for h in shown if h.memory_type == "hypothesis"]
-    (ladder, cut), states, assessed = await asyncio.gather(
-        ladder_versions(org, namespace, keys, scope=scope, states=False),
+    ladder, states, (assessed, drawn) = await asyncio.gather(
+        ladder_versions_by_name(org, namespace, keys, scope=scope),
         version_states(org, namespace, held, scope=scope),
         _assessments(org, namespace, hypotheses, scope),
     )
-    by_id: dict[str, list[Version]] = {}
+    listed = [v for at_key in ladder.versions.values() for v in at_key]
+    # Event times per name: a running time over one name's versions alone, so a version
+    # under the other name, a kept one or its redaction, moves no time of this one's.
+    timed = [
+        t
+        for name in sorted({v.namespace for v in listed})
+        for t in event_times([v for v in listed if v.namespace == name])[0]
+    ]
+    by_row: dict[RowId, list[Version]] = {}
     # Each row's states in version order; a refuted or set-aside version carries its state.
-    for v in event_times([v for at_key in ladder.values() for v in at_key])[0]:
+    # A version number is its write's nanosecond, so no two rows of an id share one.
+    for v in timed:
         kind_state = states.get((v.memory_id, v.version))
-        by_id.setdefault(v.memory_id, []).append(
+        by_row.setdefault((v.namespace, v.memory_id), []).append(
             replace(v, state=kind_state.state) if kind_state else v
         )
-    return _Facts(by_id, cut, assessed)
+    shown_ids = [(h.namespace, h.memory_id) for h in shown]
+    versions = [v for row in shown_ids for v in by_row.get(row, ())]
+    cut, older = _cut_rows(by_row, ladder)
+    # A row cut by a version under the other name reads as cut because that version
+    # exists, so the version is noted too, though no node shows it.
+    cutting = [older[row] for row in shown_ids if row in older]
+    return _Facts(by_row, cut, assessed, [*drawn, *versions, *cutting])
+
+
+def _cut_rows(
+    by_row: Mapping[RowId, list[Version]], ladder: NamedLadder
+) -> tuple[set[RowId], dict[RowId, OldestVersion]]:
+    """The rows of `by_row` whose list may miss an older version: the ladder cut their
+    identity's list under their name short, or their id holds an admitted version under
+    the other name older than their own (`ladder.oldest`, read whole): a shared version a
+    kept one revised, or the row before it moved there, which is no version of the row's
+    own name and is not read as its history. With them, that older version of each row
+    it cuts."""
+    cut: set[RowId] = set()
+    older: dict[RowId, OldestVersion] = {}
+    for (name, mid), versions in by_row.items():
+        other = naming.target_of(name) if naming.is_shadow(name) else naming.shadow_of(name)
+        before = ladder.oldest.get((other, mid))
+        if before is not None and before.version < versions[0].version:
+            older[(name, mid)] = before
+        if (name, versions[0].identity) in ladder.cut or (name, mid) in older:
+            cut.add((name, mid))
+    return cut, older
 
 
 async def _assessments(
     org: str, namespace: str, hypotheses: Sequence[KindHead], scope: ReadFilters
-) -> dict[str, list[KindAssessment]]:
-    """Each hypothesis row's assessments, newest first, by id: the evidence edges into it
+) -> tuple[dict[RowId, list[KindAssessment]], list[_Labelled]]:
+    """Each hypothesis row's assessments, newest first, by row: the evidence edges into it
     from an experiment the caller can read that counts for it (`kind_status`: done, and
     readable by every reader of the row, `record_kinds.assesses`), and each status its
     writer stated, once a statement (a record restated without a status carries the last
-    one forward)."""
+    one forward); with what they draw on: the record each stated status is read from and
+    each experiment row an assessment counts."""
     if not hypotheses:
-        return {}
+        return {}, []
     keys = sorted({h.memory_key for h in hypotheses})
     evidence, history = await asyncio.gather(
         operator_edges.evidence_into(org, namespace, keys),
@@ -296,23 +698,31 @@ async def _assessments(
     records: dict[tuple[str, str, str, str], list[KindRecord]] = {}
     for r in history:
         records.setdefault((*r.identity, r.memory_key), []).append(r)
-    out: dict[str, list[KindAssessment]] = {}
+    out: dict[RowId, list[KindAssessment]] = {}
+    drawn: list[_Labelled] = []
     for h in hypotheses:
-        found = [
-            edge_assessment(e)
-            for e in evidence
-            if e.to_key == h.memory_key
-            and any(assesses(x, h) for x in experiments.get(e.from_key, ()))
-        ]
+        found: list[Assessment] = []
+        for e in evidence:
+            if e.to_key != h.memory_key:
+                continue
+            counts = [x for x in experiments.get(e.from_key, ()) if assesses(x, h)]
+            if counts:
+                found.append(edge_assessment(e))
+                # Noted though the row's own label covers theirs (`assesses`).
+                drawn += counts
+        # A record carries the removals its writer's row had when it was written, which
+        # the shown row may not: a kept version's, current then, or one declassified since.
         stated = {
-            a.at: a
+            a.at: (a, r)
             for r in records.get(h.identity, ())
             if (a := record_kinds.writer_assessment(r.record_json, r.created_at))
         }
-        out[h.memory_id] = [
-            _assessment(a) for a in sorted([*found, *stated.values()], key=_at, reverse=True)
+        drawn += [r for _, r in stated.values()]
+        said = [a for a, _ in stated.values()]
+        out[(h.namespace, h.memory_id)] = [
+            _assessment(a) for a in sorted([*found, *said], key=_at, reverse=True)
         ]
-    return out
+    return out, drawn
 
 
 def _at(a: Assessment) -> datetime:
@@ -343,7 +753,7 @@ def _row(org: str, h: KindHead, facts: _Facts) -> ChainRow:
     """A shown row with its label: a refuted or set-aside row's, else its stage's words and
     a person row's owner, as an explicit read labels it (`serve_line.person_label`)."""
     state = record_kinds.state_of(h.memory_type, h.tags)
-    versions = facts.versions.get(h.memory_id, [])
+    versions = facts.versions.get((h.namespace, h.memory_id), [])
     head = versions[-1] if versions else None
     stage = memory_stage.stage_of(
         h.memory_type,
@@ -357,7 +767,7 @@ def _row(org: str, h: KindHead, facts: _Facts) -> ChainRow:
     # The run compares hashes only: the chain reads no stored value, so a rewrite that
     # changes only whitespace names its rewriter. A run reaching the oldest version of a
     # list cut short names no writer: an older version may start it.
-    cut = h.identity in facts.cut
+    cut = (h.namespace, h.memory_id) in facts.cut
     run = content_run(versions, SameClaims(), dependent=False, cut=cut)
     written = run[-1] if run else None
     since = state_run_start(versions, cut=cut)
@@ -382,14 +792,14 @@ def _row(org: str, h: KindHead, facts: _Facts) -> ChainRow:
         # The stamp, as an upstream note dates the state: a redaction of an older version
         # moves every later event time.
         state_at=since.stamped_at if since else None,
-        assessments=facts.assessments.get(h.memory_id, []),
+        assessments=facts.assessments.get((h.namespace, h.memory_id), []),
         kind_state=kind_state(h.memory_type, h.tags),
     )
 
 
 def _excerpt(h: KindHead) -> str:
     """The start of a row's text on one line; '' for a high row."""
-    return "" if h.sensitivity == "high" else " ".join(h.text.split())[:EXCERPT_CHARS]
+    return "" if h.sensitivity == "high" else _one_line(h.text)
 
 
 def _node(key: str, rows: Mapping[str, list[KindHead]]) -> chain_text.NodeFacts:
@@ -397,11 +807,15 @@ def _node(key: str, rows: Mapping[str, list[KindHead]]) -> chain_text.NodeFacts:
     excerpt for a high row. A copied row, and one that stores no class or one Loom does
     not know (`fenced_class`), serves its text and type on its row, fenced, so its node
     names a neutral type (`chain_text.COPIED_TYPE`) and no excerpt."""
-    h = rows[key][0]
+    return _named(key, rows[key][0])
+
+
+def _named(name: str, h: KindHead) -> chain_text.NodeFacts:
+    """`_node`'s facts of the newest row `h`, under the name a sentence gives its node."""
     state = record_kinds.state_of(h.memory_type, h.tags)
     if copied_of(h.source_class):
-        return chain_text.NodeFacts(key, chain_text.COPIED_TYPE, state, "")
-    return chain_text.NodeFacts(key, h.memory_type, state, _excerpt(h))
+        return chain_text.NodeFacts(name, chain_text.COPIED_TYPE, state, "")
+    return chain_text.NodeFacts(name, h.memory_type, state, _excerpt(h))
 
 
 def _edges(walks: Iterable[Walk], rows: Mapping[str, list[KindHead]]) -> list[ChainEdge]:

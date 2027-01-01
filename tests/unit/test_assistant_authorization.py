@@ -27,11 +27,14 @@ from server.core.errors import (
     ValidationError,
 )
 from server.identity.app import answer_defaults
+from server.llm import customer
 from server.observability import cost_accumulator
 from server.observability.consumer import ASSISTANT_CONSUMER
+from server.observability.ledger import current_trace_id
 from server.observability.run_context import current_ledger_run
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit._assistant_script import unlabelled
 
 ORG, NS = "acme", "acme-handbook"
 QUESTION = [{"role": "user", "content": "How many memories?"}]
@@ -102,11 +105,13 @@ def world(monkeypatch):
             session_protection=False,
             answer_mirrors=False,
             traffic_class=None,
+            impersonated_by="",
         ):
             w.delegated["minted"] = (subject, consumer)
             w.delegated["live_accounts"] = live_accounts
             w.delegated["answer_mirrors"] = answer_mirrors
             w.delegated["traffic_class"] = traffic_class
+            w.delegated["impersonated_by"] = impersonated_by
             w.minted = self
             return "answer-token"
 
@@ -117,7 +122,7 @@ def world(monkeypatch):
         return Delegated(requested, parent.creator or parent.subject)
 
     class Gate:
-        def __init__(self, *args):
+        def __init__(self, *args, **kwargs):
             pass
 
         async def admits(self, *args):
@@ -138,12 +143,12 @@ def world(monkeypatch):
     monkeypatch.setattr(runtime, "check_authorized", authorized)
     monkeypatch.setattr(runtime, "CachedGate", Gate)
     monkeypatch.setattr(runtime, "_place", lambda *_: "namespace")
-    monkeypatch.setattr(runtime, "switched_off", switched)
+    monkeypatch.setattr(customer, "switched_off", switched)
     monkeypatch.setattr(runtime, "operation_over_share", share)
-    monkeypatch.setattr(runtime.source_access, "has_active_mirrored_sources", mirrored)
+    monkeypatch.setattr(runtime.source_access, "has_active_per_item_sources", mirrored)
     monkeypatch.setattr(runtime, "delegate", delegate)
     monkeypatch.setattr(runtime, "_running", {})
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(answer_defaults, "stored", stored)
     return w
 
@@ -164,7 +169,9 @@ def _caller(**kw: Any) -> AuthInfo:
 
 async def _token(auth: AuthInfo, org: str, namespace: str) -> str:
     """The answer token of an answer that reads `namespace` alone."""
-    token, _ = await runtime.answer_token(auth, org, (namespace,), [namespace])
+    token, _ = await runtime.answer_token(
+        auth, org, (namespace,), [namespace], jti=runtime.answer_jti()
+    )
     return token
 
 
@@ -179,6 +186,14 @@ def _answer(
         return answer, chunks, (acc, current_ledger_run())
 
     return asyncio.run(run())
+
+
+def _row() -> Any:
+    """The route's ledger row of an answer alice asks, with a call root that traces nothing."""
+    from server.assistant.app import routes
+    from server.observability import invocation
+
+    return routes._Row(_caller(), ORG, NS, "rid-1", invocation.OpenCall(None, None, {}))
 
 
 def _org_slot(org: str) -> Any:
@@ -219,6 +234,8 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
         "live_accounts": False,
         "answer_mirrors": False,
         "traffic_class": None,
+        # alice asks as herself: no bot's call for her.
+        "impersonated_by": "",
     }
 
 
@@ -290,7 +307,9 @@ def test_the_single_users_answer_token_is_viewer_on_exactly_the_set(
 
     you = AuthInfo("you", ORG, ("*",), (Role.ADMIN,), False)
     candidates = (NS, "docs-public", "no-such-namespace")
-    token, answer_set = asyncio.run(runtime.answer_token(you, ORG, candidates, [NS, "docs-public"]))
+    token, answer_set = asyncio.run(
+        runtime.answer_token(you, ORG, candidates, [NS, "docs-public"], jti=runtime.answer_jti())
+    )
     answer = verify_token(token)
     assert set(answer.ns_roles) == {(NS, "viewer"), ("docs-public", "viewer")}
     assert answer.namespaces == (NS, "docs-public") and not answer.aud_principal
@@ -402,6 +421,7 @@ def client(
         return None
 
     def emit(**kw: Any) -> None:
+        from server.core.request_ids import call_tag_for
         from server.observability.ledger import turn_identity
         from server.observability.traffic_class import current_traffic_class
 
@@ -409,11 +429,17 @@ def client(
         rows.append(
             {
                 **kw,
+                # What `emit_agent_event` files as the row's call tag where none is named.
+                "call_tag": call_tag_for(kw["request_id"])
+                if kw.get("call_tag") is None
+                else kw["call_tag"],
                 "cost": acc.cost_usd if acc else 0.0,
                 "run": current_ledger_run(),
                 "traffic_class": current_traffic_class(),
                 # The bot and audience columns `emit_agent_event` reads.
                 "turn": turn_identity(),
+                # What `emit_agent_event` files as the row's trace id.
+                "trace_id": current_trace_id(),
             }
         )
 
@@ -605,9 +631,7 @@ def test_a_client_that_went_away_is_its_own_failure(monkeypatch: pytest.MonkeyPa
     rows: list[dict[str, Any]] = []
     monkeypatch.setattr(routes, "emit_agent_event", lambda **kw: rows.append(kw))
     # In a copy of the context: the row binds a cost accumulator for this test alone.
-    contextvars.copy_context().run(
-        lambda: routes._Row(_caller(), ORG, NS, "rid-1").write(asyncio.CancelledError())
-    )
+    contextvars.copy_context().run(lambda: _row().write(asyncio.CancelledError()))
     (row,) = rows
     assert row["error_code"] == "HTTP_499"
     assert status_class(False, row["error_code"], row["error"]) == "client"
@@ -826,7 +850,7 @@ def test_a_body_that_fails_to_close_still_frees_the_org_slot_and_writes_its_row(
 
     async def run() -> None:
         ticket = await runtime.open_answer(_caller(), ORG, NS)
-        held = routes._Held(ticket, routes._Row(_caller(), ORG, NS, "rid-1"), _org_slot(ORG), [])
+        held = routes._Held(ticket, _row(), _org_slot(ORG), [])
         response = routes._AnswerStream(body(), held)
 
         async def send(message: dict[str, Any]) -> None:
@@ -1217,7 +1241,8 @@ def native_model(monkeypatch):
     class Model:
         async def stream(self, messages, descriptors, maximum, turn):
             calls.append("stream")
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(1000, 100)
             turn.stop, turn.text = "stop", "Nothing stored in Loom answers this."
             yield turn.text
@@ -1270,7 +1295,7 @@ def test_an_answer_runs_under_the_callers_request_id(
 ):
     """Fails when the route answers a valid `X-Request-Id` under an id of its own: the
     ledger row, the echo, the log lines of the answer's tool calls and the route's
-    ClickHouse statements name the caller's."""
+    ClickHouse statements name the caller's, the statements beside the row's call tag."""
     from server.assistant.app import routes
     from server.core.ch import current_query_tag
     from server.core.logging_config import request_id_var
@@ -1285,7 +1310,7 @@ def test_an_answer_runs_under_the_callers_request_id(
         seen["tag"] = current_query_tag()
         return "interactive", "namespace"
 
-    monkeypatch.setattr(tools.Tools, "_request", tool)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(tool))
     monkeypatch.setattr(routes, "classify", classified)
     http, rows = client
     headers = {**HEADERS, "X-Request-Id": "abc-1"}
@@ -1293,7 +1318,7 @@ def test_an_answer_runs_under_the_callers_request_id(
     assert r.status_code == 200 and r.headers["X-Request-Id"] == "abc-1"
     (row,) = rows
     assert row["request_id"] == "abc-1" and row["success"] is True
-    assert seen == {"tool": "abc-1", "tag": "assistant.ask abc-1"}
+    assert seen == {"tool": "abc-1", "tag": f"assistant.ask abc-1 {row['call_tag']}"}
 
 
 def test_a_refusal_and_a_missing_credential_echo_the_callers_request_id(client, world, monkeypatch):
@@ -1433,7 +1458,7 @@ def test_marked_stream_commits_real_ledger_delivery_before_done(
     async def run():
         scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
         with request_work.http_owner(scope):
-            row = routes._Row(_caller(), ORG, NS, "rid-1")
+            row = _row()
             ticket = await runtime.open_answer(_caller(), ORG, NS)
             held = routes._Held(ticket, row, _org_slot(ORG), [])
             response = routes._AnswerStream(
@@ -1496,7 +1521,7 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
 
         class Model:
             async def stream(self, messages, descriptors, maximum, turn):
-                turn.sent = True
+                turn.mark_sent()
                 async with models.model_stream(Client()):
                     try:
                         turn.text = "partial"
@@ -1521,7 +1546,7 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
         monkeypatch.setattr(events, "write_marked_request_event", commit)
         scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
         with request_work.http_owner(scope):
-            row = routes._Row(_caller(), ORG, NS, "rid-1")
+            row = _row()
             ticket = await runtime.open_answer(_caller(), ORG, NS)
             held = routes._Held(ticket, row, _org_slot(ORG), [])
             response = routes._AnswerStream(

@@ -6,8 +6,21 @@ from types import SimpleNamespace
 
 import pytest
 
+from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.search import payload as h
+from server.memory.domain.probation import is_probationary
+from server.memory.domain.prompt_fence import fence_untrusted
 from server.memory.domain.search_types import SHARED_AGENT
+
+NONCE = "0a1b2c3d"
+
+
+def _stored(passages, params):
+    """`passages` as the evidence read answers its `(namespace, evidence_id)` pairs: each
+    stored under the name that asks for it."""
+    return [
+        {**p, "namespace": ns} for ns, eid in params["pairs"] for p in passages if p["eid"] == eid
+    ]
 
 
 class _FakeCH:
@@ -18,12 +31,13 @@ class _FakeCH:
         self.sql.append((sql, params))
         if "memory_belief_sources" in sql:
             return self.links
-        return self.passages
+        return _stored(self.passages, params)
 
 
 def _link(key, eid, user="u", ns="ns"):
-    """A link as the read returns it: under the name a hit has for its memory."""
-    return {"name": [ns, "a", user, "-", key], "evidence_id": eid}
+    """A link as the read returns it: under the name a hit has for its memory, stored
+    beside it."""
+    return {"name": [ns, "a", user, "-", key], "namespace": ns, "evidence_id": eid}
 
 
 def _hit(key, ns="ns", ents=None, user="u"):
@@ -91,7 +105,10 @@ async def test_one_passage_per_evidence_by_rank_within_budget(monkeypatch):
     link_sql, _ = ch.sql[0]
     assert "FINAL" not in link_sql and "FINAL" not in ev_sql
     assert "argMax(content, created_at)" in ev_sql and "HAVING tomb_latest IS NULL" in ev_sql
-    assert "Array(UUID)" in ev_sql
+    # One read for every turn of the page, each keyed by the name its link is stored in.
+    assert len(ch.sql) == 2
+    assert "(namespace, evidence_id) IN {pairs:Array(Tuple(String, UUID))}" in ev_sql
+    assert ev_params["pairs"] == [("ns", "e1"), ("ns", "e2"), ("ns", "e3")]
 
 
 @pytest.mark.asyncio
@@ -146,7 +163,7 @@ async def test_a_scoped_read_serves_its_own_users_passage_not_the_oldest_link(mo
                 return self.links
             # the passage read answers only rows of the bound user
             assert params.get("uid") == "alice" and params.get("sid") == "s1"
-            return [{"eid": "e-mine", "body": "mine"}]
+            return _stored([{"eid": "e-mine", "body": "mine"}], params)
 
     ch = _Scoped(links, [])
     monkeypatch.setattr(h, "get_client", lambda: ch)
@@ -169,8 +186,10 @@ async def test_two_rows_of_one_key_each_serve_the_passage_of_their_own_row(monke
     assert [x.content_excerpt for x in hits] == ["bob's turn", "alice's turn", "fact k"]
     sql, params = ch.sql[0]
     assert params["rows"] == [("a", user, "-", "k") for user in ("alice", "bob", "carol")]
-    # The primary key selects the links of those rows' memories; the join names each.
-    assert "AND (memory_key, memory_id) IN (" in sql and ") AS named\n" in sql
+    # The latest row of each key and turn of those rows' keys is picked, the links of their
+    # memories kept, and each named.
+    assert "WHERE NOT tombstoned AND has(read_memories, (memory_key, link_memory))" in sql
+    assert "ARRAY JOIN arrayFilter(" in sql
 
 
 @pytest.mark.asyncio
@@ -197,7 +216,10 @@ async def test_a_labelled_row_serves_its_passage_only_under_its_targets_label_sc
     assert labelled.content_excerpt == "labelled turn"
     assert reads == [("ns",)]
     sql, params = ch.sql[0]
-    assert params["nss"] == ["ns~derived"]
+    # Its links are read under the shadow and the target, each joined to a memory of the
+    # shadow.
+    assert params["linked"] == ["ns", "ns~derived"]
+    assert params["homes"] == [("ns", "ns~derived"), ("ns~derived", "ns~derived")]
     # The shadow's rows are admitted on the sets the request holds there, and no other.
     [ids] = [k for k, v in params.items() if v == [7]]
     assert "label_set_id" in sql and "{" + ids + ":Array(" in sql
@@ -213,9 +235,9 @@ async def test_a_record_serves_the_passage_of_the_memory_it_cites_or_its_writers
         return hit
 
     links = [
-        {"name": ["ns", cited], "evidence_id": "e-cited"},
+        {"name": ["ns", cited], "namespace": "ns", "evidence_id": "e-cited"},
         _link("writer", "e-writer", "bob"),
-        {"name": ["ns", "bob", "s1", "agentless"], "evidence_id": "e-agentless"},
+        {"name": ["ns", "bob", "s1", "agentless"], "namespace": "ns", "evidence_id": "e-agentless"},
     ]
     passages = [{"eid": link["evidence_id"], "body": link["evidence_id"]} for link in links]
     ch = _FakeCH(links, passages)
@@ -227,6 +249,145 @@ async def test_a_record_serves_the_passage_of_the_memory_it_cites_or_its_writers
     ]
     assert await h._expand_source_bodies(hits, _inp(agent="*")) == (3, 0)
     assert [x.content_excerpt for x in hits] == ["e-cited", "e-writer", "e-agentless"]
+
+
+def _served_as_mcp(hit) -> dict:
+    """`hit` as the MCP transport serves it: its wire model dumped, then fenced."""
+    wire = _MemorySearchHit(
+        memory_key=hit.memory_key,
+        memory_type="semantic",
+        content_excerpt=hit.content_excerpt,
+        distance=0.2,
+        similarity=0.8,
+        source_class=hit.source_class,
+    )
+    (served,) = fence_untrusted({"results": [wire.model_dump(mode="json")]}, NONCE)[0]["results"]
+    return served
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("own", "evidence", "named"),
+    [
+        ("asserted", "imported", "imported"),
+        # An evidence row that stores no class, or one Loom does not know, is copied text.
+        ("asserted", "", "imported"),
+        ("asserted", "mirrored", "imported"),
+        ("asserted", "external", "external"),
+        ("asserted", "asserted", "asserted"),
+        ("imported", "asserted", "imported"),
+        ("derived", "asserted", "derived"),
+    ],
+)
+async def test_a_hit_served_its_passage_names_the_stricter_of_its_class_and_the_evidence_s(
+    monkeypatch, own, evidence, named
+):
+    """The passage is the evidence row's text, not the fact's: a hit served it names the
+    stricter of its own class and the class the evidence row stores, so the transport
+    fences a copied passage under a fact written in Loom. A hit that keeps its fact text
+    keeps its class. Fails when the passage is served under the hit's class alone."""
+    links = [_link("a", "e1"), _link("b", "e2")]
+    ch = _FakeCH(links, [{"eid": "e1", "body": "Call the desk.", "source_class": evidence}])
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    served, kept = _hit("a"), _hit("b")
+    served.source_class = kept.source_class = own
+    assert await h._expand_source_bodies([served, kept], _inp()) == (1, 0)
+    assert (served.content_excerpt, served.source_class) == ("Call the desk.", named)
+    assert (kept.content_excerpt, kept.source_class) == ("fact b", own)
+    ev_sql, _ = ch.sql[1]
+    assert "argMax(source_class, created_at) AS source_class" in ev_sql
+    fenced = f"<<data content_excerpt {NONCE}>>\nCall the desk.\n<</data {NONCE}>>"
+    copied = named in ("imported", "external")
+    assert _served_as_mcp(served)["content_excerpt"] == (fenced if copied else "Call the desk.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("own", "verified", "repeats", "evidence", "held"),
+    [
+        # A hit probation held by its own row stays held under the passage's class.
+        ("external", False, None, "", True),
+        ("external", False, None, "imported", True),
+        ("external", False, None, "asserted", True),
+        ("imported", False, True, "asserted", True),
+        # An evidence row carries no attestation, and the fact's binds the fact's text.
+        ("external", True, None, "external", True),
+        ("asserted", True, None, "external", True),
+        ("asserted", False, None, "external", True),
+        ("imported", False, False, "external", True),
+        # Under an `external` fact a passage that stores no class Loom knows is held: the
+        # fact's attestation binds the fact's text alone.
+        ("external", True, None, "", True),
+        ("external", True, None, "mirrored", True),
+        # Neither the hit's own row nor the passage is an `external` row nobody attested.
+        ("external", True, None, "asserted", False),
+        ("external", True, None, "imported", False),
+        ("asserted", True, None, "", False),
+        ("asserted", False, None, "imported", False),
+        ("asserted", False, None, "", False),
+        ("imported", False, False, "asserted", False),
+    ],
+)
+async def test_probation_holds_a_hit_served_the_passage_of_an_external_row_nobody_attested(
+    monkeypatch, own, verified, repeats, evidence, held
+):
+    """`memory.ask` holds a hit out of its answer by the text the hit shows
+    (`is_probationary`). A hit served its passage shows the evidence row's text, which no
+    attestation binds, so the hit names none: probation holds it when that row stores
+    `external`, or stores no class Loom knows under an `external` fact, and goes on
+    holding a hit it held before the passage gave it another class. Fails when the class
+    a hit takes from its passage, or the attestation of its own row, admits such a hit,
+    or when a hit served its passage still names its row's attestation."""
+    links = [_link("a", "e1"), _link("b", "e2")]
+    ch = _FakeCH(links, [{"eid": "e1", "body": "Call the desk.", "source_class": evidence}])
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    served, kept = _hit("a"), _hit("b")
+    for hit in (served, kept):
+        hit.source_class, hit.verified = own, verified
+        hit._repeats_unattested_external = repeats
+    before = is_probationary(kept)
+    assert await h._expand_source_bodies([served, kept], _inp()) == (1, 0)
+    assert served.content_excerpt == "Call the desk."
+    assert (is_probationary(served), served.verified) == (held, False)
+    # A hit that keeps its fact text is read as it was.
+    assert (kept._repeats_unattested_external, is_probationary(kept)) == (repeats, before)
+    assert kept.verified is verified
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("memory_held", "evidence", "held"),
+    [
+        (True, "", True),
+        (True, "mirrored", True),
+        (True, "external", True),
+        # A passage whose row stores a class Loom knows is read by that class.
+        (True, "extracted", False),
+        (False, "", False),
+    ],
+)
+async def test_probation_holds_a_records_unclassed_passage_of_an_external_memory_nobody_attested(
+    monkeypatch, memory_held, evidence, held
+):
+    """A typed record is served the passage of the memory it cites and names its own
+    class, not that memory's. `memory.ask` holds the record when the passage's row stores
+    no class Loom knows and the cited memory is an `external` row no attestation covers
+    (`memory_held`, which the link read answers), as the deep pass holds that turn. Fails
+    when the record's own class alone decides, and such a passage stays in the pool."""
+    cited = "00000000-0000-0000-0000-00000000000c"
+    link = {"name": ["ns", cited], "namespace": "ns", "evidence_id": "e1"}
+    link["memory_held"] = int(memory_held)
+    ch = _FakeCH([link], [{"eid": "e1", "body": "Call the desk.", "source_class": evidence}])
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    record = _hit("cites")
+    record.source, record._row_identity = "record", None
+    record._record_parent = (cited, "a", "bob", "-")
+    record.source_class, record.verified = "asserted", False
+    assert await h._expand_source_bodies([record], _inp(agent="*")) == (1, 0)
+    assert record.content_excerpt == "Call the desk."
+    assert is_probationary(record) is held
+    links_sql, _ = ch.sql[0]
+    assert "named.4 AS memory_held" in links_sql
 
 
 @pytest.mark.asyncio

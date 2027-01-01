@@ -1,6 +1,7 @@
 """loom.runtime_overrides: limits and settings an operator sets at runtime through
 `/v1/admin/ratelimit.set`, `/v1/admin/budget.set`, `/v1/admin/settings.set`,
-`/v1/admin/tenant_quota.set` and `/v1/admin/tenant_inflight.set`.
+`/v1/admin/tenant_quota.set`, `/v1/admin/tenant_inflight.set` and
+`/v1/admin/content_embedding.set`.
 
 The admin route writes the row, then applies it in its own process; every
 process re-reads the table every `runtime_overrides_refresh_seconds`, so an
@@ -14,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg, pg_generations, pg_overrides
@@ -44,8 +46,13 @@ TENANT_QUOTA = "tenant.quota"
 # key (org,) → {"per_process": int}: an org's in-flight request cap per process
 # (server.core.tenant_slots)
 TENANT_INFLIGHT = "tenant.inflight"
+# key (org,) → the org's content embedding controls: its share weight, daily token budget
+# and embedding cap (server.core.embed_controls)
+CONTENT_EMBEDDING = "content.embedding"
 
 Snapshot = dict[str, dict[tuple[str, ...], Any]]
+# (kind, key) → the version of its stored row, a cleared key's included.
+Versions = dict[tuple[str, tuple[str, ...]], int]
 
 # An own write a read never shows (lost with a replica) stops overlaying after this
 # (this process's monotonic clock).
@@ -58,6 +65,9 @@ _OWN_HOLD_NS = 300 * 10**9
 _own: dict[tuple[str, tuple[str, ...]], tuple[Any, int, int]] = {}
 # The last version this process wrote: two of its writes never tie.
 _last_version = 0
+# The newest row version of each kind the last `load` read, cleared rows included, or this
+# process wrote since: when the deployment last changed an override of that kind.
+_newest: dict[str, int] = {}
 
 # A row's version is the ClickHouse server's clock, so writes made through different
 # hosts order as they happened, whatever the hosts' own clocks say.
@@ -72,7 +82,7 @@ _unparsed: set[tuple[str, str, str]] = set()
 
 # Under Postgres: the `config` generation the table was last read at, what that read
 # parsed to and the version of each key it held, kept until the generation moves.
-_read_at: tuple[int, Snapshot, dict[tuple[str, tuple[str, ...]], int]] | None = None
+_read_at: tuple[int, Snapshot, Versions] | None = None
 
 
 class OverrideNotStoredError(LoomServerError):
@@ -123,9 +133,11 @@ async def _write(
     from server.core import governance_journal
 
     row = {"kind": kind, "key": json.dumps(list(key)), "value": value, "deleted": deleted}
-    return await governance_journal.governed_write(
+    version = await governance_journal.governed_write(
         TABLE, [row], lambda: _store(kind, key, value, deleted=deleted, ch=ch), default=default
     )
+    _newest[kind] = max(_newest.get(kind, 0), version)
+    return version
 
 
 async def _store(
@@ -175,17 +187,23 @@ async def _store(
     return version
 
 
+async def stored(*, ch: _CHClient | None = None) -> tuple[Snapshot, Versions]:
+    """The stored overrides, cleared keys left out, and the version of every key, as the
+    store holds them: without this process's own writes that `load` lays over them."""
+    if pg.enabled():
+        return await _read_postgres()
+    return _parse(
+        await (ch or _default_client()).query_all(
+            f"SELECT kind, key, value, deleted, version FROM {TABLE} FINAL"
+        )
+    )
+
+
 async def load(*, ch: _CHClient | None = None) -> Snapshot:
     """kind → key → value, cleared keys left out. A row that does not parse is
     skipped, the rest adopted."""
-    if pg.enabled():
-        out, seen = await _read_postgres()
-    else:
-        out, seen = _parse(
-            await (ch or _default_client()).query_all(
-                f"SELECT kind, key, value, deleted, version FROM {TABLE} FINAL"
-            )
-        )
+    global _newest
+    out, seen = await stored(ch=ch)
     now = time.monotonic_ns()
     for (kind, key), (value, version, written) in list(_own.items()):
         if seen.get((kind, key), -1) >= version or now - written > _OWN_HOLD_NS:
@@ -194,10 +212,34 @@ async def load(*, ch: _CHClient | None = None) -> Snapshot:
             out.get(kind, {}).pop(key, None)
         else:
             out.setdefault(kind, {})[key] = value
+    newest: dict[str, int] = {}
+    for (kind, _key), version in seen.items():
+        newest[kind] = max(newest.get(kind, 0), version)
+    for (kind, _key), (_value, version, _written) in _own.items():
+        newest[kind] = max(newest.get(kind, 0), version)
+    _newest = newest  # one swap: the gauge's export thread never reads a half-built map
     return out
 
 
-async def _read_postgres() -> tuple[Snapshot, dict[tuple[str, tuple[str, ...]], int]]:
+def newest_version_ns(kind: str) -> int:
+    """The newest version of an override of `kind` this process read or wrote, on the
+    store's clock in nanoseconds: when the deployment last set or cleared one. 0 before
+    the first read."""
+    return _newest.get(kind, 0)
+
+
+def written_at(
+    kind: str, snapshot: Snapshot, versions: Versions
+) -> dict[tuple[str, ...], datetime]:
+    """key → when the override of `kind` in a `stored` read was written: its version is
+    the writing store's clock, in nanoseconds."""
+    return {
+        key: datetime.fromtimestamp(versions[(kind, key)] / 1e9, UTC)
+        for key in snapshot.get(kind, {})
+    }
+
+
+async def _read_postgres() -> tuple[Snapshot, Versions]:
     """The table as of the `config` generation read first: read again only when that
     generation is not the one of the last read. A copy of the snapshot, which `load`
     changes."""
@@ -211,10 +253,10 @@ async def _read_postgres() -> tuple[Snapshot, dict[tuple[str, tuple[str, ...]], 
 
 def _parse(
     rows: list[dict[str, Any]],
-) -> tuple[Snapshot, dict[tuple[str, tuple[str, ...]], int]]:
+) -> tuple[Snapshot, Versions]:
     """The stored overrides, cleared keys left out, and the version of every key."""
     out: Snapshot = {}
-    seen: dict[tuple[str, tuple[str, ...]], int] = {}
+    seen: Versions = {}
     for r in rows:
         try:
             kind, key = str(r["kind"]), tuple(json.loads(r["key"]))

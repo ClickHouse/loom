@@ -28,25 +28,26 @@ from server.knowledge.app import writes as kh
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
-from tests.unit.test_knowledge_write_overtaken import URI, _Writes
+from tests.unit.document_store_fake import DocumentWrites, chunk_key
+from tests.unit.test_knowledge_write_overtaken import URI
 
 pytestmark = pytest.mark.overtaken_check
 
 OTHER = "doc-b"
 
 
-class _Deletes(_Writes):
-    """`_Writes` with the seams a delete uses. A tombstone retires the chunk versions
-    stored when its retirement runs, then its row lands, in that order; versions come
-    from one counter, so a write that stamped first is the older one; and a chunk insert
-    that landed on another replica reaches a chunk read only when that read is
+class _Deletes(DocumentWrites):
+    """`DocumentWrites` with the seams a delete uses. A tombstone retires the chunk
+    versions stored when its retirement runs, then its row lands, in that order; versions
+    come from one counter, so a write that stamped first is the older one; and a chunk
+    insert that landed on another replica reaches a chunk read only when that read is
     sequentially consistent."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False) -> None:
         super().__init__(monkeypatch, postgres=postgres)
         self.fails = ""  # the step of the second look that fails
         self.lagging: set[tuple[str, int]] = set()  # chunk versions on another replica
-        self.stamps: dict[tuple[str, int], datetime] = {}  # when a delete retired each
+        self.stamps: dict[tuple[str, str, int], datetime] = {}  # when a delete retired each
         self.before_tombstone: Callable[[], Awaitable[None]] | None = None
         tick = itertools.count(1)
 
@@ -63,16 +64,16 @@ class _Deletes(_Writes):
 
     def _retire(self, uri: str, below: int, at: datetime) -> None:
         for c in self.chunks:
-            pair = (uri, c["doc_version"])
-            if c["source_uri"] == uri and c["doc_version"] < below and pair not in self.retired:
-                self.retired.add(pair)
-                self.stamps[pair] = at
+            key = chunk_key(c)
+            if c["source_uri"] == uri and c["doc_version"] < below and key not in self.retired:
+                self.retired.add(key)
+                self.stamps[key] = at
 
     def _counted(self, uri: str, below: int | None) -> int:
         """The live chunks of `uri` this read reaches, with `below` the older ones."""
         return sum(
             c["source_uri"] == uri
-            and (uri, c["doc_version"]) not in self.retired
+            and chunk_key(c) not in self.retired
             and (below is None or c["doc_version"] < below)
             and (sequential_reads_active() or (uri, c["doc_version"]) not in self.lagging)
             for c in self.chunks
@@ -120,11 +121,11 @@ class _Deletes(_Writes):
         again, and so is the row."""
         held = self.documents[uri]
         back = {
-            (uri, c["doc_version"])
+            chunk_key(c)
             for c in self.chunks
             if c["source_uri"] == uri
             and json.loads(c["chunk_metadata"])["revision"] == held.revision
-            and self.stamps.get((uri, c["doc_version"])) == held.superseded_at
+            and self.stamps.get(chunk_key(c)) == held.superseded_at
         }
         self.retired -= back
         live = {"version": held.version + 1, "superseded_at": None}
@@ -267,7 +268,14 @@ def test_a_version_stamped_after_the_delete_is_left_alone(
         if rows[0]["superseded_at"] is not None and not newer:
             newer.append(documents_repo.version_past())
             await store.insert_chunks(
-                [{"source_uri": URI, "doc_version": newer[0], "content": "third text"}]
+                [
+                    {
+                        "namespace": "n",
+                        "source_uri": URI,
+                        "doc_version": newer[0],
+                        "content": "third text",
+                    }
+                ]
             )
         return written
 
@@ -290,7 +298,14 @@ def _a_tied_write(monkeypatch: pytest.MonkeyPatch, store: _Deletes) -> list[int]
         if own and not tied:
             tied.append(own[0]["version"])
             await store.insert_chunks(
-                [{"source_uri": URI, "doc_version": tied[0], "content": "tied text"}]
+                [
+                    {
+                        "namespace": "n",
+                        "source_uri": URI,
+                        "doc_version": tied[0],
+                        "content": "tied text",
+                    }
+                ]
             )
         return written
 

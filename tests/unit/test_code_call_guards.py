@@ -14,8 +14,8 @@ empty guards table is `unknown`, a call under no condition is not listed.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
-from unittest.mock import patch
+from typing import Any, Literal
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -381,9 +381,12 @@ class _Repo:
         self.guards_indexed = guards_indexed
         self.probes = 0
 
-    async def symbols_by_name(self, org, ns, name, *, limit=50):
+    async def symbols_by_name(self, org, ns, name, *, limit=50, path=""):
         s = self.symbols.get(name)
-        return [s] if s else []
+        return [s] if s and (not path or s["path"] == path) else []
+
+    async def functions_for_paths(self, org, ns, paths, **kw):
+        return [s for s in self.symbols.values() if s["path"] in paths]
 
     async def symbols_by_ids(self, org, ns, ids):
         return [s for s in self.symbols.values() if s["symbol_id"] in ids]
@@ -534,8 +537,7 @@ def test_op_refuses_an_unknown_symbol(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_op_path_prefix_target_like_verify(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A `to` with a slash is a path prefix, matched against the call-site
-    path of an edge exactly as verify(reaches) does."""
+    """A path prefix matches the call-site path of an edge exactly as verify(reaches) does."""
     out, _ = _run(
         monkeypatch, _Repo(), from_symbol="DB::A", to_symbol="src/A.cpp", mentions="readonly"
     )
@@ -544,6 +546,277 @@ def test_op_path_prefix_target_like_verify(monkeypatch: pytest.MonkeyPatch) -> N
         monkeypatch, _Repo(), from_symbol="DB::A", to_symbol="src/Nowhere/", mentions="readonly"
     )
     assert out.verdict == "path_not_found"
+
+
+def _verify_target(
+    monkeypatch: pytest.MonkeyPatch,
+    repo: _Repo,
+    subject: str,
+    target: str,
+    kind: Literal["calls", "reaches"] = "reaches",
+) -> str:
+    from server.code.api.models_verify import CodeVerifyInput
+    from server.code.app.symbol import verify
+
+    monkeypatch.setattr(verify, "schedule_code_trace", lambda **k: None)
+    with patch.object(verify, "CodeRepo", return_value=repo):
+        claim = CodeVerifyInput(org="o", namespace="n", kind=kind, subject=subject, object=target)
+        return asyncio.run(verify.handle_code_verify(claim)).verdict
+
+
+def _verdicts(
+    monkeypatch: pytest.MonkeyPatch, repo: _Repo, subject: str, target: str
+) -> tuple[str, str]:
+    guards, _ = _run(monkeypatch, repo, from_symbol=subject, to_symbol=target)
+    return _verify_target(monkeypatch, repo, subject, target), guards.verdict
+
+
+def test_go_root_package_targets_are_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
+    from server.code.domain.extract.lang_go import parse_go
+
+    parsed = parse_go(
+        "run.go",
+        b"package main\ntype Job struct {}\nfunc (j Job) Run() {}\nfunc start(j Job) { j.Run() }\n",
+    )
+    (edge,), _ = extract_edges_and_misses(parsed, {}, None)
+    source, target = edge.from_qualified_name, edge.to_qualified_name
+    assert (source, target) == ("/.main::start", "/.main::Job::Run")
+    repo = _Repo()
+    repo.symbols = {
+        source: _sym(source, edge.from_symbol_id, "run.go"),
+        target: _sym(target, edge.to_symbol_id, "run.go"),
+    }
+    repo.edges = {
+        edge.from_symbol_id: [
+            _edge(edge.from_symbol_id, edge.to_symbol_id, source, target, edge.line, "run.go")
+        ]
+    }
+    assert _verify_target(monkeypatch, repo, source, target, "calls") == "confirmed"
+    assert _verdicts(monkeypatch, repo, source, target) == ("confirmed", "path_found")
+    assert _verdicts(monkeypatch, repo, source, "run.go:" + target) == ("confirmed", "path_found")
+
+
+@pytest.mark.parametrize(
+    "target", ["src/a.py:42", "src/a.py:run", "src/(admin)/a.py:42", "src/(admin)/a.py:run()"]
+)
+def test_file_target_matches_the_definition_not_the_call_site(
+    monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    repo = _Repo()
+    path = target.split(":")[0]
+    repo.symbols["run"] = {
+        **_sym("a::run", "compiler", path),
+        "tier": "scip",
+        "tier_ids": ["compiler", "parser"],
+        "start_line": 40,
+        "end_line": 46,
+    }
+    repo.edges["sA"] = [_edge("sA", "parser", "DB::A", "a::run", 7)]
+    assert _verdicts(monkeypatch, repo, "DB::A", target) == ("confirmed", "path_found")
+
+
+def test_file_target_matches_a_shared_id_only_in_its_own_tiers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo()
+    row = _sym("a::run", "shared", "src/a.py")
+    row["tier"] = "scip"
+    repo.symbols["run"] = row
+    edge = _edge("sA", "shared", "DB::A", "a::run", 7)
+    repo.edges["sA"] = [edge]
+    # The id hashes name and signature. Another tier can put it in a different file.
+    assert _verdicts(monkeypatch, repo, "DB::A", "src/a.py:run") == (
+        "not_established",
+        "path_not_found",
+    )
+    row["tier_ids"] = ["shared"]
+    assert _verdicts(monkeypatch, repo, "DB::A", "src/a.py:run") == ("confirmed", "path_found")
+    edge["tier"] = "scip"
+    assert _verdicts(monkeypatch, repo, "DB::A", "src/a.py:run") == ("confirmed", "path_found")
+
+
+@pytest.mark.parametrize("parser_first", [False, True])
+def test_only_sites_in_the_target_tier_can_name_a_guard(
+    monkeypatch: pytest.MonkeyPatch, parser_first: bool
+) -> None:
+    repo = _Repo()
+    repo.symbols["run"] = {**_sym("a::run", "shared", "src/a.py"), "tier": "scip"}
+    parser = _edge("sA", "shared", "DB::A", "a::run", 7)
+    compiler = {**parser, "tier": "scip", "line": 9}
+    repo.edges["sA"] = [parser, compiler] if parser_first else [compiler, parser]
+    repo.guard_rows[0].update(sites=[7], site_callees=[callee_tag("shared")])
+    target = "src/a.py:run"
+    assert _verify_target(monkeypatch, repo, "DB::A", target) == "confirmed"
+    guards, _ = _run(monkeypatch, repo, from_symbol="DB::A", to_symbol=target, mentions="readonly")
+    assert guards.verdict == "no_guard_named" and not guards.named_at
+    assert [site["line"] for site in guards.hops[0]["sites"]] == [9]
+
+
+def test_same_site_compiler_edge_still_supersedes_the_parser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo()
+    repo.symbols["run"] = _sym("a::run", "shared", "src/a.py")
+    parser = _edge("sA", "shared", "DB::A", "a::run", 7)
+    repo.edges["sA"] = [parser, {**parser, "tier": "scip"}]
+    assert _verdicts(monkeypatch, repo, "DB::A", "src/a.py:run") == (
+        "not_established",
+        "path_not_found",
+    )
+
+
+def test_joined_source_walks_its_parser_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _Repo()
+    repo.symbols["DB::A"].update(tier="scip", symbol_id="compiler", tier_ids=["compiler", "sA"])
+    assert _verdicts(monkeypatch, repo, "DB::A", "DB::C") == ("confirmed", "path_found")
+
+
+@pytest.mark.parametrize("parser_first", [False, True])
+@pytest.mark.parametrize("joined", ["caller", "callee", "both"])
+def test_guard_sites_keep_the_recorded_pair_across_tiers(
+    monkeypatch: pytest.MonkeyPatch, parser_first: bool, joined: str
+) -> None:
+    from server.code.app import path_guards
+
+    repo = _Repo()
+    caller = "sA" if joined == "callee" else "compilerA"
+    callee = "sB" if joined == "caller" else "compilerB"
+    if caller != "sA":
+        repo.symbols["DB::A"].update(tier="scip", symbol_id=caller, tier_ids=[caller, "sA"])
+    repo.symbols["DB::B"].update(
+        tier="scip", symbol_id=callee, tier_ids=[callee, "sB"] if callee != "sB" else ["sB"]
+    )
+    compiler = {**_edge(caller, callee, "DB::A", "DB::B", 30), "tier": "scip"}
+    parser = _edge("sA", "sB", "DB::A", "DB::B", 12)
+    edges = [parser, compiler] if parser_first else [compiler, parser]
+
+    async def ordered(org, ns, ids, **kw):
+        return [edge for edge in edges if edge["from_symbol_id"] in ids]
+
+    monkeypatch.setattr(repo, "edges_for_symbols", ordered)
+    monkeypatch.setattr(path_guards, "_guard_stage_converged", AsyncMock(return_value=True))
+    guarded, _ = _run(
+        monkeypatch, repo, from_symbol="DB::A", to_symbol="src/A.cpp:DB::B", mentions="readonly"
+    )
+    assert guarded.verdict == "guarded_by" and guarded.named_at == ["src/A.cpp:12"]
+    sites = guarded.hops[0]["sites"]
+    assert [s["line"] for s in sites] == [12, 30]
+    assert all(set(s) == {"path", "line", "guards", "mentions_hit"} for s in sites)
+
+
+def test_guard_sites_do_not_cross_overloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _Repo()
+    repo.symbols["DB::B"].update(tier="scip", symbol_id="compilerB", tier_ids=["compilerB", "sB"])
+    other = _sym("DB::B", "compilerOther")
+    other.update(tier="scip", tier_ids=["compilerOther", "other"])
+    by_name = repo.symbols_by_name
+
+    async def overloaded(org, ns, name, **kw):
+        rows = await by_name(org, ns, name, **kw)
+        if name == "DB::B":
+            return [other, *rows]
+        return rows
+
+    monkeypatch.setattr(repo, "symbols_by_name", overloaded)
+    repo.edges["sA"][0]["to_symbol_id"] = "other"
+    out, _ = _run(
+        monkeypatch, repo, from_symbol="DB::A", to_symbol="src/A.cpp:DB::B", mentions="readonly"
+    )
+    assert out.verdict == "no_guard_named" and [s["line"] for s in out.hops[0]["sites"]] == [30]
+
+
+@pytest.mark.parametrize("source", ["src/start.cpp:DB::A", "src/start.cpp:4"])
+def test_calls_uses_the_explicit_source_file(monkeypatch: pytest.MonkeyPatch, source: str) -> None:
+    from server.code.app.symbol import verify
+
+    repo = _Repo()
+    repo.symbols["DB::A"]["path"] = "src/start.cpp"
+    repo.symbols["DB::C"]["tier"] = "scip"
+    wrong = {**_edge("sA", "sC", "DB::A", "DB::C", 12, "other/Old.cpp"), "tier": "scip"}
+    repo.edges["sA"] = [wrong]
+    monkeypatch.setattr(verify, "_subject_bodies", AsyncMock(return_value=([""], False)))
+    target = "src/C.cpp:DB::C"
+    assert _verify_target(monkeypatch, repo, source, target, "calls") == "not_established"
+    repo.edges["sA"].append({**wrong, "path": "src/start.cpp", "line": 4})
+    assert _verify_target(monkeypatch, repo, source, target, "calls") == "confirmed"
+
+
+def test_file_source_constrains_the_first_hop_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _Repo()
+    repo.symbols["DB::A"]["path"] = "src/start.cpp"
+    source = "src/start.cpp:DB::A"
+    # The same id in a different file in the other tier is not this caller.
+    wrong_file = {**repo.edges["sA"][0], "tier": "scip"}
+    repo.edges["sA"] = [wrong_file]
+    assert _verdicts(monkeypatch, repo, source, "DB::C") == ("not_established", "path_not_found")
+    repo.edges["sA"].append(_edge("sA", "sB", "DB::A", "DB::B", 4, "src/start.cpp"))
+    assert _verdicts(monkeypatch, repo, source, "DB::C") == ("confirmed", "path_found")
+    repo.edges["sB"].append(_edge("sB", "sA", "DB::B", "DB::A", 5))
+    assert _verdicts(monkeypatch, repo, source, source) == ("not_established", "path_not_found")
+
+
+@pytest.mark.parametrize("target", ["src/a.py:42", "src/a.py:run", "a.py:42", "a.py:run"])
+def test_file_target_rejects_a_homonym(monkeypatch: pytest.MonkeyPatch, target: str) -> None:
+    repo = _Repo()
+    path = target.split(":")[0]
+    repo.symbols["run"] = {
+        **_sym("a::run", "wanted", path),
+        "start_line": 40,
+        "end_line": 46,
+    }
+    repo.symbols["other"] = _sym("a::run", "other", "other/a.py")
+    repo.edges["sA"] = [_edge("sA", "other", "DB::A", "a::run", 42, path)]
+    assert _verdicts(monkeypatch, repo, "DB::A", target) == ("not_established", "path_not_found")
+
+
+def test_line_target_ignores_compiler_ids_lent_to_all_overloads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo()
+    path = "src/jobs.cpp"
+    name = "Job::run"
+    repo.symbols["first"] = _sym(name, "first", path)
+    repo.symbols["second"] = {**_sym(name, "second", path), "start_line": 11, "end_line": 20}
+    # A compiler row left over after joining the tiers lends its id to both
+    # parser rows as a walk seed. It cannot identify the overload at line 4.
+    repo.symbols["compiler"] = {
+        **_sym(name, "compiler", path),
+        "tier": "scip",
+        "start_line": 24,
+        "end_line": 24,
+    }
+    repo.edges["sA"] = [{**_edge("sA", "compiler", "DB::A", name, 7), "tier": "scip"}]
+    assert _verdicts(monkeypatch, repo, "DB::A", "src/jobs.cpp:4") == (
+        "not_established",
+        "path_not_found",
+    )
+    repo.edges["compiler"] = [{**_edge("compiler", "sB", name, "DB::B", 24, path), "tier": "scip"}]
+    assert _verdicts(monkeypatch, repo, "src/jobs.cpp:4", "DB::B") == (
+        "not_established",
+        "path_not_found",
+    )
+
+
+def test_line_target_only_reaches_the_innermost_definition(monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _Repo()
+    repo.symbols["outer"] = {**_sym("outer", "outer", "src/a.py"), "end_line": 50}
+    repo.symbols["inner"] = {
+        **_sym("inner", "inner", "src/a.py"),
+        "start_line": 40,
+        "end_line": 45,
+    }
+    repo.edges["sA"] = [_edge("sA", "outer", "DB::A", "outer", 6)]
+    assert _verdicts(monkeypatch, repo, "DB::A", "src/a.py:42") == (
+        "not_established",
+        "path_not_found",
+    )
+    assert _verdicts(monkeypatch, repo, "DB::A", "src/a.py:30") == ("confirmed", "path_found")
+    repo.edges["outer"] = [_edge("outer", "sB", "outer", "DB::B", 6, "src/a.py")]
+    assert _verdicts(monkeypatch, repo, "src/a.py:42", "DB::B") == (
+        "not_established",
+        "path_not_found",
+    )
 
 
 def test_verify_evidence_payload_is_unchanged_by_the_shared_bfs(

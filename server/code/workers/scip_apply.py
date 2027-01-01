@@ -49,15 +49,9 @@ from server.code.domain.index.state import MARKS_PAGE
 from server.core import jobs, org_registry, pg, rmt_carry
 from server.core.ch import LateSendError
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc
-from server.core.errors import (
-    BACKEND_NOT_NOW,
-    BackendUnavailableError,
-    ValidationError,
-    caller_text,
-)
+from server.core.errors import BackendUnavailableError, ValidationError, caller_text
 from server.core.lease_writes import FenceUnavailableError
 from server.core.leases import LeaseUnavailable
-from server.core.pg import PostgresUnavailableError
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -78,13 +72,11 @@ _LEASE_S = 120.0  # not a setting: what an erasure waits for a run's last insert
 # not answer, a pass too short for it, a process that stopped) is failed; a run handed back
 # mid-pass is not counted.
 _ATTEMPTS = 3  # not a setting: a bound on the runs of one upload
-# What a store answers when it is down, busy or past a statement's deadline: the batch is
-# not at fault.
-_PASSING = (*BACKEND_NOT_NOW, PostgresUnavailableError)
-# ... and on a job's run, a rows lease the lease store did not answer for or lost, or a
-# read of the batch's order that failed: counted toward the cap, as a run that held for
-# its tier's rows or its fence is not (`_apply_held`)
-_RUNS_AGAIN = (*_PASSING, EntryLockUnavailable, EntryLockLost, OrderUnread)
+# What a store that cannot answer now raises, and on a job's run, a rows lease the lease
+# store did not answer for or lost, or a read of the batch's order that failed: the batch
+# is not at fault, and the run is counted toward the cap, as one that held for its tier's
+# rows or its fence is not (`_apply_held`)
+_RUNS_AGAIN = (*pg.STORE_NOT_NOW, EntryLockUnavailable, EntryLockLost, OrderUnread)
 # A run hands its job back rather than start a write phase this close to the pass's
 # deadline: longer than one phase of `APPLY_ROUND_FILES` files and the hand-back take.
 _PASS_END_S = 30.0  # not a setting: a bound on one write phase
@@ -448,7 +440,7 @@ def _runs(job: jobs.Job) -> int:
 async def _back_off(job: jobs.Job) -> None:
     """Keep the job running, its namespace's later batches behind it, under a lease of
     `_LEASE_S` times its runs; when Postgres does not answer, the lease it has stands."""
-    with contextlib.suppress(*_PASSING):
+    with contextlib.suppress(*pg.STORE_NOT_NOW):
         await jobs.renew(job, _LEASE_S * _runs(job))
 
 

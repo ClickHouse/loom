@@ -10,7 +10,7 @@ import { COMMUNITY_PALETTE, HOP_COLORS, HOP_EMPHASIS, type LabelMode } from "./C
 import { OpenStructure } from "./FollowRelation";
 import { PROVENANCE_TIERS, relationLabel, today, type EdgeFilters, type Provenance } from "./model";
 import { communitiesCopy, type GraphDateNotice } from "./notices";
-import { useEntityTypes } from "./useEntityTypes";
+import { NO_TYPES, useEntityTypes } from "./useEntityTypes";
 import { oneOf } from "../../lib/oneOf";
 
 /**
@@ -133,7 +133,6 @@ export const MAX_TYPE_PICKS = 8;
 export const TYPE_COUNT_TIP = "Counted from type rows; a filtered read may find fewer.";
 export const COUNTS_UNREAD = "Could not count entities per type.";
 export const COUNTS_UNSUPPORTED = "This server does not count entities per type yet.";
-export const NO_TYPES = "No entity type is accepted. An admin accepts one in Settings → Structure.";
 
 /** What the picks leave unfiltered: Expand filters by one type, and Path by none. */
 export function typePicksLine(picks: number): string {

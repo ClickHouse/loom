@@ -16,10 +16,9 @@ PROGRESS_DESCRIPTION = (
 )
 LAST_GOOD_DESCRIPTION = (
     f"The source's newest pass that ended ok in the last {GOOD_WINDOW_DAYS} days, one per "
-    "engine, to a caller shown its `sync`, from its home namespace's records; of a source "
-    "whose copies live in a mirror, a platform admin gets the mirror's records in place of "
-    "the home namespace's. Every count 0 where `progress.scope` is `admitted`; [] before "
-    "one, and to a caller not shown the source's `sync`."
+    "engine, to a caller shown its `sync`, from its home namespace's records. Every count 0 "
+    "where `progress.scope` is `admitted`; [] before one, and to a caller not shown the "
+    "source's `sync`."
 )
 
 
@@ -31,8 +30,7 @@ class KnowledgeSourceProgress(BaseModel):
     `unfolded`, not each lost turn. Its items are as its last turn left them, so
     `items_done` can fall, as when a finished channel's walk starts again, and
     `rate_per_hour` covers the last hour. A source whose counts not every reader of its
-    namespace may see shows anyone but a platform admin only the documents they may read
-    (`scope: admitted`)."""
+    namespace may see shows anyone only the documents they may read (`scope: admitted`)."""
 
     engine: str = Field(
         ..., description="How the source is read: native, worker, mapped, table, push or crawl."
@@ -40,10 +38,9 @@ class KnowledgeSourceProgress(BaseModel):
     scope: Literal["all", "admitted"] = Field(
         "all",
         description="`all`: the listing's own figures, of a source with a shared connection or "
-        "assigned to a worker subject whose copies every reader of the namespace reads, or of "
-        "any source to a platform admin; `admitted`: of any other source (mirrored, connected, "
-        "crawl or a source worker's registration), only the documents the caller may read, and "
-        "every other figure null.",
+        "assigned to a worker subject whose copies every reader of the namespace reads; "
+        "`admitted`: of any other source (mirrored, connected, crawl or a source worker's "
+        "registration), only the documents the caller may read, and every other figure null.",
     )
     pages_listed: int | None = Field(
         None,

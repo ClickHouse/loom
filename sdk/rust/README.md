@@ -951,17 +951,20 @@ which every Loom client shares, and the sign-in command test reads
 `sdk/testdata/sign_in_commands.json`, which the Python, TypeScript, Go and Rust clients
 share, so the tests run from a repository checkout.
 
-The authenticated integration job runs `tests/live.rs` against a disposable
-Loom tenant. It checks memory persistence through the legacy and full wire APIs,
-namespace configuration, idempotency replay, and scope authorization. The test is
-ignored in ordinary Cargo runs. With an isolated authenticated server and its
-ClickHouse configured, run from the repository root:
+The authenticated integration job runs `tests/live.rs` and
+`tests/live_identity.rs` against a disposable Loom tenant. The first checks a run
+handle's stored identity, reliance and single finish, memory persistence through
+the legacy and full wire APIs, namespace configuration, idempotency replay, and
+scope authorization. The second checks which stored rows a call's identity
+targets and filters select, in both client configurations. The tests are ignored
+in ordinary Cargo runs. With an isolated authenticated server and its ClickHouse
+configured, run from the repository root:
 
 ```bash
 .venv/bin/python -m pytest -q tests/integration/_rust_sdk_ci.py
 ```
 
-The Python fixture mints the test's scoped tokens and runs the live Cargo test.
+The Python fixture mints the tests' scoped tokens and runs the live Cargo tests.
 
 The resolver setting selects dependencies compatible with your Rust version.
 A consuming application controls its own dependency lockfile.

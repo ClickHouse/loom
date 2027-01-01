@@ -28,9 +28,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core import grant_cache, mode_steps, pg
+from server.core.ascii_case import ascii_lower
 from server.core.errors import ValidationError, caller_text
 from server.core.grant_sql import refuse_undecided
 from server.core.logging_config import log_value
+from server.core.pg_registry import each_spelling
 
 log = logging.getLogger(__name__)
 
@@ -158,34 +160,57 @@ async def count(where: str, *args: Any) -> int:
     return int(await pg.fetchval(sql, *args))
 
 
+def person_grants(columns: str, condition: str = "true", spellings: str = "$2::text[]") -> str:
+    """A subquery of `columns` of the grants of org `$1` that meet `condition` and whose
+    lower-cased subject is one of `spellings`, a text array of lower-cased spellings. Each
+    spelling probes `namespace_grants_by_subject` beside the org, and `OFFSET 0` keeps a
+    cached generic plan from reading the org's rows instead (`pg_registry.each_spelling`)."""
+    return f"""(
+    SELECT g.* FROM {each_spelling(spellings)} AS s
+    CROSS JOIN LATERAL (
+        SELECT {columns} FROM loom.namespace_grants
+        WHERE org = $1 AND lower(subject) = s.spelling AND {condition}
+        OFFSET 0
+    ) AS g
+)"""
+
+
+_GRANTED_NAMESPACES = (
+    f"SELECT DISTINCT namespace FROM {person_grants('namespace')} AS g ORDER BY namespace"
+)
+
+
 async def granted_namespaces(org: str, subjects: Sequence[str]) -> list[str]:
     """The namespaces of `org` where one of `subjects`, in any case, holds a row, in name
     order. Both sides fold ASCII letters alone, as ClickHouse's lower() does."""
-    found = await pg.fetch_rows(
-        "SELECT DISTINCT namespace FROM loom.namespace_grants WHERE org = $1"
-        ' AND lower(subject) = ANY(SELECT lower(s COLLATE "C") FROM unnest($2::text[]) AS s)'
-        " ORDER BY namespace",
-        org,
-        list(subjects),
-    )
+    spellings = [ascii_lower(s) for s in subjects]
+    found = await pg.fetch_rows(_GRANTED_NAMESPACES, org, spellings)
     return [str(r["namespace"]) for r in found]
 
 
-async def subject_held(org: str, lowered: str) -> bool:
-    """Whether a row of `org`, of any status, is written under `lowered` (a lower-cased
-    spelling) in any case, folded as `str.lower()` folds it, a non-ASCII letter included
-    (`folded_or_wide`). Refuses until the head's copy has passed: a command run beside a
-    booting server would miss a grant not copied yet."""
+async def subject_candidates(
+    org: str, lowered: str, *, namespaces: Sequence[str] | None = None
+) -> list[str]:
+    """The subjects of `org`'s rows, of any status, each once, that may be `lowered` (a
+    lower-cased spelling) in some case: each whose ASCII letters lowered are `lowered`, and
+    each wider than ASCII (`folded_or_wide`), for the caller to fold; with `namespaces`,
+    those of rows of one of them, read by the primary key's `(org, namespace)` prefix.
+    Refuses until the head's copy has passed: a command run beside a booting server would
+    miss a grant not copied yet."""
     from server.core.pg_registry import folded_or_wide
 
     await mode_steps.ready(STEP)
+    args: list[Any] = [org, lowered]
+    within = ""
+    if namespaces is not None:
+        args.append(list(namespaces))
+        within = " AND namespace = ANY($3::text[])"
     found = await pg.fetch_rows(
-        "SELECT subject FROM loom.namespace_grants WHERE org = $1"
+        f"SELECT DISTINCT subject FROM loom.namespace_grants WHERE org = $1{within}"
         f" AND {folded_or_wide('subject', '$2')}",
-        org,
-        lowered,
+        *args,
     )
-    return any(str(r["subject"]).lower() == lowered for r in found)
+    return [str(r["subject"]) for r in found]
 
 
 # -- writes -------------------------------------------------------------------------------

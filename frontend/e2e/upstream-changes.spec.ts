@@ -147,6 +147,62 @@ for (const [when, answer, query, shown] of PROBES) {
   });
 }
 
+test("a reader can repeat an incomplete check for earlier decisions without losing the other list", async ({
+  page,
+}) => {
+  await installApi(page);
+  const { reads } = await serveTab(page, () => worklist([entry("decisions/db")]), []);
+  let checks = 0;
+  await page.route("**/v1/namespace.worklist", (r) => {
+    const body = posted(r);
+    if (body.count_only || !Array.isArray(body.kinds) || !body.kinds.includes("names_replaced")) return r.fallback();
+    const capped = ++checks === 1;
+    return r.fulfill({
+      json: {
+        kinds: [{ kind: "names_replaced", total: capped ? 0 : 1, capped }],
+        entries: capped
+          ? []
+          : [
+              {
+                kind: "names_replaced",
+                ref: "setup-row",
+                target_key: "setup/tests",
+                agent: "team",
+                user_id: "-",
+                session_id: "-",
+                replaced: {
+                  name: "CACHE_URL",
+                  about: "the cache",
+                  change: "replaced",
+                  changed_at: "2026-12-12T14:05:00Z",
+                  namespace: NAMESPACE,
+                  memory_key: "decisions/cache",
+                  memory_id: "next-cache",
+                  agent: "planner",
+                  user_id: "-",
+                  session_id: "-",
+                  text: "",
+                },
+              },
+            ],
+      },
+    });
+  });
+  await page.goto(TAB);
+  const panel = panelOf(page);
+  const held = panel.getByRole("button", { name: "Open decisions/db", exact: true });
+  const retry = panel.getByRole("button", { name: "Check again" });
+  await expect(held).toBeVisible();
+  await expect(panel.getByText(/could not finish checking/)).toBeVisible();
+  await retry.click();
+  await expect(panel.getByRole("button", { name: "Open setup/tests" })).toBeVisible();
+  await expect(held).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await expect(panel.getByRole("region", { name: "Memories about earlier decisions" })).toBeFocused();
+  expect(checks).toBe(2);
+  expect(reads).toHaveLength(1);
+});
+
 test("a settle removes its row at once and puts the focus on the next row's Open; a re-list that started before a settle does not bring its row back", async ({
   page,
 }) => {
@@ -345,6 +401,35 @@ test("120 rows on one upstream show 100 in one group; its step settles them toge
   expect(reads).toHaveLength(2);
 });
 
+test("Show only this upstream keeps a blank key through reload and Back", async ({ page }) => {
+  await installApi(page);
+  const blank = { key: "", memory_id: "up-blank" };
+  const first = entry("note-a", blank, 2);
+  const all = [first, entry("note-b", { key: "named", memory_id: "up-named" })];
+  const { reads } = await serveTab(
+    page,
+    (_n, b) => (b.upstream_key === "" ? worklist([first, entry("note-c", blank, 2)]) : worklist(all, 3)),
+    [],
+  );
+  await page.goto(TAB);
+  const panel = panelOf(page);
+  const showOnly = panel.getByRole("button", { name: /^Show only this upstream/ });
+  await showOnly.click();
+  for (let i = 0; i < 2; i++) {
+    if (i === 1) await page.reload();
+    await expect(panel.getByRole("button", { name: "Back to all upstreams" })).toBeVisible();
+    expect(reads.at(-1)).toMatchObject({ upstream_key: "" });
+    expect(new URL(page.url()).searchParams.get("upstream")).toBe("");
+    await expect(panel.getByText("up-blank: 2 of 2 memories")).toBeVisible();
+    await expect(panel.getByRole("button", { name: /^Open note-c/ })).toBeVisible();
+    await expect(panel.getByRole("button", { name: /^Open note-b/ })).toHaveCount(0);
+  }
+  await panel.getByRole("button", { name: "Back to all upstreams" }).click();
+  await expect(showOnly).toBeVisible();
+  expect(reads.at(-1)).not.toHaveProperty("upstream_key");
+  expect(new URL(page.url()).searchParams.get("upstream")).toBeNull();
+});
+
 test("three changed upstreams all show; Show only this upstream lists one alone, and Back to all upstreams returns to the three", async ({
   page,
 }) => {
@@ -402,7 +487,19 @@ test("a superseded upstream names its replacement, compares against it, offers r
     return r.fulfill({ json: memoryDetail(key, { memory_id: "up-pg", ...superseded }) });
   });
   await page.route("**/v1/memory.get_by_id", (r) =>
-    r.fulfill({ json: { ...memoryDetail("assumption/pg2", { value: "Writers take an advisory lock." }), version: 1 } }),
+    r.fulfill({
+      json: {
+        ...memoryDetail(successor.key, {
+          namespace: NAMESPACE,
+          memory_id: successor.memory_id,
+          agent: successor.agent,
+          user_id: successor.user_id,
+          session_id: successor.session_id,
+          value: "Writers take an advisory lock.",
+        }),
+        version: 1,
+      },
+    }),
   );
   await page.goto(TAB);
   const panel = panelOf(page);

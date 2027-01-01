@@ -569,6 +569,21 @@ def test_a_personal_collection_is_its_users_alone_and_takes_no_grant(
     assert personal_name(ORG, "user:alice") != personal_name("globex", "user:alice")
 
 
+def test_an_operator_in_another_org_reads_no_collection(org_state: dict[str, Any]) -> None:
+    """Fails when a platform admin's subject opens a collection of another org: the personal
+    one of the member who shares its name, or one granted to that name."""
+    org_state["grants"] = {"user:alice": {"col-hr": 3}}
+    operator = AuthInfo(
+        subject="user:alice",
+        org="*",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    assert "col-hr" in _shared(_user("alice"))
+    assert asyncio.run(sharing.readable(operator, ORG)) == []
+
+
 def _person(**kw: Any) -> AuthInfo:
     base: dict[str, Any] = {
         "subject": "sa:ci",
@@ -798,6 +813,18 @@ def test_an_end_user_gets_no_directory_self_service() -> None:
     assert {"collection.create", "collection.list"} <= gates.END_USER_ORG_OPS
 
 
+def test_an_end_user_lists_no_starter_vocabulary() -> None:
+    """The starters feed an admin's plan: their list is an org-level op an end user is
+    refused, as docs/features/team-vocabulary.md says."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    op = OPERATIONS_BY_NAME["namespace.list_ontology_starters"]
+    target = gates.Target(org=ORG, namespace=None, named_namespace=None, register_namespace=None)
+    with pytest.raises(PermissionError, match="not open to an end user"):
+        asyncio.run(gates.authorize(op, _user("alice"), target, transport="http"))
+
+
 def test_an_erasure_rewrite_outranks_a_row_versioned_by_a_faster_clock() -> None:
     from server.erasure.store import steps_principals
 
@@ -915,29 +942,25 @@ def test_a_grant_to_a_principal_in_another_case_is_refused(subject: str) -> None
         enforce_principal_target("col-hr", subject)
 
 
-@pytest.mark.parametrize(
-    "auth",
-    [
-        None,
-        AuthInfo(
-            subject="root",
-            org="*",
-            namespaces=("*",),
-            roles=(Role.PLATFORM_ADMIN,),
-            is_service_account=False,
-        ),
-    ],
-)
-def test_no_collection_is_hidden_with_auth_off_or_from_a_platform_admin(
-    auth: AuthInfo | None,
-) -> None:
+def test_no_collection_is_hidden_with_auth_off_and_every_one_from_a_platform_admin() -> None:
+    """Fails when a platform admin, which holds no role in the org, reads a collection of it
+    it holds no grant on, or when a read with auth off leaves one out."""
     from server.auth import context
 
-    async def _clause() -> tuple[str, dict[str, Any]]:
+    operator = AuthInfo(
+        subject="root",
+        org="*",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+
+    async def _clause(auth: AuthInfo | None) -> tuple[str, dict[str, Any]]:
         context.set_current_auth(auth)
         return await context.collection_clause(ORG)
 
-    assert asyncio.run(_clause()) == ("", {})
+    assert asyncio.run(_clause(None)) == ("", {})
+    assert asyncio.run(_clause(operator)) == context.collections_where([])
 
 
 def test_a_document_rewrite_keeps_who_wrote_it(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1250,7 +1273,7 @@ def test_a_scoped_token_may_list_and_create_collections(op_name: str) -> None:
     scoped = _person(namespaces=("col-q3",), ns_roles=(("col-q3", "viewer"),))
     asyncio.run(
         authz.check_authorized(
-            scoped, op.required_role, org=ORG, namespace=None, **authz.scope_flags(op)
+            scoped, op.required_role, org=ORG, namespace=None, **authz.gate_flags(op)
         )
     )
 
@@ -1485,9 +1508,11 @@ def test_an_unreadable_grant_refuses_with_the_short_words(
 def test_every_op_an_end_user_reaches_without_a_namespace_is_known() -> None:
     """An op that names no namespace and is not org-level passes the role gate
     on the end user's org membership alone: memory.get_by_id authorizes its
-    row's namespace, and erasure.status and live.query are refused by the end
-    user's own-user read scope (a live source's rows carry no user). A new one
-    must say which it does."""
+    row's namespace. erasure.status, live.query (a live source's rows carry no
+    user), assistant.feedback.submit, knowledge.source.presenter_set (only a
+    person's own sign-in session calls it), memory.publish_request and
+    memory.publish_decline are refused by the end user's own-user read scope,
+    whatever their handler then checks. A new op must say which it does."""
     from server.identity.domain.read_scope import honours_read_scope
     from server.operations.registry import ALL_OPERATIONS
 
@@ -1498,10 +1523,22 @@ def test_every_op_an_end_user_reaches_without_a_namespace_is_known() -> None:
         and not (o.skip_namespace_authz or o.deployment_scoped)
         and "namespace" not in o.input_model.model_fields
     )
-    assert reachable == ["erasure.status", "live.query", "memory.get_by_id"], reachable
-    assert [op for op in reachable if not honours_read_scope(op)] == [
+    assert reachable == [
+        "assistant.feedback.submit",
         "erasure.status",
+        "knowledge.source.presenter_set",
         "live.query",
+        "memory.get_by_id",
+        "memory.publish_decline",
+        "memory.publish_request",
+    ], reachable
+    assert [op for op in reachable if not honours_read_scope(op)] == [
+        "assistant.feedback.submit",
+        "erasure.status",
+        "knowledge.source.presenter_set",
+        "live.query",
+        "memory.publish_decline",
+        "memory.publish_request",
     ]
 
 
@@ -1887,7 +1924,7 @@ def test_a_tree_write_whose_reply_is_lost_still_moves_the_watermark(
         moved.append(kind)
 
     monkeypatch.setattr(collections, "collections_change", _claim)
-    monkeypatch.setattr(collections, "resolve_subject", lambda: "user:alice")
+    monkeypatch.setattr(collections, "resolve_subject", lambda _org: "user:alice")
     monkeypatch.setattr(collections.collections_repo, "fetch", _fetch)
     monkeypatch.setattr(collections.collections_repo, "children", _children)
     monkeypatch.setattr(collections.collections_repo, "write", _lost)

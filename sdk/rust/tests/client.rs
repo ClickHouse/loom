@@ -401,7 +401,9 @@ async fn a_search_hit_carries_a_decisions_origin_confirmation_and_check_flags() 
              "distance": 0.2, "similarity": 0.8, "origin": "meeting",
              "confirmation": {"state": "unconfirmed", "by": []},
              "check_flags": [{"category": "number", "text": "Tuesday", "field": "outcome",
-                              "char_start": 8, "char_end": 15}]},
+                              "char_start": 8, "char_end": 15}],
+             "decision_maker": "Ada", "decision_maker_basis": "stated", "owner": "Grace",
+             "owner_basis": "field", "due": "2030-01-02", "due_basis": "reviewed"},
             {"memory_key": "f1", "memory_type": "semantic", "content_excerpt": "Deploys run Tue.",
              "distance": 0.4, "similarity": 0.6},
             {"memory_key": "d2", "memory_type": "decision", "content_excerpt": "Use 8 shards.",
@@ -426,10 +428,17 @@ async fn a_search_hit_carries_a_decisions_origin_confirmation_and_check_flags() 
     );
     assert_eq!(decision.check_flags.len(), 1);
     assert_eq!(decision.check_flags[0].text, "Tuesday");
+    assert_eq!(decision.decision_maker.as_deref(), Some("Ada"));
+    assert_eq!(decision.decision_maker_basis.as_deref(), Some("stated"));
+    assert_eq!(decision.owner.as_deref(), Some("Grace"));
+    assert_eq!(decision.owner_basis.as_deref(), Some("field"));
+    assert_eq!(decision.due.as_deref(), Some("2030-01-02"));
+    assert_eq!(decision.due_basis.as_deref(), Some("reviewed"));
     let fact = &results[1];
     assert_eq!(fact.origin, "");
     assert!(fact.confirmation.is_none());
     assert!(fact.check_flags.is_empty());
+    assert!(fact.decision_maker.is_none() && fact.owner.is_none() && fact.due.is_none());
     // A value a newer server adds reads as Unknown instead of failing the search.
     let newer = &results[2];
     assert_eq!(

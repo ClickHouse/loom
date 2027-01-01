@@ -18,23 +18,30 @@ from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
 from server.core.naming import named, present
-from server.core.read_envelope import lists_at, value_at, with_values
+from server.core.read_envelope import continues, current_budget, lists_at, value_at, with_values
 from server.memory.app import read_receipts, served_reads
 from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
 from server.operations.reply_shape import ReplyShape
 from server.transport import mcp_tools, reply_budget, result_labels
-from server.transport._common import http_exception_note, ledger_identity
+from server.transport._common import (
+    http_exception_note,
+    ledger_identity,
+    log_server_refusal,
+    op_audit_actor,
+)
 from server.transport.arg_check import _note, attach, ignored_block, search_ignored_block, served
 from server.transport.code_answers import with_source
 from server.transport.lean_results import (
     fit_for_assistant,
     keep_coverage,
     mcp_op_result,
+    structured_grep,
     tool_text,
 )
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
+from server.transport.mcp_op import person_field_instead
 from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import _emit_mcp_event
 from server.transport.next_render import (
@@ -49,6 +56,7 @@ from server.transport.reply_shaping import list_form, shaped
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
+    from server.memory.api.models_loom_search import MemoryFilter
     from server.transport.mcp_call import _AdmittedCall
 
 log = logging.getLogger("server.transport.mcp")
@@ -59,7 +67,7 @@ _REFUSAL_NEXT: Places = {"next": {}}
 
 
 def _record_success_telemetry(call: _AdmittedCall, result: Any) -> None:
-    """Phase 9 of `_call_tool` (success path), once the reply is fitted: span scope and
+    """The success telemetry of `_call_tool`, once the reply is fitted: span scope and
     retrieval-quality metrics (the request tick is the ledger row's). Never raises —
     telemetry must not break a tool call."""
     op, input_obj, auth, request_id = call.op, call.input_obj, call.auth, call.request_id
@@ -175,10 +183,11 @@ class _SentText:
     """The blocks of an MCP reply, rendered once per payload a fit measures: the structured
     content a payload is sent as (`shape`, `reply_shaping.shaped`) and its text (`render`,
     from the payload and that content). The reply sent reuses what the last measure
-    rendered, which is the fitted payload's. `lead` is the length of the text blocks the
-    reply sends before the text, `seed` a payload and the text already rendered of it,
-    shaped only when it is measured or sent, and `fenced` says the structured content is
-    sent fenced (`_AdmittedCall.fenced_structured`)."""
+    rendered where that measure was of the fitted payload, and is rendered once more where
+    the fit settled on a payload it measured earlier. `lead` is the length of the text
+    blocks the reply sends before the text, `seed` a payload and the text already rendered
+    of it, shaped only when it is measured or sent, and `fenced` says the structured
+    content is sent fenced (`_AdmittedCall.fenced_structured`)."""
 
     def __init__(
         self,
@@ -227,11 +236,15 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     in the structured block and as a leading text block, is measured with the answer. The
     reading rule is due or not once for every render of the fit, and only the answer sent
     marks the session as having it."""
-    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.api.models_loom_search import SearchInput, memory_filter
 
     full = result.model_dump()
+    if mcp_tools.recall_connection(call.toolset):
+        # Cases need current evidence. Keep the fenced hits, but omit the rule to
+        # answer from memory alone before fitting either channel or marking the session.
+        full["memory"].pop("reader_instructions", None)
     asked = call.input_obj
-    reviewed_only = isinstance(asked, SearchInput) and asked.reviewed_only
+    narrowed = memory_filter(asked) if isinstance(asked, SearchInput) else None
     ignored = search_ignored_block(call.op, call.arguments)
     if ignored:
         _note(call.op, ignored["ignored_args"])
@@ -250,7 +263,7 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
         payload: dict[str, Any], cut: mcp_tools.SearchCut | None = None
     ) -> tuple[str, dict[str, Any]]:
         return _search_blocks(
-            call, payload, ignored, instructions=rule_due, reviewed_only=reviewed_only, cut=cut
+            call, payload, ignored, instructions=rule_due, narrowed=narrowed, cut=cut
         )
 
     shown = full  # what the text `sent` rendered last was rendered from
@@ -309,7 +322,7 @@ def _search_blocks(
     ignored: dict[str, Any],
     *,
     instructions: bool,
-    reviewed_only: bool,
+    narrowed: MemoryFilter | None,
     cut: mcp_tools.SearchCut | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The text and the structured block of a `loom_search` answer for `payload`, with
@@ -320,7 +333,7 @@ def _search_blocks(
         call.arguments,
         call.rl_ns,
         instructions=instructions,
-        reviewed_only=reviewed_only,
+        narrowed=narrowed,
         reads_by_address=call.reads_by_address(),
         cut=cut,
     )
@@ -403,7 +416,7 @@ def _kept_hits(
     out = reply_budget.without(with_values(full, kept), left)
     if "degraded" in fitted:
         out["degraded"] = fitted["degraded"]
-    return out, mcp_tools.SearchCut(cut, left_out, shape.narrow)
+    return out, mcp_tools.SearchCut(cut, left_out, shape.narrow_for(full))
 
 
 def _clipped_text(hit: Any) -> dict[str, Any]:
@@ -417,20 +430,19 @@ def reply_adds(call: _AdmittedCall) -> Callable[[dict[str, Any]], dict[str, Any]
     """What an MCP reply to `call` adds to an answer from the request before it sends it,
     for a handler that fits its own answer (`ReplyBudget.sent_adds`), as `gates.handled`
     and `_success_response` add it: the `include_per_item` entry of a read the request
-    counted by then (`gates._with_per_item_entry`), the audience echoed (`gates.echoed`),
-    the keys the op does not read (`ignored_block`), the request's `degraded` notes taken
-    by then, each continuation as the connection's listing names it (`render_nexts`) and
-    the notes on the request (`_with_request_notes`). Not the mentor's hint, which follows
-    from the answer: the room such a handler leaves holds it. The unknown keys are worked
-    out once, on the first answer measured."""
+    counted by then, for an op whose answer carries it (`gates._with_per_item_entry`), the
+    audience echoed (`gates.echoed`), the keys the op does not read (`ignored_block`), the
+    request's `degraded` notes taken by then, each continuation as the connection's
+    listing names it (`render_nexts`) and the notes on the request (`_with_request_notes`).
+    Not the mentor's hint, which follows from the answer: the room such a handler leaves
+    holds it. The unknown keys are worked out once, on the first answer measured."""
     from server.transport import gates
 
     unknown = cache(lambda: ignored_block(call.op, call.arguments))
     places = continuation_places(call.op.name)
-    applies = "applied" in call.op.output_model.model_fields
 
     def added(answer: dict[str, Any]) -> dict[str, Any]:
-        out = gates._with_per_item_entry(answer) if applies else answer
+        out = gates._with_per_item_entry(answer)
         out = degradations.on_response(attach(gates.echoed(call.op, out), unknown()))
         noted = _with_request_notes(render_nexts(out, places, call.listing), call)
         return cast("dict[str, Any]", noted)  # each step keeps a dict a dict
@@ -461,7 +473,7 @@ async def _success_response(
     idem: tuple[Scope | None, str | None],
     mentor_hint: tuple[str, str] | None,
 ) -> dict[str, Any]:
-    """Phase 8 of `_call_tool` (success path): the wire-safe full result,
+    """The response of `_call_tool` (success path): the wire-safe full result,
     the post-handler rows (budget, audit, idempotency — they keep the full
     shape), then the lean result the client reads."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
@@ -476,7 +488,6 @@ async def _success_response(
     # Budget violation, audit and idempotency rows in one concurrent round,
     # not three awaited writes in a row.
     from server.transport import post_rows
-    from server.transport._common import op_audit_actor
 
     await post_rows.post_handler_rows(
         op,
@@ -492,7 +503,7 @@ async def _success_response(
         # the connection's agent, whatever the op; on a connection with no defaults it
         # writes "-".
         agent=ledger_identity(op.name, arguments)["agent"] or "-",
-        actor=op_audit_actor(auth),
+        actor=op_audit_actor(auth, rl_org or "-"),
         input_obj=input_obj,
         elapsed_ms=elapsed_ms,
         response_body=result_dict,
@@ -514,29 +525,35 @@ async def _success_response(
     # A cut answer is not trimmed: each null of the cut stays where its array or object
     # was, so what the client reads of the value is what HTTP serves. Each continuation
     # names a tool this connection lists, or `loom_op`.
+    from server.code.api.models_search import CodeSearchOutput
+
     lean_dict = mcp_op_result(
         op.name,
         result_dict,
         arguments,
         mentor_hint,
         toolset=call.toolset,
+        schema_profile=call.schema_profile,
         trim=result is handled,
         reads_by_address=call.reads_by_address(),
+        public_import=result._public_import
+        if isinstance(result, CodeSearchOutput) and result is handled
+        else None,
     )
     lean_dict = keep_coverage(op.output_model, result_dict, lean_dict)
     lean_dict = render_nexts(lean_dict, continuation_places(op.name), call.listing)
     lean_dict = _with_request_notes(lean_dict, call)
-    lean_dict = fit_for_assistant(op.name, lean_dict)
-    # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
-    # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).
-    shortened = request_work.reply_carried(op.name)
-
     # The text is the structured content as sent.
     sent = _SentText(
         lambda _, structured: tool_text(op.output_model, structured),
         lambda payload: shaped(payload, op.name, input_obj),
         fenced=call.fenced_structured,
     )
+    lean_dict = fit_for_assistant(op.name, lean_dict, sent.measure)
+    # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
+    # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).
+    shortened = request_work.reply_carried(op.name)
+
     # Activation has no continuation. A prefix of the rendered pack would
     # leave out pins just before their read receipts commit.
     whole_pack = op.name == "context.pack" and served_reads.embedding_pack()
@@ -546,11 +563,16 @@ async def _success_response(
         lean_dict,
         input_obj=input_obj,
         auth=auth,
+        # The text block is the structured content fenced (`tool_text`), for every client,
+        # so an item is measured fenced whatever `sent.fenced` says of that content. Sent
+        # unfenced, the content is the longer block where its escapes outgrow the fence's
+        # markers: an item is then measured as the longer of the two.
         measure=Measure(
             whole=sent.measure,
             ascii=True,
             form=list_form(op.name, input_obj),
-            fenced=sent.fenced,
+            fenced=True,
+            also_unfenced=not sent.fenced,
         ),
         render=lambda next_call: render_next(next_call, call.listing()),
         shape=ReplyShape(kind="whole") if whole_pack else None,
@@ -558,7 +580,13 @@ async def _success_response(
     # The receipts follow each kept hit whole, never the form it is sent as.
     kept = _answer_kept(fitted.kept, shortened)
     await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=kept)
-    text, lean_dict = sent.blocks(fitted.payload)
+    # A cut can page the definitions independently of the hits that quote them.
+    shown = fitted.payload
+    if op.name == "code.context_pack" and not fitted.cut and not continues(input_obj):
+        shown = _complete_tour(shown, arguments, sent)
+    if op.name == "code.grep" and call.fenced_structured and not fitted.cut:
+        shown = structured_grep(shown, result, arguments)
+    text, lean_dict = sent.blocks(shown)
     # A handler that answered from what an earlier send of the key committed says so. The
     # label lists the items kept, read whole as the receipts read them.
     meta = {"idempotentReplay": True} if request_work.replayed() else {}
@@ -576,6 +604,22 @@ async def _success_response(
             ),
         )
     )
+
+
+def _complete_tour(
+    shown: dict[str, Any], arguments: dict[str, Any], sent: _SentText
+) -> dict[str, Any]:
+    """Add optional guidance only when the entire tour and the guidance fit."""
+    from server.observability.assistant_call import assistant_call
+    from server.transport.code_lean import tour_evidence
+
+    if arguments.get("explain") or assistant_call():
+        return shown
+    enriched = tour_evidence(shown, arguments)
+    chars = current_budget().chars
+    if enriched is not shown and chars is not None and sent.measure(enriched) > chars:
+        return shown
+    return enriched
 
 
 def _handler_failed(
@@ -597,16 +641,29 @@ def _handler_failed(
     """The handler raised. A 4xx refusal (LOCKED, PINNED,
     a task state, BLACKLISTED, NOT_FOUND, 429 — not 401) is an `isError`
     result carrying its structured body, recorded under its own code; a call its `next`
-    names is rendered for the connection's `listing`, as a reply's is. A 401 or a 5xx
-    the server named (a LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an
-    HTTPException whose detail has a code) stays a JSON-RPC error that carries
-    HTTP's body and is recorded under its code. An unexpected exception is
-    logged with its traceback and returns guidance tied to the request id."""
-    from server.core.errors import classified, handler_failure_detail
+    names is rendered for the connection's `listing`, as a reply's is, and an
+    OP_NOT_ON_MCP refusal of a field only a person may give, by an op that declares such
+    fields, says what to do instead as the transport's own check of it does
+    (`person_field_instead`), unless it names its own. A 401 or a 5xx the server named (a
+    LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an HTTPException whose
+    detail has a code) stays a JSON-RPC error that carries HTTP's body and is recorded
+    under its code; a 5xx LoomServerError also writes its `op.refused` line, as over HTTP
+    (`log_server_refusal`). An unexpected exception is logged with its traceback and returns
+    guidance tied to the request id."""
+    from server.core.errors import LoomServerError, classified, handler_failure_detail
     from server.core.request_work import flag_response
-    from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure
+    from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure, step_of
 
     refused = refusal_body(e)
+    if (
+        refused is not None
+        and refused["code"] == "OP_NOT_ON_MCP"
+        and op.person_fields is not None
+        and refused.get("fields")
+        and "instead" not in refused
+        and (instead := person_field_instead(op.name, refused["fields"][0]))
+    ):
+        refused["instead"] = instead
     failure = server_failure(e) if refused is None else None
     if failure is not None:
         status = failure["status"]
@@ -616,7 +673,9 @@ def _handler_failed(
             refused = render_nexts(refused, _REFUSAL_NEXT, listing)
         refused = flag_response(refused)
         log.info("mcp.refused %s request_id=%s: %s", op.name, request_id, refused.get("code"))
-    elif failure is not None:  # the raiser logged its cause; no traceback for a named failure
+    elif isinstance(e, LoomServerError) and e.status_code >= 500:
+        log_server_refusal(log, op.name, rl_ns, request_id, e, elapsed_ms)
+    elif failure is not None:  # a 401, or a handler's HTTPException that names a code
         log.warning("mcp.failed %s request_id=%s: %s", op.name, request_id, failure["code"])
     else:
         # The exception can include SQL or credentials. Keep it in the server log.
@@ -681,7 +740,7 @@ def _handler_failed(
         message = f"Loom hit an internal error while running {op.name}. {guidance}"
     else:
         message = f"{op.name} failed. {refusal_text(failure)}"
-        if failure["retryable"] and not (failure.get("next") or failure.get("instead")):
+        if failure["retryable"] and step_of(failure) is None:
             wait = failure.get("retry_after_s")
             message += " (retry later)" if wait is None else f" (retry after {wait} s)"
     return flag_response(
@@ -777,19 +836,18 @@ def _span_identity(
     names no session, and for the bound token (`current_auth()`, one object with
     `auth` in a call) pinned to a user that user, whatever they name. A session the
     ledger row does not name either is the MCP connection's id.
-    A user the ledger row leaves empty or "-" too falls back to `auth.subject`, as
-    in transport/http.py — that fallback exists so federated tokens still tag
-    traces with the real user; without it every MCP request from a federated-JWT
-    agent would carry no `enduser.id`, and per-user trace filtering would cover
-    HTTP traffic only.
+    A user the ledger row leaves empty or "-" too is the token's subject as it is in
+    the org (`op_audit_actor`), as in transport/http.py: a federated token's traces
+    carry the real user, and the request's read receipts and model calls read it.
     """
     # Only the ledger identity's agent, user and session are read: the tenant is the gate's.
     filed = ledger_identity(getattr(op, "name", "") or "", arguments)
+    org = str(org or getattr(input_obj, "org", "") or "-")
     uid = str(getattr(input_obj, "user_id", None) or "")
     if not uid or uid == "-":
         uid = filed["user_id"]
     if (not uid or uid == "-") and auth is not None:
-        uid = str(getattr(auth, "subject", "") or "")
+        uid = op_audit_actor(auth, org)
     # The conversation is what an operator means by a session: the input's `session_id`,
     # which scopes memory, else the ledger row's, which is the conversation the client
     # declared when the call names none. `Mcp-Session-Id`, the transport connection, comes
@@ -801,7 +859,7 @@ def _span_identity(
     )
     return {
         "op_name": getattr(op, "name", "") or "",
-        "org": str(org or getattr(input_obj, "org", "") or "-"),
+        "org": org,
         "namespace": str(namespace or getattr(input_obj, "namespace", "") or "-"),
         "agent": str(getattr(input_obj, "agent", filed["agent"]) or "-"),
         "user_id": uid or None,

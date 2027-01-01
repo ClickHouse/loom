@@ -44,9 +44,13 @@ async def code_env(ch_client):
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
-    await get_client().connect()
-    ns = f"code-it-{os.urandom(4).hex()}"
-    yield CodeRepo(), "test-org", ns
+    client = get_client()
+    await client.connect()
+    try:
+        ns = f"code-it-{os.urandom(4).hex()}"
+        yield CodeRepo(), "test-org", ns
+    finally:
+        await client.disconnect()
 
 
 async def _ingest(repo, org, ns, source=_SRC, sha="a" * 40, *, path="src/S.cpp"):
@@ -554,6 +558,25 @@ async def test_read_ops_and_abstain(code_env, monkeypatch) -> None:
     )
     assert s.definitions and s.definitions[0].body  # whole unit, not a window
 
+    location = await handle_code_symbol(
+        CodeSymbolInput(
+            org=org,
+            namespace=ns,
+            name="DB::Squasher::flush",
+            include_body=False,
+            include_history=False,
+            include_examples=False,
+            include_lessons=False,
+            include_relationships=False,
+            lead=False,
+        )
+    )
+    assert location.trace_run_id and location.ambiguous == s.ambiguous
+    assert [(u.unit_id, u.pointer, u.body_hash) for u in location.definitions] == [
+        (u.unit_id, u.pointer, u.body_hash) for u in s.definitions
+    ]
+    assert not {"hierarchy", "registrations", "documented_in"} & location.model_dump().keys()
+
     c = await handle_code_callers(
         CodeCallersInput(org=org, namespace=ns, name="DB::Squasher::squashImpl")
     )
@@ -695,6 +718,11 @@ async def test_search_answers_a_path_inside_the_scope_of_the_request(code_env) -
         (path, "run"),
         (path, "main"),
     ]
+    shortlist, hits = await search("app.py", bodies="paths")
+    assert hits == [("tools/app.py", "tool"), (path, "App")]
+    assert all(u.elided and not u.body for u in shortlist.results)
+    scoped, hits = await search("app.py", bodies="paths", path_prefix="src/")
+    assert hits == [(path, "App")] and not scoped.next_cursor
     assert (await search("app.py", path_prefix="tools/"))[1] == [("tools/app.py", "tool")]
     assert (await search(path, namespace=branch))[1] == [(path, "elsewhere")]
 
@@ -2478,6 +2506,70 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         expected = ("gaps", ["uncovered_symbol", *unread])
         assert (out.verdict, out.verdict_causes) == expected, out.sections
         assert all(r["verdict"] == "uncovered" for r in claims.values())
+
+
+async def test_graph_reads_identify_dispatch_sites_without_proving_edges(code_env, monkeypatch):
+    from server.code.api.models_symbol import CodeCallersInput, CodeImpactInput
+    from server.code.api.models_verify import CodeVerifyInput
+    from server.code.app.symbol import (
+        boundaries,
+        handle_code_callees,
+        handle_code_callers,
+        handle_code_impact,
+        handle_code_verify,
+    )
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+    from tests.integration._resources import unique_org
+
+    repo, _, ns = code_env
+    org = unique_org("dispatch")
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    # Give a cold parser and the storage reads time to finish on a shared host.
+    monkeypatch.setattr(boundaries, "_BOUND_S", 10)
+    monkeypatch.setattr(boundaries, "effective_budget_ms", lambda *_: 30000)
+    path = "src/checkout.py"
+    source = b"""import importlib
+
+def settle(table, obj, factory):
+    # table["skip"]()
+    note = 'getattr(obj, "example")'
+    importlib.import_module("payments")
+    getattr(obj, "run")
+    table["paid"]()
+    factory()()
+"""
+    await _ingest(repo, org, ns, path=path, source=source)
+    await repo.set_state(org, ns, "git_head", "a" * 40)
+    request = CodeCallersInput(
+        org=org, namespace=ns, name="settle", include_ambiguous=False, include_lessons=False
+    )
+    callers = await handle_code_callers(request)
+    callees = await handle_code_callees(request)
+    impact = await handle_code_impact(
+        CodeImpactInput(org=org, namespace=ns, name="settle", include_lessons=False)
+    )
+    unused = await handle_code_verify(
+        CodeVerifyInput(org=org, namespace=ns, kind="unused", subject="settle")
+    )
+    assert callers.edges == callees.edges == []
+    assert not impact.impacted_symbols
+    assert unused.reason == "no_caller_edges"
+    (definition,) = await repo.symbols_by_name(org, ns, "settle")
+    owner = definition["symbol_id"]
+    lines = source.decode().splitlines()
+    for answer in (callers, callees, impact, unused):
+        assert answer.boundaries == [
+            dict(owner=owner, path=path, line=line, form=form, key=key, snippet=lines[line - 1])
+            for line, form, key in [
+                (6, "dynamic_import", "payments"),
+                (7, "reflection", "run"),
+                (8, "keyed_dispatch", "paid"),
+                (9, "computed_call", ""),
+            ]
+        ]
+        assert "boundaries_more" not in answer.model_dump()
 
 
 async def test_edit_flow_requires_current_call_sites_in_the_requested_scope(code_env, monkeypatch):

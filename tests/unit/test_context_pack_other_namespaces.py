@@ -26,6 +26,7 @@ from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.observability import degradations
 from tests.unit.checked_pack_fakes import install_pack_target
+from tests.unit.instruction_refs_fakes import CountedRefs, ref_row
 from tests.unit.principals import acting_as, principal
 
 HOME = "home"
@@ -282,7 +283,7 @@ def test_a_pin_an_instruction_file_of_the_repository_carries_is_not_served(
     """Fails when a pin that an instruction file of the request's repository already
     carries, at its current text, is served, or when another pin is left out with it."""
     from server.memory.app import instruction_hide
-    from server.memory.store.instructions import RefRow
+    from server.memory.store.instructions import RefRow, RepoRefs
 
     stated = "a" * 64
     world.take_up(
@@ -304,8 +305,8 @@ def test_a_pin_an_instruction_file_of_the_repository_carries_is_not_served(
     async def _has_refs(org: str, **_: Any) -> bool:
         return True
 
-    async def _refs(org: str, repo_id: str, **_: Any) -> dict[Any, RefRow]:
-        return {ref.key: ref}
+    async def _refs(org: str, repo_id: str, names: Any, **_: Any) -> RepoRefs:
+        return RepoRefs({ref.key: ref} if ref.namespace in names else {})
 
     monkeypatch.setattr(instruction_hide.store, "org_has_refs", _has_refs)
     monkeypatch.setattr(instruction_hide.store, "refs_for_repo", _refs)
@@ -316,6 +317,56 @@ def test_a_pin_an_instruction_file_of_the_repository_carries_is_not_served(
     assert "rules/review" in section and "rules/lint" not in section
     monkeypatch.setattr(instruction_hide, "current_request_client", lambda: "codex")
     assert "rules/lint" in world.pack().sections["other_namespaces"]
+
+
+def test_refs_of_a_namespace_the_caller_does_not_read_change_no_pack_and_no_count(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A startup pack's first read of the repository's refs reads every namespace of the
+    org, including those the caller does not read. Its sections, the statements it counts,
+    its ledger columns and its `Server-Timing` are the same with or without a ref in a
+    namespace the caller does not read, beside a ref in one it reads or none. The refs read
+    counts nowhere, nor would a probe of the org, and the statement noted once the hide
+    returns counts. Fails when the request counts a read of the org's refs, or none past
+    the hide."""
+    from server.core import request_work
+    from server.memory.app import instruction_hide
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    stated = "a" * 64
+    world.take_up(
+        "team",
+        rows=[
+            _row("team", "rules/lint", "Run make lint before a push.", content_sha256=stated),
+            _row("team", "rules/review", "Every change has a reviewer.", day=2),
+        ],
+    )
+    refs = CountedRefs(monkeypatch)
+    monkeypatch.setattr(instruction_hide, "current_request_repo", lambda: "0123456789")
+    monkeypatch.setattr(instruction_hide, "current_request_client", lambda: "claude-code")
+
+    async def _counted() -> tuple[Any, ...]:
+        bag = request_work.RequestWork()
+        with request_work.http_owner({}), request_work.bind(bag):
+            out = await handle_context_pack(
+                ContextPackInput(org="o", namespace=HOME, agent="a", mode="startup")
+            )
+            header = server_timing_header(0, 0, narrowed=False)
+        work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+        return out.sections, work, request_work_columns(bag), header
+
+    seen: dict[tuple[int, int], tuple[Any, ...]] = {}
+    for shown in ([], [ref_row("team", "rules/lint", sha8=stated[:8], agent="claude-code")]):
+        hide = [ref_row("platform", "rules/lint", sha8=stated[:8], agent="claude-code")]
+        for hidden in ([], hide):
+            refs.hold(*shown, *hidden)
+            seen[(len(shown), len(hidden))] = asyncio.run(_counted())
+            assert seen[(len(shown), len(hidden))][1] == (1, 0, 0) and refs.served == 1
+    assert seen[(0, 0)] == seen[(0, 1)]
+    assert seen[(1, 0)] == seen[(1, 1)]
+    assert "rules/lint" in seen[(0, 0)][0]["other_namespaces"]
+    assert "rules/lint" not in seen[(1, 0)][0]["other_namespaces"]
 
 
 def test_a_namespace_the_helper_leaves_out_is_not_served(world: _World) -> None:
@@ -935,6 +986,39 @@ def test_a_section_budget_above_300_tokens_is_spent_from_the_token_budget(world:
     out = world.pack(**_SCOPED, section_token_budgets={"taken_up_memories": 900})
     assert len(out.sections["taken_up_memories"]) > 2000
     assert out.section_meta["taken_up_memories"]["added_chars"] == 300 * 4 + _TAGS
+
+
+def test_a_taken_up_snippet_keeps_the_match_and_read_call_in_a_smaller_share(world: _World) -> None:
+    from unittest.mock import AsyncMock
+
+    world.take_up("team")
+    text = "Release history. " * 65 + "Never deploy on Friday. " + "More notes. " * 20
+    hit = _hit("team", "rules/freeze", text)
+    hit.content_excerpt = build_excerpt(text, memory_key=hit.memory_key)
+    hit._row_identity = ("writer", "-", "-")
+    world.search_answers(taken=[hit])
+    read = AsyncMock(return_value=[])
+    world.monkeypatch.setattr("server.memory.store.get_many_by_keys", read)
+    out = world.pack(**_SCOPED, snippet_chars=1500, section_token_budgets={"taken_up_memories": 80})
+    read.assert_not_awaited()  # The taken-up search's deadline covers all its reads.
+    body = out.sections["taken_up_memories"]
+    assert "Never deploy on Friday." in body
+    assert 'memory.get(namespace="team", memory_key="rules/freeze", agent="writer")' in body
+    assert len(body) <= 80 * 4
+
+
+def test_taken_up_snippets_reserve_read_calls_for_the_leading_matches(world: _World) -> None:
+    world.take_up("team")
+    text = "Release history. " * 40 + "Never deploy on Friday."
+    taken = [_hit("team", f"rule/{i}", text, sim=0.9 - i / 10) for i in range(3)]
+    world.search_answers(taken=taken)
+    out = world.pack(**_SCOPED, snippet_chars=800, section_token_budgets={"taken_up_memories": 110})
+    body = out.sections["taken_up_memories"]
+    assert len(body) <= 110 * 4
+    assert body.count("Never deploy on Friday.") == 2
+    for i in range(2):
+        assert f'memory.get(namespace="team", memory_key="rule/{i}")' in body
+    assert "rule/2" not in body
 
 
 def test_a_taken_up_row_as_long_as_the_section_is_cut_and_every_hit_has_a_line(

@@ -25,9 +25,11 @@ either, as the binding's own item reads leave none. None is addressed to the tra
 namespace: a reader of a repository linked to a standard tracker namespace reaches it
 with no role on it (`binding.authorized_tracker_namespace`), and a call addressed there
 would read it as authorized. A context variable the called op sets, such as its budget
-shape, stays its own, and `knowledge.get` records its own read receipts: only the
-degradations it notes join this op's. A binding's health (`health`) counts what it holds
-under the caller's reach, one bounded statement per figure.
+shape, stays its own, and `knowledge.get` records its own read receipts. What the
+variables hold is shared: the degradations, the namespaces served and the handler checks
+the called op notes join this op's, whose reply is labelled from them. A binding's health
+(`health`) counts what it holds under the caller's reach, one bounded statement per
+figure.
 """
 
 from __future__ import annotations
@@ -65,6 +67,7 @@ from server.tracker.domain.scope import ReadScope
 from server.tracker.domain.similar import RRF_K
 from server.tracker.domain.sources import DbSource
 from server.tracker.domain.store_loom import EDGE_TYPE, ITEM_TABLE, Family, StoreSpec
+from server.tracker.store.source.base import require_live_serve
 
 logger = logging.getLogger(__name__)
 
@@ -211,9 +214,11 @@ async def _edges(
     skip: Sequence[str],
 ) -> list[dict[str, Any]]:
     """The edges of one chunk of refs: their items found in the read namespaces the
-    caller reads (`seed_refs`), then one link read of all of them. A derived shadow's
-    item is no seed: a links read admits no shadow row (the reach check refuses its
-    reserved name), so its links are no edges, from either end."""
+    caller reads, or in their derived shadows where the caller's label scope reads the
+    item's label set (`seed_refs`), then one link read of all of them. A labelled item's
+    link is an edge, from either end, only for a caller whose label scope admits the
+    item's row, which the links read judges through the item's target; the gate's scope
+    notes every shadow it reads on the run's record (`loom_gate`)."""
     items = [
         (ns, address)
         for ref in refs
@@ -250,9 +255,10 @@ async def _edges(
 
 async def _in_own_context[T](call: Awaitable[T]) -> T:
     """`call` run as a task, in a copy of the request's context: a context variable the op
-    it calls sets, its budget shape among them, is not this op's. The degradations it notes
-    are a shared object, so they join this op's; a tracker op records no read receipts, so
-    a receipted op it calls records its own."""
+    it calls sets, its budget shape among them, is not this op's. The degradations, served
+    namespaces and handler checks it notes are held in shared objects, so they join this
+    op's; a tracker op records no read receipts, so a receipted op it calls records its
+    own."""
     return await asyncio.ensure_future(call)
 
 
@@ -279,13 +285,7 @@ async def item_documents(
     scope = await source.read_scope()
     if not order or not scope.namespaces:
         return {}
-    addresses = sorted(order)
-    rows = await source._rows(
-        "located",
-        store_loom.located_sql(scope),
-        {"lg_located": addresses},
-        cache_key=["located", addresses],
-    )
+    rows = await source.located(sorted(order))
     reach = _reach(cfg, scope)
     best: dict[int, tuple[tuple[int, str], tuple[str, str]]] = {}
     for row in rows:
@@ -598,8 +598,7 @@ async def _binding_scope(src: DbSource, spec: StoreSpec) -> ReadScope:
     request a field class is hidden from reads them. Refused while `tracker_live_serve` is
     off, as every tracker read is; what is read under it follows the caller's reach, so the
     unit keeps none of it (`degradations.unkeepable`)."""
-    if not bool(settings.tracker_live_serve):
-        raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
+    require_live_serve()
     repos = sorted({str(r) for e in src.namespaces.values() for r in e.get("repos") or ()})
     cfg = TrackerNamespace(
         org=src.org,

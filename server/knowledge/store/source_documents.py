@@ -18,7 +18,7 @@ from server.knowledge.store import document_text
 from server.knowledge.store.documents import DOCUMENT_COLUMNS, DocumentRow, _hydrate
 from server.knowledge.store.inspect import SCHEME_SQL, format_sql
 from server.knowledge.store.pg_documents import decode_row
-from server.knowledge.store.source_candidates import candidates
+from server.knowledge.store.source_candidates import candidates, coarse_filter
 
 # A mirrored copy's `source_uri` ends in `#<source id>` (`sources.mirror_uri`): the test
 # that a `loom.documents` row is such a copy, and the source id it names.
@@ -146,9 +146,14 @@ async def _pg_list_candidates(
 
 @asynccontextmanager
 async def list_candidates(
-    org: str, sources: dict[tuple[str, str], str], access_keys: list[str] | None
+    org: str,
+    sources: dict[tuple[str, str], str],
+    access_keys: list[str] | None,
+    observed_tags: Sequence[str] = (),
 ) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
-    """Group metadata by public family before admission, without a candidate cutoff."""
+    """Group metadata by public family before admission, without a candidate cutoff;
+    outside the Postgres authority, only the copies `access_keys` or `observed_tags` keep
+    (`source_candidates.coarse_filter`)."""
     if not sources:
         raise ValueError("list discovery requires selected sources")
     bindings = sorted(sources)
@@ -165,8 +170,7 @@ async def list_candidates(
     }
     coarse = ""
     if access_keys is not None:
-        params["acl_keys"] = access_keys
-        coarse = " AND hasAny(access_keys, {acl_keys:Array(String)})"
+        coarse = f" AND {coarse_filter(params, access_keys, observed_tags)}"
     sql = (
         "SELECT namespace, source_uri, public_namespace, public_uri FROM ("
         "SELECT namespace, source_uri, indexOf({bindings:Array(Tuple(String, String))}, "
@@ -436,25 +440,28 @@ async def uris_by_link(
 
 @asynccontextmanager
 async def link_copies(
-    org: str, mirror: str, links: Sequence[str]
+    org: str, mirror: str, links: Sequence[str], *, suffix: str = ""
 ) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
     """Stream `(namespace, source_uri, source_link)` of every copy in `mirror` whose
     stored source link is one of `links`, by link then address, as `uris_by_link` reads
     them but with no row bound: which copies a caller is shown is decided row by row by
-    the caller's access check, so no copy it may not read can take another's place. The
-    sorted links are bound a part that fits one value at a time, a statement each, one
-    after another, so the rows keep their order across the parts."""
+    the caller's access check, so no copy it may not read can take another's place.
+    `suffix`, the one a source stores its copies under (`mirror_uri_suffix`), holds the
+    stream to that source's copies, so another source's copies of a link are not sent.
+    The sorted links are bound a part that fits one value at a time, a statement each,
+    one after another, so the rows keep their order across the parts."""
     sql = (
         "SELECT DISTINCT namespace, source_uri, source_link FROM loom.documents "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND source_link IN {links:Array(String)} "
+        "AND source_link IN {links:Array(String)} AND endsWith(source_uri, {suffix:String}) "
         f"ORDER BY source_link, source_uri SETTINGS max_execution_time = {_LINK_READ_SECONDS} "
         "FORMAT JSONEachRow"
     )
 
     async def rows() -> AsyncGenerator[dict[str, Any], None]:
         for part in ch_params.chunks(sorted(set(links))):
-            async with candidates(sql, {"org": org, "ns": mirror, "links": part}) as stream:
+            params = {"org": org, "ns": mirror, "links": part, "suffix": suffix}
+            async with candidates(sql, params) as stream:
                 async for row in stream:
                     yield row
 

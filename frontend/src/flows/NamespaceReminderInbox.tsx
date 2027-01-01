@@ -4,11 +4,12 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { getNamespace, reregisterNamespace, type NamespaceInfo } from "../api";
 import { listInboxes, type Inbox } from "../api/tasks";
-import { Loading, Unavailable } from "../components/ui";
+import { Loading, Summary, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
 import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
 import { errorLine } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
+import { roleOnNamespace } from "../lib/namespaceRole";
 import { canUpdateNamespace, restrictedReason } from "../lib/namespaceUpdate";
 import { useStore } from "../lib/state";
 import { useGrantRows } from "../lib/useGrantRows";
@@ -42,7 +43,7 @@ const Muted = ({ children }: { children: ReactNode }) => <p className="m-0 text-
  * It reads `namespace.get` and `inbox.list` when the tab opens and after each save. A
  * server that does not serve the setting draws no line.
  */
-export function NamespaceReminderInbox({ org, namespace }: { org: string; namespace: string }) {
+export function NamespaceReminderInbox({ org, namespace, phone }: { org: string; namespace: string; phone: boolean }) {
   const whoami = useStore((s) => s.whoami);
   const navigate = useStore((s) => s.navigate);
   const grants = useGrantRows(org, true);
@@ -55,6 +56,8 @@ export function NamespaceReminderInbox({ org, namespace }: { org: string; namesp
   const [picked, setPicked] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  // A resize must keep the open form and its focused field in place.
+  const [expanded, setExpanded] = useState(!phone);
   const [dropped, setDropped] = useState(false);
   // The tab is mounted per (org, namespace), so an answer never lands under another scope.
   const scope = { org, namespace };
@@ -100,7 +103,8 @@ export function NamespaceReminderInbox({ org, namespace }: { org: string; namesp
   if (info?.reminder_inbox === undefined) return null;
   const inbox = info.reminder_inbox;
 
-  // The rule of the namespace settings dialog, in its words.
+  // The rule of the namespace settings dialog, in its words: a repository's are its
+  // maintainer's.
   const rows = grants.rows;
   const reason = canUpdateNamespace(whoami, rows, scope, info)
     ? null
@@ -111,9 +115,9 @@ export function NamespaceReminderInbox({ org, namespace }: { org: string; namesp
         : manageLine(
             whoami,
             holdsDirectRow(rows, namespace),
-            false,
+            info.kind === "code",
             namespace,
-            rows.find((r) => r.namespace === namespace)?.token_role,
+            roleOnNamespace(whoami, rows, namespace),
           );
 
   const save = async (to: string) => {
@@ -162,10 +166,12 @@ export function NamespaceReminderInbox({ org, namespace }: { org: string; namesp
     ...names.map((name) => ({ value: name, label: name })),
   ];
 
-  return (
+  const status = <span className="wrap-anywhere">Weekly reminder: {inbox || "Off"}</span>;
+  // Keep a failed read or a reminder that will not be sent in view.
+  const warning = !!foreign || owned === "failed" || !!refused || dropped;
+  const setup = (
     <div className="space-y-1.5 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <span>Weekly reminder: {inbox || "Off"}</span>
         {owned === null ? (
           <Loading layout="inline" label="Loading the namespace's inboxes" />
         ) : owned === "failed" ? (
@@ -234,5 +240,15 @@ export function NamespaceReminderInbox({ org, namespace }: { org: string; namesp
         </p>
       )}
     </div>
+  );
+  return (
+    <details
+      className="min-w-0 space-y-2 text-sm"
+      open={warning || expanded}
+      onToggle={(event) => setExpanded(event.currentTarget.open)}
+    >
+      <Summary className="py-1">{status}</Summary>
+      {setup}
+    </details>
   );
 }

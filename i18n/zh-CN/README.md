@@ -2,6 +2,10 @@
 > 本页由机器从[英文原文](https://github.com/ClickHouse/loom/blob/main/README.md)翻译，内容以英文原文为准。
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
+<!-- i18n: keep -->
+ClickHouse Loom：编程 Agent 的上下文平面。记忆、代码索引和文档放在一台自托管的 ClickHouse 服务器上，Claude Code、Codex、Cursor 共用。记忆里提到的代码改了，这条记忆会被标记出来。
+<!-- /i18n: keep -->
+
 <h1 align="center">ClickHouse Loom</h1>
 
 <p align="center">
@@ -20,7 +24,7 @@
 
 <p align="center">
   <!-- languages -->
-  <a href="../../README.md">English</a> · 简体中文 · <a href="../ja/README.md">日本語</a> · <a href="../ko/README.md">한국어</a> · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a>
+  <a href="../../README.md">English</a> · 简体中文 · <a href="../ja/README.md">日本語</a> · <a href="../ko/README.md">한국어</a> · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a> · Русский
   <br>
   <a href="https://loom.clickhouse.com/docs/zh-CN/">文档</a>
   <!-- /languages -->

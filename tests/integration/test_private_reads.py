@@ -89,6 +89,13 @@ def _untimed(answer: Any) -> Any:
     return [_untimed(v) for v in answer] if isinstance(answer, list) else answer
 
 
+def _with_the_note(coverage: dict[str, Any]) -> dict[str, Any]:
+    """A list's `coverage` once the answer also holds one private note: its one leg counts one
+    more hit."""
+    (leg,) = coverage["legs"]
+    return {**coverage, "legs": [{**leg, "hits": leg["hits"] + 1}]}
+
+
 async def _reads(team: _Team, who: str) -> dict[str, str]:
     """The text of each read's answer."""
     return {
@@ -113,7 +120,11 @@ async def _events(
     )
     for r in rows:
         cost = ("out_ch_", "out_pg_", "out_stage_", "out_loop_")
-        r["args"] = {k: v for k, v in dict(r["args"]).items() if not k.startswith(cost)}
+        args = {k: v for k, v in dict(r["args"]).items() if not k.startswith(cost)}
+        if legs := args.get("out_vector_legs"):
+            # The legs of one read run at once and are listed as each ends.
+            args["out_vector_legs"] = sorted(json.loads(legs))
+        r["args"] = args
     sizes = [int(r.pop("response_tokens")) for r in rows]
     return [dict(r) for r in rows], sizes
 
@@ -179,7 +190,8 @@ async def test_the_owner_gets_them_labelled(
     (entry,) = seen["list"].pop("private_entries")
     assert labelled.items() <= entry.items()
     counted = {"private_total": 1}
-    assert seen["list"] == alone["list"] | counted | {"private_namespace": HOME}
+    beside = {"private_namespace": HOME, "coverage": _with_the_note(alone["list"]["coverage"])}
+    assert seen["list"] == alone["list"] | counted | beside
     assert seen["count"] == alone["count"] | counted
 
     *rules, note = seen["for_file"]["hits"]
@@ -245,7 +257,8 @@ async def test_the_teams_paging_and_totals_do_not_move(team: _Team) -> None:
     await _noted(team)
     first = await team.ok("ann", "memory.list", **ask)
     notes = {k: first.pop(k) for k in ("private_entries", "private_total", "private_namespace")}
-    assert first == before and notes["private_total"] == 1
+    assert first == before | {"coverage": _with_the_note(before["coverage"])}
+    assert notes["private_total"] == 1
     # A later page and a read of another time have no word of them.
     later = await team.ok("ann", "memory.list", **ask, offset=2)
     assert len(later["entries"]) == 1 and "private" not in json.dumps(later)

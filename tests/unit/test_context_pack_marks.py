@@ -104,6 +104,26 @@ async def test_a_marked_section_reaches_the_pack_with_its_note_and_guidance(mark
     assert "what doc://fresh says" in text and text.count("code_state=changed") == 1
 
 
+@pytest.mark.parametrize("tokens", [70, 300])
+async def test_a_stale_note_never_stands_in_for_its_passage(marked: None, tokens: int) -> None:
+    [hit] = await _served(_passage("doc://stale", 0.8, "Auth method. " + "x" * 400))
+    request = ContextPackInput(
+        org=ORG,
+        namespace=NS,
+        agent="a",
+        section_token_budgets={"knowledge": tokens},
+        overflow_pointers=True,
+    )
+    st = context_pack._PackState(request, {})
+    context_pack._put_knowledge(st, [hit])
+    if tokens == 70:
+        assert "knowledge" not in st.sections
+        assert "knowledge" not in st.item_receipts
+    else:
+        assert hit.stale_note.strip() + "\n  " + hit.content in st.sections["knowledge"]
+        assert len(st.item_receipts["knowledge"]) == 1
+
+
 async def test_a_stale_passage_prints_after_its_fresh_peers_and_is_cut_first(marked: None) -> None:
     """Fails when the pack orders passages by their search score: the stale one, ranked
     first by the search, would print first and keep its place under a tight budget."""

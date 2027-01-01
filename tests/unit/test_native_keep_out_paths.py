@@ -107,7 +107,9 @@ def test_a_code_host_version_read_again_after_a_wait_writing_the_person_s_form_i
 ) -> None:
     hub.issue(REPO, 1, updated=10, body=FORM)
     _keep_out(monkeypatch, _entry(added=(URI,), forms=_forms()))
-    # Its comments cannot be read: it waits, and the next turn reads it again.
+    # Its comments cannot be read, and the page is stuck at once, not asked again smaller
+    # (`knowledge_page_retries` 0): the issue waits, and the next turn reads it again.
+    monkeypatch.setattr(settings, "knowledge_page_retries", 0)
     hub.queue("/graphql", httpx.Response(502))
     _sync()
     assert world.upserts == []

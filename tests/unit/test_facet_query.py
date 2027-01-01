@@ -465,10 +465,79 @@ def _query(fields: tuple[str, ...] = ("component", "ttr"), **kw: Any) -> Any:
     )
 
 
+def _documents(**options: Any) -> Any:
+    return _query(**{"datasets": [{"kind": "documents"}], "group_by": [], **options})
+
+
+def test_document_count_uses_the_readable_set_and_a_fixed_statement(reads: Reads) -> None:
+    reads.rows = [{"n": 3}]
+    out = _documents(
+        where=[
+            {**_col("text", "d"), "op": "contains", "value": "O'Reilly"},
+            {**_col("source_uri"), "op": "starts_with", "value": "manual/"},
+        ],
+        aggregates=[{"fn": "count", "name": "matching_docs"}],
+    )
+    (q,) = reads.queries
+    assert (q.org, q.namespaces) == ("acme", ("eng",))
+    assert (q.docset.contains, q.uri_prefixes) == ("O'Reilly", ["manual/"])
+    ((sql, params, shaped),) = reads.ran
+    assert shaped and "matching_docs" not in sql and "O'Reilly" not in sql
+    assert "org = {org:String}" in sql and params["nss"] == ["eng"]
+    assert out.complete and out.rows == [[3]] and out.columns[0].name == "matching_docs"
+    assert out.receipt.items == 3 and out.receipt.sql == sql
+    assert out.receipt.plan["datasets"][0]["kind"] == "documents"
+
+
+def test_document_count_reports_an_incomplete_read_even_at_zero(reads: Reads) -> None:
+    reads.rows = [{"n": 0}]
+    reads.partial = "deadline"
+    out = _documents()
+    assert out.rows == [[0]] and not out.complete and out.incomplete
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"datasets": [{"kind": "documents"}, {"kind": "facets", "alias": "x", "fields": ["a"]}]},
+        {"select": [_col("text")["column"]]},
+        {"group_by": [_col("text")]},
+        {"order_by": [{"by": "n"}]},
+        {"aggregates": []},
+        {"aggregates": [{"fn": "sum", "name": "n"}]},
+        {"aggregates": [{"fn": "count", "name": "n", **_col("text")}]},
+        {"where": [{**_col("text", "other"), "op": "contains", "value": "abc"}]},
+        {"where": [{**_col("text"), "op": "eq", "value": "abc"}]},
+        {"where": [{**_col("text"), "op": "contains", "value": 123}]},
+        {"where": [{**_col("text"), "op": "contains", "value": ""}]},
+        {"where": [{**_col("text"), "op": "contains", "value": "x" * 201}]},
+        {"where": [{**_col("source_uri"), "op": "starts_with", "value": "a"}] * 2},
+    ],
+)
+def test_document_counts_never_ignore_unsupported_plan_terms(
+    reads: Reads, options: dict[str, Any]
+) -> None:
+    with pytest.raises(ValidationError):
+        _documents(**options)
+    assert not reads.queries and not reads.ran
+
+
+def test_document_count_respects_field_grants(
+    reads: Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    classed_world(
+        monkeypatch, [Declaration("eng", "component", "customer_id", "facet:tickets/component")]
+    )
+    with pytest.raises(AuthInsufficientError) as refused:
+        _documents(where=[{**_col("text"), "op": "contains", "value": "ACME-7"}])
+    assert refused.value.extra["reason"] == "field_class_not_granted"
+    assert not reads.queries and not reads.ran
+
+
 def test_a_facets_query_answers_its_groups_with_a_receipt(reads: Reads) -> None:
     out = _query(limit=1)
     (sql, params, shaped) = reads.ran[0]
-    assert shaped  # under the caller-shaped ceilings, as the reader user
+    assert shaped  # under the caller-shaped ceilings
     assert [(c.name, c.type) for c in out.columns] == [("component", "string"), ("n", "number")]
     assert (out.rows, out.truncated, out.complete, out.incomplete) == ([["A", 3]], True, True, [])
     receipt = out.receipt

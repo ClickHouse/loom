@@ -1,0 +1,10 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads a mail source's sender fields (external_senders, sender_exclusions,
+-- automated_senders, attachment_names) and the terms field outside_bodies, and that
+-- checks each email thread's access list against its mailbox's member report
+-- (MAIL_TERMS_MIGRATION in server/knowledge/domain/mail_guard.py). An older build's
+-- closed terms model refuses a commit that declares outside_bodies, and it would compose
+-- an outside sender's body that the terms leave out, so knowledge.source.worker_assign,
+-- its preview and knowledge.source.update take those fields, and a claim lists
+-- `mail_terms` among its server_features, only once every live process runs this version
+-- (machines.fleet_at).

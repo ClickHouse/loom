@@ -14,16 +14,15 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from server.auth.authz import scope_refusal
 from server.auth.context import current_auth
 from server.code.app.search_fanout import fanout_cap
 from server.code.domain.repo_groups import GroupRecord, refusal_text
 from server.code.domain.scope import current_code_scope
 from server.code.store import repo_groups as store
 from server.core import request_work
-from server.core.errors import NotFoundError, ValidationError
+from server.core.ch import uncounted_in_request
+from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.core.ttl_cache import TtlCache
-from server.operations.base import Role
 from server.settings import settings
 
 # An edit reaches the other replicas within 30 s; authorization is never cached.
@@ -41,13 +40,16 @@ def org_of(org: str) -> str:
 
 
 async def org_groups(org: str) -> tuple[GroupRecord, ...]:
-    """The org's live groups, in name order, as cached for up to 30 s."""
+    """The org's live groups, in name order, as cached for up to 30 s. The read is of
+    every group of the org, so it is the request's private work
+    (`ch.uncounted_in_request`)."""
     hit = _ORG_GROUPS.get(org)
     if hit is None:
         # Counted from before the read, so a fill that spans an edit keeps the old list
         # for at most 30 s.
         started = time.monotonic()
-        hit = tuple(await store.groups_of_org(org))
+        with uncounted_in_request():
+            hit = tuple(await store.groups_of_org(org))
         _ORG_GROUPS.put(org, hit, started=started)
     return hit
 
@@ -108,7 +110,7 @@ async def authorize(org: str, group: str, *, op: str) -> list[str]:
         hidden = len(refused) - len(named)
         # The members one call may name, so the suggested call is one the server takes.
         text = refusal_text(op, "read", rec.repo_group, named, hidden, readable[: fanout_cap()])
-        err = await scope_refusal(text, Role.VIEWER, org, *refused)
+        err = AuthInsufficientError(text)
         err.extra.update(repo_group=rec.repo_group, request_access=named, hidden_members=hidden)
         raise err
     for member in configured:

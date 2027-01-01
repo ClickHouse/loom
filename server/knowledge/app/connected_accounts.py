@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import math
 import secrets
@@ -27,24 +28,34 @@ from server.auth.sessions import is_primary_session
 from server.clients._checked_access import CheckedAccess
 from server.clients.connected_oauth import GRANT_REFUSED, Kind, OAuthClient, OAuthError, Tokens
 from server.core import governance_journal, leases, pg, shielded
-from server.core.ch import get_client, own_write_reads, set_query_tag
+from server.core.ch import get_client, own_write_reads, query_step_tag, uncounted_in_request
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.secrets_at_rest import require_sealable, seal, unseal
+from server.knowledge.app import mirror_readiness
+from server.knowledge.domain import observed
 from server.knowledge.domain.connected_accounts import (
     CREDENTIAL_PURPOSE,
     EMAIL_PURPOSE,
     KINDS,
     PKCE_PURPOSE,
     ConnectedAccount,
+    ProviderRefusal,
     accepts_callback,
+    provider_refusal,
     refreshing,
     rotated,
     source_matches,
     stopped,
 )
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, is_worker_source
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    KnowledgeSource,
+    is_observed,
+    is_worker_source,
+)
 from server.knowledge.store import connected_accounts as store
 from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import sources as source_store
 from server.memory.app.provenance import writer_actor
 from server.observability import audit, degradations
@@ -57,6 +68,24 @@ _T = TypeVar("_T")
 _FENCE_EXPIRY = 2**32 - 1
 
 
+def _step[**P, R](
+    name: str,
+) -> Callable[[Callable[P, Awaitable[R]]], Callable[P, Awaitable[R]]]:
+    """Run the coroutine's statements under `name` after the caller's query tag
+    (`ch.query_step_tag`), so a request's statements keep its id, and give the caller its
+    own tag back once it ends."""
+
+    def tagged(work: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+        @functools.wraps(work)
+        async def run(*args: P.args, **kwargs: P.kwargs) -> R:
+            with query_step_tag(name):
+                return await work(*args, **kwargs)
+
+        return run
+
+    return tagged
+
+
 def unavailable() -> ValidationError:
     return ValidationError("the connected account is unavailable", code="CONNECTION_UNAVAILABLE")
 
@@ -65,14 +94,14 @@ def unavailable() -> ValidationError:
 SIGN_IN_SESSION_REQUIRED = "sign_in_session_required"
 
 
-def _session_refusal(message: str) -> AuthInsufficientError:
+def session_refusal(message: str) -> AuthInsufficientError:
     """A refusal for how the caller signed in. With sign-in off nobody holds a session, and
     the refusal names the setting instead of a sign-in."""
     if not settings.auth_actually_required():
         message = (
-            "connected accounts need sign-in, which is off on this server: an operator turns"
-            " it on with LOOM_AUTH_REQUIRED=true and an identity provider other than"
-            " single-user"
+            "connected accounts need sign-in, which is off on this server, and a password"
+            " sign-in is enough: an operator sets LOOM_AUTH_REQUIRED=true, with"
+            " LOOM_IDENTITY_PROVIDER unset or not single-user"
         )
     return AuthInsufficientError(message, reason=SIGN_IN_SESSION_REQUIRED)
 
@@ -80,12 +109,31 @@ def _session_refusal(message: str) -> AuthInsufficientError:
 def no_own_session() -> AuthInsufficientError:
     """The refusal of a caller with no sign-in session of its own: a connection holds a
     credential to another service, so it is made and used only from a session Loom can end."""
-    return _session_refusal(
-        "connected accounts need your own sign-in session, from single sign-on in the"
-        " dashboard or from `loom login`: a password sign-in to the dashboard is a one-year"
-        " token with no sign-in session to revoke, and a minted or service token or a token"
-        " acting for another account holds none either"
+    return session_refusal(
+        "connected accounts need your own sign-in session, from signing in to the dashboard"
+        " or from `loom login`: a minted or service token, an agent's token, a token acting"
+        " for another account and a token a proxy adds hold none"
     )
+
+
+PROVIDER_REFUSED = "provider_refused"
+
+
+class ProviderRefused(ValidationError):
+    """The provider refused the consent (an `error` in its redirect): answered as
+    `unavailable`, with `reason` `provider_refused`, the registry code in
+    `provider_error` and the provider's bounded description in
+    `provider_error_description` ('' when none is kept). Nothing is stored."""
+
+    def __init__(self, refusal: ProviderRefusal) -> None:
+        super().__init__(
+            "the provider refused the connection",
+            code="CONNECTION_UNAVAILABLE",
+            reason=PROVIDER_REFUSED,
+            provider_error=refusal.error,
+            provider_error_description=refusal.description,
+        )
+        self.refusal = refusal
 
 
 class OwnerUnavailable(ValidationError):
@@ -93,6 +141,24 @@ class OwnerUnavailable(ValidationError):
 
     def __init__(self) -> None:
         super().__init__("the connected account is unavailable", code="CONNECTION_UNAVAILABLE")
+
+
+class NotServing(mirror_readiness.NotServing, ValidationError):
+    """The mirrored sources switch is on and mirror readiness is not green: this replica
+    serves no per-item path until it is. A wait, never a loss of standing, wherever the
+    standing is read, a write's commit guard included (`mirror_readiness.NotServing`). A
+    caller is answered as for `unavailable`."""
+
+    def __init__(self) -> None:
+        super().__init__("the connected account is unavailable", code="CONNECTION_UNAVAILABLE")
+
+
+async def _require_serving() -> None:
+    """Pass while this replica serves per-item paths (`mirror_readiness.serving`): with the
+    switch off a source is unavailable, as its operator set it, and with the switch on and
+    readiness not green it waits (`NotServing`)."""
+    if not await mirror_readiness.serving():
+        raise NotServing() if mirror_readiness.asked() else unavailable()
 
 
 def _next_connection(previous: str = "", *, inactive: bool = False) -> str:
@@ -176,8 +242,18 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
     identity = await resolve_reader(org, subject)
     if identity is None or identity.subject != subject:
         raise OwnerUnavailable()
-    spellings = await aliases.verified_spellings(org, subject)
-    if not await store.account_active(org, spellings):
+    try:
+        # The cutoffs below are read under these spellings, so a read that may have left
+        # one out decides nothing.
+        with aliases.whole_ties():
+            spellings = await aliases.account_spellings(org, subject, fresh=True)
+    except aliases.TieCut:
+        raise unavailable() from None
+    # The owner's accounts under any spelling; its grants under those that hold an
+    # account's. An owner with no spelling but `public` holds no grant, and no token
+    # carries its name: it is not in standing, whatever namespaces it owns.
+    holders = aliases.account_grant_spellings(spellings)
+    if not holders or not await store.account_active(org, spellings, holders):
         raise OwnerUnavailable()
     if await scim.refuses_subject(subject, org=org, also=tuple(sorted(identity.emails))):
         raise OwnerUnavailable()
@@ -188,11 +264,11 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
 
 def _primary(auth: AuthInfo | None) -> AuthInfo:
     if auth is None or not is_primary_session(auth):
-        raise _session_refusal(
-            "connecting an account needs your own single sign-on session in the dashboard: a"
-            " password sign-in is a one-year token with no sign-in session to revoke, a minted"
-            " or service token or a token acting for another account holds none, and an MCP"
-            " client's sign-in is not first-party"
+        raise session_refusal(
+            "connecting an account needs your own sign-in session, from signing in to the"
+            " dashboard: a minted or service token, an agent's token, a token acting for"
+            " another account and a token a proxy adds hold none, and an MCP client's sign-in"
+            " is not first-party"
         )
     return auth
 
@@ -321,19 +397,52 @@ async def verified_callback_pending(
     return key, pending
 
 
-async def callback(kind: str, state: str, binding: str, code: str, *, denied: bool = False) -> None:
+async def callback(
+    kind: str,
+    state: str,
+    binding: str,
+    code: str,
+    *,
+    error: str = "",
+    error_description: str = "",
+) -> None:
+    """Finish the consent the browser bound to `binding` started. A provider's `error`
+    spends the consent and raises `ProviderRefused` with its reason; any other refusal is
+    `unavailable`."""
     deadline = time.monotonic() + settings.knowledge_connected_oauth_timeout_s
     async with asyncio.timeout_at(deadline):
-        await _callback(kind, state, binding, code, denied=denied, deadline=deadline)
+        await _callback(
+            kind,
+            state,
+            binding,
+            code,
+            error=error,
+            error_description=error_description,
+            deadline=deadline,
+        )
 
 
 async def _callback(
-    kind: str, state: str, binding: str, code: str, *, denied: bool, deadline: float
+    kind: str,
+    state: str,
+    binding: str,
+    code: str,
+    *,
+    error: str,
+    error_description: str,
+    deadline: float,
 ) -> None:
     provider = client(kind)
     key, pending = await verified_callback_pending(kind, state, binding)
     consumed = await pending_store.take_pending(key)
-    if consumed is None or denied or not code or len(code) > 8192:
+    if consumed is None:
+        raise unavailable()
+    if error:
+        # Only the browser that started the consent reaches here, once: the reason is the
+        # provider's answer to it, and no secret of the callback goes with it.
+        refusal = provider_refusal(error, error_description, withheld=(state, binding, code))
+        raise ProviderRefused(refusal)
+    if not code or len(code) > 8192:
         raise unavailable()
     pending = consumed
     await _pending_standing(pending)
@@ -400,6 +509,7 @@ async def _callback(
     )
 
 
+@_step("knowledge.connected_accounts.stop")
 async def _stop_locked(
     account: ConnectedAccount, *, strict: bool = False, revoked: bool
 ) -> ConnectedAccount:
@@ -410,7 +520,6 @@ async def _stop_locked(
     from server.knowledge.app import revocation_purge, source_push
     from server.knowledge.app import sources as source_ops
 
-    set_query_tag("knowledge.connected_accounts.stop")
     ended = stopped(
         account,
         connection_id=_next_connection(account.connection_id, inactive=True),
@@ -553,10 +662,10 @@ async def _revoke(
         return  # Local inactivation and cleared credentials are already durable.
 
 
+@_step("knowledge.connected_accounts.disconnect")
 async def disconnect(org: str, subject: str, kind: str) -> None:
     if kind not in KINDS:
         raise unavailable()
-    set_query_tag("knowledge.connected_accounts.disconnect")
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         async with account_lease(org, subject, kind):
             account = await store.get(org, subject, kind)
@@ -603,8 +712,31 @@ async def stop_subjects(
     With `erase_owner`, after the accounts are stopped and their provider revocations
     have run, it deletes by the cutoff rule the source worker accounts, enrollment
     challenges, reader links and worker source rows of every owner the spellings reach
-    (`_erase_worker_owners`), then erases the stopped owners."""
-    set_query_tag("knowledge.connected_accounts.stop_subjects")
+    (`_erase_worker_owners`), then erases the stopped owners. With no `org` it reads every
+    org's accounts, so in a request it runs as the request's private work: what the
+    request counts follows no org's rows. Its statements carry its step after the caller's
+    query tag, which the caller has back once it ends."""
+    with (
+        query_step_tag("knowledge.connected_accounts.stop_subjects"),
+        uncounted_in_request(org is None),
+    ):
+        await _stop_subjects(
+            subjects,
+            org=org,
+            revoke=revoke,
+            erase_owner=erase_owner,
+            respect_cutoff=respect_cutoff,
+        )
+
+
+async def _stop_subjects(
+    subjects: list[str],
+    *,
+    org: str | None,
+    revoke: bool,
+    erase_owner: bool,
+    respect_cutoff: bool,
+) -> None:
     ended = []
     spellings: dict[tuple[str, str], list[str]] = {}
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
@@ -783,13 +915,14 @@ async def erase_worker_sources(org: str, owner: str, before: int | None) -> None
 
 
 async def owner_writes(org: str, namespace: str, subject: str) -> bool:
-    """Whether `subject` holds a writer grant in the namespace, read uncached. The alias
-    cache is invalidated after an uncached verified tie read, so the grant contract reads
-    this person's current spellings rather than a departed alias."""
-    await aliases.verified_spellings(org, subject)
-    aliases.invalidate(org, [subject])
+    """Whether `subject`, a source's owner, holds a writer grant in the namespace, read
+    uncached as an account's (`authz.account_grant_role`). The alias cache is invalidated
+    for every spelling an uncached verified tie read finds, so the grant contract reads
+    this person's current spellings rather than a departed alias, under whichever of them
+    the gate is asked about."""
+    aliases.invalidate(org, await aliases.verified_spellings(org, subject))
     with own_write_reads():
-        role = await authz.grant_role_for(org, namespace, subject)
+        role = await authz.account_grant_role(org, namespace, subject, direct=True)
     return role is not None and role >= Role.WRITER
 
 
@@ -815,13 +948,15 @@ async def worker_owner_standing(src: KnowledgeSource) -> bool:
 async def team_owner_standing(src: KnowledgeSource) -> bool:
     """The owner's standing a team reader's live read needs, at every check of the read
     and of each frame, as the reader's own is checked. The directory reads are those of a
-    copy turn; the writer grant is read through the alias cache, without evicting it,
-    which bounds a departed alias's grant by `grant_cache_ttl_seconds`, as the reader's own
-    role check is bounded."""
+    copy turn; the writer grant is read as an account's (`authz.account_grant_role`)
+    through the alias cache, without evicting it, which bounds a departed alias's grant by
+    `grant_cache_ttl_seconds`, as the reader's own role check is bounded."""
     if not await _worker_owner_active(src):
         return False
     with own_write_reads():
-        role = await authz.grant_role_for(src.org, src.namespace, src.owner_subject)
+        role = await authz.account_grant_role(
+            src.org, src.namespace, src.owner_subject, direct=True
+        )
     return role is not None and role >= Role.WRITER
 
 
@@ -843,7 +978,6 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
         source.credential_mode != "connected"
         or source.access != MIRRORED_ACCESS
         or not settings.auth_actually_required()
-        or not settings.knowledge_mirrored_sources_enabled
         or not source.owner_subject
         or not source.active
         or not source_matches(
@@ -855,6 +989,7 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
         )
     ):
         raise unavailable()
+    await _require_serving()
     await _require_source_fence(account)
     since = int(account.connected_at.timestamp()) if account.connected_at else 0
     await _standing(source.org, source.owner_subject, since)
@@ -913,7 +1048,6 @@ async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) ->
         or source.credential_mode != "connected"
         or source.access != MIRRORED_ACCESS
         or not source.active
-        or not settings.knowledge_mirrored_sources_enabled
         or not source_matches(
             account,
             org=org,
@@ -921,8 +1055,11 @@ async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) ->
             kind=source.kind,
             connection_id=source.connection_id,
         )
-        or not await _fence_current(account)
-        or not await authz.row_in_scope(org, source.namespace, Role.WRITER)
+    ):
+        raise unavailable()
+    await _require_serving()
+    if not await _fence_current(account) or not await authz.row_in_scope(
+        org, source.namespace, Role.WRITER
     ):
         raise unavailable()
     if not await owner_writes(org, source.namespace, subject):
@@ -941,19 +1078,40 @@ async def token_for(
     request_guard: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[Tokens, ConnectedAccount]:
     """A source-bound, serialized rotation. Access material remains in memory only."""
+    standing = _draft_standing if pending else _source_standing
+    return await _rotated(
+        source.org,
+        source.owner_subject,
+        source.kind,
+        functools.partial(standing, source),
+        deadline=deadline,
+        request_guard=request_guard,
+    )
+
+
+async def _rotated(
+    org: str,
+    subject: str,
+    kind: str,
+    standing: Callable[[ConnectedAccount], Awaitable[Any]],
+    *,
+    deadline: float,
+    request_guard: Callable[[], Awaitable[None]] | None = None,
+) -> tuple[Tokens, ConnectedAccount]:
+    """`subject`'s account of `kind`, its refresh token rotated under the account lease
+    while `standing` admits it, before and after the rotation."""
     if not math.isfinite(deadline) or deadline <= time.monotonic():
         raise unavailable()
-    standing = _draft_standing if pending else _source_standing
-    provider = client(source.kind)
+    provider = client(kind)
     account: ConnectedAccount | None = None
     reservation = ""
     dispatched = False
     try:
-        async with account_lease(source.org, source.owner_subject, source.kind):
-            account = await store.get(source.org, source.owner_subject, source.kind)
+        async with account_lease(org, subject, kind):
+            account = await store.get(org, subject, kind)
             if account is None or account.refresh_id:
                 raise unavailable()
-            await standing(source, account)
+            await standing(account)
             if request_guard is not None:
                 await request_guard()
             credential = unseal(CREDENTIAL_PURPOSE, account.credential_enc, warn=False)
@@ -1007,10 +1165,69 @@ async def token_for(
         raise
     # Credential maintenance is complete. Delivery can still be refused without
     # discarding the owner's valid rotation or stopping unrelated sources.
-    await standing(source, updated)
+    await standing(updated)
     if request_guard is not None:
         await request_guard()
     return tokens, updated
+
+
+async def _presenter_standing(
+    source: KnowledgeSource, person: str, connection_id: str, account: ConnectedAccount
+) -> None:
+    """Refuse unless `account` is `person`'s active account of the observed `source`'s
+    kind that presented through `connection_id`, its generation current and its owner in
+    standing, while the source is observed and mirrors serve, and unless the person's own
+    presenter row, their consent, still presents through that connection: read again at
+    each check, so a stop, or a present through another account, made after the pass read
+    the rows ends its use of their credential at the next request."""
+    if (
+        not is_observed(source)
+        or not source.active
+        or account.org != source.org
+        or account.subject != person
+        or account.kind != source.kind
+        or not settings.auth_actually_required()
+        or not await mirror_readiness.serving()
+    ):
+        raise unavailable()
+    if not account.active or account.connection_id != connection_id:
+        raise OwnerUnavailable()
+    if not await _presents_through(source, person, connection_id):
+        raise OwnerUnavailable()
+    await _require_source_fence(account)
+    since = int(account.connected_at.timestamp()) if account.connected_at else 0
+    await _standing(source.org, person, since)
+
+
+async def _presents_through(source: KnowledgeSource, person: str, connection_id: str) -> bool:
+    """Whether `person`'s own presenter row on `source` presents, or waits to, through
+    `connection_id`: a row the pass admitted from waiting reads waiting until the pass
+    writes it."""
+    rows = await presenter_store.own_rows(source.org, [source.source_id], [person])
+    row = rows.get(source.source_id)
+    return row is not None and observed.joined(row.state) and row.connection_id == connection_id
+
+
+async def presenter_access(
+    source: KnowledgeSource, person: str, connection_id: str, *, deadline: float
+) -> CheckedAccess:
+    """A presenter's own connected account, checked out for one listing pass of the
+    observed `source`: `person`'s account of its kind that presented through
+    `connection_id`, rotated as a connected source's is (`_rotated`). Each request through
+    it checks again that the account still stands behind the present. Refused
+    (`unavailable`, `OwnerUnavailable`) when it does not."""
+    standing = functools.partial(_presenter_standing, source, person, connection_id)
+    tokens, _ = await _rotated(source.org, person, source.kind, standing, deadline=deadline)
+
+    async def validate() -> None:
+        current = await store.get(source.org, person, source.kind)
+        if current is None:
+            raise unavailable()
+        await standing(current)
+
+    return CheckedAccess(
+        tokens.access_token, kind=cast(Kind, source.kind), deadline=deadline, validate=validate
+    )
 
 
 async def checked_for(

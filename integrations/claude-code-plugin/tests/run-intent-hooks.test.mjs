@@ -237,6 +237,21 @@ test("with the server's switch off nothing is asked before the edit, and the lau
   assert.equal(loom.intents().length, 1, `ops after: ${loom.calls.slice(count).map((c) => c.op)}`);
 });
 
+test("in the hook, an edit's observation goes out beside run.intent and does not wait for its answer", async (t) => {
+  const box = sandbox(t);
+  const loom = await fakeLoom(t, { "run.intent": () => null });
+  writeRunFlags(loom.url, { run_intent_hook: true }, { tmp: box.tmp });
+  // Codex and the generic wiring report from the capture hook itself, under the request bound.
+  const bound = 4000;
+  const hookEnv = env(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: String(bound) });
+  const started = Date.now();
+  const done = run("loom-capture", "PostToolUse", hookEnv, { ...editOf(box), tool_response: { success: true } });
+  const sent = () => loom.intents().length === 1 && loom.calls.some((c) => c.op === "observe.record");
+  assert.ok(await until(sent, bound / 2), `ops: ${loom.calls.map((c) => c.op)}`);
+  assert.ok(Date.now() - started < bound, "the observation waited for run.intent's answer");
+  assert.equal((await done).code, 0);
+});
+
 /** A `git` call in the sandbox's checkout, as the agent's shell makes it. */
 const gitIn = (box, ...a) =>
   execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: box.cwd, stdio: "ignore" });
@@ -292,6 +307,165 @@ test("with the radius and the test line off, the radius hook asks nothing of a s
   writeRunFlags(loom.url, { run_intent_hook: false }, { tmp: box.tmp });
   await run("loom-blast-radius", "PostToolUse", hookEnv, editOf(box));
   assert.ok(loom.calls.length > 0);
+});
+
+// Count the hook's real Git calls. A short buffer makes the first file diff
+// fail with partial stdout, so the next reader has to ask Git again.
+async function radiusEdits(t, impact = () => ({})) {
+  const box = sandbox(t);
+  seedCache(box.cwd, box.tmp, {
+    ts: Date.now(),
+    indexed: true,
+    org: "acme",
+    namespace: "code-billing",
+    repo: "acme/billing",
+    prefixes: [],
+  });
+  const loom = await fakeLoom(t, {
+    "run.intent": intentReply(),
+    "code.impact": () => ({ status: 200, body: impact(box) }),
+  });
+  writeRunFlags(loom.url, { run_intent_hook: true }, { tmp: box.tmp });
+  const preload = path.join(box.tmp, "git.cjs");
+  const log = path.join(box.tmp, "diffs");
+  fs.writeFileSync(
+    preload,
+    `const cp = require("node:child_process");
+const fs = require("node:fs");
+const { execFileSync } = cp;
+let short = process.env.SHORT_DIFF;
+cp.execFileSync = (file, args, options) => {
+  if (file === "git" && args[0] === "diff") {
+    fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+    if (short && args.includes("--unified=0")) {
+      short = false;
+      options = { ...options, maxBuffer: 8 };
+    }
+  }
+  const result = execFileSync(file, args, options);
+  if (file === "git" && args[0] === "diff" && args.includes("-z") && process.env.EDIT_DURING_SCAN) {
+    fs.appendFileSync(process.env.EDIT_DURING_SCAN, "value = 'private'\\n");
+  }
+  return result;
+};
+require("node:module").syncBuiltinESMExports();`,
+  );
+  const edit = async (payload = editOf(box), extra = {}) => {
+    fs.writeFileSync(log, "");
+    const hookEnv = env(box, loom.url, {
+      LOOM_MODE: "code",
+      NODE_OPTIONS: `--require ${JSON.stringify(preload)}`,
+      ...extra,
+    });
+    const result = await run("loom-blast-radius", "PostToolUse", hookEnv, payload);
+    assert.equal(result.code, 0, result.stderr);
+    const diffs = fs
+      .readFileSync(log, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((s) => JSON.parse(s));
+    return { diffs, calls: loom.calls.splice(0), text: context(result)?.additionalContext || "" };
+  };
+  return { box, edit };
+}
+
+test("one staged file diff feeds impact, test advice and intent, with no scan for absent partners", async (t) => {
+  const { box, edit } = await radiusEdits(t, () => ({
+    impacted_symbols: [{ qualified_name: "caller", path: "c.py" }],
+  }));
+  const rel = "src/billing/report.py";
+  fs.appendFileSync(path.join(box.cwd, rel), "value = 'private'\n");
+  gitIn(box, "add", rel);
+  const payload = editOf(box);
+  payload.tool_input.diff = "+++ b/forged.py";
+  const first = await edit(payload);
+  assert.match(first.text, /caller \(c\.py\)/);
+  assert.deepEqual(first.calls.map((c) => c.op).sort(), ["code.impact", "code.test_gate", "run.intent"]);
+  const expected = [`diff --git a/${rel} b/${rel}`, `--- a/${rel}`, `+++ b/${rel}`, "@@ -2,0 +3 @@ summary_line("].join(
+    "\n",
+  );
+  for (const { body } of first.calls) assert.equal(body.diff, expected);
+  assert.equal(first.diffs.length, 2);
+  assert.equal(first.diffs.filter((args) => args.includes("--unified=0")).length, 1);
+  fs.appendFileSync(path.join(box.cwd, rel), "other = 2\n");
+  const second = await edit();
+  assert.equal(second.text, "");
+  assert.deepEqual(second.calls.map((c) => c.op).sort(), ["code.impact", "run.intent"]);
+  for (const { body } of second.calls) assert.match(body.diff, /\+3,2 @@/);
+  assert.equal(second.diffs.length, 2);
+});
+
+test("advice sees code after a long comment and a write during the dirty-file scan", async (t) => {
+  const { box, edit } = await radiusEdits(t);
+  const report = path.join(box.cwd, "src/billing/report.py");
+  fs.appendFileSync(report, `# ${"x".repeat(200_000)}\n`);
+  const { calls } = await edit(editOf(box), { EDIT_DURING_SCAN: report });
+  assert.deepEqual(calls.map((c) => c.op).sort(), ["code.impact", "code.test_gate", "run.intent"]);
+  for (const { body } of calls) {
+    assert.match(body.diff, /\+3,2 @@/);
+    assert.doesNotMatch(body.diff, /private|xxx/);
+  }
+});
+
+test("only a new partner warning checks which files changed while the server answered", async (t) => {
+  const { box, edit } = await radiusEdits(t, ({ cwd }) => {
+    fs.appendFileSync(path.join(cwd, "src/billing/notes.py"), "value = 2\n");
+    return {
+      co_change_missing: [
+        { path: "src/billing/notes.py", prs: 4 },
+        { path: "other.py", prs: 5 },
+      ],
+    };
+  });
+  fs.appendFileSync(path.join(box.cwd, "src/billing/report.py"), "value = 1\n");
+  const first = await edit();
+  assert.match(first.text, /other\.py \(5 PRs\)/);
+  assert.doesNotMatch(first.text, /notes\.py/);
+  const second = await edit();
+  assert.equal(second.text, "");
+  assert.equal(second.diffs.length, 2);
+  assert.equal(first.diffs.length, 3);
+});
+
+test("a multi-file patch filters comment edits on the full diff and keeps each file's own outline", async (t) => {
+  const { box, edit } = await radiusEdits(t);
+  const report = "src/billing/report.py";
+  const notes = "src/billing/notes.py";
+  fs.appendFileSync(path.join(box.cwd, report), "# note\n");
+  fs.appendFileSync(path.join(box.cwd, notes), "value = 1\n");
+  const { calls, diffs } = await edit({
+    cwd: box.cwd,
+    tool_name: "apply_patch",
+    tool_input: { input: `*** Begin Patch\n*** Update File: ${report}\n*** Update File: ${notes}\n*** End Patch` },
+  });
+  const gates = calls.filter((c) => c.op === "code.test_gate");
+  assert.deepEqual(
+    gates.map((c) => c.body.files),
+    [[notes]],
+  );
+  assert.match(gates[0].body.diff, /\+\+\+ b\/src\/billing\/notes\.py/);
+  assert.match(calls.find((c) => c.op === "code.impact").body.diff, /\+\+\+ b\/src\/billing\/report\.py/);
+  assert.equal(diffs.length, 3);
+  fs.appendFileSync(path.join(box.cwd, report), "value = 2\n");
+  const next = await edit(editOf(box), { LOOM_BLAST_RADIUS: "off", LOOM_RUN_LEDGER: "off" });
+  assert.deepEqual(
+    next.calls.map((c) => c.op),
+    ["code.test_gate"],
+  );
+  assert.match(next.calls[0].body.diff, /\+3,2 @@/);
+  assert.equal(next.diffs.length, 2);
+});
+
+test("a file diff over the buffer limit leaves test advice its own read", async (t) => {
+  const { box, edit } = await radiusEdits(t);
+  fs.appendFileSync(path.join(box.cwd, "src/billing/report.py"), "value = 1\n");
+  const { calls, diffs } = await edit(editOf(box), { SHORT_DIFF: "1" });
+  assert.deepEqual(
+    calls.map((c) => c.op),
+    ["code.test_gate"],
+  );
+  assert.match(calls[0].body.diff, /\+3 @@/);
+  assert.equal(diffs.filter((args) => args.includes("--unified=0")).length, 2);
 });
 
 test("after an edit the radius hook tells each run that changes, calls or is called by the changed code once", async (t) => {

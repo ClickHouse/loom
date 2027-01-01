@@ -58,9 +58,15 @@ participant to acknowledge the same configuration ID after requests, worker
 passes, registered finite child tasks and buffered writes have drained. A newborn
 loads either the pending closed gate or the committed replacement before serving. A
 process acknowledges no transition, and runs none of its steps, while a live replica of
-any deployment runs a build before migration 441 (`machines.fleet_at_cached`): such a
-build publishes the coded copy of document vectors empty, and this one reads every
-namespace's vectors from it. A transition saved during that rollout waits for its end.
+any deployment runs a build before migration 520 (`instances.fleet_at_cached`): such a
+build's rebuild writes no retirement under its target's label
+([publication](#publication-primitives)), and a build before migration 441 also
+publishes the coded copy of document vectors empty, where this one reads every
+namespace's vectors. A transition saved during that rollout waits for its end. An
+acknowledgement recorded before such a replica started stands, so that replica can run
+the steps left: over the retirements the rebuild's snapshot step wrote once this build
+ran that step, and with none carried where that replica runs the snapshot step and the
+publication itself.
 
 On [Loom Lite](loom-lite.md#process-model) chDB holds the data directory exclusively.
 Only the current process can write to its engine. The transition and the health
@@ -80,12 +86,20 @@ prove that the exact PID exited or was reused. A changed namespace, a missing po
 object, another pod UID or a terminal API phase does not prove physical termination.
 `loom participant retire --participant <id>` performs that exact local verification
 and refuses when evidence is unavailable or any cross-replica query remains.
-The workers
-leader's `/v1/health` lists every participant a transition would wait on as
-`provider_participants_stale` (`heartbeat_expired` or `queries_running`).
-`system.processes` is read over `clusterAllReplicas(LOOM_CH_CLUSTER)`; a server
-without that cluster answers for itself, and any other failure of the read
-counts the participant as running.
+Every server process runs that check every 10 s, and every native data-plane command once
+its work has returned (for up to 7 s), on each row of its own kernel boot that it can judge
+([where a stopped participant can be retired](#where-a-stopped-participant-can-be-retired)),
+and retires each process it proves gone. From the proof's text alone it skips a row of
+another boot, and a row of another PID namespace, except a container's row seen from the
+host's initial PID namespace, which takes the census. So a server in a container spends next
+to nothing on the rows of commands run on its host. A server in a container cannot prove a
+process outside its PID namespace stopped: the row of a command killed before its shutdown
+is retired by a later command on the same host, and a command run there as root also retires
+the row of a killed container. The workers leader's `/v1/health` lists every participant a
+transition would wait on as `provider_participants_stale` (`heartbeat_expired` or
+`queries_running`). `system.processes` is read over `clusterAllReplicas(LOOM_CH_CLUSTER)`; a
+server without that cluster answers for itself, and any other failure of the read counts the
+participant as running.
 
 Permanent retirement uses a separate process gate that never reopens. The outer
 HTTP/WebSocket scope covers request-tail settlement; an inner scope covers actual
@@ -186,7 +200,7 @@ container create either namespace. The retired row keeps the census result
 | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | The PID namespace still exists: the container still runs, or a pod sandbox with `shareProcessNamespace` survived an app-container restart | from a process in that namespace, for example `docker compose exec loom loom participant retire --participant <id>`                  |
 | A Docker Compose container that was killed, removed or recreated, before the host reboots                                                 | from the host's initial PID namespace as root, with the Compose override in [docs/operations/replicas.md](../operations/replicas.md) |
-| A process on a host, outside any container, before the host reboots                                                                       | on that host                                                                                                                         |
+| A process on a host, outside any container, before the host reboots                                                                       | on that host; a later native command there does it once its work has returned                                                        |
 | The host rebooted                                                                                                                         | nowhere: the kernel boot differs                                                                                                     |
 
 The census needs a root process that can read every process's `/proc/<pid>/ns/pid`. Compose
@@ -211,7 +225,8 @@ identities, not a current lifecycle participant whose context was lost.
 
 The rebuild inventory accounts for each live vector column. It preserves history
 vectors and treats caches and derived code prefixes separately. The `derive_index`
-tables `chunk_vectors` and `memory_vectors` hold copies under fixed-width indexes.
+tables (the document graph tables `chunk_vectors` and `chunk_vectors_2` to `_4`, and
+`memory_vectors`) hold copies under fixed-width indexes.
 The `refresh_catalog` table `knowledge_catalog_index` holds lines and vectors
 derived from catalogue cards. [Publication](#publication-primitives) empties all
 three without making staging copies. An unknown vector column fails preflight.
@@ -385,10 +400,32 @@ nothing, so the transition can still be discarded. A publication already under
 way is not compared: its views follow the renamed backups, and the rebind's
 identity check guards the resume.
 
+After that check and before the first rename, publication writes every
+retirement of a document version again under the target's model label
+(`carry_retirements`, `server/knowledge/store/chunks.py`): one row of
+`loom.chunk_supersessions` for each retired version another label holds, at the
+earliest time any label retired it. The published chunk rows and coded copy rows
+all carry the target's label, and a read matches a retirement by the label of
+the rows it reads, so a version retired before the rebuild reads as retired
+after it. The rebuild's snapshot step writes the same rows first: no version is
+retired from the drain to publication, so a replica of a build before migration
+520 that starts after this build ran the snapshot step, and runs the steps left,
+publishes chunk rows whose retirements are under their label. The table replaces
+on its key: a resumed publication sends the insert again and leaves one row a
+version and label. A rebuild that fails or is discarded after its snapshot step
+leaves the retirement rows under the target's label. No read matches them while
+no chunk row carries that label; where chunk rows already carry it, a version
+another label retired reads as retired from the snapshot step on. Migration
+`520_chunk_retirements_under_chunk_labels.sql` writes, under each label the
+chunk rows hold, the retirements whose rows are under a label no chunk row
+holds. A label that a chunk row of any org holds is left out whole, and the
+migration writes only from rows the table holds: a retirement whose row the
+retired-version purge deleted is not written again.
+
 After the last replacement table is live and before the views are re-created,
 publication clears the derived indexes (`server/insights/store/provider_index.py`).
 It truncates each nonempty table with `max_table_size_to_drop = 0` so the server's
-table-size limit allows it. For `chunk_vectors` and `memory_vectors` it declares
+table-size limit allows it. For each graph table it declares
 the [vector index](clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)
 again if its dimension or quantization differs from the target. A repeated
 publication after a lost response leaves empty tables and matching indexes alone.

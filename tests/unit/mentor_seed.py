@@ -22,7 +22,7 @@ def seed_profile(
     principal bound). The read starts the agent's set of said codes from the profile, as
     a read of the store does. Returns the read, for a case that keeps another profile for
     one of its callers."""
-    key = (*identity, m.WINDOW_SECONDS_DEFAULT, ())
+    key = (*identity, m.WINDOW_SECONDS_DEFAULT, "")
     read = m._AgentRead(profile, m._shown_codes(profile), key)
     m._reads.put(key, read, ttl_s=ttl_s)
     for auth in callers:

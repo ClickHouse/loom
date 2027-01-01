@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.memory import store
 from server.memory.app.retrieval.summaries import fetch_session_summaries
@@ -141,12 +142,95 @@ async def test_a_pack_reads_past_the_digests_it_leaves_out(sources: Any) -> None
     async def keys(rule: PackRule | None) -> list[str]:
         where = {"org": "o", "namespace": "ns", "agent": "*", "user_id": source.user_id}
         found = await fetch_session_summaries(
-            Shortlist(), **where, query_vec=[0.1], embedding_model="m", rule=rule
+            Shortlist(),
+            **where,
+            query_vec=[0.1],
+            embedding_model="m",
+            rule=rule,
+            session_id=None,
+            session_ids=[],
         )
         return [hit.content_excerpt for hit in found]
 
     assert await keys(PackRule(ServeLine())) == ["current fact"]
     assert await keys(None) == ["an idea"] * 5
+
+
+async def test_no_digest_of_a_memory_the_requests_label_scope_leaves_out_is_served(
+    sources: Any, monkeypatch: Any
+) -> None:
+    """Fails when a digest, which repeats its memories word for word, is served beside a
+    memory the request's label scope leaves out (one carrying a removal the caller does not
+    hold), by the check or by the search's session leg."""
+    lapsed = "ops#1:public"
+    label = label_scope.LabelScope(targets=("ns",), unheld={"ns": (lapsed,)})
+    row = digest(sources["source"])
+    where = {"org": "o", "namespace": "ns"}
+
+    async def scope_of(org: str, targets: Any) -> label_scope.LabelScope:
+        assert (org, list(targets)) == ("o", ["ns"])
+        return label
+
+    class Shortlist:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [dict(row)]
+
+    async def searched() -> list[str]:
+        found = await fetch_session_summaries(
+            Shortlist(),
+            **where,
+            agent="*",
+            user_id="-",
+            query_vec=[0.1],
+            embedding_model="m",
+            session_id=None,
+            session_ids=[],
+        )
+        return [hit.content_excerpt for hit in found]
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    assert await current_summary_sources(None, [row], **where, scope=label) == [row]
+    assert await searched() == ["current fact"]
+    sources["source"] = sources["source"].model_copy(update={"reach_removed": [lapsed]})
+    assert await current_summary_sources(None, [row], **where, scope=label) == []
+    assert await searched() == []
+
+
+async def test_a_search_reads_past_the_digests_its_label_scope_leaves_out(
+    sources: Any, monkeypatch: Any
+) -> None:
+    """Fails when the digests the request's label scope leaves out fill the session leg's
+    shortlist, so that it is served none though a readable one ranks right below them."""
+    lapsed = "ops#1:public"
+    note = _row(value="a withheld fact", memory_key="note").model_copy(
+        update={"reach_removed": [lapsed]}
+    )
+    notes = [digest(note, session_id=f"s{i}", distance=0.1 + i / 1000) for i in range(20)]
+    sources.update(
+        {d["session_id"]: note.model_copy(update={"session_id": d["session_id"]}) for d in notes}
+    )
+    rows = [*notes, digest(sources["source"], distance=0.5)]
+
+    async def scope_of(_org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(targets), unheld={"ns": (lapsed,)})
+
+    class Shortlist:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return rows[: params["lim"]]
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    found = await fetch_session_summaries(
+        Shortlist(),
+        org="o",
+        namespace="ns",
+        agent="*",
+        user_id="-",
+        query_vec=[0.1],
+        embedding_model="m",
+        session_id=None,
+        session_ids=[],
+    )
+    assert [hit.content_excerpt for hit in found] == ["current fact"]
 
 
 async def test_a_missing_source_and_a_forged_sentence_do_not_hide_a_valid_neighbour(
@@ -202,6 +286,8 @@ async def test_source_state_failure_withholds_the_summary(monkeypatch: Any) -> N
             user_id="-",
             query_vec=[1.0, 0.0],
             embedding_model="test-model",
+            session_id=None,
+            session_ids=[],
         )
         == []
     )
@@ -295,7 +381,12 @@ async def test_a_digest_hit_names_the_copied_class_of_its_strictest_source(
 
     where = {"org": "o", "namespace": "ns", "agent": "*", "user_id": source.user_id}
     (hit,) = await fetch_session_summaries(
-        Shortlist(), **where, query_vec=[0.1], embedding_model="m"
+        Shortlist(),
+        **where,
+        query_vec=[0.1],
+        embedding_model="m",
+        session_id=None,
+        session_ids=[],
     )
     assert (hit.memory_key, hit.source_class) == (f"summary:{source.session_id}", served)
     assert _summary_hit_to_wire("ns", hit).source_class == served
@@ -353,7 +444,12 @@ async def test_a_digest_of_external_memories_speaks_to_memory_ask_when_every_one
 
     where = {"org": "o", "namespace": "ns", "agent": "*", "user_id": sources["source"].user_id}
     (hit,) = await fetch_session_summaries(
-        Shortlist(), **where, query_vec=[0.1], embedding_model="m"
+        Shortlist(),
+        **where,
+        query_vec=[0.1],
+        embedding_model="m",
+        session_id=None,
+        session_ids=[],
     )
     wire = _summary_hit_to_wire("ns", hit)
     assert (wire.source_class, wire.verified) == (served, False)

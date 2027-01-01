@@ -37,6 +37,7 @@ from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import HoldsPrivateNotes, IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
+from server.memory.api.models_labels import PerItemApplied, PerItemOutcomeField, PerItemRow
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
@@ -492,7 +493,7 @@ class RunReflection(BaseModel):
 MEMORIES_USED_MAX = 500  # not a setting: the wire bound of `memories_used` in the op's schema
 
 
-class RunCompleteInput(BaseModel):
+class RunCompleteInput(PerItemOutcomeField):
     org: str
     namespace: str
     # The run's user and conversation, as run.begin took them: a token narrowed to
@@ -602,7 +603,9 @@ class RunCompleteInput(BaseModel):
         return [version_number(entry) for entry in v]
 
 
-class RunCompleteOutput(HoldsPrivateNotes):
+# The per-item fields describe the line `final_response` and `summary` were stored with,
+# else the line of the checks' commands and summaries.
+class RunCompleteOutput(HoldsPrivateNotes, PerItemRow, PerItemApplied):
     run_id: str
     # The status the run was closed with. An agent's report closes nothing (`run.complete`
     # over MCP on a run its coding plugin ends, or with no `run_id` on the run its
@@ -637,8 +640,10 @@ class RunCompleteOutput(HoldsPrivateNotes):
     likely_used_applied: int = 0
     # memory_keys written under this run_id (derived from loom.memory).
     memories_written: list[str] = Field(default_factory=list)
-    # distinct memory_keys memory.search returned under this run_id — needs
-    # LOOM_SEARCH_TRACE_LOG_ENABLED; -1 when the trace log is off.
+    # Distinct keys searches returned under the run that your labels read; -1 when the trace
+    # log is off (LOOM_SEARCH_TRACE_LOG_ENABLED), under the Postgres memory authority when
+    # ClickHouse lags past the wait, or when the server closed the run. Counted from the
+    # searches logged from a minute before the run's start.
     recalled: int = -1
     # episodic observations (observe.record) tagged with this run_id.
     observations: int = 0
@@ -663,7 +668,7 @@ class RunCompleteOutput(HoldsPrivateNotes):
     commits_recorded: int = 0
 
 
-class RunProgressInput(BaseModel):
+class RunProgressInput(PerItemOutcomeField):
     org: str
     namespace: str
     # The run's user and conversation, as run.begin took them (empty reads as `-`): a
@@ -717,7 +722,9 @@ class RunProgressInput(BaseModel):
     pr_number: int | None = Field(default=None, ge=1, le=PR_NUMBER_MAX)
 
 
-class RunProgressOutput(BaseModel):
+# The per-item fields describe the line `doing` and `last_action` were stored with, else
+# the line of the checks' commands and summaries.
+class RunProgressOutput(PerItemRow, PerItemApplied):
     # The run the report named.
     run_id: str
     # Whether the run's live state was written.
@@ -736,7 +743,7 @@ class RunProgressOutput(BaseModel):
     skipped: list[str] = Field(default_factory=list)
 
 
-class RunIntentInput(PerItemInput, AudienceInput):
+class RunIntentInput(PerItemInput, AudienceInput, PerItemOutcomeField):
     """Record what a run is changing (files, symbols, a diff) and hear of the other active
     runs on the same code: the same file, the same symbol, or a caller of a changed
     symbol."""
@@ -858,7 +865,8 @@ class TrunkChange(BaseModel):
     merged_at: str = ""
 
 
-class RunIntentOutput(AudienceEcho):
+# The per-item fields describe the line a declared `summary` was stored with.
+class RunIntentOutput(AudienceEcho, PerItemRow, PerItemApplied):
     # The intent rows written: one per file, symbol and caller.
     recorded: int = 0
     # The run the intents were recorded under.
@@ -999,6 +1007,8 @@ class RunRow(ProjectedRow):
     # The memory_keys written under the run's id, read live from `loom.memory` by run.get;
     # a run.list row has those the run's close counted, none while the run is active.
     memories_written: list[str] = Field(default_factory=list)
+    # A run.list row leaves out `recalled_keys`, which run.get serves judged against the
+    # caller's labels.
     metadata: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # The budget run.begin set; 0 = none.
     budget_usd: float = 0.0
@@ -1016,8 +1026,8 @@ class RunGradeInput(BaseModel):
     against the grade — the counts `memory.proposals` shows. Under an
     owner-set `proposal_policy` of mode `auto`, the grade rejects a proposal
     among them once its failed graded runs reach `reject_after_fails`
-    (0 = never). No policy accepts a proposal; a human administrator accepts
-    it with `memory.proposal_decide`."""
+    (0 = never). A separate team promotion rule can publish eligible copies
+    without attesting to them."""
 
     org: str
     namespace: str
@@ -1046,7 +1056,6 @@ class RunGradeInput(BaseModel):
 
 class RunGradeProposal(BaseModel):
     memory_key: str
-    # Always `reject`: no policy accepts a proposal.
     decision: Literal["accept", "reject"]
     # The graded passes and fails of the proposal's current text, as `memory.proposals`
     # counts them: the runs that started at or after that text was first written.
@@ -1065,8 +1074,8 @@ class RunGradeOutput(BaseModel):
     unchanged: int = 0
     # Distinct memories the graded runs used (memories_used).
     memories_counted: int = 0
-    # Proposals the owner-set `auto` policy rejected on this grade, each at
-    # `reject_after_fails` failed graded runs; no policy accepts a proposal.
+    # Proposals the namespace policy decided on this grade, those whose row your label
+    # scope admits; none when that scope cannot be read.
     proposals_decided: list[RunGradeProposal] = Field(default_factory=list)
 
 
@@ -1133,11 +1142,13 @@ class RunGetOutput(HoldsPrivateNotes, AudienceEcho):
     found: bool
     # The run row, its `memories_written` read live; `None` when not found.
     run: RunRow | None = None
-    # Live derivations (not stored on the row): what the run recalled,
-    # observed and cost. Recalled needs the trace log (-1 = off).
+    # How many `recalled_keys` there are; -1 when the trace log is off and none of the keys
+    # the hooks reported is served to you. Like the fields below, a live derivation, not
+    # stored on the row.
     recalled: int = -1
-    # Keys memory.search returned under the run plus keys the hooks reported as served;
-    # empty when neither is known.
+    # Keys memory.search returned under the run, from searches logged from a minute before
+    # its start, plus keys the hooks reported as served, each only while your labels read
+    # its rows now; empty when none is known or served.
     recalled_keys: list[str] = Field(default_factory=list)
     # Episodic observations (`observe.record`) tagged with this run's id.
     observations: int = 0
@@ -1441,7 +1452,8 @@ class RunRelianceInput(ReplyResume, PerItemInput, AudienceInput):
 class RunReliancePassage(BaseModel):
     # The chunk's index in its document.
     chunk_idx: int
-    # The chunk's text as stored at the ingestion the run was served.
+    # The chunk's text as stored at the ingestion the run was served, with the values of
+    # a field class hidden from the request reading `masked`.
     text: str
 
 

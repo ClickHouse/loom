@@ -53,10 +53,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, cast
 
-from server.auth import machines
 from server.auth import reach as auth_reach
 from server.auth.context import current_auth
-from server.core import leases
+from server.core import instances, leases, tenant_pool
 from server.core.background import (
     bounded_gather,
     detached_task,
@@ -556,7 +555,8 @@ async def retiring(org: str, ns: str, name: str) -> AsyncIterator[None]:
     step that keeps the claim past RETIRE_WAIT_S refuses the remove, which may be sent
     again, as does a card write or retirement still owed to ClickHouse (`_owed`): the
     retirement's page of the stored cards would miss that card, which would outlive the
-    tombstone."""
+    tombstone. The remove enters before it retires or writes anything, so both refusals
+    are resendable on an op that is not idempotent too (`retryable`)."""
     async with (
         # A second remove of the name finds the mark held, which marks it all the same.
         leases.holding(
@@ -570,11 +570,13 @@ async def retiring(org: str, ns: str, name: str) -> AsyncIterator[None]:
             raise OverloadedError(
                 "the live source's cards are being written; remove it again shortly",
                 retry_after_s=int(CARDS_LEASE_WAIT_S),
+                retryable=True,
             )
         if await _owed(org, ns, name):
             raise OverloadedError(
                 f"a schema card of {name} is still being published; remove it again shortly",
                 retry_after_s=int(OWED_WAIT_S),
+                retryable=True,
             )
         yield
 
@@ -710,29 +712,37 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
 
 async def _refresh_soon(org: str, ns: str, name: str, *, catalogue: bool) -> None:
     set_query_tag("live.cards")
-    if catalogue:
-        # The source's and its operations' catalogue lines come from its head and approved
-        # spec, never from its schema cards: refreshed first, whatever the run then does.
-        publish(org, ns)
-    for tried in range(CARDS_LEASE_TRIES):
-        if tried:
-            await asyncio.sleep(CARDS_LEASE_WAIT_S)  # another run holds the claim and builds them
-        try:
-            # The try holds every claim the run takes: a step cut at its block's end raises
-            # ClaimExpired there, which is logged here, never left as a task error.
-            if await run_cards(org, ns, name):
+    # The org's work, which no request or pass holds: its key in the pools' tenant reserve,
+    # and the org named for the whole run, so under the Postgres authority every statement
+    # of it carries the org's quota key, not only its steps' (`customer.for_org`).
+    tenant_pool.set_key(org)
+    with customer.for_org(org, namespace=ns):
+        if catalogue:
+            # The source's and its operations' catalogue lines come from its head and
+            # approved spec, never from its schema cards: refreshed first, whatever the run
+            # then does.
+            publish(org, ns)
+        for tried in range(CARDS_LEASE_TRIES):
+            if tried:
+                # another run holds the claim and builds them
+                await asyncio.sleep(CARDS_LEASE_WAIT_S)
+            try:
+                # The try holds every claim the run takes: a step cut at its block's end
+                # raises ClaimExpired there, which is logged here, never left as a task error.
+                if await run_cards(org, ns, name):
+                    return
+            except Exception as e:  # noqa: BLE001 — a failed or cut run leaves the rest to the next change
+                log.warning("live cards %s/%s: the run failed: %s", ns, name, type(e).__name__)
                 return
-        except Exception as e:  # noqa: BLE001 — a failed or cut run leaves the rest to the next change
-            log.warning("live cards %s/%s: the run failed: %s", ns, name, type(e).__name__)
-            return
 
 
 def schedule_refresh(org: str, ns: str, name: str, *, catalogue: bool = False) -> None:
     """A cards run for the registration, beside the caller, which does not wait. It runs
     with an empty context: no caller's token, request or worker pass reaches it, so a run
-    a worker's re-check scheduled outlives the pass that stopped. With `catalogue`, for a
-    change of the registration's id or approved spec (an add, an approval), the run first
-    refreshes the namespace's catalogue index, whose lines hold nothing else of it."""
+    a worker's re-check scheduled outlives the pass that stopped. It counts under the org's
+    key in the pools' tenant reserve. With `catalogue`, for a change of the registration's
+    id or approved spec (an add, an approval), the run first refreshes the namespace's
+    catalogue index, whose lines hold nothing else of it."""
     register_deferred_task(
         detached_task(_refresh_soon(org, ns, name, catalogue=catalogue), name="live-cards")
     )
@@ -940,9 +950,9 @@ async def _admitted(
 async def _fleet_has_lines() -> bool:
     """Whether every live replica runs `schema_cards.CATALOG_LINES_MIGRATION`: an earlier
     build's index refresh turns each line it did not produce into a tombstone. One
-    heartbeat read per `machines.FLEET_CACHE_S`. Raises while the replicas cannot be read,
+    heartbeat read per `instances.FLEET_CACHE_S`. Raises while the replicas cannot be read,
     so the refresh keeps the lines it has rather than retiring them."""
-    ready = await machines.fleet_state_cached(schema_cards.CATALOG_LINES_MIGRATION)
+    ready = await instances.fleet_state_cached(schema_cards.CATALOG_LINES_MIGRATION)
     if ready is None:
         raise BackendUnavailableError("the Loom servers' versions are not read yet")
     return ready

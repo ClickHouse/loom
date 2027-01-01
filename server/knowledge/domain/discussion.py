@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from server.core import naming
 from server.core.evidence import AuthorRef, clean_iso
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.citations import compared_text
@@ -49,8 +50,10 @@ AUTHOR_KINDS: tuple[AuthorKind, ...] = get_args(AuthorKind)
 # The prefixes of a speaker key, each a kind a person hash takes.
 SpeakerKeyKind = Literal["email", "slack_id", "name", "uid"]
 # The source kinds whose map builders set `Participant.store_kind`: a participant's store
-# id under one of them is an upstream author id, keyed `uid:<kind>:<id>`.
-UID_KINDS: tuple[str, ...] = ("slack", "github", "linear", "notion")
+# id under one of them is an upstream author id, keyed `uid:<kind>:<id>`. It is a chat
+# member id under the chat kind, and a user id under the others (USER_ID_KINDS).
+USER_ID_KINDS: tuple[str, ...] = ("github", "linear", "notion")
+UID_KINDS: tuple[str, ...] = ("slack", *USER_ID_KINDS)
 MAX_HIT_TURNS = 20  # not a setting: wire contract, the cited turns one hit may list
 # The author a hit names for a passage with no speaker label.
 UNKNOWN_AUTHOR = "unknown"
@@ -116,6 +119,10 @@ class Turn:
     # One of AUTHOR_KINDS; '' when the store does not say (a meeting, a map written before
     # the author was kept).
     author_kind: AuthorKind | Literal[""] = ""
+    # `event` for a tracker's field change (an issue's status, resolution or assignee
+    # changed), whose text names the field, its old and new value and who changed it; ''
+    # for a message: a comment, a chat message or a spoken turn.
+    turn_kind: Literal["", "event"] = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,13 +327,14 @@ def loom_titled(doc_metadata: Mapping[str, Any]) -> bool:
 def link_source_of(namespace: str, doc_metadata: Mapping[str, Any]) -> tuple[str, str] | None:
     """The `(namespace, source name)` whose `recording_links` switch gates the recording
     link of a document stored in `namespace`: a recording source's document, which is
-    always of namespace access. None for any other document, whose link is served as
-    stored. A recording document that names no source gates on a name no source has, so
-    its link is never served."""
+    always of namespace access. A source is registered in a labelled document's target,
+    never in the derived shadow that stores it. None for any other document, whose link is
+    served as stored. A recording document that names no source gates on a name no source
+    has, so its link is never served."""
     if doc_metadata.get("source_kind") != "recording":
         return None
     name = doc_metadata.get("source_name")
-    return namespace, name if isinstance(name, str) else ""
+    return naming.target_of(namespace), name if isinstance(name, str) else ""
 
 
 def normalize_name(value: str) -> str:
@@ -542,6 +550,7 @@ __all__ = [
     "TURNS_PAGE",
     "TURN_MAPPED_DOC_SQL",
     "UID_KINDS",
+    "USER_ID_KINDS",
     "AuthorKind",
     "CitedSpan",
     "DiscussionItem",

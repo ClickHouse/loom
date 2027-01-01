@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/errors";
-import { readDecision } from "./decisions";
+import { readDecision, readDecisionForReview } from "./decisions";
 
 const SCOPE = { org: "acme", namespace: "team" };
 const DECISION = {
@@ -11,10 +11,12 @@ const DECISION = {
   decision_maker: "",
   made_at: "2026-12-01T10:00:00Z",
 };
-// memory.chain's answer for a key with no row the caller can read, and an older replica's
-// answer for an op it does not serve.
+// memory.chain's answer for a key with no row the caller can read, and the answers of a
+// replica that does not serve the op: a bare 404 of an older build, and `UNKNOWN_OP`.
 const MISSING = () => Response.json({ detail: { code: "NOT_FOUND", message: "no live row" } }, { status: 404 });
 const NOT_SERVED = () => Response.json({ detail: "Not Found" }, { status: 404 });
+const UNKNOWN_OP = () =>
+  Response.json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, { status: 404 });
 
 /** `answers` in turn, and the op and body of each call, without the `consumer` every
  *  dashboard call names. */
@@ -34,6 +36,57 @@ function wire(...answers: Array<() => Response>) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("readDecisionForReview", () => {
+  const target = { ...SCOPE, memoryId: "m1", memoryKey: DECISION.memory_key, contentSha256: "c".repeat(64) };
+  const editable = {
+    found: true,
+    memory_type: "decision",
+    namespace: target.namespace,
+    memory_id: target.memoryId,
+    memory_key: target.memoryKey,
+    content_sha256: target.contentSha256,
+    version_text: "1152921504606846977",
+    review_record_version: "a".repeat(64),
+    access: "per_item",
+    review_actions: ["correct"],
+    owner: "Ana",
+    review_text: { outcome: DECISION.outcome, reasoning: DECISION.reasoning, alternatives: ["Keep both"] },
+  };
+  it("reads the private record and its people by the reviewed ID", async () => {
+    const sent = wire(() => Response.json(editable));
+    expect(await readDecisionForReview(target)).toMatchObject({
+      ...editable.review_text,
+      owner: "Ana",
+      version_text: editable.version_text,
+      review_record_version: editable.review_record_version,
+    });
+    expect(sent()).toEqual([["memory.get_by_id", { org: "acme", memory_id: "m1", include_review_text: true }]]);
+  });
+  it.each([
+    { found: false },
+    { memory_id: "other" },
+    { namespace: "elsewhere" },
+    { memory_key: "other" },
+    { memory_type: "semantic" },
+    { content_sha256: "" },
+    { content_sha256: "b".repeat(64) },
+    { version_text: undefined },
+    { version_text: "" },
+    { version_text: "1e19" },
+    { review_record_version: "1e19" },
+    { review_record_version: "1152921504606846992" },
+    { review_record_version: undefined },
+    { review_record_version: 1152921504606847000 },
+    { version_text: 1152921504606847000 },
+    { review_text: undefined },
+    { review_actions: ["confirm"] },
+  ])("keeps the editor closed for a changed or unavailable decision %j", async (change) => {
+    const sent = wire(() => Response.json({ ...editable, ...change }));
+    expect(await readDecisionForReview(target)).toBeNull();
+    expect(sent()).toHaveLength(1);
+  });
 });
 
 describe("readDecision", () => {
@@ -57,9 +110,13 @@ describe("readDecision", () => {
     expect(sent()).toHaveLength(1);
   });
 
-  // A replica a release behind answers a bare 404: a second send may reach one of this release.
-  it("an op the replica does not serve is sent once more", async () => {
-    const sent = wire(NOT_SERVED, () =>
+  // A replica that does not serve the op answers a bare 404 or `UNKNOWN_OP`: a second send
+  // may reach one of this release.
+  it.each([
+    ["a bare 404", NOT_SERVED],
+    ["`UNKNOWN_OP`", UNKNOWN_OP],
+  ])("an op the replica does not serve (%s) is sent once more", async (_name, absent) => {
+    const sent = wire(absent, () =>
       Response.json({ seed: "decision:redis", seed_decision: DECISION, nodes: [], edges: [] }),
     );
     expect(await readDecision(SCOPE, "decision:redis")).toEqual(DECISION);
@@ -73,7 +130,8 @@ describe("readDecision", () => {
     expect(sent()).toHaveLength(2);
   });
 
-  // Only the bare 404 an older replica answers is sent again: a coded refusal is the server's.
+  // The read is sent again only after the answer of a replica that does not serve the op:
+  // any other coded refusal is the server's.
   it("a 404 with another code is an error, sent once", async () => {
     const sent = wire(() => Response.json({ detail: { code: "ORG_NOT_FOUND", message: "no org" } }, { status: 404 }));
     await expect(readDecision(SCOPE, "decision:redis")).rejects.toBeInstanceOf(ApiError);

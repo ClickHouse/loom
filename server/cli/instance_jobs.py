@@ -31,6 +31,7 @@ from typing import Any
 from server.cli.instance_bundle import (
     Bundle,
     BundleError,
+    ImportBusy,
     TransferRefused,
     pack,
     unpack,
@@ -63,6 +64,8 @@ from server.settings import settings
 
 log = logging.getLogger("server.cli.instance_jobs")
 
+# The kinds of the leases this module takes (`lease_name`; the fault gate's census reads it).
+LEASE_KINDS: tuple[str, ...] = ("instance-transfer",)
 _LEASE_S = 120.0  # not a setting: renewed while the transfer runs
 # A transfer stopped this often before it ended (its process died, its pass ran out of
 # time) is failed rather than run again; a run a rollback held is not counted.
@@ -598,7 +601,11 @@ async def _saving[T](
 ) -> T:
     """`work(stop)` in a thread, its report so far saved every `_PROGRESS_S`. However the
     wait ends (the pass cut off, its claim lost), `stop` turns true and the thread is waited
-    for, so no claim is let go while it still copies."""
+    for, so no claim is let go while it still copies. Once the work ended, done or failed, a
+    run that applies gives the configured orgs their directory rows back, still under
+    `ABSORB_LEASE` (`instance_absorb.give_rows_back`); a wait cut off gives none."""
+    from server.cli import instance_absorb as ia
+
     stop = threading.Event()
     step = asyncio.ensure_future(in_thread(work, stop.is_set))
     async with stopped_at_exit(step, stop):
@@ -607,7 +614,12 @@ async def _saving[T](
             if not step.done():
                 report = {"lines": lines[-_PROGRESS_LINES:]}
                 await run.progress(row, {"result": json.dumps(report)})
+    # A failed pass may have deleted an org's directory row too.
+    try:
         return step.result()
+    finally:
+        if row["apply"]:
+            await ia.give_rows_back(lines.append)
 
 
 def _pack(src: Path, tar: Path) -> None:
@@ -677,6 +689,38 @@ async def _erased(erased: list[str], bundle_id: str) -> dict[str, Any]:
     return {"status": "failed", "error": error, "map_yaml": "", "result": ""}
 
 
+async def _interrupted(
+    row: dict[str, Any], named: list[str], p: Any, refused: TransferRefused | None
+) -> dict[str, Any] | None:
+    """Drop the map when an erasure reached a running import."""
+    from server.cli.instance_import import receiving_orgs
+    from server.erasure.app import import_guard
+
+    # The destination waits for all writes, including the last audit rows.
+    # An erasure of a different org named by the map has no such guarantee.
+    if erased := await store.erased_since(named, row["created_at"]):
+        if import_guard.shared() and (orgs := receiving_orgs(p)):
+            # Labels are capped and two session deletes can have the same label.
+            other = sorted(set(named) - set(orgs))
+            if not other or not await store.erased_since(other, row["created_at"]):
+                return await _erased(erased, row["bundle_id"])
+        log.warning(
+            "instance import %s ran while erasures in its orgs were requested (%s): "
+            "request them again to erase what it wrote after their census",
+            row["id"],
+            ", ".join(erased),
+        )
+        if refused is not None:
+            failure = await _erased(erased, row["bundle_id"])
+            failure["error"] = (
+                f"An erasure interrupted the import ({', '.join(erased)}). "
+                "Check rows already written and request erasure again for any "
+                "the first request missed"
+            )
+            return failure
+    return None
+
+
 async def _import(row: dict[str, Any], tmp: Path, rules: Any, named: list[str]) -> dict[str, Any]:
     """`rules` and `named`: the row's map and the orgs it names, which `_run` read to
     check them."""
@@ -702,7 +746,13 @@ async def _import(row: dict[str, Any], tmp: Path, rules: Any, named: list[str]) 
     # As the CLI runs it: every read sees the target's latest writes, and the blacklist
     # checks each value whole (no request waits on the run).
     with sequential_reads(), whole_checks():
-        planned = await plan_import(ch, bundle, rules)
+        try:
+            planned = await plan_import(ch, bundle, rules)
+        except TransferRefused:
+            # The destination check can see a new request before this worker does.
+            if erased := await store.erased_since(named, row["created_at"]):
+                return await _erased(erased, row["bundle_id"])
+            raise
         await _hold_for_rollout()  # a rollback since the run began: it plans again after
         # An erasure asked for while it planned, whose step found the import but cannot
         # stop a run under way: the transfer ends before it applies, keeping no map or plan.
@@ -726,17 +776,17 @@ async def _import(row: dict[str, Any], tmp: Path, rules: Any, named: list[str]) 
                 await tenancy.ensure_held(org, None)
             except OrgSuspendedError:  # suspended since `_run` checked: nothing applied yet
                 raise _OrgWaits from None
+        refused = None
         try:
             result["receipt"] = await apply(ch, bundle, p, planned.targets)
+        except ImportBusy:
+            raise _OrgWaits from None
         except BundleError as e:
             raise TransferRefused(f"{e}: the import stopped part way; import it again") from None
-        # One asked for while it ran ends the transfer, but what it wrote after the
-        # erasure's census stays, as any write after an erasure does: say so.
-        if erased := await store.erased_since(named, row["created_at"]):
-            log.warning(
-                "instance import %s ran while erasures in its orgs were requested (%s): "
-                "request them again to erase what it wrote after their census",
-                row["id"],
-                ", ".join(erased),
-            )
+        except TransferRefused as e:
+            refused = e
+        if interrupted := await _interrupted(row, named, p, refused):
+            return interrupted
+        if refused is not None:
+            raise refused
     return {"status": "done", "result": json.dumps(result, default=str)}

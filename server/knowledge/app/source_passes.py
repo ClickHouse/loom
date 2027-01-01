@@ -10,26 +10,22 @@ and dropped; the sync state the turn wrote stands without it.
 
 A source whose counts not every reader of its namespace may see (any but a shared
 namespace source and one assigned to a worker subject with namespace access:
-`source_passes.counts_shown`) shows a platform admin whose request is not narrowed to
-an audience everything: its listing, the passes recorded in its mirror and their rate.
-Anyone else, a platform admin's narrowed request included, is shown of its progress only
-the documents they may read, which `knowledge.catalog` counts and `knowledge.source.list`
-and `knowledge.source.inspect` leave null. A source's last good passes go only to a
-caller shown its sync block, which says when it synced and why, and of them only their
-codes and times where its counts are not shown."""
+`source_passes.counts_shown`) shows every caller of its progress only the documents they
+may read, which `knowledge.catalog` counts and `knowledge.source.list` and
+`knowledge.source.inspect` leave null; the passes recorded in its mirror go to no caller.
+A source's last good passes go only to a caller shown its sync block, which says when it
+synced and why, and of them only their codes and times where its counts are not shown."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 from collections.abc import Container, Mapping, Sequence
-from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from typing import Any
 
-from server.auth import machines
-from server.core import request_work
+from server.core import instances, request_work
 from server.core.ch import query_tag
 from server.core.datetimes import iso_seconds, utc_now
 from server.core.diagnostics import private_work
@@ -59,7 +55,7 @@ async def record(records: Sequence[passes.PassRecord]) -> None:
         return
     try:
         with query_tag("knowledge.source_passes.record"):
-            if not await machines.fleet_at_cached(store.PASSES_MIGRATION):
+            if not await instances.fleet_at_cached(store.PASSES_MIGRATION):
                 metrics.record_source_pass_records("waiting", len(records))
                 return
             await store.insert(records)
@@ -106,16 +102,14 @@ class MirrorSide:
     failed: bool = False
 
 
-async def mirror_side(
-    org: str, namespace: str, srcs: Sequence[KnowledgeSource], *, mirror_figures_shown: bool
-) -> MirrorSide:
-    """The mirror side of `srcs`, the namespace's sources: read only for a caller shown a
-    mirror's figures (`coverage`), and only when one of them keeps its copies there
-    (`copies_in_mirror`); empty with no mirror and for an unbound direct call. A failed
-    read is noted as `mirror_unread`."""
+async def mirror_side(org: str, namespace: str, srcs: Sequence[KnowledgeSource]) -> MirrorSide:
+    """The mirror side of `srcs`, the namespace's sources, for a caller shown their copies'
+    figures (a connected source's owner): read only when one of them keeps its copies
+    there (`copies_in_mirror`); empty with no mirror and for an unbound direct call. A
+    failed read is noted as `mirror_unread`."""
     from server.knowledge.app import mirrors  # it reaches the sync modules
 
-    if not mirror_figures_shown or not any(passes.copies_in_mirror(s) for s in srcs):
+    if not any(passes.copies_in_mirror(s) for s in srcs):
         return MirrorSide()
     try:
         mirror = await mirrors.live_mirror(org, namespace)
@@ -146,44 +140,32 @@ async def coverage(
     srcs: Sequence[KnowledgeSource],
     details: Mapping[str, Mapping[str, Any]],
     *,
-    mirror_figures_shown: bool,
     op: str,
     sync_block_shown: Container[str],
     admitted: Mapping[str, int | None] | None = None,
-    side: MirrorSide | None = None,
 ) -> dict[str, Coverage]:
     """{name: Coverage} of `srcs`, the namespace's, from their sync states `details` (by
-    name), for a caller shown the figures of copies only some readers of the namespace
-    may read (`mirror_figures_shown`: a platform admin whose request is not narrowed to an
-    audience, which reads as that audience) or not. Only the sources `sync_block_shown`
-    names, whose sync block the caller is shown, answer their last good passes (of the
-    last `GOOD_WINDOW`). `admitted` gives the documents the caller may read of each source
-    whose counts it is not shown, by name: the catalogue's cards count them; a source it
-    does not name shows none. A caller shown a mirror's figures reads them from `side`
-    when the request read it (`mirror_side`), else here. The records are read only
-    once every live replica writes them (`record`); records that cannot be read leave the
-    rate and the last good passes out, which is noted (`passes_unread`)."""
+    name), the records of the namespace alone: a mirror's figures, of copies only some
+    readers of the namespace may read, are shown to no caller. Only the sources
+    `sync_block_shown` names, whose sync block the caller is shown, answer their last good
+    passes (of the last `GOOD_WINDOW`). `admitted` gives the documents the caller may read
+    of each source whose counts it is not shown, by name: the catalogue's cards count
+    them; a source it does not name shows none. The records are read only once every live
+    replica writes them (`record`); records that cannot be read leave the rate and the
+    last good passes out, which is noted (`passes_unread`)."""
     if not srcs:
         return {}
     now = utc_now()
-    shown = {s.name: mirror_figures_shown or passes.counts_shown(s) for s in srcs}
-    mirrored_ids = {s.source_id for s in srcs if passes.copies_in_mirror(s)}
-    # A caller not shown a mirror's figures reads no mirror, and none it passed is shown.
-    if side is None or not mirror_figures_shown:
-        side = await mirror_side(org, namespace, srcs, mirror_figures_shown=mirror_figures_shown)
-    mirror, mirrored_states = side.mirror, side.states
+    shown = {s.name: passes.counts_shown(s) for s in srcs}
     admitted = admitted or {}
-    # Where the records a caller is shown live: one shown a mirror's figures reads its.
-    read_from = {
-        s.source_id: mirror if mirror and s.source_id in mirrored_ids else namespace for s in srcs
-    }
     good: dict[str, list[KnowledgeSourcePass]] = {}
-    rates: dict[tuple[str, str], int] | None = {}
+    rates: dict[tuple[str, str], int] = {}
     rows: list[dict[str, Any]] = []
     try:
-        with query_tag("knowledge.source_passes.read"), private_work() if mirror else nullcontext():
-            if await machines.fleet_at_cached(store.PASSES_MIGRATION):
-                nss = sorted({namespace, mirror} - {""})
+        with query_tag("knowledge.source_passes.read"):
+            # Nothing is recorded before every live replica writes the records.
+            if await instances.fleet_at_cached(store.PASSES_MIGRATION):
+                nss = [namespace]
                 synced = [s.source_id for s in srcs if s.name in sync_block_shown]
                 # Only a source whose counts the caller is shown answers its rate.
                 rated = [s.source_id for s in srcs if shown[s.name]]
@@ -191,22 +173,19 @@ async def coverage(
                     store.last_good(org, nss, synced, now - GOOD_WINDOW),
                     store.written_since(org, nss, rated, now - RATE_WINDOW),
                 )
-            else:
-                rates = None  # nothing is recorded yet
     except Exception as e:  # noqa: BLE001 — the pass records must not fail the answer
         degradations.partial(op, "passes_unread", e)
-        rows, rates = [], None
     by_id = {s.source_id: s for s in srcs}
     for row in rows:
         src = by_id.get(str(row["source_id"]))
-        if src is not None and row["namespace"] == read_from[src.source_id]:
+        if src is not None and row["namespace"] == namespace:
             good.setdefault(src.name, []).append(_good(row, shown[src.name]))
     out: dict[str, Coverage] = {}
     stamp = now.replace(microsecond=0).isoformat()
     for src in srcs:
         detail = details.get(src.name) or {}
-        state = mirrored_states.get(src.source_id, {}) if passes.listing_in_mirror(src) else detail
-        rate = None if rates is None else rates.get((src.source_id, read_from[src.source_id]))
+        state = {} if passes.listing_in_mirror(src) else detail
+        rate = rates.get((src.source_id, namespace))
         view = passes.progress_view(
             engine=passes.engine_of(src),
             listing=passes.ListingProgress.of(state),

@@ -31,11 +31,11 @@ from server.identity.app.caller_home import (
     home_subject,
 )
 from server.observability.assistant_call import assistant_call
-from server.operations.base import Operation, Role
+from server.operations.base import Operation
 from server.transport import gates
 from server.transport._common import row_takes
 from server.transport.arg_check import names_an_org
-from server.transport.mcp_config import _DEFAULT_MCP_AGENT
+from server.transport.mcp_config import _DEFAULT_MCP_AGENT, META_CLIENT_INFO
 from server.transport.mcp_runs import CallerSession
 
 # A caller's session -> agent, kept while the session is in use. A session the cap or its
@@ -133,14 +133,38 @@ def session_id_of(header: str | None) -> str | None:
 
 
 def client_name_of(payload: Any) -> str | None:
-    """The client a request's `params.clientInfo.name` names: the name when it is a string
-    that can be listed (`shown_name`) and is not blank. None for any other value, which is
-    read as no name."""
+    """The client a request's `params.clientInfo` names (`_info_name`)."""
     params = payload.get("params") if isinstance(payload, dict) else None
-    info = params.get("clientInfo") if isinstance(params, dict) else None
+    return _info_name(params.get("clientInfo") if isinstance(params, dict) else None)
+
+
+def _info_name(info: Any) -> str | None:
+    """The `name` of a clientInfo object: the name when it is a string that can be listed
+    (`shown_name`) and is not blank. None for any other value, which is read as no name."""
     # Bounded first, so a blank test or a slug never walks a name past the bound.
     name = shown_name(info.get("name")) if isinstance(info, dict) else None
     return name if name is not None and name.strip() else None
+
+
+# The client a stateless request that names none is filed under.
+UNNAMED_MODERN_CLIENT = "unknown"
+# not a setting: the longest client version a ledger row keeps
+CLIENT_VERSION_MAX_CHARS = 64
+
+
+def modern_client_of(payload: Any) -> tuple[str, str]:
+    """The client a stateless request names in its own `_meta`, as (name, version): the
+    name as `_info_name` reads it, else `UNNAMED_MODERN_CLIENT`; the version when it
+    is visible ASCII, cut at `CLIENT_VERSION_MAX_CHARS`, else ''. Never a session's: a
+    stateless request has none, and a stale header would name another client."""
+    params = payload.get("params") if isinstance(payload, dict) else None
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    info = meta.get(META_CLIENT_INFO) if isinstance(meta, dict) else None
+    name = _info_name(info) or UNNAMED_MODERN_CLIENT
+    version = info.get("version") if isinstance(info, dict) else None
+    if not (isinstance(version, str) and version.isascii() and version.isprintable()):
+        return name, ""
+    return name, version[:CLIENT_VERSION_MAX_CHARS]
 
 
 def _resolve_client_name(payload: Any, session: CallerSession) -> str | None:
@@ -245,9 +269,6 @@ async def _caller_defaults(
     if not namespace:
         # What a token with no default names on its calls, and searches.
         defaults["readable"] = readable
-        if here and not readable and auth is not None and auth.has_role(Role.PLATFORM_ADMIN):
-            # Its own claims and grants open none here, and the gate admits it by name.
-            defaults["names_any"] = True
     return defaults
 
 
@@ -263,13 +284,10 @@ def other_orgs_note(defaults: dict[str, Any]) -> str:
 
 
 def no_default_namespace_line(defaults: dict[str, Any]) -> str:
-    """What a token with no default namespace names on its calls. A platform admin whose
-    own reach opens none in its org names a namespace there (`names_any`); another token
-    that may act in other orgs and reads nothing in its own (not held here, say) names the
-    org too."""
+    """What a token with no default namespace names on its calls. One that may act in
+    other orgs and reads nothing in its own org here names the org too: a platform admin
+    reaches another org's namespaces only through the platform grants that org gives."""
     readable = defaults.get("readable") or []
-    if not readable and defaults.get("names_any"):
-        return "This token has no default namespace: name a namespace on each call."
     if not readable and defaults.get("crosses_orgs"):
         return (
             "This token has no default namespace and can read no namespace of its own org "

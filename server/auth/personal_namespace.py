@@ -22,8 +22,9 @@ from typing import Any, Final
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.sharing import is_personal
-from server.core import pg, pg_grants, pg_registry
+from server.core import absorbs_here, org_admins, pg, pg_grants, pg_registry
 from server.core.errors import GrantBusyError
+from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import SSO_NAMESPACE_PREFIX, is_sso_namespace_name, slugify
 from server.core.principals import PERSONAL_PREFIX
 from server.core.ttl_cache import TtlCache
@@ -36,6 +37,8 @@ _seen: Final[TtlCache[tuple[str, str], bool]] = TtlCache(
 )
 # The claim outlives the read and the two inserts; a dead holder's is taken over.
 CLAIM_TTL_S = 30
+# Whether one of a person's spellings holds a live grant (`pg_grants.person_grants`).
+_PG_OWNED = f"SELECT 1 FROM {pg_grants.person_grants('namespace', LIVE_GRANT)} AS g LIMIT 1"
 
 
 # The prefix of the namespace Loom provisions for a person.
@@ -58,6 +61,11 @@ def is_own_namespace(namespace: str) -> bool:
 
 class PersonalNamespaceBusy(Exception):
     """Another process is provisioning this name right now; the next request retries."""
+
+
+class AbsorbUnlanded(PersonalNamespaceBusy):
+    """An absorb begun here brings the org and has not landed it: no namespace until it
+    lands, which may take hours."""
 
 
 def derive_personal_slug(sub: str) -> str:
@@ -98,10 +106,16 @@ async def ensure_personal_namespace(
     Returns the resolved namespace name on success (whether created or
     pre-existing), ``None`` only in the pathological case where every
     candidate is owned by someone else. Raises PersonalNamespaceBusy while
-    another process holds a candidate's claim or its account's.
+    another process holds a candidate's claim or its account's, and AbsorbUnlanded
+    while an absorb begun here brings `org` and has not landed it.
     """
     from server.core import leases
 
+    # With no router under the ClickHouse authority, each pass of an absorb begun here
+    # deletes the org's rows as its own copies (`absorbs_here`). Read once, before the
+    # claims and the census: the pass takes neither claim.
+    if org_admins.local() and await absorbs_here.unlanded(ch, [org]):
+        raise AbsorbUnlanded(org)
     for cand in personal_candidates(sub):
         # One claimant per name across replicas; while another holds it (likely
         # this subject's own concurrent first request) nothing is decided here.
@@ -204,18 +218,17 @@ async def ensure_personal_namespace_cached(
         return
 
     try:
-        from server.auth.aliases import subject_aliases
+        from server.auth.aliases import grant_spellings, lowered, subject_aliases
         from server.core.ch import get_client
-        from server.core.grant_sql import LIVE_GRANT
 
         ch = get_client()
-        # Any spelling of the person, in any case, counts, as it does at the
-        # gate: a person granted under their verified email already has a namespace.
-        subjects = [s.lower() for s in await subject_aliases(org, subject, ch=ch)]
+        # Any spelling of the person that holds their grants, in any case, counts, as it
+        # does at the gate: a person granted under their verified email already has a
+        # namespace.
+        tied = await subject_aliases(org, subject, ch=ch)
+        subjects = lowered(grant_spellings(subject, tied))
         if pg.enabled():
-            owned = await pg_grants.exists(
-                f"org = $1 AND lower(subject) = ANY($2::text[]) AND {LIVE_GRANT}", org, subjects
-            )
+            owned = bool(await pg.fetch_rows(_PG_OWNED, org, subjects))
         else:
             owned = (
                 await ch.query_one(
@@ -234,7 +247,7 @@ async def ensure_personal_namespace_cached(
             await ensure_personal_namespace(ch, org, subject)
         _seen.put(key, True)
     except PersonalNamespaceBusy:
-        return  # another request is provisioning it; not cached, so the next one checks
+        return  # being provisioned, or its org not landed: not cached, so the next one checks
     except Exception:
         log.warning(
             "ensure_personal_namespace_cached failed for org=%s subject=%s",

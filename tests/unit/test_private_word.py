@@ -1,7 +1,7 @@
 """*Private* is a note in a person's own namespace, and nothing else about a memory
 (docs/features/namespaces-and-sharing.md#private-notes): a row nobody promoted is one of the
 namespace's own rows, and no text promises a person that only they can read something of
-theirs, since the organisation's admins can."""
+theirs, since the organisation's admins read a namespace's rows too."""
 
 from __future__ import annotations
 
@@ -51,10 +51,12 @@ NOT_A_MEMORY = {
 }
 # Who holds a grant on a document collection, a source or a place for documents.
 DOCUMENT_SHARING = (
+    "frontend/src/flows/FileIngest.tsx",
     "frontend/src/flows/MoveDocumentsDialog.tsx",
     "frontend/src/flows/WorkerSourceAdd.tsx",
     "frontend/src/views/CollectionSharing.tsx",
     "docs/features/knowledge.md",
+    "sdk/python/loom/knowledge.py",
 )
 
 
@@ -72,4 +74,6 @@ def test_no_unpromoted_row_is_called_private() -> None:
 
 
 def test_no_text_says_only_you() -> None:
-    assert not _found(_ONLY_YOU, DOCUMENT_SHARING), "name the organisation's admins"
+    assert not _found(_ONLY_YOU, DOCUMENT_SHARING), (
+        "drop 'only', or name the organisation's admins where they read it too"
+    )

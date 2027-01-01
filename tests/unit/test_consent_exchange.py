@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 
 from server.auth import (
     aliases,
+    attempts,
     authz,
     consent,
     fail_closed,
@@ -34,7 +35,7 @@ from server.auth import (
 )
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthUnavailable, TokenError, verify_token
-from server.core import ch
+from server.core import ch, instances
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.observability import metrics
 from server.settings import settings
@@ -160,7 +161,7 @@ def bed(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any) -> Bed:
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(machines, "get", get)
     monkeypatch.setattr(machines, "live_roles", live_roles)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(consent, "_by_key", by_key)
     monkeypatch.setattr(consent, "creator_account_active", account_active)
     monkeypatch.setattr(consent.audit, "emit", emit)
@@ -265,6 +266,24 @@ def test_the_refresh_grant_exchanges_for_a_token_each_time_with_a_fresh_key_proo
         claims = _decode(r.json()["access_token"])
         assert (claims["sub"], claims["act"]) == ("ada", {"sub": "sa:helpdesk"})
     assert bed.consent_reads == 3 and bed.outcomes == ["issued"] * 3
+
+
+def test_a_delegation_exchange_takes_its_check_slot_under_the_org_of_its_bot(
+    bed: Bed, auth_attempts: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check slot of a delegation exchange counts under another key than
+    the org of the bot its key proved."""
+    held_at: list[dict[str, int]] = []
+    count = auth_attempts.query_all
+
+    async def counted(sql: str, params: Any = None) -> list[dict[str, Any]]:
+        held_at.append(dict(attempts._slots().held))
+        return await count(sql, params)
+
+    monkeypatch.setattr(auth_attempts, "query_all", counted)
+    r = _exchange(bed, _grant(bed))
+    assert r.status_code == 200, r.text
+    assert held_at and all(held == {"acme": 1} for held in held_at), held_at
 
 
 def test_a_token_never_outlives_the_consent(bed: Bed) -> None:
@@ -863,7 +882,7 @@ def test_until_every_replica_binds_them_a_bound_token_answers_503_and_spends_not
     async def fleet_at_cached(migration: int) -> bool:
         return fleet["binds"] or migration != consent.CONSENT_AUDIENCES_MIGRATION
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     bed.consent = replace(bed.consent, audiences=("group:eng",))
     code = bed.code()
     for r in (_exchange(bed, _grant(bed)), _redeem(bed, code)):
@@ -989,7 +1008,7 @@ def members(bed: Bed, monkeypatch: pytest.MonkeyPatch) -> Members:
             )
         }
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(login, "resolve_identity_for_email", resolve)
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
     monkeypatch.setattr(aliases, "aliases_of", aliases_of)

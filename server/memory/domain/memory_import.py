@@ -22,6 +22,7 @@ LabelRefusal = Literal[
     "derivation_required",
     "derivation_unknown",
     "derived_from_mirror",
+    "per_item_label_over_limit",
     "label_too_wide",
     "label_shadow",
     "label_person",
@@ -30,6 +31,9 @@ LabelRefusal = Literal[
     "person_entry_user",
 ]
 LABEL_REFUSALS: Final[frozenset[str]] = frozenset(get_args(LabelRefusal))
+# The reason of a bulk entry to be written alone for its label past the most one call
+# writes alone (`labels.ALONE_MAX`).
+ALONE_OVER_LIMIT: Final = "labelled_entries_over_limit"
 # Why an entry was not plainly written; the values are listed in
 # docs/features/memory/writing.md#importing-from-another-memory-system.
 Reason = Literal[

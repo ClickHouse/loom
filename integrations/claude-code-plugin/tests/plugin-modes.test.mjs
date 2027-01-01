@@ -36,7 +36,22 @@ const BOUNDS = {
   LOOM_PROMPT_PACK_TIMEOUT_MS: "60000",
   LOOM_PROMPT_PACK_PICK_TIMEOUT_MS: "60000",
 };
-const runSession = ({ env, ...session } = {}) => scriptedSession({ ...session, env: { ...BOUNDS, ...env } });
+// The start's read of the open corrections keeps a bound of 1.5 s, which many sessions
+// starting at once outlast on a slow machine: at most three run at a time.
+const AT_ONCE = 3;
+let running = 0;
+const waiting = [];
+async function runSession({ env, ...session } = {}) {
+  if (running < AT_ONCE) running += 1;
+  else await new Promise((go) => waiting.push(go));
+  try {
+    return await scriptedSession({ ...session, env: { ...BOUNDS, ...env } });
+  } finally {
+    // The place goes to the next session, or is free.
+    if (waiting.length) waiting.shift()();
+    else running -= 1;
+  }
+}
 
 /** The planes a hook script names in its `planeEnabled("<plane>")` checks. */
 function declared(script) {
@@ -332,7 +347,7 @@ test("in a checkout no index holds, a session at the default sends the code requ
     const { consumer, repos, ...rest } = JSON.parse(raw);
     assert.match(consumer, /^claude-code-/);
     assert.deepEqual(repos, ["github.com/example/app"]);
-    assert.deepEqual(rest, {});
+    assert.deepEqual(rest, { include_per_item: "own" });
   }
   for (const s of [auto, off, on]) assert.equal(s.promptContext, "");
   // Zero requests to the code index carry the prompt's text, at any setting.

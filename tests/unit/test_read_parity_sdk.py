@@ -68,3 +68,19 @@ async def test_the_sdk_sends_the_request_and_returns_the_answer(
     [(path, body)] = sent
     assert path == f"/v1/{op}"
     assert normalized(unstamped(body, request)) == normalized(request)
+
+
+@pytest.mark.parametrize("vector", [VECTORS["memory.history"]], ids=["memory.history"])
+async def test_the_history_method_keeps_a_decisions_versions(
+    vector: dict[str, Any], sent: list[tuple[str, Any]]
+) -> None:
+    """`agent.memory.history` returns the rows and, beside them, the decision's versions
+    as the server answered them."""
+    answer = vector["answer"]
+    async with Agent(**IDENTITY, api_key="t", base_url="http://parity.invalid") as agent:
+        rows = await agent.memory.history(vector["request"]["memory_key"])
+    assert list(rows) == answer["rows"]
+    assert rows.decision_versions == answer["decision_versions"]
+    assert rows.next_cursor is None
+    [(path, _)] = sent
+    assert path == "/v1/memory.history"

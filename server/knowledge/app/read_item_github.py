@@ -13,9 +13,10 @@ a rename of its own repository (`unknown`), as the sync's retirement tells them.
 request's address in a repository readable that way reads `unknown` with nothing sent:
 its sync and the revalidation of the open ones read it again. A read costs the lookup
 alone, and the comment query when the text is asked for. The installation's token is
-minted at most once every TOKEN_TTL_S for each org and credential in a process and kept
-only in its memory; a refused credential drops it, so the next read mints the token again
-and checks the installation's permissions again.
+minted at most once every TOKEN_TTL_S for each org and credential in a process, concurrent
+reads that find none joining one mint, and kept only in its memory; a refused credential
+drops the token it refused, so the next read mints the token again and checks the
+installation's permissions again.
 
 A 404 or 410 reads `gone`, which asks the source's sync to run; only the sync's own
 lookup, after it checked that the installation still reads the repository, retires a
@@ -27,19 +28,22 @@ the outcome.
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import logging
+import time
 from collections.abc import Mapping
 from typing import Any, Final
 
-from server.clients import github_issues, page_step
+from server.clients import github_feed, github_issues, page_step
 from server.clients.github_issues import Installation, IssueLookup
 from server.core.datetimes import parse_iso_aware
+from server.core.hashing import sha256_text
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import read_item, source_sync_github
 from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailable
+from server.knowledge.domain import kinds
 from server.knowledge.domain.kinds import github
-from server.knowledge.domain.kinds.issues import compose_issue
+from server.knowledge.domain.kinds.issues import EVENT_FIELDS_KEY, compose_issue
 from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.knowledge.store import sources as source_store
 
@@ -51,6 +55,8 @@ TOKEN_TTL_S: Final = 1_800.0  # not a setting: well under the hour an installati
 _INSTALLATIONS: TtlCache[str, Installation] = TtlCache(
     TOKEN_TTL_S, name="knowledge.github_installations", maxsize=1_000
 )
+# The mint running for each cache key, which concurrent reads join.
+_MINTS: SingleFlight[str, Installation] = SingleFlight()
 
 _NO_ACCESS = ItemRead(state="no_access")
 _UNKNOWN = ItemRead(state="unknown")
@@ -61,9 +67,9 @@ _UNAVAILABLE = ReadUnavailable("unavailable")
 def item_read(found: IssueLookup, *, digest: str) -> ItemRead:
     """What an issue's lookup answered, as a fresh read reports it: `present` with its
     state, title and link, and its revision as its sync stamps the copy (`digest` is that
-    of its repository item's ignore lists), `gone` for a deleted issue and `moved` for one
-    transferred to another repository. A rename of its repository, and a change request
-    answered at an issue's number, read `unknown`."""
+    of its repository item's ignore lists and its source's history fields), `gone` for a
+    deleted issue and `moved` for one transferred to another repository. A rename of its
+    repository, and a change request answered at an issue's number, read `unknown`."""
     if found.outcome == "gone":
         return ItemRead(state="gone", status="deleted")
     if found.outcome == "moved":
@@ -106,29 +112,48 @@ async def read_github_item(
     if github.is_pull(address):
         return _UNKNOWN
     credential = opts.credential if isinstance(opts.credential, str) else ""
-    cache_key = f"{src.org}:{hashlib.sha256(credential.encode()).hexdigest()}"
     try:
-        inst = _INSTALLATIONS.get(cache_key)
-        if inst is None:
-            inst = await github_issues.installation(source_sync_github.application(credential))
-            _INSTALLATIONS.put(cache_key, inst)
-        found = await github_issues.lookup(inst, key, int(loc["number"]), repo_id=repo_id)
+        app = source_sync_github.application(credential)
     except ValueError:
         return _CREDENTIAL  # a stored credential that no longer parses, '' included
+    cache_key = f"{src.org}:{sha256_text(credential)}"
+    inst: Installation | None = None
+    try:
+        inst = await _installation(cache_key, app)
+        found = await github_issues.lookup(inst, key, int(loc["number"]), repo_id=repo_id)
     except github_issues.RateLimited as e:
         return ReadUnavailable("rate_limited", e.retry_after_s)
     except github_issues.CredentialRefused:
         # A 401, a refused mint or an installation that holds more than reads: the next
-        # read mints and checks again.
-        _INSTALLATIONS.pop(cache_key, None)
+        # read mints and checks again. Only the refused token is dropped, never one that
+        # another read minted since.
+        if inst is not None and _INSTALLATIONS.get(cache_key) is inst:
+            _INSTALLATIONS.pop(cache_key)
         return _CREDENTIAL
     except github_issues.VendorError as e:
         return _NO_ACCESS if e.status == 403 else _UNAVAILABLE
-    read = item_read(found, digest=github.ignore_digest(item))
+    fields = kinds.option(src, EVENT_FIELDS_KEY)
+    read = item_read(found, digest=github.revision_digest(item, fields))
     if read.state == "present" and opts.text and read.revision != opts.stored_revision:
         read = await _with_text(inst, key, item, found.issue or {}, read)
     log.debug("github read_item %s: %s", src.source_id, read.state)
     return read
+
+
+async def _installation(cache_key: str, app: github_feed.Application) -> Installation:
+    """The installation this process holds under `cache_key`, else one minted now,
+    joining a mint under way for it."""
+    if (inst := _INSTALLATIONS.get(cache_key)) is not None:
+        return inst
+    return await _MINTS.run(cache_key, lambda: _mint(cache_key, app))
+
+
+async def _mint(cache_key: str, app: github_feed.Application) -> Installation:
+    """`app`'s installation, minted now and kept TOKEN_TTL_S from the mint's start."""
+    started = time.monotonic()
+    inst = await github_issues.installation(app)
+    _INSTALLATIONS.put(cache_key, inst, started=started)
+    return inst
 
 
 async def _with_text(
@@ -139,8 +164,11 @@ async def _with_text(
     read: ItemRead,
 ) -> ItemRead:
     """`read` with the issue's text, its body and comments composed as its sync composes
-    them; `read` as it is when the comments cannot be read, and for an issue the item's
-    ignore lists leave out by a label or its author, which its sync does not store."""
+    them, without the History of field changes its sync reads, which would cost a fresh
+    read the timeline's queries, and with the comments read up to TEXT_COMMENT_BYTES where
+    its sync reads up to the document's bound, so a long thread's text holds fewer comments
+    than its copy; `read` as it is when the comments cannot be read, and for an issue the
+    item's ignore lists leave out by a label or its author, which its sync does not store."""
     nodes: list[dict[str, Any]] = []
     if issue.get("comments") != 0:
         try:

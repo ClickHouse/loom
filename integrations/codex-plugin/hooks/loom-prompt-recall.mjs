@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // loom-prompt-recall — UserPromptSubmit.
 //
+// With a case key in memory mode, one exact read replaces prompt search
+// (lib/case-recall.mjs). Otherwise:
 // One bounded context.pack(mode=task) restricted to the planes a prompt can
 // use mid-session — memories, decisions, procedures — with the prompt as the
 // query. Injects the records the session was not shown since its last
@@ -17,7 +19,12 @@
 // loom-file-context adds the record at a read of the file (lib/prompt-recall.mjs).
 // A prompt that asks about past sessions ("why did we", "last time": a history
 // cue) also asks for the past-session turns that hold its words, on at most
-// three prompts a session, the first included; they follow the memories.
+// three prompts a session, the first included; they follow the memories. The
+// read goes under the session's run (recallHeaders), so a hook write that
+// restates what it served carries its label. The server records it there only
+// once the run began: in a session that opened its own connection, the first
+// prompt's read goes out before the run's begin, which the prompt's detached
+// copy sends, and labels no write.
 //
 // Before the records, the team vocabulary terms the prompt names that this
 // agent context was not told yet (lib/vocabulary.mjs): matched on this machine
@@ -61,6 +68,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { caseInPrompt, caseKey, readCase } from "../lib/case-recall.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
 import {
   envSwitch,
@@ -136,8 +144,9 @@ import {
 // "first" recalls once, when the task is stated, and leaves later lookups to
 // the model: one bounded call per session. "topic" recalls again when the task changes.
 const MODE = promptRecallMode();
+const CASE_KEY = caseKey();
 const ENABLED = planeEnabled("memory") && MODE !== "off";
-const VOCABULARY = planeEnabled("memory") && vocabularyMode() !== "off";
+const VOCABULARY = !CASE_KEY && planeEnabled("memory") && vocabularyMode() !== "off";
 // loom-file-context's own switch: off, no read of a file adds a record.
 const FILE_HOOK = envSwitch("LOOM_FILE_CONTEXT", true);
 const { minConf: MIN_CONF, topK: TOP_K, budget: BUDGET, maxChars: MAX_CHARS, format: FORMAT } = recallSettings();
@@ -265,7 +274,7 @@ function triggerOf({ firstDone, memories, step }) {
  *  else null. */
 async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary, seen, paused, step }) {
   const session = payload.session_id;
-  const firstDone = MODE !== "on" && firstPromptDone(session);
+  const firstDone = (MODE !== "on" || Boolean(CASE_KEY)) && firstPromptDone(session);
   // A prompt that names a definition is the code index's to answer, where the code
   // plane runs: by the pointers when they are on, else by the agent's own lookup.
   const lookup = MODE !== "on" && planeEnabled("code") ? codeLookup(prompt, token) : null;
@@ -283,6 +292,27 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
     // Under `first` no recall is due after the first one: nothing to explain.
     if (MODE !== "first" || !firstDone) noteSilent(session, "no_task");
     return null;
+  }
+  if (CASE_KEY) {
+    if (payload.agent_id || !session || firstDone || !caseInPrompt(CASE_KEY, prompt, token)) return null;
+    if (paused) {
+      noteSilent(session, "paused");
+      return null;
+    }
+    // Claim the single read even when two prompts arrive together. No state, no lookup.
+    try {
+      fs.closeSync(fs.openSync(firstMarkerPath(session), "wx", 0o600));
+    } catch {
+      return null;
+    }
+    const scope = scopeOf();
+    return readCase(CASE_KEY, scope, payload, {
+      token,
+      bound,
+      minConf: MIN_CONF,
+      maxChars: MAX_CHARS,
+      repoIds: checkoutRepoIds(scope, cwd),
+    });
   }
   // A prompt with a history cue asks for past-session turns, on at most
   // HISTORY_PASSES prompts a session, searched without the cue phrases, which say
@@ -392,7 +422,7 @@ async function answer(wait) {
   const session = payload.session_id;
   // Before the gate's answer: a prompt that asks for nothing is still on the record, and
   // its follow-up is no new topic. A host's own notice holds no word of the person's.
-  const read = MODE === "topic" && session && may.why !== "off_record" && !hostNotice(prompt);
+  const read = !CASE_KEY && MODE === "topic" && session && may.why !== "off_record" && !hostNotice(prompt);
   const step = read ? readTopic(session, prompt) : null;
   // No request, no vocabulary, and a first prompt's recall is not spent.
   if (!may.ok && !paused) return undefined;

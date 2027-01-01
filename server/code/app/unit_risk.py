@@ -20,50 +20,70 @@ table that removes it:
   siblings. Rows are written for every live chunk of the path and for its
   function symbols (a symbol-shaped search serves symbol units, id =
   symbol_id).
-- `refresh_for_commit` — the ingest's write: the commit's changed files
-  and the files their calls reach (a new or removed call moves the callee's
-  amp), capped, built in the weekly pass's rounds (the reached set is a
-  path-only read, and a set past one round keeps its symbols);
-  `refresh_namespace` — the weekly pass's write, with churn
+- `refresh_for_commit` — the ingest's write: the commit's changed files and the files whose
+  amp or callees its edge diffs moved (`amp_moved_targets` and the call sources), capped,
+  built in the weekly pass's rounds (the reached set is a path-only read, and a set past one
+  round keeps its symbols). The other files keep their rows and stamps.
+- `refresh_namespace` — the weekly pass's write, with churn
   and the tested set read once for the namespace. It is resumable and
   budgeted: one statement reads the newest stamp per path
   already in the table, only paths with no row or a row that would go
   stale before the next weekly pass are built (`rewrite_threshold_s`), and
   a monotonic `deadline` checked between rounds stops the leg cleanly with
   the resume point named — a pass cut short continues where it stopped.
+  A due path whose rows were computed since the namespace's graph stamp
+  last moved, with the same churn and tested flag, is not built again: its
+  rows are stamped anew in one statement (`INPUTS_KEY`). A live file with
+  no chunk and no function symbol has no unit and is not built.
   The two edge reads run once per round over the round's symbol ids, not
   once per file (per file, a large namespace's pass would issue three
   statements for every file).
 
-An edited unit is a new key (chunk ids are content-addressed), so it
-misses the table until its ingest writes the row: freshness for the unit's
-own edit is one ingest cycle by construction; the max-age bound covers
-the facts that move without the unit (churn with the PR backfill, callers
-with other files' edits), which the weekly pass refreshes.
+An edited unit is a new key (chunk ids are content-addressed), so it misses the table until
+its ingest writes the row: freshness for the unit's own edit is one ingest cycle by
+construction, as it is for a unit whose callers or callees the edge diffs of a commit and of
+its dependents steps moved. The max-age bound covers the rest, which the weekly pass
+refreshes: churn (the PR backfill), the tested flag (the test map), a compiler-tier index
+landing, the edges a later dependents drain or the closure repair writes, a write retried
+after an attempt that failed after the write landed (the retry's diff finds its rows in
+place and records no move), a reached file past the commit's cap, and a target with more
+than 1,000 caller rows (`risk.CALLERS_LIMIT`), whose capped read keeps rows by tier,
+confidence, path and line, so an edit that moves none of its callers can still change which
+it counts.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
+import hashlib
+import inspect
 import json
 import logging
+import sys
+import textwrap
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.core.datetimes import naive_utc_now as _now
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from server.code.domain.index.state import StateEntry
     from server.code.domain.units import CodeUnit
-    from server.code.store.index import CodeRepo
+    from server.code.store.index import CodeRepo, ScipSite
+    from server.code.store.index.graph_stats import BuiltPath
 
 logger = logging.getLogger("loom.code_unit_risk")
 
 TABLE = "code_unit_risk"
-# paths a commit's refresh may reach through its calls (changed files always run)
-COMMIT_CALLEE_PATHS_MAX = 200
+# paths a commit's refresh may reach through the symbols whose amp or callees it moved
+# (changed files always run)
+COMMIT_REACHED_PATHS_MAX = 200
 # the weekly builder's round: paths built, staged and inserted together; the chunk-span
 # read takes the round in one statement
 BUILD_PATHS_PER_ROUND = 200
@@ -436,20 +456,64 @@ async def commit_paths(
     org: str,
     ns: str,
     changed_paths: list[str],
-    callee_symbol_ids: list[str],
+    symbol_ids: list[str],
     *,
-    max_callee_paths: int = COMMIT_CALLEE_PATHS_MAX,
+    max_reached_paths: int = COMMIT_REACHED_PATHS_MAX,
 ) -> list[str]:
     """The files a commit's refresh covers: its changed files, then the files defining
-    the symbols its files call (their amp moved), sorted and capped — the weekly pass
-    reaches the rest. The reached set is one path-only read per 500 ids
-    (`symbol_paths_by_ids`; a `SELECT *` there would be 40% of the leg's bytes), and
-    names every file defining an id, not the one row the two-tier collapse kept."""
+    `symbol_ids` (the targets whose amp it moved and the callers whose callees it moved),
+    sorted and capped — the weekly pass reaches the rest. The reached set is one path-only
+    read per 500 ids (`symbol_paths_by_ids`; a `SELECT *` there would be 40% of the leg's
+    bytes), and names every file defining an id, not the one row the two-tier collapse
+    kept."""
     paths = [p for p in dict.fromkeys(changed_paths) if p]
     changed = set(paths)
-    ids = [s for s in dict.fromkeys(callee_symbol_ids) if s]
+    ids = [s for s in dict.fromkeys(symbol_ids) if s]
     reached = (await repo.symbol_paths_by_ids(org, ns, ids)) if ids else set()
-    return paths + sorted(reached - changed)[:max_callee_paths]
+    return paths + sorted(reached - changed)[:max_reached_paths]
+
+
+class CallerMove(NamedTuple):
+    """One caller's parser rows to one target in a file (`ingest_reconcile.note_risk_moves`)."""
+
+    target: str
+    before: tuple[ScipSite, ...]
+    after: tuple[ScipSite, ...]
+
+
+async def amp_moved_targets(
+    repo: CodeRepo, org: str, ns: str, moves: Sequence[CallerMove]
+) -> list[str]:
+    """Targets whose amp the moves may have changed. A caller's parser name counts while one
+    of its rows to the target is unpaired (`prefer_scip_edges`), so a target counts when
+    that flips between before and after (an empty side is all paired), or when a site holds
+    compiler rows only to other ids, which pair the row only in a file that also defines one
+    of them. One read of the moved files' compiler rows, none when no move's sites changed;
+    the risk read selects no call ranges, so `_separate_call` keeps no paired row."""
+    from server.code.store.index import scip_site
+
+    changed = [m for m in moves if m.before != m.after]
+    paths = sorted({site.path for m in changed for site in m.before + m.after})
+    compiler = await repo.live_edges_for_paths(org, ns, paths, "scip") if paths else {}
+    bound: dict[ScipSite, set[str]] = {}
+    for rows in compiler.values():
+        for r in rows:
+            bound.setdefault(scip_site(r), set()).add(str(r["to_symbol_id"]))
+
+    def unpaired(target: str, sites: tuple[ScipSite, ...]) -> bool:
+        return any(target not in bound.get(site, ()) for site in sites)
+
+    def bound_to_other_ids(target: str, sites: tuple[ScipSite, ...]) -> bool:
+        return any(site in bound and target not in bound[site] for site in sites)
+
+    return sorted(
+        {
+            m.target
+            for m in changed
+            if bound_to_other_ids(m.target, m.before + m.after)
+            or unpaired(m.target, m.before) != unpaired(m.target, m.after)
+        }
+    )
 
 
 async def refresh_for_commit(
@@ -458,20 +522,21 @@ async def refresh_for_commit(
     ns: str,
     model: str,
     changed_paths: list[str],
-    callee_symbol_ids: list[str],
+    caller_moves: Sequence[CallerMove],
+    call_sources: Sequence[str],
 ) -> int:
-    """Rows for a commit's files and the files its calls reach; returns the rows
-    written. Raises to the caller (the ingest records, never fails the commit — its
-    index rows are durable already). The paths go through the weekly pass's rounds
-    (`BUILD_PATHS_PER_ROUND`): a commit's set is one round almost always (changed files
-    + up to 200 reached), and a larger one — a 500-file commit — is built 200 a round
-    with round-wide statements, so the symbol read covers every path; every row of the
-    commit carries one version and stamp."""
-    if not changed_paths:
-        return 0
+    """Rows for a commit's files and the files whose amp or callees its edge diffs moved: the
+    files holding the targets `amp_moved_targets` counts or a caller in `call_sources`
+    (`ingest_reconcile.note_risk_moves`). Returns the rows written. Raises to the caller (the
+    ingest records, never fails the commit — its index rows are durable already). The paths
+    go through the weekly pass's rounds (`BUILD_PATHS_PER_ROUND`): a commit's set is one
+    round almost always (changed files + up to 200 reached), and a larger one — a 500-file
+    commit — is built 200 a round with round-wide statements, so the symbol read covers
+    every path; every row of the commit carries one version and stamp."""
     from server.code.store.index import version_now
 
-    paths = await commit_paths(repo, org, ns, changed_paths, callee_symbol_ids)
+    targets = await amp_moved_targets(repo, org, ns, caller_moves)
+    paths = await commit_paths(repo, org, ns, changed_paths, [*targets, *call_sources])
     stamp, ver = _now(), version_now()
     written = 0
     for start in range(0, len(paths), BUILD_PATHS_PER_ROUND):
@@ -517,6 +582,49 @@ def paths_to_build(
     return out
 
 
+# The inputs the weekly leg builds a namespace's rows from, one state row: value = the
+# namespace's graph stamp (`graph_stamp`), detail = JSON of the embedding model,
+# `rows_version()` and `since`, when a leg first saw that stamp. While the three hold, a row
+# computed after `since` is what a build would write again but for its churn and tested
+# flag, which follow the PR history and the test map.
+INPUTS_KEY = "unit_risk_inputs"
+
+
+@functools.cache
+def rows_version() -> str:
+    """What a row holds, as a digest of the code that decides it from the index's rows,
+    churn and the tested set: this module, the live staging (`risk`, `own_callees`, the
+    two-tier collapses of `symbol_rank`) and the three store reads the builder stages
+    from, with the constants they name. Hashed as the extractor's stamp is
+    (`logic_tokens`): a comment or docstring does not move it, any other change does, and
+    the next pass then builds every namespace's due rows again."""
+    from server.code.app import own_callees, risk
+    from server.code.domain.extract.extractor_stamp import logic_tokens
+    from server.code.store.index import edges, files, symbol_rank, symbols
+
+    code = (
+        sys.modules[__name__],
+        risk,
+        own_callees,
+        symbol_rank,
+        files.FilesMixin.chunk_units_for_paths,
+        symbols.SymbolsMixin.functions_for_paths,
+        edges.EdgesMixin.edges_for_symbols,
+    )
+    h = hashlib.sha256()
+    for part in code:
+        h.update(logic_tokens(textwrap.dedent(inspect.getsource(part))).encode())
+        h.update(b"\0")
+    constants = (
+        edges.EDGE_READ_IDS_MAX,
+        edges._OWN_TARGET_SQL,
+        symbols.FUNCTION_KINDS,
+        symbols.FUNCTION_PATHS,
+    )
+    h.update(repr(constants).encode())
+    return h.hexdigest()[:16]
+
+
 @dataclass
 class NamespaceRefresh:
     """What one weekly refresh did for a namespace."""
@@ -525,9 +633,34 @@ class NamespaceRefresh:
     paths_due: int = 0
     paths_built: int = 0
     rows_written: int = 0
+    rows_carried: int = 0  # rows stamped anew, their inputs unchanged
     partial: bool = False  # the budget cut the leg before every due path was built
     resume_at: str = ""  # the first path the next pass builds, when partial
     skipped: list[str] = field(default_factory=list)
+
+
+def recorded_since(entry: StateEntry | None, stamp: str, model: str) -> datetime | None:
+    """`since` of the `INPUTS_KEY` row `entry` when it was written for graph stamp
+    `stamp`, `model` and this `rows_version()`; None otherwise (no row, other inputs, a
+    detail that does not parse)."""
+    if not entry or str(entry.get("value") or "") != stamp:
+        return None
+    try:
+        held = json.loads(str(entry.get("detail") or ""))
+    except ValueError:
+        return None
+    if not isinstance(held, dict):
+        return None
+    if held.get("model") != model or held.get("rows") != rows_version():
+        return None
+    return _as_datetime(held.get("since"))
+
+
+def _moved(newest: BuiltPath, since: datetime, churn: int, tested: bool) -> bool:
+    """Rows of a path a build would not write the same: computed no later than the
+    second the inputs were first seen, or holding another churn or tested flag than
+    today's."""
+    return newest.at <= since or newest.churn != churn or newest.tested != tested
 
 
 async def refresh_namespace(
@@ -541,26 +674,49 @@ async def refresh_namespace(
 ) -> NamespaceRefresh:
     """The weekly pass's write: the live files' units, churn and the tested set read
     once for the namespace, files built and inserted in rounds so memory stays bounded.
-    Every row of a pass carries one version and computed_at. One statement reads the
-    newest stamp per path already written, and only paths without a row — or with one
-    older than `threshold_s` (default `rewrite_threshold_s` of the settings) — are
-    built, sorted, so a pass cut short resumes where it stopped; `deadline`
+    One statement reads the newest rows per path already written, and only paths without
+    a row — or with one older than `threshold_s` (default `rewrite_threshold_s` of the
+    settings) — are due, sorted, so a pass cut short resumes where it stopped; `deadline`
     (time.monotonic) is checked between rounds, and when it has passed the leg returns
-    `partial` with the resume point named instead of raising."""
+    `partial` with the resume point named instead of raising. A live path with no row
+    and no chunk or function symbol has no unit, so it is not due.
+
+    A due path is built only when its rows are `_moved` (`INPUTS_KEY`), every built row
+    at one version and computed_at; the other due rows are copied at the leg's start,
+    each one version up, in one statement. So a pass over a namespace whose graph stamp
+    has not moved since its rows were built reads no edge, symbol or chunk, and one after
+    a move builds what a pass did before."""
     from server.code.app import risk as code_risk
-    from server.code.store.index import version_now
+    from server.code.domain.index.graph_stamp import graph_stamp
 
     out = NamespaceRefresh()
+    state = await repo.all_state(org, ns)
+    stamp = graph_stamp(state)
+    # taken after the state read: a row computed in a later second was built from a
+    # graph at least as new as `stamp`
+    now = _now().replace(microsecond=0)
+    since = recorded_since(state.get(INPUTS_KEY), stamp, model)
     paths = sorted(await repo.live_file_hashes(org, ns))
     out.paths_live = len(paths)
     if not paths:
         return out
+    if since is None:
+        since = now
+        # recorded before any row is built, so a leg the budget cuts keeps `since`
+        detail = {"model": model, "rows": rows_version(), "since": since.isoformat()}
+        await repo.set_state(org, ns, INPUTS_KEY, stamp, detail=json.dumps(detail))
     if threshold_s is None:
         threshold_s = rewrite_threshold_s(
             int(settings.code_unit_risk_max_age_s), int(settings.code_graph_stats_interval_seconds)
         )
-    stamps = await repo.unit_risk_path_stamps(org, ns)
-    due = paths_to_build(paths, stamps, threshold_s=threshold_s, now=_now())
+    newest = await repo.unit_risk_paths(org, ns)
+    due = paths_to_build(
+        paths, {p: b.at for p, b in newest.items()}, threshold_s=threshold_s, now=now
+    )
+    unbuilt = [p for p in due if p not in newest]
+    if unbuilt:
+        with_units = await repo.unit_paths(org, ns, model, unbuilt)
+        due = [p for p in due if p in newest or p in with_units]
     out.paths_due = len(due)
     if not due:
         return out
@@ -571,22 +727,54 @@ async def refresh_namespace(
         )
     }
     tested = await repo.tested_paths(org, ns)
-    stamp, ver = _now(), version_now()
-    for start in range(0, len(due), BUILD_PATHS_PER_ROUND):
+    rebuild = [
+        p for p in due if p not in newest or _moved(newest[p], since, churn.get(p, 0), p in tested)
+    ]
+    out.paths_built, out.rows_written, out.resume_at = await _build(
+        repo, org, ns, model, rebuild, churn=churn, tested=tested, deadline=deadline
+    )
+    if out.resume_at:
+        out.partial = True
+        logger.warning(
+            "code_unit_risk: %s/%s budget reached after %d of %d paths to build "
+            "(%d due, %d live); the next pass resumes at %s",
+            org,
+            ns,
+            out.paths_built,
+            len(rebuild),
+            len(due),
+            len(paths),
+            out.resume_at,
+        )
+        return out
+    if len(rebuild) < len(due):
+        before = now - timedelta(seconds=max(0, int(threshold_s)))
+        out.rows_carried = await repo.carry_unit_risk(org, ns, since=since, before=before, at=now)
+    return out
+
+
+async def _build(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    paths: list[str],
+    *,
+    churn: dict[str, int],
+    tested: set[str],
+    deadline: float | None,
+) -> tuple[int, int, str]:
+    """`paths`' rows, `BUILD_PATHS_PER_ROUND` paths a round at one version and
+    computed_at, stopping between rounds once `deadline` has passed. Returns the paths
+    built, the rows written and the path the next pass resumes at ('' when none is left)."""
+    from server.code.store.index import version_now
+
+    at, ver = _now(), version_now()
+    built = written = 0
+    for start in range(0, len(paths), BUILD_PATHS_PER_ROUND):
         if deadline is not None and time.monotonic() >= deadline:
-            out.partial, out.resume_at = True, due[start]
-            logger.warning(
-                "code_unit_risk: %s/%s budget reached after %d of %d due paths "
-                "(%d live); the next pass resumes at %s",
-                org,
-                ns,
-                out.paths_built,
-                len(due),
-                len(paths),
-                due[start],
-            )
-            break
-        batch = due[start : start + BUILD_PATHS_PER_ROUND]
+            return built, written, paths[start]
+        batch = paths[start : start + BUILD_PATHS_PER_ROUND]
         rows = await build_rows(
             repo,
             org,
@@ -595,9 +783,9 @@ async def refresh_namespace(
             batch,
             churn=churn,
             tested=tested,
-            computed_at=stamp,
+            computed_at=at,
             version=ver,
         )
-        out.rows_written += await _insert(repo, rows)
-        out.paths_built += len(batch)
-    return out
+        written += await _insert(repo, rows)
+        built += len(batch)
+    return built, written, ""

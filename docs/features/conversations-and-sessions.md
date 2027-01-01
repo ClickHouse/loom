@@ -10,7 +10,7 @@ Loom keeps three kinds of session state, each in its own plane:
 
 | Plane              | Holds                                                                      | Embedded, searched                                                          | Written by                                                                  |
 | ------------------ | -------------------------------------------------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Conversation plane | The verbatim turns of a thread (`loom.conversations`)                      | User and assistant turns and compaction summaries, by `conversation.search` | `conversation.append`, the plugins' capture hooks, `loom ingest-transcript` |
+| Conversation plane | The recorded turns of a thread (`loom.conversations`)                      | User and assistant turns and compaction summaries, by `conversation.search` | `conversation.append`, the plugins' capture hooks, `loom ingest-transcript` |
 | Session briefs     | The condensed, resumable state of one line of work (`loom.session_briefs`) | No                                                                          | `session.brief_save`, the coding plugins at compaction and session end      |
 | Memory             | Durable facts extracted from what was said                                 | Yes, by `memory.search`                                                     | `memory.set`, `memory.set_from_messages`                                    |
 
@@ -40,8 +40,9 @@ evidence for the memories it writes, and [session search](#searching-past-sessio
 them by words.
 `loom ingest-transcript` uses these two operations; what it prints when logging is off
 is in [import chat history](../guides/import-chat-history.md#limits).
-If the turn is removed while its embedding runs, append skips the late vector and
-answers `stored: false, reason: "deleted"`.
+If the turn is removed while its embedding runs, the late vector is not stored, and
+`conversation.import`, which embeds before it answers, answers
+`stored: false, reason: "deleted"`.
 
 ### Writing turns
 
@@ -55,26 +56,55 @@ holds NaN, an infinity, a lone surrogate (half of a UTF-16 pair) or a value deep
 cannot read such JSON. The titler leaves a thread whose stored metadata ClickHouse cannot
 read untitled, so its `title_refused` mark never replaces the caller's keys.
 
+- **Inline media.** In `content`, `conversation.append` and `conversation.import`
+  replace inline base64 data URI payloads with `[elided]` before storage and embedding.
+  For example, `data:image/png;base64,YQ==` becomes `data:image/png;base64,[elided]`.
+  The surrounding text and standalone base64 strings stay intact. If this would change
+  whether the text reads as high sensitivity, the server refuses the turn.
+  An [instance import](../operations/consolidation.md#bring-conversation-turns-and-pending-tasks)
+  keeps the text of stored turns unchanged.
 - **Idempotent on `msg_id`.** A turn whose `(thread_id, msg_id)` already landed is not
   written again (`reason: "duplicate"`), and one deleted since is not written back
   (`stored: false, reason: "deleted"`). Without a `msg_id` the server derives one from
-  a hash of the thread, role and content, so a client that re-logs a turn does not
+  a hash of the thread, role and original content, so a client that re-logs a turn does not
   double the transcript.
 - **User and assistant turns are embedded**, up to their first 2,048 characters,
   which the embedding row keeps: a re-embed starts from the text the vector was built
   from. Rows written by earlier builds keep 240 characters, and a re-embed works from
   those. `system` and `tool` turns stay in the transcript unindexed, except a
   compaction's summary.
-- **The embed is fail-open.** A failed embed still stores the turn, with the error
-  recorded on its embedding row. Search finds the turn by its words but not by meaning
-  until a re-sent `conversation.import` of the same turn, within the namespace's
-  retention, embeds it again; a re-sent `conversation.append` does not.
-- **The reply says whether the turn is searchable by vector.** `indexed` is true when
-  the turn holds a search vector after the call, written now or already there on a
-  duplicate; a duplicate is judged on the stored turn, not the re-sent text. A stored
-  turn without one names why in `not_indexed`: `embed_failed` (no vector under the
-  current embedder: the embed raised or did not finish), `high_sensitivity` or `role`
-  (a `system` or `tool` turn). A turn that is not stored is never `indexed`.
+- **`conversation.append` answers once the turn is stored**; its vector is built and stored
+  after the answer, so a search finds the turn by its words at once and by its meaning a
+  moment later. Turns one caller (the org, namespace, token subject and user a model call is
+  for) appends to a thread while that caller's earlier turns there are still being embedded,
+  up to 30 seconds after the first of them, are embedded 10 at a time, each batch in one
+  provider call and stored under one take of the thread's write lock. A turn whose vector
+  does not land after the answer, whatever the cause, is left without one: the
+  `conversation_embed_repair` worker tries such a turn once, when it is five minutes old and
+  younger than `LOOM_CONVERSATION_EMBED_REPAIR_WINDOW_SECONDS` (a day by default), and a
+  turn spends that try only on a failure of its own text ([repair
+  workers](../architecture/failure-and-recovery.md#repair-workers) has the rest of the
+  walk's rules). How far the walk trails is `loom.conversation.embed_repair_lag_seconds`,
+  and above an hour for 30 minutes it fires
+  [`LoomConversationEmbedRepairBehind`](../operations/alerts.md#loomconversationembedrepairbehind).
+  `conversation.import` embeds before it answers.
+- **The embed is fail-open.** A failed embed still stores the turn, with the error recorded
+  on its embedding row. Search finds the turn by its words but not by meaning until it is
+  embedded again: an appended turn by the repair worker's try, and an imported one, stored
+  at its own earlier time, which the walk has usually passed, by a re-sent
+  `conversation.import` of the same turn within the namespace's retention. A re-sent
+  `conversation.append` embeds neither.
+- **The reply says whether the turn is searchable by vector.** `indexed` is true when the
+  turn holds a search vector after the call, written now or already there on a duplicate; a
+  duplicate is judged on the stored turn, not the re-sent text. A stored turn without one
+  names why in `not_indexed`: `pending` (an appended turn whose vector is built after the
+  answer, or one with no embedding row and no vector of another model yet that is younger
+  than five minutes or that the repair worker still reaches, one it left for a later pass
+  included), `embed_failed` (no vector under the current embedder: the embed raised, the
+  org's model calls are switched off, the turn holds another model's vector that a re-embed
+  replaces, or it is past the repair's reach), `high_sensitivity` or `role` (a `system` or
+  `tool` turn). A turn that is not stored is never `indexed`. A Rust client built before
+  `pending` fails to parse an append's answer, though the turn is stored.
 - **A turn that reads as high is not embedded.** A turn whose text holds a high shape (a
   pasted API key, a `password=` assignment, a card number, an SSN or a stated PIN) is
   stored as written but gets no embedding row, and its text is never sent to the embedder.
@@ -89,6 +119,20 @@ read untitled, so its `title_refused` mark never replaces the caller's keys.
   the mark, and the titler then asks once more and marks the thread again.
   `conversation.get` and `conversation.list` still serve the turn in its thread
   ([sensitivity](../architecture/security.md#sensitivity)).
+- **A turn drawn from a per-item read is its reader's.** A turn that
+  `conversation.append`, `conversation.import` or `conversation.save_message` writes after
+  its writer read an item behind a source's permission lists is stored with that read's
+  outcome: kept for its writer (`withheld` with `kept_in`), or stored for the readers every
+  item's list admits (`withheld_from_readers`). `per_item_outcome` (`auto`, `labelled` or
+  `kept`) asks for one, and `applied` says when it was served otherwise. A save of a turn
+  kept for its writer names them by their login handle, as the saved-message reads and
+  `conversation.unsave_message` find it. Such a turn under a msg_id whose vector another
+  reader's live such turn already holds gets no vector of its own. Its answer is the one
+  any new turn gets, so it shows nothing of the other turn: an append answers
+  `not_indexed: "pending"`, and an import, a save or a later re-send `indexed: true`.
+  Search finds it by its words.
+  In a shared conversation the other readers do not read such a turn, and their reads of
+  the thread do not count or number it ([labels](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)).
 
 ### Saving single messages
 
@@ -167,7 +211,15 @@ message timestamp. It is the first view of a "Saved" panel; the search
 narrows it once the user types. `conversation.saved_status` (viewer) takes one
 `conversation_id` and up to 500 `message_ids` and answers which of them this user has
 saved, so a client draws every message's saved state when it opens a conversation in
-one call.
+one call. Both read inside the caller's
+[session reach](../architecture/security.md#session-reach), as the search does: where
+only the caller's own sessions are read, all three answer only from the saved turns the
+caller wrote. A saved turn outside that reach stays stored:
+`conversation.unsave_message` still withdraws it by its message id, and an erasure by
+user removes it. A save of a turn outside that reach (another writer's, or one with no
+writer) flags it for the user and leaves its writer as stored, so it answers `indexed`
+true (`duplicate` when the turn is already saved) while the caller's listing, status and
+search still leave the turn out.
 
 `conversation.unsave_message` (writer) withdraws a saved message from its owner's
 search. Where the namespace records transcripts, the turn stays in the transcript with
@@ -240,6 +292,39 @@ text that reads as high: each turn is checked whole. Read the turns around any h
 `conversation.list`, each of whose messages carries `by` (who wrote the turn when it is not
 the caller), labelled as a hit's. A kept turn (`source: "evidence"`) belongs to no recorded
 thread: read around it by its `ref`.
+
+#### Sketching a conversation
+
+Use `mode="sketch"` on `conversation.get` to sample a recorded thread without a model
+call. For example, read the last 500 messages with a budget of 1,200 characters of text.
+
+```json
+{
+  "op": "conversation.get",
+  "arguments": {
+    "thread_id": "9f3c1a2b",
+    "mode": "sketch",
+    "order": "desc",
+    "limit": 500,
+    "max_chars": 1200
+  }
+}
+```
+
+With `thread_id`, `order`, `offset` and `limit` select the page as for message replay
+(the first 100 messages by default). With `ref`, `window` selects the range around the hit.
+The sketch returns `turns` in chronological order and leaves `messages` empty.
+
+The sketch keeps the first user turn (or the first turn if no user speaks) and the
+last turn. It collapses repeated text and turns with nearly the same words, then
+samples evenly between the two ends. An empty range gives no turns. A single turn
+appears once.
+
+The selected turns share `max_chars` characters of `content` (40 to 8,000, default 2,000).
+Short turns leave more room for long ones. Each turn keeps its full `ref` and sets
+`truncated` when cut. Pass that `ref` to `conversation.get` without `mode` to read around it.
+If a sampled reference cannot fit the existing ref input contract, sketch asks the caller
+to use the default read instead of returning a reference that cannot be replayed.
 
 #### Reading around a hit
 
@@ -357,15 +442,21 @@ older matches were left out says so.
   - **Who.** An admin of the namespace may delete any session. Any other writer may delete
     a session every row of which they wrote, as themselves or through a token they made
     that acts as them (the writer list of [session reach](../architecture/security.md)).
-    A caller who wrote none of it gets 404, as for a missing session. One who wrote part
-    of it gets 403: a session that holds another writer's turns, or turns from before
-    Loom recorded writers, needs an admin.
+    A caller who wrote none of it gets 404, as for a missing session, unless their own
+    erasure of it is unfinished, which is answered instead. One who wrote part of it gets
+    403: a session that holds another writer's turns, or turns from before Loom recorded
+    writers, needs an admin. Only the turns the caller reads count: a turn
+    drawn from a per-item read that is another reader's neither refuses the delete nor
+    shows, and it is erased with the session.
   - **How.** The delete runs a [session erasure](./memory/retention-and-erasure.md#one-session)
-    before it answers, and names it (`erasure_id`, `status`). One that has not finished
-    (`in_progress`, `failed`) is retried by the recovery worker, and `erasure.status`
-    follows it. A second delete of the same session while its erasure runs answers that
-    erasure. A person may have three session deletes unfinished; a fourth answers 503 with
-    `retry_after_s` 60.
+    before it answers, and names it (`erasure_id`, `status`). Its answer counts the rows
+    each step deleted (`rows_affected`, `total`), except in an org that may hold labelled
+    rows, where it leaves them out (`{}`, 0): a count would include turns the caller
+    cannot read. It never counts the org's instance-transfer bundles the erasure drops.
+    One that has not finished (`in_progress`, `failed`) is retried by the recovery
+    worker, and `erasure.status` follows it, without counts. A second delete of the same
+    session while its erasure runs answers that erasure. A person may have three session
+    deletes unfinished; a fourth answers 503 with `retry_after_s` 60.
   - **Dashboard.** The Conversations page offers **Delete my session** on a search hit, in
     the turns around a hit and in the thread view when the server says the caller may delete
     that session (the hit's or `conversation.get`'s `deletable`).
@@ -593,6 +684,7 @@ provider the turns are still recorded.
 | `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY`                                   | The cosine floor of `conversation.search` ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                                     |
 | `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS`                                    | How much of a turn a search hit or a saved-message listing shows, live ([Knowledge → Conversations](../reference/configuration.md#conversations)).                        |
 | `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`                                   | The most turns the words ranking scores before it reads only the newest months, live ([Knowledge → Conversations](../reference/configuration.md#conversations)).          |
+| `LOOM_CONVERSATION_EMBED_REPAIR_*`                                          | The embedding repair worker's switch, cadence and window ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                      |
 | `LOOM_CONVERSATION_TITLER_*`                                                | The titler worker's switch, cadence, window and per-pass cap ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                  |
 | `LOOM_RETENTION_CONVERSATIONS_DAYS`, `LOOM_TIERING_CONVERSATIONS_WARM_DAYS` | Opt-in TTL and warm-volume move for transcripts ([Retention](../reference/configuration.md#retention), [storage tiering](../reference/configuration.md#storage-tiering)). |
 | `LOOM_SESSION_BRIEF_LLM`, `…_LLM_MODEL`, `…_WINDOW_CHARS`, `…_MAX_WINDOWS`  | How briefs are condensed ([Context](../reference/configuration.md#context)).                                                                                              |

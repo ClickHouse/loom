@@ -57,3 +57,19 @@ def test_unified_search_results_have_typed_guidance_and_open_fields() -> None:
     assert "use_guidance?: UseGuidance | null;" in emitter.decls["SearchSectionHit"]
     for name in ("SearchSection", "SearchSectionHit"):
         assert "[key: string]: unknown;" in emitter.decls[name]
+
+
+def test_a_long_field_comment_is_cut_between_words_and_marked() -> None:
+    """Fails when a field description longer than its comment's width is cut inside a word
+    or carries no mark of the cut, or when one that fits is changed."""
+    long = "Text that goes on past the comment's width, " * 5
+    fields = {
+        "long": {"type": "string", "description": long},
+        "short": {"type": "string", "description": "Kept whole."},
+    }
+    rendered = sdk_ts_gen.Emitter().render({"type": "object", "properties": fields})
+    (comment,) = re.findall(r"/\*\* (.*) \*/\n +long\?", rendered)
+    kept = comment.removesuffix("…")
+    assert kept != comment and len(comment) <= sdk_ts_gen.FIELD_COMMENT_CHARS < len(long)
+    assert long.startswith(kept) and long[len(kept)] in " ,"
+    assert "/** Kept whole. */\n" in rendered

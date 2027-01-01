@@ -1,9 +1,11 @@
-"""The Rust integration runner must bound and reap the Cargo test tree."""
+"""The Rust integration runner must bound and reap the Cargo test tree, and its CI step
+runs where a client's declaration decides admission."""
 
 from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 import signal
 import sys
 from pathlib import Path
@@ -11,8 +13,48 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import yaml
 
 from tests.integration import _rust_sdk_ci as runner
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_the_live_step_runs_after_the_boot_that_sets_the_latch() -> None:
+    """Fails when the Rust SDK's live step stands before the boot of the server with
+    mirrored sources on, the boot that sets the deployment's latch: until then the first
+    auth-on server admits a session-content call whether or not its client declares
+    session protection, so a builder that loses its declaration passes the step."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    names = [step.get("name", "") for step in workflow["jobs"]["integration"]["steps"]]
+    latched = names.index("Boot control plane with auth and mirrored sources on")
+    assert latched < names.index("Rust SDK live contracts (auth on)")
+
+
+def test_the_live_runner_reuses_both_prebuilt_binaries() -> None:
+    """A fresh build can spend the live requests' entire five minutes compiling."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    steps = workflow["jobs"]["integration"]["steps"]
+    names = [step.get("name") for step in steps]
+    build = names.index("Build the Rust SDK live tests")
+    live = names.index("Rust SDK live contracts (auth on)")
+    assert build < live
+    assert steps[build]["if"] == steps[live]["if"]
+    assert steps[build]["env"].items() <= steps[live]["env"].items()
+    command = next(line for line in steps[build]["run"].splitlines() if line.startswith("cargo "))
+    assert shlex.split(command) == [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "sdk/rust/Cargo.toml",
+        "--test",
+        "live",
+        "--test",
+        "live_identity",
+        "--features",
+        "blocking",
+        "--no-run",
+    ]
 
 
 @pytest.mark.parametrize("outcome", ["complete", "failure", "timeout", "cancel", "exited-parent"])

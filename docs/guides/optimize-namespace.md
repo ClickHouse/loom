@@ -28,9 +28,9 @@ is counted in `sets`),
 `findings[]` (`code`, `severity`, `count`, `share`, `bytes`, `samples[]`, `detail`,
 `remedy`), `skipped` (rules that could not run: checks, summary reads, the evidence
 read and, under the Postgres authority, the judgement of the samples; the rest still
-return), `coverage`, `healthy` ("no critical finding"), and the
-`criticals` / `warnings` / `infos` counts. Samples carry keys, row ids, identity columns
-and counts, never a value. Each finding also carries the [evidence
+return), `coverage`, `healthy` (no critical finding, and every rule that could find one
+ran), and the `criticals` / `warnings` / `infos` counts. Samples carry keys, row ids,
+identity columns and counts, never a value. Each finding also carries the [evidence
 fields](../features/namespaces-and-sharing.md#reading-a-namespaces-health); a plan reads
 `kind` (a usage heuristic is not proof of misuse), `samples_complete` and `evidence[]`,
 the live `version` and `content_sha256` of each sampled row.
@@ -60,7 +60,9 @@ loom audit-namespace --org <org> --namespace <ns> --window-days 7 --samples 5
 
 The CLI runs on the server (it reads ClickHouse directly). It prints a table (code, severity,
 kind, count, share, first sample), or the output model with `--json`, and exits 1 when the
-namespace is not healthy. From anywhere else, call `namespace.audit` over HTTP or MCP.
+namespace is not healthy; the table then reads `UNHEALTHY` (a critical finding) or
+`NOT JUDGED` (a rule that could find one did not run). From anywhere else, call
+`namespace.audit` over HTTP or MCP.
 
 Read `summary` first:
 
@@ -78,24 +80,32 @@ Then read the findings. Stop when `healthy` is true and nothing is `warning` or
 `critical`: an `info` finding is a note for the writer, not a rework. A
 `system_state` finding (an indexing backlog, missing telemetry) is about the
 deployment, never the writer; while `telemetry_unavailable` is a warning,
-`exact_key_store` and `intentional_exact_key_reads` are in `skipped`, not clean, and
-`coordination_as_memory` runs its key-segment arm only (`samples_complete: false`).
+`exact_key_store` and `intentional_exact_key_reads` are in `skipped`, not clean,
+`coordination_as_memory` runs its key-segment arm only (`samples_complete: false`)
+and the report is not healthy. `healthy` false with no `critical` finding means a
+rule the verdict rests on is in `skipped`, which names the reason: that is about the
+deployment's read, not a rework, so run the audit again once the read answers.
 
 The dashboard's namespace audit panel shows the same audit. `context.pack` carries a
 `namespace_health` block when the namespace is unhealthy (one critical finding, or two
 warnings among `exact_key_store`, `double_encoded_values`, `unembedded_rows` and
 `coordination_as_memory`), so an agent sees it at session start. A pack whose other sections
 finish before the namespace's audit leaves the block out, and the audit goes on for the
-packs after it. Each server process keeps the answer for twice
-`LOOM_NAMESPACE_HEALTH_TTL_SECONDS` (two hours by default), for at most 2,048 namespaces
-(`LOOM_PROCESS_CACHE_ENTRIES` sets the cap of `memory.namespace_health`, and
-`loom.cache.evictions` counts the answers it drops sooner). So where the namespace's packs
-that ask for the block reach one process further apart than that, or after its answer was
-dropped, each starts the audit again, and carries the block only when its other sections
-outlast that audit. The plugins' Stop hook reports critical findings alone, so an agent
-hears of two warnings only from the block. A pack narrowed to one user or session carries no
-block, as the audit counts every user's rows and calls (a token narrowed to one user or
-session is refused `namespace.audit`).
+packs after it. The audit's answer is stored for the whole deployment in
+`loom.stored_advice`, which every process reads. Once it is older than
+`LOOM_NAMESPACE_HEALTH_TTL_SECONDS` (an hour by default), the next pack starts the audit
+that replaces it, one process at a time. While that audit runs, the other processes serve
+the answer they hold or read until it is twice that age, and so does the auditing process
+when it already holds one; one that holds none waits for the audit, as for a namespace's
+first. When the audit fails, the answer it was to replace serves until the same age. A
+process keeps the answers it read for at most 2,048 namespaces (`LOOM_PROCESS_CACHE_ENTRIES`
+sets the cap of `memory.namespace_health`, and `loom.cache.evictions` counts the answers it
+drops sooner) and reads a dropped one from the store again. A process that finds no answer
+it may serve runs the audit itself, and its pack carries the block only when its other
+sections outlast that audit. The plugins' Stop hook reports critical findings alone, so an
+agent hears of two warnings only from the block. A pack narrowed to one user or session
+carries no block, as the audit counts every user's rows and calls (a token narrowed to one
+user or session is refused `namespace.audit`).
 
 ## 2. Plan
 

@@ -46,10 +46,11 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
+from server.auth.context import reads_every_copy
 from server.code.app.anchor_reads import Cursor
 from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, leases
-from server.core.ch import sequential_reads, statement_timeout
+from server.core.ch import decision_reads, sequential_reads, statement_timeout
 from server.core.datetimes import utc_now
 from server.core.errors import OverloadedError
 from server.erasure.app import ledger_reads
@@ -121,7 +122,7 @@ from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_rules as store_rules
 from server.knowledge.store import sources as store
-from server.knowledge.store.revocation_queue import REMOVAL_CAUSE
+from server.knowledge.store.revocation_queue import REVOKED_CAUSE
 from server.knowledge.store.source_governance import StoredItem
 from server.llm import customer
 from server.memory.domain import lineage
@@ -172,9 +173,10 @@ SourceKey = tuple[str, str, str, str]  # (org, namespace, name, source id)
 
 
 class PassReads:
-    """The deployment-wide reads a governance pass shares between its sources leg and its
-    catalogue leg (`catalog_leg`), each made once: the active sources, and whether each
-    namespace a leg asks about is inactive. A failed read is not kept."""
+    """The deployment-wide reads a governance pass shares between its legs (the sources,
+    rolling, catalogue and advice legs), each made once: the active sources, and whether
+    each namespace a leg asks about is inactive. A failed read is not kept, so the next
+    leg reads it again."""
 
     __slots__ = ("_inactive", "_sources")
 
@@ -183,8 +185,12 @@ class PassReads:
         self._inactive: dict[tuple[str, str], bool] = {}
 
     async def active_sources(self) -> list[KnowledgeSource]:
+        """Every active source, read once a pass: a sequential decision read, since a
+        source it misses is neither governed nor swept in the pass, and the rolling leg
+        does not count it overdue."""
         if self._sources is None:
-            self._sources = await store.all_active_sources()
+            with sequential_reads(), decision_reads():
+                self._sources = await store.all_active_sources()
         return self._sources
 
     async def inactive_namespaces(self, pairs: Collection[tuple[str, str]]) -> set[tuple[str, str]]:
@@ -1034,9 +1040,9 @@ async def _purge_owed(
     its rewrite (no delivery of the head owed) and no hold covers the thread. Settled:
     those that ran, and those with nothing to purge, a document gone whole or a rewrite
     that never committed (a head below its revision). Under the Postgres authority the
-    step is refused (`HeadMoved`, 409) before it purges or settles while an address it
-    would settle with nothing purged has a head above the row the facts read answered,
-    or a head and no row there. Answers what stays owed."""
+    step is refused (`HeadUnpublished` or `HeadMoved`, 409) before it purges or settles
+    while an address it would settle with nothing purged has a head above the row the
+    facts read answered, or a head and no row there. Answers what stays owed."""
     if not owed:
         return {}
     uris = sorted(owed)
@@ -1160,9 +1166,10 @@ async def _store_leg(
     whose head is gone already, or that is still the source's copy (tagged with it, and
     the same document the record names), is removed; any other is cancelled (written
     again since, which the sync does only when Zoom listed the transcript). Under the
-    Postgres authority a batch is refused (`HeadMoved`, 409) before it cancels while an
-    address it would cancel has a head above the row the facts read answered. Answers
-    whether every id was drained; the controls moving stops the leg."""
+    Postgres authority a batch is refused (`HeadUnpublished` or `HeadMoved`, 409) before
+    it cancels while an address it would cancel has a head above the row the facts read
+    answered. Answers whether every id was drained; the controls moving stops the
+    leg."""
     tag = domain.source_tag(src.name)
     pass_id = new_pass_id()
     for change_id in change_ids:
@@ -1465,9 +1472,10 @@ async def _stale_copies(
     """Each stored copy noted in `rule_stale` (by a turn's exclusion or refused write, or
     by the thread leg's cut) under a swept, active rule: deleted when its head is still
     the source's; then the handled entries leave the sync state (`_edit_stale`). Under
-    the Postgres authority the step is refused (`HeadMoved`, 409) before it removes a
-    copy or drops an entry while an address it would drop without a removal has a head
-    above the row the facts read answered, or a head and no row there."""
+    the Postgres authority the step is refused (`HeadUnpublished` or `HeadMoved`, 409)
+    before it removes a copy or drops an entry while an address it would drop without a
+    removal has a head above the row the facts read answered, or a head and no row
+    there."""
     ours = {a: r for a, r in stale.items() if rules.active(r) and r in leg.done}
     if not ours or await _rules_moved(src, version):
         return
@@ -1884,18 +1892,23 @@ async def _revocations_held(
     org: str, targets: Mapping[tuple[str, str], Sequence[tuple[str, str]]]
 ) -> dict[tuple[str, str], int]:
     """Per hold, the deferred records whose purge a revoked credential asked for that its
-    targets cover: in its namespace and the namespace's mirrors by a source target's name,
-    and in its namespace by a document target its source targets do not name, read at the
-    targets themselves, so a draft that no active hold's targets match yet counts as its
-    placed hold would. Two statements with a source target, and one with a document
-    target, for every hold of the answer at once: none for holds that name neither."""
+    targets cover: in its namespace by a source target's name, and in the namespace's
+    mirrors too for a request that reads every copy (`context.reads_every_copy`), since
+    each mirror copy is read through its own access list; and in its namespace by a
+    document target its source targets do not name, read at the targets themselves, so a
+    draft that no active hold's targets match yet counts as its placed hold would. Two
+    statements with a source target (one for a request that counts no mirror), and one
+    with a document target, for every hold of the answer at once: none for holds that name
+    neither."""
     namespaces = sorted(
         {ns for (ns, _), ts in targets.items() if any(k == "source" for k, _ in ts)}
     )
-    owner_of = await mirrors_store.mirrors_of(org, namespaces)  # mirror -> namespace
+    owner_of = (  # mirror -> namespace
+        await mirrors_store.mirrors_of(org, namespaces) if reads_every_copy() else {}
+    )
     counts = await holds_store.deferred_counts(org, [*namespaces, *owner_of])
     at = {(ns, v) for (ns, _), ts in targets.items() for k, v in ts if k == "document"}
-    on_docs = await holds_store.deferred_at(org, at, cause=REMOVAL_CAUSE)
+    on_docs = await holds_store.deferred_at(org, at, cause=REVOKED_CAUSE)
     out: dict[tuple[str, str], int] = {}
     for (ns, label), ts in targets.items():
         sources = {v for k, v in ts if k == "source"}
@@ -1903,7 +1916,7 @@ async def _revocations_held(
         n = sum(
             c
             for (where, name, why), c in counts.items()
-            if why == REMOVAL_CAUSE and name in sources and owner_of.get(where, where) == ns
+            if why == REVOKED_CAUSE and name in sources and owner_of.get(where, where) == ns
         )
         n += sum(
             1 for where, uri, name in on_docs if where == ns and uri in docs and name not in sources

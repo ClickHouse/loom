@@ -192,19 +192,65 @@ def test_mcp_sets_span_identity_before_running_the_handler() -> None:
     is the whole contract, and a refactor that moves the call down would silently
     break it.
     """
+    import ast
     from pathlib import Path
 
     src = (Path(__file__).resolve().parents[2] / "server" / "transport" / "mcp_call.py").read_text()
-    # `_call_tool` ends by running the handler in `_handled_within_budget`, defined below it.
-    body = src.split("async def _call_tool(", 1)[1]
-    assert body.index("await _handled_within_budget(") < body.index(
-        "async def _handled_within_budget("
+    defs = {
+        node.name: node
+        for node in ast.parse(src).body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+
+    def calls(function: str) -> list[str]:
+        """What `function` calls, in source order."""
+        found = [
+            (node.lineno, node.col_offset, ast.unparse(node.func))
+            for node in ast.walk(defs[function])
+            if isinstance(node, ast.Call)
+        ]
+        return [name for *_, name in sorted(found)]
+
+    # A replay's span needs the tenant's tags for erasure; the handler runs after both.
+    steps = ("_stamp_call_span", "_idempotency_gate", "_handled_within_budget")
+    assert [name for name in calls("_call_tool") if name in steps] == list(steps), (
+        "_call_tool must stamp the span before the idempotency gate and the handler: a "
+        "replay's span needs the tenant's tags, and the handler's provider spans too"
     )
-    handler_at = body.index("result = await gates.handled(op, auth, call.target, input_obj")
-    before = body[:handler_at]
-    assert "set_loom_attributes(" in before, (
-        "_call_tool must set span identity BEFORE awaiting the handler, or the "
-        "provider spans created inside it are unattributed"
+    assert "gates.handled" in calls("_handled_within_budget")
+
+
+def test_the_mcp_call_span_names_the_tenant_the_gate_admitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call span and the identity capture consent reads carry the tenant the gate
+    admitted (`rl_org`, `rl_ns`), not the input's own org and namespace: a code or tracker
+    op that names no namespace runs on its plane's default, which only the gate's tenant
+    names."""
+    from types import SimpleNamespace
+
+    from server.transport import mcp_call
+
+    stamped: list[dict[str, Any]] = []
+
+    def capture(**attributes: Any) -> None:
+        stamped.append(attributes)
+
+    monkeypatch.setattr(mcp_call.otel, "set_loom_attributes", capture)
+    input_obj = SimpleNamespace(
+        org="input-org", namespace="input-ns", agent="a", user_id="u", session_id="s"
     )
-    identity = before[before.index("_span_identity(") :]
-    assert "org=rl_org," in identity and "namespace=rl_ns" in identity
+    call = SimpleNamespace(
+        op=SimpleNamespace(name="memory.get"),
+        auth=None,
+        request_id="r",
+        mcp_session_id="",
+        arguments={},
+        rl_org="gate-org",
+        rl_ns="gate-ns",
+    )
+    identity = mcp_call._stamp_call_span(call, input_obj)  # type: ignore[arg-type]
+    assert identity is not None
+    (attributes,) = stamped
+    assert (attributes["org"], attributes["namespace"]) == ("gate-org", "gate-ns")
+    assert (identity["org"], identity["namespace"]) == ("gate-org", "gate-ns")

@@ -40,6 +40,7 @@ import pytest
 from server.core.ch import get_client, query_tag
 from server.knowledge.app import lexical_leg, search, vector_index_read
 from server.knowledge.domain.near_duplicates import VectorPage
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import lexical
 from server.knowledge.store import near_duplicates as nd_store
 from server.knowledge.store import vector_copy as copy_repo
@@ -113,6 +114,7 @@ async def test_no_operation_reads_a_chunks_vector(
                 source_uri=uri,
                 content=_copy_vectors.text(i, uri),
                 tags=["field-notes"] if i % 2 else [],
+                labels=[],
             )
 
         query = "herons and otters at the salt marsh"
@@ -212,6 +214,7 @@ async def test_no_read_reads_a_chunks_vector(ch_client: Any) -> None:
         after="",
         upto="doc://z",
         rows=100,
+        table=DOCUMENT_INDEX.index_table,
     )
     rewritten = search.rewrite_query(dataclasses.replace(now, rewrite_vec=q.query_vec[::-1]))
     tag = f"test.copy_census {written.org} {uuid.uuid4().hex[:8]}"
@@ -243,7 +246,7 @@ async def test_no_read_reads_a_chunks_vector(ch_client: Any) -> None:
         assert await lexical_leg.distances(q, hits, ch=ch)
         where, common = await search._where(q, ch)
         scored = lexical_leg._scored(q, common)
-        await lexical.tie_group(ch, where, scored, bits=0, places=3, copy=True)
+        await lexical.tie_group(ch, where, scored, bits=0, places=3)
         await lexical.keys_tie_group(
             ch,
             where,
@@ -251,7 +254,6 @@ async def test_no_read_reads_a_chunks_vector(ch_client: Any) -> None:
             matched_n=1,
             places=3,
             page_rows=3,
-            copy=True,
         )
         for at in (list(written.uris), None):
             assert await copy_repo.vectors_by_input(
@@ -264,7 +266,13 @@ async def test_no_read_reads_a_chunks_vector(ch_client: Any) -> None:
                 source_uris=at,
             )
         uris = written.uris[:2]
-        page = VectorPage(uris=uris, versions=(VERSION,) * 2, doc_ords=(0, 1), rows=2)
+        page = VectorPage(
+            namespaces=(NAMESPACE,) * 2,
+            uris=uris,
+            versions=(VERSION,) * 2,
+            doc_ords=(0, 1),
+            rows=2,
+        )
         assert await nd_store.section_vectors_page(
             written.org, NAMESPACE, model=written.model, dim=written.dim, page=page, copy=True
         )
@@ -273,18 +281,19 @@ async def test_no_read_reads_a_chunks_vector(ch_client: Any) -> None:
             NAMESPACE,
             model=written.model,
             dim=written.dim,
-            sections=[(uri, 0, "") for uri in uris],
-            versions=dict.fromkeys(uris, VERSION),
+            sections=[(NAMESPACE, uri, 0, "") for uri in uris],
+            versions={(NAMESPACE, uri): VERSION for uri in uris},
             copy=True,
         )
-        assert await index_repo.exact_neighbours(
+        # No build has staged the namespace, so the check finds no neighbour: it is sent
+        # for the columns it reads.
+        await index_repo.staging_exact_neighbours(
             written.org,
             NAMESPACE,
             model=written.model,
             dim=written.dim,
             of=(written.uris[0], 0, VERSION),
             count=3,
-            from_copy=True,
         )
     logged = _logged(ch_client, tag)
     vector_reads = [

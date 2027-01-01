@@ -111,8 +111,8 @@ async def test_the_any_agent_lookup_reads_the_label_scope_the_get_built(
         await asyncio.sleep(0)  # a read: the other lookup starts meanwhile
         return LabelScope(targets=targets)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     monkeypatch.setattr(settings, "ch_pool_maxsize", 64)
     monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
@@ -423,6 +423,7 @@ async def test_readable_version_reads_the_fallback_only_after_a_miss(
         memory_key="k",
         version=3,
         value="v",
+        value_text='"v"',
         status="active",
         requires_review=False,
         source_trace="",

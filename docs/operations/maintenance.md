@@ -48,8 +48,9 @@ before ClickHouse applies it; watch `system.mutations`.
     each table once, as its statement starts, so run it while nothing redacts or erases.
 - **`memory.reindex`** is an operation, not a subcommand: call it with an admin session,
   `loom call memory.reindex --org <org> --namespace <ns> [force:=true] [cursor=<next_cursor>]`
-  ([session commands](../reference/cli.md)). It re-embeds one namespace's memories from
-  their stored values: those with no vector of the configured model (another model's, or
+  ([session commands](../reference/cli.md)). It re-embeds one namespace's memories that
+  the calling session is served from their stored values: those with no vector of the
+  configured model (another model's, or
   a stub still waiting or marked `embed_failed_at` after its attempts ran out), or every
   one with `force:=true`, newest first; then, in key order, the memories and shared copies
   whose vector of that model embeds an excerpt that holds a non-ASCII character as its
@@ -165,15 +166,15 @@ operator step.
 
 ## Backfills and repairs
 
-| Command                          | What it does                                                                                                                                              | Write flag |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| `loom integrity-repair`          | prints the integrity gauges and the rows behind them; re-emits `dim0_with_vector` rows so search sees them (drift and `valid_to` rows are listed only)    | `--apply`  |
-| `loom sensitivity-sweep`         | counts live unlabelled rows the sensitivity detector would label; writing labels them and tombstones a `high` row's embedding rows                        | `--apply`  |
-| `loom reconcile-status`          | re-emits `memory_embeddings` rows whose status diverged from `loom.memory`                                                                                | `--apply`  |
-| `loom demote-activity-narration` | finds extracted facts that narrate tool activity with no durable outcome and demotes or labels them through `memory.apply`; never deletes                 | `--apply`  |
-| `loom namespaces-adopt`          | gives namespaces with live memory and no registry row an owner row                                                                                        | `--apply`  |
-| `loom namespaces-gc`             | finds idle benchmark namespaces by prefix (or runs one `namespace_gc` pass with `--worker-pass`); submits their erasure                                   | `--erase`  |
-| `loom audit-namespace`           | reports how a namespace is used (exact-key reads vs searches, oversized or double-encoded values, version churn); read-only; exit 1 on a critical finding | read-only  |
+| Command                          | What it does                                                                                                                                                                                               | Write flag |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `loom integrity-repair`          | prints the integrity gauges and the rows behind them; re-emits `dim0_with_vector` rows so search sees them (drift and `valid_to` rows, and links that end at a deleted or expired memory, are listed only) | `--apply`  |
+| `loom sensitivity-sweep`         | counts live unlabelled rows the sensitivity detector would label; writing labels them and tombstones a `high` row's embedding rows                                                                         | `--apply`  |
+| `loom reconcile-status`          | re-emits `memory_embeddings` rows whose status diverged from `loom.memory`                                                                                                                                 | `--apply`  |
+| `loom demote-activity-narration` | finds extracted facts that narrate tool activity with no durable outcome and demotes or labels them through `memory.apply`; never deletes                                                                  | `--apply`  |
+| `loom namespaces-adopt`          | gives namespaces with live memory and no registry row an owner row                                                                                                                                         | `--apply`  |
+| `loom namespaces-gc`             | finds idle benchmark namespaces by prefix (or runs one `namespace_gc` pass with `--worker-pass`); submits their erasure                                                                                    | `--erase`  |
+| `loom audit-namespace`           | reports how a namespace is used (exact-key reads vs searches, oversized or double-encoded values, version churn); read-only; exit 1 when it is not healthy                                                 | read-only  |
 
 The integrity gauges these repairs answer are listed in
 [monitoring](./monitoring.md#integrity-invariants). Reworking a namespace whose rows
@@ -197,9 +198,11 @@ was seen; `SELECT * FROM loom.memory_drops WHERE namespace = '…' ORDER BY ts D
 shows the items (`item` holds a key or field name, never used as a metric label).
 Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
 `extract.scope`, `write`, `entity.extract`, `consolidate.merge`, `records.field`,
-`chunk.split`, `restates.mark` (restatements of a replaced value left unflagged after the
-write answered), `set.verdict` (a new key's step after its answer that failed,
-`step_failed`, or was cancelled at shutdown, `cancelled`) and `conflict.deferred`.
+`chunk.split`, `restates.mark` (restatements of a replaced value left unflagged: a probe
+read that failed, `read_failed`, or a flag not written after the write answered),
+`set.verdict` (a `memory.set`'s step after its answer that failed, `step_failed`, was
+cancelled at shutdown, `cancelled`, or whose every insert of its document was dropped,
+`document_dropped`) and `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's
@@ -224,7 +227,8 @@ every listed namespace, its restorable memories and graph history included.
 
 The saga checkpoints each step in `loom.erasure_requests` (`ReplacingMergeTree`, rows read
 for 89 days, dropped at 90). After its steps it runs a residue census over every table the
-read paths touch; any row still in scope fails the saga, and the final row carries
+read paths touch; any row it counts fails the saga (in some of the tables reads keep adding
+to, it counts only up to the request's second), and the final row carries
 `residue_count`, `residue`, `verified_at` and `census`. A backend that cannot confirm
 deletion fails the saga closed; the `erasure_recovery` worker retries it idempotently until
 `max_attempts`, then leaves it `failed`. Every saga deletes the rows in scope, a tombstoned
@@ -261,23 +265,26 @@ erasure's `namespaces.forget_optout_adder` and a namespace erasure's
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose
 census ran at or after that time instead of the failed ones (UTC unless the timestamp
 names an offset): after a rollout, the erasures the previous build ran, and any erasure
-whose census a read receipt landed after. The command selects an erasure by the time of
-its census, which precedes its completion. To reach the erasures completed since a
-moment, pass a time well before it: an earlier time only re-verifies more erasures,
-oldest first. For those it counts, and with `--resume`
+whose census a read receipt or citation credit landed after. The command selects an
+erasure by the time of its census, which precedes its completion. To reach the erasures
+completed since a moment, pass a time well before it: an earlier time only re-verifies
+more erasures, oldest first. For those it counts, and with `--resume`
 deletes, these in the saga's scope: the orphan row links (rows of
-`entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no live
-row and no row written since the saga's census), the read receipts that landed after the
-census: a namespace's stamped before the second its census finished in, a user's stamped
-up to the second the erasure was recorded in
-([read receipts](../architecture/read-receipts.md#erasure)), and the
+`entity_triple_rows`, `entity_edge_rows`, `entity_type_rows`, `memory_event_refs` and
+`memory_folds` whose memory has no live row and no row written since the saga's census),
+the read receipts and citation credits
+that landed after the census: a namespace's stamped before the second its census finished
+in, a user's stamped up to the second the erasure was recorded in
+([read receipts](../architecture/read-receipts.md#erasure),
+[citation credits](../architecture/read-receipts.md#citation-credits)), and the
 rows of the history of shared copies (`loom.shared_versions`) stamped before the second
 the census finished in, which an erasure run by a build without the table left: a
 namespace's rows, or the rows of the copies promoted from a user's memories. The
-receipts leave through the saga's `read_receipts.delete` step and the history rows
-through its `shared_versions.delete` step, each bounded to that time; no other step
-runs again, so data written after the erasure stays, even once `memory.delete` has
-tombstoned it. For a user saga it also counts the documents of other writers that name
+receipts leave through the saga's `read_receipts.delete` step, the credits through its
+`citation_credits.delete` step and the history rows through its `shared_versions.delete`
+step, each bounded to that time; no other step runs again, so data written after the
+erasure stays, even once `memory.delete` has tombstoned it. For a user saga it also
+counts the documents of other writers that name
 the user as their publisher, protector or hidden-passage reviewer with a name set before
 the census: ClickHouse's versions, but those of the held documents its rewrite with
 `--resume` leaves out, and, under the Postgres authority, the heads and owed rows, but
@@ -302,18 +309,18 @@ written before it: such an erasure may have left them computed from erased vecto
 With `--resume` each is re-centred from the rows left, one namespace at a time under
 its clusters lease and beside the documents a legal hold covers, and those rows are deleted
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
-A user saga's receipt count reads every receipt of the org under the DDL deadline
-(`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when it finds rows, the
-step's delete and a recount read them again: `--org` and `--id` narrow a run. A user
+A user saga's receipt and credit counts each read every row of the org under the DDL
+deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when one finds rows,
+its step's delete and a recount read them again: `--org` and `--id` narrow a run. A user
 saga whose directory cannot be read is reported and skipped, and the run exits 1. With
 `--completed-since`, a count that exceeds its deadline, or a delete still running after
 `LOOM_ERASURE_MUTATION_WAIT_S` (`MutationStillRunning`), ends the run with that error at
 that saga: sagas are taken oldest request first, and those after it are not checked. Run
-the command again: it finds a receipt delete that is still running and waits for it.
-When a user saga's receipt count timed out, set a higher `LOOM_CH_TIMEOUT_DDL_S` for the
-command. `--org` and `--id`, with ids read from `loom.erasure_requests`, reach the other
-sagas. If a saga cannot be recovered, issue the same `erasure.request` again; the
-operation is idempotent.
+the command again: it finds a receipt or credit delete that is still running and waits
+for it. When a user saga's receipt or credit count timed out, set a higher
+`LOOM_CH_TIMEOUT_DDL_S` for the command. `--org` and `--id`, with ids read from
+`loom.erasure_requests`, reach the other sagas. If a saga cannot be recovered, issue the
+same `erasure.request` again; the operation is idempotent.
 
 While a [`loom authority migrate`](../architecture/authority-migration.md) pre-copy exists,
 `--completed-since` with `--resume` also takes each completed user saga's namespaces out of
@@ -356,8 +363,8 @@ the tables the census counts, the rows of the scope stamped (`tombstoned_at`, a 
 they find them, limited to those stamps. A row written since, served or stamped later,
 stays, so a scope used again after its erasure is cleaned too. Postgres needs nothing, as
 its steps always deleted, but for a user's name on the heads and owed rows of other
-writers' documents, which `--completed-since` counts and rewrites. The orphan links and
-late read receipts are `--completed-since`'s too.
+writers' documents, which `--completed-since` counts and rewrites. The orphan links,
+late read receipts and late citation credits are `--completed-since`'s too.
 The ledger keeps a saga for 90 days, so an erasure older than that is not found.
 
 ### ClickStack erasure index
@@ -626,12 +633,14 @@ read of the table.
 ### Moving `chunks` off the codec
 
 A fresh install creates `chunks.embedding` plain: it holds the vectors of access
-mirrors' and derived shadows' chunks alone, every other document chunk's vector being in
-`chunk_ivf`. An install whose `chunks.embedding` was created with the Quantized codec
-keeps it coded, and a coded column cannot store an empty array: each chunk write keeps a
-placeholder as wide as a vector there, and the `chunk_vector_clear` worker empties
-nothing. Rebuild the column plain in a maintenance window, after the upgrade that
-applied migration 441:
+mirrors' and derived shadows' chunks alone, every other document chunk's vector of the
+copy's width, of a
+[model the copies are for](../architecture/clickhouse.md#the-coded-copy-of-document-vectors),
+being in `chunk_ivf`. An install whose `chunks.embedding` was created with the Quantized
+codec keeps it coded, and a coded column cannot store an empty array: each chunk write
+keeps a placeholder as wide as a vector there, and the `chunk_vector_clear` worker
+empties nothing. Rebuild the column plain in a maintenance window, after the upgrade
+that applied migration 441:
 
 ```bash
 uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --dry-run

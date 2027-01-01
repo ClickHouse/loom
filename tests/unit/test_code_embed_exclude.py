@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import denylist as dl
-from server.code.app.index import ingest
+from server.code.app.index import gitrepo, ingest
 from server.code.domain.extract import lang_reference as lr
 from server.code.domain.index import repos
 from server.settings import settings
@@ -37,6 +37,9 @@ class _Repo:
         self.inserts.append((table, rows))
 
     async def name_candidates(self, *_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    async def file_rows_for_paths(self, *_: Any, **__: Any) -> dict[str, Any]:
         return {}
 
     def __getattr__(self, name: str) -> Any:
@@ -192,7 +195,7 @@ def test_the_round_prefetch_is_not_given_an_embed_excluded_file(
         async def __aexit__(self, *exc: object) -> None:
             return None
 
-    reads = _Reads(hits=0, misses=0, prefetch=nothing, flush=nothing)
+    reads = _Reads(hits=0, misses=0, prefetch=nothing, flush=nothing, check_landed=lambda: None)
     monkeypatch.setattr(settings, "code_ingest_round_files", 10)
     monkeypatch.setattr(round_reads, "RoundReads", lambda *_: reads)
     monkeypatch.setattr(pass_commit, "_prefetch_round_models", prefetch_models)
@@ -212,7 +215,7 @@ def test_the_round_prefetch_is_not_given_an_embed_excluded_file(
             embed_reuse_from="",
             denylist=RULES,
             result=CodeIngestResult(),
-            gitrepo=SimpleNamespace(show_file=show_file),
+            gitrepo=SimpleNamespace(show_file=show_file, is_ancestor=gitrepo.is_ancestor),
             ingest_file=nothing,
             tombstone_file=nothing,
         )

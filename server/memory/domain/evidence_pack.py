@@ -11,6 +11,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
+from server.knowledge.domain.catalog_card import first_sentence
+from server.knowledge.domain.snippet import SNIPPET_MIN
 from server.memory.domain import code_change, served_label, session_change
 from server.memory.domain.context_layout import (
     DISPUTE_READ,
@@ -21,6 +23,8 @@ from server.memory.domain.context_layout import (
     unshown_note,
 )
 from server.memory.domain.cut_mark import cut_mark
+from server.memory.domain.excerpt import query_snippet
+from server.memory.domain.recall import query_tokens
 from server.memory.domain.use_guidance import UseGuidance
 
 
@@ -48,7 +52,9 @@ class EvidenceItem:
     # writer of its own (knowledge, conversations cite their source instead) and for a
     # memory the caller wrote.
     author: str = ""
-    # The keys a digest compressed, so a summary says what it derives from.
+    # The keys of the memories the hit quotes: those a digest compressed, the one an
+    # observation repeats, those an aggregate's printed facts and a sum's unit were read
+    # from.
     derived_from: tuple[str, ...] = ()
     # The state of a memory that names code, as `<state>@<commit>` when a commit put it
     # there (`code_change.label`); "" for one that names none. The line shows it as
@@ -58,6 +64,8 @@ class EvidenceItem:
     # A line the list skips when it does not fit, instead of ending there: a long note
     # (a session hint) that would otherwise cut every shorter line ranked after it.
     skip_if_unfit: bool = False
+    # Never shorten this line to a query snippet or overflow pointer.
+    whole: bool = False
     # The served kind state of the row the item prints (`models_kinds.KindState`), which
     # the answer's use guidance carries; None for a row of no kind. Never printed.
     kind_state: Any = None
@@ -114,6 +122,8 @@ class EvidenceItem:
     # meeting's words and keeps no class (`check_flags.check_lines`). The pack fences the
     # section that prints it (`context_layout.fence_section`). Never printed.
     copied: bool = False
+    # A relocation or dispute note belongs with the text. Never print one alone.
+    text_lead: str = ""
 
 
 @dataclass(frozen=True)
@@ -171,7 +181,7 @@ def _line(item: EvidenceItem) -> str:
     source = "" if item.source == "fact" else f" source={item.source}"
     labels = f"{source}{item.author}{_derived(item)}{date}{item.discussion_labels}{marker}{code}"
     rest = cut_mark(item.rest_call) if item.rest_call else ""
-    lead = served_label.lead(item.served_label) + item.names_lead
+    lead = served_label.lead(item.served_label) + item.names_lead + item.text_lead
     body = f"- [{label_part(item.citation)}{labels}] {lead}{item.text}{rest}"
     return one_item("\n".join([body, *item.after]))
 
@@ -226,8 +236,56 @@ def _shares(needs: list[int], room: int) -> list[int]:
     return shares
 
 
+def _snippet_shares(
+    items: list[EvidenceItem], calls: list[str], needs: list[int], room: int
+) -> list[int]:
+    """Reserve room for citations, read calls and a short match in rank order.
+
+    Splitting the space evenly first can leave every line too short for its label.
+    Share what remains among the lines that fit.
+    """
+    reserved = [0] * len(items)
+    available = room
+    for i, (item, call) in enumerate(zip(items, calls, strict=True)):
+        if item.whole:
+            if needs[i] <= room:
+                reserved[i] = needs[i]
+                room -= needs[i]
+            continue
+        # A relocation note comes out of this hit's share, as when it was
+        # part of the excerpt. It must not shrink an earlier hit's share.
+        label = replace(item, text="", text_lead="")
+        marked = replace(label, rest_call=item.rest_call or call)
+        minimum = min(needs[i], _stored(_line(marked)) + SNIPPET_MIN)
+        if minimum <= room or (room == available and _stored(_line(label)) + 3 <= room):
+            reserved[i] = min(minimum, room)
+            room -= reserved[i]
+    extra = [need - used if used else 0 for need, used in zip(needs, reserved, strict=True)]
+    return [used + more for used, more in zip(reserved, _shares(extra, room), strict=True)]
+
+
+def _fit_snippet(item: EvidenceItem, call: str, terms: list[str], share: int) -> EvidenceItem:
+    """Fit a matching window with its existing read call, adding one when there is room."""
+    for rest in dict.fromkeys([item.rest_call or call, item.rest_call]):
+        bare = cut_mark("") if call and not rest else ""
+        line = replace(item, text=bare, rest_call=rest)
+        chars = share - _stored(_line(line))
+        # A call added by the section can give its place to a bare cut mark.
+        if rest and not item.rest_call and chars < min(SNIPPET_MIN, len(item.text)):
+            continue
+        while chars > 2:
+            line = replace(line, text=query_snippet(item.text, terms, chars) + bare)
+            over = _stored(_line(line)) - share
+            if over <= 0:
+                return line
+            # Escaping can cost more than the entire raw window. Try a smaller
+            # window before giving up the line.
+            chars -= min(over, chars // 2)
+    return replace(item, text="")
+
+
 def cut_to_fit(
-    items: list[EvidenceItem], calls: list[str], *, char_budget: int
+    items: list[EvidenceItem], calls: list[str], *, char_budget: int, query: str = ""
 ) -> list[EvidenceItem]:
     """`items` as `pack_evidence` prints a line for each of them inside `char_budget`.
     A line is measured as its section stores it (`_stored`), as `pack_evidence` fits it.
@@ -237,7 +295,9 @@ def cut_to_fit(
     is "" or its mark leaves the share no text: the label names the record. A line inside
     its share gains no mark. An item whose share holds no text beside its label and the
     bare mark has an empty text, which `pack_evidence` leaves out. What a line says of a
-    replaced decision (`names_lead`) takes no room, so its text is cut where it is without."""
+    replaced decision (`names_lead`) takes no room, so its text is cut where it is without.
+    With a query, fit a matching snippet in the share."""
+    terms = query_tokens(query)
     leads = [item.names_lead for item in items]
     # A line break that ends a line prints nothing (`one_item`), so the texts are
     # measured without the space they end with.
@@ -247,9 +307,15 @@ def cut_to_fit(
     # Each opening sentence and each line but the last ends with the newline that joins it.
     room = char_budget - sum(len(sentence) + 1 for sentence in said) - max(0, len(items) - 1)
     fitted: list[EvidenceItem] = []
-    for item, call, need, share in zip(items, calls, needs, _shares(needs, room), strict=True):
+    shares = _snippet_shares(items, calls, needs, room) if query else _shares(needs, room)
+    for item, call, need, share in zip(items, calls, needs, shares, strict=True):
         if need <= share:
             fitted.append(item)
+            continue
+        if query:
+            fitted.append(
+                replace(item, text="") if item.whole else _fit_snippet(item, call, terms, share)
+            )
             continue
         for rest_call in dict.fromkeys([item.rest_call or call, ""]):
             marked = replace(item, rest_call=rest_call)
@@ -327,6 +393,14 @@ def _unshown(kept: list[EvidenceItem], printed: set[str]) -> list[bool]:
     return owed
 
 
+def _pointer(item: EvidenceItem) -> str:
+    """Keep the citation and labels, shortening only the text of the line."""
+    brief = first_sentence(item.text, 120)
+    if len(brief) < len(item.text.strip()) and not item.rest_call:
+        brief = brief.removesuffix("…") + cut_mark("")
+    return _line(replace(item, text=brief))
+
+
 @dataclass
 class _Lines:
     """The lines of one list as they are fitted inside its budget."""
@@ -339,7 +413,7 @@ class _Lines:
     printed: set[str] = field(default_factory=set)
     read_named: bool = False  # a kept line of a following item ends with `DISPUTE_READ`
 
-    def add(self, item: EvidenceItem) -> bool:
+    def add(self, item: EvidenceItem, *, pointer: bool = False) -> bool:
         """Keep the item's line when the list then fits, measured as its section stores
         it (`_stored`): with the sentences it opens with, the room of each
         `DISPUTE_UNSHOWN` it would owe, and the room of `DISPUTE_READ` while it owes
@@ -347,7 +421,10 @@ class _Lines:
         decision (`names_room`). The first following item kept names the read, unless
         its caller rendered its line (`as_given`)."""
         names_read = bool(item.follows) and not item.as_given and not self.read_named
-        line = _line(item) + (DISPUTE_READ if names_read else "")
+        # The receipt belongs to the original item, even when its line is shorter.
+        line = _pointer(item) if pointer else _line(item)
+        if names_read:
+            line += DISPUTE_READ
         said = _opening(
             [*self.served, _state(item)],
             self.changed or bool(item.changed_in),
@@ -384,6 +461,7 @@ def pack_evidence(
     *,
     char_budget: int,
     max_per_group: int = 3,
+    overflow_pointers: bool = False,
 ) -> PackedEvidence:
     """Render a bounded, source-diverse evidence list.
 
@@ -404,7 +482,8 @@ def pack_evidence(
     that does not fit is skipped without ending the list. The first one printed ends
     with `DISPUTE_READ`, unless its caller rendered its line (`EvidenceItem.as_given`)
     and so named that read itself. An ordered item marked `skip_if_unfit` that does not
-    fit is skipped too; any other ends the list. A kept definition that carries its
+    fit is skipped too. Other hits end the list unless `overflow_pointers` lets
+    the remaining hits use a short line with their citation. A kept definition that carries its
     other claims (`EvidenceItem.others`) ends with `DISPUTE_UNSHOWN` when one of them is
     not printed or its dispute object is incomplete, and the first such line names the
     read before the note when no following item was printed. The room of the note and
@@ -423,7 +502,19 @@ def pack_evidence(
             truncated = True
             if item.skip_if_unfit:
                 continue
-            break
+            if not overflow_pointers:
+                break
+            # Keep warnings and related claims with the evidence they qualify.
+            if (
+                item.whole
+                or item.text_lead
+                or item.others
+                or item.after
+                or item.citation in followers
+            ):
+                continue
+            if not fitted.add(item, pointer=True):
+                continue
         if group not in groups:
             groups.append(group)
         for other in followers.get(item.citation, ()):

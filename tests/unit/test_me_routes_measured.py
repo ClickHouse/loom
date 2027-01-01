@@ -9,12 +9,14 @@ under `/v1/me/` that no route answers gets the request id and the timing
 header, and no row.
 
 The header's store parts (`ch`, `pg`) are sent when the route recorded a caller whose
-token reads the whole namespace, or ran with no token on a server that verifies none.
+token reads the whole namespace, or ran with no token on a server that verifies none, and
+its request is not marked.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +31,7 @@ from server.auth import bearer
 from server.auth.jwt import AuthInfo
 from server.core import ch, request_work
 from server.identity.app import me_callers, me_service_accounts
+from server.observability import events as ledger_events
 from server.observability import ledger
 from server.settings import settings
 from server.transport import http as http_transport
@@ -69,14 +72,23 @@ def events(monkeypatch: pytest.MonkeyPatch) -> list:
     return captured
 
 
+# The call tag the server mints for a request (`request_ids.bind_request`), the third word.
+_CALL_TAG = re.compile(r" [0-9a-f]{32}(?= |$)")
+
+
+def _shape(tag: str) -> str:
+    """`tag` with its call tag as `<call>`."""
+    return _CALL_TAG.sub(" <call>", tag)
+
+
 @pytest.fixture
 def tags(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Every query tag bound, in order."""
+    """Every query tag bound, in order, its call tag as `<call>` (`_shape`)."""
     bound: list[str] = []
     bind = ch.set_query_tag
 
     def spy(tag: str) -> None:
-        bound.append(tag)
+        bound.append(_shape(tag))
         bind(tag)
 
     monkeypatch.setattr(ch, "set_query_tag", spy)
@@ -128,6 +140,13 @@ def _me_router() -> APIRouter:
         request_work.note_ch_summary(dict(_SUMMARY))
         return {"subject": subject, "org": org}
 
+    @router.get("/v1/me/marked")
+    async def marked(request: Request) -> dict[str, str]:
+        subject, org = await me_callers.require_authed_caller(request)
+        request_work.note_ch_summary(dict(_SUMMARY))
+        request_work.mark_mirrored()
+        return {"subject": subject, "org": org}
+
     @router.get("/v1/me/unrecorded")
     async def unrecorded() -> dict[str, str]:
         request_work.note_ch_summary(dict(_SUMMARY))
@@ -169,9 +188,11 @@ def test_a_me_route_answers_with_timing_and_one_ledger_row(
     assert ev.operation == "me.ping" and ev.request_id == "rid-1" and ev.success is True
     assert ev.org == "acme" and ev.user_id == "sa:claude-abc" and ev.subject == "sa:claude-abc"
     assert ev.namespace == "-" and ev.agent == "-" and ev.kind == "request"
-    # The handler's statements carry the route's operation and the request id.
-    assert r.json() == {"tag": "me.ping rid-1"}
-    assert tags == ["me rid-1", "me.ping rid-1"]
+    # The handler's statements carry the route's operation, the request id and the call tag
+    # the row records.
+    assert r.json() == {"tag": f"me.ping rid-1 {ev.call_tag}"}
+    assert re.fullmatch("[0-9a-f]{32}", ev.call_tag)
+    assert tags == ["me rid-1 <call>", "me.ping rid-1 <call>"]
 
 
 def test_a_refused_me_route_is_a_failed_row_and_other_paths_pass_through(
@@ -200,7 +221,7 @@ def test_a_route_whose_handler_raises_files_one_failed_row_under_the_route(
     assert ev.operation == "me.crash" and ev.request_id == "rid-1"
     assert ev.success is False and ev.error_code == "HTTP_500"
     assert ev.org == "acme" and ev.user_id == "sa:claude-abc" and ev.subject == "sa:claude-abc"
-    assert tags == ["me rid-1", "me.crash rid-1"]
+    assert tags == ["me rid-1 <call>", "me.crash rid-1 <call>"]
     # An error the app's handlers answer is one row too.
     events.clear()
     assert client.get("/v1/me/boom").status_code == 401
@@ -300,6 +321,33 @@ def test_a_me_route_leaves_the_store_figures_out_for_a_narrowed_token(
     assert ev.args["out_ch_statements"] == "1" and ev.args["out_ch_read_bytes"] == "2400000"
 
 
+def test_a_marked_me_route_leaves_the_store_figures_out_for_a_whole_namespace_token(
+    app: FastAPI, events: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A route that marked its request gets `app` alone, for a token that reads the whole
+    namespace too: the layer stamps the header from the bag its route marked. The event
+    the tail hands the row's writer keeps the figure."""
+    written: list = []
+
+    async def write(event: Any) -> None:
+        written.append(event)
+
+    async def verified(authorization: str | None, **_: Any) -> AuthInfo | None:
+        return _WHOLE if authorization else None
+
+    monkeypatch.setattr(ledger_events, "write_marked_request_event", write)
+    monkeypatch.setattr(bearer, "verify_bearer_header", verified)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    r = TestClient(app).get("/v1/me/marked", headers={"Authorization": "Bearer t"})
+    assert r.status_code == 200, r.text
+    timing = r.headers["Server-Timing"]
+    assert timing.startswith("app;dur=")
+    assert "ch;" not in timing and "pg;" not in timing, timing
+    (ev,) = written
+    assert events == []
+    assert ev.args["out_ch_statements"] == "1" and ev.args["out_ch_read_bytes"] == "2400000"
+
+
 def test_a_method_the_route_does_not_take_is_a_failed_row_under_the_route(
     app: FastAPI, events: list, tags: list[str]
 ) -> None:
@@ -308,7 +356,7 @@ def test_a_method_the_route_does_not_take_is_a_failed_row_under_the_route(
     assert r.headers["X-Request-Id"] == "rid-1" and "Server-Timing" in r.headers
     (ev,) = events
     assert ev.operation == "me.ping" and ev.error_code == "HTTP_405" and ev.org == "-"
-    assert tags == ["me rid-1"]
+    assert tags == ["me rid-1 <call>"]
 
 
 def test_a_request_id_that_is_not_a_token_is_replaced_on_the_response_and_the_row(
@@ -330,8 +378,8 @@ def test_a_route_with_a_path_parameter_is_named_by_its_template(
     assert r.status_code == 200
     (ev,) = events
     assert ev.operation == "me.things.{thing_id}" and ev.success is True
-    assert r.json() == {"tag": "me.things.{thing_id} rid-1"}
-    assert tags == ["me rid-1", "me.things.{thing_id} rid-1"]
+    assert r.json() == {"tag": f"me.things.{{thing_id}} rid-1 {ev.call_tag}"}
+    assert tags == ["me rid-1 <call>", "me.things.{thing_id} rid-1 <call>"]
 
 
 @pytest.mark.parametrize(
@@ -349,13 +397,13 @@ def test_a_request_no_route_answers_keeps_its_headers_and_files_no_row(
     app: FastAPI, events: list, tags: list[str], path: str, status: int
 ) -> None:
     """The answer carries the request id and the timing header; the ledger gets no
-    row, and the one tag bound is `me` and the request id."""
+    row, and the one tag bound is `me`, the request id and the call tag."""
     r = TestClient(app, follow_redirects=False).get(path, headers={"X-Request-Id": "rid-1"})
     assert r.status_code == status
     assert r.headers["X-Request-Id"] == "rid-1"
     assert r.headers["Server-Timing"].startswith("app;dur=")
     assert events == []
-    assert tags == ["me rid-1"]
+    assert tags == ["me rid-1 <call>"]
 
 
 def test_a_request_answered_before_its_route_runs_files_no_row(
@@ -368,7 +416,7 @@ def test_a_request_answered_before_its_route_runs_files_no_row(
     assert r.headers["X-Request-Id"] == "rid-1"
     assert r.headers["Server-Timing"].startswith("app;dur=")
     assert events == []
-    assert tags == ["me rid-1"]
+    assert tags == ["me rid-1 <call>"]
 
 
 @pytest.mark.parametrize(
@@ -390,7 +438,7 @@ def test_a_route_files_its_row_whatever_the_host_header_holds(
     assert r.headers["Server-Timing"].startswith("app;dur=")
     (ev,) = events
     assert ev.operation == "me.ping" and ev.request_id == "rid-1"
-    assert tags == ["me rid-1", "me.ping rid-1"]
+    assert tags == ["me rid-1 <call>", "me.ping rid-1 <call>"]
 
 
 def test_a_path_the_router_reads_outside_the_caller_api_passes_through(
@@ -450,8 +498,8 @@ def test_every_caller_api_route_of_the_server_files_its_own_operation(
         assert r.headers["X-Request-Id"] == "rid-9"
         (ev,) = events
         assert ev.operation == operation and ev.error_code == "HTTP_401" and ev.org == "-"
-        assert tags[0] == "me rid-9", operation
-        assert f"{operation} rid-9" in tags[1:], operation
+        assert tags[0] == "me rid-9 <call>", operation
+        assert f"{operation} rid-9 <call>" in tags[1:], operation
 
 
 @pytest.mark.skipif(os.environ.get("LOOM_SKIP_APP_IMPORT") == "1", reason="app import disabled")
@@ -481,7 +529,7 @@ def test_the_server_files_no_row_for_a_refusal_before_routing_and_one_for_a_meth
     assert r.status_code == 403 and r.json()["detail"]["code"] == "CROSS_SITE_REQUEST"
     assert r.headers["X-Request-Id"] == "rid-9" and "Server-Timing" in r.headers
     assert events == []
-    assert tags[0] == "me rid-9" and not any(tag.startswith("me.") for tag in tags)
+    assert tags[0] == "me rid-9 <call>" and not any(tag.startswith("me.") for tag in tags)
 
     tags.clear()
     r = client.head("/v1/me/service_accounts", headers={"X-Request-Id": "rid-9"})
@@ -490,4 +538,4 @@ def test_the_server_files_no_row_for_a_refusal_before_routing_and_one_for_a_meth
     (ev,) = events
     assert ev.operation == "me.service_accounts" and ev.error_code == "HTTP_405"
     assert ev.org == "-" and ev.user_id == "-"
-    assert tags[0] == "me rid-9" and not any(tag.startswith("me.") for tag in tags)
+    assert tags[0] == "me rid-9 <call>" and not any(tag.startswith("me.") for tag in tags)

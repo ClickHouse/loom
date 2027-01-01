@@ -3,16 +3,23 @@ authority, ClickHouse migration 175): org.create writes the org's `loom.org_dire
 a redeem spends its claim once under the org's lease and makes the owner's account and
 `loom.org_admins` row, sign-in reads that row, a reissue makes the claimed org claimable
 again, a sign-up refuses a name already in use (a table the first attach scans holds it),
-and removing an org admin ends only that org's org_admin tokens of the subject. Needs
-LOOM_CH_HOST."""
+removing an org admin ends only that org's org_admin tokens of the subject, an absorb
+counts an org that holds only the row a start gave it as new here, deleting that row once it
+claims the org, a create that names an owner address keeps it and mails a claim bound to it,
+under a test mailer, and an org in use with no row has no owner address while a name in no
+use answers 404. Needs LOOM_CH_HOST."""
 
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
 import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -30,9 +37,9 @@ from server.auth import (
 )
 from server.auth.jwt import TokenError, mint_token, verify_token
 from server.auth.passwords import hash_password_off_loop
-from server.core import ch_names, org_admins
+from server.core import ch_names, org_admins, rmt_carry
 from server.core.ch import get_client
-from server.core.errors import OrgExistsError
+from server.core.errors import AuthInsufficientError, NotFoundError, OrgExistsError
 from server.core.principals import USER, end_user_revocation_subject
 from server.identity.api.models_org import (
     OrgCreateInput,
@@ -40,9 +47,12 @@ from server.identity.api.models_org import (
     OrgListInput,
     OrgUpdateInput,
 )
-from server.identity.app import account_admin
+from server.identity.api.models_org_admins import OrgAdminChangeInput
+from server.identity.api.models_org_owner import OrgOwnerGetInput
+from server.identity.app import account_admin, mail, org_admin_changes, org_owner
 from server.identity.app import orgs as handlers
 from server.identity.store import namespace_census
+from server.identity.store import namespaces as namespaces_repo
 from server.operations.base import Role
 from server.settings import settings
 from tests.integration._resources import unique_org
@@ -51,6 +61,7 @@ from tests.unit.principals import acting_as, principal
 pytestmark = pytest.mark.asyncio
 
 ADMIN = principal(Role.PLATFORM_ADMIN)
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture(autouse=True)
@@ -100,6 +111,56 @@ async def test_a_create_writes_its_row_and_its_replay_answers_the_same_claim() -
     assert org in [o.name for o in listed.orgs]
 
 
+async def test_a_create_naming_an_owner_mails_a_claim_whose_redeem_makes_the_owner_org_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[dict[str, Any]] = []
+
+    async def send(to: str, **letter: Any) -> bool:
+        sent.append({"to": to, **letter})
+        return True
+
+    monkeypatch.setattr(mail, "can_send", lambda: True)
+    monkeypatch.setattr(mail, "send_owner_claim", send)
+    org = unique_org("mailed")
+    with acting_as(ADMIN):
+        made = await handlers.handle_create(
+            OrgCreateInput(name=org, owner_email=" Owner@Example.test")
+        )
+    assert made.owner_claim == ""
+    [letter] = sent
+    assert (letter["to"], letter["org"]) == ("owner@example.test", org)
+    assert letter["url"] == made.claim_url
+    assert (await local_orgs.get(org))["owner_email"] == "owner@example.test"
+    found = await local_orgs.claimable(org)
+    assert found is not None and not found.admits(letter["claim"])
+    assert found.bound_email(letter["claim"], "OWNER@example.test") == "OWNER@example.test"
+    password_hash = await hash_password_off_loop("a long enough password")
+    page = await org_claims._redeem_new_account(
+        found, letter["claim"], "owner@example.test", "owner", "owner@example.test", password_hash
+    )
+    assert page.status_code == 200
+    assert await org_admins.admins(org) == {"owner"}
+    assert await namespaces_repo.holds_account(org, "owner")
+    # Nothing is written for the platform admin who created the org.
+    assert not await namespaces_repo.holds_account(org, ADMIN.subject)
+    spent = await local_orgs.claimable(org)
+    assert spent is None or not spent.admits(letter["claim"], "owner@example.test")
+    assert (await local_orgs.get(org))["owner_email"] == "owner@example.test"
+
+
+async def test_the_owner_address_of_an_org_in_use_with_no_row_is_none_and_of_no_org_404() -> None:
+    org = unique_org("norow")
+    await self_signup.provision_account(
+        org=org, namespace="ann", subject="ann", contact_email="ann@example.test"
+    )
+    with acting_as(ADMIN):
+        got = await org_owner.handle_get(OrgOwnerGetInput(org=org))
+        assert got.owner_email == ""
+        with pytest.raises(NotFoundError):
+            await org_owner.handle_get(OrgOwnerGetInput(org=unique_org("typo")))
+
+
 async def test_two_redeems_of_one_claim_make_one_org_admin_who_signs_in_as_one() -> None:
     org = unique_org("redeem")
     made = await _created(org)
@@ -111,7 +172,7 @@ async def test_two_redeems_of_one_claim_make_one_org_admin_who_signs_in_as_one()
     loser = "bob" if winner == "ann" else "ann"
     assert await org_admins.is_admin(org, winner)
     assert not await org_admins.is_admin(org, loser)
-    _, _, _, roles = await login._with_restricted_grants((winner, org, [winner], ["writer"]))
+    _, _, _, roles = await login._with_org_admin((winner, org, [winner], ["writer"]))
     assert roles == ["org_admin"]
     with acting_as(ADMIN):
         got = await handlers.handle_get(OrgGetInput(name=org))
@@ -135,6 +196,7 @@ async def test_removing_an_org_admin_ends_only_that_orgs_org_admin_tokens() -> N
     signed_in = mint_token("john", org, ["john"], ["org_admin"], issued_at=before)
     elsewhere = mint_token("john", other, ["john"], ["org_admin"], issued_at=before)
     as_writer = mint_token("john", org, ["john"], ["writer"], issued_at=before)
+    await org_admins.grant(org, "cat")  # so john is not the org's last org admin
     with acting_as(ADMIN):
         await handlers.handle_update(OrgUpdateInput(name=org, version=2, remove_org_admin="john"))
     assert not await org_admins.is_admin(org, "john")
@@ -147,7 +209,7 @@ async def test_removing_an_org_admin_ends_only_that_orgs_org_admin_tokens() -> N
     await revocation.refresh()
     with pytest.raises(TokenError):
         verify_token(signed_in)
-    _, _, _, roles = await login._with_restricted_grants(("john", org, ["john"], ["writer"]))
+    _, _, _, roles = await login._with_org_admin(("john", org, ["john"], ["writer"]))
     assert roles == ["writer"]
     # The removal is listed under the subject, with its org.
     listed = await revocation.list_active("john")
@@ -167,6 +229,370 @@ async def test_removing_an_org_admin_ends_only_that_orgs_org_admin_tokens() -> N
     assert await revocation.list_active(end_user, orgs=[other]) == []
     listed = await revocation.list_active(end_user, orgs=[org])
     assert [(r["kind"], r["jti"]) for r in listed] == [("revocation", end_user)]
+
+
+def _host(*argv: str, **more: str) -> subprocess.CompletedProcess[str]:
+    """A `loom` command as the installer runs it on the host: on the suite's ClickHouse and
+    signing key, with no router under the ClickHouse authority, and `more` set."""
+    env = {**os.environ, "LOOM_CELL": "", "LOOM_STORAGE_AUTHORITY": "clickhouse", **more}
+    return subprocess.run(
+        [sys.executable, "-m", "server.cli", *argv],
+        env=env,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        timeout=120,
+    )
+
+
+async def _granted_by(ch: Any, org: str) -> list[tuple[str, str]]:
+    rows = await ch.query_all(
+        "SELECT actor, subject FROM loom.audit_log "
+        "WHERE org = {org:String} AND event_type = 'org_admin.granted' ORDER BY ts",
+        params={"org": org},
+    )
+    return [(str(r["actor"]), str(r["subject"])) for r in rows]
+
+
+async def test_a_configured_org_gets_one_row_whose_reissued_claim_makes_the_installer_its_admin(
+    ch: Any,
+) -> None:
+    """The installer's step under ClickHouse alone: two starts write the configured org one
+    row with no claim, and an operations token's reissue answers the claim whose redeem
+    writes the installer's account and org admin row."""
+    org = unique_org("configured")
+    written = await asyncio.gather(local_orgs.configure({org}), local_orgs.configure({org}))
+    assert sorted(written[0] + written[1]) == [org]
+    counted = await ch.query_one(
+        "SELECT count() AS n FROM loom.org_directory WHERE org = {org:String}",
+        params={"org": org},
+    )
+    assert int(counted["n"]) == 1
+    with acting_as(ADMIN):
+        got = await handlers.handle_get(OrgGetInput(name=org))
+    assert (got.origin, got.state, got.version, got.owner_claim_version) == (
+        "config",
+        "active",
+        1,
+        0,
+    )
+    assert got.owner_claim_expires_at is None and got.claimed_at is None
+    found = await local_orgs.claimable(org)
+    assert found is not None and not found.admits("")
+    with acting_as(ADMIN):
+        reissued = await handlers.handle_update(
+            OrgUpdateInput(name=org, version=1, reissue_owner_claim=True)
+        )
+    assert (await _redeem(org, reissued.owner_claim, "inst")).status_code == 200
+    assert await org_admins.is_admin(org, "inst")
+    assert await namespaces_repo.holds_account(org, "inst")
+    _, _, _, roles = await login._with_org_admin(("inst", org, ["inst"], ["writer"]))
+    assert roles == ["org_admin"]
+
+
+@pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
+@pytest.mark.parametrize("origin", ["config", "backfill"])
+async def test_the_host_makes_the_first_admin_of_an_org_people_already_use(
+    ch: Any, origin: str
+) -> None:
+    """Two people hold accounts in an org with no admin: `loom org admin add` makes one of
+    them its org admin, audited in the org, and `loom mint-token --roles org_admin` then
+    mints for that person alone. A configured org has its row from the start; an org in use
+    with none (`backfill`) gets it from the command, so its admin can make the next one."""
+    org = unique_org("shared")
+    if origin == "config":
+        await local_orgs.configure({org})
+    for name in ("ann", "bob"):
+        await self_signup.provision_account(
+            org=org, namespace=name, subject=name, contact_email=f"{name}@example.test"
+        )
+    refused = _host("org", "admin", "add", "--org", org, "--subject", "carol")
+    assert refused.returncode == 2 and "holds no account" in refused.stderr
+    # Refused before any write: an org in use with no row still has none.
+    assert await local_orgs.recorded(org) == (origin == "config")
+    done = _host("org", "admin", "add", "--org", org, "--subject", "ann")
+    assert done.returncode == 0, done.stderr
+    assert await org_admins.is_admin(org, "ann") and not await org_admins.is_admin(org, "bob")
+    _, _, _, roles = await login._with_org_admin(("ann", org, ["ann"], ["writer"]))
+    assert roles == ["org_admin"]
+    [(actor, subject)] = await _granted_by(ch, org)
+    assert actor.startswith("operator:") and '"subject":"ann"' in subject.replace(" ", "")
+    mint = ["mint-token", "--org", org, "--namespaces", "ann", "--roles", "org_admin"]
+    mint += ["--user-token", "--ttl-days", "1"]
+    minted = _host(*mint, "--subject", "ann")
+    assert minted.returncode == 0, minted.stderr
+    assert verify_token(minted.stdout.strip().splitlines()[-1]).has_role(Role.ORG_ADMIN)
+    assert _host(*mint, "--subject", "bob").returncode != 0
+    with acting_as(ADMIN):
+        assert (await handlers.handle_get(OrgGetInput(name=org))).origin == origin
+    ann = principal(
+        Role.ORG_ADMIN, org=org, namespaces=("ann",), subject="ann", service_account=False
+    )
+    with acting_as(ann):
+        added = await org_admin_changes.handle_add(OrgAdminChangeInput(org=org, subject="bob"))
+    assert added.changed and await org_admins.is_admin(org, "bob")
+
+
+@pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
+@pytest.mark.parametrize("origin", ["config", "backfill"])
+async def test_the_hosts_claim_makes_a_first_admin_where_no_account_exists_yet(
+    ch: Any, origin: str
+) -> None:
+    """An org whose code registry wrote a row no account owns, with nobody signed in:
+    `loom org admin add --claim` prints an owner claim, and its redeem writes the person's
+    account and org admin row. A configured org has its row from the start; an org in use
+    with none (`backfill`) gets it from the command."""
+    from server.code.app.index import registry
+
+    org = unique_org("coderows")
+    if origin == "config":
+        await local_orgs.configure({org})
+    await registry.insert_first_row(
+        ch, org=org, namespace="code-app", description="", restricted=False, join_policy="open"
+    )
+    printed = _host("org", "admin", "add", "--org", org, "--claim")
+    assert printed.returncode == 0, printed.stderr
+    claim = printed.stdout.split(f"owner claim of org {org}: ", 1)[1].split("\n", 1)[0]
+    assert (await _redeem(org, claim, "first")).status_code == 200
+    assert await org_admins.is_admin(org, "first")
+    with acting_as(ADMIN):
+        got = await handlers.handle_get(OrgGetInput(name=org))
+    assert (got.origin, got.owner_claim_version, got.version) == (origin, 1, 3)
+    assert got.claimed_at is not None
+    written = await ch.query_all(
+        "SELECT event_type, actor FROM loom.audit_log WHERE org = {org:String} "
+        "AND event_type IN ('org.create', 'org.update') ORDER BY ts",
+        params={"org": org},
+    )
+    actors = [(str(r["event_type"]), str(r["actor"]).split(":", 1)[0]) for r in written]
+    # The start's audit row is the deployment's (org '-'): only the command's are the org's.
+    created = [("org.create", "operator")] if origin == "backfill" else []
+    assert actors[: len(created) + 1] == [*created, ("org.update", "operator")]
+
+
+@pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
+async def test_the_hosts_claim_refuses_an_org_in_no_use(ch: Any) -> None:
+    org = unique_org("typo")
+    printed = _host("org", "admin", "add", "--org", org, "--claim")
+    assert printed.returncode == 2 and "is not in use here" in printed.stderr
+    counted = await ch.query_one(
+        "SELECT count() AS n FROM loom.org_directory WHERE org = {org:String}",
+        params={"org": org},
+    )
+    assert int(counted["n"]) == 0
+
+
+async def test_an_absorb_counts_an_org_that_holds_only_its_start_row_as_new_here(
+    ch_client: Any,
+) -> None:
+    """A start gives each configured org a directory row with no claim, which shows no use
+    of the org, and writes its audit row as the deployment's: an absorb's checks let the org
+    in as new here. An org admin row or a reissued claim is the org's own, and the checks
+    refuse the org."""
+    from server.cli import consolidate_ch as cc
+    from server.cli import instance_absorb as ia
+
+    with_admin, reissued = unique_org("started"), unique_org("started")
+    await local_orgs.configure({with_admin, reissued})
+    for org in (with_admin, reissued):
+        assert cc.held_rows(ch_client, "loom", [org]) == {"org_directory": {org: 1}}
+        assert cc.held_rows(ch_client, "loom", [org], but_started=True) == {}
+    assert cc.held_orgs(ch_client, "loom", [with_admin, reissued]) == {}
+    ia._target_checks(ch_client, "loom", None, [with_admin, reissued])
+    await org_admins.grant(with_admin, "ann")
+    with pytest.raises(ia.AbsorbRefused, match=rf"holds rows of {with_admin} \(.*org_admins 1"):
+        ia._target_checks(ch_client, "loom", None, [with_admin])
+    with acting_as(ADMIN):
+        await handlers.handle_update(
+            OrgUpdateInput(name=reissued, version=1, reissue_owner_claim=True)
+        )
+    with pytest.raises(ia.AbsorbRefused, match=f"this deployment already holds {reissued}:"):
+        ia._target_checks(ch_client, "loom", None, [reissued])
+
+
+async def _drop_started(ch_client: Any, orgs: list[str]) -> list[str]:
+    """The pass's step under the orgs' leases (`instance_absorb._drop_started`), from a
+    pass's thread, on this loop as the run holding the absorb's lease."""
+    from server.cli import instance_absorb as ia
+
+    runner = (asyncio.get_running_loop(), None)
+    return await asyncio.to_thread(ia._drop_started, runner, ch_client, "loom", orgs)
+
+
+@pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
+async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_changes_it(
+    ch: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass deletes the start's directory row under the org's lease once its claim
+    names the org and its checks passed (`instance_absorb._drop_started`). Until the absorb
+    lands, the host's command in both forms, org.update, org.admin.add, a reissue, a start
+    and an admin grant find no row or the claim and refuse or write nothing, so the landing
+    replaces nothing done here meanwhile. The
+    start's audit row, the deployment's, stays. Once the absorb no longer claims the org,
+    the run that let it go gives it the start's row back
+    (`instance_absorb.give_rows_back`)."""
+    from server import boot
+    from server.cli import consolidate_ch as cc
+    from server.cli import instance_absorb as ia
+    from server.core import cell
+
+    org = unique_org("claimed")
+    key = f"absorb:d2:{org}"
+    # The org is the one this deployment's configuration names.
+    for name in ("oidc_jit_org", "code_org"):
+        monkeypatch.setattr(settings, name, "")
+    monkeypatch.setattr(settings, "self_signup_org", org)
+    monkeypatch.setattr(boot, "operator_orgs", set)
+    monkeypatch.setattr(cell, "_operator_orgs", None)
+    await local_orgs.configure({org})
+    ia._target_checks(ch_client, "loom", None, [org])
+    cc.claim_orgs(ch_client, "loom", key, [org])
+    try:
+        assert await _drop_started(ch_client, [org]) == [org]
+        assert cc.drop_started(ch_client, "loom", [org]) == []
+        # An account a sign-up wrote meanwhile, so `--subject` reaches the org's row.
+        await self_signup.provision_account(
+            org=org, namespace="ann", subject="ann", contact_email="ann@example.test"
+        )
+        for how in (("--claim",), ("--subject", "ann")):
+            refused = _host("org", "admin", "add", "--org", org, *how)
+            assert refused.returncode == 2, refused.stderr
+            assert "brings it here and has not landed" in refused.stderr
+        with pytest.raises(OrgExistsError):
+            await local_orgs.register(org, "operator:test")
+        with pytest.raises(NotFoundError):
+            await org_claims.reissue_random(org, "operator:test")
+        with acting_as(ADMIN), pytest.raises(NotFoundError):
+            await handlers.handle_update(OrgUpdateInput(name=org, version=1, display_name="X"))
+        # Only an org admin reaches the directory lookup.
+        add = OrgAdminChangeInput(org=org, subject="ann")
+        with acting_as(ADMIN), pytest.raises(AuthInsufficientError):
+            await org_admin_changes.handle_add(add)
+        owner = principal(Role.ORG_ADMIN, org=org, namespaces=())
+        with acting_as(owner), pytest.raises(NotFoundError):
+            await org_admin_changes.handle_add(add)
+        assert await local_orgs.configure({org}) == []
+        with pytest.raises(OrgExistsError, match="brings it here and has not landed"):
+            await org_admins.grant(org, "ann")
+        lines: list[str] = []
+        await ia.give_rows_back(lines.append)
+        assert lines == [] and not await local_orgs.recorded(org)
+        assert not await org_admins.is_admin(org, "ann")
+    finally:
+        cc.forget_claim(ch_client, "loom", key)
+    started = await ch.query_all(
+        "SELECT actor, JSONExtractString(subject, 'origin') AS origin FROM loom.audit_log "
+        "WHERE org = '-' AND event_type = 'org.create' "
+        "AND JSONExtractString(subject, 'org') = {org:String}",
+        params={"org": org},
+    )
+    assert [(str(r["actor"]), str(r["origin"])) for r in started] == [("-", "config")]
+    await ia.give_rows_back(lines.append)
+    assert lines == [f"  gave {org} the directory row a start gives a configured org"]
+    with acting_as(ADMIN):
+        got = await handlers.handle_get(OrgGetInput(name=org))
+    assert (got.origin, got.version, got.owner_claim_version) == ("config", 1, 0)
+
+
+async def test_an_org_update_holding_the_orgs_lease_refuses_the_absorb_that_claimed_it_meanwhile(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org.update read a configured org's start row and holds the org's lease when an
+    absorb claims the org and its pass, its checks passed, comes to delete that row. The
+    pass waits for the lease, reads the org's directory and admin rows again, finds the
+    update's row and refuses the org, deleting nothing: with no lease it would delete the
+    start's row and leave the update's beside its claim, which its next pass deletes as its
+    own copy."""
+    from server.cli import consolidate_ch as cc
+    from server.cli import instance_absorb as ia
+
+    org = unique_org("updated")
+    key = f"absorb:d2:{org}"
+    await local_orgs.configure({org})
+    write = local_orgs._write
+    holding, go_on = asyncio.Event(), asyncio.Event()
+
+    async def held_write(*args: Any, **kwargs: Any) -> Any:
+        holding.set()
+        await go_on.wait()
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(local_orgs, "_write", held_write)
+    with acting_as(ADMIN):
+        update = asyncio.create_task(
+            handlers.handle_update(OrgUpdateInput(name=org, version=1, display_name="Renamed"))
+        )
+    await holding.wait()
+    cc.claim_orgs(ch_client, "loom", key, [org])
+    try:
+        step = asyncio.create_task(_drop_started(ch_client, [org]))
+        await asyncio.sleep(0.5)
+        assert not step.done()  # it waits for the update's lease
+        go_on.set()
+        assert (await update).version == 2
+        with pytest.raises(ia.AbsorbRefused, match=rf"holds rows of {org} \(org_directory 1\)"):
+            await step
+    finally:
+        cc.forget_claim(ch_client, "loom", key)
+    with acting_as(ADMIN):
+        got = await handlers.handle_get(OrgGetInput(name=org))
+    assert (got.version, got.display_name) == (2, "Renamed")
+
+
+async def test_a_directory_write_whose_audit_insert_goes_unanswered_lands_and_frees_the_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A directory write's audit row is sent once the org's lease is free. Sent under the
+    lease, which settles every insert sent under it, an audit insert the server never
+    answered would fail the start or org.update whose row landed, and keep the lease to its
+    TTL. `audit.emit` logs the failed insert, and the write answers its row."""
+    org = unique_org("audited")
+    client = get_client()
+    insert = client.insert
+
+    async def audit_unanswered(table: str, rows: Any, *args: Any, **kwargs: Any) -> Any:
+        if table == "loom.audit_log":
+            rmt_carry.note_send(f"audit-{uuid.uuid4().hex}")  # sent; no answer comes
+            raise ConnectionResetError("the server closed the connection")
+        return await insert(table, rows, *args, **kwargs)
+
+    monkeypatch.setattr(client, "insert", audit_unanswered)
+    assert await local_orgs.configure({org}) == [org]
+    updated = await local_orgs.update(org, 1, "operator:test", display_name="Renamed")
+    assert (updated["version"], updated["display_name"]) == (2, "Renamed")
+
+
+@pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
+async def test_the_hosts_abandon_gives_a_configured_org_its_starts_row_back(
+    ch_client: Any,
+) -> None:
+    """An absorb whose pass deleted a configured org's start row (`drop_started`) is
+    abandoned on the host: once the abandon ends, still under the absorb's lease, the org
+    has the start's row again, so org.update and org.admin.add serve it, and the command
+    names it."""
+    from server.cli import consolidate_ch as cc
+
+    org = unique_org("abandoned")
+    key = f"absorb:d2:{org}"
+    await local_orgs.configure({org})
+    cc.claim_orgs(ch_client, "loom", key, [org])
+    try:
+        assert cc.drop_started(ch_client, "loom", [org]) == [org]
+        # With auth off no org op runs, so the host writes no directory row.
+        configured = {
+            "LOOM_AUTH_REQUIRED": "true",
+            "LOOM_SELF_SIGNUP_ORG": org,
+            "LOOM_CODE_ORG": "",
+            "LOOM_OIDC_JIT_ORG": "",
+        }
+        done = _host("instance", "absorb", "--abandon", key, "--apply", **configured)
+        assert done.returncode == 0, done.stderr
+    finally:
+        cc.forget_claim(ch_client, "loom", key)
+    assert f"gave {org} the directory row a start gives a configured org" in done.stdout
+    with acting_as(ADMIN):
+        got = await handlers.handle_get(OrgGetInput(name=org))
+    assert (got.origin, got.version, got.owner_claim_version) == ("config", 1, 0)
 
 
 async def test_a_bots_revocations_follow_the_org_of_its_registry_row() -> None:
@@ -330,8 +756,9 @@ async def test_jit_and_an_idp_redeem_walk_past_a_live_admin_row_with_no_account(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A redeem whose account write and revoke both failed leaves an admin row with no
-    account: JIT gives the email the next name, as a writer, and a reissued claim's IdP
-    redeem makes that account the org admin."""
+    account: JIT gives the email the next name, as a writer. The row administers the org, so
+    the create's claim no longer opens it and the host's does: its IdP redeem makes that
+    account the org admin."""
     org = unique_org("stray")
     email = f"ann-{uuid.uuid4().hex[:8]}@example.test"
     base = jit.account_name(email)
@@ -344,11 +771,13 @@ async def test_jit_and_an_idp_redeem_walk_past_a_live_admin_row_with_no_account(
     assert identity[3] == ["writer"]
     made = await _created(org)
     pending = {"org": org, "claim": made.owner_claim, "claim_email": ""}
-    page = await org_claims.finish_oidc(pending, email, "")
+    assert (await org_claims.finish_oidc(pending, email, "")).status_code == 409
+    _, claim = await org_claims.reissue_random(org, "host")
+    page = await org_claims.finish_oidc({**pending, "claim": claim}, email, "")
     assert page.status_code == 200, page.body
     assert await org_admins.is_admin(org, f"{base}-2")
     assert await jit.registry_row(org, base) is None  # bound: no account was made
-    roles = (await login._with_restricted_grants((f"{base}-2", org, [], ["writer"])))[3]
+    roles = (await login._with_org_admin((f"{base}-2", org, [], ["writer"])))[3]
     assert roles == ["org_admin"]
 
 
@@ -358,7 +787,8 @@ async def test_jit_and_an_idp_redeem_walk_past_a_name_holding_a_grant_with_no_ac
 ) -> None:
     """A live grant on the email's first name, with no account there: an account under it
     would let the grant's holder read the person's rows. JIT and the redeem both give the
-    email the next name, whichever runs first, and the redeem makes it the org admin."""
+    email the next name, whichever runs first, and the redeem makes it the org admin. The
+    grant is another's, so only the host's claim opens the org."""
     org = unique_org("held")
     email = f"ann-{uuid.uuid4().hex[:8]}@example.test"
     base = jit.account_name(email)
@@ -376,7 +806,9 @@ async def test_jit_and_an_idp_redeem_walk_past_a_name_holding_a_grant_with_no_ac
         assert identity is not None and identity[:2] == (f"{base}-2", org)
     made = await _created(org)
     pending = {"org": org, "claim": made.owner_claim, "claim_email": ""}
-    page = await org_claims.finish_oidc(pending, email, "")
+    assert (await org_claims.finish_oidc(pending, email, "")).status_code == 409
+    _, claim = await org_claims.reissue_random(org, "host")
+    page = await org_claims.finish_oidc({**pending, "claim": claim}, email, "")
     assert page.status_code == 200, page.body
     if first == "redeem":
         identity = await jit.jit_provision_for_email(email)
@@ -452,6 +884,7 @@ async def test_a_role_read_after_a_removal_mints_a_writer_issued_before_its_cuto
     assert (await _redeem(org, made.owner_claim, "john")).status_code == 200
     roles, issued_at = await login.roles_at_issue("john", org, ["org_admin"])
     assert roles == ["org_admin"]
+    await org_admins.grant(org, "cat")  # so john is not the org's last org admin
     with acting_as(ADMIN):
         await handlers.handle_update(OrgUpdateInput(name=org, version=2, remove_org_admin="john"))
     roles, issued_at = await login.roles_at_issue("john", org, ["org_admin"])
@@ -547,9 +980,13 @@ async def test_a_deleted_org_is_erased_by_one_pass_and_its_name_stays_retired(
     with pytest.raises(OrgSuspendedError):
         await tenancy.ensure_held(org, None)
 
-    async def _no_deadline() -> float:
+    async def _no_deadlines() -> dict[str, float]:
+        return {}
+
+    async def _no_deadline(org: str, deadlines: dict[str, float]) -> float:
         return 0.0
 
+    monkeypatch.setattr(org_delete, "worker_deadlines", _no_deadlines)
     monkeypatch.setattr(org_delete, "stop_bound_s", _no_deadline)
     monkeypatch.setattr(settings, "ch_timeout_write_s", 0)
     count = org_delete._count
@@ -596,7 +1033,9 @@ async def test_the_deletion_of_an_org_made_active_again_is_cancelled_and_a_new_o
 ) -> None:
     """After a rollback a build before this one lets org.update make a deleting org active,
     dropping `deleting_at`: the job then cancels the open deletion and erases nothing, and a
-    later org.delete starts a new one, its stop wait counting again."""
+    later org.delete starts a new one, its stop wait counting again. `loom org erase`
+    reopens neither the cancelled record nor one still in its stop wait, and a stuck one
+    from the step after the wait."""
     from server.auth import local_orgs
     from server.core import instances
     from server.erasure.app import org_delete
@@ -620,6 +1059,7 @@ async def test_the_deletion_of_an_org_made_active_again_is_cancelled_and_a_new_o
     await org_delete.run(300)
     cancelled = await _record(org)
     assert cancelled.step == org_deletions.CANCELLED and cancelled.completed_at
+    assert await org_deletions.reopen(org, org_deletions.ERASE) is None
     with acting_as(ADMIN):
         again = await handlers.handle_update(
             OrgUpdateInput(name=org, version=back["version"], state="suspended")
@@ -630,6 +1070,15 @@ async def test_the_deletion_of_an_org_made_active_again_is_cancelled_and_a_new_o
     second = await _record(org)
     assert second.step == org_deletions.WAIT and second.completed_at is None
     assert second.stop_from > first.stop_from and second.version > cancelled.version
+    # `loom org erase` leaves a deletion still in its stop wait to it.
+    assert await org_deletions.reopen(org, org_deletions.ERASE) == org_deletions.WAIT
+    assert (await _record(org)).version == second.version
+    # A stuck one runs again from the step after the wait.
+    second.step, second.rounds = org_deletions.STUCK, 3
+    await org_deletions.save(second)
+    assert await org_deletions.reopen(org, org_deletions.ERASE) == org_deletions.ERASE
+    reopened = await _record(org)
+    assert (reopened.step, reopened.rounds) == (org_deletions.ERASE, 0)
 
 
 async def _refused_call(ch: Any, org: str) -> None:

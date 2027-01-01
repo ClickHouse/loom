@@ -5,9 +5,12 @@ ClickHouse and Postgres, `admits`, `admits_row`, `kept_rows`, `hides`, `every_ro
 from __future__ import annotations
 
 import json
+import os
 import re
+import sys
 from dataclasses import replace
 from itertools import pairwise
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,6 +22,7 @@ from server.core import label_scope, naming
 from server.core.collection_tree import MAX_DEPTH
 from server.core.label_scope import GrantFacts, LabelScope, Removal
 from server.core.set_ids import pg_int64
+from tests._inner_run import run_inner
 from tests.unit import clickhouse_local
 
 _FACTS = GrantFacts(
@@ -124,6 +128,61 @@ def test_an_unread_summary_hides_every_row_that_carries_an_entry() -> None:
     assert params["ls_a"] == ["r#0"]
 
 
+@pytest.mark.parametrize(
+    ("request_holds", "owner_holds", "unverified", "admitted"),
+    [
+        ({"r#0"}, None, (True, False), {"r"}),
+        ({"r#0", "s#0"}, {"r#0"}, (True, True), {"r"}),
+        (None, {"s#0"}, (False, True), {"s"}),
+        (None, None, (False, False), {"r", "s"}),
+    ],
+    ids=["request_unread", "both_unread", "owner_unread", "both_read"],
+)
+def test_a_scope_narrowed_by_anothers_removals_keeps_only_what_both_hold(
+    request_holds: set[str] | None,
+    owner_holds: set[str] | None,
+    unverified: tuple[bool, bool],
+    admitted: set[str],
+) -> None:
+    """`with_removals_of`: a run with nobody present reads its source in the request's
+    label scope narrowed by the owner's. Where a scope's removals are unread it keeps only
+    the entries it holds (`allowed`), so the narrowed scope keeps an entry every unread one
+    holds, and is unverified where either is. Fails when the narrowed scope keeps an entry
+    one of them leaves out, or drops the request's `allowed` when only it is unread."""
+
+    def scope(holds: set[str] | None, unread_removals: bool) -> LabelScope:
+        if holds is None:
+            return LabelScope(targets=("t",))
+        return LabelScope(
+            targets=("t",),
+            summary_unread=True,
+            allowed=frozenset(holds),
+            removals_unverified=unread_removals,
+        )
+
+    merged = label_scope.with_removals_of(
+        scope(request_holds, unverified[0]), scope(owner_holds, unverified[1])
+    )
+    rows = {h: {"namespace": "t", "reach_removed": [f"{h}#0:default_label"]} for h in "rs"}
+    assert {h for h, row in rows.items() if label_scope.admits(row, merged)} == admitted
+    assert label_scope.admits({"namespace": "t", "reach_removed": []}, merged)
+    assert merged.summary_unread is (request_holds is not None or owner_holds is not None)
+    assert merged.removals_unverified is any(unverified)
+
+
+def test_a_scope_narrowed_by_anothers_removals_leaves_out_what_either_leaves_out() -> None:
+    """An entry either scope leaves out is left out, per target. Fails when the narrowed
+    scope keeps a row the owner's scope leaves out."""
+    request = LabelScope(targets=("t",), unheld={"t": ("r#0:default_label",)})
+    owner = LabelScope(targets=("t",), unheld={"t": ("s#0:default_label",)})
+    merged = label_scope.with_removals_of(request, owner)
+    assert dict(merged.unheld) == {"t": ("r#0:default_label", "s#0:default_label")}
+    for h in "rs":
+        assert not label_scope.admits(
+            {"namespace": "t", "reach_removed": [f"{h}#0:default_label"]}, merged
+        )
+
+
 def test_an_org_wide_read_leaves_out_the_reserved_names_and_never_serves_a_shadow() -> None:
     """Fails when an org-wide condition keeps a reserved name, reads no removal term for a
     target with unheld entries, or renders a shadow term; or when `admits` keeps a shadow
@@ -195,6 +254,50 @@ def test_a_select_list_carries_the_label_columns_only_while_the_condition_reads_
     )
 
 
+@pytest.mark.parametrize("hides", [False, True])
+def test_the_rows_own_label_columns_refuse_an_alias(hides: bool) -> None:
+    """Fails when `/*label_columns:m*/` renders the columns without the alias it names, or
+    renders nothing: whatever the scope, the place is refused."""
+    scope = LabelScope(targets=("t",), unheld={"t": ("r#0:public",)} if hides else {})
+    with pytest.raises(ValueError, match="take no alias"):
+        label_scope.fill("SELECT m.k/*label_columns:m*/ FROM t AS m", scope, {})
+
+
+def test_the_newest_writer_is_selected_only_on_a_table_that_names_it() -> None:
+    """Fails when `/*newest_writer*/` selects no writer for a HAVING whose own-row term tests
+    it, selects one while the condition reads no label column, or renders on a table that
+    names no writer, where the term it feeds is never rendered, or by a column of its own."""
+    sql = "SELECT k/*newest_label*//*newest_writer*/ FROM loom.memory"
+    plain = label_scope.fill(sql, LabelScope(targets=("t",)), {}, table="loom.memory")
+    assert plain == "SELECT k FROM loom.memory"
+    own = LabelScope(
+        targets=("t",), own_only={"t~derived": frozenset({5})}, own_actor="human:a@x.io"
+    )
+    assert own.reads_labels
+    assert label_scope.fill(sql, own, {}, table="loom.memory") == (
+        "SELECT k, argMax(reach_removed, version) AS reach_removed,"
+        f" argMax(label_set_id, version) AS label_set_id, {label_scope.NEWEST_WRITER}"
+        " FROM loom.memory"
+    )
+    with pytest.raises(ValueError, match="table that names its writer"):
+        label_scope.fill(sql, own, {}, table="loom.memory_embeddings")
+    with pytest.raises(ValueError, match="table that names its writer"):
+        label_scope.fill("SELECT k/*newest_writer:newest*/", own, {}, table="loom.memory")
+
+
+@pytest.mark.parametrize("place", ["/*embedded_label*/", "/*newest_kept*/", "/*kept_label:m*/"])
+def test_a_place_fill_does_not_render_is_refused(place: str) -> None:
+    """Fails when `fill` passes over a place named like its own that another filler renders
+    first: left in, it stays a comment, and the statement fails to parse or reads past the
+    condition. A place of another form (`/*in_ring*/`) is left for its own filler."""
+    with pytest.raises(ValueError, match="own filler"):
+        label_scope.fill(f"SELECT k{place} FROM t WHERE /*label*/", LabelScope(targets=("t",)), {})
+    sql = "SELECT k FROM t WHERE /*label*/ AND /*in_ring*//*row_labels*/"
+    assert label_scope.fill(sql, LabelScope(targets=("t",)), {}).endswith(
+        "/*in_ring*//*row_labels*/"
+    )
+
+
 def _rendered(scope: LabelScope) -> str:
     params: dict[str, Any] = {}
     return label_scope.namespaces_sql(scope, params) + repr(sorted(params.items()))
@@ -217,6 +320,44 @@ def test_two_scopes_share_a_cache_key_only_when_they_render_one_condition() -> N
     ]
     scopes = [one, *others]
     assert len({_rendered(s) for s in scopes}) == len({s.cache_key for s in scopes}) == len(scopes)
+    assert one.digest == same.digest and len({s.digest for s in scopes}) == len(scopes)
+
+
+# A scope with a set in every field that holds one, two person entries among them.
+_PRINT_DIGEST = """
+from server.core.label_scope import AdmitContext, LabelScope
+held = frozenset(f"g{i}#0" for i in range(12))
+admit = AdmitContext(allowed=held, reader="p@o.test", bot="bot", audience="user:p@o.test")
+assert len(admit.persons.exact) == 2
+print(LabelScope(
+    targets=("a", "b"),
+    shadows={"b~derived": (7,), "a~derived": (5, 6)},
+    allowed=held,
+    capped=frozenset({"a~derived", "b~derived"}),
+    org="o",
+    admit=admit,
+    per_item={"a~derived": frozenset({6, 5})},
+    own_only={"b~derived": frozenset({9, 8})},
+    own_actor="p@o.test",
+).digest)
+"""
+
+
+def test_a_scope_has_one_digest_in_every_process() -> None:
+    """Fails when the digest follows the order a process walks a set in, which moves with
+    PYTHONHASHSEED: the processes of a deployment would store one scope's read under
+    different keys and never share it."""
+    root = Path(__file__).resolve().parents[2]
+    digests = set()
+    for seed in ("1", "2", "3"):
+        result = run_inner(
+            [sys.executable, "-c", _PRINT_DIGEST],
+            env={**os.environ, "PYTHONHASHSEED": seed, "LOOM_ENV_FILE": ""},
+            cwd=root,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        digests.add(result.stdout.strip())
+    assert len(digests) == 1 and len(digests.pop()) == 64
 
 
 def test_the_postgres_condition_reads_the_entries_from_the_row_document() -> None:
@@ -260,6 +401,44 @@ def test_the_postgres_condition_over_label_columns_reads_the_columns() -> None:
         " = ANY($5::text[])))))"
     )
     assert args == [["a"], "a~derived", [pg_int64(2**63 + 5)], ["r#0:public"], ["r#0"]]
+
+
+def test_the_removals_of_several_shadows_leave_out_each_shadows_own_entries() -> None:
+    """Fails when a read of several shadows in one statement leaves out a shadow's rows by
+    another target's removal entries, leaves a shadow's own out of it, binds a value into
+    the text, or keeps a row while the removals are unread that carries an entry the
+    request does not hold."""
+    scope = LabelScope(targets=("a", "b"), unheld={"a": ("r#0:public",)})
+    params: dict[str, Any] = {}
+    sql = label_scope.shadow_removals_and(scope, ["b~derived", "a~derived", "a~derived"], params)
+    assert sql == (
+        " AND NOT hasAny(reach_removed, arrayElement({lr_u:Array(Array(String))},"
+        " indexOf({lr_s:Array(String)}, namespace)))"
+    )
+    assert params == {"lr_s": ["a~derived"], "lr_u": [["r#0:public"]]}
+    assert label_scope.shadow_removals_and(LabelScope(targets=("a",)), ["a~derived"], {}) == ""
+    unread = replace(scope, summary_unread=True, allowed=frozenset({"r#0"}))
+    sql = label_scope.shadow_removals_and(unread, ["a~derived"], params)
+    assert sql.endswith(
+        " AND (empty(reach_removed) OR arrayAll(e -> has({lr_a:Array(String)},"
+        " replaceRegexpOne(e, ':[a-z_]+$', '')), reach_removed))"
+    )
+    assert params["lr_a"] == ["r#0"]
+
+    args: list[Any] = ["org"]
+    sql = label_scope.pg_shadow_removals_and(
+        scope, ["b~derived", "a~derived"], label_scope.binder(args)
+    )
+    assert sql == (
+        " AND NOT (namespace = $2::text AND coalesce((row->'reach_removed') ?| $3::text[], false))"
+    )
+    assert args == ["org", "a~derived", ["r#0:public"]]
+    sql = label_scope.pg_shadow_removals_and(unread, ["a~derived"], label_scope.binder(args))
+    assert sql.endswith(
+        " AND (coalesce(jsonb_array_length((row->'reach_removed')), 0) = 0 OR NOT EXISTS"
+        " (SELECT 1 FROM jsonb_array_elements_text((row->'reach_removed')) AS e(v) WHERE NOT"
+        " (regexp_replace(e.v, ':[a-z_]+$', '') = ANY($6::text[]))))"
+    )
 
 
 def test_the_postgres_names_alone_are_the_targets_and_their_readable_shadows() -> None:
@@ -365,6 +544,35 @@ def test_only_the_plain_filter_lets_one_readers_rows_serve_another() -> None:
     assert not LabelScope(("a",), unheld={"a": ("r#0:public",)}).plain
     assert not LabelScope(("a",), summary_unread=True).plain
     assert not LabelScope(("a",), shadows={"a~derived": (5,)}).plain
+
+
+_REQUESTED = label_scope.RequestedRow("m", 5, "0" * 64, "a")
+
+
+@pytest.mark.parametrize(
+    ("narrowing", "plain"),
+    [
+        ({}, {"a", "b"}),
+        ({"unheld": {"a": ("r#0:public",)}}, {"b"}),
+        ({"shadows": {"a~derived": (5,)}}, {"b"}),
+        ({"capped": frozenset({"a~derived"})}, {"b"}),
+        ({"own_only": {"a~derived": frozenset({5})}}, {"b"}),
+        ({"requested": {"a~derived": (_REQUESTED,)}}, {"b"}),
+        ({"summary_unread": True}, set()),
+        ({"shadows_only": True}, set()),
+    ],
+)
+def test_a_target_reads_plain_where_no_term_of_its_own_narrows_it(
+    narrowing: dict[str, Any], plain: set[str]
+) -> None:
+    """Fails when `reads_plain` answers a target its scope narrows, by the target's own
+    terms, its shadow's or the whole scope's, as read by the plain filter, answers so of
+    no other target of the scope, or disagrees with `LabelScope.plain` on the scope: a
+    figure summed by the target's name alone would count a row its reader cannot read, or
+    leave out an erased row's reads a plain read of the target counts."""
+    scope = LabelScope(("a", "b"), **narrowing)
+    assert {t for t in ("a", "b") if label_scope.reads_plain(scope, t)} == plain
+    assert scope.plain is (plain == {"a", "b"})
 
 
 def test_every_row_is_the_plain_filter_of_its_namespaces() -> None:

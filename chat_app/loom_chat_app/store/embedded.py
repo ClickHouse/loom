@@ -34,6 +34,7 @@ from loom_chat_app.store.base import (
     VERIFIER_KEEP,
     Delivery,
     DueTurns,
+    FeedbackValue,
     MarkKey,
     NewTurn,
     PersonVerdict,
@@ -157,6 +158,14 @@ ORDER BY posted_at, turn_id
 LIMIT 1
 """
 
+_TURN_BY_DM = """
+SELECT * FROM chat_turns
+WHERE platform = :platform AND workspace = :workspace
+  AND dm_conversation = :dm_conversation AND dm_message_key = :dm_message_key
+  AND dm_message_key <> ''
+LIMIT 1
+"""
+
 _OTHER_SESSION_OWNER = """
 SELECT 1 FROM chat_turns
 WHERE platform = :platform AND workspace = :workspace AND conversation = :conversation
@@ -262,18 +271,30 @@ WHERE turn_id = :turn_id AND lease_holder = :holder AND state = 'running'
 RETURNING turn_id
 """
 
-_QUEUED_TOO_LONG = """
-SELECT t.turn_id FROM chat_turns t
-WHERE t.state IN ('stored', 'admitted') AND t.queued_since < :cutoff
-  AND NOT EXISTS (
+# A waiting turn `t` no earlier open turn of its requester in its thread holds back: the
+# turns `_QUEUED_TOO_LONG` takes and `_SLOT_WAITING_SINCE` reads, so the two read one set.
+_NOT_HELD_BACK = """NOT EXISTS (
       SELECT 1 FROM chat_turns e
       WHERE e.platform = t.platform AND e.workspace = t.workspace
         AND e.conversation = t.conversation AND e.thread_key = t.thread_key
         AND e.requester = t.requester
         AND e.state IN ('stored', 'admitted', 'running')
-        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
+        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))"""
+
+_QUEUED_TOO_LONG = f"""
+SELECT t.turn_id FROM chat_turns t
+WHERE t.state IN ('stored', 'admitted') AND t.queued_since < :cutoff
+  AND {_NOT_HELD_BACK}
 ORDER BY t.queued_since
 LIMIT 1
+"""
+
+# The oldest start of a wait for a slot, of the turns `_QUEUED_TOO_LONG` takes; a retry's
+# wait starts at its next attempt.
+_SLOT_WAITING_SINCE = f"""
+SELECT min(t.queued_since) FROM chat_turns t
+WHERE t.state IN ('stored', 'admitted') AND t.queued_since <= :now
+  AND {_NOT_HELD_BACK}
 """
 
 _EXPIRE = """
@@ -354,6 +375,12 @@ DELETE FROM chat_turns WHERE turn_id IN (
     SELECT turn_id FROM chat_turns WHERE created_at < :cutoff LIMIT :batch)
 """
 
+_FEEDBACK_FALLBACK = """
+INSERT INTO chat_feedback_fallback (run_id, voter, platform, workspace, value, created_at)
+VALUES (:run_id, :voter, :platform, :workspace, :value, :now)
+ON CONFLICT (run_id, voter) DO UPDATE SET value = excluded.value, created_at = excluded.created_at
+"""
+
 _SWEEP_FEEDBACK = """
 DELETE FROM chat_feedback_fallback WHERE (run_id, voter) IN (
     SELECT run_id, voter FROM chat_feedback_fallback WHERE created_at < :cutoff LIMIT :batch)
@@ -409,6 +436,12 @@ _PROMPT_LIVE = """
 SELECT 1 FROM chat_prompts
 WHERE platform = :platform AND workspace = :workspace AND requester = :requester
   AND kind = :kind AND target = :target AND sent_at > :cutoff
+"""
+
+_RELEASE_PROMPT = """
+DELETE FROM chat_prompts
+WHERE platform = :platform AND workspace = :workspace AND requester = :requester
+  AND kind = :kind AND target = :target AND sent_at = :now
 """
 
 
@@ -655,6 +688,27 @@ class EmbeddedStore:
 
         await self._run(add)
 
+    async def clear_posted(self, turn_id: str, keys: Collection[str]) -> None:
+        def clear(db: sqlite3.Connection, now: datetime) -> None:
+            found = db.execute("SELECT marks FROM chat_turns WHERE turn_id = ?", (turn_id,))
+            row = found.fetchone()
+            if row is None:
+                return
+            marks = json.loads(row[0])
+            marks["posted"] = [p for p in marks.get("posted", []) if p.get("key") not in keys]
+            db.execute(
+                "UPDATE chat_turns SET marks = ?, updated_at = ? WHERE turn_id = ?",
+                (json.dumps(marks), iso(now), turn_id),
+            )
+
+        await self._run(clear)
+
+    async def record_feedback_fallback(
+        self, *, run_id: str, voter: str, platform: str, workspace: str, value: FeedbackValue
+    ) -> None:
+        vote = {"run_id": run_id, "voter": voter, "platform": platform, "workspace": workspace}
+        await self._rows(_FEEDBACK_FALLBACK, {**vote, "value": value})
+
     async def turn(self, turn_id: str) -> Turn | None:
         rows = await self._rows("SELECT * FROM chat_turns WHERE turn_id = :id", {"id": turn_id})
         return _turn(rows[0]) if rows else None
@@ -707,6 +761,18 @@ class EmbeddedStore:
 
     async def stops_for(self, holder: str) -> list[str]:
         return [row[0] for row in await self._rows(_STOPS_FOR, {"holder": holder})]
+
+    async def turn_by_dm(
+        self, platform: str, workspace: str, dm_conversation: str, dm_message_key: str
+    ) -> Turn | None:
+        args = {
+            "platform": platform,
+            "workspace": workspace,
+            "dm_conversation": dm_conversation,
+            "dm_message_key": dm_message_key,
+        }
+        rows = await self._rows(_TURN_BY_DM, args)
+        return _turn(rows[0]) if rows else None
 
     async def open_in_session(
         self, platform: str, workspace: str, conversation: str, thread: str, requester: str
@@ -1069,6 +1135,18 @@ class EmbeddedStore:
         line = _line(platform, workspace, requester, kind, target, interval, now)
         return await self._found(_CLAIM_PROMPT, line)
 
+    async def release_prompt(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        kind: str,
+        target: str,
+        sent_at: datetime,
+    ) -> None:
+        line = _line(platform, workspace, requester, kind, target, timedelta(0), sent_at)
+        await self._found(_RELEASE_PROMPT, line)
+
     async def prompt_live(
         self,
         platform: str,
@@ -1100,3 +1178,10 @@ class EmbeddedStore:
             return DueTurns(turns, 0.0 if first is None else (now - first).total_seconds())
 
         return await self._run(due)
+
+    async def slot_wait(self) -> float:
+        def slot_wait(db: sqlite3.Connection, now: datetime) -> float:
+            since = _time(db.execute(_SLOT_WAITING_SINCE, {"now": iso(now)}).fetchone()[0])
+            return 0.0 if since is None else (now - since).total_seconds()
+
+        return await self._run(slot_wait)

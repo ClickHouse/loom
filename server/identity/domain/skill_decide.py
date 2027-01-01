@@ -24,6 +24,7 @@ from server.identity.domain.skill_state import (
     PUBLISHED,
     REJECT,
     REJECTED,
+    SUPERSEDED,
     WITHDRAWN,
     Revision,
     SkillState,
@@ -32,7 +33,7 @@ from server.identity.domain.skill_state import (
 Decision = Literal["publish", "reject", "archive"]
 
 # The states of the latest revision a publish may leave.
-_PUBLISHABLE = (DRAFT, REJECTED, WITHDRAWN)
+_PUBLISHABLE = (DRAFT, REJECTED, WITHDRAWN, SUPERSEDED)
 # The keys of a row's `origin` this build knows. A step that stores another key adds it
 # here with the check a publish makes of it, in the same change. A publish makes no
 # check of `forked_from`: it records the skill a fork copied, and
@@ -75,6 +76,28 @@ class Planned:
     revision: int
     content_sha256: str
     target: Revision | None
+    restored: bool = False
+    replaced_revision: int = 0
+
+
+def is_restorable(state: SkillState, target: Revision) -> bool:
+    """Whether publishing `target` restores a previously published revision: any
+    superseded revision, or an earlier withdrawn revision of an archived skill."""
+    return target.state == SUPERSEDED or (
+        target.state == WITHDRAWN and target.revision != state.latest_revision
+    )
+
+
+def was_restored_idempotent(state: SkillState, target: Revision) -> bool:
+    """Whether `target` is already served by a completed restore publish act, so
+    repeating the restore call writes nothing."""
+    return (
+        state.served is not None
+        and state.served.restored
+        and target.state == PUBLISHED
+        and state.served.revision == target.revision
+        and state.served.content_sha256 == target.content_sha256
+    )
 
 
 def target_of(state: SkillState, decision: str, revision: int) -> Revision | None:
@@ -109,13 +132,26 @@ def planned(state: SkillState, decision: str, revision: int) -> Planned | None:
     if decision == ARCHIVE or target is None:
         return _archive(state, target)
     if decision == PUBLISH:
+        if target.state == PUBLISHED and (
+            revision == state.latest_revision or was_restored_idempotent(state, target)
+        ):
+            return None
+        if is_restorable(state, target):
+            replaced = state.served.revision if state.served else 0
+            return Planned(
+                state.next_seq,
+                PUBLISH,
+                revision,
+                target.content_sha256,
+                target,
+                restored=True,
+                replaced_revision=replaced,
+            )
         if revision != state.latest_revision:
             raise Conflict(
                 f"revision {revision} is not the latest revision of this skill, which is "
                 f"{state.latest_revision}; read that revision and publish it"
             )
-        if target.state == PUBLISHED:
-            return None
         if target.state not in _PUBLISHABLE:
             raise Conflict(f"revision {revision} is {target.state} and is not published again")
         return Planned(state.next_seq, PUBLISH, revision, target.content_sha256, target)
@@ -167,8 +203,12 @@ def no_publisher(sign_in_required: bool, other_admin_grants: int) -> str:
     return "" if other_admin_grants else NO_OTHER_ADMIN
 
 
-# Where a person publishes: `skill.decide` is no tool of an agent's connection.
-_WHERE = "from the dashboard, the CLI or an SDK; an agent's tool connection does not publish"
+_WHERE = "from the dashboard, the CLI or an SDK"
+_PERSON_ONLY = "Agents cannot approve or publish via MCP."
+_REVIEW = (
+    "Other writers may review it. Approval by an administrator who did not "
+    "contribute lets a contributor publish this revision."
+)
 
 
 def _either(names: Sequence[str], more: bool, namespace: str) -> str:
@@ -189,8 +229,8 @@ def draft_next(
     more: bool,
     agent: bool = False,
 ) -> str:
-    """What happens to a draft a call stored, in two sentences: it is not served, and who
-    may publish it, from the hint (`no_publisher`, `self_publish`, `publishers`). Over an
+    """What happens to a draft and who may publish it based on the hints
+    (`no_publisher`, `self_publish`, `publishers`). Over an
     agent's tool connection, or with a token that is not the person's own (`agent`), a
     self-publish is left to the person: that call is not theirs to publish from, and an
     agent may have sent it."""
@@ -207,9 +247,16 @@ def draft_next(
             "it for them."
         )
     if self_publish:
-        return f"{saved} You may publish it yourself {_WHERE}."
+        return (
+            f"Only writers can read this draft. You may publish it yourself {_WHERE}. "
+            f"In a shared namespace you can ask for a review first. {_PERSON_ONLY}"
+        )
     if publishers:
-        return f"{saved} {_either(publishers, more, namespace)} can publish it {_WHERE}."
+        names = _either(publishers, more, namespace)
+        return (
+            f"Only writers can read this draft. {names} can publish it {_WHERE}. "
+            f"{_REVIEW} {_PERSON_ONLY}"
+        )
     if code == NO_OTHER_ADMIN:
         return (
             f"{saved} No other administrator of {namespace} holds a grant, so it may have "
@@ -218,7 +265,10 @@ def draft_next(
             "publish it if they saved no part of it or the namespace does not require "
             "independent review."
         )
-    return f"{saved} An administrator of {namespace} publishes it {_WHERE}."
+    return (
+        f"Only writers can read this draft. An eligible administrator of {namespace} can publish "
+        f"it {_WHERE}. {_REVIEW} {_PERSON_ONLY}"
+    )
 
 
 def matching(reviewers: set[str], contributors: Iterable[str]) -> list[str]:

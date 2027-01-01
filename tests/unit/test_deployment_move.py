@@ -32,8 +32,11 @@ from server.cli import authority_switch, move_ch, move_pg
 from server.cli import deployment_move as dm
 from server.cli.move_ch import Column, MoveRefused, Partition, ServerAddress, Table
 from server.core import lite_command, moved_away, org_registry
-from server.core.paths import PG_MIGRATIONS_DIR
+from server.core.errors import SchemaPendingError
+from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR
+from server.core.schema.status import created_tables
 from server.settings import settings
+from tests._inner_run import run_inner
 from tests.unit.schema_ddl import columns, ddl, engine, schema_text, tables
 
 
@@ -366,7 +369,7 @@ def test_a_read_with_final_hashes_each_aggregate_state_by_its_result() -> None:
 
 # What a read with FINAL hashes of an aggregate's result: one result whatever the order of
 # the merges, as `move_ch.row_hash` says, for sums over integers and decimals alone.
-_EXACT_RESULTS = {"any", "anyLast", "count", "max", "min", "sum", "uniqExact"}
+_EXACT_RESULTS = {"any", "anyLast", "count", "max", "min", "sum", "sumForEach", "uniqExact"}
 _SKETCHES = {"uniqCombined", "uniqCombined64"}
 # Of each table that stores a sketch or an unhashed state, the column each write to it
 # raises, with its function: a sketch may read the same after a row folds in.
@@ -406,7 +409,7 @@ def test_every_aggregate_the_schema_stores_reads_the_same_after_any_merge() -> N
                 continue
             seen.add(fn)
             assert fn in classified, f"{name}.{c}: classify {fn} for move_ch.row_hash"
-            if fn == "sum":
+            if fn in {"sum", "sumForEach"}:
                 assert "Float" not in cols[c], f"{name}.{c}: a float sum depends on merge order"
         if set(fns.values()) & (_SKETCHES | move_ch.UNHASHED_STATES):
             loose.add(name)
@@ -1400,6 +1403,32 @@ def test_a_move_refuses_a_target_whose_sli_roll_up_is_ambiguous_before_the_first
     with pytest.raises(MoveRefused, match="of t1, t2 all fold loom's ledger"):
         dm._move(args)
     assert done == ["prepared"]
+
+
+def test_postgres_move_explains_which_address_clickhouse_uses(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _side(dm.CLICKHOUSE)
+    target = _side(dm.POSTGRES, pg="postgres://loom:unprinted@127.0.0.1:25432/loom")
+    steps = dm.steps_for(source, target)
+    args = type("Args", (), {"allow_live": False})()
+    monkeypatch.setattr(settings, "sql_surface_pg_host", "")
+    dm._print_plan(source, target, steps, args)
+    plan = capsys.readouterr().out
+    assert "LOOM_SQL_SURFACE_PG_HOST" in plan and "Docker" in plan
+    assert "unprinted" not in plan
+    for host in ("postgres:5432", "[::1]:5432", "postgres"):
+        monkeypatch.setattr(settings, "sql_surface_pg_host", host)
+        dm._print_next(source, target, steps)
+        out = capsys.readouterr().out
+        assert f"LOOM_SQL_SURFACE_PG_HOST={host}" in out and "unprinted" not in out
+    for host in ("user:unprinted@postgres:5432", "postgres:5432?password=unprinted", "[unprinted"):
+        monkeypatch.setattr(settings, "sql_surface_pg_host", host)
+        dm._print_next(source, target, steps)
+        out = capsys.readouterr().out
+        assert "LOOM_SQL_SURFACE_PG_HOST=<" in out and "unprinted" not in out
+    dm._print_next(source, source, steps)
+    assert "LOOM_SQL_SURFACE_PG_HOST" not in capsys.readouterr().out
 
 
 def test_a_move_s_plan_marks_an_ambiguous_sli_roll_up_as_a_refusal(
@@ -2545,7 +2574,6 @@ def test_an_abandon_deletes_the_rows_on_a_loom_lite_store(tmp_path: Path) -> Non
     """On a chDB store, as Loom Lite's abandon runs it: the lightweight delete with its
     parameter and setting removes the moves named, and leaves the others. Run in a child,
     since one process holds one chDB engine."""
-    import subprocess
     import sys
     import textwrap
 
@@ -2577,14 +2605,7 @@ def test_an_abandon_deletes_the_rows_on_a_loom_lite_store(tmp_path: Path) -> Non
         "LOOM_CHDB_PATH": str(tmp_path / "lite"),
         "PYTHONPATH": os.pathsep.join(sys.path),
     }
-    done = subprocess.run(
-        [sys.executable, "-P", "-c", script, str(tmp_path / "lite")],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=False,
-    )
+    done = run_inner([sys.executable, "-P", "-c", script, str(tmp_path / "lite")], env=env)
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout.strip().splitlines()[-1] == "['m2']"
 
@@ -2667,10 +2688,40 @@ def test_a_boot_refuses_stores_moved_away_from_and_names_where_they_went(
         monkeypatch.setattr(settings, "storage", storage)
         assert f"run {release} to serve" in str(asyncio.run(moved_away.moved_refusal(moved)))
     assert "`clickhouse-loom-lite --move --release-source" in lite
-    for serving in (_Moves(None), _Moves(Exception("Code: 60. Unknown table"))):
+
+    # A store from before the table's migration: ClickHouse has no such table, or the
+    # client's schema guard refuses the read.
+    def pending(migration: str) -> SchemaPendingError:
+        return SchemaPendingError(
+            "loom.deployment_moves is created by pending migration",
+            table="deployment_moves",
+            migration=migration,
+        )
+
+    before = pending(moved_away.CREATED_BY)
+    for serving in (_Moves(None), _Moves(Exception("Code: 60. Unknown table")), _Moves(before)):
         asyncio.run(boot.refuse_moved_away(serving))
+    # A later file that creates the table again can be pending over a moved store: refused.
+    with pytest.raises(SchemaPendingError):
+        asyncio.run(moved_away.moved_refusal(_Moves(pending("999_deployment_moves_key.sql"))))
     with pytest.raises(Exception, match="Code: 241"):
         asyncio.run(moved_away.moved_refusal(_Moves(Exception("Code: 241. Memory limit"))))
+
+
+def test_one_migration_creates_the_moves_table_the_boot_reads() -> None:
+    """The boot takes a pending `loom.deployment_moves` for a store never moved only when
+    the pending file is the one that creates it (`moved_away.CREATED_BY`). A file that
+    created it again would be pending over stores that hold the table, whose boot read the
+    client refuses and the check raises on: every boot over them would exit."""
+    creators = [
+        path.name
+        for path in sorted(MIGRATIONS_DIR.glob("*.sql"))
+        if "deployment_moves" in created_tables(path.name)
+    ]
+    assert creators == [moved_away.CREATED_BY], (
+        f"{creators}: make `moved_away.moved_refusal` read a store that holds the table "
+        "while a later file that creates it is pending, then list that file here"
+    )
 
 
 # ---- the scenario the gate seeds and verifies --------------------------------------------
@@ -2683,7 +2734,10 @@ class _Deployment(deployment_scenario.Api):
     is kept in its namespace's derived shadow, which a keyed read of the namespace reads
     and a listing or search does not, as for a reader who holds every namespace; with
     `labels` off, as on a release without labels, it is kept in the namespace; with
-    `serve_shadow` off, a keyed read does not find it there."""
+    `serve_shadow` off, a keyed read does not find it there. A memory written before the
+    deployment answered the caller a read or a write is refused unless it declares
+    `labels`, as a bot's write that declares nothing after reading nothing is; with
+    `labels` off it is kept."""
 
     def __init__(self) -> None:
         super().__init__("http://loom.test", "")
@@ -2695,6 +2749,8 @@ class _Deployment(deployment_scenario.Api):
         self.after: list[tuple[tuple[str, str], str, set[tuple[str, str]]]] = []
         self.labels = True
         self.serve_shadow = True
+        # Whether a read or a write has answered the caller, which its token's run records.
+        self.answered = False
         self._ids = itertools.count(1)
 
     def call(self, op: str, body: dict[str, Any], *, timeout: float = 60, run: str = "") -> Any:
@@ -2709,6 +2765,9 @@ class _Deployment(deployment_scenario.Api):
         if op == "memory.set" and body["memory_key"].startswith("after-"):
             self.after.append((scope, run, set(self.read_in_run.get(run, ()))))
         if op in ("memory.set", "memory.pin"):
+            if self.labels and not self.answered and body.get("labels") is None:
+                raise deployment_scenario.ApiError(op, 422, '{"reason": "derivation_required"}')
+            self.answered = True
             read = self.read_in_run.get(run, set()) if self.labels else set()
             names = sorted(n for o, n in read if (o, n) != scope)
             if names:
@@ -2722,6 +2781,7 @@ class _Deployment(deployment_scenario.Api):
             del self.memories[key]
             return {}
         if op in ("memory.get", "memory.history"):
+            self.answered = True
             shadow = (key[0], f"{key[1]}~derived", *key[2:])
             if self.serve_shadow and key not in self.memories and shadow in self.memories:
                 key = shadow
@@ -2731,6 +2791,7 @@ class _Deployment(deployment_scenario.Api):
             versions = row["versions"] if op == "memory.history" else row["versions"][-1:]
             return {"memory_id": row["memory_id"], "versions": versions}
         if op.endswith((".get", ".list", ".search")):
+            self.answered = True
             held = [r["versions"][-1] for k, r in self.memories.items() if k[:2] == scope]
             return {"results": [*held, *self.written.get(scope, [])]}
         self.written.setdefault(scope, []).append(body)
@@ -2803,6 +2864,23 @@ def test_a_503_that_committed_nothing_is_still_an_error(monkeypatch: pytest.Monk
     _answering(monkeypatch, 503, {"code": "NOT_READY", "retryable": True})
     with pytest.raises(deployment_scenario.ApiError, match="HTTP 503"):
         deployment_scenario.Api("http://loom.test", "").call("memory.get", {})
+
+
+def test_the_history_merge_maps_every_user_seeded_with_the_same_issuer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import yaml
+
+    from scripts.gates import deployment_moves as gate
+
+    monkeypatch.setitem(gate.VOLUME, "users", 3)
+    mapping = yaml.safe_load(gate._history_map("team"))
+    assert mapping["subjects"] == {
+        "team/moves-gate": "drop",
+        "team/viewer-m": "drop",
+        "team/user:reader": "user:reader-west",
+        **{f"team/user:{deployment_scenario.vol_user('m', u)}": "keep" for u in range(3)},
+    }
 
 
 def test_the_scenario_reads_back_every_seeded_item_under_the_org_a_merge_renamed() -> None:
@@ -3052,12 +3130,112 @@ def test_a_merged_source_holds_no_derived_memory() -> None:
     ]
 
 
+def test_the_gate_loads_no_dotenv_and_leaves_the_null_device_to_git(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.gates import deployment_moves
+    from server.core.env_file import env_file_path
+
+    monkeypatch.setenv("LOOM_ENV_FILE", "operator.env")
+    env = deployment_moves._base_env("source")
+    monkeypatch.setenv("LOOM_ENV_FILE", env["LOOM_ENV_FILE"])
+    assert env_file_path() is None
+
+
+def test_only_clickhouse_consolidation_can_run_entirely_from_the_checkout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess
+
+    from scripts.gates import deployment_moves as gate
+
+    for stage in ["all", "ladder", "consolidate-pg"]:
+        with pytest.raises(SystemExit) as refused:
+            gate.main(["--base", "current", "--stage", stage])
+        assert refused.value.code == 2
+
+    ran: list[str] = []
+    monkeypatch.setattr(gate, "latest_release", lambda: pytest.fail("asked for a release"))
+    monkeypatch.setattr(gate, "consolidate", lambda stores, work, base: ran.append(base))
+    monkeypatch.setattr(
+        gate.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, b"")
+    )
+    assert gate.main(["--base", "current", "--stage", "consolidate", "--work", str(tmp_path)]) == 0
+    assert ran == ["current"]
+
+
+def test_taking_the_source_originals_away_keeps_the_journal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.gates import deployment_moves as gate
+
+    journal = "team/files-governance-journal/seq/1"
+    stored = {"team/files/doc", journal, "team/files-offloads/blob"}
+
+    def objects(endpoint: str, bucket: str, prefix: str) -> list[str]:
+        return [k for k in stored if k.startswith(prefix)]
+
+    def delete(**kwargs: Any) -> None:
+        stored.difference_update(row["Key"] for row in kwargs["Delete"]["Objects"])
+
+    monkeypatch.setattr(gate, "objects_under", objects)
+    monkeypatch.setattr(gate, "_s3", lambda endpoint: SimpleNamespace(delete_objects=delete))
+    assert gate.drop_objects("store", "bucket", "team/files") == 1
+    assert gate.drop_objects("store", "bucket", "team/files-offloads/") == 1
+    assert stored == {journal}
+
+
+def test_a_failed_poll_keeps_the_source_until_the_servers_stop() -> None:
+    from scripts.gates import deployment_moves as gate
+
+    closed: list[str] = []
+    stores = gate.Stores(keep=False)
+    with stores.source() as done:
+        done._stack.callback(closed.append, "done")
+    assert closed == ["done"]
+    with pytest.raises(gate.GateFailed), stores.source() as busy:
+        busy._stack.callback(closed.append, "busy")
+        raise gate.GateFailed("poll failed")
+    assert closed == ["done"]
+    stores.close()
+    assert closed == ["done", "busy"]
+
+
+def test_the_gate_retries_the_status_read_without_starting_another_absorb(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from scripts.gates import deployment_moves as gate
+
+    central = gate.Deployment.clickhouse("central", tmp_path, 8123)
+    submits: list[str] = []
+    reads: list[str] = []
+
+    def submit(url: str, token: str, op: str, body: Any) -> dict[str, str]:
+        submits.append(op)
+        return {"id": "one", "status": "running"}
+
+    def read(api: Any, op: str, body: Any) -> dict[str, Any]:
+        assert op == "instance.transfer.get"
+        reads.append(body["transfer_id"])
+        if len(reads) == 1:
+            raise deployment_scenario.ApiError(op, 503, "overloaded")
+        return {"id": "one", "status": "done", "result": {"landed": True}}
+
+    monkeypatch.setattr(gate, "_call", submit)
+    monkeypatch.setattr(deployment_scenario.Api, "call", read)
+    monkeypatch.setattr(gate.time, "sleep", lambda _: None)
+    assert gate._absorb_api(central, {}, apply=True)["status"] == "done"
+    assert submits == ["instance.absorb"]
+    assert reads == ["one", "one"]
+
+
 def test_the_gate_seeds_each_namespace_on_a_token_of_its_own(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A bot's write takes the label of what its token read: one token that seeded `team`
     would have its writes in `notes` stored in the shadow of `notes`, which a reader of
-    `notes` alone does not read."""
+    `notes` alone does not read, and the first facts of `notes`, which declare content
+    from outside Loom, refused."""
     from scripts.gates import deployment_moves
 
     ran: list[tuple[str, str, str]] = []
@@ -3112,6 +3290,89 @@ def test_the_gate_derives_a_memory_into_the_second_namespace_of_a_seed(
             "team",
         )
     ]
+
+
+@pytest.mark.parametrize("failing", ["create", "start"])
+@pytest.mark.parametrize("store", ["clickhouse", "postgres", "s3"])
+def test_the_gate_removes_a_store_container_only_once_this_run_created_it(
+    monkeypatch: pytest.MonkeyPatch, store: str, failing: str
+) -> None:
+    import subprocess
+
+    from scripts.gates import deployment_moves
+
+    says = "Error response from daemon: Bind for 127.0.0.1:18123 failed: port is already allocated"
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[:2] == ["docker", failing]:
+            raise subprocess.CalledProcessError(125, cmd, stderr=says + "\n")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    port = 18123
+    monkeypatch.setattr(deployment_moves.subprocess, "run", run)
+    monkeypatch.setattr(deployment_moves, "_free_port", lambda: port)
+    stores = deployment_moves.Stores(keep=False)
+    start, suffix = {
+        "clickhouse": (lambda: stores.clickhouse("a"), "ch-a"),
+        "postgres": (lambda: stores.postgres("1", deployment_moves.PG_OLD), "pg-1"),
+        # An S3 store is named for its port.
+        "s3": (stores.s3, f"s3-{port}"),
+    }[store]
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        start()
+    stores.close()
+    # `CalledProcessError` names the command and its status alone; the note carries why.
+    assert raised.value.__notes__ == [says]
+    name = f"loom-moves-{os.getpid()}-{suffix}"
+    create = calls[0]
+    assert create[:2] == ["docker", "create"] and create[create.index("--name") + 1] == name
+    if failing == "create":
+        # The name is another container's: it is left alone.
+        assert len(calls) == 1
+    else:
+        # A start that fails, such as on a port taken since `_free_port`, removes this run's
+        # container at once, and `close` does not remove it again.
+        assert calls[1:] == [["docker", "start", name], ["docker", "rm", "-f", "-v", name]]
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_the_stores_remove_every_container_they_started_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], keep: bool
+) -> None:
+    import subprocess
+
+    from scripts.gates import deployment_moves
+
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    def wait(_ok: object, what: str, seconds: float = 120) -> None:
+        if what.startswith("Postgres"):
+            raise deployment_moves.GateFailed(f"{what} did not start")
+
+    ports = itertools.count(18123)
+    monkeypatch.setattr(deployment_moves.subprocess, "run", run)
+    monkeypatch.setattr(deployment_moves, "_free_port", lambda: next(ports))
+    monkeypatch.setattr(deployment_moves, "_wait", wait)
+    stores = deployment_moves.Stores(keep=keep)
+    stores.clickhouse("a")
+    stores.s3()
+    with pytest.raises(deployment_moves.GateFailed):
+        stores.postgres("1", deployment_moves.PG_OLD)
+    stores.close()
+    prefix = f"loom-moves-{os.getpid()}"
+    names = [f"{prefix}-ch-a", f"{prefix}-s3-18124", f"{prefix}-pg-1"]
+    removed = sorted(cmd[-1] for cmd in calls if cmd[:2] == ["docker", "rm"])
+    if keep:
+        assert removed == []
+        assert capsys.readouterr().out == "kept: " + " ".join(names) + "\n"
+    else:
+        assert removed == sorted(names)
 
 
 def test_a_merged_org_is_checked_for_what_a_merge_carries_alone() -> None:

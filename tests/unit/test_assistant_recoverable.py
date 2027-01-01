@@ -13,6 +13,7 @@ import pydantic
 import pytest
 from starlette.responses import JSONResponse, Response
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import ledger_facts, outcomes, tools
 from server.assistant.domain.recoverable import MESSAGE_MAX, Recoverable, classify
 from server.core.errors import (
@@ -24,9 +25,11 @@ from server.core.errors import (
     RateLimitedError,
     ValidationError,
 )
+from server.core.read_envelope import LegCoverage
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis, doc_sets
 from server.insights.domain import analysis as boundary
+from server.insights.domain.report import parse
 from server.knowledge.domain.date_range import date_range
 from server.llm.customer import ModelCallsDisabled
 from server.observability import metrics
@@ -35,7 +38,7 @@ from server.settings import settings
 from server.transport._common import validation_errors
 from server.transport.arg_feedback import feedback, tool_error
 from server.transport.mcp_refusals import classify_tool_errors, refusal_body, refusal_text
-from tests.unit._assistant_script import Turn, run_answer, tool_call
+from tests.unit._assistant_script import Turn, run_answer, tool_call, unlabelled
 
 SEARCH = "loom_knowledge_search"
 QUERY = "loom_insights_query"
@@ -89,6 +92,32 @@ def test_only_an_input_refusal_is_recoverable(
     assert classify(body, text) == expected
 
 
+@pytest.mark.parametrize(
+    ("code", "state"),
+    [
+        ("RATE_LIMITED", "rate_limited"),
+        ("SERVER_BUSY", "rate_limited"),
+        ("OVERLOADED", "unavailable"),
+    ],
+)
+def test_a_live_request_refused_for_load_is_shown_with_its_wait_and_leg(
+    code: str, state: str
+) -> None:
+    body = {"code": code, "status": 429, "message": SECRET, "retry_after_s": 1.2}
+    got = classify(body, SECRET, op="live.query")
+    assert got is not None and got.code == code and got.retry_after_s == 2
+    # The wait rounds up to whole seconds, and the answer's coverage names the leg.
+    assert got.leg == LegCoverage(leg="live", state=state, reason=code, retry_after_s=2)
+    assert got.result()["error"]["retry_after_s"] == 2 and SECRET not in json.dumps(got.result())
+    # Any other op's refusal for load ends the answer.
+    assert classify(body, SECRET) is None
+    # A wait that is not a number of seconds is left out.
+    for wait in (True, -1, "soon"):
+        unset = classify({**body, "retry_after_s": wait}, "", op="live.query")
+        assert unset is not None and unset.retry_after_s is None and unset.leg is not None
+        assert unset.leg.retry_after_s is None
+
+
 def test_the_model_reads_the_code_and_message_alone() -> None:
     body = {
         "code": "VALIDATION_FAILED",
@@ -113,7 +142,7 @@ def _replying(monkeypatch: pytest.MonkeyPatch, reply: tools.Reply) -> list[dict[
         sent.append(args)
         return reply
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     return sent
 
 
@@ -256,7 +285,7 @@ def test_the_model_corrects_a_refused_argument_and_the_answer_goes_on(
             "Nothing stored in Loom answers this.",
         ],
         tools_answer=_refusing(SEARCH, window, refusal),
-        live=True,
+        progress=True,
     )
     tools_seen = [e for e in events if isinstance(e, dict) and e.get("object") == "loom.tool"]
     assert [e["outcome"] for e in tools_seen] == ["recoverable", "ok"]
@@ -286,7 +315,7 @@ def _doc_set_unsupplied() -> dict[str, Any]:
         {"org": "acme", "namespace": "acme-handbook", **_UNSUPPLIED}
     )
     with pytest.raises(DocSetRefusedError) as refused:
-        doc_sets.checked(call)
+        doc_sets.checked(call, parse(call.sql))
     assert refused.value.extra["reason"] == "doc_set_unsupplied"
     return _handler_refusal(refused.value)
 
@@ -308,7 +337,7 @@ def _doc_set_unsupplied() -> dict[str, Any]:
 def test_an_argument_the_op_refuses_comes_back_to_the_model_as_one_call(
     monkeypatch: pytest.MonkeyPatch, tool: str, args: dict[str, Any], refusal: Any, code: str
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     answer, events = run_answer(
         monkeypatch,
         "How many refunds were filed?",
@@ -328,24 +357,28 @@ def test_an_argument_the_op_refuses_comes_back_to_the_model_as_one_call(
 def test_a_statement_the_database_refused_is_corrected_and_its_result_cited(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The model reads the database's own refusal of a column the table lacks, runs the
-    corrected statement, and a citation of that statement verifies."""
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    """The model reads the database's refusal of a report that parses (a column neither
+    aggregated nor grouped, which only ClickHouse refuses), runs the corrected report, and
+    a citation of that report verifies."""
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     # Loaded before any statement runs, as `load_secrets` loads it.
     monkeypatch.setattr(analysis, "_setting_names", boundary.SettingNames("SQL_"))
-    wrong = "SELECT owner, count() FROM documents GROUP BY owner"
-    right = "SELECT source, count() FROM documents GROUP BY source"
+    wrong = "SELECT source_class, count() FROM documents"
+    right = "SELECT source_class, count() FROM documents GROUP BY source_class"
     refused = analysis._refusal(
         Exception(
-            f"Code: 47. DB::Exception: Unknown expression identifier `owner` in scope {wrong}. "
-            "(UNKNOWN_IDENTIFIER) (version 25.3.1.1)"
+            "Code: 215. DB::Exception: Column `source_class` is not under aggregate function "
+            "and not in GROUP BY. (NOT_AN_AGGREGATE) (version 25.3.1.1)"
         )
     )
     assert refused is not None
     refusal = _handler_refusal(refused)
     rows = {
-        "columns": [{"name": "source", "type": "String"}, {"name": "count()", "type": "UInt64"}],
-        "rows": [["wiki", 3]],
+        "columns": [
+            {"name": "source_class", "type": "String"},
+            {"name": "count()", "type": "UInt64"},
+        ],
+        "rows": [["first_party", 3]],
         "row_count": 1,
         "truncated": False,
         "sql_digest": "sha256:aa",
@@ -358,18 +391,19 @@ def test_a_statement_the_database_refused_is_corrected_and_its_result_cited(
 
     answer, _ = run_answer(
         monkeypatch,
-        "How many documents does each source hold?",
+        "How many documents does each source class hold?",
         turns=[
             Turn(calls=[(QUERY, {"sql": wrong})]),
             Turn(calls=[(QUERY, {"sql": right})]),
-            f"The wiki holds 3 documents.\n\n```sql\n{right}\n```",
+            f"First-party sources hold 3 documents.\n\n```sql\n{right}\n```",
         ],
         tools_answer=answer_,
     )
     assert answer.state is not None
     first, second = [c for c in answer.state.calls if c.op == "insights.query"]
     message = refusal["structuredContent"]["message"]
-    assert message.startswith("ClickHouse refused the statement: ") and "`owner`" in message
+    # The refusal names the database's code, never its message, which can quote row text.
+    assert message == "ClickHouse refused the report with Code 215 (NOT_AN_AGGREGATE)"
     assert first.result == {"error": {"code": "VALIDATION_FAILED", "message": message}}
     assert (second.outcome, second.arguments["sql"]) == ("ok", right)
     (cited,) = [c for c in answer.citations if c.kind == "sql"]
@@ -390,6 +424,8 @@ def test_an_error_result_is_no_evidence(monkeypatch: pytest.MonkeyPatch) -> None
             "Deploys freeze from Friday noon [doc:handbook/deploys.md § Deploys > Freeze].",
         ],
         tools_answer=_refusing(SEARCH, {"query": "freeze"}, refusal),
+        # The unverified citation stays in the one text the model writes.
+        options=AskOptions(citation_retry=False),
     )
     assert answer.state is not None
     # The host's two reads hold the only receipts.

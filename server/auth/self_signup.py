@@ -1,19 +1,25 @@
 """Browser-driven namespace self-signup endpoint.
 
-Gated by `LOOM_SELF_SIGNUP=open`. When enabled, any caller reaching
-`POST /v1/auth/self-signup` can mint a JWT scoped to a namespace they
-choose. The token carries:
+Gated by `LOOM_SELF_SIGNUP=open`, except for a sign-up through an org admin's invitation
+link (`invite`), which needs no setting. When enabled, any caller reaching
+`POST /v1/auth/self-signup` can claim a namespace they choose, as a password
+account, and gets the sign-in session a password sign-in starts
+(`oauth.password_session`). Its token carries:
     sub        = the namespace name (caller's identity going forward)
-    org        = settings.self_signup_org (a request naming another is refused)
+    org        = settings.self_signup_org (a request naming another is refused), or
+                 with `invite` the link's org
     namespaces = [<the namespace>]
     roles      = ['writer']: a name a setting or a grant empowers cannot
                  be claimed (`refuse_empowered`)
-    sa         = false  (user token, not service account)
+    sid        = the session, which the dashboard refreshes and ends at sign-out
 
 For trusted-network deployments where reachability is the access
 boundary. Hardened deployments should front this with a federated
-upstream (oauth2-proxy, Cloudflare Access, custom) that mints
-short-lived Loom JWTs from verified identity claims.
+upstream that mints short-lived Loom JWTs from verified identity claims.
+
+With `invite`, the account is made under the email the invitation was made for, and takes
+the invitation's role in the same request (`SignupInvites`). Single sign-on closes this way
+in too.
 """
 
 from __future__ import annotations
@@ -26,25 +32,27 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Protocol, Self
 from urllib.parse import urlencode
 
 import idna
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from server.auth import namespace_rows, pg_service_accounts, sign_in_client, tenancy
-from server.auth.attempts import Attempts, client_address
+from server.auth import namespace_rows, oauth, org_host, pg_service_accounts, tenancy
+from server.auth.attempts import Attempts, client_address, known_over
 from server.auth.claim_codes import hash_claim_code_off_loop
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.jwt import mint_token
+from server.auth.login import SentOrg, session_refused
 from server.auth.passwords import (
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
     hash_password_off_loop,
 )
 from server.core import (
+    absorbs_here,
     governance_journal,
     grant_cache,
     leases,
@@ -56,8 +64,9 @@ from server.core import (
 )
 from server.core.ch import decision_reads, get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.errors import GrantBusyError
+from server.core.errors import BackendUnavailableError, GrantBusyError, SelfSignupDisabledError
 from server.core.grant_sql import refuse_undecided
+from server.core.listed_names import quoted_name
 from server.core.principals import is_public
 from server.settings import settings
 
@@ -165,27 +174,94 @@ async def _write_grant(row: dict[str, Any], ch: Any, subjects: list[str] | None 
 
 class SelfSignupInput(BaseModel):
     namespace: Annotated[str, Field(min_length=1, max_length=128)]
-    org: str | None = None  # defaults to settings.self_signup_org
-    email: Annotated[str, Field(min_length=3, max_length=320)]
+    # settings.self_signup_org, the only org a sign-up without `invite` may name; with
+    # `invite`, the link's org, sent with it.
+    org: SentOrg | None = None
+    # Needed without `invite`; with it the account takes the invitation's email, and one
+    # sent must be that one.
+    email: Annotated[str, Field(max_length=320)] = ""
     # argon2id-hashed before storage; repr=False keeps it out of logs and tracebacks
     password: Annotated[
         str, Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH, repr=False)
     ]
-    ttl_days: Annotated[int, Field(ge=1, le=3650)] = 365
+    # Served and ignored, and named in the answer's `ignored_args`: the sign-up's token is a
+    # session's, which lasts `oauth_access_token_ttl_seconds` and refreshes.
+    ttl_days: int | None = None
+    # An invitation link's secret and the namespace it names
+    # (`/spaces#invite=<secret>&org=<org>&namespace=<namespace>`), sent together.
+    invite: Annotated[str, Field(max_length=128, repr=False)] = ""
+    invite_namespace: Annotated[str, Field(max_length=128)] = ""
+
+    @model_validator(mode="after")
+    def _link_or_email(self) -> Self:
+        # Refused before any claim: an empty email would key every such sign-up's email
+        # claim alike. Its shape is checked with the account (`valid_signup_email`).
+        if self.invite or self.invite_namespace:
+            if not (self.invite and self.invite_namespace and self.org):
+                raise ValueError("an invitation link's secret, namespace and org are sent together")
+        elif not self.email.strip():
+            raise ValueError("an email is needed without an invitation link")
+        return self
 
 
 class SelfSignupOutput(BaseModel):
+    # The session's access token, and the refresh token that replaces it at `/oauth/token`
+    # (client `loom-dashboard`) and ends the session at `/oauth/revoke`, as a sign-in's.
     token: str = Field(repr=False)
+    refresh_token: str = Field(repr=False)
     namespace: str
     org: str
     subject: str
     namespaces: list[str] = []
+    # When the access token ends (UTC); the refresh token outlives it.
     expires_at: datetime | None = None
+    ignored_args: list[str] = []
+    # With `invite`: whether the server saw the account hold at least the invitation's role.
+    # False: the account was made but is not known to hold it; keep the link and accept it
+    # signed in, and the server answers the role or that the link admits nobody now.
+    invite_accepted: bool = False
 
 
-def _signup_gate() -> None:
+class SignupInvites(Protocol):
+    """The invitations a sign-up through a link reads and spends
+    (`server.identity.app.invites.LinkSignups`), handed in by the composition root
+    (`server.wiring`)."""
+
+    async def email(self, org: str, namespace: str, secret: str) -> str:
+        """The email the invitation `secret` to `namespace` was made for; 404 when there is
+        none."""
+        ...
+
+    async def sign_up(self, input: SelfSignupInput, org: str, handle: str) -> tuple[int, bool]:
+        """Spend the link for the account `handle`, make the account (`make_account`), then
+        give it the invitation's role: `make_account`'s answer, and whether the account took
+        the role."""
+        ...
+
+
+_invites: SignupInvites | None = None
+
+
+def use_invites(invites: SignupInvites) -> None:
+    global _invites
+    _invites = invites
+
+
+def _wired_invites() -> SignupInvites:
+    if _invites is None:
+        raise BackendUnavailableError("invitations are not wired in this process")
+    return _invites
+
+
+def admits(org: str) -> bool:
+    """Whether self-signup itself makes accounts in `org`."""
+    return settings.self_signup_served() and org == settings.self_signup_org
+
+
+def _signup_gate(*, invited: bool = False) -> None:
     """The two doors self-signup checks before doing anything (shared by the
-    human and the agent routes)."""
+    human and the agent routes); with an invitation link, `invites.LinkSignups`
+    decides the second by the link's maker."""
     # One way in: when the deployment is configured for SSO, identity comes from
     # the IdP (JIT-provisioned on first login). Leaving password self-signup open
     # would be an SSO bypass — so the single oidc toggle closes it.
@@ -197,16 +273,10 @@ def _signup_gate() -> None:
                 "message": "this deployment uses SSO; sign in via your identity provider",
             },
         )
-    if not settings.self_signup_served():
-        raise HTTPException(
-            status_code=404,
-            detail={
-                "code": "SELF_SIGNUP_DISABLED",
-                "message": (
-                    "self-signup is off; ask the operator to set "
-                    "LOOM_SELF_SIGNUP=open or to mint you a token via the CLI"
-                ),
-            },
+    if not invited and not settings.self_signup_served():
+        raise SelfSignupDisabledError(
+            "self-signup is off; ask the operator to set "
+            "LOOM_SELF_SIGNUP=open or to mint you a token via the CLI"
         )
 
 
@@ -219,27 +289,105 @@ async def _org_signup_gate(org: str) -> None:
         raise HTTPException(status_code=404, detail={"code": "SELF_SIGNUP_SSO", "message": refusal})
 
 
+async def _wait_for_absorb(org: str, limit: Attempts, address: str) -> None:
+    """With no router under the ClickHouse authority (`org_admins.local`), a sign-up with no
+    invitation link waits (503) while an absorb begun here brings `org` and has not landed
+    it: each of the absorb's passes deletes the org's rows here as its own copies
+    (`absorbs_here`). Read before the per-address limit, so a resend after the wait spends
+    none of it, and skipped for an address this process saw over the limit, which `limit`
+    then refuses with no store read. Under the Postgres authority a pass refuses the rows of
+    its orgs it finds rather than deleting them, and a cell runs no pass. A link reads no
+    claim, so a made-up one learns nothing of its org: a live invitation is a row of its org
+    here, which an absorb's checks refuse."""
+    from server.core import org_admins
+
+    if not org_admins.local() or known_over(limit, address):
+        return
+    if await absorbs_here.unlanded(get_client(), [org]):
+        raise BackendUnavailableError(
+            f"an absorb from another deployment brings org {quoted_name(org)} here and has "
+            "not landed it: sign up once it lands",
+            operation="org_directory",
+            retry_after_s=60,
+            retryable=True,  # nothing was written
+        )
+
+
 @router.post("/v1/auth/self-signup", response_model=SelfSignupOutput)
 async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOutput:
     set_query_tag("auth.self_signup")  # these routes are not under the transports
-    _signup_gate()
-    org = signup_org(input.org)
+    _signup_gate(invited=bool(input.invite))
+    org = _link_org(input.org or "") if input.invite else signup_org(input.org)
     await _org_signup_gate(org)
     namespace = claimable_namespace(input.namespace)
-    if not await human_signups.allow(client_address(request)):
+    address = client_address(request)
+    if not input.invite:
+        await _wait_for_absorb(org, human_signups, address)
+    if not await human_signups.allow(address):
         raise _rate_limited(f"at most {HUMAN_SIGNUPS_PER_HOUR} sign-ups per address per hour")
+    if input.invite:
+        await _check_link(input, org)
     # A cell signs up only into an org it holds (no principal yet: nothing places one),
     # checked after the per-address limit so a refused sign-up costs a counted attempt.
     write_deadline.start()  # before the check that admits the org
     await tenancy.ensure_held(org, None)
-    # The name's claim, then the email's: each check-then-insert runs under its
-    # deployment-wide claim, so a second sign-up on any replica is refused.
-    # The account claim too, which namespace.register holds (order: `grant_claims`).
+    accepted = False
+    if input.invite:
+        since, accepted = await _wired_invites().sign_up(input, org, namespace)
+    else:
+        since = await make_account(input, org, namespace)
+    out = await _signed_in(input, org, namespace, since, client_address(request))
+    out.invite_accepted = accepted
+    return out
+
+
+def _link_org(named: str) -> str:
+    """The org a sign-up through an invitation link makes its account in: the link's, which
+    the request names. On an org host only the host's org, as a password sign-in there
+    reads only its accounts (`login.password_org`)."""
+    host = org_host.current()
+    if host and named != host:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "SIGNUP_ORG_FIXED",
+                "message": f"this address signs up accounts in org {quoted_name(host)} only: "
+                "open the invitation link at its own org's address",
+            },
+        )
+    return named
+
+
+async def _check_link(input: SelfSignupInput, org: str) -> None:
+    """Refuse a link no invitation holds (404) and an email sent that is not the
+    invitation's (400). Read before the org is held, so a made-up link neither records an
+    org on a cell nor learns where one is placed."""
+    email = await _wired_invites().email(org, input.invite_namespace, input.invite)
+    sent = input.email.strip().lower()
+    if sent and sent != email:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "INVITE_EMAIL_MISMATCH",
+                "message": "this invitation was made for another email: leave the email "
+                "out, and the account takes the invitation's",
+            },
+        )
+
+
+async def make_account(input: SelfSignupInput, org: str, namespace: str) -> int:
+    """Write the account `namespace` with `input`'s email and password; the time just before
+    it was written, which its session's issue reads revocations since (`_signed_in`). The
+    name's claim, then the email's: each check-then-insert runs under its deployment-wide
+    claim, so a second sign-up on any replica is refused. The account claim too, which
+    namespace.register holds (order: `grant_claims`)."""
     async with signup_claims(org, namespace, input.email):
         return await _claim_account(input, org, namespace)
 
 
-async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> SelfSignupOutput:
+async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> int:
+    """Write the account; the time just before it was written, which its session's issue
+    reads revocations since."""
     subject = namespace
 
     # First-claim-wins. If the namespace already exists, refuse — without
@@ -277,7 +425,7 @@ def valid_signup_email(email: str) -> bool:
 
 async def _claim_checked(
     input: SelfSignupInput, org: str, namespace: str, subject: str, ch: Any
-) -> SelfSignupOutput:
+) -> int:
     if await namespace_rows.registered(org, namespace, ch=ch) or await directory().in_use(
         org, namespace, ch=ch
     ):
@@ -305,19 +453,7 @@ async def _claim_checked(
                 ),
             },
         )
-    ttl_seconds = int(input.ttl_days) * 86400
-    # Sign-up confers no role: the email is unverified and a platform-admin
-    # handle cannot be claimed here (`refuse_empowered`).
-    token = mint_token(
-        subject=subject,
-        org=org,
-        namespaces=[namespace],
-        roles=["writer"],
-        ttl_seconds=ttl_seconds,
-        is_service_account=False,
-        sign_in_client=sign_in_client.DASHBOARD,
-        credential_kind="person",
-    )
+    since = int(time.time())
     await provision_account(
         org=org,
         namespace=namespace,
@@ -326,19 +462,40 @@ async def _claim_checked(
         password_hash=await hash_password_off_loop(input.password),
         description="Created via self-signup.",
     )
+    return since
 
-    # Approximate expiry; mint_token uses time.time() internally.
-    expires_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0) + timedelta(
-        seconds=ttl_seconds
-    )
 
+async def _signed_in(
+    input: SelfSignupInput, org: str, namespace: str, since: int, address: str
+) -> SelfSignupOutput:
+    """The new account's sign-in session (`oauth.password_session`, which counts it against
+    the session limits of the account and of `address`), started after its claims are
+    released and any invitation's role is given. A sign-up sent again finds the name taken,
+    so one whose session could not be issued sends the person to sign in."""
+    # Sign-up confers no role: the email is unverified and a platform-admin
+    # handle cannot be claimed here (`refuse_empowered`).
+    try:
+        with sequential_reads():  # the account, which a replica may not have yet
+            issued = await oauth.password_session(
+                (namespace, org, [namespace], ["writer"]), since, address=address
+            )
+    except oauth.OAuthError as e:
+        # A session limit that refused it refuses a sign-in from this address now too.
+        when = " later" if e.status_code == 429 else ""
+        unfinished = (
+            "the account was created, but its sign-in did not finish; sign in with your"
+            f" email and password{when}"
+        )
+        raise session_refused(e, unfinished=unfinished, resend=False) from None
     return SelfSignupOutput(
-        token=token,
+        token=issued.body["access_token"],
+        refresh_token=issued.body["refresh_token"],
         namespace=namespace,
         namespaces=[namespace],
         org=org,
-        subject=subject,
-        expires_at=expires_at,
+        subject=namespace,
+        expires_at=datetime.fromtimestamp(issued.expires_at, UTC).replace(tzinfo=None),
+        ignored_args=["ttl_days"] if input.ttl_days is not None else [],
     )
 
 
@@ -665,7 +822,7 @@ def _rate_limited(message: str) -> HTTPException:
 
 class AgentSignupInput(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=64)]
-    org: str | None = None  # defaults to settings.self_signup_org
+    org: SentOrg | None = None  # defaults to settings.self_signup_org
     purpose: Annotated[str, Field(max_length=500)] = ""
     ttl_days: Annotated[int, Field(ge=1, le=3650)] | None = 365
 
@@ -710,8 +867,6 @@ async def agent_signup(input: AgentSignupInput, request: Request) -> AgentSignup
         # Creates nothing, so the per-address limit does not apply.
         return await _single_user_agent(input, request)
     _signup_gate()
-    if not await _agent_signups.allow(client_address(request)):
-        raise _rate_limited(f"at most {AGENT_SIGNUPS_PER_HOUR} agent sign-ups per address per hour")
     namespace = agent_namespace(input.name)
     if namespace is None:
         raise HTTPException(
@@ -732,6 +887,10 @@ async def agent_signup(input: AgentSignupInput, request: Request) -> AgentSignup
             },
         )
     org = signup_org(input.org)
+    address = client_address(request)
+    await _wait_for_absorb(org, _agent_signups, address)
+    if not await _agent_signups.allow(address):
+        raise _rate_limited(f"at most {AGENT_SIGNUPS_PER_HOUR} agent sign-ups per address per hour")
     await _org_signup_gate(org)
     # A cell signs up only into an org it holds (no principal yet: nothing places one).
     write_deadline.start()  # before the check that admits the org

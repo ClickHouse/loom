@@ -39,6 +39,8 @@ from server.knowledge.api.models_suites import (
 from server.knowledge.app import reports as reports_app
 from server.knowledge.app import suites as suites_app
 from server.knowledge.domain import suites as domain
+from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.suite_pins import Current
 from server.knowledge.store import suites as suites_store
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -385,8 +387,8 @@ def test_an_origin_the_caller_cannot_read_is_left_out(
     stored: _Suites, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class _Gate:
-        def __init__(self, auth: Any, org: str) -> None:
-            assert (auth, org) == (ADMIN, "o")
+        def __init__(self, auth: Any, org: str, *, hides_answer: bool = True) -> None:
+            assert (auth, org, hides_answer) == (ADMIN, "o", False)
 
         async def admits(self, namespace: str, role: Any) -> bool:
             assert role.name == "VIEWER"
@@ -474,7 +476,7 @@ def reports(stored: _Suites, monkeypatch: pytest.MonkeyPatch) -> _Reports:
     held = _Reports()
 
     class _Gate:
-        def __init__(self, auth: Any, org: str) -> None:
+        def __init__(self, auth: Any, org: str, **_: Any) -> None:
             pass
 
         async def admits(self, namespace: str, role: Any) -> bool:
@@ -629,13 +631,14 @@ def test_report_origins_are_read_in_one_statement(
     assert "WHERE org = {org:String}" in sql
     assert "AND (namespace, report_id) IN {pairs:Array(Tuple(String, String))}" in sql
     assert sql.endswith("SETTINGS select_sequential_consistency = 1")
-    # no report exists: every case loads with its run entries only, and no grant is read
+    # no report exists: every case loads with its run entries only; the grant of each
+    # namespace read was asked before the read, as for reports that exist
     assert _origins(out) == {
         "a": [],
         "b": [],
         "c": [{"namespace": "x", "run_id": "r", "report_id": ""}],
     }
-    assert reports.admin_asks == []
+    assert reports.admin_asks == ["desk", "team"]
     # a caller with no grant on any origin namespace reads no report
     ch.calls.clear()
     reports.ungranted = {"closed", "team", "desk"}
@@ -657,13 +660,11 @@ def test_an_unresolved_person_is_served_only_as_a_maintainer(
     reports.rows = {("team", REPORT): LEAD, ("desk", OTHER_REPORT): LEAD}
     both = [_as_report("desk", OTHER_REPORT), _as_report("team")]
     _publish(0, [_case(origin=[_report("team"), _report("desk", OTHER_REPORT)])])
-    # the reporter is served both, and no grant is asked for an answer it cannot change
+    # the reporter is served both
     assert _origins(_get()) == {"refund-window": both}
-    assert reports.admin_asks == []
     # someone else is served the reports of the namespace they administer
     reports.person, reports.administers = "other@example.com", {"desk"}
     assert _origins(_get()) == {"refund-window": both[:1]}
-    assert reports.admin_asks == ["desk", "team"]
     # the reporter, unresolved, is someone else
     reports.person = unresolved("the directory did not name one person")
     out = _get()
@@ -673,11 +674,11 @@ def test_an_unresolved_person_is_served_only_as_a_maintainer(
     assert _origins(_get()) == {"refund-window": []}
 
 
-def test_the_admin_grant_is_asked_once_for_a_namespace_that_holds_another_person_report(
+def test_the_admin_grant_is_asked_once_for_each_namespace_before_the_read(
     stored: _Suites, reports: _Reports
 ) -> None:
-    """Fails when the grant is read once a report, or for a namespace whose reports are
-    all the caller's or do not exist."""
+    """Fails when the grant is read once a report, or only for a namespace that holds
+    another person's report: whether it is asked would then say what the read found."""
     mine = "a" * 32
     reports.rows = {
         ("team", REPORT): LEAD,
@@ -693,7 +694,7 @@ def test_the_admin_grant_is_asked_once_for_a_namespace_that_holds_another_person
     ]
     _publish(0, [_case(origin=origin)])
     assert _origins(_get()) == {"refund-window": [_as_report("desk", mine), _as_report("team")]}
-    assert reports.admin_asks == ["desk"]
+    assert reports.admin_asks == ["desk", "gone", "team"]
     reports.administers = {"desk"}
     assert _origins(_get()) == {
         "refund-window": [
@@ -701,7 +702,7 @@ def test_the_admin_grant_is_asked_once_for_a_namespace_that_holds_another_person
             _as_report("team"),
         ]
     }
-    assert reports.admin_asks == ["desk"] * 2 and len(reports.reads) == 2
+    assert reports.admin_asks == ["desk", "gone", "team"] * 2 and len(reports.reads) == 2
 
 
 def test_a_stored_entry_as_an_older_build_republished_it_is_served_as_a_report(
@@ -1518,6 +1519,27 @@ class _Items:
         }
         self.asked: list[tuple[str, list[str]]] = []
         self.sequential: list[bool] = []
+        # Each document's head labels by address, and each source by name; `labelled` and
+        # `sources_read` record each labels read and each source read: a name, or the ids
+        # a read by id asked.
+        self.labels: dict[str, dict[str, Any]] = {}
+        self.sources: dict[str, KnowledgeSource] = {}
+        self.labelled: list[list[str]] = []
+        self.sources_read: list[str] = []
+
+    async def head_labels(
+        self, org: str, namespace: str, uris: list[str], **_kw: Any
+    ) -> dict[str, dict[str, Any]]:
+        self.labelled.append(list(uris))
+        return {uri: self.labels[uri] for uri in uris if uri in self.labels}
+
+    async def get_source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        self.sources_read.append(name)
+        return self.sources.get(name)
+
+    async def latest_by_id(self, org: str, ids: Any) -> list[KnowledgeSource]:
+        self.sources_read.extend(ids)
+        return [s for s in self.sources.values() if s.source_id in ids]
 
     def reads(self) -> dict[str, Any]:
         def read(kind: str) -> Any:
@@ -1537,6 +1559,10 @@ class _Items:
 def items(stored: _Suites, monkeypatch: pytest.MonkeyPatch) -> _Items:
     found = _Items()
     monkeypatch.setattr(suites_app.suite_pins, "_READS", found.reads())
+    monkeypatch.setattr(suites_app.suite_pins.documents, "head_labels", found.head_labels)
+    registry = suites_app.suite_pins.source_windows.store
+    monkeypatch.setattr(registry, "get_source", found.get_source)
+    monkeypatch.setattr(registry, "latest_by_id", found.latest_by_id)
     return found
 
 
@@ -1678,6 +1704,231 @@ def test_a_case_with_a_pin_waits_for_the_fleet_and_one_without_does_not(
     assert (stored.rows, items.asked) == ([], [])
     if fleet == "one below":
         assert _publish(0).written
+
+
+_ATTESTED = {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64}
+
+
+def _drive(name: str, **options: Any) -> KnowledgeSource:
+    return KnowledgeSource(
+        org="o",
+        namespace="ns",
+        name=name,
+        kind="gdrive",
+        source_id=name,
+        config={},
+        items=[],
+        kind_options=options,
+    )
+
+
+def _held_document(items: _Items, uri: str, metadata: dict[str, Any] | str) -> dict[str, str]:
+    """A document of the namespace at revision 3, its head labels answering `metadata`;
+    the pin that names it."""
+    items.held.setdefault("document_revision", {})[uri] = Current("3", _CHANGED_SHA)
+    items.labels[uri] = {"title": uri, "tags": [], "metadata": metadata}
+    return _pin(kind="document_revision", key=uri)
+
+
+def test_a_pin_of_a_rolling_document_is_refused(stored: _Suites, items: _Items) -> None:
+    """Fails when a suite pins a copy whose terms keep it a bounded number of days: a
+    suite exists to keep checking its pins, past the copy's window."""
+    items.sources["decks"] = _drive("decks", rolling_days=14)
+    stamped = {"source_name": "decks", "source_kind": "gdrive", "source_terms": "rolling"}
+    pin = _held_document(items, "drive://decks/plan", stamped)
+    with pytest.raises(ValidationError) as refused:
+        _publish(0, [_case(pins=[_pin(), pin])])
+    assert refused.value.extra == {
+        "reason": "pin_rolling",
+        "field": "pins[1].key",
+        "case_id": "refund-window",
+    }
+    assert str(refused.value) == (
+        "case 'refund-window': `pins[1].key` names a document of the rolling source "
+        "'decks', whose terms keep derived copies at most 14 days, so a suite cannot pin it"
+    )
+    assert stored.rows == []
+    # A copy written before copies were stamped is rolling while its source is.
+    legacy = _held_document(
+        items, "drive://decks/notes", {"source_name": "decks", "source_kind": "gdrive"}
+    )
+    with pytest.raises(ValidationError, match="at most 14 days") as again:
+        _publish(0, [_case(pins=[legacy])])
+    assert again.value.extra["reason"] == "pin_rolling"
+    # A copy of an attested source that keeps no window is pinned, the one stamped while
+    # the source rolled too.
+    items.sources["decks"] = _drive("decks", terms_attestation=_ATTESTED)
+    assert _publish(0, [_case(pins=[legacy, pin])]).written
+    assert stored.rows
+
+
+def test_the_rolling_refusal_reads_text_metadata_as_a_dict(stored: _Suites, items: _Items) -> None:
+    """Fails when the head's metadata is read in one store's form only: the Postgres
+    authority answers a dict, ClickHouse JSON text."""
+    items.sources["decks"] = _drive("decks")
+    stamped = {"source_name": "decks", "source_kind": "gdrive", "source_terms": "rolling"}
+    for metadata in (stamped, json.dumps(stamped)):
+        pin = _held_document(items, "drive://decks/plan", metadata)
+        with pytest.raises(ValidationError, match="at most 28 days") as refused:
+            _publish(0, [_case(pins=[pin])])
+        assert refused.value.extra["reason"] == "pin_rolling"
+
+
+_BOUNDED = json.dumps({"storage": "bounded", "bounded_days": 7})
+_ALLOWED = json.dumps({"storage": "allowed"})
+
+
+def _fed(items: _Items, name: str, source_id: str) -> KnowledgeSource:
+    """A source a worker feeds, registered under `name`, its copies at the addresses
+    `source_id` names."""
+    fed = KnowledgeSource(
+        org="o",
+        namespace="ns",
+        name=name,
+        kind="mcp",
+        source_id=source_id,
+        credential_mode="worker",
+        worker_subject="sa:mail",
+    )
+    items.sources[name] = fed
+    return fed
+
+
+def _terms_in_force(monkeypatch: pytest.MonkeyPatch, terms: dict[str, str]) -> None:
+    """Each worker-fed source's card naming the terms `terms` holds under its name when
+    read, and its sync state none."""
+
+    async def read_states_across(keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {tuple(k): {"terms_override": terms[k[1]]} for k in keys}
+
+    windows = suites_app.suite_pins.source_windows
+    monkeypatch.setattr(windows.store, "read_states_across", read_states_across)
+    monkeypatch.setattr(windows.catalog_store, "read_cards", read_cards)
+
+
+def test_a_pin_of_a_copy_a_worker_feeds_under_bounded_terms_is_refused(
+    stored: _Suites, items: _Items, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a suite pins a copy of a worker-fed source whose terms in force bound
+    its copies, or names another window than those terms: such a source is rolling by its
+    terms, not by its kind."""
+    threads = _fed(items, "threads", "7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f")
+    terms = {"threads": _BOUNDED}
+    _terms_in_force(monkeypatch, terms)
+    stamped = {"source_name": "threads", "source_kind": "mcp", "source_terms": "rolling"}
+    pin = _held_document(items, assigned_uri(threads.source_id, "conv-1"), stamped)
+    with pytest.raises(ValidationError, match="at most 7 days") as refused:
+        _publish(0, [_case(pins=[pin])])
+    assert refused.value.extra["reason"] == "pin_rolling"
+    # Terms that no longer bound its copies: the copy stamped while it rolled is pinned.
+    terms["threads"] = _ALLOWED
+    assert _publish(0, [_case(pins=[pin])]).written
+
+
+def test_an_unstamped_copy_at_a_worker_fed_sources_addresses_is_judged_by_its_terms(
+    stored: _Suites, items: _Items, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pin of a copy a worker-fed source holds is stored while the source's
+    terms bound its copies because the copy carries no rolling stamp, as one written
+    before those terms bound them, or by an earlier build, does; when a copy of a
+    worker-fed source under no window, or a document of no source, is refused; or when a
+    copy whose source is not found is stored rather than refused under the default
+    window."""
+    threads = _fed(items, "threads", "7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f")
+    wiki = _fed(items, "wiki", "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0")
+    _terms_in_force(monkeypatch, {"threads": _BOUNDED, "wiki": _ALLOWED})
+    unstamped = {"source_name": "threads", "source_kind": "mcp"}
+    pin = _held_document(items, assigned_uri(threads.source_id, "conv-1"), unstamped)
+    with pytest.raises(ValidationError, match="at most 7 days") as refused:
+        _publish(0, [_case(pins=[_pin(), pin])])
+    assert refused.value.extra == {
+        "reason": "pin_rolling",
+        "field": "pins[1].key",
+        "case_id": "refund-window",
+    }
+    assert stored.rows == []
+    open_copy = _held_document(
+        items,
+        assigned_uri(wiki.source_id, "page-1"),
+        {"source_name": "wiki", "source_kind": "mcp"},
+    )
+    plain = _held_document(items, "notes/refunds.md", {"source_name": "notes"})
+    items.sources_read.clear()
+    assert _publish(0, [_case(pins=[open_copy, plain])]).written
+    # The copy's source is read by its id for its window; a document at no source's
+    # address is not.
+    assert items.sources_read == [wiki.source_id]
+    gone = _held_document(
+        items,
+        assigned_uri("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "msg-1"),
+        {"source_name": "mail", "source_kind": "mcp"},
+    )
+    with pytest.raises(ValidationError, match="at most 28 days"):
+        _publish(0, [_case(pins=[gone])])
+
+
+def test_a_missing_document_is_refused_as_missing_before_its_labels_are_read(
+    stored: _Suites, items: _Items
+) -> None:
+    with pytest.raises(ValidationError) as missing:
+        _publish(0, [_case(pins=[_pin(kind="document_revision", key="drive://decks/gone")])])
+    assert missing.value.extra["reason"] == "pin_not_found"
+    assert (items.labelled, items.sources_read) == ([], [])
+
+
+def test_a_pin_kept_from_the_head_is_not_read_again_and_addresses_stay_allowed(
+    stored: _Suites, items: _Items
+) -> None:
+    """A pin taken before its source began rolling holds a digest, no copy: a publish
+    that keeps it reads nothing for it. A suite's covered addresses are not pins."""
+    items.sources["decks"] = _drive("decks", terms_attestation=_ATTESTED)
+    pin = _held_document(
+        items, "drive://decks/plan", {"source_name": "decks", "source_kind": "gdrive"}
+    )
+    _publish(0, [_case(pins=[pin])])
+    items.sources["decks"] = _drive("decks")
+    items.labelled.clear()
+    again = _publish(1, [*_served(_get()), _case("b", "decline")])
+    assert again.revision == 2
+    assert items.labelled == []
+    assert _publish(2, _served(_get()), addresses=("drive://decks/plan",)).revision == 3
+
+
+def _cases_of(pins: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """`pins` over cases of at most eight pins each."""
+    return [_case(f"case-{i}", pins=pins[i : i + 8]) for i in range(0, len(pins), 8)]
+
+
+def test_a_publish_reads_the_labels_once_and_each_rolling_source_once(
+    stored: _Suites, items: _Items
+) -> None:
+    """Fails when the refusal reads a document or a source per pin: a revision's pins
+    hold up to 1,600 items, read inside the write's gate."""
+    for n in range(2):
+        items.sources[f"drive-{n}"] = _drive(f"drive-{n}", terms_attestation=_ATTESTED)
+    drive = [
+        _held_document(
+            items,
+            f"drive://drive-{n % 2}/{n}",
+            {"source_name": f"drive-{n % 2}", "source_kind": "gdrive"},
+        )
+        for n in range(50)
+    ]
+    assert _publish(0, _cases_of(drive)).written
+    assert len(items.labelled) == 1 and len(items.labelled[0]) == 50
+    assert sorted(items.sources_read) == ["drive-0", "drive-1"]
+    items.labelled.clear()
+    items.sources_read.clear()
+    pages = [
+        _held_document(items, f"wiki://pages/{n}", {"source_name": "wiki", "source_kind": "web"})
+        for n in range(50)
+    ]
+    assert _publish(1, _cases_of(pages)).written
+    assert len(items.labelled) == 1
+    assert items.sources_read == []
 
 
 def test_the_pins_gate_constant_names_the_migration_file() -> None:

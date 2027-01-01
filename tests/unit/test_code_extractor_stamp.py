@@ -23,7 +23,10 @@ from server.code.domain.extract.extractor_stamp import (
     moved_stages,
     stage_modules,
 )
+from server.code.domain.index import tier_health
+from server.core.errors import caller_text
 from server.settings import settings
+from tests.unit.code_fixtures import deadline_error
 
 # Modules under server/code/domain/extract/ that do NOT decide what a row looks like
 # — orchestration, I/O, read-side helpers, workers' inputs. A new module must
@@ -54,6 +57,10 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "Go receiver types for the call ladder — a lane module outside the "
         "stamp like lang_go.py: a Go namespace gains the edges by a "
         "targeted backfill over its Go tree, never by a heal"
+    ),
+    "go_range_fields.py": (
+        "Go receiver types in range loops use a sibling declaration at ingest. "
+        "As with go_receivers.py, a scoped Go backfill updates existing callers."
     ),
     "go_implementors.py": (
         "structural interface satisfaction for Go — a lane module outside the "
@@ -282,6 +289,9 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "TypeScript / JavaScript type, value and member reference edges, the "
         "TypeScript lane's own; applied by the same targeted backfill as lang_typescript.py"
     ),
+    "lang_typescript_locals.py": (
+        "Lexically scoped declarations, applied by the same targeted backfill as lang_typescript.py"
+    ),
     "lang_typescript_nodes.py": (
         "TypeScript / JavaScript syntax-tree helpers the TypeScript parser walks "
         "with; applied by the same targeted backfill as lang_typescript.py"
@@ -291,6 +301,7 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "workspace packages, package exports, barrels), the TypeScript lane's own; applied by "
         "the same targeted backfill as lang_typescript.py"
     ),
+    "rust_calls.py": "Rust module call binding follows the lane's targeted backfill",
     "lang_rust.py": (
         "Rust parser: crate-path symbols, impl blocks as skeletons, use / mod "
         "targets resolved against live paths; applied by a targeted backfill, never a heal"
@@ -411,6 +422,7 @@ def test_stage_partition_is_pinned() -> None:
             "edges_treesitter.py",
             "tree_walk.py",
             "registration.py",
+            "ts_call_sites.py",
             "ts_receivers.py",
             "py_receivers.py",
             "py_member_reads.py",
@@ -453,6 +465,7 @@ def test_stage_partition_is_pinned() -> None:
         "tokenize.py",
         "tree_walk.py",
         "treesitter.py",
+        "ts_call_sites.py",
         "ts_config.py",
         "ts_receivers.py",
         "ts_reexports.py",
@@ -479,6 +492,7 @@ def test_stage_partition_is_pinned() -> None:
         "spans.py",
         "tree_walk.py",
         "treesitter.py",
+        "ts_call_sites.py",
         "ts_config.py",
         "ts_receivers.py",
         "ts_reexports.py",
@@ -499,6 +513,7 @@ def test_stage_partition_is_pinned() -> None:
         "spans.py",
         "tree_walk.py",
         "treesitter.py",
+        "ts_call_sites.py",
         "ts_config.py",
         "ts_receivers.py",
         "ts_reexports.py",
@@ -646,6 +661,10 @@ def _run(
     stages: dict[str, str] | None = None,
     per_pass: int = 2,
     passes: int = 1,
+    errors: int = 0,
+    lost_rounds: int = 0,
+    lost_error: str = "",
+    raises: Exception | None = None,
 ) -> tuple[list[tuple[list[str], frozenset[str] | None]], Any]:
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
@@ -657,12 +676,16 @@ def _run(
         assert live_hashes is not None and set(paths) <= set(live_hashes), (
             "the heal gets the live hashes"
         )
+        if raises is not None:
+            raise raises
         return SimpleNamespace(
             files=len(paths),
             chunks_new=0,
             chunks_moved=0,
             symbols_moved=0,
-            errors=0,
+            errors=errors,
+            lost_rounds=lost_rounds,
+            lost_error=lost_error,
             identical=1,
             scoped=len(paths),
         )
@@ -823,6 +846,132 @@ def test_a_heal_goes_on_after_the_last_path_it_healed() -> None:
     with patch("server.code.app.index.ingest_pass._rechunk_batch", return_value=(0, 0)):
         _run(repo, stamp="s2", per_pass=2)
     assert repo.stamp_writes()[-1][2]["through"] == "src/c.cpp"
+
+
+def test_a_batch_whose_heal_lost_a_write_is_walked_again() -> None:
+    """A round that lost a write holds back the file rows behind it, and a walked path's
+    file row is already at head's blob, so no measure sends it again. Fails when the
+    cursor moves past the batch, when the pass leaves the held batch out of its errors and
+    its ingest tier's health, or when the tier's text drops the INSERT's error: the health
+    then classifies the loss apart from the same write raising out of the heal, whose text
+    names the error too. A file that failed on its own does not hold it."""
+    repo = _Repo(
+        ["src/a.cpp", "src/b.cpp", "src/c.cpp"],
+        _state("s1", stages={"chunk": "c0", "symbol": "s1", "edge": "e1", "guard": "g1"}),
+    )
+    lost = caller_text(deadline_error("write"))
+    batches, result = _run(repo, stamp="s2", per_pass=2, errors=1, lost_rounds=1, lost_error=lost)
+    assert batches == [(["src/a.cpp", "src/b.cpp"], frozenset({"chunk"}))]
+    last = repo.stamp_writes()[-1][2]
+    assert (last["cursor"], last["through"], last["identical"]) == (0, "", 0)
+    assert result.rechunked == 2
+    why = (
+        "rechunk: 1 round(s) lost a write at 0/3: "
+        "BACKEND_TIMEOUT: ClickHouse write statement exceeded 60 s"
+    )
+    assert result.errors == [f"o/n: {why}"]
+    assert result.tier_outcomes == {("o", "n", "ingest"): why}
+    # the kind the same write gets when it raises out of the heal (the case below)
+    assert tier_health.classify(why) == "timeout"
+    batches, result = _run(repo, stamp="s2", per_pass=2, errors=1)
+    assert result.errors == [] and result.tier_outcomes == {}
+    assert batches == [(["src/a.cpp", "src/b.cpp"], frozenset({"chunk"}))]
+    last = repo.stamp_writes()[-1][2]
+    assert (last["cursor"], last["through"], last["identical"]) == (2, "src/b.cpp", 1)
+
+
+def test_a_heal_that_raises_writes_the_tiers_text_to_the_passs_errors() -> None:
+    """A write that raises out of the heal is written to the pass's errors as the ingest
+    tier records it, after the entry's label, as a lost write is (the case above). Fails
+    when the errors spell the exception's class in place of its code."""
+    repo = _Repo(
+        ["src/a.cpp", "src/b.cpp", "src/c.cpp"],
+        _state("s1", stages={"chunk": "c0", "symbol": "s1", "edge": "e1", "guard": "g1"}),
+    )
+    _, result = _run(repo, stamp="s2", per_pass=2, raises=deadline_error("write"))
+    why = "rechunk: BACKEND_TIMEOUT: ClickHouse write statement exceeded 60 s"
+    assert result.errors == [f"o/n: {why}"]
+    assert result.tier_outcomes == {("o", "n", "ingest"): why}
+    assert tier_health.classify(why) == "timeout"
+    assert repo.stamp_writes() == [], "the walk does not move past the batch"
+
+
+def test_a_heal_waits_while_a_dependents_step_is_owed_then_goes_on_after_its_last_path() -> None:
+    """A dependents step waiting for room in its record lists its lookups again from the
+    symbols and name table on each retry, so a re-chunk mid-walk writes nothing while the
+    step is owed. Once the record clears, the next pass goes on after the last path it
+    healed, and the walk reaches every path after it."""
+    from server.code.app.index.dependents import OWED_KEY
+
+    progress = {
+        "target": "s2",
+        "cursor": 2,
+        "total": 5,
+        "stages": ["chunk"],
+        "through": "src/b.cpp",
+    }
+    repo = _Repo(
+        ["src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp", "src/e.cpp"],
+        _state("s1", progress, stages={"chunk": "c0", "symbol": "s1", "edge": "e1", "guard": "g1"}),
+    )
+    owed = {"paths": {"src/x.cpp": [["f", "id"]]}, "sha": "a" * 40}
+    repo.state[OWED_KEY] = {"value": "1", "detail": json.dumps(owed)}
+    batches, result = _run(repo, stamp="s2", per_pass=2, passes=2)
+    assert batches == [] and repo.writes == [] and result.rechunked == 0
+    del repo.state[OWED_KEY]
+    batches, _ = _run(repo, stamp="s2", per_pass=2, passes=2)
+    assert batches == [
+        (["src/c.cpp", "src/d.cpp"], frozenset({"chunk"})),
+        (["src/e.cpp"], frozenset({"chunk"})),
+    ]
+    assert repo.state["extractor_stamp"]["value"] == "s2", "the walk completed"
+
+
+def test_a_pass_whose_owed_step_fails_still_fails_its_tier_with_the_steps_error(
+    monkeypatch,
+) -> None:
+    """The re-chunk's wait records nothing of its own: the reconciliation's retry of the
+    owed step that fails still fails the ingest tier, with the step's error."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget
+    from server.code.app.index.dependents import OWED_KEY
+
+    monkeypatch.setattr(settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    for name in ("_retire_refused", "fill_registrations"):
+        monkeypatch.setattr(w, name, AsyncMock())
+    monkeypatch.setattr(w.twin_purge, "maybe_purge", AsyncMock())
+    monkeypatch.setattr(w, "_retry_owed", AsyncMock(side_effect=deadline_error("read")))
+    progress = {
+        "target": "s2",
+        "cursor": 1,
+        "total": 2,
+        "stages": ["chunk"],
+        "through": "src/a.cpp",
+    }
+    repo = _Repo(
+        ["src/a.cpp", "src/b.cpp"],
+        _state("s1", progress, stages={"chunk": "c0", "symbol": "s1", "edge": "e1", "guard": "g1"}),
+    )
+    owed = {"paths": {"src/x.cpp": [["f", "id"]]}, "sha": "a" * 40}
+    repo.state[OWED_KEY] = {"value": "1", "detail": json.dumps(owed)}
+    heal = AsyncMock()
+    result = pass_budget.CodeIngestResult()
+
+    async def go() -> None:
+        with (
+            patch("server.code.domain.extract.extractor_stamp.extractor_stamp", return_value="s2"),
+            patch("server.code.domain.extract.extractor_stamp.stage_stamps", return_value=CUR),
+            patch("server.code.app.index.reconcile.heal", new=heal),
+        ):
+            await w._steady_state(repo, _cfg(), "head", result)
+
+    asyncio.run(go())
+    heal.assert_not_called()
+    error = result.tier_outcomes[("o", "n", "ingest")]
+    assert error == "reconcile: BACKEND_TIMEOUT: ClickHouse read statement exceeded 30 s"
 
 
 def test_an_edge_move_heals_chunk_edge_and_guard_and_a_parse_move_heals_everything() -> None:

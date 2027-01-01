@@ -152,7 +152,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(admin_mail, "owner_mailbox", owner_mailbox)
     monkeypatch.setattr(mail, "can_send", lambda: w.mail_on)
     monkeypatch.setattr(mail, "send_owner_notice", send_owner_notice)
-    monkeypatch.setattr(app.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(app.instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(app, "naive_utc_now", lambda: NOW)
     monkeypatch.setattr(app, "_settle_after", None)
     return w
@@ -731,7 +731,7 @@ async def test_a_person_receipt_names_a_notice_only_where_the_reader_sees_its_na
         return row
 
     async def view(*_: Any, **__: Any) -> OrgWideView:
-        return OrgWideView(hidden=frozenset({"vault"}), readable=None)
+        return OrgWideView(hidden=frozenset({"vault"}), readable=frozenset())
 
     async def nothing(*_: Any, **__: Any) -> None:
         return None

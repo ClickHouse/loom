@@ -3,11 +3,14 @@ for changing them.
 
 An op with `contract >= 1` is pinned: `tests/unit/snapshots/stable_op_contracts.json`
 holds its input and output schemas flattened path by path (`flatten`), and a change to
-them is classified (`diff_contract`). An additive change only updates the snapshot. A
-breaking change raises the op's contract by exactly one, under a row of
-`server/operations/deprecations.py` that names the field (`check_bumps`); the pull
-request gate (`scripts/gates/stable_contract_changelog.py`) also asks for a changelog
-entry naming the op and for that row in the newest release.
+them is classified (`diff_contract`). An additive change updates the snapshot. A breaking
+change raises the op's contract by exactly one, under a row of
+`server/operations/deprecations.py` that names the field (`check_bumps`). For either, and
+for a first pin or an unpin, the pull request gate
+(`scripts/gates/stable_contract_changelog.py`) asks for a changelog entry that names the
+op in backticks, under a category that takes an entry; for a break the entry is a Backward
+Incompatible Change that says `contract N`, and the row is in the newest release. An unpin
+also takes a `removed` row for the op (`check_bumps`).
 
 The diff and bump rules read only snapshots and deprecation rows, so the gate imports this
 module on a checkout with no dependencies installed: the models, the registry and the
@@ -65,17 +68,6 @@ _SEPARATOR_CHARS: Final = re.escape("".join(sorted(_SEPARATORS)))
 _SEPARATOR: Final = re.compile(f"[{_SEPARATOR_CHARS}]")
 # The sides a client sends (a refusal's body is parsed to retry), and those it reads.
 INPUT_SIDES: Final = frozenset({"input", "request", "error"})
-# The fields every read op's answer shares, as `server.core.read_envelope.Envelope`
-# declares them.
-ENVELOPE_FIELDS: Final = (
-    "coverage",
-    "applied",
-    "truncated",
-    "cut",
-    "ignored_args",
-    "namespaces_unread_count",
-    "set_changed",
-)
 # Where the deprecation rows live, as the gate reads them at a release tag.
 DEPRECATIONS_FILE: Final = "server/operations/deprecations.py"
 
@@ -100,15 +92,18 @@ ChangeKind = Literal[
 
 
 def flatten(model: type[BaseModel], *, side: Side) -> Flat:
-    """`model`'s validation schema as one entry per path: `$` for the model, `a.b` for a
+    """`model`'s validation schema flattened (`flatten_schema`). Validation mode for both
+    sides: a model with a wrap serializer has no properties in serialization mode."""
+    return flatten_schema(model.model_json_schema(mode="validation"), side=side)
+
+
+def flatten_schema(schema: dict[str, Any], *, side: Side) -> Flat:
+    """A model's JSON schema as one entry per path: `$` for the model, `a.b` for a
     property, `a[]` for a list's items, `a[0]` for a tuple's first, `a{}` for a map's
     values and `a|<type>` for each branch of a union of several types. A nullable value
     has `null` among its types, and a value of any type has no types: an open object
     (`dict[str, Any]`) is a map whose `{}` holds any value. A model met again inside
-    itself is cut: the path records the path where it began instead of expanding it.
-    Validation mode for both sides: a model with a wrap serializer has no properties in
-    serialization mode."""
-    schema = model.model_json_schema(mode="validation")
+    itself is cut: the path records the path where it began instead of expanding it."""
     defs: dict[str, Any] = schema.get("$defs", {})
     out: Flat = {}
 
@@ -294,6 +289,8 @@ def _sides(entry: Mapping[str, Any]) -> list[str]:
 
 # A path's last segment: `.name`, `[]`, `[0]`, `{}` or `|type`.
 _LAST_SEGMENT = re.compile(rf"(\.[^{_SEPARATOR_CHARS}]+|\[\d*\]|\{{\}}|\|[^{_SEPARATOR_CHARS}]+)$")
+# The last segment of a path a client can be made to send: a property or a tuple's item.
+_NEEDED_SEGMENT = re.compile(rf"(\.[^{_SEPARATOR_CHARS}]+|\[\d+\])$")
 
 
 def _parent(path: str) -> str:
@@ -306,6 +303,13 @@ def _parent(path: str) -> str:
 def top_field(path: str) -> str:
     """The top-level field a path lies under."""
     return _SEPARATOR.split(path, maxsplit=1)[0]
+
+
+def _can_be_needed(path: str) -> bool:
+    """Whether a client can be made to send the value at `path`: a top-level field, a
+    property or a tuple's item. A union's branch, a map's values and a list's items are
+    each a value a client may send, never one it must."""
+    return not _SEPARATOR.search(path) or _NEEDED_SEGMENT.search(path) is not None
 
 
 def _types(attrs: Mapping[str, Any]) -> set[str]:
@@ -490,15 +494,8 @@ def diff_contract(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[Contra
                 if path != "$" and _parent(path) in came:
                     continue
                 attrs = b[path]
-                # A union's new branch, a map's values and a list's items are each a value
-                # a client may send, never one it must: only a property or a tuple's item
-                # can be needed.
-                last = _LAST_SEGMENT.search(path)
                 needed = (
-                    sent
-                    and attrs["required"]
-                    and "default" not in attrs
-                    and (last is None or last.group()[0] == "." or last.group()[1:-1].isdigit())
+                    sent and attrs["required"] and "default" not in attrs and _can_be_needed(path)
                 )
                 kind: ChangeKind = "required_added" if needed else "added"
                 changes.append(ContractChange(key, side, path, kind, needed))
@@ -525,14 +522,16 @@ def check_bumps(
     """Why `new` may not follow `old` under the deprecation `rows`, one sentence each;
     empty when it may. A pinned op is stable. A contract rises by one at most, and only
     with a row at the new contract for each field a breaking change touches, or a
-    `changed` row when no schema change shows the break. A breaking change with no rise,
+    `changed` row when no schema change shows the break. A row that names `removes`
+    changes its field by removing exactly those paths. A breaking change with no rise,
     and an op leaving the set with no `removed` row, are refused. An op that appears for
     the first time may start at any contract of at least 1."""
     before, after = _entries(old), _entries(new)
-    breaking: dict[str, list[ContractChange]] = {}
+    changed: dict[str, list[ContractChange]] = {}
     for change in diff_contract(old, new):
-        if change.breaking and change.side:
-            breaking.setdefault(change.key, []).append(change)
+        if change.side:
+            changed.setdefault(change.key, []).append(change)
+    breaking = {key: [c for c in cs if c.breaking] for key, cs in changed.items()}
     errors: list[str] = []
     for key in sorted(after):
         entry = after[key]
@@ -565,10 +564,36 @@ def check_bumps(
                     )
             if not found and not any(r.status == "changed" for r in at):
                 errors.append(f"{key}: contract {b} names no breaking change and no `changed` row")
+            errors += _removes_only(key, b, at, changed.get(key, []))
     for key in sorted(before.keys() - after.keys()):
         op = entry_name(key)
         if not any(r.op == op and r.field == "" and r.status == "removed" for r in rows):
             errors.append(f"{key}: left the stable set with no `removed` row for the op")
+    return errors
+
+
+def _removes_only(
+    key: str, contract: int, rows: Sequence[Deprecation], changes: Sequence[ContractChange]
+) -> list[str]:
+    """Why a row of `rows` that names `removes` does not describe its field's change: the
+    change under the field must remove those paths and nothing else, since a client model
+    keeps the field's type: an answer that still sends them decodes as before."""
+    errors: list[str] = []
+    for r in rows:
+        if not r.removes:
+            continue
+        under = {
+            (c.path, c.kind)
+            for c in changes
+            if top_field(c.path) == r.field and row_side(c.side) == r.side
+        }
+        if under != {(p, "removed") for p in r.removes}:
+            found = ", ".join(f"{p} {kind}" for p, kind in sorted(under)) or "nothing"
+            errors.append(
+                f"{key}: contract {contract} row on {r.field} names `removes`, but the "
+                f"change under it is {found}; `removes` names a change that only removes "
+                "those paths"
+            )
     return errors
 
 
@@ -598,7 +623,7 @@ def envelope_conformance(op: Operation) -> list[str]:
     shared = flatten(Envelope, side="output")
     errors = [
         f"{op.name}: {path} differs from the shared envelope"
-        for name in ENVELOPE_FIELDS
+        for name in Envelope.model_fields
         for path in sorted(_under(shared, name) | _under(flat, name))
         if flat.get(path) != shared.get(path)
     ]
@@ -617,7 +642,6 @@ def _under(flat: Iterable[str], name: str) -> set[str]:
 
 __all__ = [
     "DEPRECATIONS_FILE",
-    "ENVELOPE_FIELDS",
     "INPUT_SIDES",
     "KEPT_KEYS",
     "SNAPSHOT_VERSION",
@@ -630,6 +654,7 @@ __all__ = [
     "entry_name",
     "envelope_conformance",
     "flatten",
+    "flatten_schema",
     "op_contract",
     "route_entry",
     "row_field",

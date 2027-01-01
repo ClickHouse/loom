@@ -61,8 +61,17 @@ LAG_S = 3600
 OTHER = Principal("ben")
 
 
+def _administrator(mint_test_token: Any, org: str) -> str:
+    """A person's token: only a person declares that the upstream restricts no item."""
+    token = mint_test_token(
+        org=org, namespaces=[DOCS], roles=["admin"], subject=HOST, is_service_account=False
+    )
+    return str(token)
+
+
 def _assign(base: str, administrator: str, org: str, profile: Profile, **access: Any) -> None:
-    if access.get("access") == "mirrored":
+    mirrored = access.get("access") == "mirrored"
+    if mirrored:
         require_mirrored_sources(base, administrator)
     made = _post(
         base,
@@ -78,8 +87,10 @@ def _assign(base: str, administrator: str, org: str, profile: Profile, **access:
             "generation": 1,
             "profile_digest": profile.digest,
             "selection": "listed",
-            "changed_since": True,
+            # A mirrored source lists every document on each pass, to read each list again.
+            "changed_since": not mirrored,
             "items": [{"id": REPOSITORY}],
+            **({} if mirrored else {"upstream_rights": "none"}),
             **access,
         },
     )
@@ -124,7 +135,7 @@ async def test_a_row_the_table_no_longer_holds_loses_its_copy_only_in_snapshot_m
             records.write(number, f"The {word} pump is primed before each shift.", minute=number)
         profile = parse_profile(json.dumps({**records.profile(), "deletion_mode": mode}).encode())
         backend = ServiceBackend([profile])
-        administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+        administrator = _administrator(mint_test_token, org)
         _assign(base, administrator, org, profile)
         loom = _service(base, mint_test_token, org, tmp_path)
         reader = mint_test_token(org=org, namespaces=[DOCS], roles=["viewer"], subject="vera")
@@ -350,7 +361,7 @@ async def test_the_contract_a_turn_checked_and_a_refused_grant_reach_the_source_
             records.write(number, f"The {word} pump is primed before each shift.", minute=number)
         profile = parse_profile(json.dumps(records.profile()).encode())
         backend = ServiceBackend([profile])
-        administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+        administrator = _administrator(mint_test_token, org)
         _assign(base, administrator, org, profile)
         loom = _service(base, mint_test_token, org, tmp_path)
         viewer = mint_test_token(org=org, namespaces=[DOCS], roles=["viewer"], subject="vera")
@@ -467,7 +478,7 @@ async def test_the_links_and_facets_a_row_declares_reach_its_copy_under_the_prof
         columns = {**records.profile()["columns"], "links": "links", "facets": "facets"}
         profile = parse_profile(json.dumps({**records.profile(), "columns": columns}).encode())
         backend = ServiceBackend([profile])
-        administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+        administrator = _administrator(mint_test_token, org)
         _assign(base, administrator, org, profile)
         at = {"org": org, "namespace": DOCS}
         # The source's profile, which its copies take when they are written.
@@ -478,6 +489,11 @@ async def test_the_links_and_facets_a_row_declares_reach_its_copy_under_the_prof
             {**at, "name": NAME, "profile": {"facets": [_PRIORITY]}},
         )
         assert stated.status_code == 200, stated.text[:300]
+        # A link is served to a reader of the item it names; one that names nothing is not.
+        for target in (_LINKED, _UNKNOWN):
+            page = {**at, "source_uri": target, "content": "Prime the pump.", "labels": []}
+            held = _post(base, administrator, "knowledge.upsert", page)
+            assert held.status_code == 200, held.text[:300]
         loom = _service(base, mint_test_token, org, tmp_path)
         reader = mint_test_token(org=org, namespaces=[DOCS], roles=["viewer"], subject="vera")
 
@@ -545,7 +561,7 @@ async def test_a_load_its_owner_signals_is_searchable_within_the_content_bound(
         records.write(1, f"The {_WORDS[0]} pump is primed before each shift.", minute=1)
         profile = parse_profile(json.dumps(records.profile()).encode())
         backend = ServiceBackend([profile])
-        administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+        administrator = _administrator(mint_test_token, org)
         _assign(base, administrator, org, profile)
         loom = _service(base, mint_test_token, org, tmp_path)
         reader = mint_test_token(org=org, namespaces=[DOCS], roles=["viewer"], subject="vera")

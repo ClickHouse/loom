@@ -15,10 +15,11 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     loginWithPassword: vi.fn(),
     selfSignup: vi.fn(),
+    setSession: vi.fn().mockResolvedValue(true),
     setToken: vi.fn(),
   };
 });
-import { loginWithPassword, selfSignup } from "../api";
+import { loginWithPassword, selfSignup, setSession, setToken } from "../api";
 vi.mock("../lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 import { goToSso } from "../lib/navigation";
 
@@ -42,9 +43,9 @@ describe("TokenGate", () => {
       expect(screen.getByText("Sign in to accept your invitation to alerts.")).toBeInTheDocument();
       // The link stays in the address, for the invitation card to take once the person is in.
       expect(window.location.hash).toBe("#invite=s3cret&org=dev&namespace=alerts");
-      // A new account lands in the sign-up org, which may not be the link's: no promise there.
+      // A sign-up through the link makes the account in the link's org and accepts it.
       await userEvent.setup().click(screen.getByRole("tab", { name: "Sign up" }));
-      expect(screen.getByText("Create a private namespace for your agents.")).toBeInTheDocument();
+      expect(screen.getByText("Create an account to accept your invitation to alerts.")).toBeInTheDocument();
       unmount();
       // A name out of a namespace's shape is not printed: the link is anyone's to make up.
       history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=Click%20here");
@@ -57,6 +58,116 @@ describe("TokenGate", () => {
       expect(screen.getByText("Open your agent memory workspace.")).toBeInTheDocument();
     } finally {
       history.replaceState(null, "", "/");
+    }
+  });
+
+  it("signs up through an invitation link with sign-up off, asking no email", async () => {
+    window.__LOOM_SELF_SIGNUP = false;
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=acme&namespace=alerts");
+    vi.mocked(selfSignup).mockResolvedValueOnce({
+      token: "access",
+      refresh_token: "refresh",
+      namespace: "jo",
+      namespaces: ["jo"],
+      org: "acme",
+      subject: "jo",
+      expires_at: null,
+      invite_accepted: true,
+    });
+    const onLogin = vi.fn();
+    try {
+      const { container } = render(<TokenGate onLogin={onLogin} />);
+      await userEvent.click(screen.getByRole("tab", { name: "Sign up" }));
+      expect(screen.queryByLabelText("Email")).not.toBeInTheDocument();
+      expect(screen.queryByText(/Loom does not verify email addresses/)).not.toBeInTheDocument();
+      expect(await axeViolations(container)).toEqual([]);
+      await userEvent.type(screen.getByLabelText("Pick a name"), "jo");
+      await userEvent.type(screen.getByLabelText("Password"), "a-long-password");
+      await userEvent.click(screen.getByRole("button", { name: "Sign up" }));
+      expect(selfSignup).toHaveBeenCalledWith("jo", {
+        password: "a-long-password",
+        invite: { secret: "s3cret", org: "acme", namespace: "alerts" },
+      });
+      expect(setSession).toHaveBeenCalledWith("access", "refresh");
+      expect(onLogin).toHaveBeenCalledTimes(1);
+      // The account holds the role: no link is left in the address to accept again.
+      expect(window.location.hash).toBe("");
+      expect(window.location.pathname).toBe("/spaces");
+    } finally {
+      delete window.__LOOM_SELF_SIGNUP;
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("keeps the link to accept when the grant after the sign-up failed", async () => {
+    window.__LOOM_SELF_SIGNUP = false;
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=acme&namespace=alerts");
+    vi.mocked(selfSignup).mockResolvedValueOnce({
+      token: "access",
+      refresh_token: "refresh",
+      namespace: "jo",
+      namespaces: ["jo"],
+      org: "acme",
+      subject: "jo",
+      expires_at: null,
+      invite_accepted: false,
+    });
+    const onLogin = vi.fn();
+    try {
+      render(<TokenGate onLogin={onLogin} />);
+      await userEvent.click(screen.getByRole("tab", { name: "Sign up" }));
+      await userEvent.type(screen.getByLabelText("Pick a name"), "jo");
+      await userEvent.type(screen.getByLabelText("Password"), "a-long-password");
+      await userEvent.click(screen.getByRole("button", { name: "Sign up" }));
+      // The account is made and signed in; the reopened link waits for its invitation card.
+      expect(onLogin).toHaveBeenCalledTimes(1);
+      expect(window.location.hash).toBe("#invite=s3cret&org=acme&namespace=alerts");
+    } finally {
+      delete window.__LOOM_SELF_SIGNUP;
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("turns to Sign in when the server says the link adds no new account", async () => {
+    window.__LOOM_SELF_SIGNUP = false;
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=acme&namespace=alerts");
+    const refusal =
+      "This invitation's maker is no org admin of this org, so the link adds no new account. " +
+      "Sign in with an existing account to accept it, or ask an org admin to invite you.";
+    vi.mocked(selfSignup).mockRejectedValueOnce(
+      new ApiError({ status: 404, code: "SELF_SIGNUP_DISABLED", message: refusal }),
+    );
+    try {
+      render(<TokenGate onLogin={() => undefined} />);
+      await userEvent.click(screen.getByRole("tab", { name: "Sign up" }));
+      await userEvent.type(screen.getByLabelText("Pick a name"), "jo");
+      await userEvent.type(screen.getByLabelText("Password"), "a-long-password");
+      await userEvent.click(screen.getByRole("button", { name: "Sign up" }));
+      // The server's own words, which say whom to ask, not the generic sign-up-off text.
+      expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
+      expect(screen.getByRole("alert")).not.toHaveTextContent("ask your operator");
+      expect(screen.getByRole("tab", { name: "Sign in" })).toHaveAttribute("aria-selected", "true");
+      // The link stays in the address, for the account that signs in to accept.
+      expect(window.location.hash).toBe("#invite=s3cret&org=acme&namespace=alerts");
+      // The sign-in goes to the link's org, where the account that accepts it is.
+      expect(screen.getByLabelText("Org")).toHaveValue("acme");
+      vi.mocked(loginWithPassword).mockReturnValue(new Promise(() => undefined));
+      await userEvent.type(screen.getByLabelText("Email or namespace"), "jo@example.com");
+      await userEvent.type(screen.getByLabelText("Password"), "a-password{Enter}");
+      expect(loginWithPassword).toHaveBeenLastCalledWith("jo@example.com", "a-password", "acme");
+    } finally {
+      delete window.__LOOM_SELF_SIGNUP;
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("shows no sign-up tab with sign-up off and no invitation link", () => {
+    window.__LOOM_SELF_SIGNUP = false;
+    try {
+      render(<TokenGate onLogin={() => undefined} />);
+      expect(screen.queryByRole("tab", { name: "Sign up" })).not.toBeInTheDocument();
+    } finally {
+      delete window.__LOOM_SELF_SIGNUP;
     }
   });
 
@@ -127,6 +238,27 @@ describe("TokenGate", () => {
     expect(alert.textContent?.match(/req-77/g)).toHaveLength(1);
   });
 
+  // Fails if a password sign-in keeps its access token alone: it lives an hour, and the
+  // refresh token beside it is what keeps the person signed in after that.
+  it("keeps a password sign-in's session, refresh token and all", async () => {
+    const onLogin = vi.fn();
+    vi.mocked(loginWithPassword).mockResolvedValueOnce({
+      token: "access",
+      refresh_token: "refresh",
+      subject: "alice@example.com",
+      org: "dev",
+      namespaces: ["alice"],
+      expires_at: null,
+    });
+    render(<TokenGate onLogin={onLogin} />);
+    await userEvent.type(screen.getByLabelText("Email or namespace"), "alice@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "a-password");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(setSession).toHaveBeenCalledWith("access", "refresh");
+    expect(setToken).not.toHaveBeenCalled();
+    expect(onLogin).toHaveBeenCalledTimes(1);
+  });
+
   it("sends one login when Enter is pressed again while the first is in flight", async () => {
     vi.mocked(loginWithPassword).mockReturnValue(new Promise(() => undefined));
     render(<TokenGate onLogin={() => undefined} />);
@@ -171,6 +303,30 @@ describe("TokenGate", () => {
     } finally {
       history.replaceState(null, "", "/");
     }
+  });
+
+  // Fails if a sign-up keeps its access token alone: the new account would have to sign out
+  // and in again before it could connect an account, and its session would end in an hour.
+  it("keeps a sign-up's session, refresh token and all", async () => {
+    const onLogin = vi.fn();
+    vi.mocked(selfSignup).mockResolvedValueOnce({
+      token: "access",
+      refresh_token: "refresh",
+      namespace: "alice",
+      namespaces: ["alice"],
+      org: "dev",
+      subject: "alice",
+      expires_at: null,
+      invite_accepted: false,
+    });
+    render(<TokenGate onLogin={onLogin} />);
+    await userEvent.click(screen.getByRole("tab", { name: /Sign up/ }));
+    await userEvent.type(screen.getByLabelText("Pick a name"), "alice");
+    await userEvent.type(screen.getByLabelText("Email"), "alice@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "a-long-password{Enter}");
+    expect(setSession).toHaveBeenCalledWith("access", "refresh");
+    expect(setToken).not.toHaveBeenCalled();
+    expect(onLogin).toHaveBeenCalledTimes(1);
   });
 
   it("sends one self-signup when Enter is pressed again while the first is in flight", async () => {

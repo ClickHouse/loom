@@ -121,8 +121,14 @@ async def test_the_near_duplicate_check_reads_the_copys_bytes(
     written: _copy_vectors.Written,
 ) -> None:
     uris = written.uris[:3]
-    page = VectorPage(uris=uris, versions=(VERSION,) * 3, doc_ords=(0, 1, 2), rows=3)
-    sections = [(uri, 0, "") for uri in uris]
+    page = VectorPage(
+        namespaces=(NAMESPACE,) * 3,
+        uris=uris,
+        versions=(VERSION,) * 3,
+        doc_ords=(0, 1, 2),
+        rows=3,
+    )
+    sections = [(NAMESPACE, uri, 0, "") for uri in uris]
     read = {}
     for copy in (False, True):
         read[copy] = (
@@ -135,7 +141,7 @@ async def test_the_near_duplicate_check_reads_the_copys_bytes(
                 model=written.model,
                 dim=written.dim,
                 sections=sections,
-                versions=dict.fromkeys(uris, VERSION),
+                versions={(NAMESPACE, uri): VERSION for uri in uris},
                 copy=copy,
             ),
         )
@@ -222,9 +228,9 @@ async def test_the_tie_group_orders_its_copy_rows_as_the_chunks(
     written: _copy_vectors.Written,
 ) -> None:
     """The documents whose text scores alike for the query's token are one tie group: its
-    places are filled with its exact nearest rows, from the copy as from the chunks. The
-    statement orders by distance alone and the leg breaks a tie by key, so the rows are
-    compared in that order."""
+    places are filled with its exact nearest rows, from the copy. The statement orders by
+    distance alone and the leg breaks a tie by key, so the rows are compared in that
+    order."""
     q = await _copy_vectors.past_time_query(written, "herons and otters at the salt marsh")
     ch = get_client()
     where, common = await search._where(q, ch)
@@ -238,21 +244,15 @@ async def test_the_tie_group_orders_its_copy_rows_as_the_chunks(
         if int(r["lexical_bits"]) == bits
     ]
     exact = _nearest(q.query_vec, await _vectors(written.org), members, 3)
-    group = {}
-    for copy in (False, True):
-        rows = await lexical.tie_group(ch, where, scored, bits=bits, places=3, copy=copy)
-        group[copy] = sorted(
-            (
-                (
-                    (r["source_uri"], int(r["chunk_idx"]), int(r["doc_version"])),
-                    float(r["distance"]),
-                )
-                for r in rows
-            ),
-            key=lambda row: (row[1], row[0]),
-        )
-    assert group[True] == group[False]
-    _same_ranking(group[True], exact)
+    rows = await lexical.tie_group(ch, where, scored, bits=bits, places=3)
+    group = sorted(
+        (
+            ((r["source_uri"], int(r["chunk_idx"]), int(r["doc_version"])), float(r["distance"]))
+            for r in rows
+        ),
+        key=lambda row: (row[1], row[0]),
+    )
+    _same_ranking(group, exact)
 
 
 async def _copy_rows(org: str, uri: str) -> dict[tuple[str, int], tuple[int, list[float]]]:

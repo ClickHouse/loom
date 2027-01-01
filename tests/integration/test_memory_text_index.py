@@ -96,9 +96,8 @@ async def test_lexical_search_uses_text_index_path(agent) -> None:
 @pytest.mark.asyncio
 async def test_bm25_hybrid_uses_text_index_path(agent) -> None:
     """bm25_hybrid mode also routes through hasAnyTokens for the WHERE
-    granule prune. The per-row BM25 scoring still uses
-    countSubstringsCaseInsensitive — the index is for filtering, not
-    scoring."""
+    granule prune. The per-row BM25 scoring counts whole words using the
+    term-frequency view's tokenizer; the index is for filtering, not scoring."""
     await agent.memory.set(
         "lang_pref",
         "User prefers TypeScript over Python for new projects.",

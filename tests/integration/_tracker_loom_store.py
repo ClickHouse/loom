@@ -26,11 +26,13 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration._item_links import Link, write_links
 from tests.integration._resources import unique_org
 from tests.integration._sources import put_source
+from tests.unit._fleet import lowest_live
 
 REPO, OTHER_REPO = "acme/widgets", "acme/gadgets"
 # a repository outside the binding, whose issue `tracker_namespace_issue` stores
@@ -185,8 +187,8 @@ def link_repository(monkeypatch: pytest.MonkeyPatch, corpus: Corpus, code: str) 
     addressed to `code` for whoever reads `code`."""
     from server.tracker.app import binding
 
-    async def unchanged(*, force: bool = False) -> None:
-        return None
+    async def unchanged(*, force: bool = False) -> bool:
+        return True
 
     monkeypatch.setattr(binding, "refresh_overrides", unchanged)
     monkeypatch.setattr(binding, "_OVERRIDES", {(corpus.org, code): corpus.tracker})
@@ -217,7 +219,6 @@ async def _delivered(ch_client: Any, corpus: Corpus) -> None:
 async def synced_issues_corpus(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[Any]:
-    from server.auth import machines
     from server.auth.context import current_auth, set_current_auth
     from server.core.ch import set_query_tag
     from server.settings import settings
@@ -261,10 +262,7 @@ async def synced_issues_corpus(
         updated=15,
     )
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
     monkeypatch.setattr(settings, "tracker_live_serve", True)
     before = current_auth()

@@ -1,6 +1,6 @@
 # Skills
 
-A skill is a folder of instructions an agent loads when a task calls for it. A Loom server holds the skills built into its image, and a memory namespace holds the skills its writers save as drafts and an administrator publishes; `skill.list` and `skill.get` catalog both. This page explains what a skill is in Loom, which skills a server holds, how to list and read them on each surface, how to check a skill folder of your own, how to save it as a draft, and how an administrator reviews and publishes it.
+A skill is a folder of instructions an agent loads for a task. Loom lists built-in skills alongside the skills your team publishes in a namespace. Use `skill.list` to find one and `skill.get` to read it. To share a skill, save a draft and [choose who reviews and publishes it](#review-a-draft).
 
 ## What a skill is
 
@@ -85,15 +85,15 @@ A skill has a state, and each of its revisions has one:
 | `superseded`  | It was published, and another revision is served | Superseded         |
 | `withdrawn`   | It was published, and nothing is served          | Withdrawn          |
 
-The operations, the SDKs and the command line use the names on the left. **Send back** records a `reject` decision. Both **Save draft** and **Send for review** store a draft. The [dashboard](dashboard.md#skills) offers **Publish** directly to administrators who can publish their own revision. In a shared namespace they can also leave the draft for review. A writer needs an administrator to publish.
+The dashboard shows the labels on the right. **Send back** records a `reject` decision. Both **Save draft** and **Send for review** create a draft that other writers can read. **Approve** records one review and leaves the draft open. A contributor can publish after an administrator approves that revision. An administrator can [publish directly or ask for review](#review-a-draft), subject to the namespace's independent review rule.
 
-What a caller reads follows its role on the namespace that holds the skill:
+Your role in the namespace determines which revisions you can read and which actions you can take.
 
-| Role on the namespace | Built-in skills | A published revision | Drafts and other unserved revisions             | `skill.save` | `skill.decide`               | `skill.delete` |
-| --------------------- | --------------- | -------------------- | ----------------------------------------------- | ------------ | ---------------------------- | -------------- |
-| `viewer`              | Lists and reads | Lists and reads      | No row, no count, and `found=false` from a read | Refused      | Refused                      | Refused        |
-| `writer`              | Lists and reads | Lists and reads      | Lists and reads                                 | Saves        | Refused                      | Refused        |
-| `admin`               | Lists and reads | Lists and reads      | Lists and reads                                 | Saves        | Publishes, rejects, archives | Deletes        |
+| Role in the namespace | What you can read                                               | What you can do                                                                                                                                                          |
+| --------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `viewer`              | Built-in skills and published revisions                         | List and read. Drafts stay out of the count. A draft lookup returns `found=false`.                                                                                       |
+| `writer`              | Everything a viewer can read, plus drafts and earlier revisions | Save drafts with `skill.save`. Use `skill.review` to approve a draft you did not help write or publish a draft you helped write after admin approval.                    |
+| `admin`               | The same revisions as a writer                                  | Save and review drafts. Your approval lets a contributor publish that revision. Use `skill.decide` to publish directly, reject or archive. Use `skill.delete` to delete. |
 
 A reader below `writer` is served what was published and nothing else. Its list row of a published skill is the served revision's, with no open draft, and its read answers the served revision. It reads a superseded revision by its number, as unserved text. A skill that serves nothing does not exist for it.
 
@@ -129,9 +129,17 @@ A session does not ask for a skill it has not heard of. Every [context pack](uni
 - **Which namespaces.** The pack's own, then the others the caller took up: named in its token, or opened once in the dashboard's namespace picker, which calls `namespace.mark_seen`. A namespace the caller was granted and never opened lists nothing. `skill.list` names those in `namespaces_not_listed`, `loom skill list` prints them, and the Skills page names them above its list.
 - **What fits.** The section holds 200 tokens, on top of the pack's `token_budget`. It takes one skill of each namespace in turn, each namespace's skills by name, and its last line counts the skills it left out. `skill.list` lists every one.
 - **Keeping a skill out.** A skill whose frontmatter sets `disable-model-invocation: true` is not listed and is reached by name only: `listed` is false on its row, and its `listing_line` is empty.
-- **What the session does.** Loom's MCP instructions tell a session to load a listed skill whose description fits its task with `skill.get`. The text is the revision an administrator of the named namespace published, and it does not override the user.
+- **What the session does.** Loom's MCP instructions tell a session to load a listed skill whose description fits its task with `skill.get`. For a namespace skill, the session reads the published revision. Its instructions cannot override the user.
 
 A session with a token narrowed to one user or one session is listed nothing. [Skill packages](../architecture/skills.md#the-session-listing) gives the order, the cost and what holds across a rolling upgrade.
+
+### Tell two skills apart in the listing
+
+A session picks which skill to load from its listing line alone, which carries only the first 96 characters of `description`. When two skills in a namespace share those first 96 characters — or carry reworded descriptions with the same meaning — sessions pick between them at random.
+
+`skill.check` and `skill.save` report the finding `description_close` when a draft's listing description matches another published, listed skill of the namespace (or a built-in skill), either in the same words after the instruction sync's normalization or past the calibration's close cut (`instruction_close_threshold`). The message names the other skill and says when the two descriptions only differ after the 96-character cut. A skill is never compared with its own earlier revisions, and the finding never names a skill in a namespace the caller cannot list.
+
+The finding refuses nothing. Move what distinguishes the skill into the first 96 characters of `description`, merge the overlapping skills, or archive the older one. `loom skill check`, the plan of `loom skill save` and `loom skill save --apply` print the finding, and the dashboard lists it under **Worth a look** with a link to this section.
 
 ## Operations by surface
 
@@ -151,7 +159,7 @@ The four reads require `viewer`. A save or review requires `writer`. A fork requ
 
 A command that `loom skill` prints for you to run next (the save, publish, reject, archive, fork, delete and pull commands of a plan, a diff, a refusal or a status line) carries the `--org`, `--server` and `--profile` the run was given, so it acts on the same server and org.
 
-The dashboard's [Skills page](dashboard.md#skills) lists the built-in skills and the skills of your namespaces: to a writer with their drafts, to any other reader the published ones. It opens each skill on its own page, checks a folder picked in the browser, saves a draft from its editor or from a picked folder, and deletes a revision or a whole skill for an administrator. A writer's page of a skill is its review: what changed against the published revision, what a check finds, and the skill's history. On it an administrator publishes a draft, sends it back with a note, or archives the skill. A skill's **Fetches** tab shows [which revisions were fetched](#see-which-revisions-were-fetched), and the list and the page label a skill that is stale. The [Review queue](dashboard.md#the-review-queue) lists the drafts that wait in the namespace picked in the header on its **Skills** tab, for an administrator, and counts them in its badge; a row there, and a row of the Skills page whose draft waits, opens the draft on what it changes.
+Use the dashboard's [Skills page](dashboard.md#skills) to check a folder, edit a draft or read a published skill. Writers can also find open drafts on the **Skills** tab of the [Review queue](dashboard.md#the-review-queue). Open one to compare its files with the published revision, read the checks and [review the changes](#review-a-draft). The **Fetches** tab shows [which revisions were fetched](#see-which-revisions-were-fetched). An administrator can send a draft back with a note, archive a skill or delete a revision or the whole skill.
 
 ## List the skills
 
@@ -229,7 +237,7 @@ A built-in skill has an empty `namespace`, is always `published` and has no revi
 | `cursor`          | The `next_cursor` of the page before; a cursor the op did not issue is refused with HTTP 422                 |
 | `count_only`      | Answers `total` and no row                                                                                   |
 
-`total` counts the skills that match `kind`, `state`, `open_draft_only` and `query` over every page. A query that matches nothing answers an empty list and `total: 0`. A namespace's skills come first and the built-in ones last. `coverage` has one `skills` leg: `searched`, or `partial` with reason `fanout_limit` when a listing over `all_mine` left some of the caller's namespaces unread, which its `namespaces` names (past 1,000 characters of the block, one name and a count in `namespaces_more`; [read envelope](../reference/read-envelope.md#summary-view)); list each with `namespace_scope: "this"`. The leg's `hits` counts the rows the page serves; with `count_only`, which serves none, it counts the matches, as `total` does.
+`total` counts the skills that match `kind`, `state`, `open_draft_only` and `query` over every page. A query that matches nothing answers an empty list and `total: 0`. A namespace's skills come first and the built-in ones last. `coverage` has one `skills` leg: `searched`, or `partial` with reason `fanout_limit` when a listing over `all_mine` left some of the caller's namespaces unread, which its `namespaces` names (past 1,000 characters of the block, one name and a count in `namespaces_more`; [read envelope](../reference/read-envelope.md#summary-view)); list each with `namespace_scope: "this"`. The leg's `hits` counts the rows the page serves; with `count_only`, which serves none, it counts the matches, as `total` does. Under `all_mine`, one of the caller's other namespaces whose role check could not be verified because a read it needed failed is listed as the checks that passed allow (left out, or with its published skills alone) and noted as `identity: skill_fanout_unverified` in `degraded`; such a check of the namespace the call names counts as the server's failure.
 
 `loom skill list` takes `--kind`, `--query`, `--state`, `--open-drafts` and `--scope`, and `--namespace` for the namespace to call under. `--scope this` lists the namespace addressed alone; without it, or with `--scope all`, the list also reads the caller's other namespaces. Without `--json` it prints one line a skill. The namespaces a list left unread are printed on a `Not read:` line, up to 20 by name with a count of the rest (`--json` holds every name the answer's coverage names), with the command that lists one: `loom skill list --namespace <namespace> --scope this`.
 
@@ -372,7 +380,7 @@ loom skill save skills/deploy-notes --namespace team
 loom skill save skills/deploy-notes --namespace team --apply
 ```
 
-Without `--apply` the command saves nothing. It checks the folder, then prints the revision a save would write, the revision it would replace, and the command that saves it. With `--apply` it sends the folder to `skill.save`, prints each finding of the draft it saved, and prints the answer's `next`: the draft is not served until it is published, and who may publish it. From a server that answers no `next` it prints why the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), or that an administrator of the namespace publishes it.
+Without `--apply` the command checks the folder and shows which revision it would write, what it would replace and the save command. With `--apply` it sends the folder to `skill.save`, prints the findings and explains who can publish the draft. If the server supplies no `next` message, the command explains [why publication may be unavailable](#when-a-draft-may-have-nobody-to-publish-it) or who can read a draft.
 
 A save names the revision it was made from. `--expected-revision N` is the latest revision you saw; without the flag it is 0, which is right only for a skill the namespace does not hold. The command never fills the number in from a read, so a save cannot replace a revision its author never saw. When the skill has moved past `N`, the save answers a conflict with the revision the namespace holds and stores nothing: read that revision with `loom skill show <namespace>/<name> --revision <n>`, merge, and save again with its number.
 
@@ -398,14 +406,14 @@ The answer is a report, with HTTP 200:
 
 A save that wrote also answers who may publish the draft, as far as the server can see. Each is a hint: the [publish rules](#review-a-draft) alone decide a publish.
 
-| Field          | Meaning                                                                                                                                                                                                                            |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `self_publish` | True when you may publish the draft yourself, signed in as yourself: you administer the namespace as a person and its `review_policy` is `off`, or you are the one user of a single-user server                                    |
-| `publishers`   | Up to three subjects of the namespace's admin grants, other than you, who may publish it                                                                                                                                           |
-| `no_publisher` | Why the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), or an empty string                                                                                                                     |
-| `next`         | The same in words, for an agent to relay: "The draft is not served until it is published. tom@example.com or carol@example.com can publish it from the dashboard, the CLI or an SDK; an agent's tool connection does not publish." |
+| Field          | Meaning                                                                                                                                                                                         |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `self_publish` | True when you may publish the draft yourself, signed in as yourself: you administer the namespace as a person and its `review_policy` is `off`, or you are the one user of a single-user server |
+| `publishers`   | Up to three subjects of the namespace's admin grants, other than you, who may publish it                                                                                                        |
+| `no_publisher` | Why the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), or an empty string                                                                                  |
+| `next`         | A message for the caller or an agent to relay. It explains who can publish directly, when a contributor can publish after approval or what prevents publication.                                |
 
-A save that wrote nothing leaves them empty. The dashboard's toast after a save says the same: "Saved revision 2 of deploy-notes as a draft, not served yet; tom@example.com or carol@example.com can publish it." When you may publish it yourself, the toast says so, and its **Open draft** opens the draft on **Changes**, where **Publish** is.
+A save that wrote nothing leaves them empty. After saving a draft in the dashboard, choose **Open draft** in the confirmation. Choose **See review status** to go to **Decision** on the saved revision. Writers can see who has approved it. If you can publish it, the page offers **Publish**.
 
 The bounds: a namespace holds at most 200 skills, and a skill at most 500 saved revisions. A deleted skill or revision counts under neither bound from the moment its delete answers. A service account's token does not save over a draft a person saved, and a namespace holds at most 20 open drafts saved by service accounts. [Skill packages](../architecture/skills.md#a-save) gives each refusal's code and the order of a save.
 
@@ -431,7 +439,7 @@ A draft distilled from a run or from stored memories can name them, so the draft
 
 The server stores the ids alone: no text, title or author of a cited row is copied. At the save every entry must name a row that exists in a namespace the token can read. An entry that does not is refused as `evidence_unreadable` with its position in the list, in the same words whether the row is missing, its namespace is not the token's to read or the id cannot be a memory's, and nothing is saved.
 
-Evidence belongs to one revision. A later save states its own list, a save without the field has none, and a fork carries none. The same files saved again with another list are a new revision while the latest one is a draft, was rejected or was withdrawn; over a published revision they are the unchanged answer.
+Evidence belongs to one revision. A later save states its own list, a save without the field has none, and a fork carries none. Saving the same files with different evidence creates a draft when the latest revision is a draft, rejected, withdrawn or superseded by a restore. When the latest revision is the one served, the save leaves it unchanged.
 
 A publish reads every entry again. A run exists while the run ledger holds it. A memory exists while it is not deleted, rejected or redacted, also when it was superseded or has expired, and a memory that a consolidation merged into a summary exists while that summary does. When an entry is gone, `skill.decide` answers 409 `PRECONDITION_FAILED` and publishes nothing:
 
@@ -460,13 +468,13 @@ evidence:
   1 more entry is in namespaces this token cannot read; ann@example.com could read them when they saved this revision.
 ```
 
-| Field               | Meaning                                                                                                 |
-| ------------------- | ------------------------------------------------------------------------------------------------------- |
-| `evidence_count`    | How many entries the answered revision names                                                            |
-| `evidence`          | The entries in namespaces the caller holds `viewer` on, as `{position, kind, namespace, id, available}` |
-| `evidence_withheld` | True when an entry was left out because the caller cannot read its namespace                            |
+| Field               | Meaning                                                                                                        |
+| ------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `evidence_count`    | How many entries the answered revision names                                                                   |
+| `evidence`          | The entries in namespaces the caller holds `viewer` on, as `{position, kind, namespace, id, available, state}` |
+| `evidence_withheld` | True when an entry was left out because the caller cannot read its namespace                                   |
 
-`position` is the entry's place in the stored list, counted from 1: the number a refused publish names, whichever entries are withheld. `available` is read as a publish reads it, so a memory merged into a summary is available and a deleted, rejected or redacted one is not. A reviewer with no grant on a cited namespace is answered the count and `evidence_withheld: true`, and no id, namespace or position of a withheld entry; the revision's `contributors` are who could read every entry when they saved. The fields follow the revision answered: a writer of the namespace reads the evidence of any revision, any other reader that of a revision that is or was published.
+`position` is the entry's place in the stored list, counted from 1: the number a refused publish names, whichever entries are withheld. `available` is read as a publish reads it, so a memory merged into a summary is available and a deleted, rejected or redacted one is not. `state` gives the entry's current state (`available`, `superseded`, `expired`, `set_aside`, `contradicted`, `upstream_changed`, `out_of_date`, or `gone`), which `loom skill show --evidence` prints beside each entry (`available`, `superseded`, `expired`, `out of date`, `gone`, etc.). A reviewer with no grant on a cited namespace is answered the count and `evidence_withheld: true`, and no id, namespace or position of a withheld entry; the revision's `contributors` are who could read every entry when they saved. The fields follow the revision answered: a writer of the namespace reads the evidence of any revision, any other reader that of a revision that is or was published.
 
 Without the flag the three fields are empty and the read adds no role check and no statement. A revision without evidence prints `evidence: none`. `include_evidence` with `known_as_of` is refused with 422: evidence is read as it is now. A server one release behind names the flag in `ignored_args`, and the command prints "This server answers no evidence: it is one release behind." on standard error.
 
@@ -528,7 +536,7 @@ nothing was saved. To save this draft:
 
 The printed command carries every flag given, each value quoted for a shell. `--json` prints one object: `text`, `evidence`, `check` and `replaces`. With `--apply` the command saves the text as the draft's `SKILL.md` with `--expected-revision`, 0 when the flag is absent, the evidence (the memories, then the `--evidence` entries) and `source_class: "derived"`: the text is built from stored rows, not written by the caller. It then prints what a folder's save prints and exits the same way.
 
-The draft is a draft like any other. The package rules apply to the built text and the namespace's bounds to the save, and an administrator signed in as a person publishes it, as for any [draft](#review-a-draft). A text the package rules refuse is still printed, so the line a refusal names can be read.
+Loom checks the generated files against the package rules and the namespace limits. If a check fails, you can still inspect the text at the line it names. A successful save follows the same [review and publication rules](#review-a-draft) as any other draft.
 
 **The same from an SDK, or over MCP.** Two calls build the same draft. `skill.check` with `from_memories` and an empty `files` answers the text and its evidence, and `skill.save` stores them:
 
@@ -562,7 +570,15 @@ The call needs `viewer` on the namespace it names and on each namespace a memory
 
 A server one release behind does not read `from_memories`: it checks the empty `files` and names the field in `ignored_args`. The command then prints "this server does not render drafts yet", exits 2 and saves nothing.
 
-**From the dashboard.** Three controls, each labelled **Start a skill draft**, open the skill editor on a draft built this way: in the drawer of a procedural memory, from that memory; on the **Startup budget** card of the Review queue's Curator tab, from the namespace's pinned memories, last written first; and on that tab's **Pins to remove** card, from the facts the card lists, once each. The draft is a new skill of the namespace on screen, built from that namespace's memories. The server writes the text with an empty `name` and `description`, so the check blocks the save until you write both. The editor lists each memory as the draft's evidence, with its key, and you can take an entry out before the save. No memory is changed: the only write is the editor's save, and the draft waits for an administrator to [publish it](#review-a-draft).
+Choose **Start a skill draft** where you find the material you want to reuse.
+
+| Starting point                | What the editor includes                                     |
+| ----------------------------- | ------------------------------------------------------------ |
+| A procedural memory's details | That memory                                                  |
+| **Startup budget** in Curator | The namespace's pinned memories, most recently written first |
+| **Pins to remove** in Curator | Each memory listed on the card once                          |
+
+Check the namespace and the list of evidence in the editor. Remove any entries that do not belong in the skill. Add a `name` and `description` to pass the checks. Saving creates a draft in the current namespace and leaves the source memories intact. [Review the draft](#review-a-draft) before sharing it.
 
 A start leaves out, by the first rule that applies, a memory filed under a user (a skill's text is erased with its namespace and by `skill.delete` only, so erasing that user would not reach a copy), a memory labelled `high` (its value is not read), a memory under a key the start already uses (the server names a memory by its key, so a key that more than one agent holds is used once), and every memory past the 50 a draft may cite. The pinned memories are listed as one page of 200, whichever agent, user or session holds them, and the ones past it count as past the 50; of two pinned rows of a key, the start keeps the one written last, which is the row the server copies; each one the start keeps is then read under its writer, for the id of the row the draft is to copy. The editor says how many memories were left out and why, "3 memories were left out: 2 are filed under a user, 1 is past the 50 a draft may cite.", and that the draft's text is a copy the namespace owns: erasing a memory it was built from blocks the draft until it is saved again, and does not change the text.
 
@@ -584,7 +600,9 @@ The text of a revision that is not published is never in `content`. `skill.get` 
 
 ## Review a draft
 
-On **Skills**, open the draft and check its files and **Changes**. The **Decision** section lists who approved this revision. The review queue lists open drafts for writers. Sending a draft for review does not notify an individual.
+Service accounts can save drafts. Only people signed in with their own accounts can approve or publish them. An agent can prepare a draft and point a person to the revision for review.
+
+On **Skills**, open the draft and check its files. When there are two revisions to compare, **Changes** shows the differences. Choose **See review status** to go to **Decision** and check who approved this revision. The review queue lists open drafts for writers. Sending a draft for review does not notify an individual.
 
 | Who acts                         | What they can do                                                                                                                            |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -595,7 +613,29 @@ On **Skills**, open the draft and check its files and **Changes**. The **Decisio
 
 A private namespace with one person offers **Save draft** and **Publish** to its administrator. A private namespace shared with other people also offers **Send for review**.
 
-For the API, read the draft with `skill.get`, `history=true`, `include_reviews=true` and its revision. `approvals` lists people and their roles at approval time. `can_approve` and `can_publish_approved` describe the signed-in person's choices. Use `skill.review` with the skill's name, revision, `approved_sha256` from the files you read and `action=approve` or `action=publish`. Changing the draft requires fresh approvals. This operation is for signed-in people calling directly over HTTP.
+A writer can read the draft with `skill.get`, its `name` and `revision`, and `include_reviews=true`. Add `history=true` to see the skill’s full history. `approvals` lists people and their roles at approval time. `can_approve` and `can_publish_approved` describe the signed-in person's choices. Use `skill.review` with the skill's name, revision, `approved_sha256` from the files you read and `action=approve` or `action=publish`. Changing the draft requires fresh approvals. This operation is for signed-in people calling directly over HTTP.
+
+With a personal sign-in, `loom call` sends the same HTTP requests. First read the files, the approval list and the revision you want to review.
+
+```bash
+loom call skill.get name=deploy-notes revision:=2 include_reviews:=true include_files:=true --namespace team
+```
+
+Check the draft in `unserved_content` and the accompanying files in `unserved_files`. Set `reviewed_sha` to the `content_sha256` of the files you checked. The next two examples are for different people. Each sends its decision immediately.
+
+A reviewer with `can_approve` can approve the revision. A writer's vote records feedback. An administrator's vote also lets a contributor publish.
+
+```bash
+loom call skill.review name=deploy-notes revision:=2 approved_sha256="$reviewed_sha" action=approve --namespace team
+```
+
+A contributor can check the revision again. When `can_publish_approved` is true, publish those files with the hash of that same revision.
+
+```bash
+loom call skill.review name=deploy-notes revision:=2 approved_sha256="$reviewed_sha" action=publish --namespace team
+```
+
+The separate `loom skill publish`, `reject` and `archive` commands below use `skill.decide` and require an administrator. Without `--apply` they preview the decision.
 
 ```bash
 loom skill diff team/deploy-notes
@@ -605,15 +645,15 @@ loom skill reject team/deploy-notes --revision 2 --note "Names the wrong tag." -
 loom skill archive team/deploy-notes --apply
 ```
 
-`loom skill diff` compares the open draft with the published revision, file by file, on your machine. `--from N` and `--to M` name two revisions, and a folder in place of `--from` compares a revision with files on disk. Its last lines are the revision and the `content_sha256` it showed, and the command that publishes them.
+`loom skill diff` compares the open draft with the published revision, file by file, on your machine. `--from N` and `--to M` name two revisions, and a folder in place of `--from` compares a revision with files on disk. The diff includes the revision and `content_sha256` of the files you read. For the open draft, the text shows how to approve or publish those files. A reviewer can record an approval and leave the draft private to writers. An administrator who can publish directly can skip that step. A contributor waiting for approval can run the diff again after an administrator approves. Check the revision and hash before running a printed command.
 
 `loom skill publish` takes both `--revision` and `--sha256` and fills neither from a read: the hash is the one of the text you read. The server publishes only when the revision still holds those files, so a draft that changed after your review is not published by your approval of the earlier one. Without `--apply` the three commands change nothing: each sends the decision with `dry_run`, which the server judges as it would the decision and writes nothing for, and prints the revision, its hash and author, the state now and after, and the command that acts. When the server would refuse the decision, the plan prints its refusal and the command exits 1. When you contributed to the revision and may publish it yourself, the plan says the publish is recorded as yours.
 
-| Decision  | Takes                         | What it does                                                                    |
-| --------- | ----------------------------- | ------------------------------------------------------------------------------- |
-| `publish` | `revision`, `approved_sha256` | Serves the latest revision to every reader; the one served before is superseded |
-| `reject`  | `revision`, `note`            | Records that the open draft is not to be published, and why                     |
-| `archive` | An optional `note`            | Stops the skill being served; its revisions stay                                |
+| Decision  | Takes                                                 | What it does                                                                                                                    |
+| --------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `publish` | `revision`, `approved_sha256` (and `note` to restore) | Serves the latest revision, or restores a previously published revision with a reason; the one served before becomes superseded |
+| `reject`  | `revision`, `note`                                    | Records that the open draft is not to be published, and why                                                                     |
+| `archive` | An optional `note`                                    | Stops the skill being served; its revisions stay                                                                                |
 
 The following rules apply to direct publication with `skill.decide`.
 
@@ -621,7 +661,22 @@ The following rules apply to direct publication with `skill.decide`.
 - **Not a contributor, where the namespace requires independent review.** `contributors` on `skill.get` names who saved the unpublished text: each saver, and for a token the person who made it. Where the namespace's `review_policy` is `independent`, a caller it names, under any alias the org's directory ties to them, is refused with HTTP 403 and told which entries match, and another administrator publishes. Where it is `off` (the default), a contributor publishes it too, signed in as themselves, from the dashboard, the CLI or an SDK: the answer says `self_published: true`, and so does the audit row. A contributor is refused in every namespace when the call comes from a service account, from a token made from another, or from an agent's tool connection. When the rule cannot be read, a contributor's publish answers HTTP 503 and nothing is published.
 - **Of the text they read.** An `approved_sha256` that is not the revision's hash answers HTTP 409: read the revision again.
 
-Rejecting and archiving need `admin` only, for a person or a service account. A rejected revision is kept, and it can be published later. Only the latest revision is published: to serve an earlier text again, save it as a new revision.
+Rejecting and archiving need `admin` only, for a person or a service account. A rejected revision is kept, and it can be published later. A never-published older draft or rejected revision is not published directly; to serve it, save its text as a new revision.
+
+### Restore an earlier revision
+
+When a newly published revision turns out to be wrong, you do not have to copy the older text into a new draft. Any revision that was published before (`superseded`, or an earlier `withdrawn` revision of an archived skill) can be restored directly in one step:
+
+```bash
+loom skill show team/deploy-notes --revision 1 --history
+loom skill publish team/deploy-notes --revision 1 --sha256 <content_sha256> --note "Revision 2 has a bad deploy step."
+loom skill publish team/deploy-notes --revision 1 --sha256 <content_sha256> --note "Revision 2 has a bad deploy step." --apply
+```
+
+- **Same ledger, no extra revision number.** `skill.decide` with `decision: "publish"` (or `skill.review` with `action: "publish"` after administrator approval) accepts an earlier published revision checked against its `content_sha256` and requires a non-empty `note` explaining why it is restored. Loom appends a `publish` act naming revision `N`, serves revision `N` to every agent session started after the restore, and marks the previously served revision as `superseded`.
+- **Same publish and evidence rules.** Restoring passes the same administrator/review and evidence checks as publishing a draft. A never-published older revision is still refused with HTTP 409.
+- **Audit and history.** The audit row records `restored: true`, `replaced_revision`, `revision`, `content_sha256`, the actor and `note_chars`. `skill.get` with `history: true` marks the entry with `restored: true` and `replaced_revision` alongside the actor and `note`, and `loom skill show --history` prints it as `restore`.
+- **On the dashboard.** Open a superseded revision from the **History** tab (or by revision number) and choose **Restore** in the **Decision** section. Enter why the revision is restored and confirm; the skill's **History** tab and **Last decision** row show the restore and its reason.
 
 A draft these rules leave with nobody to publish it says so on the save and on a read: [when a draft may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it).
 
@@ -716,7 +771,8 @@ loom call skill.fork namespace=apps from_namespace=platform name=deploy-notes
 - **A labelled original.** With sign-in on, an original in a namespace with a [default label](../architecture/labels.md#default-label) is refused with HTTP 422 `VALIDATION_FAILED`, reason `source_labelled`, to a caller who reads it: the fork is a plain draft of `namespace` and carries no label, so it would serve the original to readers of `namespace` who do not hold the label.
 - **The answer** is the one of a [save](#save-a-draft), with `forked_from`: the original's `namespace`, `name`, `revision` and `content_sha256`. `refusals` mean what they mean for a save, and a save's bounds apply. `conflict` is true when the target's skill moved past `expected_revision` and the fork would write a revision, also over equal text that records no original.
 - **The `original_namespace` finding.** A text that writes the original's namespace out by name tells a session of the target to use the other team's namespace. The answer reports each such line, up to five, as the finding `original_namespace`, with the file and the line. It refuses nothing, and its message says that a line where the word is not the original's namespace needs no change. A text that uses [`{{loom.skill_namespace}}`](#name-the-namespace-in-a-skill) needs no change: the token is copied as stored and names the target when read there.
-- **Review in the target.** The fork is a draft of `namespace`. Its writers read it, and no session is served it until an administrator of `namespace` publishes it, as for any [draft](#review-a-draft): one who is not the forker where `namespace` requires independent review. A fork made over an open draft carries that draft's contributors too.
+- **Review in the target.** The copy starts as a draft in the destination namespace. Its writers can read and review it. Check any project names, channels and tools before publishing. The destination's [review rules](#review-a-draft) apply, so an approval in the source namespace does not carry over. A fork made over an open draft carries that draft's contributors too.
+- **Move a skill.** Copy it first. Publish it in the destination and check there that a reader can load the intended files. To stop serving it in the original namespace, an admin of that namespace can choose **Archive…** from the skill’s actions. This archives the whole skill and keeps its revision history. Leave the original published if both teams still need it.
 - **Who sees the original.** `skill.get` answers `forked: true` for a fork and for a revision saved over one. It answers `forked_from` only to a caller who may read the original's namespace: any other reader of the fork is told that it is one, and nothing of where it came from. The audit row of a fork names the fork and never the original, and its ledger row keeps the original's namespace, which `erasure.export` names only to a caller who may read it.
 - **Forking again.** The same call, with the latest revision you saw as `expected_revision`, writes the next draft from the revision the original serves then. A fork of the text the target's latest revision was already forked from writes nothing and answers that revision, so a retry is safe. A target that holds the same text saved by hand gains a revision that records the original.
 - **What follows a fork.** A save of your own text over a fork keeps `forked: true`. A save that declares its text `imported` from elsewhere ends it from that revision on. Archiving, deleting or erasing the original changes nothing in the fork.
@@ -848,9 +904,9 @@ Every sentence is the server's (`statement` of the report and of each skill), so
 
 - **A fetch.** An answered `skill.get` whose content hash is that of a revision that is or was published, made from the second after that revision was published. A read of a draft, of a rejected revision and of a revision that was never published is no fetch. A session is counted once a revision, whatever the transport; a request that named no session counts its principal only.
 - **The window.** `window_days` is `days`, or the days the namespace keeps its request ledger when that is fewer; the statement says when the window was cut. One report folds at most 10,000 ledger groups, the most recent, and the statement says when the read stopped there. A skill with a revision that is or was published and no fetch among those groups is then said to have none among the rows read, not none in the window. A skill with no such revision, as one that never published, is said to be not fetched: the read looked for no fetch of it.
-- **Stale codes.** `stale` holds codes from a closed set, each proven by rows the skill holds. `draft_waiting`: the skill's open draft was saved more than 14 days ago; answered to a caller who may write to the namespace, as the draft is. `draft_evidence_gone`: the skill's open draft [names evidence](#name-what-a-draft-was-built-from) that no longer exists, so a publish of it is refused; answered to a caller who may write to the namespace. `unknown_operation`: the published revision names an operation the answering build does not serve. `fork_original_changed`: the skill this one was [forked](#fork-a-skill-to-another-namespace) from serves a text that is neither the one forked nor this skill's. `fork_original_gone`: the skill this one was forked from serves nothing, because it was archived or deleted or its namespace was erased. A skill nobody fetched has no code for that. A client shows a code it does not know by its name.
+- **Stale codes.** `stale` holds codes from a closed set, each proven by rows the skill holds. `draft_waiting`: the skill's open draft was saved more than 14 days ago; answered to a caller who may write to the namespace, as the draft is. `draft_evidence_gone`: the skill's open draft [names evidence](#name-what-a-draft-was-built-from) that no longer exists, so a publish of it is refused; answered to a caller who may write to the namespace. `published_evidence_changed`: the published revision cites evidence that is gone, superseded, expired, set aside, contradicted, upstream changed or out of date per code links and PR checks; reported with a count and 1-based positions only (withheld for namespaces the caller cannot read, and never naming a namespace or id) and listed on the writers' worklist (`skill_evidence_changed`). It never unpublishes the skill automatically. `unknown_operation`: the published revision names an operation the answering build does not serve. `fork_original_changed`: the skill this one was [forked](#fork-a-skill-to-another-namespace) from serves a text that is neither the one forked nor this skill's. `fork_original_gone`: the skill this one was forked from serves nothing, because it was archived or deleted or its namespace was erased. A skill nobody fetched has no code for that. A client shows a code it does not know by its name.
 - **Fork codes.** The skill's revision that is compared is the one it serves; for a caller who may write to the namespace, a skill that serves nothing is compared at its latest revision. An open draft over a served revision changes nothing until it is published. The two codes are answered only to a caller who holds `viewer` on the original's namespace, and name no original. The report's `statement` counts the forks it did not compare: "Forks whose original is in a namespace this token cannot read are not compared with it: N." and, for a namespace whose forks come from more than 20 namespaces, "A report compares the forks of at most 20 original namespaces, in the order of the forks' names; forks not compared for that: M." Neither sentence names a namespace or a skill. After an erasure of the original's namespace, a caller whose role on it ended with it is counted under the first sentence.
-- **A draft whose evidence is gone.** The code names no namespace and no id. `loom skill show <namespace>/<name> --revision N --evidence` lists which entries are gone, to a caller who can read their namespaces, and the way out is a save on top of the draft without them. The report checks open drafts only, so a published revision whose evidence was deleted later has no code, and it is a hint: the publish reads the rows again and decides. One report checks at most 1,000 entries, whole drafts in the order of the skills' names, and its `statement` counts the rest: "N drafts were not checked for evidence that is gone: a report checks at most 1,000 entries."
+- **Draft and published evidence.** Neither code names a namespace or an id. `loom skill show <namespace>/<name> --evidence` lists each readable entry's state (`available`, `superseded`, `expired`, `out of date`, `gone`, etc.). For an open draft, the way out is a save on top of the draft without the gone entries. For a published skill, a writer saves a revised draft or an administrator archives the skill; the served revision stays published until then. Published revisions and open drafts share the per-report cap of 1,000 evidence entries, taking published skills first and then drafts whole in name order, and `statement` counts any published skills or drafts left unchecked past the cap.
 - **Who sees what.** The caller is reported the skills `skill.list` lists to it: a writer every skill of the namespace, any other reader the ones that serve a revision. A name the caller cannot list answers no skill, as a name that does not exist does. `by_subject` adds `subjects`, one entry a principal, revision, transport and consumer with the first and the last read; it needs `admin` on the namespace and is refused with 403 to anyone else. A look is an entry too, told apart by its consumer: `loom-ui` (the dashboard), `loom-assistant` (the assistant) or `loom-cli-inspect` (a command that shows a skill). `loom skill usage --by-subject` and the dashboard's **Who fetched** print such an entry as "looked at revision N" and every other entry as "fetched revision N".
 - **A failed read.** When the ledger cannot be read the op fails. It never answers a skill as not fetched in place of an error. A read of a fork's lineage or of its original that fails also fails the op: a fork is never answered without its code as if nothing had changed. So does a read of the rows a draft cites: a draft is never answered without `draft_evidence_gone` as if nothing were gone.
 
@@ -898,6 +954,7 @@ The finding refuses nothing: the folder is still a package Loom accepts, and a s
 
 ## Related
 
+- [Stop AI agents from trusting stale memory](../guides/stop-ai-agents-from-trusting-stale-memory.md): flag a lesson when its code changes, and review the draft before a session is served the skill
 - [Skill packages](../architecture/skills.md): the package rules, the content hash and the operations report
 - [Operations reference: `skill`](../reference/operations/skill.md)
 - [CLI reference](../reference/cli.md)

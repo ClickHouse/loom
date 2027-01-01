@@ -20,11 +20,10 @@ worker paused is still selected: pausing stops its syncs, not its documents.
 
 from __future__ import annotations
 
-import difflib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from server.core.errors import NEAREST_SOURCES_MAX, unknown_source
+from server.core.errors import refuse_unknown_source
 from server.knowledge.app import key_outputs, mirrors
 from server.knowledge.domain.sources import ROW_KINDS, KnowledgeSource, has_home, home
 from server.knowledge.store import sources as store
@@ -120,7 +119,7 @@ def _kept(
     carries whatever a profile declares, is a source kind, keeping the sources of that
     kind. Sent both, a source must hold both."""
     every = frozenset[str]().union(*declared.values()) - ROW_KINDS
-    key_kinds = tuple(k for k in kinds if k in every)
+    key_kinds = tuple(dict.fromkeys(k for k in kinds if k in every))
     of_kind = {k for k in kinds if k not in every}
     declaring = {source for source, held in declared.items() if not held.isdisjoint(key_kinds)}
     kept = [
@@ -137,11 +136,8 @@ async def _refuse_unknown(
 ) -> None:
     """Refuse the first name of `sources` not in `known`, with the readable names close
     to it, which only a refusal reads."""
-    for index, name in enumerate(sources):
-        if name not in known:
-            names = await store.active_names_in(org, readable)
-            nearest = difflib.get_close_matches(name, names, n=NEAREST_SOURCES_MAX)
-            raise unknown_source("sources", index, nearest)
+    if any(name not in known for name in sources):
+        refuse_unknown_source(sources, known, among=await store.active_names_in(org, readable))
 
 
 async def selectable(org: str, readable: Sequence[str]) -> tuple[KnowledgeSource, ...]:
@@ -163,11 +159,7 @@ def select(
     `key_outputs.declared_key_kinds` of `found`, which the caller reads when
     `reads_key_kinds`). The first name of `sources` that none of `found` has is refused,
     with the names close to it."""
-    known = {s.name for s in found}
-    for index, name in enumerate(sources):
-        if name not in known:
-            nearest = difflib.get_close_matches(name, sorted(known), n=NEAREST_SOURCES_MAX)
-            raise unknown_source("sources", index, nearest)
+    refuse_unknown_source(sources, {s.name for s in found})
     named = set(sources)
     kept, key_kinds = _kept(
         [s for s in found if not named or s.name in named], kinds, declared or {}

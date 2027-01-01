@@ -1,11 +1,14 @@
 """What a worker turn's commits say of its failures, and what its claim answers for them:
-the turns in a row that may keep the cursor on a page whose document may read at the
-next pass (`cursor_hold_left`, `held`), why its failed documents failed
-(`failed_reasons`), and the capability words proven for the spec the turn runs
-(`proven`). The registry, the sync states and the lease table are in memory."""
+the turns that may keep the cursor on a page whose document may read at the next pass
+until it moves (`cursor_hold_left`, `held`), why its failed documents failed
+(`failed_reasons`), each a reason the worker may count, and the capability words proven
+for the spec the turn runs (`proven`). The registry, the sync states and the lease table
+are in memory."""
 
 from __future__ import annotations
 
+import importlib
+from pathlib import Path
 from typing import Any
 
 import pydantic
@@ -25,6 +28,9 @@ from tests.unit.test_source_worker_commit_mixed import _behind, _last_commit
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 
 _NEW = ("failed_reasons", "held")
+# The worker package is not installed beside the server's unit tests: it is imported from
+# its directory, and needs nothing the server's environment lacks.
+_WORKER = Path(__file__).resolve().parents[2] / "source_worker"
 
 
 def _next_claim(world: ops._World, **changes: Any) -> Any:
@@ -133,6 +139,17 @@ def test_a_commit_refuses_a_reason_it_does_not_know(world: ops._World) -> None:
     assert world.state_writes == writes
     assert ops._commit(claim, failed_reasons=dict.fromkeys(schedule.FAILED_REASONS, 1))
     assert len(schedule.FAILED_REASONS) <= FAILED_REASONS_MAX
+
+
+def test_every_reason_the_worker_counts_is_one_a_commit_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the worker may count a failed document under a reason outside the
+    commit's closed set: every later commit of that turn would be refused, and its source
+    would move on no further until a server release takes the reason."""
+    monkeypatch.syspath_prepend(str(_WORKER))
+    worker = importlib.import_module("loom_source_worker.sync")
+    assert worker.FAILED_REASONS <= set(schedule.FAILED_REASONS)
 
 
 def test_a_claim_names_the_words_proven_for_the_assigned_digest(world: ops._World) -> None:

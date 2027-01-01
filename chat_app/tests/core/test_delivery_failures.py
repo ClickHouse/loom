@@ -71,7 +71,7 @@ async def test_a_loom_failure_goes_to_the_asker_with_the_pointer(
     assert (note.metadata["turn_id"], note.metadata["part"]) == (tid, "note")
 
 
-async def test_a_lost_lease_before_the_answer_posts_nothing_anywhere(
+async def test_a_lost_lease_before_the_answer_posts_nothing_past_the_progress_message(
     store: Store,
     backend: Backend,
     platform: MemoryPlatform,

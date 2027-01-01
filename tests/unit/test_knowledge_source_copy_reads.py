@@ -55,10 +55,6 @@ def reads(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any
     for name in _COPY_READS:
         monkeypatch.setattr(source_sync.store, name, recorded(name))
 
-    async def no_extraction(*a: Any, **kw: Any) -> None:
-        return None  # the extraction leg reads its own copies after the turns
-
-    monkeypatch.setattr(source_sync, "_extract_pending", no_extraction)
     return calls
 
 
@@ -119,7 +115,7 @@ def test_a_turn_s_copy_read_is_sent_naming_its_turn_of_its_source(
         asyncio.run(source_sync.run_sync(full=True))
     [(comment, turn)] = comments
     assert turn is not None and turn.source_id == world.sources[0].source_id
-    assert comment == f"worker.{worker}.turn {turn.turn_id}"
+    assert comment == f"worker.{worker}.turn {turn.turn_id} {turn.call_tag}"
 
 
 @pytest.fixture

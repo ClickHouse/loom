@@ -34,6 +34,7 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any, Literal
 
+from server.core import request_work
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.erasure.app import hold_waits
@@ -49,13 +50,12 @@ from server.knowledge.domain import reports as rules
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import reports as reports_store
+from server.memory.domain.lineage import DISCUSSION_ORIGINS
 from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The origins of a decision mined from a meeting or a chat.
-_DISCUSSION_ORIGINS = ("meeting", "chat")
 # The document actions a removal record settles.
 _RECORD_KINDS = ("rule_added", "deleted_for_good")
 _GONE = ("removed", "purged")
@@ -181,7 +181,9 @@ def _reopened(existing: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
 
 async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[str, Any]:
     """The target columns of a request, read as the caller reads the item: a document by
-    its address or a Slack or Drive link to it (`sources.document_address`), read in the
+    its address or a Slack or Drive link to it (`sources.document_address`), resolved
+    under the caller's label scope, its store figures held back first, so a form it
+    leaves out holds nothing and a link moves on to its next form, then read in the
     namespace's own copy as `knowledge.get` reads it; a decision by its memory id, read
     in the namespace as `memory.get_by_id` reads it. NotFoundError for an item the caller
     cannot read or that is gone, with one message whatever the reason; `not_discussion`
@@ -194,7 +196,8 @@ async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[st
 
         value = input.target.source_uri.strip()
         missing = NotFoundError(f"document {value[:200]!r} was not found")
-        address = await sources.document_address(org, namespace, value)
+        scope = await request_work.scope_and_withhold(org, [namespace])
+        address = await sources.document_address(org, namespace, value, scope=scope)
         read = await document_copy(org, namespace, address, "", publish=False) if address else None
         if address is None or read is None:
             raise missing
@@ -218,7 +221,7 @@ async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[st
     )
     if not got.found:
         raise NotFoundError(f"memory {memory_id[:64]!r} was not found")
-    if got.memory_type != "decision" or got.origin not in _DISCUSSION_ORIGINS:
+    if got.memory_type != "decision" or got.origin not in DISCUSSION_ORIGINS:
         raise _not_discussion()
     return {
         "agent": got.agent,
@@ -315,8 +318,8 @@ async def resolved_columns(
         state: Literal["resolved", "taken"] = "resolved" if progress == "done" else "taken"
         text = rules.resolution_action_text(ra.kind, ref, "", saga_completed=progress == "held")
     else:
-        state, address, discussion = await document_removal_state(row["org"], row, ra.kind)
-        text = rules.resolution_action_text(ra.kind, ref, "", address, discussion=discussion)
+        state, address, item = await document_removal_state(row["org"], row, ra.kind)
+        text = rules.resolution_action_text(ra.kind, ref, "", address, item=item)
     columns: dict[str, Any] = {"state": state, "resolution_action": text}
     if state == "taken":
         columns["assignee"] = maintainer
@@ -359,7 +362,7 @@ def _summary_namespaces(scope_value: str | None) -> list[str]:
 async def document_removal_state(
     org: str, row: dict[str, Any], kind: str
 ) -> tuple[Literal["resolved", "taken"], str, rules.RemovalItem | Literal[""]]:
-    """(state, address, discussion) of a document action on a request: the item the action
+    """(state, address, item) of a document action on a request: the item the action
     took out (the target, or a decision's cited document), whether Loom has done it, and
     what the item is (`rules.removal_item`) as its newest stored row says, which still
     names it once it is purged ('' when it already is). `excluded` resolves once no live
@@ -372,15 +375,15 @@ async def document_removal_state(
     if not address:
         raise _not_recorded()
     head = (await document_state.head_facts(org, namespace, [address])).get(address)
-    discussion = rules.removal_item(head.metadata) if head is not None else ""
+    item = rules.removal_item(head.metadata) if head is not None else ""
     if kind == "excluded":
         if head is not None and not head.deleted:
             raise _not_recorded()
-        return "resolved", address, discussion
+        return "resolved", address, item
     record = await document_removals.removal_of(org, namespace, address)
     if record is None:
         raise _not_recorded()
-    return ("resolved" if record.state in _GONE else "taken"), address, discussion
+    return ("resolved" if record.state in _GONE else "taken"), address, item
 
 
 async def settle_taken(
@@ -418,7 +421,7 @@ async def _write_next_version(
     row: dict[str, Any], changes: dict[str, Any], started_s: int
 ) -> dict[str, Any]:
     """Write the report's next version with `changes`, as its assignee, the admin whose
-    action it finishes."""
+    action it finishes, and answer it as written (`reports.write_version`)."""
     writer = row["assignee"] or "-"
     next_row = {
         **row,
@@ -427,8 +430,7 @@ async def _write_next_version(
         "updated_at": naive_utc_now(),
     }
     people = {*reports.people_named(row), *reports.people_named(next_row), writer}
-    await reports.write_version(next_row, writer, started_s, people, read=row)
-    return next_row
+    return await reports.write_version(next_row, writer, started_s, people, read=row)
 
 
 def _taken_for(row: dict[str, Any] | None, kinds: Collection[str]) -> dict[str, str] | None:

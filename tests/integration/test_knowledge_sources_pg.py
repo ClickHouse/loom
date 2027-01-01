@@ -6,9 +6,11 @@ option; an add over an active source answers SOURCE_EXISTS from its upsert, also
 race; text Postgres cannot store is refused; every store function
 runs its Postgres statement; the org-wide page reads in key order within a caller's scope;
 the first boot's steps copy each key's newest row in pages,
-leaving what Postgres cannot store and every ClickHouse row in place; and the erasure's
+leaving what Postgres cannot store and every ClickHouse row in place; the erasure's
 Postgres steps retire, delete and forget the rows while its ClickHouse leg retires the
-frozen ones (server/knowledge/store/pg_sources.py, server/knowledge/app/sources_boot.py)."""
+frozen ones; and the rollback doctor reads the active registrations of the ids it names
+(server/knowledge/store/pg_sources.py, server/knowledge/app/sources_boot.py,
+server/cli/doctor_rollback.py)."""
 
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ from typing import Any
 import pytest
 
 from server.auth.context import OrgScopeFilter, every_namespace_scope
+from server.cli import doctor_rollback
 from server.core import boot_copies, mode_steps, pg, pg_code_repos
 from server.core.errors import ValidationError
 from server.erasure.store import org_deletions, steps_pg
@@ -184,6 +187,36 @@ async def test_names_by_id_read_each_known_source_from_postgres(ch: Any) -> None
     assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
 
 
+async def test_a_mirror_checks_source_ids_read_each_kinds_rows_but_a_workers(
+    ch: Any,
+) -> None:
+    """A mirror check's source ids: of the namespace's rows, active or not and whatever
+    their access, those of the kind, a worker row left out whatever its kind; every row
+    for no kind, `limit` at most; another namespace's none."""
+    org = unique_org("sources-pg")
+    worker, elsewhere = (
+        "00000000-0000-4000-8000-0000000000c4",
+        "00000000-0000-4000-8000-0000000000c5",
+    )
+    await sources.insert_source(_source(org), ch=ch)
+    chat = _source(org, name="chat", kind="slack", source_id=OTHER_ID, access="mirrored")
+    await sources.insert_source(dataclasses.replace(chat, active=False), ch=ch)
+    agent = _source(org, name="agent", kind="slack", source_id=worker, credential_enc="")
+    row = sources._row(agent, sources._raw_columns(agent))
+    await pg_sources.upsert(row | {"credential_mode": "worker", "worker_subject": "w"})
+    await sources.insert_source(_source(org, namespace="ops", source_id=elsewhere), ch=ch)
+
+    def ids(kind: str, limit: int = 10) -> Any:
+        return sources.registered_source_ids(org, NS, kind, limit=limit, ch=ch)
+
+    assert await ids("gdrive") == [SOURCE_ID]
+    assert await ids("slack") == [OTHER_ID]
+    assert await ids("") == [SOURCE_ID, OTHER_ID, worker]
+    assert await ids("", limit=2) == [SOURCE_ID, OTHER_ID]
+    assert await ids("notion") == []
+    assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
+
+
 async def test_source_kinds_read_each_kind_from_postgres(ch: Any) -> None:
     """A links read's node kinds: the registration one of the `(namespace, name)` pairs or
     one of the source ids names, active or not, with its kind; a pair or id another org
@@ -204,6 +237,22 @@ async def test_source_kinds_read_each_kind_from_postgres(ch: Any) -> None:
     ]
     assert await sources.source_kinds(other, [(NS, "docs")], [SOURCE_ID], ch=ch) == []
     assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
+
+
+async def test_the_rollback_doctor_reads_each_active_registration_by_id(ch: Any) -> None:
+    """`loom doctor --rollback-to`'s registry read: of the ids it is given as its one
+    argument, the key of each active registration, its id as text; a removed source and an
+    id the registry does not hold have none."""
+    org = unique_org("sources-pg")
+    await sources.insert_source(_source(org), ch=ch)
+    await sources.insert_source(
+        _source(org, name="archive", source_id=OTHER_ID, active=False), ch=ch
+    )
+    unknown = "00000000-0000-4000-8000-0000000000ff"
+    rows = await pg.fetch(doctor_rollback._PG_ACTIVE_SOURCES, [SOURCE_ID, OTHER_ID, unknown])
+    assert [dict(r) for r in rows] == [
+        {"org": org, "namespace": NS, "source_name": "docs", "source_id": SOURCE_ID}
+    ]
 
 
 async def test_push_setup_and_mirrors_round_trip(ch: Any) -> None:
@@ -756,6 +805,70 @@ async def test_the_waiting_read_takes_each_served_source_s_oldest_wait_past_the_
     )
     assert (count, [r["name"] for r in found]) == (2, ["older", "past"])
     assert await waiting("2026-02-26T00:00:00+00:00") == (0, [])
+
+
+# Sources' sync heads: (namespace, name, credential mode) -> (the turn's end, its
+# `absent_held`, its held partitions).
+_HOLDING = {
+    (NS, "rows", "worker"): ("2026-03-05", 51, {"eu-west": (30, 40), "": (21, 60)}),
+    ("ops", "tickets", "worker"): ("2026-03-06", 25, {"us-east": (25, 30)}),
+    ("col-board", "board", "worker"): ("2026-03-04", 22, {"x": (22, 22)}),
+    ("col-hidden", "secret", "worker"): ("2026-03-07", 25, {"y": (25, 30)}),
+    (NS, "settled", "worker"): ("2026-03-08", 0, {"x": (25, 30)}),  # accepted since
+    (NS, "shared", "shared"): ("2026-03-08", 25, {"x": (25, 30)}),  # no worker's
+}
+
+
+async def test_the_held_read_names_each_held_partition_of_a_served_worker_source(
+    ch: Any,
+) -> None:
+    """A served worker source's head counts each partition it holds while it holds a
+    retirement, the latest turn first and each source's by partition name, as the
+    ClickHouse statement answers; a head whose `absent_held` is 0 with `held_partitions`
+    still set, a source no worker subject serves and a collection the caller's scope
+    cannot read are left out."""
+    org = unique_org("sources-pg")
+    for n, (namespace, name, mode) in enumerate(_HOLDING, start=1):
+        src = _source(org, namespace=namespace, name=name, source_id=_id(n))
+        if mode == "worker":
+            src = dataclasses.replace(src, credential_enc="")
+            row = sources._row(src, sources._raw_columns(src))
+            await pg_sources.upsert(row | {"credential_mode": "worker", "worker_subject": "w"})
+        else:
+            await sources.insert_source(src, ch=ch)
+    await _copied_sync_rows()
+    for n, ((namespace, name, _), (ended, absent, held)) in enumerate(_HOLDING.items(), start=1):
+        detail = {
+            "status": "ok",
+            "absent_held": absent,
+            "held_partitions": {p: {"absent": a, "copies": c} for p, (a, c) in held.items()},
+            "turn_ended_at": f"{ended}T00:00:00+00:00",
+        }
+        await sources.write_state(
+            org, namespace, name, source_id=_id(n), state_value="", detail=detail, ch=ch
+        )
+
+    def named(found: list[dict[str, Any]]) -> list[tuple[str, str, str, int, int]]:
+        return [
+            (r["namespace"], r["name"], r["partition"], r["absent"], r["copies"]) for r in found
+        ]
+
+    count, found = await sources.held_partition_sources(
+        org, sample=5, scope="", scope_params={}, ch=ch
+    )
+    assert count == 5
+    assert named(found) == [
+        ("col-hidden", "secret", "y", 25, 30),
+        ("ops", "tickets", "us-east", 25, 30),
+        (NS, "rows", "", 21, 60),
+        (NS, "rows", "eu-west", 30, 40),
+        ("col-board", "board", "x", 22, 22),
+    ]
+    count, found = await sources.held_partition_sources(
+        org, sample=2, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
+    )
+    assert count == 4
+    assert named(found) == [("ops", "tickets", "us-east", 25, 30), (NS, "rows", "", 21, 60)]
 
 
 async def test_the_slack_follow_read_takes_each_active_slack_source_s_own_head(

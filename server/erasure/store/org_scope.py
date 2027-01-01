@@ -3,38 +3,50 @@ org"), and the statements of the org_delete job that reach them.
 
 ClickHouse. Every table with an `org` column is class `org` unless it is listed below: its
 rows go in the job's coalesced delete, one statement a table naming every org due
-(`delete_orgs`), and its count reads it (`count_orgs`). A table of `ORG_KEPT` keeps the
-org's rows, and one of `ORG_STEP` is reached by an erasure step the job calls once per
-org, and one of `ORG_DERIVED` is rebuilt from tables the delete takes. Each table with no
-`org` column is in `ORG_LESS` with its class (`expiry`, `deployment` or `dropped`) and its
-reason, or in `ORG_STEP`.
+(`delete_orgs`), or one partition drop an org from a replicated `NAMESPACES` partitioned by
+org, and its count reads it (`count_orgs`). A table of `ORG_KEPT` keeps the org's rows, and
+one of `ORG_STEP` is reached by an erasure step the job calls once per org, and one of
+`ORG_DERIVED` is rebuilt from tables the delete takes. Each table with no `org` column is in
+`ORG_LESS` with its class (`expiry`, `deployment` or `dropped`) and its reason, or in
+`ORG_STEP`. `BATCH_LOGS`, in `ORG_STEP`, goes beside the coalesced delete and count, by the
+content ids the orgs' deletions recorded (`delete_batch_logs`, `count_batch_logs`): a row
+written before the cell's upgrade to this build carries `org` ''.
 tests/unit/test_org_deletion.py holds the lists to schemas/schema.sql.
 
 Postgres. Each table with an `org` column is in `PG_ORG_BATCHES`, deleted in transactions
-of at most `org_delete_batch_rows` rows walked in primary-key order (`delete_pg_batch`),
-in `PG_ORG_KEPT` with its reason, or is the audit outbox, which the job publishes. The
-source worker accounts are revoked at their workers before the first batch.
+of at most `org_delete_batch_rows` rows walked in primary-key order (`delete_pg_batch`);
+in `CONTENT_KEY_TABLES`, which the content key step deletes in one transaction
+(`delete_content_keys`); in `PG_ORG_CONTENT`, the content directory, which the content
+shard step deletes; in `PG_ORG_KEPT` with its reason; or is the audit outbox, which the
+job publishes. The source worker accounts are revoked at their workers before the first
+batch.
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
-from collections.abc import Sequence
+import time
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 from urllib.parse import quote
 
 from server.core import (
     ch_names,
+    content_directory,
     content_keys,
     object_store,
     pg,
     pg_code_repos,
     pg_mirrors,
+    shard_replaced_tables,
 )
 from server.core.cell_ch import databases
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
+from server.core.ch_errors import error_line, retry_may_pass, timed_out
+from server.core.ch_writes import read_acknowledged
 from server.core.repo_base import _CHClient, _default_client
-from server.erasure.store import key_tables, removal_markers
+from server.erasure.store import key_tables, org_deletions, removal_markers
 from server.erasure.store.mutations import (
     LIGHTWEIGHT_PURGE_TABLES,
     run_keeper_delete,
@@ -44,12 +56,15 @@ from server.erasure.store.mutations import (
 from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.settings import settings
 
+# The content writers' batch logs, keyed by the content directory's ids.
+BATCH_LOGS = "loom.content_batch_logs"
+
 # The org-keyed ClickHouse tables whose rows the deletion keeps, and why.
 ORG_KEPT: dict[str, str] = {
     "loom.audit_log": "the audit trail outlives every erasure, an org's deletion included.",
     "loom.org_directory": (
-        "with no router, the org's tombstone: its state and times, no display name, so its "
-        "name is never used again."
+        "with no router, the org's tombstone: its state and times, no display name or owner "
+        "address, so its name is never used again."
     ),
     "loom.org_deletions": "with no router, the deletion's own record, kept with the tombstone.",
     "loom.erasure_requests": (
@@ -75,6 +90,11 @@ ORG_STEP: dict[str, str] = {
     "loom.instance_transfer_orgs": "instance_transfers.drop",
     "loom.instance_transfers": "instance_transfers.drop",
     "loom.instance_transfer_parts": "instance_transfers.drop",
+    # No erasure step of the census: keyed by the numeric org id the content key step
+    # recorded on the deletion, it is listed last by `org_tables` under the Postgres
+    # authority, and the job's delete (`delete_batch_logs`) and its count
+    # (`count_batch_logs`) reach it by that id.
+    BATCH_LOGS: "org_scope.delete_batch_logs",
 }
 
 # The targets of a refreshable view that rebuilds them whole from tables the delete takes,
@@ -235,6 +255,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
             ("rule", "text"),
         ),
     ),
+    Batch("loom.publication_requests", (("request_id", "text"),)),
     Batch(
         "loom.knowledge_datasets",
         (
@@ -385,6 +406,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.chunk_vector_state", (("namespace", "text"), ("slot", "text"))),
     Batch("loom.conversation_threads", (("namespace", "text"), ("thread_id", "text"))),
     Batch("loom.content_deliveries", (("namespace", "text"), ("token", "uuid"))),
+    # A per-org content restore's runs: ids, steps and times, which no shard step reads.
+    Batch("loom.content_restores", (("run_id", "uuid"),)),
     Batch(
         "loom.working_memory",
         tuple(
@@ -418,8 +441,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         tuple((c, "text") for c in ("user_id", "namespace", "memory_key", "entry")),
     ),
     # After every table a row sealed under a content key lives in (`boot.sealed_tables`): a
-    # deletion cancelled before this batch leaves no sealed row without its key.
+    # deletion cancelled before this batch leaves no sealed row without its key. The content
+    # shards' source and hold keys went at the content key step (`CONTENT_KEY_TABLES`).
     Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
+    Batch("loom.content_speaker_keys", ()),
     # Then the retirement row, and with it the org's wraps (ON DELETE CASCADE), every key
     # under them gone: a claim racing the deletion either took the row first, and the
     # cascade deletes the generation it made, or finds none and makes none.
@@ -448,6 +473,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         (("namespace", "text"), ("record_id", "uuid"), ("field_name", "text")),
     ),
     Batch("loom.org_model_calls", ()),
+    Batch("loom.org_embedding_endpoints", (("role", "text"),)),
     Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
     Batch("loom.org_retention", ()),
     Batch("loom.sql_access", (("namespace", "text"), ("user_name", "text"))),
@@ -482,6 +508,9 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
             ("subjects", "text[]"),
         ),
     ),
+    # The permission feeds of the org's mirrored sources: cursors, times and ids, which no
+    # shard step reads.
+    Batch("loom.permission_feeds", (("namespace", "text"), ("source_id", "text"))),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.
@@ -502,6 +531,7 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.erased_documents": "deletion evidence, no content; swept to its window.",
     "loom.erased_messages": "deletion evidence, no content; goes with its erasure_ledger row.",
     "loom.authority_mover_scopes": "counts and hashes, truncated at the authority switch.",
+    "loom.cell_move_units": "a move's units: counts and hashes, deleted at the move's end.",
     "loom.org_deletions": "the deletion's own record, kept with the tombstone.",
     "loom.code_repos_changes": (
         "the repository registry's last change number per org, no content; kept so a "
@@ -512,6 +542,40 @@ PG_ORG_KEPT: dict[str, str] = {
         "replays to take the rows out again; no content."
     ),
 }
+
+# The content shards' keys, which the content key step deletes in one transaction before
+# any batch, hold keys first (`delete_content_keys`): from its commit no sealed byte of the
+# org opens. The org's wraps stay, since they also wrap its memory and journal keys.
+CONTENT_KEY_TABLES: tuple[str, ...] = (
+    "loom.content_hold_source_keys",
+    "loom.content_hold_keys",
+    "loom.content_source_keys",
+)
+
+# The org-keyed Postgres tables the content steps delete, besides the keys, and why only
+# they do (docs/architecture/content-shards.md#deleting-an-org).
+PG_ORG_CONTENT: dict[str, str] = {
+    "loom.content_namespaces": (
+        "the content shard step, once no shard holds a row of the org: each row names where "
+        "the org's rows are (`content_directory.forget_org`)."
+    ),
+    "loom.content_moves": (
+        "the content shard step, before the namespaces' rows: a flipped move's row names the "
+        "source copy the step waits for (`content_directory.forget_org`)."
+    ),
+    "loom.content_shards": (
+        "the content shard step, once each dedicated database is dropped "
+        "(`content_directory.forget_org`)."
+    ),
+    "loom.content_orgs": (
+        "the content shard step, last of the directory: the org's id names its batch logs "
+        "and its shards' rows (`content_directory.forget_org`)."
+    ),
+}
+
+# The batches of keys under the org's wraps: a transaction that deletes some marks the org
+# owed a retirement.
+_UNDER_WRAPS = {"loom.content_keys", *(t.table for t in content_keys.RETIRED_KEY_TABLES)}
 
 # Published to loom.audit_log by the job itself, then counted with the batches.
 PG_ORG_PUBLISHED = "loom.audit_outbox"
@@ -541,17 +605,34 @@ ORDER BY database, name
 # A literal in every delete's WHERE: ClickHouse keeps the command's text, so a delete still
 # running is found by it (`delete_running`).
 _MARK = "'loom.org_delete' = 'loom.org_delete'"
+# The one table that takes sequential quorum inserts and may be partitioned by org. A delete
+# there can fail its later reads with code 289 (`server.core.schema.quorum_parts` says why), so
+# a replicated one loses the org's partition. `alter_sync = 0`: before 26.12 ClickHouse, as
+# its source reads (`cleanLastPartNode`; not measured), takes the part's name out of Keeper
+# only after its wait for the replicas, and a wait that fails would leave it there.
+NAMESPACES = "loom.namespaces"
+_DROP_S = 10.0  # not a setting: the least time a drop is given, which is metadata only
+# Why an org's drop did not end: its time ran out, ClickHouse refused it, or it was not sent
+# or found ClickHouse unable to take it now.
+DropEnd = Literal["cut", "refused", "later"]
 
 
 async def org_tables(*, ch: _CHClient | None = None) -> dict[str, str]:
-    """Every class `org` table of the live schema, with its engine."""
+    """Every class `org` table of the live schema, with its engine, and under the Postgres
+    authority, the only one a content writer runs under, `BATCH_LOGS`, last."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         _ORG_TABLES_SQL, {"dbs": databases(), "copy": ch_names.PROVIDER_COPY_PREFIX}
     )
     found = {f"{ch_names.logical(r['database'])}.{r['name']}": str(r["engine"]) for r in rows}
-    skipped = ORG_KEPT.keys() | ORG_STEP.keys() | ORG_DERIVED.keys()
-    return {t: e for t, e in found.items() if t not in skipped}
+    # A table content shards replace is left out under the Postgres authority: the guard
+    # refuses its delete, and the org's documents go with its content shard rows.
+    guarded = shard_replaced_tables.guarded()
+    skipped = ORG_KEPT.keys() | ORG_STEP.keys() | ORG_DERIVED.keys() | guarded
+    tables = {t: e for t, e in found.items() if t not in skipped}
+    if pg.enabled():
+        tables[BATCH_LOGS] = "MergeTree"
+    return tables
 
 
 async def count_orgs(
@@ -591,10 +672,13 @@ async def delete_orgs(
 ) -> None:
     """One delete of every row of `orgs` in `table`: a lightweight delete for a wide table
     (`LIGHTWEIGHT_PURGE_TABLES`), a key drop for a KeeperMap table, else a mutation, waited
-    for up to `wait_s` (`MutationStillRunning` past it, while it keeps running). A security
-    mirror's rows go too: org deletion is one of the writers `pg_mirrors.publishing` lets
-    reach it. A receipt table's erased markers are written first
-    (`removal_markers.mark_erased`)."""
+    for up to `wait_s` (`MutationStillRunning` past it, while it keeps running). A replicated
+    `NAMESPACES` partitioned by org loses each org's partition instead (`_drop_partitions`).
+    A security mirror's rows go too: org deletion is one of the writers
+    `pg_mirrors.publishing` lets reach it. A receipt table's erased markers are written
+    first (`removal_markers.mark_erased`)."""
+    if table == BATCH_LOGS:
+        raise ValueError(f"{BATCH_LOGS} is deleted by its orgs' ids (`delete_batch_logs`)")
     ch = ch or _default_client()
     where = f"org IN {{orgs:Array(String)}} AND {_MARK}"
     params = {"orgs": list(orgs)}
@@ -605,10 +689,126 @@ async def delete_orgs(
             await run_keeper_delete(table, where=where, params=params, ch=ch)
         elif table in LIGHTWEIGHT_PURGE_TABLES:
             await run_lightweight_delete(table, where=where, params=params, ch=ch, wait_s=wait_s)
+        elif (
+            table == NAMESPACES
+            and engine.startswith("Replicated")
+            and await _one_partition_an_org(ch)
+        ):
+            await _drop_partitions(orgs, wait_s=wait_s, ch=ch)
         else:
             await run_mutation(
                 table, mutation="DELETE", where=where, params=params, ch=ch, wait_s=wait_s
             )
+
+
+class DropsLeft(Exception):
+    """The orgs whose partition drop did not end, each with why. One cut or lost on the way
+    leaves no mutation to find, but may still land: the next pass sends the drop of each org
+    that still holds rows."""
+
+    def __init__(self, message: str, left: dict[str, DropEnd]) -> None:
+        super().__init__(message)
+        self.left = left
+
+
+async def _drop_partitions(orgs: Sequence[str], *, wait_s: float, ch: _CHClient) -> None:
+    """Drop the partition of each of `orgs` from `NAMESPACES`, for up to `wait_s`: each drop,
+    the client's retries included, in an even share of the time left, one of the shares being
+    for the tables after this one. A share is at least `_DROP_S`, which can use up that one,
+    and no drop is sent with less left. A drop that fails holds no other org: `DropsLeft`
+    names those left, by error, at the end. Each replica removes the rows once
+    it reads the drop in the replication log."""
+    ends = time.monotonic() + wait_s
+    left: dict[str, DropEnd] = {}
+    errors: dict[str, list[str]] = {}
+    for i, org in enumerate(orgs):
+        time_left = ends - time.monotonic()
+        if time_left < _DROP_S:
+            left |= dict.fromkeys(orgs[i:], "later")
+            errors["not sent, too little time left"] = list(orgs[i:])
+            break
+        try:
+            async with asyncio.timeout(max(time_left / (len(orgs) - i + 1), _DROP_S)):
+                await ch.execute(
+                    "ALTER TABLE loom.namespaces DROP PARTITION {org:String} "
+                    "SETTINGS alter_sync = 0, max_partition_size_to_drop = 0",
+                    params={"org": org},
+                )
+        except TimeoutError:
+            left[org] = "cut"
+            errors.setdefault("did not end in its time", []).append(org)
+        except Exception as e:  # noqa: BLE001 — one org's drop must not hold the others
+            errors.setdefault(error_line(e), []).append(org)
+            if timed_out(e):
+                left[org] = "cut"
+            else:
+                left[org] = "later" if retry_may_pass(e) else "refused"
+    if left:
+        raise DropsLeft(
+            f"{NAMESPACES}: {len(orgs) - len(left)} of {len(orgs)} partition drops ended; "
+            + "; ".join(
+                f"{error}: {', '.join(map(repr, names))}" for error, names in errors.items()
+            ),
+            left,
+        )
+
+
+async def _one_partition_an_org(ch: _CHClient) -> bool:
+    """Whether the partition key of `NAMESPACES` is `org` itself. Under any other key a
+    partition may hold another org's rows, and a drop cannot be undone."""
+    database, name = ch_names.split_table(NAMESPACES)
+    row = await ch.query_one(
+        "SELECT partition_key FROM system.tables "
+        "WHERE database = {db:String} AND name = {name:String}",
+        params={"db": database, "name": name},
+    )
+    return row is not None and str(row["partition_key"]) == "org"
+
+
+async def count_batch_logs(
+    ids: Mapping[int, str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The batch-log rows of each org of `ids` (`org_deletions.content_ids`) that holds any, every
+    acknowledged one counted (`ch_writes.read_acknowledged`)."""
+    ch = ch or _default_client()
+    with decision_reads():  # a short count closes a deletion with rows live
+        found = await read_acknowledged(ch, BATCH_LOGS)
+        rows = await ch.query_all(
+            f"SELECT org_id, count() AS n FROM {BATCH_LOGS} "
+            "WHERE org_id IN {org_ids:Array(UInt64)} GROUP BY org_id",
+            params={"org_ids": sorted(ids)},
+            settings=found or None,
+        )
+    return {ids[int(r["org_id"])]: int(r["n"]) for r in rows if int(r["n"])}
+
+
+async def deletion_tables() -> list[str]:
+    """The ClickHouse tables an org's deletion counts before it closes: every class `org`
+    table (`org_tables`) and the instance transfers' org rows."""
+    return [*await org_tables(), "loom.instance_transfer_orgs"]
+
+
+async def delete_batch_logs(ids: Mapping[int, str], *, wait_s: float) -> None:
+    """One lightweight delete of every batch-log row of the orgs of `ids`, by their content
+    ids, whose payloads hold their documents' rows
+    (docs/architecture/content-writers.md#the-batch-log), waited for up to `wait_s`."""
+    await run_lightweight_delete(
+        BATCH_LOGS,
+        where=f"org_id IN {{org_ids:Array(UInt64)}} AND {_MARK}",
+        params={"org_ids": sorted(ids)},
+        ch=_default_client(),
+        wait_s=wait_s,
+    )
+
+
+async def count_left(table: str, orgs: Sequence[str]) -> dict[str, int]:
+    """The rows each of `orgs` holds in `table`, one of `deletion_tables`; orgs with none
+    left out. `BATCH_LOGS` is read by the content ids the orgs' deletions kept, every other
+    table by its `org` column."""
+    if table != BATCH_LOGS:
+        return await count_orgs(table, orgs)
+    ids = await org_deletions.content_ids(list(orgs))
+    return await count_batch_logs(ids) if ids else {}
 
 
 def bucket_prefix(org: str) -> str:
@@ -762,7 +962,7 @@ async def delete_pg_batch(
     if row["n"] and batch.table == pg_code_repos.TABLE:
         # Marked, so every process drops the org's entries and tokens at its next read.
         await pg_code_repos.mark(conn, org)
-    if row["n"] and batch.table == "loom.content_keys":
+    if row["n"] and batch.table in _UNDER_WRAPS:
         await content_keys.mark_deleted(conn, org)
     if row["n"] and batch.table in _REWRITTEN:
         # The table owes a rewrite, which drops the org's rows from its file.
@@ -782,11 +982,34 @@ async def outbox_pending(org: str) -> int:
 
 
 async def pg_counts(org: str) -> dict[str, int]:
-    """The rows `org` still holds in each batch table and the outbox; those with none left
-    out."""
-    tables = [b.table for b in PG_ORG_BATCHES] + [PG_ORG_PUBLISHED]
+    """The rows `org` still holds in each batch table, the outbox, the content keys and the
+    content directory, and, by the content id its deletion kept, its content writer lease
+    rows; those with none left out."""
+    tables = [b.table for b in PG_ORG_BATCHES]
+    tables += [PG_ORG_PUBLISHED, *CONTENT_KEY_TABLES, *PG_ORG_CONTENT]
     sql = " UNION ALL ".join(
         f"SELECT '{t}' AS t, count(*) AS n FROM {t} WHERE org = $1" for t in tables
     )
     rows = await pg.fetch(sql, org)
-    return {f"pg:{r['t']}": int(r["n"]) for r in rows if int(r["n"])}
+    found = {f"pg:{r['t']}": int(r["n"]) for r in rows if int(r["n"])}
+    for org_id in await org_deletions.content_ids([org]):
+        held = await pg.fetchval(
+            "SELECT count(*) FROM loom.leases WHERE starts_with(name, $1)",
+            f"{content_directory.WRITER_LEASE}:{org_id}:",
+        )
+        if held:
+            found["pg:loom.leases"] = int(held)
+    return found
+
+
+async def delete_content_keys(conn: Any, org: str) -> int:
+    """The content key step's deletes, in the caller's transaction: every row of `org` in
+    `CONTENT_KEY_TABLES`, in order, and the org marked owed a retirement of its wraps
+    (`content_keys.mark_deleted`), as main's key batches mark it. The rows deleted."""
+    n = 0
+    for table in CONTENT_KEY_TABLES:
+        status = await conn.execute(f"DELETE FROM {table} WHERE org = $1", org)
+        n += int(str(status).rsplit(" ", 1)[-1])
+    if n:
+        await content_keys.mark_deleted(conn, org)
+    return n

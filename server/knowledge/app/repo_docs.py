@@ -308,14 +308,13 @@ async def resolve_repo_search(
     a source filter, since they belong to no source, nor one with a link filter, which is
     compiled over the base scope alone, nor one ordered by date: ranked by relevance and
     past its cursor, they would break its order and come back on every page."""
-    from server.knowledge.app.knowledge_search import resolve_search
+    from server.knowledge.app.knowledge_search import link_filtered, resolve_search
 
     input = input.model_copy(deep=True)
     base = await resolve_search(input, scope=scope)
     extra, dropped = None, False
     deadline = asyncio.get_running_loop().time() + settings.knowledge_repo_docs_timeout_s
-    linked = input.linked_to is not None or input.not_linked is not None
-    joins = not (input.sources or input.kinds or linked) and input.order != "recent"
+    joins = not (input.sources or input.kinds or link_filtered(input)) and input.order != "recent"
     if repo_namespace and input.query.strip() and joins:
         try:
             async with asyncio.timeout_at(deadline):
@@ -390,6 +389,7 @@ async def _rewritten(request: RepoSearchRequest) -> RepoSearchRequest:
     from server.embedding import get_embedder
     from server.knowledge.app import rewrite_leg
     from server.knowledge.app.knowledge_search import embed_query
+    from server.llm.embedding_route import Reads
 
     if (
         request.extra is None
@@ -399,9 +399,12 @@ async def _rewritten(request: RepoSearchRequest) -> RepoSearchRequest:
         return request
     loop = asyncio.get_running_loop()
     started = loop.time()
+    # Both searches read with the vector, the repository's documents included, before
+    # their plan says which mirrored copies they read: no org's route carries the query.
+    scope = Reads.unnamed(request.base.input.org)
     reads: tuple[Coroutine[Any, Any, Any], ...] = (
-        embed_query(get_embedder(), request.base.input.query),
-        rewrite_leg.resolve(request.base.input),
+        embed_query(get_embedder(), request.base.input.query, reads=scope),
+        rewrite_leg.resolve(request.base.input, reads=scope),
     )
     query_vec, rewrite = await gather_or_cancel(*reads)
     vec = tuple(query_vec)

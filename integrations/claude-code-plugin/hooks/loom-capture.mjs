@@ -19,6 +19,16 @@
 // Captures land via Loom's `observe.record` wire op (episodic plane,
 // zero-token heuristic typing). Crystallization triggers `observe.crystallize`,
 // which runs Loom's deferred extraction/embedding/conflict path server-side.
+// Both cite the session's run (`derived_from_run`, runCitation in
+// lib/run-citation.mjs), so the server labels them from the session's reads; a
+// namespace that refuses one for want of a run is noted for the next prompt to
+// tell, and gets no more of that op while the session cites none for the same
+// cause. One the server holds because what labels it cannot be read (a 503
+// `derivation_pending` or `run_label_unavailable`) is kept whole, with the
+// headers that named its hook call and its citation, and sent again as it was
+// held, never rebuilt from the transcript, through that citation and the same
+// fallbacks as its first send (sendCited), by the flusher the next compaction,
+// Stop or session end starts (lib/held-writes.mjs).
 //
 // Two planes: the observations, the crystallize and the recalled-key stash
 // are memory; the outcome of a code lookup (`code.outcome`: the file the
@@ -47,6 +57,7 @@ import {
   envNumber,
   extractFiles,
   gitToplevel,
+  hookCallHeaders,
   inferActionType,
   planeEnabled,
   postFireAndForget,
@@ -63,6 +74,8 @@ import {
 import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
 import { likelyUsedLib } from "../lib/recall-gate.mjs";
+import { dueHeld, heldFor, holdWrite } from "../lib/held-writes.mjs";
+import { derivationOf, derivationRefusedIn, runCitation, sendCited } from "../lib/run-citation.mjs";
 import { appendRecalledStash, retainFor, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
 import { afterToolProgress } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
@@ -214,7 +227,9 @@ function hostCallFields(payload) {
   return Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
 }
 
-export function buildObservation(event, payload, scope) {
+/** The observe.record body of a tool call; `derivedFromRun` is the session's run it
+ *  cites (runCitation), "" for none. */
+export function buildObservation(event, payload, scope, derivedFromRun = "") {
   const toolName = payload.tool_name || "unknown";
   const toolInput = payload.tool_input || {};
   const toolResponse = payload.tool_response || "";
@@ -241,6 +256,7 @@ export function buildObservation(event, payload, scope) {
     // observation joins the run ledger without the agent doing anything.
     run_id: sessionRunId(payload.session_id) || "-",
     ...(retainFor() === "expire" ? { demote_after_capture: true } : {}),
+    ...(derivedFromRun ? { derived_from_run: derivedFromRun } : {}),
     // Heuristic, zero-token. Server defers embedding/extraction.
     memory_type: "episodic",
     action_type: actionType,
@@ -491,26 +507,50 @@ async function main() {
     }
   }
 
-  if (resolvedEvent === "PreCompact" || resolvedEvent === "Stop" || resolvedEvent === "SessionEnd") {
+  // Only the branches that send read the session's citation (runCitation), not every
+  // tool call. An op the namespace refused for want of a run sends it nothing while that
+  // holds; a refusal or an unknown run that comes before the exit is settled (sendCited),
+  // and so is a hold for an unreadable record: the body as last sent is kept to go again.
+  // A send that throws before its request (an endpoint that is not valid) fails silently.
+  const send = (op, body, citation) => {
+    if (derivationRefusedIn(payload.session_id, op, scope.namespace, citation)) return;
+    sendCited((o, b) => postFireAndForget(o, b, opts), op, body, payload.session_id, citation)
+      .then(({ res, sent }) => {
+        if (!heldFor(res)) return;
+        const derivation = derivationOf(payload.session_id, citation);
+        holdWrite(op, sent, { derivation, headers: hookCallHeaders(), res, serverUrl, token });
+      })
+      .catch(() => {});
+  };
+  const ends = resolvedEvent === "PreCompact" || resolvedEvent === "Stop" || resolvedEvent === "SessionEnd";
+  // A turn's end starts the flusher for the writes held earlier that are due now; it
+  // sends them as they were held, whatever session holds them (resendHeld).
+  if (ends && dueHeld({ serverUrl, token }).length) {
+    (await import("../lib/flush-job.mjs")).dispatchFlush({ held: true });
+  }
+  if (ends) {
     // Crystallize: ask the server to run its deferred extraction over the
     // session's episodic rows. Fire-and-forget — we do not wait for the
     // (potentially LLM-heavy) work to finish.
-    postFireAndForget(
+    const citation = runCitation(payload.session_id);
+    send(
       CRYSTALLIZE_OP,
       {
         org: scope.org,
         namespace: scope.namespace,
         agent: scope.agent,
         session_id: payload.session_id || "-",
+        ...(citation.run ? { derived_from_run: citation.run } : {}),
         reason: resolvedEvent === "PreCompact" ? "pre_compact" : "session_end",
         tags: scope.tags,
       },
-      opts,
+      citation,
     );
   } else if (observesCall(payload)) {
     // PostToolUse / PostToolUseFailure → record one episodic observation.
     // (A loom tool call, a meta tool or a run of the listing script is not one.)
-    const observation = buildObservation(resolvedEvent, payload, scope);
+    const citation = runCitation(payload.session_id);
+    const observation = buildObservation(resolvedEvent, payload, scope, citation.run);
     const key = dedupeKey(observation);
     let post = true;
     if (key) {
@@ -519,7 +559,7 @@ async function main() {
       post = !d.suppress;
       writeJsonFile(dp, d.state);
     }
-    if (post) postFireAndForget(OBSERVE_OP, observation, opts);
+    if (post) send(OBSERVE_OP, observation, citation);
   }
 
   // Hard, unref'd exit. The post is detached; this guarantees we never hold

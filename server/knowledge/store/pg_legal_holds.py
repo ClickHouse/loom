@@ -4,8 +4,12 @@ names (schemas/pg_migrations/147_legal_holds.sql). Every hold write records its 
 its ClickHouse insert (`server/knowledge/store/legal_holds.py`), each pass of the release
 leg records the hold of a write whose record write failed, and `loom reconcile` reads the
 record to bring the store that was restored up to the other
-(`server/knowledge/app/legal_holds_boot.py`). No request reads it: every hold read stays on
-ClickHouse.
+(`server/knowledge/app/legal_holds_boot.py`). A content namespace's writer reads its
+namespace's active holds here, in its batch's key statement
+(`source_keys.batch_keys`), and so do the erasure steps on content namespaces
+(`active_rows_in`); a content restore reads whether a namespace has a hold record at all
+(`any_on`); every other hold read stays on ClickHouse. A hold placement reads here whether
+such a step is between its hold read and its key deletion (`in_key_step`).
 
 An upsert replaces a row only with a newer version, compared by Postgres, so a write that
 repeats or arrives late changes nothing. It records nothing for an org whose deletion has
@@ -24,11 +28,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any
 
 from server.core import pg
 from server.core.datetimes import as_aware_utc
+from server.core.naming import is_reserved_name, shadow_of
+from server.knowledge.domain.legal_holds import MAX_ACTIVE_HOLDS
 
 KEY = ("org", "namespace", "hold_no")
 # The times, and the columns stored as JSON text; the rest is stored as it is.
@@ -119,6 +125,20 @@ def _row(record: Any) -> dict[str, Any]:
     return out
 
 
+def row_from_json(text: str) -> dict[str, Any]:
+    """A recorded row read as one JSON object (`row_to_json`), as the ClickHouse row it was
+    written from, as `_row` gives it: a content writer's batch reads its namespace's holds
+    beside its keys in one statement."""
+    found = json.loads(text)
+    out: dict[str, Any] = {c: found[c] for c in COLUMNS}
+    for c in _TIMES:
+        if out[c] is not None:
+            out[c] = as_aware_utc(datetime.fromisoformat(out[c])).replace(tzinfo=None)
+    out |= {c: json.loads(out[c]) for c in _JSON}
+    out["targets"] = [tuple(t) for t in out["targets"]]
+    return out
+
+
 def _columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Any]]:
     return [list(c) for c in zip(*(_values(r) for r in rows), strict=True)]
 
@@ -136,6 +156,63 @@ async def record_on(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
     if not rows:
         return 0
     return len(await conn.fetch(_RECORD, *_columns(rows)))
+
+
+async def in_key_step(org: str, namespace: str) -> bool:
+    """Whether a content namespace that a hold on `namespace` keeps is in a namespace
+    erasure's key step (`content_directory.begin_key_step`): `namespace` itself, its derived
+    shadow or one of its mirrors. A hold placement asks it under the directory row claim the
+    erasure's hold read takes."""
+    names = [namespace]
+    if not is_reserved_name(namespace):
+        names.append(shadow_of(namespace))
+    return bool(
+        await pg.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM loom.content_namespaces c WHERE c.org = $1 "
+            "AND c.key_step AND (c.namespace = ANY($2::text[]) OR c.namespace IN "
+            "(SELECT m.mirror FROM loom.knowledge_mirrors m WHERE m.org = $1 "
+            "AND m.namespace = $3)))",
+            org,
+            names,
+            namespace,
+        )
+    )
+
+
+async def active_rows_in(
+    conn: Any, org: str, namespaces: Sequence[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """The active holds of each of `namespaces` of `org`, read on `conn` in one statement,
+    each as its ClickHouse row, one more than a namespace may hold so the caller sees too
+    many: the content namespaces' hold read (`content_holds`)."""
+    rows = await conn.fetch(
+        "SELECT o.namespace, row_to_json(h)::text AS hold "
+        "FROM unnest($2::text[]) AS o(namespace) "
+        "CROSS JOIN LATERAL ("
+        "    SELECT * FROM loom.legal_holds h "
+        "    WHERE h.org = $1 AND h.namespace = o.namespace AND h.state = 'active' "
+        "    ORDER BY h.hold_no LIMIT $3"
+        ") AS h "
+        "ORDER BY o.namespace, h.hold_no",
+        org,
+        sorted(set(namespaces)),
+        MAX_ACTIVE_HOLDS + 1,
+    )
+    found: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        found.setdefault(str(r["namespace"]), []).append(row_from_json(str(r["hold"])))
+    return found
+
+
+async def any_on(conn: Any, org: str, namespace: str) -> bool:
+    """Whether `namespace` of `org` has a hold, active or released, read on `conn`."""
+    return bool(
+        await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM loom.legal_holds WHERE org = $1 AND namespace = $2)",
+            org,
+            namespace,
+        )
+    )
 
 
 async def page(after: tuple[str, str, int], limit: int) -> list[dict[str, Any]]:

@@ -78,6 +78,9 @@ def _wire(
         async def __aexit__(self, *exc: object) -> None:
             return None
 
+        def check_landed(self) -> None:
+            return None
+
     async def round_files(
         reads: Any,
         org: str,

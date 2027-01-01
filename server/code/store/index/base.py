@@ -41,6 +41,8 @@ from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, caller_text
 from server.core.listed_names import quoted_scope
 from server.core.repo_base import _CHClient, _default_client
+from server.core.vectors.index import class_index
+from server.core.vectors.index.classes import bases_of
 from server.core.versions import next_version
 from server.knowledge.domain.sources import STATE_KEY_PREFIX
 
@@ -99,6 +101,11 @@ def _is_fenced(row: dict[str, Any]) -> bool:
     return row.get("tombstoned_at") is None
 
 
+# The base tables the code graph indexes, by table name: a batch for one of them sends
+# its index rows first (`class_index.write_rows`). A label's own chunk table stays on
+# its scan, and so do the prefix twins and the answer cache (`classes.UNINDEXED`).
+_INDEXED = {f"loom.{spec.table}": spec.table for spec in bases_of("code")}
+
 # The check every write below makes first while a pass holds an entry's lease
 # (`entry_lock.fenced`) or runs under its tier's rows claim (`entry_lock.tier_rows`): once
 # a lease it holds is lost, the pass writes no more rows or state.
@@ -127,6 +134,8 @@ class CodeRepoBase:
 
     async def _fenced_insert(self, table: str, rows: list[dict[str, Any]]) -> None:
         with _fenced():
+            if (base := _INDEXED.get(table)) is not None:
+                await class_index.write_rows(base, rows, ch=self._ch)
             await self._ch.insert(table, rows)
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
@@ -288,14 +297,16 @@ class CodeRepoBase:
         the compiler tier's watermarks. So the value moves when the name table does,
         also at a fixed indexed commit. Routine rows written on every ingest pass
         (`clone_head`) move it too: name answers live about one ingest interval. Rows
-        whose key starts with `entity_` are left out: entity resolution and catalogue
-        progress share the table but are not code index state, so their writes do not
-        move what code readers cache on. A point read on the namespace's few rows."""
+        whose key starts with `entity_` or `decision_mining/` are left out: entity
+        resolution, catalogue progress and where a decision mining backfill stands share
+        the table but are not code index state, so their writes do not move what code
+        readers cache on. A point read on the namespace's few rows."""
         row = await self._ch.query_one(
             """
             SELECT sum(toUInt128(version)) AS generation FROM loom.code_index_state FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND NOT startsWith(state_key, 'entity_')
+              AND NOT startsWith(state_key, 'decision_mining/')
             """,
             {"org": org, "ns": ns},
         )
@@ -519,8 +530,9 @@ class CodeRepoBase:
         group of keys one bound parameter carries (`chunks`), at a version past every
         key's newest row in the group, on ClickHouse's clock. The floor is the newest
         version among the group's keys, which `set_state` avoids for keys a previous
-        build writes on its own clock; this is for the stale marks, which no other build
-        writes, so a full tree of them costs a few reads instead of one a key."""
+        build writes on its own clock; this is for keys no other build writes (the stale
+        marks, a mining source's counts), so a full tree of them costs a few reads instead
+        of one a key."""
         for keys in chunks(sorted(values)):
             with own_write_reads():  # the newest row may have landed a moment ago elsewhere
                 row = await self._ch.query_one(

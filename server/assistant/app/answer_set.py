@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from server.assistant.domain import answer_set
 from server.auth import machines, reach
 from server.auth.jwt import AuthInfo
+from server.core.ch import own_write_reads
 from server.core.errors import BackendUnavailableError, LoomServerError, ValidationError
 from server.identity.app import answer_defaults
 from server.knowledge.app.readable import resolve_alias
@@ -48,11 +49,14 @@ async def candidates(
 
 
 async def _default(org: str, home: str) -> list[str]:
-    """The home namespace's default answer set. A failed read refuses: the answer never
-    reads its home alone in the set's place. A coded error, such as a retryable 503 with
-    its own wait, refuses as raised."""
+    """The home namespace's default answer set, read with sequential consistency, as
+    `namespace.get` and `collection.list` read it: a change an admin made on another
+    replica a moment ago holds at once. A failed read refuses: the answer never reads its
+    home alone in the set's place. A coded error, such as a retryable 503 with its own
+    wait, refuses as raised."""
     try:
-        return await answer_defaults.stored(org, home)
+        with own_write_reads():
+            return await answer_defaults.stored(org, home)
     except LoomServerError:
         raise
     except Exception as e:  # an unread default refuses the answer, never narrows it

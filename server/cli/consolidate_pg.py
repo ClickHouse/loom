@@ -113,9 +113,11 @@ CARRIED: frozenset[str] = frozenset(
         "person_aliases",
         "principal_group_members",
         "principal_groups",
+        "publication_requests",
         "record_fields",
         "record_schemas",
         "records",
+        "run_read_items",
         "run_reads",
         "scim_users",
         "scope_generations",
@@ -149,6 +151,7 @@ LEFT_BEHIND: Mapping[str, str] = {
     "graph_inflight": "graph projections of the source's processes, none once they stopped",
     "run_claims": "claims of the source's processes on runs",
     "org_scan_slots": "the source's scan slots, taken again here as its scans run",
+    "org_embedding_endpoints": "the target must admit the host and verify the route itself",
     "idempotency": "request replays, as in the ClickHouse copy: a retry runs again here",
     "idempotency_fences": "when an erasure last removed replays, which are not carried",
     "answer_keys": "the keys of the source's replays, which are not carried",
@@ -161,12 +164,30 @@ LEFT_BEHIND: Mapping[str, str] = {
     "org_deletions": "an org deletion, which refuses the absorb (`OWED`)",
     "orgs": "a cell's registry; an absorb refuses cells",
     "tenancy": "a cell's placement; an absorb refuses cells",
+    "cell_move_units": "what an org's move between cells copied; an absorb refuses cells",
     "oauth_state": "the source's sign-in sessions and refresh grants: people sign in again",
     "upstream_budgets": "the source's budgets of upstream calls, fenced by its processes",
     "conversation_marks": "when the source's publications landed, for its own reads",
     "governance_outbox": "the source's removal records, in its commit order, for restores of "
     "its own backups: a restore here holds none of the orgs from before the absorb",
     "sql_access": "grants to the source's SQL users, as in the ClickHouse copy",
+    "content_namespaces": "the ids and shards that place the orgs' names on the source's "
+    "content shards, which the copy does not read",
+    "content_orgs": "the orgs' ids on the source's content shards, which the copy does not read",
+    "content_shards": "the source's content shards, which the copy does not read",
+    "content_restores": "the restores of the source's content shards, which the copy does not read",
+    "content_moves": "the moves of namespaces between the source's content shards, which the "
+    "copy does not read",
+    "content_source_keys": "the keys the source's content shards' rows are sealed under, "
+    "which the copy does not read",
+    "content_speaker_keys": "the key of the speaker HMACs on the source's content shards, "
+    "which the copy does not read",
+    "content_hold_keys": "the keys of legal holds on the source's content shards, which the "
+    "copy does not read",
+    "content_hold_source_keys": "the source keys legal holds keep on the source's content "
+    "shards, which the copy does not read",
+    "permission_feeds": "the permission feeds of the source's mirrored sources in content "
+    "namespaces, which the copy does not read",
 }
 # Derived here from the copied rows.
 REBUILT: Mapping[str, str] = {
@@ -751,8 +772,12 @@ async def _copied_before(
 ) -> PgAbsorbReport:
     """The report of the copy an earlier run of the absorb committed here, while the
     source's rows of its orgs match what it recorded; else a refusal naming the tables: the
-    orgs have been served here since, and what either side wrote since is kept. This
-    deployment's rows are not read, as serving the orgs changes them."""
+    orgs have been served here since, and what either side wrote since is kept. A table the
+    record does not name, as a build that did not carry it wrote it, counts as no rows. One
+    that holds rows the copy left out is refused, and the build that made the copy, which
+    compares no such table, finishes the absorb; a recorded table that changed, which that
+    build refuses too, is named first. This deployment's rows are not read,
+    as serving the orgs changes them."""
     stopped = ". The orgs have been served here since that copy, so neither side is "
     stopped += "overwritten: keep the source stopped from the last pass on"
     if sorted(orgs) != before.orgs:
@@ -761,13 +786,17 @@ async def _copied_before(
             f"holds {', '.join(sorted(orgs))} now" + stopped
         )
     now = await source_tallies(src, source, names, orgs, before.held_bots)
-    changed = sorted(
-        t for t in now.keys() | before.tallies.keys() if now.get(t) != before.tallies.get(t)
-    )
-    if changed:
+    none = (0, 0)
+    if changed := sorted(t for t, was in before.tallies.items() if now.get(t, none) != was):
         raise Diverged(
             "the source's Postgres rows of these orgs changed since this absorb's copy "
             "committed here: " + ", ".join(changed) + stopped
+        )
+    if left := sorted(t for t, (n, _) in now.items() if n and t not in before.tallies):
+        raise Diverged(
+            "the build that made this absorb's Postgres copy did not carry these tables, and "
+            "the source holds rows of these orgs in them: " + ", ".join(left) + ". Finish the "
+            "absorb with that build, which leaves those rows on the source"
         )
     return PgAbsorbReport(
         tables={t: n for t, (n, _) in before.tallies.items() if n}, copied_before=True

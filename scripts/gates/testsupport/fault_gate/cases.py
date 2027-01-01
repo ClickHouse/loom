@@ -11,11 +11,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    # schedule.py builds the content timeline from these cases.
-    from scripts.gates.testsupport.fault_gate.schedule import Phase
+from scripts.gates.testsupport.fault_gate.schedule import Phase, Step
 
 # What a case's fault may act on: Loom's processes, a fault proxy on Loom's side of a store
 # connection, a ClickHouse or Postgres container, the bucket, the stub upstream and its
@@ -144,6 +141,12 @@ OWNED: Mapping[tuple[str, str], str] = {
     ("table", "vector_centres"): "resident-vector-search",
     ("table", "access_principal_groups"): "resident-vector-search",
     ("lease", "content-writer"): "content-writers",
+    ("lease", "content-drain"): "ingest-pipeline-at-scale",
+    ("lease", "content-model-switch"): "ingest-pipeline-at-scale",
+    ("worker", "content_embed_drain"): "ingest-pipeline-at-scale",
+    ("lease", "content-turn-slot"): "ingest-pipeline-at-scale",
+    ("worker", "knowledge_source_sync"): "ingest-pipeline-at-scale",
+    ("worker", "knowledge_source_requests"): "ingest-pipeline-at-scale",
     ("lease", "content-warm"): "resident-vector-search",
     ("worker", "content_warmth"): "resident-vector-search",
     ("worker", "content_recount"): "postings-per-namespace",
@@ -189,5 +192,93 @@ def registry(cases: Iterable[Case]) -> dict[str, Case]:
     return taken
 
 
+# The owner of each child.py command's cases, and the content-shard tables they cover.
+_CHILD_CASES: Mapping[str, tuple[str, tuple[str, ...]]] = {
+    "directory": ("content-directory", ("placement",)),  # directory_cases.py
+    "access": ("access-groups", ("access_groups", "access_members")),  # access_cases.py
+    "recount": ("postings-per-namespace", ("postings", "term_df")),  # recount_cases.py
+    "feed": ("permission-feed-evidence", ("heads", "access_groups")),  # feed_cases.py
+}
+
+
+def _child_case(
+    command: str, name: str, shows: str, targets: tuple[str, ...], workers: tuple[str, ...] = ()
+) -> Case:
+    """A case of child.py's `command`: one step that runs it in a child, covering its
+    command's tables and the workers `workers`."""
+    owner, tables = _CHILD_CASES[command]
+    phase = Phase(name, 2, (Step("child_case", args={"command": command, "case": name}),))
+    return Case(name, owner, shows, targets, phase, tables=tables, workers=workers)
+
+
 # The registered cases, which each owner adds with its mechanism.
-CASES: Mapping[str, Case] = registry(())
+CASES: Mapping[str, Case] = registry(
+    (
+        _child_case(
+            "directory",
+            "stale-directory-after-flip",
+            "a reader a generation behind the shard's placement row re-reads the directory;"
+            " two generations behind, it refuses",
+            ("postgres", "clickhouse"),
+        ),
+        _child_case(
+            "directory",
+            "directory-read-fails",
+            "a directory read cut mid-request refuses the read and answers nothing from a shard",
+            ("proxy",),
+        ),
+        _child_case(
+            "directory",
+            "two-cells-one-shard",
+            "two orgs placed from two cells with the same sequence values on one pooled shard"
+            " get distinct ids and read only their own",
+            ("postgres",),
+        ),
+        _child_case(
+            "directory",
+            "rewound-sequence",
+            "place refuses the ids a rewound sequence issues again",
+            ("postgres",),
+        ),
+        _child_case(
+            "access",
+            "stale-principals-cache",
+            "principals kept from before a revocation admit nothing: the head check refuses a"
+            " narrowed list, and main's check, reading its group evidence each time, a revoked"
+            " membership",
+            # principals kept stale in the process, with no fault on a store
+            ("process",),
+        ),
+        _child_case(
+            "recount",
+            "recount-killed-midway",
+            "a recount pass killed before it clears its mark leaves the namespace marked; the"
+            " next pass repeats it and term_df equals the recount from live postings",
+            ("process",),
+            workers=("content_recount",),
+        ),
+        _child_case(
+            "feed",
+            "feed-gap",
+            "a Drive cursor with no token of a shared drive the source now reads is a gap: the"
+            " source's mirrored reads admit nobody until a permissions listing that started"
+            " after it completes",
+            ("upstream",),
+        ),
+        _child_case(
+            "feed",
+            "feed-cursor-reset",
+            "a cursor the stub upstream no longer honours is a gap: the source's mirrored reads"
+            " admit nobody until a permissions listing completes, and the feed resumes from the"
+            " cursor the listing took before its first page",
+            ("upstream",),
+        ),
+        _child_case(
+            "feed",
+            "lease-lost-during-revocation",
+            "a revocation whose head row the writer did not acknowledge leaves the feed's cursor"
+            " and drained time; the next drain applies it and the revoked reader is refused",
+            ("process",),
+        ),
+    )
+)

@@ -18,7 +18,7 @@ import inspect
 import json
 import logging
 import tracemalloc
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,8 +27,8 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import authz, machines, service_accounts
-from server.core import grant_cache, leases, ratelimit, shielded
+from server.auth import authz, service_accounts
+from server.core import audit_label, grant_cache, instances, leases, ratelimit, shielded
 from server.core.errors import (
     HoldsUnreadableError,
     LegalHoldError,
@@ -36,29 +36,39 @@ from server.core.errors import (
     ModelCallRefused,
     ModelEndpointInsecure,
     OverloadedError,
+    classified,
 )
 from server.core.hashing import sha256_document_text
+from server.core.label_scope import ItemRef
+from server.core.principals import actor_for
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimInput,
     KnowledgeSourceWorkerCommitInput,
     KnowledgeSourceWorkerPutInput,
     KnowledgeSourceWorkerStoredInput,
+    KnowledgeSourceWorkerWordResult,
 )
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
-from server.knowledge.app import conformance, source_push_turns, source_sync, suite_checks
+from server.knowledge.app import (
+    catalog_admin,
+    collection_wide_ack,
+    conformance,
+    source_push_turns,
+    suite_checks,
+)
 from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes as kh
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
-from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain import access_list, source_contract
+from server.knowledge.app.removal_audit import address_hmac, address_sha256
+from server.knowledge.domain import access_list, email_thread, exposure, source_contract
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
@@ -73,21 +83,23 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
+from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_KEY
 from server.knowledge.domain.source_unread import Summary
 from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
-from server.memory.domain import trust
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import ItemEntry, LabelSet
 from server.observability import ledger, metrics
 from server.observability.budget_shape import current_budget_shape
 from server.observability.events import AgentEvent
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import arg_check
+from tests.unit._audit_served import served_with_and_without
 from tests.unit.embedder_tokens import CountsTokens
 from tests.unit.hold_deferral_fakes import Records
 from tests.unit.hold_deferral_fakes import records as records  # the fixture
@@ -267,6 +279,11 @@ class _World:
     ) -> int:
         return 0
 
+    async def count_assigned_documents_by_partition(
+        self, org: str, namespace: str, source_id: str, *, besides: str, limit: int
+    ) -> tuple[int, dict[str, int]]:
+        return 0, {}
+
     async def assigned_copies(
         self, org: str, namespace: str, source_id: str, after: str, limit: int
     ) -> list[str]:
@@ -319,7 +336,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
     # Under `fleet_at` and its cached form alike.
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", lambda m: fleet_state(None, m))
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
@@ -333,6 +351,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return True
 
     monkeypatch.setattr(turns.revocation_purge, "queue", queue_purge)
+
+    async def no_heads(org: str, namespace: str, uris: Any) -> dict[str, Any]:
+        """No document is stored unless the test has a `library`: a retirement finds no
+        email thread's head."""
+        return {}
+
+    monkeypatch.setattr(documents_repo, "head_facts", no_heads)
 
     async def no_media_jobs(org: str, namespace: str, source_id: str, *, besides: str = "") -> int:
         """No source here has a media job open: a commit's retirement cancels none."""
@@ -499,6 +524,43 @@ def test_a_claim_that_names_a_source_weighs_it_alone(world: _World) -> None:
     assert _claim(_service(), namespace=OPS, name="guide").status == "none"
     theirs = _claim(_service(), namespace=DOCS, name="guide")
     assert (theirs.source.namespace, theirs.source.name) == (DOCS, "guide")
+
+
+def test_a_claim_that_names_its_source_marks_a_writer_check_it_could_not_verify(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim that names its source (`name`, `namespace`) passes over a writer
+    check that could not be verified without marking the request the server's, or when a
+    claim that names none, over the sources Loom finds assigned to it, marks instead of
+    noting `identity: claim_writer_unverified`."""
+    from server.auth import fail_closed
+    from server.core import request_work
+    from server.observability import degradations
+
+    world.assign("manual", namespace=OPS, worker_subject=SERVICE)
+
+    async def _check(self: Any, auth: Any, namespace: str, role: Any, administers: bool) -> None:
+        fail_closed.note_unreadable()  # a read the check needed failed
+        raise PermissionError(namespace)
+
+    monkeypatch.setattr(authz.CachedGate, "_check", fail_closed.marks_unverified(_check))
+
+    def claim(**named: str) -> tuple[str, list[str], bool]:
+        body = {"org": ORG, "readers": ["pages"], "profile_digests": [DIGEST], **named}
+
+        async def call() -> tuple[str, list[str], bool]:
+            request_work.begin()
+            with acting_as(_service()), degradations.scoped():
+                answer = await turns.handle_knowledge_source_worker_claim(
+                    KnowledgeSourceWorkerClaimInput(**body)
+                )
+                return answer.status, degradations.current(), fail_closed.answered_unverified()
+
+        return asyncio.run(call())
+
+    assert claim(namespace=OPS, name="manual") == ("none", [], True)
+    assert claim() == ("none", ["identity: claim_writer_unverified"], False)
+    assert world.leases == {}
 
 
 def test_a_service_worker_is_offered_no_source_its_token_cannot_write(
@@ -1118,6 +1180,10 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "access_missing",
                 "acl_stale",
                 "withheld_n1",
+                "mailbox_refused",
+                "access_mismatch",
+                "mailbox_members_unknown",
+                "acl_too_large",
                 "fields_dropped",
                 "redactions_domain",
                 "redactions_mask",
@@ -1460,12 +1526,9 @@ def test_the_claim_lists_upstream_disabled_once_every_process_takes_it(world: _W
     """Fails when a claim lets a worker commit `upstream_disabled` while a live process
     of an older build, which refuses the code, may serve the commit, or never lets it
     once every process takes the code."""
-    from server.core import ttl_cache
-
     world.assign()
     assert "upstream_disabled" not in _claim().server_features
     world.fleet.add(domain.UPSTREAM_DISABLED_MIGRATION)
-    ttl_cache.clear_all()  # the fleet answer a process keeps
     assert _claim().server_features[-1] == "upstream_disabled"
 
 
@@ -1514,10 +1577,13 @@ def test_a_stored_title_drops_line_and_paragraph_separators() -> None:
 
 def test_a_source_with_a_pending_retirement_is_not_claimed(world: _World) -> None:
     """Fails when a removal that queued its retirement entry before the row went
-    inactive still hands out a turn."""
+    inactive still hands out a turn, or a claim that names the source answers the short
+    wait of one another turn holds, though the source will not be claimable soon."""
     row = world.assign()
     world.retiring.add(row.source_id)
     assert _claim().status == "none" and world.leases == {}
+    named = _claim(namespace=HOME, name="notes")
+    assert (named.status, named.retry_after_s) == ("none", INTERVAL)
     world.retiring.clear()
     assert _claim().status == "claimed"
 
@@ -1947,6 +2013,100 @@ def test_a_done_commit_stores_the_table_contract_shown_on_its_profile_alone(
             )
 
 
+def test_a_commit_reports_ignored_access_columns_from_any_commit_to_the_card(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a commit's report of what the table profile does with its access columns
+    is not passed on (`collection_wide_ack.table_reported`) from a progress commit as from
+    the last, when a report that names none is, or when the source's sync state stores it
+    beside the contract."""
+    reported: list[tuple[str, bool]] = []
+
+    async def table_reported(src: KnowledgeSource, acl_columns: str, *, done: bool) -> None:
+        reported.append((acl_columns, done))
+
+    monkeypatch.setattr(turns.collection_wide_ack, "table_reported", table_reported)
+    world.assign()
+    claim = _claim().claim
+    _commit(claim, 1, table_contract=_CONTRACT)
+    assert reported == []
+    ignoring = {**_CONTRACT, "acl_columns": "ignore"}
+    _commit(claim, 2, table_contract=ignoring)
+    _done(claim, 3, table_contract=ignoring)
+    assert reported == [("ignore", False), ("ignore", True)]
+    assert "acl_columns" not in world.detail()["table_contract"]
+
+
+def test_a_commit_reporting_ignored_access_columns_withholds_its_source_and_ends_the_turn(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    _acknowledgements_not_kept: Callable[[], Awaitable[bool]],
+) -> None:
+    """Fails when a progress commit whose table contract says the profile ignores the
+    table's access columns, of a source read collection-wide that declares `none` and holds
+    no acknowledgement, leaves the stored source row serving, or its card not recording
+    `ignore`, or when the turn goes on committing or uploading past the source row write.
+    The real commit, `collection_wide_ack.table_reported` and card write run over the
+    world's registry and an in-memory card table, read back after the commit."""
+    cards: dict[tuple[str, str, str], catalog_store.CardRow] = {}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {key: cards[key] for key in keys if key in cards}
+
+    async def next_version(*_: Any, **__: Any) -> int:
+        return len(cards) + 1
+
+    async def write_card(row: catalog_store.CardRow, **_: Any) -> None:
+        cards[(row["namespace"], row["card_key"], row["source_id"])] = row
+
+    async def insert_assigned_source(row: KnowledgeSource) -> None:
+        world.write(row)
+
+    monkeypatch.setattr(catalog_store, "read_cards", read_cards)
+    monkeypatch.setattr(catalog_store, "card_next_version", next_version)
+    monkeypatch.setattr(catalog_store, "write_card", write_card)
+    monkeypatch.setattr(source_store, "insert_assigned_source", insert_assigned_source)
+    monkeypatch.setattr(collection_wide_ack, "utc_now", lambda: world.now)
+    monkeypatch.setattr(catalog_store, "utc_now", lambda: world.now)
+    # The real fleet read, of a fleet where every live process keeps acknowledgements:
+    # the stamp withholds at once.
+    monkeypatch.setattr(collection_wide_ack, "keeping", _acknowledgements_not_kept)
+    world.fleet.add(exposure.COLLECTION_WIDE_ACK_MIGRATION)
+    declared = world.write(exposure.with_ack(world.assign(), rights={"value": exposure.NO_RIGHTS}))
+    assert collection_wide_ack.state(declared) is None
+    claim = _claim().claim
+    assert _commit(claim, 1, table_contract=_CONTRACT).status == "ok"
+    assert (world.rows["notes"], cards) == (declared, {})
+
+    _commit(claim, 2, table_contract={**_CONTRACT, "acl_columns": "ignore"})
+    stored = world.rows["notes"]
+    # The row as declared, stamped due from now and nothing else changed.
+    due = world.now.isoformat(timespec="microseconds")
+    stamped = exposure.with_ack(declared, due=due)
+    assert stored == dataclasses.replace(stamped, version=stored.version)
+    assert stored.version > declared.version and not stored.collection_wide_ack
+    assert collection_wide_ack.withheld(stored)
+    card = asyncio.run(catalog_admin.stored_card(stored))
+    assert card == catalog_store.card_row(
+        None,
+        ORG,
+        HOME,
+        "notes",
+        source_id=stored.source_id,
+        changes={"acl_columns": "ignore"},
+        actor=actor_for(WORKER, is_service_account=True),
+        version=1,
+    )
+    assert card is not None and card["acl_columns"] == "ignore"
+    assert asyncio.run(collection_wide_ack.stored_says(stored)).ignores_acl
+    # The source row write ended the turn: its next commit and its next upload are lost.
+    _lost(claim, 3, table_contract={**_CONTRACT, "acl_columns": "ignore"})
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim)
+    assert (refused.value.status_code, refused.value.to_detail()["code"]) == (409, "CLAIM_LOST")
+    assert world.rows["notes"] == stored
+
+
 def test_a_worker_poll_spends_no_knowledge_add_bucket() -> None:
     """Fails when a worker's polls or commits draw the namespace's knowledge.add bucket,
     or one org's fleet is held to three namespaces' worth of polls."""
@@ -2106,12 +2266,16 @@ class _Library:
         # revision its chunks record.
         self.chunked: set[tuple[str, int]] = set()
         self.chunk_revisions: dict[tuple[str, int], int] = {}
+        # The classes the chunks of each set written here store.
+        self.chunk_classes: dict[tuple[str, int], set[str]] = {}
         self.writes = 0
         self.deletes: list[list[str]] = []
         self.audits: list[dict[str, Any]] = []
         self.stored_reads: list[tuple[str, str, int]] = []
         # Each read of the copies at named addresses: the source's id and the addresses.
         self.stored_at_reads: list[tuple[str, list[str]]] = []
+        # How many times the copies were counted by partition.
+        self.partition_counts = 0
         self.embedder = _Embedder()
         # Under the Postgres authority: the copies whose newest commit has not reached
         # ClickHouse yet (`_postgres`).
@@ -2126,8 +2290,17 @@ class _Library:
         )
 
     def seed(self, source_id: str, document_id: str, **fields: Any) -> str:
-        """A searchable copy of `document_id`, as an earlier turn uploaded it."""
+        """A searchable copy of `document_id`, as an earlier turn uploaded it, in the
+        `partition` it names ('' for none), under the class a copy stores unless
+        `fields` names another."""
         uri = assigned_uri(source_id, document_id)
+        fields.setdefault("source_class", "imported")
+        metadata = {
+            "source_document_id": document_id,
+            "source_revision": fields.pop("revision", "r1"),
+        }
+        if partition := fields.pop("partition", ""):
+            metadata["source_partition"] = partition
         row = documents_repo.build_document_row(
             prior=None,
             org=ORG,
@@ -2136,9 +2309,7 @@ class _Library:
             content=f"The text of {document_id[:40]}.",
             actor=domain.SYNC_WORKER_ACTOR,
             version=1,
-            metadata=json.dumps(
-                {"source_document_id": document_id, "source_revision": fields.pop("revision", "r1")}
-            ),
+            metadata=json.dumps(metadata),
             **fields,
         )
         self.docs[uri] = dict(row)
@@ -2163,6 +2334,10 @@ class _Library:
             if uri in self.docs and self.docs[uri].get("superseded_at") is None
         }
 
+    async def head_facts(self, org: str, namespace: str, uris: Any) -> dict[str, dict[str, Any]]:
+        """The live heads at `uris`; a retired copy leaves none here."""
+        return {uri: self.docs[uri] for uri in uris if uri in self.docs}
+
     async def insert_one(self, row: Any, **_: Any) -> None:
         self.writes += 1
         self.docs[row["source_uri"]] = dict(row)
@@ -2178,6 +2353,7 @@ class _Library:
             chunk_set = (str(r["source_uri"]), int(r["doc_version"]))
             self.chunked.add(chunk_set)
             self.chunk_revisions[chunk_set] = int(json.loads(r["chunk_metadata"])["revision"])
+            self.chunk_classes.setdefault(chunk_set, set()).add(str(r.get("source_class", "")))
         return len(batch)
 
     async def bulk_delete(self, input: Any, **_: Any) -> None:
@@ -2205,6 +2381,31 @@ class _Library:
         self, org: str, namespace: str, source_id: str, *, besides: str = ""
     ) -> int:
         return sum(uri != besides for uri in self.copies(source_id))
+
+    def _partition(self, uri: str) -> str:
+        return str(json.loads(self.docs[uri]["metadata"]).get("source_partition", ""))
+
+    async def count_assigned_documents_by_partition(
+        self, org: str, namespace: str, source_id: str, *, besides: str, limit: int
+    ) -> tuple[int, dict[str, int]]:
+        """As the statement counts them: an email thread's later parts left out."""
+        self.partition_counts += 1
+        documents = [
+            uri
+            for uri in self.copies(source_id)
+            if uri != besides
+            and not email_thread.later_part(json.loads(self.docs[uri]["metadata"]))
+        ]
+        counts: dict[str, int] = {}
+        for uri in documents:
+            counts[self._partition(uri)] = counts.get(self._partition(uri), 0) + 1
+        largest = sorted(counts.items(), key=lambda counted: (-counted[1], counted[0]))
+        return len(documents), dict(largest[:limit])
+
+    async def assigned_partitions(
+        self, org: str, namespace: str, source_id: str, uris: list[str]
+    ) -> dict[str, str]:
+        return {uri: self._partition(uri) for uri in self.copies(source_id) if uri in uris}
 
     async def assigned_copies(
         self, org: str, namespace: str, source_id: str, after: str, limit: int
@@ -2234,8 +2435,10 @@ class _Library:
         row = self.docs.get(uri)
         if row is None:
             return None
-        bytes_sha256 = json.loads(row["metadata"]).get("source_bytes_sha256", "")
+        metadata = json.loads(row["metadata"])
+        bytes_sha256 = metadata.get("source_bytes_sha256", "")
         shown = {"actor": row["actor"], "title": row["title"], "bytes_sha256": bytes_sha256}
+        shown["derived_at"] = metadata.get("derived_at", "")
         return shown | self._shown(uri) | {"unfurl_json": str(row.get("unfurl_json") or "")}
 
     def _shown(self, uri: str) -> dict[str, Any]:
@@ -2247,7 +2450,12 @@ class _Library:
             "access_checked_at": access.checked_at,
             "document_id": metadata.get("source_document_id", ""),
             "source_revision": metadata.get("source_revision", ""),
+            "source_partition": metadata.get("source_partition", ""),
             "content_sha256": row["content_sha256"],
+            # As JSONExtractString and JSONExtractUInt read them: '' and 0 for none.
+            "item_type": str(metadata.get("source_item_type", "")),
+            **{k: v if type(v := metadata.get(k)) is int else 0 for k in ("part", "parts")},
+            "uploaded": bool(metadata.get(MAIL_UPLOAD_KEY)),
             # As `has_live_chunks_sql` reads it: live chunks of the row's version or of
             # its revision, so a row written alone keeps its chunks.
             "searchable": any(
@@ -2274,6 +2482,8 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
 
     for name in (
         "count_assigned_copies",
+        "count_assigned_documents_by_partition",
+        "assigned_partitions",
         "assigned_copies",
         "assigned_held",
         "assigned_stored",
@@ -2284,6 +2494,7 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
     monkeypatch.setattr(documents_repo, "get_one", fake.get_one)
     monkeypatch.setattr(documents_repo, "get_many_by_uris", fake.get_many)
     monkeypatch.setattr(documents_repo, "head_reach", fake.head_reach)
+    monkeypatch.setattr(documents_repo, "head_facts", fake.head_facts)
     monkeypatch.setattr(documents_repo, "insert_one", fake.insert_one)
     monkeypatch.setattr(documents_repo, "insert_many", fake.insert_many)
     monkeypatch.setattr(knowledge_repo, "insert_chunks", fake.insert_chunks)
@@ -2296,6 +2507,13 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
     monkeypatch.setattr(kh, "get_embedder", lambda: fake.embedder)
     monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", fake.bulk_delete)
     monkeypatch.setattr(cleanup.audit, "emit", fake.emit)
+
+    async def no_reads(*a: Any, **kw: Any) -> Any:
+        # A write that stores content reads its writer's item reads; none were recorded.
+        return kh.write_labels._NO_READS
+
+    monkeypatch.setattr(kh.write_labels.run_reads, "label_reads", no_reads)
+    monkeypatch.setattr(kh.write_labels.run_reads, "marked_reads", no_reads)
     return fake
 
 
@@ -2368,6 +2586,35 @@ def test_same_put_twice_is_one_document(world: _World, library: _Library) -> Non
     assert library.writes == 3 and library.embedder.calls == 1
     assert _put(claim, _upload(text=TEXT + " Low water follows.", revision="r2")).status == "stored"
     assert library.writes == 5 and library.copies(src.source_id) == [uri]
+
+
+@pytest.mark.parametrize("held", ["derived", "asserted", ""])
+def test_a_put_of_the_text_a_copy_holds_under_another_class_is_written_whole(
+    world: _World, library: _Library, held: str
+) -> None:
+    """Fails when a new revision of the text a copy holds is written as the copy's row
+    alone while that row does not store `imported`: a row written alone keeps the class
+    it holds, so such a put is written whole, and the row and its chunks store the class
+    of a copy."""
+    src = world.assign()
+    claim = _claim().claim
+    uri = assigned_uri(src.source_id, "page-1")
+    assert _put(claim).status == "stored"
+    first = library.docs[uri]
+    assert (first["source_class"], library.chunk_classes[uri, first["version"]]) == (
+        "imported",
+        {"imported"},
+    )
+    first["source_class"] = held
+    assert _put(claim, _upload(revision="r2")).status == "stored"
+    row = library.docs[uri]
+    assert (row["content"], row["source_class"]) == (first["content"], "imported")
+    assert row["version"] > first["version"]
+    assert library.chunk_classes[uri, row["version"]] == {"imported"}
+    # The copy stores the class of a copy again: its next revision is the row alone.
+    writes = library.writes
+    assert _put(claim, _upload(revision="r3")).status == "unchanged"
+    assert library.writes == writes + 1 and library.docs[uri]["source_class"] == "imported"
 
 
 def test_a_put_after_a_cut_write_is_not_unchanged(world: _World, library: _Library) -> None:
@@ -2532,7 +2779,7 @@ def test_no_other_op_writes_as_the_sync_actor(world: _World, library: _Library) 
                 declared = {"labels": []} if "labels" in op.input_model.model_fields else {}
                 await op.handler(op.input_model(**body, **declared, source_uri=f"doc-{name}"))
             bulk = OPERATIONS_BY_NAME["knowledge.bulk_add"]
-            entry = {"source_uri": "doc-bulk", "content": TEXT}
+            entry = {"source_uri": "doc-bulk", "content": TEXT, "labels": []}
             await bulk.handler(bulk.input_model(org=ORG, namespace=HOME, entries=[entry]))
 
     asyncio.run(write())
@@ -2542,7 +2789,7 @@ def test_no_other_op_writes_as_the_sync_actor(world: _World, library: _Library) 
     # No token's subject maps to the sync's actor, whatever it is named.
     for subject in ("knowledge-source-sync", domain.SYNC_WORKER_ACTOR):
         for service in (True, False):
-            assert trust.actor_for(subject, is_service_account=service) != domain.SYNC_WORKER_ACTOR
+            assert actor_for(subject, is_service_account=service) != domain.SYNC_WORKER_ACTOR
 
 
 def test_an_inflating_payload_is_refused_at_the_bound(world: _World, library: _Library) -> None:
@@ -2727,6 +2974,18 @@ def _claims() -> dict[str, str]:
     while (answer := _claim()).status == "claimed":
         found[answer.source.name] = answer.claim
     return found
+
+
+def test_stored_leaves_out_a_copy_a_mail_upload_wrote(world: _World, library: _Library) -> None:
+    """Fails when `stored` lists a copy a mail upload wrote, which no upstream holds: the
+    worker's complete listing would report it absent and retire it."""
+    src = world.assign()
+    (claim,) = _claims().values()
+    library.seed(src.source_id, "page-1")
+    uploaded = library.seed(src.source_id, "mail/box.mbox#thread-0123456789abcdef")
+    metadata = json.loads(library.docs[uploaded]["metadata"])
+    library.docs[uploaded]["metadata"] = json.dumps({**metadata, MAIL_UPLOAD_KEY: "a" * 64})
+    assert [i.document_id for i in _stored(claim).items] == ["page-1"]
 
 
 def test_stored_reads_one_sources_key_range(world: _World, library: _Library) -> None:
@@ -3049,7 +3308,7 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
     ((event, subject),) = [
         (row["event_type"], row["subject"]) for row in library.audits if row["event_type"] != PUT
     ]
-    hashes = subject.pop("address_sha256s")
+    hashes = subject.pop("address_hmacs")
     assert subject.pop("pass_id").startswith("p_")
     assert (event, subject) == (
         "knowledge.delete",
@@ -3063,7 +3322,7 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
         },
     )
     retired = {assigned_uri(src.source_id, f"page-{n}") for n in range(3)}
-    assert sorted(hashes) == sorted(map(address_sha256, retired))
+    assert sorted(hashes) == sorted(address_hmac(ORG, HOME, u) for u in retired)
     assert world.detail()["status"] == "revoked" and world.leases == {}
     # The row stays active, so the worker must not wait for it as it does for a removal.
     assert world.rows["notes"].active
@@ -3297,23 +3556,14 @@ def test_a_needed_sign_in_keeps_the_copies(world: _World, library: _Library) -> 
     assert world.detail()["status"] != "revoked"
 
 
-def test_a_worker_document_is_never_mined(
-    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the sync's mining leg reads an assigned source's documents, or an
-    upload writes anything but the document and its chunks."""
+def test_a_worker_document_is_never_mined(world: _World, library: _Library) -> None:
+    """Fails when the decision mining worker counts an assigned source that does not mine
+    as one that does, or an upload writes anything but the document and its chunks."""
+    from server.knowledge.domain import mining
+
     src = world.assign()
     assert domain.is_assigned(src) and not domain.served(src)
-
-    async def read(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("an assigned source's documents were read for mining")
-
-    monkeypatch.setattr(source_sync, "store", world)
-    world.source_revisions = read  # type: ignore[attr-defined]
-    run = source_sync.Pass(source_sync._budget(), 40)
-    result = source_sync.PassResult()
-    asyncio.run(source_sync._extract_pending([src], run, result))
-    assert (result.failed, result.errors) == (0, [])
+    assert not mining.mines(src, "")
     claim = _claim().claim
     assert _put(claim).status == "stored"
     assert library.writes == 2  # the chunks and the document row
@@ -3326,8 +3576,8 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
 ) -> None:
     """Fails when the audit row of a commit, or of the retirement it asked for, names a
     document: its id, title, link, address or either content hash. The audit log outlives
-    an erasure of the namespace; the retirement keeps only the sha256 of the address, which
-    a document check matches."""
+    an erasure of the namespace; the retirement keeps only the keyed hash of the address
+    (`address_hmac`), which a document check matches."""
     src = world.assign()
     claim = _claim().claim
     sent = _upload("page-secret-id", source_link=LINK)
@@ -3364,7 +3614,7 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
         "reason": "reported",
         "mechanism": "feed",
         "profile_digest": DIGEST,
-        "address_sha256s": [address_sha256(uri)],
+        "address_hmacs": [address_hmac(ORG, HOME, uri)],
     }
     rows = json.dumps([subject, *library.audits], default=str)
     for secret in (
@@ -3999,14 +4249,14 @@ def test_a_report_outside_its_bounds_is_refused_without_its_values(world: _World
     refusal echoes what was sent."""
     world.assign()
     claim = _claim().claim
-    fourteen = _qualification()
-    fourteen["results"] = [*fourteen["results"], {"word": "facets", "outcome": "not_claimed"}]
+    past_words = _qualification()
+    past_words["results"] = [*past_words["results"], {"word": "facets", "outcome": "not_claimed"}]
     twice = _qualification()
     twice["results"][1] = {"word": "listing", "outcome": "not_claimed"}
     shouting = _qualification()
     shouting["results"][0] = {"word": "listing", "outcome": "failed", "reason": "Failed-cnry"}
     for bad in (
-        fourteen,
+        past_words,
         twice,
         shouting,
         _qualification(extra="cnry-value"),
@@ -4017,6 +4267,46 @@ def test_a_report_outside_its_bounds_is_refused_without_its_values(world: _World
         for sent in ("cnry", "e" * 63, claim):
             assert sent not in str(invalid.value)
     assert conformance.REPORT_KEY not in world.detail()
+
+
+def test_the_claim_lists_person_listing_once_every_process_reads_it(world: _World) -> None:
+    """Fails when a claim lists `person_listing` while a process that refuses a report
+    naming the word may run, or not once none does; a worker sends the word only then."""
+    assert _claim().server_features == list(turns.WORKER_FEATURES)
+    world.fleet.add(conformance.PERSON_LISTING_MIGRATION)
+    assert _claim().server_features == [*turns.WORKER_FEATURES, "person_listing"]
+
+
+def test_a_proven_person_listing_is_stored_with_its_flag(world: _World) -> None:
+    world.assign()
+    claim = _claim().claim
+    report = _qualification()
+    at = source_contract.WORDS.index("person_listing")
+    report["results"][at] = {
+        "word": "person_listing",
+        "outcome": "proven",
+        "fixture": "fixtures",
+        "enumeration_complete": False,
+    }
+    assert _done(claim, 2, qualification=report).qualification == "stored"
+    held = world.detail()[conformance.REPORT_KEY]["results"][at]
+    assert (held["outcome"], held["enumeration_complete"]) == ("proven", False)
+    assert "enumeration_complete" not in world.detail()[conformance.REPORT_KEY]["results"][0]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"word": "listing", "outcome": "proven", "enumeration_complete": True},
+        {"word": "person_listing", "outcome": "failed", "enumeration_complete": False},
+        {"word": "person_listing", "outcome": "not_claimed", "enumeration_complete": True},
+    ],
+)
+def test_the_enumeration_flag_rides_a_proven_person_listing_alone(result: dict[str, Any]) -> None:
+    """Fails when the flag is admitted on another word or on an unproven result: the
+    stored report would then say something the proof did not."""
+    with pytest.raises(pydantic.ValidationError, match="proven person_listing alone"):
+        KnowledgeSourceWorkerWordResult.model_validate(result)
 
 
 def test_the_report_reads_as_no_misspelling_to_the_build_before() -> None:
@@ -4104,6 +4394,124 @@ def test_a_copy_whose_label_names_a_namespace_is_refused(
     assert library.copies(src.source_id) == [] and library.audits == []
 
 
+def test_the_audit_row_of_a_copy_that_carries_a_removal_holds_the_copys_label(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the audit row of a stored copy that carries a removal entry holds no
+    label. The row names the copy by its address's hash alone, which no note of the write
+    reaches, so every reader of the namespace would be served it, a reader the removal
+    hides included: it would learn that the copy exists and hold a hash to check a guessed
+    address against. A reader that holds the entry is served it. A copy that carries no
+    label leaves a row every reader is served."""
+    src = world.assign()
+    claim = _claim().claim
+    assert _put(claim, _upload("page-1")).status == "stored"
+    removal = "ops#1:default_label"
+
+    async def removed(ctx: Any, declared: Any, **_: Any) -> LabelSet:
+        return LabelSet((), (removal,), "bot", "service_account")
+
+    async def no_label_state(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        return None
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", removed)
+    monkeypatch.setattr(turns.write_labels, "record_write", no_label_state)
+    assert _put(claim, _upload("page-2")).status == "stored"
+    plain, labelled = [row["subject"] for row in library.audits]
+    assert audit_label.FIELD not in audit_label.stored_subject(ORG, HOME, plain)
+    uri = assigned_uri(src.source_id, "page-2")
+    assert labelled["address_sha256"] == address_sha256(uri)
+    copy = library.docs[uri]
+    assert (copy["label_set_id"], list(copy["reach_removed"])) == (0, [removal])
+    entry = {"namespace": HOME, "input_namespaces": [], "label_set_id": 0}
+    stored = audit_label.stored_subject(ORG, HOME, labelled)
+    assert stored[audit_label.FIELD] == [{**entry, "reach_removed": [removal]}]
+    for subject, served in ((labelled, [True, False]), (plain, [True, True])):
+        readers = served_with_and_without(monkeypatch, PUT, ORG, HOME, subject, removal)
+        assert asyncio.run(readers) == served
+
+
+def worker_reads(monkeypatch: pytest.MonkeyPatch, *, lost: str = "") -> None:
+    """The worker's item reads: one item of an access mirror, as a document served to it
+    through a labelled row leaves (the item and no entry of the mirror); or, with `lost`,
+    none and a marker of lost item reads, under its writer identity key (`identity`) or
+    under the run of the MCP session it calls in (`run`). A read returns a marker only for
+    a key it reads. The newest marker's time reads as unknown."""
+    item = ItemRef("acl-" + "ab" * 12, "https://docs.example.com/1")
+    session = "run:session-1"
+
+    async def reads(org: str, key: str, *, extra_keys: Any = (), **_: Any) -> Any:
+        keys = (key, *extra_keys)
+        if lost == "identity":
+            writer = next(k for k in keys if k.startswith("wid:"))
+            gone = frozenset({writer})
+            return dataclasses.replace(kh.write_labels._NO_READS, run_key=key, items_lost=gone)
+        if lost == "run":
+            gone = frozenset({session} & set(keys))
+            return dataclasses.replace(kh.write_labels._NO_READS, run_key=key, items_lost=gone)
+        entry = ItemEntry(item, "", "", "", datetime(2026, 1, 1), key)
+        return dataclasses.replace(kh.write_labels._NO_READS, run_key=key, items=(entry,))
+
+    async def lost_at(org: str, key: str) -> None:
+        return None
+
+    async def no_begin(org: str, run_id: str, **_: Any) -> None:
+        return None  # the session's run has no begin row: it is the caller's own
+
+    if lost == "run":
+        monkeypatch.setattr(kh.write_labels.run_context, "current_session_run", lambda: "session-1")
+        monkeypatch.setattr(kh.write_labels.run_reads, "family_of_run", no_begin)
+    monkeypatch.setattr(kh.write_labels.run_reads, "marked_reads", reads)
+    monkeypatch.setattr(kh.write_labels.run_reads, "identity_lost_at", lost_at)
+
+
+@pytest.mark.parametrize(
+    ("lost", "text"),
+    [("", "COPY_FROM_ITEMS_TEXT"), ("run", "COPY_ITEMS_LOST_TEXT")],
+)
+def test_an_upload_drawn_from_items_stores_no_copy(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch, lost: str, text: str
+) -> None:
+    """Fails when an upload its worker's per-item reads attribute is stored or audited: the
+    copy would be stored in the namespace, where no item's list decides who reads it. An
+    upload whose run lost item reads is refused the same way, as that one document: no
+    resend passes such a hold, so a 503 would stop the source's sync at it."""
+    src = world.assign()
+    claim = _claim().claim
+    worker_reads(monkeypatch, lost=lost)
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim, _upload("page-1"))
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"], detail["message"]) == (
+        422,
+        "derived_from_mirror",
+        getattr(kh.write_labels, text),
+    )
+    assert library.copies(src.source_id) == [] and library.audits == []
+
+
+def test_an_upload_held_by_its_writer_identitys_lost_reads_waits_for_the_window(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload whose writer identity lost item reads within the window is
+    stored, or answered as no resend passes: every upload of that writer passes once those
+    reads leave the window, so it answers a retryable 503 that says how long."""
+    src = world.assign()
+    claim = _claim().claim
+    worker_reads(monkeypatch, lost="identity")
+    with pytest.raises(LoomServerError) as held:
+        _put(claim, _upload("page-1"))
+    detail = classified(held.value.to_detail(), held.value.status_code)
+    window = int(settings.labels_token_run_window_s)
+    assert (held.value.status_code, detail["reason"], detail["retry_after_s"]) == (
+        503,
+        "derivation_pending",
+        window,
+    )
+    assert (detail["category"], detail["retryable"]) == ("dependency", True)
+    assert library.copies(src.source_id) == [] and library.audits == []
+
+
 def test_an_upload_that_stores_nothing_reads_no_label(
     world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4150,6 +4558,33 @@ def test_an_upload_counts_its_declaration_once_its_copy_is_stored(
     monkeypatch.setattr(kh, "handle_knowledge_upsert", upsert)
     assert _put(claim).status == "stored"
     assert counted == [(PUT, "implicit")]
+
+
+def test_an_upload_refused_before_it_is_stored_records_no_removal_entries(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload's label state is stored before its write is judged: one the
+    embedding call's refusal answers `over_budget` would leave removal entries behind for
+    a copy never stored."""
+    world.assign()
+    claim = _claim().claim
+    recorded: list[str] = []
+    record_write = turns.write_labels.record_write
+
+    async def recording(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        recorded.append(target)
+        await record_write(org, target, label, actor=actor)
+
+    def refused() -> None:
+        raise ModelCallRefused("over its budget")
+
+    monkeypatch.setattr(turns.write_labels, "record_write", recording)
+    library.embedder.during = refused
+    assert _put(claim).status == "over_budget"
+    assert recorded == []
+    library.embedder.during = None
+    assert _put(claim).status == "stored"
+    assert len(recorded) == 1
 
 
 def test_a_put_whose_embedding_call_was_not_sent_for_its_endpoint_raises_that_error(

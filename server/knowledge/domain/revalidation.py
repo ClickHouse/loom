@@ -11,6 +11,10 @@ within its turn. So the pass never re-reads a copy checked within the age. Each 
 visits the addresses in the order the previous one did, so that bound grows along it: the
 first copy whose bound is within the age ends the pass, since every later copy was
 checked later still.
+
+A pass the turn's bounds or the upstream's rate or budget stop hands fewer copies next
+time, and one that completes hands more (`next_take`): a pass stopped every turn would
+otherwise never complete, and only a complete pass retires a copy.
 """
 
 from __future__ import annotations
@@ -19,13 +23,25 @@ import bisect
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Final, Literal, get_args
 
 MARKS_MAX = 24  # not a setting: marks a rotation keeps, halved when over, the last kept
 PAGE = 500  # not a setting: copies one page read returns
 SCAN_PAGES = 40  # not a setting: pages one pass reads, so it scans 20,000 copies at most
+# Not a setting: the fewest copies a pass hands after most stops (`next_take`).
+TAKE_MIN = 50
+
+STATE_KEY = "revalidate"  # the sync state's key of the rotation
+# How the last pass ended, as its `last` entry says; '' before the first.
+LastPass = Literal["", "complete", "partial", "error"]
+LAST_PASSES: Final = get_args(LastPass)  # a tuple: `in` never hashes a malformed value
 
 Verdict = Literal["due", "young_check", "young_write"]
+# What ended a pass before it was done with every copy it handed, '' for nothing: on the
+# re-reads, the turn's bounds (`deadline`) or the upstream's rate or budget
+# (`rate_limited`), as its revalidator answers; while it applied them, the turn's bounds
+# (`cut`) or a move's alias write that failed (`aliasing`).
+Stop = Literal["", "deadline", "rate_limited", "cut", "aliasing"]
 
 _TIMES = ("rotation_started_at", "previous_rotation_started_at", "previous_rotation_ended_at")
 _MARKS = ("marks", "previous_marks")
@@ -41,6 +57,7 @@ class Rotation:
     previous_rotation_started_at: str = ""
     previous_rotation_ended_at: str = ""
     previous_marks: list[list[str]] = field(default_factory=list)
+    take: int = 0  # the most copies the next pass hands; 0: the setting's count
 
 
 def iso(at: datetime) -> str:
@@ -76,11 +93,13 @@ def rotation_of(stored: Any) -> Rotation:
     not know are left to the caller, whose write keeps them."""
     if not isinstance(stored, Mapping):
         return Rotation()
-    after = stored.get("after", "")
+    after, take = stored.get("after", ""), stored.get("take", 0)
     times = [stored.get(name, "") for name in _TIMES]
     marks = [stored.get(name, []) for name in _MARKS]
     if not (
         isinstance(after, str)
+        and type(take) is int
+        and take >= 0
         and all(t == "" or _time_ok(t) for t in times)
         and all(_marks_ok(m) for m in marks)
     ):
@@ -93,6 +112,7 @@ def rotation_of(stored: Any) -> Rotation:
         previous_rotation_started_at=previous_started,
         previous_rotation_ended_at=previous_ended,
         previous_marks=[list(m) for m in marks[1]],
+        take=take,
     )
 
 
@@ -160,4 +180,75 @@ def advance(r: Rotation, cursor: str, *, ended: bool, now: datetime) -> Rotation
         previous_rotation_started_at=r.rotation_started_at or at,
         previous_rotation_ended_at=at,
         previous_marks=marks,
+        take=r.take,
     )
+
+
+def taken(r: Rotation, limit: int) -> int:
+    """The most copies the pass hands: the rotation's `take`, never more than `limit`, the
+    setting's count."""
+    return min(limit, r.take or limit)
+
+
+def next_take(take: int, limit: int, *, stopped: Stop, reached: int, done: int) -> int:
+    """The `take` the next pass starts from, 0 once it reaches the setting's `limit`, so a
+    raised setting applies at once. The pass handed at most `take` copies, its revalidator
+    got through `reached` of them, the pass is done with the first `done`, and `stopped`
+    names what ended it early:
+
+    - Nothing: twice `take`, `TAKE_MIN` at the least. A pass stopped the same way every
+      turn would never complete, and only a complete pass retires a copy.
+    - A move's alias write that failed (`aliasing`): `take`, since a failed write says
+      nothing of how many copies fit.
+    - Before the revalidator's first copy (`reached` 0): `take`, `TAKE_MIN` at the most.
+    - Behind the first copy it reported, done with none, which the next pass starts on and
+      must leave room to apply: `reached` after the upstream's rate or budget
+      (`rate_limited`), which a retirement draws nothing from, and half of it, 1 at the
+      least, after the turn's bounds (`deadline`, `cut`), whose time a retirement spends
+      too.
+    - The turn's bounds on the alias writes and retirements (`cut`): `done`, the copies
+      before the first it did not apply, `TAKE_MIN` at the least.
+    - The turn's bounds or the upstream's rate or budget on the revalidator (`deadline`,
+      `rate_limited`): `reached`, `TAKE_MIN` at the least.
+    """
+    if not stopped:
+        n = max(TAKE_MIN, take * 2)
+    elif stopped == "aliasing":
+        n = take
+    elif not reached:
+        n = min(take, TAKE_MIN)
+    elif not done:
+        n = reached if stopped == "rate_limited" else max(1, reached // 2)
+    elif stopped == "cut":
+        n = max(TAKE_MIN, done)
+    else:
+        n = max(TAKE_MIN, reached)
+    return 0 if n >= limit else n
+
+
+def shown(stored: Any) -> dict[str, Any] | None:
+    """What a source's status shows of its sync state's `revalidate` entry: when the
+    rotation in progress started and when the previous one ended, how the last pass ended,
+    the copies the upstream answered for (checked, gone or moved, never skipped), the gone
+    ones it retired, the moved ones whose old address it retired and those of either kind
+    whose retirement it deferred until the legal holds allow it. None without an entry,
+    before the first pass; a malformed value reads as none."""
+    if not isinstance(stored, Mapping):
+        return None
+    r = rotation_of(stored)
+    last = stored.get("last")
+    last = last if isinstance(last, Mapping) else {}
+
+    def count(*keys: str) -> int:
+        return sum(n for k in keys if type(n := last.get(k)) is int and n > 0)
+
+    outcome = last.get("pass")
+    return {
+        "rotation_started_at": r.rotation_started_at,
+        "previous_rotation_ended_at": r.previous_rotation_ended_at,
+        "last_pass": outcome if outcome in LAST_PASSES else "",
+        "last_checked": count("checked", "gone", "moved"),
+        "last_retired": count("retired"),
+        "last_moved": count("relocated"),
+        "last_held": count("held"),
+    }

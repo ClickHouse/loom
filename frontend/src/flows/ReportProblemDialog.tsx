@@ -23,7 +23,7 @@ import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
 import { isModifiedClick } from "../lib/graphLink";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
-import { isOpAbsentNotMissing } from "../lib/opAbsent";
+import { isOpAbsent } from "../lib/opAbsent";
 import { CITES_CHECK_RESULT } from "../lib/reportWords";
 import { navigationHref, useStore } from "../lib/state";
 import { randomId } from "../views/assistant/conversations";
@@ -276,7 +276,7 @@ export function ReportProblemDialog(props: ReportProblemProps | ReportMissingPro
     } catch (e) {
       if (!mounted.current) return;
       if (e instanceof ApiError && e.code === "PRECONDITION_FAILED") setRefusal("changed");
-      else if (isOpAbsentNotMissing(e)) setRefusal("absent");
+      else if (isOpAbsent(e)) setRefusal("absent");
       else setFailure(errorLine(e));
     } finally {
       if (mounted.current) setBusy(false);

@@ -1,0 +1,12 @@
+# Quoted term: wording. The translator loads this without a YAML library.
+"coding agent": "コーディングエージェント"
+"memory": "メモリ"
+"self-hosted": "セルフホスト"
+"code index": "コードインデックス"
+"code graph": "コードグラフ"
+"knowledge base": "ナレッジベース"
+"context plane": "コンテキストプレーン"
+"context engineering": "コンテキストエンジニアリング"
+"ontology": "オントロジー"
+"team vocabulary": "用語集"
+"stale memory": "古くなったメモリ"

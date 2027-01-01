@@ -906,9 +906,11 @@ the server refused with a 4xx erased nothing and leaves no entry.
 A later `cleanup` reads the status of the erasures the file records and sends no
 request for them, also after a pass that failed. An `erasure.status` answer that does
 not find the erasure is read again, for as long as one that reads `in_progress`, and
-replaces nothing the file records. `cleanup` exits 0 when every erasure completed
-with no residue, 1 when one did not or a namespace the run registered is absent, and
-3 when it refused.
+replaces nothing the file records. The answers withhold a namespace erasure's counts
+from the tokens (`counts_withheld`), so an entry records `counts_withheld` true and a
+`residue_count` of `null`; a completed erasure left no residue. `cleanup` exits 0 when
+every erasure completed with no residue, 1 when one did not or a namespace the run
+registered is absent, and 3 when it refused.
 
 What remains, as the result's `remains` lists it: the registry rows of both
 namespaces, the admin grants their registration wrote, the reviewer's provisioned
@@ -1050,7 +1052,7 @@ On each surface:
   A reviewer signed in through an identity provider, and a token pinned to one user,
   are not covered by the example's tests.
 - **Preview ops.** The example calls these ops that the [status page](../reference/status.md) lists as preview:
-  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.history`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.list`, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close`, `knowledge.corrections.get`, `knowledge.corrections.list`, `knowledge.corrections.cancel`, `knowledge.corrections.apply`, `run.reliance`, `run.grade`, `run.revision_runs`, `search.query`, `audit.list`, `erasure.status`, `erasure.list`, in the case `two-source` `collection.create`, `collection.list`, `collection.delete` and, for its stage `revoked-access`, `grants.revoke`, in the case `dispute` `memory.definitions.disputes`, with `--stage stewardship` `stewardship.assign`, `stewardship.list`, `stewardship.review`, `stewardship.get`, with `--stage skill` `skill.save`, `skill.get`, `skill.decide`, `skill.usage`, and with `--stage required-suite` `knowledge.suites.publish`, `knowledge.suites.submit_results`, `knowledge.suites.results`
+  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.history`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.list`, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close`, `knowledge.corrections.get`, `knowledge.corrections.list`, `knowledge.corrections.cancel`, `knowledge.corrections.apply`, `run.reliance`, `run.grade`, `run.revision_runs`, `audit.list`, `erasure.status`, `erasure.list`, in the case `two-source` `collection.create`, `collection.list`, `collection.delete` and, for its stage `revoked-access`, `grants.revoke`, in the case `dispute` `memory.definitions.disputes`, with `--stage stewardship` `stewardship.assign`, `stewardship.list`, `stewardship.review`, with `--stage skill` `skill.save`, `skill.get`, `skill.decide`, `skill.usage`, and with `--stage required-suite` `knowledge.suites.publish`, `knowledge.suites.submit_results`, `knowledge.suites.results`
 
 ## Related
 

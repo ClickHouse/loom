@@ -22,8 +22,9 @@ BUILT_IN_RESERVED = frozenset(
 DISPLAY_NAME_MAX_BYTES = 200  # not a setting: a label shown in lists, not a document
 
 # What made a directory row: org.create, the backfill of an org placed before the
-# directory, the cell's configuration, a verified self-service sign-up, or a first platform
-# sign-in under `oidc_jit_org_mode=personal` (a personal org).
+# directory (with no router, the host's `loom org admin add` of an org in use with no row),
+# the configuration, a verified self-service sign-up, or a first platform sign-in under
+# `oidc_jit_org_mode=personal` (a personal org).
 OrgOrigin = Literal["admin", "backfill", "config", "self_service", "jit"]
 # The prefix of a personal org's generated name (`u-` and 12 base32 characters): no chosen
 # name takes it, so a generated name never collides with one. An org named so before the
@@ -52,12 +53,21 @@ def reserved(extra: Iterable[str] = ()) -> frozenset[str]:
     return BUILT_IN_RESERVED | {n for n in configured if n} | set(extra)
 
 
-def request_hash(name: str, display_name: str, origin: str, nonce: str = "") -> bytes:
+def request_hash(
+    name: str, display_name: str, origin: str, nonce: str = "", owner_email: str = ""
+) -> bytes:
     """A create request's SHA-256 over its length-prefixed fields, so the same request,
     however its fields were ordered on the wire, hashes the same. A sign-up's link nonce
-    is a fourth field; a platform admin's create has none."""
+    is a fourth field, which a platform admin's create sends empty, and the org's owner
+    address, trimmed and lowercased, a fifth; a create with neither hashes three fields."""
+    owner = owner_email.strip().lower()
+    fields = [name, display_name, origin]
+    if nonce or owner:
+        fields.append(nonce)
+    if owner:
+        fields.append(owner)
     digest = hashlib.sha256()
-    for field in (name, display_name, origin, *([nonce] if nonce else [])):
+    for field in fields:
         raw = field.encode()
         digest.update(len(raw).to_bytes(4, "big") + raw)
     return digest.digest()

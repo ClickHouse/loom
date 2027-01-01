@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.memory.app.ask.prompts import CODE_INDEX_MARK, is_pr_record
 from server.memory.app.ask.question_shapes import (
     _LATEST_CUE_RE,
     _TEMPORAL_CUE_RE,
@@ -15,6 +16,7 @@ from server.memory.app.ask.question_shapes import (
 from server.memory.app.ask.result import _keys_of
 from server.memory.domain import served_label
 from server.memory.domain.ask_definitions import WindowClaims, window_claims
+from server.memory.domain.prompt_fence import fence, fence_label, new_nonce, printed_key
 from server.memory.domain.search_types import is_computed_row
 
 logger = logging.getLogger(__name__)
@@ -84,13 +86,18 @@ def evidence_order(memories: list[Any], intent: Any, question: str = "") -> tupl
 def elision_note(omitted: list[Any], *, max_keys: int = 8) -> str:
     """One line standing in for retrieved memories that did not fit the
     window: how many, their date span, and their keys, so the model knows
-    the record continues and an agent can fetch them by key. Collapsing
-    rather than dropping keeps a timeline continuous."""
+    the record continues. Collapsing rather than dropping keeps a timeline
+    continuous. A key is text its writer chose and the note sits outside every fence, so
+    it names a key only where the fence's label rule prints it as stored
+    (`prompt_fence.printed_key`): a reader fetches a row by the key it reads, and a key
+    the rule rewrites fetches none, so its memory is counted and not named."""
     if not omitted:
         return ""
     dates = sorted(d for d in (_recorded_date(m) for m in omitted) if d != "undated")
     span = f", dated {dates[0]} to {dates[-1]}" if dates else ""
-    keys = _keys_of(omitted)
+    keys = [k for k in _keys_of(omitted) if printed_key(k) == k]
+    if not keys:
+        return f"[… {len(omitted)} more retrieved memories not shown{span}.]"
     shown = ", ".join(keys[:max_keys]) + (", …" if len(keys) > max_keys else "")
     return (
         f"[… {len(omitted)} more retrieved memories not shown{span}; "
@@ -127,11 +134,16 @@ def _memory_text(m: Any) -> str:
 
 def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
     """One window line: date, key, type, the fenced body. `mark` says how a definition
-    stands to another definition of its name in the window. An undecided row, and one a
-    memory it rests on changed under (`upstream_changed`), says so in its type
-    parenthesis; the synthesis model reads the words, so the window has no legend."""
-    from server.memory.domain.prompt_fence import fence
-
+    stands to another definition of its name in the window. An undecided row, one a
+    memory it rests on changed under (`upstream_changed`) and a pull request's or GitHub
+    item's record the code leg added (`prompts.is_pr_record`) say so in the type
+    parenthesis; the synthesis model reads the words, so the window has no legend, and
+    the note on the code plane's records names its rows by those words
+    (`prompts.CODE_INDEX_MARK`). The key, the type and a replaced row's successor key are
+    text their writers chose and stand outside the fence, so each prints by the fence's
+    label rule (`prompt_fence.fence_label`), as the label inside the marker does: a key
+    and a type of the characters that rule keeps print as stored, an empty key prints
+    empty, and a citation of the printed key names the row (`result._keys_cited`)."""
     body = fence(m.memory_key, _memory_text(m), nonce)
     # A fact about someone else is labelled so the reader
     # does not hand the user another person's preference.
@@ -150,12 +162,15 @@ def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
     # asked for it; it is labelled so the reader states it as history.
     from server.memory.app.served_superseded import superseded_label
 
-    old = f" {superseded_label(m)}" if superseded_label(m) else ""
+    replaced = superseded_label(m, label=printed_key)
+    old = f" {replaced}" if replaced else ""
     undecided = _UNDECIDED_MARK if getattr(m, "stage", "") == "undecided" else ""
     upstream = _UPSTREAM_MARK if getattr(m, "upstream_changed", None) else ""
-    marks = [x for x in (mark, undecided, upstream) if x]
-    kind = "; ".join([getattr(m, "memory_type", "") or "memory", *marks])
-    return f"[{_recorded_date(m)}] [{m.memory_key}] ({kind}){whose}{old} {body}"
+    pr_record = CODE_INDEX_MARK if is_pr_record(m) else ""
+    marks = [x for x in (mark, undecided, upstream, pr_record) if x]
+    kind = "; ".join([fence_label(getattr(m, "memory_type", "") or "memory"), *marks])
+    key = printed_key(m.memory_key)
+    return f"[{_recorded_date(m)}] [{key}] ({kind}){whose}{old} {body}"
 
 
 def _window_lines(memories: list[Any], nonce: str, claims: WindowClaims) -> list[str]:
@@ -201,8 +216,6 @@ def _render_window(
         _asst = [m for m in memories if _is_assistant_row(m)]
         if _asst and _users:
             memories = _users + _asst
-    from server.memory.domain.prompt_fence import new_nonce
-
     # The nonce is keyed on the prompt's own bodies, not drawn
     # per call, so an identical window renders an identical prompt (the
     # response cache keys on it) and a body still cannot forge its marker.

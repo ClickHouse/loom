@@ -731,5 +731,5 @@ async def test_a_captured_rule_applies_everywhere_over_a_scoped_save(
     _store_row(bulk_ch, BRANCH)
     identity = {"org": "test", "namespace": "personal", "agent": "cursor", "user_id": "u"}
     state = pipeline.WorkflowState(**identity, session_id="s", messages=[])
-    await pipeline._write_entries(state, [_entry(tags=["ci"])], {})
+    await pipeline._write_entries(state, [_entry(tags=["ci"])])
     assert [r["tags"] for r in bulk_ch.rows_for("loom.memory")] == [["ci"]]

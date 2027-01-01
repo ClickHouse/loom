@@ -1,9 +1,9 @@
 """`claim_release` retires a claim: grants revoked, the credential cleared, the row kept (and the name reserved) with every other column carried forward.
 
-Only an org/platform admin of the namespace's org may release it; a
-restricted namespace needs the caller's own direct admin grant and is
-otherwise answered like a missing name; the directory row keeps every column
-but the claim. Hermetic: ClickHouse and the classification are faked.
+Only an org admin of the namespace's org may release it; a restricted namespace needs an org
+admin's own token of its org or the caller's own direct admin grant, and is otherwise
+answered like a missing name; the directory row keeps every column but the claim. Hermetic:
+ClickHouse and the classification are faked.
 """
 
 from __future__ import annotations
@@ -22,10 +22,10 @@ from fastapi import HTTPException
 from server.auth import revocation
 from server.auth.jwt import mint_token
 from server.core.errors import LoomServerError
+from server.core.principals import actor_for
 from server.identity.app import account_admin
 from server.identity.app import claim_release as cr
 from server.identity.app import namespace_classification as nc
-from server.memory.domain.trust import actor_for
 from server.settings import settings
 
 # A grant's expiry and reason, as the release reads each live grant.
@@ -113,6 +113,12 @@ def _tok(roles: list[str], org: str = "acme") -> str:
     return mint_token("op", org, ["*"], roles)
 
 
+def _third_party_session() -> str:
+    """An org admin's token of the org in a third-party client's session: it holds
+    org_admin, but its principal does not use it itself, so it administers no access."""
+    return mint_token("op", "acme", ["*"], ["org_admin"], session_id="s", first_party=False)
+
+
 def _status(run: Any, *a: Any, **k: Any) -> int:
     # The auth gates refuse with an HTTPException; a name the caller may not release is
     # refused with the NamespaceNotFoundError a missing one gets.
@@ -156,19 +162,31 @@ def test_an_org_admin_of_another_org_is_refused(env: Any) -> None:
     assert _status(run, _tok(["org_admin"], org="other")) == 403
 
 
+@pytest.mark.parametrize("org", ["ops", "acme"])
+def test_a_platform_admin_is_refused(env: Any, org: str) -> None:
+    """A claim is the org's: the operations role releases none, in its own org or
+    another."""
+    run, _ = env
+    assert _status(run, _tok(["platform_admin"], org=org)) == 403
+
+
 def test_a_restricted_namespace_is_answered_like_a_missing_one(env: Any) -> None:
+    """An org admin's own token of the org administers access on every namespace of it; any
+    other org admin's token releases a restricted one only where the restricted gate admits
+    it."""
     run, state = env
     state["restricted"] = True
-    assert _status(run, _tok(["platform_admin"])) == 404
-    assert _status(run, _tok(["platform_admin"]), row=None) == 404
-    state["allows"] = True  # a direct admin grant + a claim naming it
     assert run(_tok(["org_admin"]))[0].released
+    assert _status(run, _third_party_session()) == 404
+    assert _status(run, _third_party_session(), row=None) == 404
+    state["allows"] = True  # a direct admin grant + a claim naming it
+    assert run(_third_party_session())[0].released
 
 
 def test_a_release_of_a_restricted_namespace_writes_the_access_audit_row(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run, state = env
+    run, _ = env
     rows: list[tuple[str, dict[str, Any]]] = []
 
     async def emit(event_type: str, **kw: Any) -> str:
@@ -187,9 +205,8 @@ def test_a_release_of_a_restricted_namespace_writes_the_access_audit_row(
     monkeypatch.setattr(nc, "is_restricted", _REAL_IS_RESTRICTED)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Directory())
     monkeypatch.setattr(nc, "_cache", {})  # cold, and restored after the test
-    assert _status(run, _tok(["org_admin"])) == 404
+    assert _status(run, _third_party_session()) == 404
     assert rows == []  # refused: nothing was reached
-    state["allows"] = True
     assert run(_tok(["org_admin"]))[0].released
     ((event, kw),) = rows
     assert event == "namespace.restricted_access"
@@ -221,7 +238,8 @@ def test_a_collection_is_answered_like_a_missing_namespace(env: Any) -> None:
 def test_a_row_restricted_after_the_snapshot_is_answered_like_a_missing_one(env: Any) -> None:
     run, _ = env
     fresh = dict(_ROW, classification="restricted")
-    assert _status(run, _tok(["org_admin"]), row=fresh) == 404
+    assert _status(run, _third_party_session(), row=fresh) == 404
+    assert run(_tok(["org_admin"]), row=fresh)[0].released
 
 
 def test_auth_off_releases_as_local(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -482,3 +500,100 @@ def test_under_postgres_a_release_waits_on_its_mirror_row_after_every_step(
         "forget_bots",
         ("landed", "acme", [7]),
     ]
+
+
+@pytest.mark.parametrize("cell", [True, False])
+def test_a_retry_takes_the_address_the_first_release_cleared_off_the_router_index(
+    env: Any, monkeypatch: pytest.MonkeyPatch, cell: bool
+) -> None:
+    # A release cut off after its row was rewritten is finished by a retry, which reads
+    # the rewritten row: its contact is blank, and the addresses the first pass cleared
+    # are kept in released_aliases beside the login handle, an older alias's too. One
+    # that a live email grant still holds comes back invited. With no router nothing is
+    # posted.
+    from server.auth import identity_index, sso_links
+
+    posted: list[tuple[str, str]] = []
+
+    async def named(org: str, email: str) -> bool:
+        return False  # no other active account names it
+
+    async def granted(org: str, email: str) -> bool:
+        return email == "inv@acme.io"
+
+    async def remove(email: str, org: str) -> None:
+        posted.append(("remove", email))
+
+    async def invited(email: str, org: str) -> None:
+        posted.append(("invited", email))
+
+    async def away(*a: Any, **k: Any) -> None:
+        raise RuntimeError("ClickHouse away")
+
+    forget_account = sso_links.forget_account
+    monkeypatch.setattr(identity_index, "on", lambda: cell)
+    monkeypatch.setattr(identity_index, "named", named)
+    monkeypatch.setattr(identity_index, "granted", granted)
+    monkeypatch.setattr(identity_index, "removed", remove)
+    monkeypatch.setattr(identity_index, "invited", invited)
+    monkeypatch.setattr(sso_links, "forget_account", away)
+    ch = _CH({**_ROW, "released_aliases": ["inv@acme.io"]})
+    with pytest.raises(RuntimeError):
+        asyncio.run(_release(ch))
+    (released,) = ch.inserts["loom.namespaces"]
+    assert released["owner_email"] == released["contact_email"] == ""
+    assert released["released_aliases"] == ["alice", "alice@acme.io", "inv@acme.io"]
+    assert posted == []
+
+    monkeypatch.setattr(sso_links, "forget_account", forget_account)
+    assert asyncio.run(_release(_CH(released))) is not None
+    retried = [("remove", "alice@acme.io"), ("remove", "inv@acme.io"), ("invited", "inv@acme.io")]
+    assert posted == (retried if cell else [])
+
+
+@pytest.mark.parametrize(
+    ("row", "addresses"),
+    [
+        # A first release: its contact alone, as an older alias is no longer its address.
+        ({**_ROW, "released_aliases": ["ann", "ann@x.com"]}, ["alice@acme.io"]),
+        # A row an earlier release cleared: the addresses it kept, never a blank one.
+        (
+            {
+                **_ROW,
+                "owner_email": "",
+                "contact_email": "",
+                "released_aliases": ["ann@x.com", "ann"],
+            },
+            ["ann@x.com"],
+        ),
+        # A released row registered again under another owner, with no email: a first
+        # release, and the addresses the earlier one kept were never this owner's.
+        (
+            {
+                **_ROW,
+                "owner_email": "bob",
+                "contact_email": "",
+                "released_aliases": ["ann", "ann@x.com"],
+            },
+            [],
+        ),
+        # An account that never had an address hands the index nothing.
+        ({**_ROW, "contact_email": ""}, []),
+    ],
+)
+def test_a_release_hands_the_index_and_the_alias_cache_the_addresses_it_cleared(
+    env: Any, monkeypatch: pytest.MonkeyPatch, row: dict[str, Any], addresses: list[str]
+) -> None:
+    from server.auth import aliases, identity_index
+
+    gone: list[str] = []
+    invalidated: list[list[str]] = []
+
+    async def account_gone(email: str, org: str) -> None:
+        gone.append(email)
+
+    monkeypatch.setattr(identity_index, "account_gone", account_gone)
+    monkeypatch.setattr(aliases, "invalidate", lambda org, names: invalidated.append(list(names)))
+    assert asyncio.run(_release(_CH(row))) is not None
+    assert gone == addresses
+    assert invalidated == [[row["owner_email"], *addresses]]

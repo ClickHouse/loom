@@ -134,10 +134,10 @@ class FakeMemoryTable:
 
     async def mark_active_by_ids(
         self, org: str, memory_ids: list[str], *, namespace: str, ch: Any = None
-    ) -> None:
+    ) -> int:
         self.mark_active_calls.append((org, list(memory_ids)))
         if not memory_ids:
-            return
+            return 0
         ids = set(memory_ids)
         # Re-emit as a new active head version (models write_versions_by_ids).
         new_version = max((r["version"] for r in self.rows), default=0) + 1
@@ -147,6 +147,7 @@ class FakeMemoryTable:
             if r["memory_id"] in ids
         ]
         self.rows.extend(promotions)
+        return len(promotions)
 
 
 def _row(
@@ -356,7 +357,9 @@ async def _reported(ch: LocalCH, *keys: str) -> list[dict[str, Any]]:
     """The rows of the `orphan_duplicates` check of a report scoped to `keys`."""
     label = label_scope.every_row("ns")
     params: dict[str, Any] = {"org": "clickhouse", "lim": 50, "keys": list(keys)}
-    sql = label_scope.fill(namespace_validate._CHECKS["orphan_duplicates"][2], label, params)
+    sql = namespace_validate._filled(
+        namespace_validate._CHECKS["orphan_duplicates"][2], label, params
+    )
     return await namespace_validate._orphan_duplicates(ch, sql, params, label)
 
 

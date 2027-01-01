@@ -49,7 +49,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import pg
+from server.core import pg, request_work
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now, to_naive_utc_second
 from server.core.datetimes import to_naive_utc as _naive
@@ -57,6 +57,7 @@ from server.core.errors import LoomServerError, caller_text
 from server.core.hashing import served_content_sha256
 from server.core.logging_config import request_id_var
 from server.core.numbers import float32
+from server.core.pg_lease import PublicationPending
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_apply import (
     ApplyDemote,
@@ -80,6 +81,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.expiry import FailedMirrors
 from server.memory.domain import lock as _lock
 from server.memory.domain import protection, trust
+from server.memory.domain.decision_filters import names_people, not_high_sql
 from server.memory.domain.delete_marks import TRACE_BODY_SQL, trace_body
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.redaction_lineage import is_content_hash
@@ -169,6 +171,13 @@ def _mark_clauses(f: ApplyFilter) -> list[str]:
     return clauses
 
 
+def _holds_people_tag(f: ApplyFilter) -> bool:
+    """Whether the filter's tags hold a people tag (`decision_filters.names_people`). Such
+    a filter selects no `high` row: a people tag names a decision's owner or decision
+    maker, and the call's answer serves no value, so it selects none by its people."""
+    return names_people((*f.tags_any, *f.tags_all))
+
+
 def _matches(f: ApplyFilter, row: Any) -> bool:
     """Whether a row matches the filter, as the ClickHouse read selects it: times to the
     second (a DateTime) and `confidence` as a Float32."""
@@ -179,6 +188,7 @@ def _matches(f: ApplyFilter, row: Any) -> bool:
         and (not f.memory_type or row.memory_type == f.memory_type)
         and (not f.tags_any or bool(tags & set(f.tags_any)))
         and set(f.tags_all) <= tags
+        and not (row.sensitivity == "high" and _holds_people_tag(f))
         and (not f.key_prefix or row.memory_key.startswith(f.key_prefix))
         and _in_window(f, row.created_at)
         and (
@@ -254,6 +264,10 @@ async def resolve(input: Any) -> tuple[list[Any], bool]:
         if f.tags_all:
             where.append("hasAll(tags, {tags_all:Array(String)})")
             params["tags_all"] = list(f.tags_all)
+        if _holds_people_tag(f):
+            where.append(not_high_sql())
+            # A read that names a person reports no store figures.
+            request_work.withhold_store_parts()
         if f.key_prefix:
             where.append("startsWith(memory_key, {kp:String})")
             params["kp"] = f.key_prefix
@@ -395,7 +409,9 @@ async def _demote(row: Any, spec: ApplyDemote, *, reason: str, failed: FailedMir
     return version
 
 
-async def mirror(row: Any, *, version: int, failed: FailedMirrors, **overrides: Any) -> None:
+async def mirror(
+    row: Any, *, version: int, failed: FailedMirrors, unpublished: bool = False, **overrides: Any
+) -> None:
     """Keep the embeddings rows (what search reads) in step: a re-emit of the key's
     live rows of the content the call read, at `version` (that of the memory row it
     wrote), with the changed columns (`tags`, `expires_at` or `confidence`); a search
@@ -405,7 +421,9 @@ async def mirror(row: Any, *, version: int, failed: FailedMirrors, **overrides: 
     already landed. A failure goes to `failed`, which the caller records once its loop
     ends, for `projection_repair` to copy the key's live head onto its vectors
     (`expiry.replay_mirror`); until then search reads the vectors' old columns, an
-    expiry among them."""
+    expiry among them. `unpublished`: the row was written a moment ago under the Postgres
+    authority, so finding no vector of it is recorded the same way, for one the
+    publication lanes have yet to send."""
     import server.memory.store as memory_repo
 
     if row.sensitivity == "high":  # a 'high' head keeps no vector
@@ -416,9 +434,11 @@ async def mirror(row: Any, *, version: int, failed: FailedMirrors, **overrides: 
         sha = row.content_sha256
         if not is_content_hash(sha):
             sha = served_content_sha256(row.value)
-        await memory_repo.reemit_embedding_rows_for_keys(
+        copied = await memory_repo.reemit_embedding_rows_for_keys(
             [(key, {**overrides, "version": version})], of_content={key: sha}
         )
+        if unpublished and not copied:
+            failed.add([(key, version, "demote")], PublicationPending())
     except Exception as e:  # noqa: BLE001 — the loom.memory row already landed
         log.warning(
             "%s: embeddings mirror failed for %s: %s", failed.source_operation, row.memory_key, e

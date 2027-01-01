@@ -8,6 +8,17 @@
     },
     "reply": { "all_members": true, "unresolved": 0 }
   },
+  "catalog": {
+    "chunk": 20,
+    "request": {
+      "org": "acme",
+      "namespace": "handbook",
+      "namespaces": ["eng"],
+      "include_items": false,
+      "fields": ["pending_notice"],
+      "consumer": "loom-chat-app"
+    }
+  },
   "ask": { "namespaces": ["eng"], "audience": "group:eng" },
   "echo": {
     "audience": "group:eng",

@@ -68,7 +68,9 @@ class Item(NamedTuple):
     the read that produced it held none (a passage of the row, not the row), None when
     the answer names the row without a version. `source_id` names the source the item
     came from; a live operation's leg carries the digest of its operation and parameters
-    (`op_digest`) and the size of its result, never a value. `sha256` is a content hash
+    (`op_digest`) and the size of its result, never a value, and a mirrored copy a bot's
+    read admitted under a bound group audience carries the digest of the group's member
+    set there (`audience_admission.members_digest`). `sha256` is a content hash
     the answer itself carries (a code unit's body hash), recorded where no note of the
     item's version holds one."""
 
@@ -102,10 +104,10 @@ class Noted(NamedTuple):
     revision and stored version. An empty hash and a zero version read as not recorded.
     `withheld` marks a hash the read left out on purpose (a redacted or high-sensitivity
     row): no other note of that version adds it. `by_version` marks a revision the answer
-    carries as an item with its version, beside the rows it names by key (another
-    definition a served one's guidance carries): it is the revision of no row named
-    alone, unless a note without the mark holds the same version. Both marks stay in the
-    notes and are never stored."""
+    carries as an item with its version, beside the rows it names by key (a search hit
+    whose head was read, another definition a served one's guidance carries): it is the
+    revision of no row named alone, unless a note without the mark holds the same version.
+    Both marks stay in the notes and are never stored."""
 
     version: int = 0
     sha256: str = ""
@@ -194,10 +196,14 @@ def every_noted(notes: Notes) -> list[tuple[Item, Noted]]:
 def receipts(items: Iterable[Item], notes: Notes) -> list[tuple[Item, Noted]]:
     """Each item of the answer with its revision, once per revision, source and live
     operation: two legs of one operation with different parameters are two reads, and so
-    are two sources' searches. An item whose revision is not recorded is left out when the
-    answer also carries a recorded revision of it: a passage of a row beside the row
-    itself."""
+    are two sources' searches. An item is left out when another of the answer's says all
+    its receipt would: one whose revision is not recorded beside a recorded revision (a
+    passage of a row beside the row itself), and one named without a version beside an
+    item the answer carries at its version with the same hash (a stack's entry beside the
+    search hit of the row)."""
     paired: dict[tuple[str, str, str, int, str, str, Noted], Item] = {}
+    # The places an item carries at its version, with a hash.
+    carried: set[tuple[str, str, str, int, str, str, Noted]] = set()
     for item in items:
         noted = revision_of(item, notes)
         if noted is not None:
@@ -211,11 +217,15 @@ def receipts(items: Iterable[Item], notes: Notes) -> list[tuple[Item, Noted]]:
                 noted,
             )
             paired.setdefault(place, item)
+            if item.version and noted.sha256:
+                carried.add(place)
     recorded = {place[:6] for place in paired if place[6] != NOT_RECORDED}
+    hashes = {(place[:6], place[6].sha256) for place in carried}
     return [
         (item, place[6])
         for place, item in paired.items()
-        if place[6] != NOT_RECORDED or place[:6] not in recorded
+        if (place[6] != NOT_RECORDED or place[:6] not in recorded)
+        and (place in carried or (place[:6], place[6].sha256) not in hashes)
     ]
 
 
@@ -223,8 +233,9 @@ def live_receipt_items(legs: Iterable[LegResult]) -> list[Item]:
     """The items of the live legs an answer served from: for each leg that answered, one
     item of its operation with the rows and bytes it returned, and one item for each
     item-shaped hit it served, all under the leg's source, credential and digest. A digest
-    names the operation and its parameters, never a value; a leg that answered nothing
-    (refused, skipped, cut off) read nothing."""
+    names the operation and its parameters, or for an ad hoc leg the statement with its
+    literals, not the values it returned; a leg that answered nothing (refused, skipped,
+    cut off) read nothing."""
     items: list[Item] = []
     for leg in legs:
         if leg.state not in SERVED_STATES:

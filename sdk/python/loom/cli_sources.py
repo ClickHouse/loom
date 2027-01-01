@@ -861,13 +861,20 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
     if "secret_policy" in answer:
         lines.append(_secrets_line(answer))
     deferred = answer.get("deferred_deletions")
-    if isinstance(deferred, Mapping):
+    if answer.get("hold_counts_withheld") is True and (holds or answer.get("documents_on_hold")):
+        # Deferred deletions count every document's records, read or not: a withheld count
+        # is never shown as none.
+        lines.append(f"Deferred by legal holds: ({_HOLD_COUNTS_WITHHELD}).")
+    elif isinstance(deferred, Mapping):
         counts = {str(c): n for c, n in deferred.items() if isinstance(n, int) and n > 0}
         if counts:
             words = ", ".join(f"{cause_words(c, kind)} {n}" for c, n in sorted(counts.items()))
             lines.append(f"Deferred by legal holds: {sum(counts.values())} ({words}).")
     return lines + cli_source_rules.excluded_lines(answer, namespace, args)
 
+
+# Why a source read gives no deferred deletions (`hold_counts_withheld`).
+_HOLD_COUNTS_WITHHELD = "counts withheld: your labels may hide a document of this namespace"
 
 # What a source's documents do with a credential-shaped value, by its secret policy.
 _SECRET_WORDS = {
@@ -906,14 +913,14 @@ def _follow_lines(
 
 
 def held_lines(held: int, namespace: str, name: str, args: argparse.Namespace) -> list[str]:
-    """The copies Zoom deleted that Loom holds, more than it removes at once, and the
-    three commands out of the hold."""
+    """The copies (transcripts and summaries) of meetings Zoom deleted or trashed that Loom
+    holds, more than it removes at once, and the three commands out of the hold."""
     off = command(namespace, name, args, "--no-follow-store")
     check = command(namespace, name, args, "--check-store")
     on = command(namespace, name, args, "--follow-store", "--dry-run")
     return [
-        f"  Zoom deleted {_plural(held, 'copy', 'copies')} at once, more than Loom removes "
-        "on its own: none was removed.",
+        f"  Loom holds {_plural(held, 'copy', 'copies')} of meetings Zoom deleted or trashed, "
+        "more than it removes on its own: none was removed.",
         f"  To remove them, turn it off: {off}",
         f"  then check Zoom: {check}",
         f"  then turn it on again and confirm what the check found: {on}",

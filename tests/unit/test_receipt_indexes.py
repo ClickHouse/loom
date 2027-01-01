@@ -1,14 +1,16 @@
 """The erasure predicates and the `audit.reads` filters over the receipt stores are served
-by their indexes: each person, user and actor term compares a lower-cased column with `IN`,
-the form the `_lc` indexes on the lower-cased expressions skip granules for, the bot,
-source and request filters compare the bare column, and an item filter is the ordinary
-table's sort key and the private table's `item_key` index. Checked with the plan of a count
-over many granules, in clickhouse-local with each table as schema.sql has it (a smaller
-granule, so a few thousand rows span hundreds).
+by their indexes: each person, user and actor term compares a lower-cased column with `IN`
+of the bound spellings, or with `has` (`hasAny` for the audience entries) of an array built
+from them, such as a person erasure's `has(SPEAKER_NAMES, lowerUTF8(actor))`: the forms the
+`_lc` indexes on the lower-cased expressions skip granules for. The bot, source, request
+and run filters compare the bare column, and an item filter is the ordinary table's sort
+key and the private table's `item_key` index. Checked with the plan of a count over many
+granules, in clickhouse-local with each table as schema.sql has it (a smaller granule, so a
+few thousand rows span hundreds).
 
-A defect these fail on: a term rewritten as `has(spellings, lowerUTF8(col))` or on the
-raw column, which reads every granule of the org, or a projection on a table whose
-erasure deletes are lightweight.
+A defect these fail on: a term on the raw column, or one rewritten as `IN` of an array
+built in the query (`lowerUTF8(actor) IN SPEAKER_NAMES`), which reads every granule of the
+org, or a projection on a table whose erasure deletes are lightweight.
 """
 
 from __future__ import annotations
@@ -42,12 +44,13 @@ def _setup(table: str) -> list[str]:
     return [
         created,
         f"INSERT INTO loom.{table} (ts, org, namespace, kind, item_key, operation, actor,"
-        " user_id, person, audience, bot, source_id, request_id)"
+        " user_id, person, audience, bot, source_id, request_id, run_id)"
         " SELECT toDateTime('2026-11-01 00:00:00') + number, 'acme', 'a', 'memory',"
         " toString(number), 'memory.search', concat('u', toString(number), '@acme.com'),"
         " concat('w', toString(number)), if(number % 997 = 0, 'unmapped:U1', ''),"
         " [concat('user:v', toString(number), '@acme.com')], concat('b', toString(number)),"
-        " concat('s', toString(number)), concat('q', toString(number)) FROM numbers(20000)",
+        " concat('s', toString(number)), concat('q', toString(number)),"
+        " concat('r', toString(number)) FROM numbers(20000)",
     ]
 
 
@@ -112,8 +115,9 @@ def test_no_receipt_table_carries_a_projection(table: str) -> None:
         ({"bot": "b5"}, {"bot_bloom_idx"}),
         ({"source_id": "s5"}, {"source_id_bloom_idx"}),
         ({"request_id": "q5"}, {"request_id_bloom_idx"}),
+        ({"run_id": "r5"}, {"run_id_bloom_idx"}),
     ],
-    ids=["person", "actor", "bot", "source", "request"],
+    ids=["person", "actor", "bot", "source", "request", "run"],
 )
 def test_a_receipt_page_filter_reads_only_the_granules_its_index_keeps(
     table: str, filters: dict[str, object], indexes: set[str]

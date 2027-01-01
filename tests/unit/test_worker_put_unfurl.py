@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import LoomServerError, SecretRefusedError
+from server.core.label_scope import LabelScope
 from server.knowledge.app import ingest_lane, screening
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import unfurl as unfurl_app
@@ -44,6 +45,9 @@ class _Lane:
     def defer(self, i: int) -> None:
         self.deferred.append(i)
 
+    def unfurl_deadline(self) -> float:
+        return float(unfurl_app.BATCH_UNFURL_S)
+
 
 def _screened(text: str) -> screening.Screened:
     return screening.Screened(
@@ -63,7 +67,7 @@ def _screened(text: str) -> screening.Screened:
 
 def _entry(i: int, text: str, hidden: Any = None) -> ingest_lane._ToWrite:
     p = SimpleNamespace(
-        i=i,
+        place=i,
         uri=f"wiki/{i}",
         address=f"s-1/{i}",
         text=text,
@@ -126,24 +130,31 @@ def batch(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         content, sections = append(text, fetched, item_sha256=kw["item_sha256"], skipped=skipped)
         return unfurl_app.Unfurled(content, sections, {"fetched": len(fetched)})
 
-    async def screen_until_refused(
-        _org: str, _ns: str, texts: list[tuple[str, str, str, str]], pol: Any
-    ) -> tuple[list[screening.Screened], SecretRefusedError | None]:
+    async def screen_each(
+        _org: str,
+        _ns: str,
+        texts: list[tuple[str, str, str, str]],
+        pol: screening.ScreenPolicy,
+        scope: LabelScope | None = None,
+        *,
+        stop: bool = True,
+    ) -> list[screening.Screened | SecretRefusedError]:
         if state["screen_error"] is not None:
             raise state["screen_error"]
         state["screened"].append([content for _, content, _, _ in texts])
         state["policies"].append(pol.policy)
         for k, (_, content, _, _) in enumerate(texts):
             if SECRET in content and pol.policy == "refuse":
-                return [_screened(c) for _, c, _, _ in texts[:k]], SecretRefusedError(
-                    kinds=["api_key"]
-                )
-        masked = []
+                return [
+                    *(_screened(c) for _, c, _, _ in texts[:k]),
+                    SecretRefusedError(kinds=["api_key"]),
+                ]
+        masked: list[screening.Screened | SecretRefusedError] = []
         for _, c, _, _ in texts:
             for value in (SECRET, *state["masks"]):
                 c = c.replace(value, "[masked]")
             masked.append(_screened(c))
-        return masked, None
+        return masked
 
     class Erased:
         async def held_pages(self, address: str, texts: Sequence[str]) -> list[bool]:
@@ -154,7 +165,7 @@ def batch(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(turns, "turn_controls", controls)
     monkeypatch.setattr(turns, "screen_policy", policy)
     monkeypatch.setattr(unfurl_app, "apply", apply)
-    monkeypatch.setattr(screening, "screen_until_refused", screen_until_refused)
+    monkeypatch.setattr(screening, "screen_each", screen_each)
     return state
 
 
@@ -192,7 +203,7 @@ def test_an_entry_past_the_deadline_answers_not_attempted_with_every_later_one(
     batch["outcomes"] = {"late": "defer"}
     lane = _Lane()
     out = _run(batch, lane, [_entry(0, "a"), _entry(1, "late"), _entry(2, "c")])
-    assert [w.p.i for w in out] == [0]
+    assert [w.p.place for w in out] == [0]
     assert lane.deferred == [1] and lane.failed == []
 
 
@@ -209,7 +220,7 @@ def test_a_fetch_that_fails_ends_the_batch_at_its_entry(batch: dict[str, Any]) -
     batch["outcomes"] = {"b": RuntimeError("broken")}
     lane = _Lane()
     out = _run(batch, lane, [_entry(0, "a"), _entry(1, "b"), _entry(2, "c")])
-    assert [w.p.i for w in out] == [0]
+    assert [w.p.place for w in out] == [0]
     assert [i for i, _ in lane.failed] == [1]
 
 
@@ -222,7 +233,7 @@ def test_the_entries_after_the_batch_is_cut_stop_fetching(
     batch["outcomes"] = {"b": cut, "c": "hang"}
     lane = _Lane()
     out = _run(batch, lane, [_entry(0, "a"), _entry(1, "b"), _entry(2, "c")])
-    assert [w.p.i for w in out] == [0]
+    assert [w.p.place for w in out] == [0]
     assert batch["cancelled"] == ["c"]
 
 
@@ -237,7 +248,7 @@ def test_a_secret_in_a_quoted_page_is_masked_where_the_policy_refuses(
     batch["page"] = f"deploy with {SECRET}"
     lane = _Lane()
     out = _run(batch, lane, [_entry(0, "a"), _entry(1, "b"), _entry(2, "c")])
-    assert [w.p.i for w in out] == [0, 1, 2] and lane.failed == []
+    assert [w.p.place for w in out] == [0, 1, 2] and lane.failed == []
     assert batch["policies"] == ["redact"]
     for w in out[:2]:
         assert w.stored is not None and SECRET not in w.screen.content
@@ -255,7 +266,7 @@ def test_a_page_the_keep_out_holds_is_left_out_of_its_entry_alone(
     batch["erased"] = {"s-1/1"}
     lane = _Lane()
     out = _run(batch, lane, [_entry(0, "plain"), _entry(1, "names"), _entry(2, "clean")])
-    assert [w.p.i for w in out] == [0, 1, 2] and lane.results == {} and lane.admitted == []
+    assert [w.p.place for w in out] == [0, 1, 2] and lane.results == {} and lane.admitted == []
     names, clean = out[1:]
     assert names.stored is None and names.screen is names.seen
     assert names.unfurled is not None and names.unfurled.sections == ()
@@ -287,7 +298,7 @@ def test_a_failed_screen_ends_the_batch_at_its_first_entry_that_quotes(
     batch["screen_error"] = LoomServerError("screen failed")
     lane = _Lane()
     out = _run(batch, lane, [_entry(0, "a"), _entry(1, "b"), _entry(2, "c")])
-    assert [w.p.i for w in out] == [0]
+    assert [w.p.place for w in out] == [0]
     assert [i for i, _ in lane.failed] == [1]
 
 

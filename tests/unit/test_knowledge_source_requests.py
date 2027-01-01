@@ -35,7 +35,6 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock
 from tests.unit.conftest import RequestMarkers
 from tests.unit.test_knowledge_source_sync import DOCS, NS, ORG, _detail, _file, _source, _World
-from tests.unit.test_knowledge_source_sync import mined as mined  # the fixture
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 
 WALL = datetime(2026, 1, 1, tzinfo=UTC)
@@ -57,15 +56,17 @@ class _Turns:
         # Documents each turn writes, and whether the pass bound cuts it short.
         self.changed = 0
         self.cut = False
-        # Whether each turn leaves an archive import leg's work for the next one, and the
-        # leg time each turn's pass gave.
+        # Whether each turn leaves an archive import leg's work for the next one, the leg
+        # time each turn's pass gave, and whether that pass was the request worker's.
         self.continues = False
         self.leg_s: list[float] = []
+        self.prompt: list[bool] = []
 
     async def __call__(self, src: KnowledgeSource, state: Any, run: Any) -> Any:
         self.ran.append(src.name)
         self.left.append(run.left)
         self.leg_s.append(run.leg_time.left)
+        self.prompt.append(run.prompt)
         run.left -= min(run.left, self.spend)
         if self.during is not None:
             await self.during(src)
@@ -352,39 +353,25 @@ def test_prompt_turns_share_one_document_allowance_per_sync_interval(
     assert (setup.turns.ran, setup.turns.left) == (["a", "b", "c"], [3, 1, 3])
 
 
-def test_a_prompt_turn_mines_nothing(setup: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Mining calls a model: started on every request it would spend the namespace's
-    # cap share outside the sync pass that accounts for it.
-    monkeypatch.setattr(source_sync, "_turn_of", _TURN_OF)  # the folder turn itself
-    setup.world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
-    setup.ask()
-    result, _ = _pass()
-    assert (result.synced, result.changed, result.extracted) == (1, 1, 0)
-    assert len(setup.world.upserts) == 1 and setup.world.mined == []
-    assert "mined" not in _detail(setup.world) and not setup.pending()
-
-
-@pytest.mark.usefixtures("mined")
-def test_a_workers_pod_mines_what_a_prompt_turn_wrote_at_its_next_pass(
+def test_a_workers_pod_turns_what_a_prompt_turn_turned_at_its_next_pass(
     setup: _Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A source asked for every few minutes gets a prompt turn every gap: counted as a recent
-    # turn, it would keep every pod's pass, the one leg that mines, from turning it.
+    # turn, it would keep every pod's pass from turning it.
     monkeypatch.setattr(source_sync, "_turn_of", _TURN_OF)  # the folder turn itself
     # The due check reads the clock the turns stamp with.
     monkeypatch.setattr(source_sync, "utc_now", lambda: WALL + timedelta(seconds=setup.clock.t))
     setup.world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
     setup.ask()
-    _pass()
-    assert setup.world.mined == []
+    result, _ = _pass()
+    assert (result.synced, result.changed) == (1, 1) and not setup.pending()
     monkeypatch.setattr(leader, "runs_shards", lambda: True)
     monkeypatch.setattr(leader, "leading_term", lambda: None)
     turned = asyncio.run(source_sync.run_sync())
-    assert turned.synced == 1 and len(setup.world.mined) == 1
+    assert turned.synced == 1
     # The pass's own turn is a recent one: the next pod's pass leaves the source.
     left = asyncio.run(source_sync.run_sync())
     assert left.synced == 0 and left.left_to_others == {f"{ORG}/{NS}/decks"}
-    assert len(setup.world.mined) == 1
 
 
 def test_a_pass_reads_the_repository_registry_only_when_a_marker_waits(
@@ -751,6 +738,16 @@ def test_each_pass_gives_its_turns_its_archive_leg_time(setup: _Setup) -> None:
         source_sync.ARCHIVE_PROMPT_LEG_MAX_S,
     ]
     assert source_sync.ARCHIVE_PROMPT_LEG_MAX_S < 60 < source_sync.ARCHIVE_LEG_MAX_S
+
+
+def test_only_the_request_worker_pass_is_a_prompt_pass(setup: _Setup) -> None:
+    # A github turn of a prompt pass lists only the boards a sync interval old
+    # (`github_boards.step`), so a hint at every request gap does not list every board.
+    asyncio.run(source_sync.run_sync())
+    setup.ask()
+    setup.clock.advance(float(settings.knowledge_source_sync_request_gap_seconds))
+    _pass()
+    assert setup.turns.prompt == [False, True]
 
 
 def test_sync_now_is_not_held(setup: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -38,10 +38,12 @@ from server.core import (
     pg,
     pg_instances,
     pg_mirrors,
+    rmt_carry,
 )
 from server.core import ch as ch_core
 from server.core.cell_ch import Refusal, Refused
 from server.core.schema import pg_migrate
+from server.insights.domain import sql_surface_pg
 from server.router import app as router_app
 from server.router import directory
 from server.settings import settings
@@ -108,6 +110,8 @@ def cell_clickhouse_databases() -> Iterator[tuple[str, str]]:
     created: list[str] = []
     admin = ch_client_from_env(database="")
     error: BaseException | None = None
+    # Keep the previous store's watcher from acknowledging carries in the new one.
+    rmt_carry.reset_for_tests()
     try:
         for name in names:
             admin.command(f"CREATE DATABASE {name}")
@@ -134,6 +138,7 @@ def cell_clickhouse_databases() -> Iterator[tuple[str, str]]:
     except BaseException as caught:  # noqa: BLE001 — exact owned cleanup retains the first failure.
         error = caught
     finally:
+        rmt_carry.reset_for_tests()
         if admin is None:
             try:
                 admin = ch_client_from_env(database="")
@@ -361,6 +366,8 @@ async def _prepare(stores: dict[str, Any], network: _Network) -> None:
 
 
 def _args(**over: Any) -> argparse.Namespace:
+    # The suite server's SQL surface shares the ClickHouse, outside the cell's scratch databases.
+    suite_db = os.environ.get("LOOM_CH_DATABASE", "loom")
     fields: dict[str, Any] = {
         "cell": "first",
         "wait": 20,
@@ -368,7 +375,7 @@ def _args(**over: Any) -> argparse.Namespace:
         "dry_run": False,
         "ch_allow_user": [settings.ch_user or "default"],
         "ch_allow_user_directory": [],
-        "ch_allow_object": [],
+        "ch_allow_object": [f"{suite_db}.{name}" for name in sql_surface_pg.TABLES],
         "ch_allow_replica": [],
         "pg_allow_role": [],
         "router": ROUTER,

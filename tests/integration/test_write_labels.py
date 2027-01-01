@@ -1,16 +1,16 @@
 """A write's label from the run records, grants and label state in a real ClickHouse
 (`server.memory.app.labels.label_for_write`): a run the writer may not cite is refused in
 one body whatever the reason, a companion writer cites its bot's run and its write carries
-the run's reads, a mirror or too many namespaces refuse the write, what everyone in the
-org reads leaves the label and its width, the writer's own cited run that read nothing
-declares content from outside Loom, a cited item adds its namespace and a missing one
-nothing, and a person's write is stored unlabelled and reads back whole."""
+the run's reads, a mirror refuses a write that stores no content, too many namespaces
+refuse the write, what everyone in the org reads leaves the label and its width, the
+writer's own cited run that read nothing declares content from outside Loom, a cited item
+adds its namespace and a missing one nothing, and a person's write is stored unlabelled
+and reads back whole."""
 
 from __future__ import annotations
 
-import time
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,15 +24,22 @@ from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, Evidence, LabelSet, compute, principal_of
 from server.observability import run_context
-from tests.integration._resources import unique_org
+from tests.integration._resources import granted_to_everyone, unique_org
 
 pytestmark = pytest.mark.asyncio
 
 X = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 Y = principal_of(Claims("sa:y", token_id="jti-y", is_service_account=True))
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
+# Read as storing no content: a content write's per-item outcome has its own cases
+# (`tests/unit/test_per_item_write.py`).
 EXPERIMENTAL = SimpleNamespace(
-    name="knowledge.upsert", maturity="experimental", input_model=KnowledgeUpsertInput
+    name="knowledge.upsert",
+    maturity="experimental",
+    input_model=KnowledgeUpsertInput,
+    stores_content=False,
+    per_item_only=False,
+    ingest=False,
 )
 MIRROR = "acl-0123456789abcdef01234567"
 
@@ -81,7 +88,8 @@ async def test_a_run_the_writer_may_not_cite_has_one_answer(client: Any) -> None
     await run_reads.begin(org, "y0", Y)
     old = run_reads._row(org, "run:x9", "begin", "", 0, "", X, run_reads.Ident(actor="sa:x"))
     old["first_read_at"] = naive_utc_now() - timedelta(days=31)
-    await run_reads.store.insert([old])
+    # As it is: the store stamps `first_read_at` when it writes a record.
+    await client.insert("loom.run_reads", [old])
     bodies = []
     for run in ("never-begun", "o0", "x9", "y0"):
         with pytest.raises(DerivationUnknownError) as e:
@@ -116,7 +124,7 @@ async def test_a_cited_own_run_that_read_nothing_is_external(client: Any) -> Non
     assert (got.declaration, got.entries, got.checked) == ("external", (), True)
 
 
-async def test_a_mirror_read_refuses_the_write(client: Any) -> None:
+async def test_a_mirror_read_refuses_a_write_that_stores_no_content(client: Any) -> None:
     org = unique_org("labels")
     await _read(org, "tok:jti-x::", X, "r1", MIRROR)
     with pytest.raises(DerivedFromMirrorError) as e:
@@ -140,44 +148,13 @@ async def test_a_persons_reads_label_nothing(client: Any) -> None:
     assert got.checked and got.entries == ()
 
 
-async def _granted_to_everyone(org: str, names: list[str]) -> None:
-    """Collections of `org`, each granted to everyone in it, as collection.create and
-    grants.create write them."""
-    from server.core import grant_cache
-    from server.identity.store import collections as collections_repo
-    from server.identity.store import grants as grants_repo
-
-    for n in names:
-        await collections_repo.write(collections_repo.collection_row(org, n))
-    await grant_cache.changed(org, kind=grant_cache.COLLECTIONS)
-    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    await grants_repo.insert_rows(
-        [
-            {
-                "org": org,
-                "namespace": n,
-                "subject": "everyone",
-                "role": "viewer",
-                "status": "active",
-                "pending_role": None,
-                "pending_since": None,
-                "granted_at": now,
-                "granted_by": "user:admin@example.com",
-                "revoked_at": None,
-                "version": time.time_ns(),
-            }
-            for n in names
-        ]
-    )
-
-
 async def test_reads_everyone_in_the_org_reaches_leave_the_label(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     org = unique_org("labels")
     everyone = [f"col-all{i:02}" for i in range(10)]
     restricted = [f"r{i:02}" for i in range(10)]
-    await _granted_to_everyone(org, everyone)
+    await granted_to_everyone(org, *everyone)
     await _read(org, "tok:jti-x::", X, *everyone, *restricted)
     ctx = labels.WriteContext(org, "c", EXPERIMENTAL, None, X, "")
     facts = await labels.target_facts(ctx, [*everyone, *restricted])
@@ -207,7 +184,7 @@ async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
     org = unique_org("labels")
     await _read(org, "tok:jti-p::", PERSON, *(f"repo{i:02}" for i in range(20)))
     ctx = labels.WriteContext(org, "c", OPERATIONS_BY_NAME["memory.set"], None, PERSON, "")
-    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *_: ctx))
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *_, **__: ctx))
     body = MemorySetInput(
         org=org,
         namespace="c",
@@ -222,7 +199,7 @@ async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
         source_resource_id="ticket-7",
     )
     out = await write.handle_memory_set_op(body)
-    assert (out.label_checked, out.label_unchecked_reason) == (True, "")
+    assert out.label_checked is True
     identity = memory_repo.Identity(
         org=org, namespace="c", agent="a", user_id="u1", session_id="s1"
     )

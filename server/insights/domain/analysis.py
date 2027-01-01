@@ -1,7 +1,7 @@
 """The analysis boundary as data: the tables and columns `insights.query` may
 read, and the ClickHouse access entities that hold a statement to them.
 
-The boundary is the database user, never a parse of the statement. The user
+Loom builds scoped reports from the catalog. As a second check, the user
 `loom_analyst` gets column grants on the allowlist below and nothing else, a
 settings profile that pins `readonly`, the caps and the overflow modes, and on
 each physical allowlisted table a row policy that admits a row only when its `org`
@@ -12,7 +12,8 @@ with HMAC-SHA256 under a random key the first boot made and every replica
 reads (`loom.analysis_secrets`); the policy recomputes the HMAC inside
 ClickHouse, so a statement that sets other scope settings reads no rows.
 The profile forces `FINAL`, which ClickHouse applies before the row policy, so
-a statement sees one live row per key.
+a statement sees one live row per key. The caller's label condition is Loom's own:
+the report's statement reads it on a table whose rows carry labels (`Table.labels`).
 docs/architecture/assistant.md has the reasoning and the isolation proof.
 
 Pure: no I/O. `server.insights.store.analysis` runs the statements.
@@ -25,7 +26,7 @@ import hmac
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from server.core.event_source import event_source
 from server.core.naming import NAMESPACE_MAX_LEN, not_reserved_sql
@@ -37,7 +38,7 @@ from server.core.sql_literal import sql_string
 # entities only when its version is at least the stored one, so during a rolling
 # upgrade build N-1 never puts back its narrower grants or its event views over
 # N's (`needs_rewrite`).
-ENTITY_VERSION = 13
+ENTITY_VERSION = 16
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
@@ -146,6 +147,20 @@ class Column:
     comment: str
 
 
+# The label column a report's label condition reads on a table whose own rows carry the
+# label columns (`label_scope.namespaces_sql`): a read never reads a derived shadow, so it
+# needs the removals alone, never the label set.
+LABEL_COLUMN = "reach_removed"
+
+# How the caller's labels reach a table's rows (docs/architecture/labels.md): `head`, its
+# own rows carry the label columns (`label_scope.LABELLED_TABLES`) and a report reads them
+# under the caller's condition; `judged`, each row is judged by a head of another table,
+# which a report cannot test, so a caller whose labels leave out rows of the namespace is
+# refused it; '' for the request ledger, which keeps no payload of a request that touched a
+# labelled row and files no row under a derived shadow.
+type LabelRule = Literal["", "head", "judged"]
+
+
 @dataclass(frozen=True)
 class Table:
     name: str
@@ -155,7 +170,20 @@ class Table:
     columns: tuple[Column, ...]
     # The rows the policy admits beside the scope, after FINAL: a row a
     # deletion or an erasure tombstoned is gone, as on every read path.
-    live: str = "1"
+    removed_at: str = ""
+    labels: LabelRule = ""
+
+    @property
+    def live(self) -> str:
+        return f"{self.removed_at} IS NULL" if self.removed_at else "1"
+
+    @property
+    def grants(self) -> tuple[str, ...]:
+        # The report can test liveness and the label condition can read the removals, but
+        # neither column can be selected.
+        names = tuple(c.name for c in self.columns)
+        names = (*names, self.removed_at) if self.removed_at else names
+        return (*names, LABEL_COLUMN) if self.labels == "head" else names
 
 
 def _c(name: str, type_: str, comment: str) -> Column:
@@ -304,13 +332,14 @@ TABLES: tuple[Table, ...] = (
             _c("grounding", "LowCardinality(String)", "how the fact is grounded"),
             _c("value_len", "UInt32", "the value's length in characters (not the value)"),
         ),
-        live="tombstoned_at IS NULL",
+        removed_at="tombstoned_at",
+        labels="head",
     ),
     Table(
         "memory_record_conflicts",
         "one row per field two writes of a record disagreed on",
         "one row per (memory_key, field_name) conflict, its current version; resolved_at "
-        "NULL is open",
+        "NULL is open; refused to a caller whose labels leave out rows of the namespace",
         (
             *_IDENTITY,
             _c("schema_name", "LowCardinality(String)", "the record schema"),
@@ -322,12 +351,14 @@ TABLES: tuple[Table, ...] = (
             _c("resolved_at", "Nullable(DateTime)", "when it was resolved, NULL while open"),
             _c("version", "UInt64", "the row version"),
         ),
-        live="tombstoned_at IS NULL",
+        removed_at="tombstoned_at",
+        labels="judged",
     ),
     Table(
         "memory_usage_totals",
         "how often each memory was recalled and used",
-        "one row per memory_id with its summed counts",
+        "one row per memory_id with its summed counts; refused to a caller whose labels "
+        "leave out rows of the namespace",
         (
             *_IDENTITY,
             _c("memory_id", "UUID", "joins memory.memory_id"),
@@ -337,6 +368,7 @@ TABLES: tuple[Table, ...] = (
             _c("harm_count", "Int64", "answers it was reported to have hurt"),
             _c("last_recalled_at", "DateTime", "max over rows: the last recall"),
         ),
+        labels="judged",
     ),
     Table(
         "documents",
@@ -363,7 +395,8 @@ TABLES: tuple[Table, ...] = (
             _c("actor", "String", "the token subject that ingested it"),
             _c("source_class", "LowCardinality(String)", "first_party, external, imported, ..."),
         ),
-        live="superseded_at IS NULL",
+        removed_at="superseded_at",
+        labels="head",
     ),
     Table(
         ORDINARY_EVENTS_VIEW,
@@ -697,10 +730,7 @@ def entity_sql(
     )
     out += [f"REVOKE `{role}` FROM {user}" for role in sorted(roles)]
     out.extend(event_views_sql(db, names, key, event_columns))
-    out += [
-        f"GRANT SELECT({', '.join(c.name for c in t.columns)}) ON {db}.{t.name} TO {user}"
-        for t in TABLES
-    ]
+    out += [f"GRANT SELECT({', '.join(t.grants)}) ON {db}.{t.name} TO {user}" for t in TABLES]
     out.append(f"GRANT SELECT(id) ON {db}.{CANARY_TABLE} TO {user}")
     stamp = [
         *profile,
@@ -714,7 +744,7 @@ def entity_sql(
 
 def allowed_columns() -> set[tuple[str, str]]:
     """Every (table, column) the analyst may hold SELECT on."""
-    return {(t.name, c.name) for t in TABLES for c in t.columns} | {(CANARY_TABLE, "id")}
+    return {(t.name, c) for t in TABLES for c in t.grants} | {(CANARY_TABLE, "id")}
 
 
 @dataclass(frozen=True)
@@ -754,7 +784,7 @@ def structure_digest(event_columns: str) -> str:
     # Every other user's policy goes on each table the analyst has one on.
     parts = [f"others:{t}" for t in others_policy_tables()]
     parts += [f"refused:{name}" for name in REFUSED_TABLES]
-    parts += [f"{t.name}:{t.live}:{','.join(c.name for c in t.columns)}" for t in TABLES]
+    parts += [f"{t.name}:{t.live}:{','.join(t.grants)}" for t in TABLES]
     parts += [
         policy_filter(SettingNames("SQL_"), b"\0" * 32),
         CANARY_TABLE,
@@ -775,10 +805,7 @@ def _digest(db: str, profile: list[str], event_columns: str) -> str:
 
 
 def wrap_statement(sql: str, limit: int, *, ctes: Sequence[str] = ()) -> str:
-    """The caller's statement, less one trailing `;`, as a subquery, so only a
-    SELECT or WITH parses; the newline ends a trailing `--` comment before
-    the closing parenthesis. `ctes` go in a `WITH` before it, which the
-    subquery reads."""
+    """Bound a generated report, including the extra row that signals truncation."""
     body = sql.strip().removesuffix(";").rstrip()
     head = f"WITH {', '.join(ctes)}\n" if ctes else ""
     return f"{head}SELECT * FROM (\n{body}\n) LIMIT {int(limit) + 1}"

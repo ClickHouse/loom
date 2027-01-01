@@ -271,7 +271,8 @@ async def any_deactivated(emails: list[str], *, org: str) -> bool:
                     )
                 found = row is not None
         except Exception as e:  # a read that failed or ran out of time: retryable
-            raise login.SignInUnavailable from e
+            why = f"the deactivation read failed ({type(e).__name__})"
+            raise login.SignInUnavailable(why) from e
         if found:
             return True
     return False
@@ -325,6 +326,24 @@ async def addresses_held(org: str, addresses: Sequence[str]) -> set[str]:
             params={"wanted": wanted, "ids": ids},
         )
     return {str(r["address"]) for r in rows}
+
+
+async def inactive(org: str, limit: int) -> list[tuple[str, datetime]]:
+    """The users SCIM has deactivated for `org`, deleted ones included, each email with
+    the time its row last changed (aware UTC), which a deactivation does, and a repeated
+    deactivation or a later change of the user does again: the most recently changed first,
+    at most `limit`. The cell's users count in every org, and under the Postgres authority
+    `org`'s own users count in it too (`revocation.scim_org`), so every org
+    `revocation.scim_org` maps to one value has the same answer. Raises when the users
+    cannot be read."""
+    if pg.enabled():
+        return await pg_scim.inactive(revocation.scim_org(org), limit)
+    rows = await get_client().query_all(
+        f"SELECT email, updated_at FROM {TABLE} FINAL WHERE active = 0 AND email != '' "
+        "ORDER BY updated_at DESC, id LIMIT {limit:UInt32}",
+        params={"limit": limit},
+    )
+    return [(str(r["email"]), as_aware_utc(r["updated_at"])) for r in rows]
 
 
 async def create(
@@ -450,9 +469,11 @@ def is_primary(value: Any) -> bool:
 
 
 async def delete(uid: str, *, org: str = "") -> bool:
-    """A SCIM DELETE of `org`'s user `uid` ('' the cell's): the user is deactivated and
-    answers 404 from now on, then its `emails` list is cleared. A retry of one whose token
-    step or clearing failed finishes it, and still answers 404."""
+    """A SCIM DELETE of `org`'s user `uid` ('' the cell's): the user is deactivated, every
+    grant of the accounts the email reaches is revoked (`_revoke_grants`), and the user
+    answers 404 from now on, then its `emails` list is cleared. Nothing is erased or
+    released, and no org admin row is touched. A retry of one whose token step, grant step
+    or clearing failed finishes it, and still answers 404."""
     cleanup_row: dict[str, Any] | None = None
     try:
         async with _held(_user_lease(uid)):
@@ -470,6 +491,7 @@ async def delete(uid: str, *, org: str = "") -> bool:
             await _repair_failed_connections(cleanup_row, erase_owner=True)
         raise
     await _revoke_tokens(row, previous_subjects=previous_subjects)
+    await _revoke_grants(row)
     await _clear_entries(uid, org)
     return not deleted
 
@@ -483,6 +505,19 @@ async def _clear_entries(uid: str, org: str) -> None:
         # A create since brought the user back: its entries are a live user's.
         if row is not None and row["deleted"] and emails_of(row):
             await _write({**row, "emails": "[]"})
+
+
+async def _revoke_grants(row: dict[str, Any]) -> None:
+    """Revoke every grant of each subject the user's email reaches, in each org it reaches
+    it in (an org's own user: in that org alone), under each spelling a verified email or
+    alias ties to it, in any case. A deactivation keeps them, so a reactivation finds the
+    person as they were; a delete ends the access for good, and a re-created user is granted
+    again."""
+    from server.auth.account_lifecycle import revoke_grants
+
+    for subject, orgs in sorted((await _subjects(row["email"], _org(row))).items()):
+        for each in sorted(orgs):
+            await revoke_grants(each, subject, by=_BY)
 
 
 async def _refuse_taken(user_name: str, uid: str, org: str) -> None:

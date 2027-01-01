@@ -15,6 +15,7 @@ from httpx import ASGITransport, AsyncClient
 
 from server.tasks.api.models_task import SEQ_MAX
 from server.tasks.app import watch_routes as w
+from server.tasks.store.rows import EventPage
 
 
 def _row(seq: int, event: str = "created") -> dict[str, Any]:
@@ -45,6 +46,11 @@ class FakeClock:
         return self.t
 
 
+def _page(rows: list[dict[str, Any]], since: int) -> EventPage:
+    """A page that read to its last row."""
+    return EventPage(rows, int(rows[-1]["seq"]) if rows else since)  # type: ignore[arg-type]
+
+
 async def _collect(gen) -> list[str]:
     return [frame async for frame in gen]
 
@@ -66,9 +72,9 @@ async def test_stream_replays_after_the_cursor_then_waits_and_ends_at_the_bound(
     waited: list[tuple[str, float]] = []
     batches = [[_row(5), _row(7)], [], [_row(9)], []]
 
-    async def read(since: int) -> list[dict[str, Any]]:
+    async def read(since: int) -> EventPage:
         reads.append(since)
-        return batches.pop(0) if batches else []
+        return _page(batches.pop(0) if batches else [], since)
 
     async def wait(key: str, seconds: float) -> float:
         waited.append((key, seconds))
@@ -97,11 +103,77 @@ async def test_stream_replays_after_the_cursor_then_waits_and_ends_at_the_bound(
 
 
 @pytest.mark.asyncio
+async def test_a_wake_reads_on_past_the_events_its_reader_is_not_served() -> None:
+    # The first read served seq 5 and read on to 8 past events it dropped: the next read
+    # starts at 8, not at 5, so a wake on the inbox never reads them again.
+    clock = FakeClock()
+    reads: list[int] = []
+    pages = [EventPage([_row(5)], 8), EventPage([], 8)]  # type: ignore[list-item]
+
+    async def read(since: int) -> EventPage:
+        reads.append(since)
+        return pages.pop(0) if pages else _page([], since)
+
+    async def wait(key: str, seconds: float) -> float:
+        clock.t += seconds
+        return seconds
+
+    frames = await _collect(
+        w.event_stream(
+            key="inbox:acme:bot",
+            since_seq=4,
+            heartbeat_seconds=15,
+            max_seconds=5,
+            read=read,
+            wait=wait,
+            clock=clock,
+        )
+    )
+    assert reads[:3] == [4, 8, 8]
+    # A reconnect resumes at 8 too: an id with no data moves the client's Last-Event-ID.
+    assert frames[1].startswith("id: 5\ndata: ") and frames[2] == "id: 8\n\n"
+
+
+@pytest.mark.asyncio
+async def test_a_read_past_only_unserved_events_reads_on_without_waiting() -> None:
+    # Two reads stopped at their pages past events the reader is not served (to 14, then
+    # 24); the stream reads on at once and frames seq 25, waiting only once caught up.
+    clock = FakeClock()
+    reads: list[int] = []
+    waits: list[int] = []
+    pages = [EventPage([], 14), EventPage([], 24), _page([_row(25)], 24)]
+
+    async def read(since: int) -> EventPage:
+        reads.append(since)
+        return pages.pop(0) if pages else _page([], since)
+
+    async def wait(key: str, seconds: float) -> float:
+        waits.append(reads[-1])
+        clock.t += seconds
+        return seconds
+
+    frames = await _collect(
+        w.event_stream(
+            key="inbox:acme:bot",
+            since_seq=4,
+            heartbeat_seconds=15,
+            max_seconds=5,
+            read=read,
+            wait=wait,
+            clock=clock,
+        )
+    )
+    assert reads[:4] == [4, 14, 24, 25]
+    assert waits[0] == 25 and frames[1:3] == ["id: 14\n\n", "id: 24\n\n"]
+    assert frames[3].startswith("id: 25\ndata: ")
+
+
+@pytest.mark.asyncio
 async def test_stream_sends_a_keepalive_comment_on_the_heartbeat() -> None:
     clock = FakeClock()
 
-    async def read(since: int) -> list[dict[str, Any]]:
-        return []
+    async def read(since: int) -> EventPage:
+        return _page([], since)
 
     async def wait(key: str, seconds: float) -> float:
         clock.t += seconds
@@ -129,10 +201,10 @@ async def test_a_stream_that_keeps_receiving_rows_still_ends_at_the_bound() -> N
     clock = FakeClock()
     seq = [0]
 
-    async def read(since: int) -> list[dict[str, Any]]:
+    async def read(since: int) -> EventPage:
         clock.t += 1.0
         seq[0] += 1
-        return [_row(seq[0])]
+        return _page([_row(seq[0])], since)
 
     async def wait(key: str, seconds: float) -> float:
         raise AssertionError("a busy stream never waits")
@@ -199,10 +271,10 @@ async def test_route_streams_with_no_buffering_headers_and_a_404_for_a_missing_i
 
     calls: list[int] = []
 
-    async def events_since(org: str, **kw: Any) -> list[dict[str, Any]]:
+    async def events_since(org: str, **kw: Any) -> EventPage:
         calls.append(kw["since_seq"])
         assert kw["inbox"] == "bot" and kw["from_subject"] is None
-        return [_row(11)] if len(calls) == 1 else []
+        return _page([_row(11)] if len(calls) == 1 else [], kw["since_seq"])
 
     monkeypatch.setattr(repo, "fetch_inbox_row", fetch_inbox)
     monkeypatch.setattr(repo, "events_since", events_since)
@@ -272,8 +344,8 @@ async def test_a_present_bearer_is_honoured_even_when_auth_is_off(
             return True
         return eve_reads_ns and not write  # eve is a writer elsewhere, at most a reader here
 
-    async def events_since(org: str, **kw: Any) -> list[dict[str, Any]]:
-        return []
+    async def events_since(org: str, **kw: Any) -> EventPage:
+        return _page([], kw["since_seq"])
 
     monkeypatch.setattr(repo, "fetch_inbox_row", fetch_inbox)
     monkeypatch.setattr(repo, "events_since", events_since)
@@ -311,3 +383,42 @@ async def test_a_present_bearer_is_honoured_even_when_auth_is_off(
         ) as r:
             assert r.status_code == 200
             await r.aclose()
+
+
+@pytest.mark.asyncio
+async def test_each_read_of_a_stream_checks_the_items_lists_anew(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stream lasts up to `MAX_MAX_SECONDS`: each cursor read starts a new item memo, so
+    a reader taken off an item's list is not served its line's events on what an earlier
+    read found."""
+    from server.auth import namespace_labels
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+    from server.tasks.store import repo as repo
+
+    principal = AuthInfo(
+        subject="ana",
+        org="acme",
+        namespaces=("ns",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+    monkeypatch.setattr(w, "_bearer_auth", AsyncMock(return_value=principal))
+    monkeypatch.setattr(w, "_resolve_key", AsyncMock(return_value=("inbox:acme:bot", "bot", None)))
+    memos: list[Any] = []
+
+    async def events_since(org: str, **kw: Any) -> EventPage:
+        memos.append(namespace_labels.items_memo.get())
+        return _page([_row(10 + len(memos))] if len(memos) < 3 else [], kw["since_seq"])
+
+    monkeypatch.setattr(repo, "events_since", events_since)
+    app = FastAPI()
+    w.attach(app)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        params = {"org": "acme", "inbox": "bot", "max_seconds": 1}
+        async with c.stream("GET", "/v1/task/watch", params=params) as r:
+            assert r.status_code == 200
+            await r.aread()
+    assert len(memos) >= 3 and None not in memos
+    assert len({id(m) for m in memos}) == len(memos)

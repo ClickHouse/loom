@@ -14,11 +14,11 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, spelled
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store import steps_held
-from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
+    count_deadline,
     delete_scoped,
     doc_filter_sql,
     ns_list_predicate,
@@ -28,8 +28,8 @@ from server.erasure.store.predicates import NS_EQ
 
 TABLE = "loom.discussion_turns"
 # `uids`: the user's spellings, lower-cased (`folded_spellings`); `user_id` keeps the case
-# the token gave it
-_USER_IN = "lowerUTF8(user_id) IN {uids:Array(String)}"
+# the token gave it, so both are folded with lowerUTF8 (`ch_params.spelled`)
+_USER_IN = spelled("user_id", "uids")
 _BEFORE = "version < toUnixTimestamp64Nano({cut:DateTime64(3)})"
 _KEY = ("namespace", "source_uri", "revision")  # the ORDER BY after `org`
 _KEYS_WHERE = (
@@ -119,7 +119,7 @@ async def count_before(
     params |= {"org": org, "cut": verified_at}
     # The maps a legal hold keeps are not the erasure's to have deleted.
     await steps_held.bind_held(params, org, scope_type, scope, ch=ch)
-    with _count_deadline(scope_type):
+    with count_deadline(scope_type):
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM {TABLE}"
             f" WHERE org = {{org:String}} AND {where} AND {_BEFORE}"

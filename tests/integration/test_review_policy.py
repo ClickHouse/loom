@@ -40,6 +40,7 @@ from server.auth.jwt import mint_token
 from server.core import pg, pg_registry
 from server.core.ch import current_query_tag, get_client, set_query_tag
 from server.core.errors import AuthInsufficientError, OverloadedError
+from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_bulk import MemoryBulkSetInput, MemorySetFromMessagesInput
 from server.memory.api.models_crud import MemoryDeleteInput, MemoryRestoreInput, MemorySetInput
@@ -58,6 +59,7 @@ from tests.integration._extraction_claims import claim_org
 from tests.integration._memory import retire_reversibly
 from tests.integration._resources import past_rate_limit, past_rate_limit_sync, unique_org
 from tests.integration._spawn import loom_server
+from tests.integration._stored_memory import clickhouse_column
 from tests.integration.test_memory_code_links import (  # noqa: F401 — `env`: a fixture
     env,
 )
@@ -88,7 +90,7 @@ class _Space:
 
     def __init__(self, mint: Callable[..., str], main: str, strict: str) -> None:
         self.org = unique_org("review-policy")
-        self.main, self.strict = main, strict
+        self.main, self.strict, self.mint = main, strict, mint
         self.http = httpx.Client(timeout=120)
         self.tokens = {
             "alice": mint(org=self.org, roles=["admin"], subject=ALICE, is_service_account=False),
@@ -98,6 +100,19 @@ class _Space:
                 org=self.org, roles=["org_admin"], subject="owner", is_service_account=False
             ),
         }
+
+    def fixture_bot(self, namespace: str) -> str:
+        """A writer of new examples whose reads stay in one namespace."""
+        name = f"fixture-{namespace}"
+        if name not in self.tokens:
+            self.tokens[name] = self.mint(
+                org=self.org,
+                namespaces=[namespace],
+                roles=["admin"],
+                subject=name,
+                is_service_account=True,
+            )
+        return name
 
     def post(
         self, op: str, body: dict[str, Any], who: str | None, *, base: str | None = None
@@ -130,6 +145,9 @@ class _Space:
         return str(self.call("namespace.get", {}, "alice", base=base)["review_policy"])
 
     def set(self, key: str, value: Any, who: str, **more: Any) -> httpx.Response:
+        # The examples are new text written outside Loom.
+        if who == "bot":
+            more.setdefault("labels", [])
         return self.post(
             "memory.set", {"agent": AGENT, "memory_key": key, "value": value, **more}, who
         )
@@ -176,7 +194,8 @@ class _Space:
         """A private-scope write by the service account lands, so a later "nothing was
         stored" is read after a write through the same path was stored."""
         stamp = f"a private note {uuid.uuid4().hex}"
-        assert self.set("notes/private", stamp, "bot", user_id="u1").status_code == 200
+        probe = self.fixture_bot(NS)
+        assert self.set("notes/private", stamp, probe, user_id="u1", labels=[]).status_code == 200
         self.serves("notes/private", stamp, user_id="u1")
 
 
@@ -258,7 +277,7 @@ def test_a_service_accounts_new_shared_content_is_refused_and_nothing_is_stored(
         )
     )
     # A pin is a `memory.set`: over a fact it answers what the set answers.
-    pin = {"agent": AGENT, "memory_key": "facts/owned", "value": "pinned by a bot"}
+    pin = {"agent": AGENT, "memory_key": "facts/owned", "value": "pinned by a bot", "labels": []}
     _over_fact(space.post("memory.pin", pin, "bot"))
 
     space.landed()
@@ -280,14 +299,15 @@ def test_a_persons_write_and_a_private_scope_write_are_stored_as_before(space: _
     # A pin and a new expiry by the service account each write a version that serves the
     # same content.
     same = {"agent": AGENT, "memory_key": "facts/owned"}
-    pinned = space.post("memory.pin", {**same, "value": "revised by a person"}, "bot")
+    pin = {**same, "labels": []}
+    pinned = space.post("memory.pin", {**pin, "value": "revised by a person"}, "bot")
     assert pinned.status_code == 200, pinned.text
     wait_until(lambda: space.get("facts/owned")["pinned"] is True, description="the pin")
     touched = space.post("memory.touch", {**same, "ttl_seconds": 86400}, "bot")
     assert touched.status_code == 200, touched.text
     assert space.get("facts/owned")["value"] == "revised by a person"
     # A pin that brings another value is new content over a fact.
-    _over_fact(space.post("memory.pin", {**same, "value": "pinned by a bot"}, "bot"))
+    _over_fact(space.post("memory.pin", {**pin, "value": "pinned by a bot"}, "bot"))
 
 
 def test_a_rewrite_of_a_row_stored_with_date_inference_on_keeps_the_served_content(
@@ -323,6 +343,33 @@ def test_a_rewrite_of_a_row_stored_with_date_inference_on_keeps_the_served_conte
         parameters={"org": space.org, "ns": NS},
     ).result_rows
     assert [json.loads(row[0]) for row in shared] == [written]
+
+
+def test_a_restored_json_fact_said_again_is_no_new_content(space: _Space, ch_client: Any) -> None:
+    """Fails when the commit under Postgres reads a restored fact from the JSON column its
+    snapshot holds: the column renders a whole float as an integer and drops a null member,
+    so a service account that says the fact's own text again is refused as one that brings
+    another."""
+    if space.http.get(f"{space.main}/v1/health").json().get("storage_authority") != "postgres":
+        pytest.skip("ClickHouse serves an object as its JSON column renders it")
+    written = {"limit": 2.0, "note": None, "claim": "written by a person"}
+    assert space.set("facts/limit", written, "alice").status_code == 200
+    snapshot = space.call("namespace.snapshot", {}, "alice")
+    [memory] = snapshot["memories"]
+    memory["value_json"] = clickhouse_column(ch_client, memory["value"])
+    assert json.loads(memory["value_json"]) == {"limit": 2, "claim": "written by a person"}
+    space.call("namespace.restore", {"target_namespace": NS, "payload": snapshot}, "alice")
+    served = space.serves("facts/limit", written)
+    assert served["version"] > memory["version"], served
+
+    space.turn("independent")
+    again = space.set("facts/limit", written, "bot", labels=[])
+    assert again.status_code == 200, again.text
+    got = space.get("facts/limit")
+    assert (got["status"], got["value"]) == ("active", written)
+    assert got["content_sha256"] == served["content_sha256"] == sha256_value(written)
+    # Another text is still a proposal's.
+    _over_fact(space.set("facts/limit", {**written, "limit": 3.0}, "bot", labels=[]))
 
 
 def test_after_one_process_turns_the_policy_on_the_next_write_through_another_is_not_served(
@@ -543,8 +590,9 @@ def test_an_instance_import_restores_served_rows_into_a_namespace_with_the_rule_
         # Shared rows the source serves: in a namespace whose rule is then turned on,
         # which the import creates, and in one the target's own `team` takes in.
         there = {"namespace": "reviewed"}
+        author = source.fixture_bot("reviewed")
         assert source.register(**there).status_code == 200
-        assert source.set("facts/restored", restored, "bot", **there).status_code == 200
+        assert source.set("facts/restored", restored, author, labels=[], **there).status_code == 200
         assert source.register(**there, review_policy="independent").status_code == 200
         assert source.register().status_code == 200
         assert source.set("facts/merged", merged, "bot").status_code == 200
@@ -576,7 +624,8 @@ def test_an_instance_import_restores_served_rows_into_a_namespace_with_the_rule_
         assert (landed["actor"], landed["source_class"]) == ("process:cli:instance", "imported")
         rule = space.call("namespace.get", {"namespace": namespace}, "alice")["review_policy"]
         assert rule == "independent", namespace
-        _proposed(space.set("facts/new", "from a bot", "bot", namespace=namespace))
+        who = space.fixture_bot(namespace)
+        _proposed(space.set("facts/new", "from a bot", who, namespace=namespace, labels=[]))
         space.unserved("facts/new", namespace=namespace)
 
 
@@ -1273,6 +1322,9 @@ def _entries(*pairs: tuple[str, str]) -> list[dict[str, Any]]:
 
 
 def _bulk(space: _Space, entries: list[dict[str, Any]], who: str, **more: Any) -> dict[str, Any]:
+    # The bot's examples are new text written outside Loom.
+    if who == "bot":
+        entries = [{"labels": [], **entry} for entry in entries]
     return space.call("memory.bulk_set", {"agent": AGENT, "entries": entries, **more}, who)
 
 
@@ -1750,31 +1802,10 @@ async def _queue_states(org: str) -> list[str]:
     return sorted(str(r["status"]) for r in rows)
 
 
-NOTE = re.compile(r"Note (\w+) reads ([^.]+)\.")
 SAID = "Note freeze_day reads deploys freeze on Friday afternoons. " + (
     "Note release_branch reads releases ship from the main branch."
 )
 HELD_KEY, NEW_KEY = "freeze_day", "release_branch"
-
-
-@pytest.fixture
-def notes(require_fake_llm: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fake model of this process answers one fact for each `Note <key> reads
-    <text>.` of the messages it is asked about, under that key. Its stock answer keys a
-    fact by the first words of a sentence of the prompt, the prompt's header included,
-    so no test could name the key a fact lands under."""
-    from server.llm import fake
-
-    def _facts(user: str, *, agent_rules: bool = False) -> dict[str, Any]:
-        current = user.rpartition("current_messages (extract from these):")[2]
-        return {
-            "facts": [
-                {"key": m[1], "value": m[0], "source_message_indices": [0]}
-                for m in NOTE.finditer(current)
-            ]
-        }
-
-    monkeypatch.setattr(fake, "_extract_facts_from_user_prompt", _facts)
 
 
 def _say(space: _Space, who: str, text: str = SAID, **more: Any) -> dict[str, Any]:
@@ -1892,7 +1923,9 @@ def test_an_import_by_a_service_account_stores_proposals(space: _Space) -> None:
     assert [p["memory_key"] for p in listed["proposals"]] == [import_key(new)]
 
 
-def _copies(space: _Space, agent: str, **more: Any) -> dict[str, tuple[str, int]]:
+def _copies(
+    space: _Space, agent: str, *, reader: str = "alice", **more: Any
+) -> dict[str, tuple[str, int]]:
     """(status, version) of each row `agent` holds in the namespace, pending proposals
     included, once the listing answers: under the Postgres authority, once the commits
     before it reached ClickHouse. A `loom export` or `loom import` lists the same way and
@@ -1900,7 +1933,7 @@ def _copies(space: _Space, agent: str, **more: Any) -> dict[str, tuple[str, int]
 
     def _listed() -> dict[str, Any] | None:
         asked = {"agent": agent, "include_proposed": True, "fields": ["status", "version"]}
-        r = space.post("memory.list", {**asked, **more}, "alice")
+        r = space.post("memory.list", {**asked, **more}, reader)
         if r.status_code == 503 and r.json()["detail"]["code"] == "PROJECTION_BEHIND":
             return None
         assert r.status_code == 200, f"memory.list: {r.status_code} {r.text[:400]}"
@@ -1931,19 +1964,30 @@ def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_t
         "fact/b4": "Release notes are written by the release owner.",
     }
 
+    source_author = space.fixture_bot(source["namespace"])
+
     def at_source(op: str, key: str, **more: Any) -> None:
-        r = space.post(op, {**source, "memory_key": key, **more}, "bot")
+        r = space.post(op, {**source, "memory_key": key, **more}, source_author)
         assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
 
     for key, value in facts.items():
-        at_source("memory.set", key, memory_type="semantic", value=value)
+        at_source("memory.set", key, memory_type="semantic", value=value, labels=[])
     space.turn("independent")
     bot = space.tokens["bot"]
 
     def export(run: int) -> str:
-        _copies(space, source["agent"], namespace=source["namespace"])
+        # The exporter prepares an external bundle of the test's own examples.
+        # A bot that read a different namespace cannot propose those reads here.
+        _copies(space, source["agent"], namespace=source["namespace"], reader=source_author)
         out = ["--org", space.org, "--namespace", source["namespace"], "--no-evidence"]
-        _loom(space.main, bot, "export", *out, "--out", str(tmp_path / str(run)))
+        _loom(
+            space.main,
+            space.tokens[source_author],
+            "export",
+            *out,
+            "--out",
+            str(tmp_path / str(run)),
+        )
         return str(tmp_path / str(run))
 
     to = ["--org", space.org, "--namespace", NS, "--agent", "okf-sync", "--no-evidence"]
@@ -1983,7 +2027,7 @@ def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_t
     assert sorted(p["memory_key"] for p in listed["proposals"]) == sorted(left)
 
     changed = "Release notes are written by the release owner and read by support."
-    at_source("memory.set", "fact/b4", memory_type="semantic", value=changed)
+    at_source("memory.set", "fact/b4", memory_type="semantic", value=changed, labels=[])
     bundle = export(3)
     third = imp(bundle)
     assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in third
@@ -2048,7 +2092,7 @@ def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_t
 
     # The review judged that content: a changed concept is a new review of new content.
     edited = "Release notes are written by the release owner, then read by support."
-    at_source("memory.set", "fact/b4", memory_type="semantic", value=edited)
+    at_source("memory.set", "fact/b4", memory_type="semantic", value=edited, labels=[])
     fifth = imp(export(4))
     assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in fifth
     assert waiting(fifth) == ["fact/b4"] and "rejected at the target" not in fifth
@@ -2056,7 +2100,7 @@ def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_t
 
     # The rule does not cover a person, whose plain write over a proposal the target refuses.
     revised = "Release notes are written by the release owner, then checked by support."
-    at_source("memory.set", "fact/b4", memory_type="semantic", value=revised)
+    at_source("memory.set", "fact/b4", memory_type="semantic", value=revised, labels=[])
     to_person = ["import", export(5), *to]
     by_person = _loom(space.main, space.tokens["alice"], *to_person)
     assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in by_person
@@ -2071,7 +2115,7 @@ def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_t
     assert refused.status_code == 403, f"{refused.status_code} {refused.text[:400]}"
     assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT", refused.text[:400]
     assert by_key() == stands
-    at_source("memory.set", "fact/b4", memory_type="semantic", value=final)
+    at_source("memory.set", "fact/b4", memory_type="semantic", value=final, labels=[])
     over_rejected = _loom(space.main, space.tokens["alice"], "import", export(6), *to)
     assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in over_rejected
     assert waiting(over_rejected) == ["fact/b4"]
@@ -2311,7 +2355,7 @@ async def _apply_everywhere(space: _Space, ch: Any, owned: dict[str, Any]) -> No
     """The service account's memory kept for one session, stored as a proposal under the
     rule, applied everywhere: the version that drops the scope would serve its text, and
     the commit refuses it as it refuses any writer who would serve a pending proposal."""
-    scoped = {**NEW, "value": MARK, "tags": ["scope:session", "lineage:sess-review"]}
+    scoped = {**NEW, "value": MARK, "labels": [], "tags": ["scope:session", "lineage:sess-review"]}
     kept = _proposed(_bot(space, "memory.set", scoped))
     applied = _bot(space, "memory.apply_everywhere", {"memory_id": kept["memory_id"]})
     assert applied.status_code == 403, applied.text[:400]
@@ -2360,24 +2404,33 @@ async def _restore(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
 def _elsewhere(space: _Space) -> dict[str, Any]:
     """A row the service account wrote and is served in a namespace with no rule."""
     there = {"namespace": ELSEWHERE, "agent": AGENT, "memory_key": "notes/elsewhere"}
-    assert _bot(space, "memory.set", {**there, "value": MARK}).status_code == 200
+    author = space.fixture_bot(ELSEWHERE)
+    assert (
+        _bot(space, "memory.set", {**there, "value": MARK, "labels": []}, author).status_code == 200
+    )
     return wait_until(
-        lambda: (got := space.call("memory.get", there, "bot"))["found"] and got,
+        lambda: (got := space.call("memory.get", there, author))["found"] and got,
         max_wait=15,
         description="the row written elsewhere",
     )
 
 
+def _held(r: httpx.Response) -> None:
+    assert r.status_code == 403, f"{r.status_code} {r.text[:400]}"
+    assert r.json()["detail"]["reason"] == "review_required", r.text[:400]
+
+
 async def _copy(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     await asyncio.to_thread(_elsewhere, space)
     source = {"from_org": space.org, "from_namespace": ELSEWHERE, "to_namespace": NS}
-    _bot(space, "memory.copy_to", {**source, "memory_key": "notes/elsewhere"})
+    # Stored apart, under the label of the namespace it is copied from.
+    _held(_bot(space, "memory.copy_to", {**source, "memory_key": "notes/elsewhere"}))
 
 
 async def _cross_promote(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     row = await asyncio.to_thread(_elsewhere, space)
     source = {"from_org": space.org, "from_namespace": ELSEWHERE, "to_namespace": NS}
-    _bot(space, "memory.cross_promote", {**source, "from_memory_id": row["memory_id"]})
+    _held(_bot(space, "memory.cross_promote", {**source, "from_memory_id": row["memory_id"]}))
 
 
 TRAIN = (
@@ -2451,9 +2504,11 @@ async def _apply_merge(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     preview: the summary is text no person accepted. The preview's hash is keyed, so
     the summary cannot carry `MARK`; the answer and the members are read instead."""
     freeze = [f"facts/freeze-{n}" for n in range(2)]
-    for n, key in enumerate(freeze):
-        text = f"Deploys freeze on Friday afternoons, note {n}"
-        assert space.set(key, text, "alice", wait_for_verdict=True).status_code == 200
+    # Near each other, and neither contradicts the other: a conflicted fact is not merged.
+    for key, where in zip(freeze, ("the payments service", "every regional gateway"), strict=True):
+        text = f"Deploys freeze on Friday afternoons in {where}"
+        said = {"entities": ["deploy freeze"], "wait_for_verdict": True}
+        assert space.set(key, text, "alice", **said).status_code == 200
         await asyncio.to_thread(space.serves, key, text)
     merge = {"agent": AGENT, "min_age_seconds": 0, "similarity_threshold": 0.5}
 
@@ -2505,6 +2560,15 @@ async def _run(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     _bot(space, "run.complete", {**done, "reflection": {"what_worked": [MARK]}})
 
 
+async def _graded_run(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    begun = _bot(space, "run.begin", {"agent": AGENT, "goal": "ship the release"})
+    assert begun.status_code == 200, begun.text[:400]
+    run_id = begun.json()["run_id"]
+    _bot(space, "run.complete", {"run_id": run_id, "status": "completed"})
+    graded = _bot(space, "run.grade", {"run_id": run_id, "grade": "pass", "reason": MARK})
+    assert graded.status_code == 200, graded.text[:400]
+
+
 async def _question_answer(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     """The service account answers its own run's question in its words, which records
     them as a decision."""
@@ -2530,8 +2594,8 @@ async def _offers(space: _Space, ch: Any) -> dict[str, str]:
     by `apply_to`. Not through a capture: the second session's capture names the memory the
     fake model stored of the first session's correction, which gives it another group."""
     from server.core.datetimes import naive_utc_now
+    from server.core.principals import actor_for
     from server.memory.domain import user_corrections as uc
-    from server.memory.domain.trust import actor_for
     from server.memory.store import user_corrections as corrections_repo
 
     bot = actor_for(BOT, is_service_account=True)
@@ -2582,7 +2646,7 @@ async def _accept_offers(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
 
 async def _promote(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     mine = {"agent": AGENT, "user_id": "u1", "memory_key": "notes/mine"}
-    assert _bot(space, "memory.set", {**mine, "value": MARK}).status_code == 200
+    assert _bot(space, "memory.set", {**mine, "value": MARK, "labels": []}).status_code == 200
     await asyncio.to_thread(space.serves, "notes/mine", MARK, user_id="u1")
     for body in (mine, {**mine, "target_key": "facts/promoted"}, OWNED):
         _review_required(_bot(space, "memory.promote", body))
@@ -2657,8 +2721,8 @@ async def _snapshot_restore(space: _Space, ch: Any, owned: dict[str, Any]) -> No
 
 CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
     # ---- through memory.set
-    "memory.set": [{**OWNED, "value": MARK}, {**NEW, "value": MARK}],
-    "memory.pin": [{**OWNED, "value": MARK}, {**NEW, "value": MARK}],
+    "memory.set": [{**OWNED, "value": MARK, "labels": []}, {**NEW, "value": MARK, "labels": []}],
+    "memory.pin": [{**OWNED, "value": MARK, "labels": []}, {**NEW, "value": MARK, "labels": []}],
     "memory.import_curated": [{"content": f"# Runbook\n\n## Deploys\n\n{MARK}\n"}],
     "decision.record": [
         {
@@ -2681,6 +2745,7 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
     "profile.append": [{"agent": AGENT, "label": "persona", "addition": MARK}],
     "profile.replace": _replace_in_profile,
     "run.complete": _run,
+    "run.grade": _graded_run,
     "question.answer": _question_answer,
     "memory.user_corrections.accept": _accept_offers,
     # ---- through the bulk write
@@ -2688,8 +2753,8 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
         {
             "agent": AGENT,
             "entries": [
-                {"memory_key": "facts/owned", "value": MARK},
-                {"memory_key": "facts/new", "value": MARK},
+                {"memory_key": "facts/owned", "value": MARK, "labels": []},
+                {"memory_key": "facts/new", "value": MARK, "labels": []},
             ],
         }
     ],
@@ -2752,7 +2817,16 @@ async def test_no_route_serves_a_non_persons_new_shared_content(
     call = CALLS[op]
     if isinstance(call, list):
         for body in call:
-            _bot(space, op, body)
+            reply = _bot(space, op, body)
+            if op in ("memory.set", "memory.pin"):
+                if body["memory_key"] == OWNED["memory_key"]:
+                    _over_fact(reply)
+                else:
+                    _proposed(reply)
+            elif op == "memory.bulk_set":
+                assert reply.status_code == 200, reply.text[:400]
+                assert reply.json()["proposed"] == [NEW["memory_key"]]
+                assert reply.json()["skipped_review_required"] == [OWNED["memory_key"]]
     else:
         await call(space, connected, owned)
     assert await asyncio.to_thread(_marks_served, space, ch_client) == []

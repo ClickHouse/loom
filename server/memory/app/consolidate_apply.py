@@ -39,6 +39,7 @@ from server.memory.app.drops import record_drop
 from server.memory.domain import merge_guard, prompt_fence
 from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.delete_marks import trace_body
+from server.memory.store import write_fence
 
 log = logging.getLogger(__name__)
 
@@ -261,9 +262,8 @@ async def _write(
         ch,
         input,
         cluster,
-        canonical_key=canonical_key,
+        summary=memory_repo._hydrate(canonical_row),
         now_naive=now,
-        namespace=canonical_row["namespace"],
     )
     await _record(
         ch,
@@ -325,6 +325,29 @@ async def _finish(
         return _answer(sent, SKIPPED, CHANGED)
     if not left:
         return _answer(sent, ALREADY_APPLIED, canonical_key=canonical_key)
+    # The earlier write may have stopped after saving its summary. Do
+    # not retire sources behind a summary that has since entered review.
+    if summary.status != "active" or summary.requires_review or summary.redacted_at is not None:
+        return _answer(sent, SKIPPED, CHANGED)
+    # A different repository can produce the same summary key and text.
+    stored = summary.model_dump(
+        include={"memory_type", "files", "tags", "memory_id", "memory_key", "content_sha256"}
+    )
+    if not consolidate._compatible_cluster(left, stored=stored):
+        return _answer(sent, SKIPPED, CHANGED)
+    # An earlier summary can be a member with exactly the proposed key and
+    # value. If review now excludes it, this is not a retirement to resume.
+    if holder not in previewed and any(
+        m.memory_id == holder
+        and m.memory_key == canonical_key
+        and m.content_sha256 == hash_text(summary.content_sha256)
+        for m in sent.members
+    ):
+        return _answer(sent, SKIPPED, CHANGED)
+    # _summary_there matched this exact text to the current summary.
+    stored["value"] = sent.canonical_value
+    if await consolidate._allowed_members(ch, input, [stored]):
+        return _answer(sent, SKIPPED, CHANGED)
     if any(cover.covers(str(r["memory_key"])) for r in left):
         return _answer(sent, SKIPPED, CHECKS_REQUIRED)
     left.sort(key=lambda r: r["created_at"])
@@ -341,9 +364,7 @@ async def _finish(
                 "content_sha256": summary.content_sha256,
             }
         )
-    retired = await consolidate._retire_merged(
-        ch, input, cluster, canonical_key=canonical_key, now_naive=now, namespace=summary.namespace
-    )
+    retired = await consolidate._retire_merged(ch, input, cluster, summary=summary, now_naive=now)
     await _record(
         ch,
         input,
@@ -422,6 +443,9 @@ async def _apply(
         return _answer(sent, SKIPPED, CHANGED)
     # Oldest first, as the merge read them: the summary takes the newest row's type.
     cluster = sorted(previewed.values(), key=lambda r: r["created_at"])
+    # Files and repository tags can change without changing the previewed text.
+    if not consolidate._compatible_cluster(cluster):
+        return _answer(sent, SKIPPED, CHANGED)
     # A cluster with a key a required regression suite covers is left as it is, as
     # `memory.consolidate` leaves it.
     if any(cover.covers(str(r["memory_key"])) for r in cluster):
@@ -457,6 +481,9 @@ async def handle_memory_consolidate_apply(
             if time.monotonic() - asked >= _APPLY_SECONDS:
                 out.clusters.append(_answer(sent, SKIPPED, NOT_REACHED))  # the caller resends it
                 continue
-            with governance_journal.not_journalled("memory.consolidate"):
+            with (
+                write_fence.merge_wait_until(asked + _APPLY_SECONDS),
+                governance_journal.not_journalled("memory.consolidate"),
+            ):
                 out.clusters.append(await _apply(ch, embedder, input, sent, cover, out))
     return out

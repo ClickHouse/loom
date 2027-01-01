@@ -12,12 +12,20 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from server.auth import authz, consent, machines, namespace_labels, reach, sharing
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import governance_journal, label_scope
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
-from server.core.principals import AGENT, EVERYONE, GROUP, PUBLIC, SERVICE_ACCOUNT
+from server.core.logging_config import log_value
+from server.core.principals import (
+    AGENT,
+    EVERYONE,
+    GROUP,
+    PUBLIC,
+    SERVICE_ACCOUNT,
+    actor_for,
+)
 from server.identity.api.models_labels import (
     ADMINS_NAMED_MAX,
     LABEL_FIELDS,
@@ -27,8 +35,8 @@ from server.identity.api.models_labels import (
 )
 from server.identity.app import attribution_settings, registration
 from server.identity.domain import widening
+from server.identity.domain.label_settings_audit import CHANGED_EVENT
 from server.identity.store import grants as grants_repo
-from server.memory.domain import trust
 from server.observability import audit
 from server.operations.base import Role, rank_role
 
@@ -38,7 +46,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 TABLE: Final = "loom.namespace_label_settings"
-CHANGED_EVENT: Final = "namespace.label_settings"
 # The settings whose change answers a dry run first and is confirmed by its hash.
 PREVIEWED: Final = frozenset({"default_label", "working_for"})
 # not a setting: the reads of what a grant holder reads that a dry run runs at once
@@ -132,7 +139,7 @@ async def plan(
 
 def _require_org_admin(org: str) -> None:
     auth = current_auth()
-    if auth is not None and not authz.org_wide_admin(auth, org):
+    if auth is not None and not authz.org_reach(auth, org):
         raise AuthInsufficientError(_ORG_ADMIN)
 
 
@@ -226,7 +233,7 @@ async def _preview(
             key = person.lower()
             if not key.startswith((SERVICE_ACCOUNT, AGENT)):  # a bot or an agent is no person
                 persons[key] = max(role, persons.get(key, role))
-    me = (caller or str(getattr(current_auth(), "subject", "") or "")).lower()
+    me = (caller or caller_in(org)).lower()
     # Only a namespace added to the label takes reach away: nobody loses it otherwise, so
     # every grant holder is judged without a read.
     adds = not set(new.default_label) <= set(old.default_label)
@@ -337,7 +344,7 @@ async def _working_for_counts(
     from server.memory.app.query import live_row_counts_by_writer
     from server.memory.app.records import record_tally
 
-    actors = [trust.actor_for(machines.subject(b), is_service_account=True) for b in bots]
+    actors = [actor_for(machines.subject(b), is_service_account=True) for b in bots]
     # Each count reads under this scope: the request keeps it once built, so the reads
     # started at once share it instead of each building its own.
     await label_scope.scope(org, [namespace])
@@ -380,8 +387,9 @@ async def _grants(org: str, namespace: str, *, collection: bool) -> dict[str, Ro
 async def apply(org: str, namespace: str, change: Plan, preview_sha256: str, *, actor: str) -> None:
     """Store the confirmed change, journalled, then its audit row: what each changed field
     held and holds, the counts and the value that confirmed it ('' for a change that needs
-    none). The caller compared the value and holds the account lock; nothing is compared
-    again."""
+    none). The row keeps every name of a changed default label, and a reader of it is
+    named the ones it reads (`label_settings_audit.scoped_label_subject`). The caller
+    compared the value and holds the account lock; nothing is compared again."""
     new, old = change.new, change.old
     await governance_journal.governed_write(
         TABLE,
@@ -402,7 +410,7 @@ async def apply(org: str, namespace: str, change: Plan, preview_sha256: str, *, 
             "preview_sha256": preview_sha256,
         },
     )
-    log.info("label settings changed on %s/%s", org, namespace)
+    log.info("label settings changed on %s/%s", log_value(org), log_value(namespace))
 
 
 def _journalled(org: str, namespace: str, facts: NamespaceLabelFacts) -> dict[str, Any]:

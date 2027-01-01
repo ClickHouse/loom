@@ -1,10 +1,10 @@
 """A compiler tier resumes each pass at the entry the last one left as its cursor, and ends
 a pass before an entry whose last run would not fit the time the pass has left, so every
 entry runs once a sweep of the others; the sweep's seconds are a gauge. The code entry and
-ingest leases last three write timeouts, 180 s at least, and in Postgres mode the leader's
-tier and ingest passes hold each entry's lease and fence their writes by it;
-ClickHouse-only takes none. A worker's cursor delete enters the housekeeping path for
-settled work."""
+ingest leases last three write timeouts, 180 s at least. The leader's ingest pass holds each
+entry's refresh lease and fences its writes by it in both modes; its tier passes do the same
+with each entry's lease in Postgres mode, and take none under ClickHouse alone. A worker's
+cursor delete enters the housekeeping path for settled work."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from server.core import governance_journal, leases
 from server.observability import metrics_gauges
 from server.settings import settings
 from server.workers import pass_context
-from tests.unit.claims_fake import HeldLease
+from tests.unit.claims_fake import FakeLockTable, HeldLease
 from tests.unit.clock_fake import ManualClock
 from tests.unit.code_fixtures import repo_config
 from tests.unit.test_code_ingest_fair_fetch import _wire_streams
@@ -202,7 +202,8 @@ def test_an_entry_lease_gives_a_write_checked_before_its_loss_time_to_land(
 
 
 # ---------------------------------------------------------------------------
-# Postgres mode: the leader's passes hold each entry's lease
+# The leader's passes hold each entry's lease: the ingest pass in both modes, the compiler
+# tiers in Postgres mode
 # ---------------------------------------------------------------------------
 
 
@@ -221,12 +222,17 @@ class _Leases:
         return None if name.endswith(tuple(self.held)) else self.taken[-1]
 
 
-def _mode(monkeypatch: pytest.MonkeyPatch, module: Any, *, postgres: bool) -> _Leases:
-    """`module` in Postgres mode or not, its leases taken from a `_Leases`."""
-    monkeypatch.setattr(module, "pg", SimpleNamespace(enabled=lambda: postgres))
+def _pass_leases(monkeypatch: pytest.MonkeyPatch) -> _Leases:
+    """Every lease taken from a `_Leases`."""
     taken = _Leases()
     monkeypatch.setattr(leases, "take", taken.take)
     return taken
+
+
+def _mode(monkeypatch: pytest.MonkeyPatch, module: Any, *, postgres: bool) -> _Leases:
+    """`module` in Postgres mode or not, its leases taken from a `_Leases`."""
+    monkeypatch.setattr(module, "pg", SimpleNamespace(enabled=lambda: postgres))
+    return _pass_leases(monkeypatch)
 
 
 async def _tier_pass(run_repo: Any, names: tuple[str, ...]) -> CodeScipPyDeltaResult:
@@ -323,10 +329,10 @@ def test_the_leaders_ingest_pass_holds_each_entrys_refresh_lease_and_skips_a_hel
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     a, b, c = _cfg("code-a"), _cfg("code-b"), _cfg("code-c")
-    plans = _ingest_plans(a, b)  # code-c has nothing new: no unit after its commits
+    plans = _ingest_plans(a, b)  # code-c owes nothing this pass (its fetch failed, say)
     _wire_run(monkeypatch, [a, b, c], {**plans, "code-c": None}, _Clock())
     seen = _units_see_their_lease(monkeypatch)
-    mode = _mode(monkeypatch, ingest_worker, postgres=True)
+    mode = _pass_leases(monkeypatch)
     mode.held.append("o/code-b")
     released_when: list[list[str]] = []
     walk = ingest_worker._walk_leg
@@ -339,14 +345,16 @@ def test_the_leaders_ingest_pass_holds_each_entrys_refresh_lease_and_skips_a_hel
     asyncio.run(ingest_worker.run_pass())
     names = [t.name for t in mode.taken]
     assert names == ["code_refresh:o/code-a", "code_refresh:o/code-b", "code_refresh:o/code-c"]
-    assert mode.asked == [{"ttl_s": 180, "renew": True}] * 3
+    holder = mode.asked[0]["holder"]
+    assert mode.asked == [{"ttl_s": 180, "renew": True, "holder": holder}] * 3
+    assert holder.startswith("the code_ingest pass on ")
     lease_a, _, lease_c = mode.taken
     assert seen == [
         ("commits:code-a", lease_a.holder),
         ("commits:code-c", lease_c.holder),
         ("walk:code-a", lease_a.holder),
     ], "code-b is another process's"
-    # code-c's lease goes once its commits are done: a refresh of it need not wait.
+    # code-c's lease goes when its turn in the commit phase ends: its refresh need not wait
     assert released_when == [["code_refresh:o/code-c"]]
     assert lease_a.released and lease_c.released
 
@@ -365,7 +373,7 @@ def test_an_ingest_pass_that_lost_an_entrys_lease_writes_nothing_more_for_it(
 ) -> None:
     a, b = _cfg("code-a"), _cfg("code-b")
     _wire_run(monkeypatch, [a, b], _ingest_plans(a, b), _Clock())
-    mode = _mode(monkeypatch, ingest_worker, postgres=True)
+    mode = _pass_leases(monkeypatch)
     ch = _FakeCH()
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: CodeRepoBase(ch))
 
@@ -403,7 +411,7 @@ def test_a_commit_after_the_entrys_lease_is_lost_writes_nothing(
     plans = _commit_plans(ch, {"code-a": ["a1", "a2"], "code-b": ["b1", "b2"]})
     _wire_run(monkeypatch, [_cfg("code-a"), _cfg("code-b")], plans, clock)
     _wire_streams(monkeypatch, clock)
-    mode = _mode(monkeypatch, ingest_worker, postgres=True)
+    mode = _pass_leases(monkeypatch)
     monkeypatch.setattr(settings, "code_ingest_lanes", lanes)
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: CodeRepoBase(ch))
 
@@ -433,7 +441,7 @@ def test_a_pass_resumes_after_its_cut_entry_when_another_process_holds_it(
     now: that phase starts at code-c, the entry after it, not at the top."""
     a, b, c = _cfg("code-a"), _cfg("code-b"), _cfg("code-c")
     order = _wire_run(monkeypatch, [a, b, c], _ingest_plans(a, b, c), _Clock())
-    mode = _mode(monkeypatch, ingest_worker, postgres=True)
+    mode = _pass_leases(monkeypatch)
     mode.held.append("o/code-b")
     pass_context.begin("code_ingest", resume_cursor=f"o/code-b:{phase}")
     try:
@@ -446,18 +454,30 @@ def test_a_pass_resumes_after_its_cut_entry_when_another_process_holds_it(
 def test_a_walk_resumes_after_its_cut_entry_when_that_entry_owes_no_walk_this_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """ClickHouse-only, the last walk was cut before code-b, which has nothing to index
-    this pass: the walk starts at code-c, the entry after it."""
+    """The last walk was cut before code-b, which has nothing to index this pass: the walk
+    starts at code-c, the entry after it."""
     a, b, c = _cfg("code-a"), _cfg("code-b"), _cfg("code-c")
     plans = {**_ingest_plans(a, c), "code-b": None}
     order = _wire_run(monkeypatch, [a, b, c], plans, _Clock())
-    _mode(monkeypatch, ingest_worker, postgres=False)
+    _pass_leases(monkeypatch)
     pass_context.begin("code_ingest", resume_cursor="o/code-b:walk")
     try:
         asyncio.run(ingest_worker.run_pass())
     finally:
         pass_context.clear()
     assert [o for o in order if o.startswith("walk:")] == ["walk:code-c", "walk:code-a"]
+
+
+def _record_releases(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
+    """Each lease the pass gives up, as `release:<name>` in `order`."""
+    release = leases.release_shielded
+
+    async def released(lease: Any) -> None:
+        if not lease.released:
+            order.append(f"release:{lease.name}")
+        await release(lease)
+
+    monkeypatch.setattr(leases, "release_shielded", released)
 
 
 def test_a_leased_entry_gives_its_lease_up_once_its_own_work_ends(
@@ -467,15 +487,8 @@ def test_a_leased_entry_gives_its_lease_up_once_its_own_work_ends(
     walk starts, so a refresh of code-a waits for code-a's work alone."""
     a, b = _cfg("code-a"), _cfg("code-b")
     order = _wire_run(monkeypatch, [a, b], _ingest_plans(a, b), _Clock())
-    _mode(monkeypatch, ingest_worker, postgres=True)
-    release = leases.release_shielded
-
-    async def released(lease: Any) -> None:
-        if not lease.released:
-            order.append(f"release:{lease.name}")
-        await release(lease)
-
-    monkeypatch.setattr(leases, "release_shielded", released)
+    _pass_leases(monkeypatch)
+    _record_releases(monkeypatch, order)
     asyncio.run(ingest_worker.run_pass())
     assert order == [
         "commits:code-a",
@@ -489,16 +502,93 @@ def test_a_leased_entry_gives_its_lease_up_once_its_own_work_ends(
     ]
 
 
-@pytest.mark.parametrize("postgres", [True, False])
-def test_an_entrys_tier_health_is_recorded_while_the_pass_holds_its_lease(
-    monkeypatch: pytest.MonkeyPatch, postgres: bool
+def test_an_entry_with_no_work_gives_its_lease_up_before_the_next_entry_is_read(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """code-c's commits and code-a's walk fail. In Postgres mode each entry's outcome is
-    recorded under its lease, before the lease goes, so a refresh that takes the lease
-    after records the newer outcome; ClickHouse-only, every outcome after the last leg."""
+    """code-a owes nothing this pass (its fetch failed, say): its lease goes when its turn
+    in the commit phase ends, before code-b's turn, so a `loom code ship` or a refresh of
+    code-a waits for none of the other entries. An entry with no new commit still owes its
+    walk and keeps its lease until the walk ends."""
+    a, b = _cfg("code-a"), _cfg("code-b")
+    order = _wire_run(monkeypatch, [a, b], {**_ingest_plans(b), "code-a": None}, _Clock())
+    _pass_leases(monkeypatch)
+    _record_releases(monkeypatch, order)
+    asyncio.run(ingest_worker.run_pass())
+    assert order == [
+        "commits:code-a",
+        "release:code_refresh:o/code-a",
+        "commits:code-b",
+        "walk:code-b",
+        "post:code-b",
+        "release:code_refresh:o/code-b",
+    ]
+
+
+def test_the_entries_the_commit_budget_cut_give_their_leases_up_before_the_legs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The commit budget ends after code-a's commits: code-b's lease goes before code-a's
+    walk starts, so a refresh of code-b waits for none of this pass's legs."""
+    monkeypatch.setattr(settings, "code_ingest_max_pass_seconds", 1000)
+    monkeypatch.setattr(settings, "code_ingest_pass_budget_fraction", 0.3)  # 300 s
+    # the commit phase stops at 150 s
+    monkeypatch.setattr(settings, "code_ingest_walk_budget_share", 0.5)
+    a, b = _cfg("code-a"), _cfg("code-b")
+    order = _wire_run(monkeypatch, [a, b], _ingest_plans(a, b), _Clock(), cost=200.0)
+    _pass_leases(monkeypatch)
+    _record_releases(monkeypatch, order)
+    asyncio.run(ingest_worker.run_pass())
+    assert order == [
+        "commits:code-a",
+        "release:code_refresh:o/code-b",
+        "walk:code-a",
+        "post:code-a",
+        "release:code_refresh:o/code-a",
+    ]
+
+
+def test_an_entry_whose_lease_store_does_not_answer_is_an_error_and_not_indexed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lease store does not answer for code-b: the pass runs none of code-b's units,
+    records an error and code-b's ingest tier as failed, and serves code-a under its
+    lease."""
+    a, b = _cfg("code-a"), _cfg("code-b")
+    order = _wire_run(monkeypatch, [a, b], _ingest_plans(a, b), _Clock())
+    mode = _pass_leases(monkeypatch)
+    take = mode.take
+
+    async def take_or_fail(name: str, **kw: Any) -> HeldLease | None:
+        if name == "code_refresh:o/code-b":
+            raise leases.LeaseUnavailable("the lease store did not answer", operation=name)
+        return await take(name, **kw)
+
+    recorded: list[tuple[str, str | None]] = []
+
+    async def record(repo: Any, org: str, ns: str, tier: str, error: Any = None) -> None:
+        if tier == "ingest":
+            recorded.append((ns, error))
+
+    monkeypatch.setattr(leases, "take", take_or_fail)
+    monkeypatch.setattr(tier_health_app, "record", record)
+    result = asyncio.run(ingest_worker.run_pass())
+    assert order == ["commits:code-a", "walk:code-a", "post:code-a"]
+    prefix = "o/code-b: refresh lease: "
+    (error,) = [e for e in result.errors if e.startswith(prefix)]
+    assert recorded == [("code-a", None), ("code-b", error.removeprefix(prefix))]
+    assert [t.name for t in mode.taken] == ["code_refresh:o/code-a"]
+    assert mode.taken[0].released
+
+
+def test_an_entrys_tier_health_is_recorded_while_the_pass_holds_its_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """code-c's commits and code-a's walk fail. Each entry's outcome is recorded under its
+    lease, before the lease goes, so a refresh that takes the lease after records the newer
+    outcome."""
     a, b, c = _cfg("code-a"), _cfg("code-b"), _cfg("code-c")
     order = _wire_run(monkeypatch, [a, b, c], _ingest_plans(a, b), _Clock())
-    mode = _mode(monkeypatch, ingest_worker, postgres=postgres)
+    _pass_leases(monkeypatch)
     run_repo, walk = ingest_worker._run_repo, ingest_worker._walk_leg
 
     async def commits(cfg: Any, result: Any, budget: Any = None) -> Any:
@@ -517,40 +607,26 @@ def test_an_entrys_tier_health_is_recorded_while_the_pass_holds_its_lease(
             fenced = "fenced" if entry_lock.current_holder() else "unfenced"
             order.append(f"health:{ns}={'failed' if error else 'ok'} {fenced}")
 
-    async def released(lease: Any) -> None:
-        if not lease.released:
-            order.append(f"release:{lease.name.rsplit('/', 1)[1]}")
-        await lease.release()
-
     monkeypatch.setattr(ingest_worker, "_run_repo", commits)
     monkeypatch.setattr(ingest_worker, "_walk_leg", walk_leg)
     monkeypatch.setattr(tier_health_app, "record", record)
-    monkeypatch.setattr(leases, "release_shielded", released)
+    _record_releases(monkeypatch, order)
     asyncio.run(ingest_worker.run_pass())
-    if postgres:
-        assert order == [
-            "commits:code-a",
-            "commits:code-b",
-            "commits:code-c",
-            "health:code-c=failed fenced",
-            "release:code-c",
-            "walk:code-a",
-            "post:code-a",
-            "health:code-a=failed fenced",
-            "release:code-a",
-            "walk:code-b",
-            "post:code-b",
-            "health:code-b=ok fenced",
-            "release:code-b",
-        ]
-    else:
-        assert mode.taken == []
-        assert order[-4:] == [
-            "post:code-b",
-            "health:code-c=failed unfenced",
-            "health:code-a=failed unfenced",
-            "health:code-b=ok unfenced",
-        ]
+    assert order == [
+        "commits:code-a",
+        "commits:code-b",
+        "commits:code-c",
+        "health:code-c=failed fenced",
+        "release:code_refresh:o/code-c",
+        "walk:code-a",
+        "post:code-a",
+        "health:code-a=failed fenced",
+        "release:code_refresh:o/code-a",
+        "walk:code-b",
+        "post:code-b",
+        "health:code-b=ok fenced",
+        "release:code_refresh:o/code-b",
+    ]
 
 
 @pytest.mark.asyncio
@@ -590,14 +666,54 @@ async def test_a_second_cancellation_still_releases_every_entrys_lease(
     released.set()
 
 
-def test_a_clickhouse_only_ingest_pass_takes_no_lease(monkeypatch: pytest.MonkeyPatch) -> None:
-    a, b = _cfg("code-a"), _cfg("code-b")
-    order = _wire_run(monkeypatch, [a, b], _ingest_plans(a, b), _Clock())
-    seen = _units_see_their_lease(monkeypatch)
-    mode = _mode(monkeypatch, ingest_worker, postgres=False)
-    asyncio.run(ingest_worker.run_pass())
-    assert mode.taken == []
-    assert {holder for _, holder in seen} == {""} and "walk:code-b" in order
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_backfill_that_starts_inside_the_walk_writes_after_the_walks_insert(
+    monkeypatch: pytest.MonkeyPatch,
+    lease_table: FakeLockTable,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """ClickHouse-only, the pass holds the entry's refresh lease until the entry's work
+    ends. A `loom code backfill` that starts between the walk's guard read and its insert
+    waits for that lease, naming the pass that holds it, so the backfill's row lands after
+    the walk's and is the one kept."""
+    from contextlib import AsyncExitStack
+
+    from server.cli.code_run import _held_refresh_lease
+
+    a = _cfg("code-a")
+    take = leases.take
+    _wire_run(monkeypatch, [a], _ingest_plans(a), _Clock())
+    monkeypatch.setattr(leases, "take", take)  # the real lease, over the table below
+    monkeypatch.setattr(leases, "_client", lambda ch: lease_table)
+    monkeypatch.setattr(leases, "_has_blocking_twin", lambda ch: False)
+    rows: dict[str, str] = {}
+    backfills: list[asyncio.Task[None]] = []
+    out: list[str] = []
+
+    async def backfill() -> None:
+        async with AsyncExitStack() as stack:
+            assert await _held_refresh_lease(stack, "o", "code-a", "loom code backfill")
+            rows["src/a.py"] = "the backfill's, at the branch tip"
+
+    async def walk(plan: Any, result: Any, budget: Any) -> None:
+        newer = rows.get("src/a.py")  # the guard read: no live row yet
+        backfills.append(asyncio.create_task(backfill()))
+        # the backfill goes as far as it can: it waits for the lease, or, with none held,
+        # writes its row
+        for _ in range(500):
+            await asyncio.sleep(0.01)
+            out.append(capsys.readouterr().out)
+            if "waiting for the refresh lease" in "".join(out) or "src/a.py" in rows:
+                break
+        if newer is None:
+            rows["src/a.py"] = "the walk's, at an older commit"
+
+    monkeypatch.setattr(ingest_worker, "_walk_leg", walk)
+    await ingest_worker.run_pass()
+    await backfills[0]
+    assert rows == {"src/a.py": "the backfill's, at the branch tip"}
+    out.append(capsys.readouterr().out)
+    assert "held by the code_ingest pass on " in "".join(out)
 
 
 # ---------------------------------------------------------------------------

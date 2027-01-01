@@ -8,7 +8,8 @@ A defect these fail on: a reference invented for a width the benchmark has no ro
 estimate that leaves out the second copy of the vectors or the graph, a router counted
 past the cluster cap or for a scope read as one cluster, a cadence that ignores the
 plane's dead-row rule or its age, a warning that fires on the wrong side of its
-threshold, and another org's graphs named to a caller who is not a platform admin.
+threshold or rounds its share otherwise than the figure, and another org's graphs named
+to a caller who is not a platform admin.
 """
 
 from __future__ import annotations
@@ -17,8 +18,10 @@ import math
 
 import pytest
 
+from server.core.numbers import percent
 from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.settings import (
@@ -48,6 +51,8 @@ def _scope(rows: int, **over: object) -> reference.Scope:
         "table_parts": 0,
         "dead_rows_share": 0.2,
         "dead_rows_seconds": 7 * 86400,
+        "expiry_days": 0,
+        "ttl_grace_s": 0,
     }
     return reference.Scope(**{**fields, **over})  # type: ignore[arg-type]
 
@@ -174,6 +179,33 @@ def test_below_the_scan_threshold_the_scope_is_read_as_one_cluster() -> None:
     assert "one_cluster" not in _codes(_dry(vi.IVF, _scope(2_200_000)))
 
 
+def test_a_derived_shadows_clusters_are_counted_within_its_label_sets() -> None:
+    """A shadow's label set clusters on its own rows alone: set 0 and two sets of
+    1,320,000 rows each, past the 2,200,000 threshold together, train none, so the scope
+    is read set by set whole; a set of 3,000,000 rows takes its own 300 clusters."""
+    sets = {0: 5_000_000, 1: 1_320_000, 2: 1_320_000}
+    shadow = _scope(sum(sets.values()), scope=DERIVED_SCOPE, set_rows=sets)
+
+    dry = _dry(vi.IVF, shadow)
+
+    assert dry.clusters is None and dry.memory_bytes == 0
+    (warning,) = [w for w in dry.warnings if w.code == "one_cluster"]
+    assert warning.text == rules.SHADOW_ONE_CLUSTER.format(rows="2,200,000 rows")
+    clustered = _dry(vi.IVF, shadow._replace(set_rows={**sets, 3: 3_000_000}))
+    assert clustered.clusters == 300 and clustered.memory_bytes == 300 * 3072 * 4
+    assert "one_cluster" not in _codes(clustered)
+
+
+def test_a_derived_shadows_clustered_sets_are_those_at_the_threshold() -> None:
+    """Each set that holds the threshold trains its own clusters, named by its rows and
+    clusters in set order; set 0 and every smaller set train none, and a read takes them
+    whole."""
+    sets = {0: 5_000_000, 1: 1_320_000, 3: 3_000_000, 4: 2_200_000}
+    clustered = reference.clustered_sets(sets, dim=3072, scan_rows=2_200_000, target=10_000)
+    assert clustered == ((3_000_000, 300), (2_200_000, 220))
+    assert reference.clustered_sets({0: 10}, dim=3072, scan_rows=2_200_000, target=10_000) == ()
+
+
 def test_the_dead_row_cadence_reads_the_planes_rule() -> None:
     """A memory graph of 1,000,000 rows with 70,000 rows written in 7 days passes its
     half-share of dead rows in ceil(0.5 x 1,000,000 / (70,000 / 604,800)) seconds."""
@@ -248,6 +280,22 @@ def test_an_unread_budget_answers_no_share() -> None:
     assert not {"budget_share", "org_share"} & _codes(dry)
 
 
+def test_a_budget_warning_rounds_a_half_up_as_the_dry_runs_figures_do() -> None:
+    """A share on a half reads one percent in the dry run's figure and in its warning: a
+    format spec would round the warning's half to even, a point below the figure."""
+    need = _dry(vi.HNSW, _scope(300_000)).memory_bytes
+    # 33/40 of the budget and of the org's half of it with this graph.
+    held = reference.Budget(
+        limit=10 * GIB, share=0.5, deployment=33 * GIB // 4 - need, org=33 * GIB // 8 - need, own=0
+    )
+    dry = _dry(vi.HNSW, _scope(300_000), budget=held, platform_admin=True)
+    assert (dry.org_share, dry.deployment_share) == (0.825, 0.825)
+    assert percent(0.825) == 83
+    texts = {w.code: w.text for w in dry.warnings}
+    assert texts["org_share"] == reference.ORG_SHARE.format(percent="83%")
+    assert texts["budget_share"] == reference.BUDGET_SHARE.format(percent="83%")
+
+
 def test_the_part_budget_and_the_cold_load_warn_past_their_bounds() -> None:
     crowded = _dry(vi.HNSW, _scope(300_000, table_parts=2000))
     (warning,) = [w for w in crowded.warnings if w.code == "part_budget"]
@@ -259,6 +307,21 @@ def test_the_part_budget_and_the_cold_load_warn_past_their_bounds() -> None:
     (warning,) = [w for w in big.warnings if w.code == "cold_load"]
     assert rules.duration_text(big.cold_load_seconds) in warning.text
     assert "cold_load" not in _codes(_dry(vi.HNSW, _scope(200_000)))
+
+
+def test_a_graph_whose_rows_expire_says_when_they_leave_it() -> None:
+    """The window, the TTL merge grace and the audit period, each in one unit: a row
+    leaves the graph by a TTL merge, else by the rebuild an audit begins."""
+    expiring = _scope(300_000, expiry_days=30, ttl_grace_s=8 * 3600)
+    (warning,) = [w for w in _dry(vi.HNSW, expiring).warnings if w.code == "index_rows_expire"]
+    assert warning.setting is None
+    assert warning.text == (
+        "The graph's rows expire with their chunks, 30 days after they are written: a TTL "
+        "merge of the graph table removes them, and a row still there 8 h past its expiry "
+        "starts a rebuild within 1 h more."
+    )
+    assert "index_rows_expire" not in _codes(_dry(vi.HNSW, _scope(300_000)))
+    assert "index_rows_expire" not in _codes(_dry("codes_first", expiring))
 
 
 def test_a_graph_warns_of_a_scope_of_its_own() -> None:
@@ -293,6 +356,7 @@ def test_no_warning_names_a_method_id() -> None:
         reference.ONE_CLUSTER,
         reference.SCOPED_GRAPH,
         reference.DEFAULT_NOT_BUILT,
+        reference.INDEX_ROWS_EXPIRE,
     ]
     for text in texts:
         for word in ("hnsw", "ivf", "codes_first", "brute_force", "exact"):

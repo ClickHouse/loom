@@ -19,6 +19,8 @@ payments team owns the billing service". Loom stores each claim as a row in
 from and whether anyone vouched for it. This page covers the row, how a write is judged
 against what is stored, and how rows change over time.
 [Retrieval and ranking](retrieval-and-ranking.md) covers how rows are found.
+How a saved memory stays, goes stale, is reviewed and is removed is in
+[memory lifecycle](../features/memory/lifecycle.md).
 
 ## Working memory and long-term memory
 
@@ -115,10 +117,9 @@ flowchart LR
 1. **Write.** `memory.set` runs its checks ([below](#how-a-write-is-judged)), embeds the
    value inline, and inserts the memory row, its embedding row, verbatim chunks for long
    values and a hash-only audit row. If the inline embed fails, the call fails and nothing
-   is written. A new key's write that answers `pending` stores its row first and is
-   embedded and judged after the answer.
-   `memory.set_from_messages` has the LLM pick the durable facts in a transcript and
-   writes through the same bulk path.
+   is written. A write that answers `pending` stores its row first and is embedded and
+   judged after the answer. `memory.set_from_messages` has the LLM pick the durable facts in
+   a transcript and writes through the same bulk path.
 2. **Derive.** Workers add what is too slow for the write path: entity tags
    (`entity_extractor`), deferred extraction (`extraction_queue`), consolidated facts,
    gate recalibration, and usage folded into ranking signals (`usage_fold`). Derived rows
@@ -155,6 +156,11 @@ is stored and served as that string: no op answers it in another spelling, and
 the hash `memory.get` serves, which `if_match_sha256` takes, equal to the one the write
 answered.
 
+The JSON column names a field by its path, so it cannot hold an object that gives one path
+two values, such as `{"a.b": 1, "a": {"b": 2}}`, or a value and members, such as
+`{"a": 1, "a.b": 2}`. Such a value is stored in the row's text alone and every op serves it
+as written. Its JSON column holds `{}`.
+
 An op reads the object from the row's text. Three reads take it from the row's JSON column
 instead: the [SQL views](../reference/sql-surface.md#sql_v1_memories), the `value_json`
 field of `namespace.snapshot`, and an op's read of a row whose text is no object (an
@@ -176,6 +182,16 @@ delete, a restore) carries the row's text byte for byte: the spacing and key ord
 writer stored, a whole float as `1.0`, a null member. A row whose text was written by a
 build that copies the served value holds the object as ClickHouse renders it, and keeps
 that text until `memory.set` stores the key's value again.
+
+Under the Postgres authority `memory.get` serves and hashes a head's text, whatever its JSON
+column holds. A row restored from a snapshot made on ClickHouse, or reinstated by
+`namespace.rollback` from ClickHouse's history, holds the object in that column as ClickHouse
+renders it (a whole float as an integer, no null member). `memory.set` counts a value as said
+again when its hash is the one stored with the row: that of the text, except in a row
+[verified on ClickHouse](../features/memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore).
+A read at a past time comes from ClickHouse's copy and serves an object as the
+JSON type renders its text. A number `memory.aggregate` reads and the SQL views come from
+that copy's JSON column.
 
 The full column list is in the [schema reference](../reference/schema.md). A searchable
 memory also has a row in `loom.memory_embeddings`: vectors for the value and the key,
@@ -495,11 +511,12 @@ A searchable `memory.set` runs these checks in order:
 6. **Insert** into `loom.memory` and `loom.memory_embeddings`, supersession, entity
    projection and one hash-only row in `loom.audit_log`.
 
-Under ClickHouse alone, a new key's write that does not wait answers `pending` once its
-row is stored, and is judged after the answer: a text close to a pinned peer is then
-stored and flagged `conflicted`, not refused. A write that sends
-`wait_for_verdict: true`, or comes over MCP, runs step 5 before step 6
-([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+A write that does not wait, a new key or under ClickHouse alone a key's next value, answers
+`pending` once its row is stored, under the Postgres authority once it is committed, and is
+judged after the answer: a text close to a pinned peer is then stored and flagged
+`conflicted`, not refused. A write that sends `wait_for_verdict: true`, or comes over MCP,
+runs step 5 before step 6 ([a verdict reached after the
+answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 A non-searchable type or a `high`-sensitivity row skips the peer search: it has no
 embedding to compare. `dry_run=true` runs every check and writes nothing, which answers
@@ -992,8 +1009,11 @@ went, as a search does. A move does not show in any of these.
 `revise` judges a changed link once per edit, within a per-pass budget
 (`memory_code_links_revise_per_pass`). A memory labelled `high` sensitivity is never sent
 to the model. A memory a person pinned, locked (until the lock lapses) or verified, and
-one naming more code than the link cap, is only flagged. Links made for an earlier value
-of a memory (its text, files, repository or user) are ignored by every read until it is
+one naming more code than the link cap, is only flagged. A memory stored with labels takes
+its namespace's policy, and a read serves its `suggestion` beside a row the caller is
+served that holds its memory id and was linked from the same text, files, repository and
+user ([labels](../architecture/labels.md#derived-rows)). Links made for an earlier value of
+a memory (its text, files, repository or user) are ignored by every read until it is
 relinked.
 
 Links are kept against the trunk. On another branch, a lesson compares the branch's own
@@ -1143,10 +1163,20 @@ The links are read where the code is:
 - The first page of a `memory.list` also carries the caller's own
   [private notes](../features/namespaces-and-sharing.md#private-notes) about the namespace, in
   `private_entries` apart from `entries`. An `unchanged` answer carries them too: it says
-  only that the namespace's own memories did not change, and a saved note does not move
-  `namespace_version`, so a client that polls with `known_version` reads `private_entries`,
+  only that `namespace_version` is still the one the caller sent, and a saved note does not
+  move it, so a client that polls with `known_version` reads `private_entries`,
   `private_total` and `private_namespace` on every answer. When the notes could not be read
   in time, or the reply has no room for them, `degraded` names `private_notes_unread`.
+- A `memory.list` with `deleted_only` marks with `restore_refused` the deleted entries
+  whose whole text a deletion or an erasure refused, for a caller who holds the role
+  `memory.restore` needs on the namespace;
+  [Automatic clean-up](../features/memory/retention-and-erasure.md#automatic-clean-up) says
+  which entries are looked up and which reads get no mark. The role read and the lookup
+  start only when the pool of the store that holds them has a free slot, and are cut at
+  most 200 ms after they start; under the Postgres memory authority the list then waits for
+  the cut read's connection, one second at most. When the caller's role or the policy
+  cannot be read, or not in that time, no entry carries a mark and `degraded` names
+  `restore_refusals_unread`.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a
@@ -1460,9 +1490,21 @@ A note is settled per edge or per row:
   at the resting key, other writers' rows included, and keeps the edge's declaring author
   and the time it was first declared (`declared_at`).
   When the upstream was replaced at another key, adding `successor_key` copies the edge
-  once, under the author of its newest live row, to the row that replaced it, so its next
-  change is watched, and removes every author's row of it from the old key; while another
-  writer's row at the old key is live, the old edge stays too (`kept_old_edge`).
+  once, under the author of its newest live row, to the row that replaced it, unless the
+  edge rests on it already, so its next change is watched. While another writer's row at
+  the old key is live, or the upstream was also replaced at a key the edge does not rest
+  on yet, the old edge stays, re-affirmed (`kept_old_edge`). Otherwise the edge leaves the
+  old key: each author's live row there is written under that author at every key that
+  replaced the upstream except the dependent's own, unless the author holds a live row of
+  the edge at that key or removed the edge there after writing its row at the old key, and
+  every author's row at the old key is removed, a moved one or not. A moved row is dated
+  one second before the edge's newest live row at the replacement, or one second after its
+  author's own removal there when that is later. Where it then outranks that newest row,
+  by a later date or by the author tie-break in the same second, it becomes the edge's
+  newest row there, and the notes there are judged on its date, author and declaration;
+  `notes_settled` lists those it clears too. Through its author and declaration it can
+  also raise a refutation or set-aside note there, which ranks the resting row down in
+  search until a re-affirm settles it.
   Re-linking the edge settles it as well, and so does removing it (`tombstone: true`) once
   no other author's row holds it (`other_authors` is 0); a re-link of a live edge keeps
   its `declared_at`, as `decision.record` does when it writes a `depends_on` edge again.
@@ -1502,16 +1544,16 @@ same second as either counts as one the resting memory saw.
 
 ## Time
 
-| Column            | Axis   | Meaning                                                                                 |
-| ----------------- | ------ | --------------------------------------------------------------------------------------- |
-| `valid_at`        | world  | When the fact became true, as the writer stated it. `NULL` = unknown.                   |
-| `valid_to`        | world  | When the fact stopped being true. A read drops a row past its `valid_to`.               |
-| `temporal_anchor` | world  | The date the fact is about (an event date), set by extraction.                          |
-| `created_at`      | record | When Loom wrote the row.                                                                |
-| `version`         | record | The stamp of the write, in nanoseconds, which a read at a record time compares.         |
-| `invalid_at`      | record | When Loom retired the row (supersession).                                               |
-| `tombstoned_at`   | record | When the writer deleted it.                                                             |
-| `expires_at`      | record | When the row leaves the served set, if its writer or the namespace owner set an expiry. |
+| Column            | Axis   | Meaning                                                                                      |
+| ----------------- | ------ | -------------------------------------------------------------------------------------------- |
+| `valid_at`        | world  | When the fact became true, as the writer stated it. `NULL` = unknown.                        |
+| `valid_to`        | world  | When the fact stopped being true. Search drops a row past it. `memory.get` still returns it. |
+| `temporal_anchor` | world  | The date the fact is about (an event date), set by extraction.                               |
+| `created_at`      | record | When Loom wrote the row.                                                                     |
+| `version`         | record | The stamp of the write, in nanoseconds, which a read at a record time compares.              |
+| `invalid_at`      | record | When Loom retired the row (supersession).                                                    |
+| `tombstoned_at`   | record | When the writer deleted it.                                                                  |
+| `expires_at`      | record | When the row leaves the served set, if its writer or the namespace owner set an expiry.      |
 
 A read with no time field returns the current state. A read with a time field answers
 from the version history, about one clock or both:
@@ -1611,7 +1653,7 @@ unattested `external` rows out of its synthesis
 | The resumable state of one line of work                    | **Session briefs**, `session.brief_*`               | A brief is restored by choice, never ranked into another task's answer.                             |
 | A document, spec or runbook; anything over a few kilobytes | **Knowledge**, `knowledge.add` / `knowledge.upsert` | Documents are chunked by heading; a memory is embedded from an excerpt of at most 1,200 characters. |
 | A chat turn log                                            | **Conversations**, `conversation.*`                 | Turns are evidence, not beliefs; `memory.recall` reads the turns an extraction used.                |
-| Data with identity and exact fields (a PR, a ticket)       | **Records**, `memory.record.*`                      | Records fold field by field (a kind's record is restated whole) and filter exactly.                 |
+| Data with identity and exact fields (a PR, a ticket)       | **Records**, `memory.record.*`                      | Records fold field by field onto the same user's record (a kind's is restated) and filter exactly.  |
 | Always-loaded persona or preferences                       | **Profile**, `profile.*`                            | Fetched by label every time; ranking it against questions wastes the slot.                          |
 
 For documents: store the document in knowledge and write one short memory under a

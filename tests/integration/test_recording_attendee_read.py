@@ -28,7 +28,12 @@ import pytest
 from tests.fixtures.recording_store import SCOPES, RecordingStore
 from tests.integration import _in_process
 from tests.integration._eventually import eventually, overrides_adopted
-from tests.integration._resources import auth_on_sync, seed_namespaces, unique_org
+from tests.integration._resources import (
+    auth_on_sync,
+    mirrored_sources_on,
+    seed_namespaces,
+    unique_org,
+)
 
 NS = "meetings"
 NAME = "team-calls"
@@ -138,7 +143,7 @@ def world(
     client = httpx.AsyncClient(transport=httpx.MockTransport(store.answer))
     monkeypatch.setattr(recording, "get_client", lambda: client)
     monkeypatch.setattr(source_ops, "credential_of", lambda src, *, warn=True: ZOOM_KEY)
-    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    mirrored_sources_on(monkeypatch)
     w = _World(control_plane_url, mint_test_token, ch_client, org, store)
     store.vtt = VTT.format(word=w.word)
     yield w
@@ -217,9 +222,9 @@ async def test_the_turn_s_listing_lets_each_attendee_read_the_meeting(
         got = await w.post(attendee, "knowledge.get", {"source_uri": meeting})
         assert got["found"] and w.word in json.dumps(got)
         assert await w.found(outsider) == []
+        # The whole answer, so no field of it tells the copy exists.
         hidden = await w.post(outsider, "knowledge.get", {"source_uri": meeting})
-        assert hidden["found"] is never_written["found"] is False
-        assert w.word not in json.dumps(hidden)
+        assert hidden == never_written and hidden["found"] is False
 
         # A turn whose start is past the bound vouches for nothing the reads accept.
         monkeypatch.setattr(source_sync_recording, "datetime", _Behind)

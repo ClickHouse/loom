@@ -35,13 +35,17 @@ by an audience that reads the trunk.
 
 Under a narrowed reach (an audience that is not the person read as, or any audience of a
 trusted caller acting for a person by attribution) a read also leaves out personal
-collections, rows of one user, mirrored documents and live reads of a connected account.
+collections, rows of one user, mirrored documents and live reads of a connected account,
+and a read inside the session reach (`server.knowledge.app.session_reach`) takes no turn
+of a session that only its writers read.
 
 A bot registered to require an audience (`require_audience`) reads content only under
-one: a content read that names none is refused before anything is read for it. A bot
-registered to read as people with their consent may read for a person before they
-consent, with its own token under the person's audience: the reply's coverage then says
-`delegation: absent` (`coverage_delegation`).
+one: a content read that names none is refused before anything is read for it. A public
+client on a person's device reads for no other person: a person audience naming anyone
+but the person who signed in to it is refused. A bot registered to read as people with
+their consent may read for a person before they consent, with its own token under the
+person's audience: the reply's coverage then says `delegation: absent`
+(`coverage_delegation`).
 
 Nothing outside a request binds a reach, so a worker never narrows.
 """
@@ -52,12 +56,14 @@ import asyncio
 import dataclasses
 import logging
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
+from server.auth import fail_closed
+from server.core import instances
 from server.core.ch import query_tag
 from server.core.errors import (
     AudienceRequestError,
@@ -72,6 +78,7 @@ from server.core.principals import (
     PRINCIPAL_PREFIXES,
     PUBLIC,
     SERVICE_ACCOUNT,
+    in_org,
     is_principal_id,
 )
 from server.core.read_envelope import AUDIENCE_MAX_CHARS, WithheldReason
@@ -104,7 +111,7 @@ _METERED: ContextVar[bool] = ContextVar("loom_reach_metered", default=True)
 
 # The words of a request whose audience does not resolve, by what it names; one
 # wording whether the name is unknown, held by another org or could not be read.
-_UNRESOLVED = "audience must be group:<id>, everyone, public or user:<person>"
+_UNRESOLVED = "{field} must be group:<id>, everyone, public or user:<person>"
 _NO_GROUP = "no group of this org with that name has members"
 _NO_PERSON = "no person of this org with that name"
 # The refusal of a bot that requires an audience and named none. It names the argument
@@ -124,6 +131,12 @@ _PINNED_REFUSED = (
 _PINNED_REFUSED_NO_PERSON = (
     "an audience-scoped read serves shared rows only, and this token reads one user's rows "
     "as no person: send it without an audience"
+)
+# A public client's refusal of a person audience but the person who signed in to it: an
+# answer for another person's reach would tell the device what that person reads.
+_PUBLIC_CLIENT_REFUSED = (
+    "a client on a person's device reads only for the person who signed in to it: send "
+    "user:<that person>, a group, everyone, public or no audience"
 )
 
 
@@ -196,6 +209,14 @@ class Reach:
             self.audience.kind == "user" and self.person and self.audience.name == self.person
         )
 
+    @property
+    def bot_for_group(self) -> bool:
+        """Whether a bot reads under a group audience, which always narrows: the one read
+        under an audience that may serve a per-item copy, through its source's bindings
+        (`audience_admission.audience_read`), whose items the group's members read and no
+        one person (`run_reads.item_reader`)."""
+        return bool(self.bot) and self.audience.kind == "group"
+
 
 class AudienceWithheld(PermissionError):
     """The caller passed and the audience did not: a single-namespace op answers as for a
@@ -206,8 +227,11 @@ class AudienceWithheld(PermissionError):
     reason: ClassVar[WithheldReason] = "audience"
 
 
-def _unresolved(message: str = _UNRESOLVED) -> ValidationError:
-    return ValidationError(message, reason="audience_unresolved", field="audience")
+def _unresolved(message: str = "", *, field: str = "audience") -> ValidationError:
+    """422 `audience_unresolved` on `field`, the argument that named the audience."""
+    return ValidationError(
+        message or _UNRESOLVED.format(field=field), reason="audience_unresolved", field=field
+    )
 
 
 def _tick(outcome: str) -> None:
@@ -227,15 +251,16 @@ def _refused[E: LoomServerError](error: E) -> E:
     return error
 
 
-def parse_audience(text: str) -> Audience:
+def parse_audience(text: str, *, field: str = "audience") -> Audience:
     """The audience `text` names, read for its syntax only: '' for the caller alone,
     `everyone`, `public`, `group:<id>`, `user:<handle>` or `user:<address>`, after
-    stripping and lower-casing. Anything else raises 422 `audience_unresolved`."""
+    stripping and lower-casing. Anything else raises 422 `audience_unresolved` naming
+    `field`, the argument that sent it."""
     value = text.strip().lower()
     if not value:
         return SELF
     if len(value) > AUDIENCE_MAX_CHARS:
-        raise _unresolved()
+        raise _unresolved(field=field)
     if named := _NAMED.get(value):
         return Audience(named, sent=value)
     kind, _, name = value.partition(":")
@@ -246,7 +271,7 @@ def parse_audience(text: str) -> Audience:
         or (len(name) <= _ADDRESS_MAX_CHARS and _ADDRESS.fullmatch(name))
     ):
         return Audience("user", name=name, sent=value)
-    raise _unresolved()
+    raise _unresolved(field=field)
 
 
 def header_names_audience(headers: Mapping[str, str]) -> bool:
@@ -269,7 +294,7 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
     """Whom the request reads as, from the token alone: its reach for the caller alone,
     which a route that reads for no audience binds so its ledger row names the bot."""
     from server.auth.agents import bot_of
-    from server.auth.reader_identity import reader_subject
+    from server.auth.reader_identity import reader_in
 
     if auth is None:
         return Reach(org=org)
@@ -282,9 +307,11 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
         org=org,
         mode=mode,
         bot=bot_of(auth),
-        person=person_of(auth),
+        # An operator in another org reads as `platform:<subject>` there, never as the
+        # member who shares its handle.
+        person=in_org(auth, org, person_of(auth)),
         delegation_id=auth.delegation_id,
-        reader=reader_subject(auth),
+        reader=reader_in(auth, org),
     )
 
 
@@ -317,7 +344,10 @@ async def resolve(
     the server resolves for reads of its own, which answer no request). A bot registered to
     require an audience whose request names none by field, header or claim is refused 400
     `audience_required` (`AudienceRequiredError`), which the caller counts in
-    `loom.auth.refusals`."""
+    `loom.auth.refusals`. A public client's token, which reads as the person who signed in
+    to the client, is refused 403 `audience_not_permitted` under a person audience that
+    resolves to anyone else: an answer bounded by another person's reach would tell the
+    device what that person reads. Its other audiences narrow it as any caller's."""
     quiet = _METERED.set(metered and _METERED.get())
     try:
         return await _resolve(auth, org, field, header, content=content, pinned=pinned)
@@ -369,7 +399,15 @@ async def _resolve(
     if pinned and not _names_the_caller(base, requested):
         words = _PINNED_REFUSED if _reads_as_a_person(base) else _PINNED_REFUSED_NO_PERSON
         raise _refused(AuthInsufficientError(words, reason="audience_user_rows"))
-    return await _resolved(base, requested)
+    resolved = await _resolved(base, requested)
+    if resolved.mode == "delegated" and resolved.audience.kind == "user" and resolved.narrowed:
+        from server.auth import bot_flags
+
+        if await bot_flags.is_public_client(org, resolved.bot):
+            raise _refused(
+                AuthInsufficientError(_PUBLIC_CLIENT_REFUSED, reason="audience_not_permitted")
+            )
+    return resolved
 
 
 def _reads_as_a_person(base: Reach) -> bool:
@@ -428,18 +466,42 @@ class _Bound:
 
     reach: Reach
     delegation: str | None = None
-    namespaces: asyncio.Future[frozenset[str]] | None = None
+    # What the audience reads, and whether a read it needed failed (`audience_namespaces`).
+    namespaces: asyncio.Future[tuple[frozenset[str], bool]] | None = None
     # Each namespace cut, with the withheld count it is noted under.
     withheld: dict[str, WithheldReason] = field(default_factory=dict)
     unlisted: bool = False
-    # The audience cut rows no read counts (`note_uncounted`).
-    uncounted: bool = False
     served: bool = False
     # The login handle of each spelling the request asked for (`login_handle`).
     login_handles: dict[str, asyncio.Future[str]] = field(default_factory=dict)
+    # A `noted_apart` block's: what it notes stays in it.
+    apart: bool = False
 
 
 _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
+# Inside `login_handles_apart`: the bound request whose login handles the block copied,
+# and the copy, which `login_handle` reads and fills in place of that request's.
+_HANDLES_APART: ContextVar[tuple[_Bound, dict[str, asyncio.Future[str]]] | None] = ContextVar(
+    "loom_reach_handles_apart", default=None
+)
+# The namespaces a `withheld_held` block noted as cut, kept from the bound request; None
+# outside one.
+_WITHHELD_HELD: ContextVar[dict[str, WithheldReason] | None] = ContextVar(
+    "loom_reach_withheld_held", default=None
+)
+
+
+@dataclass(slots=True)
+class Cuts:
+    """The cuts a `cuts_seen` block noted for the bound request: each namespace cut, with
+    the withheld count it is noted under, and whether a scope cut namespaces unnamed."""
+
+    withheld: dict[str, WithheldReason] = field(default_factory=dict)
+    unlisted: bool = False
+
+
+# The innermost `cuts_seen` block; None outside one.
+_CUTS_SEEN: ContextVar[Cuts | None] = ContextVar("loom_reach_cuts_seen", default=None)
 
 
 @contextmanager
@@ -477,6 +539,47 @@ def note_served() -> None:
 
 
 @contextmanager
+def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
+    """The block reads under the bound request's reach, but what it notes there (the
+    namespaces its audience cut, an unlisted cut, a reply served) stays in the block, and
+    nothing in it ticks `loom.read.audience`: for a count that serves the request nothing.
+    It shares the request's read of what the audience reads, one it starts staying in the
+    block. With `reads_apart`, the login handles it reads first (`login_handle`) stay in
+    the block too, which takes those the request read: for work whose reads the rows a
+    caller may not read decide (a write's citation, `namespace_labels.citing`), so a later
+    read of the request reads what it would have had the block not run. Nothing changes
+    outside a bound request. A `withheld_held` block around it holds none of its cuts, and
+    neither does a `cuts_seen` block around it or opened inside it (`in_noted_apart`). A
+    `withheld_held` block opened inside it keeps what it notes, so a check there opens
+    none (`namespace_labels._gate_check`)."""
+    held = _BOUND.get()
+    if held is None:
+        yield
+        return
+    handles = _login_handles(held)
+    handles = dict(handles) if reads_apart else handles
+    apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=handles, apart=True)
+    token = _BOUND.set(apart)
+    unheld, unseen = _WITHHELD_HELD.set(None), _CUTS_SEEN.set(None)
+    quiet = _METERED.set(False)
+    try:
+        yield
+    finally:
+        _METERED.reset(quiet)
+        _CUTS_SEEN.reset(unseen)
+        _WITHHELD_HELD.reset(unheld)
+        _BOUND.reset(token)
+
+
+def in_noted_apart() -> bool:
+    """Whether the request's reads run inside a `noted_apart` block, whose notes no read
+    outside it may take: a check there keeps no cut for a later one
+    (`namespace_labels._gate_check`)."""
+    held = _BOUND.get()
+    return held is not None and held.apart
+
+
+@contextmanager
 def rebound(reach: Reach) -> Iterator[None]:
     """`reach` again for what its request records after its `bound` block ended, such as
     a streamed answer's ledger row: `current` answers it. Its reads were counted in
@@ -492,6 +595,14 @@ def current() -> Reach | None:
     """The bound request's reach; None outside a bound request."""
     held = _BOUND.get()
     return held.reach if held is not None else None
+
+
+def org_of(auth: AuthInfo | None) -> str:
+    """The org the bound request acts in, else `auth`'s own; '' with neither."""
+    bound = current()
+    if bound is not None:
+        return bound.org
+    return auth.org if auth is not None else ""
 
 
 def coverage_delegation() -> str | None:
@@ -544,37 +655,69 @@ async def login_handle(org: str, subject: str) -> str:
     """The login handle of `subject` (`aliases.canonical_subject`), read once per bound
     request for each spelling, so the person's connected-account check and the live
     broker's identity check read one answer; outside a bound request, or for another org,
-    read each time. A failed read raises, and raises again for the rest of the request."""
+    read each time. A failed read raises, and raises again for the rest of the request, or
+    of the `login_handles_apart` block it ran in."""
     from server.auth import aliases
 
     state = _BOUND.get()
     if state is None or state.reach.org != org:
         return await aliases.canonical_subject(org, subject)
-    read = state.login_handles.get(subject)
+    handles = _login_handles(state)
+    read = handles.get(subject)
     if read is None:
-        read = state.login_handles[subject] = asyncio.ensure_future(
-            aliases.canonical_subject(org, subject)
-        )
+        read = handles[subject] = asyncio.ensure_future(aliases.canonical_subject(org, subject))
         # The read runs on when its awaiter is cancelled; its failure is retrieved here,
         # as in `audience_namespaces`.
         read.add_done_callback(lambda done: done.cancelled() or done.exception())
     return await asyncio.shield(read)
 
 
+def _login_handles(state: _Bound) -> dict[str, asyncio.Future[str]]:
+    """The login handles a read under `state` reads and fills: a `login_handles_apart`
+    block's copy of them, else its own."""
+    apart = _HANDLES_APART.get()
+    return apart[1] if apart is not None and apart[0] is state else state.login_handles
+
+
+@contextmanager
+def login_handles_apart() -> Iterator[None]:
+    """Inside the block, in this task and the tasks it starts, the login handles
+    `login_handle` reads are a copy of those the bound request read: what a read inside
+    reads, a failed read included, stays in the block, so a later read of the request
+    reads what it would have had the block not run. Everything else the block notes stays
+    the request's. For a read whose answer the request may not serve
+    (`document_reads._marks_apart`); a `noted_apart` block inside takes the copy. Nothing
+    changes outside a bound request."""
+    held = _BOUND.get()
+    if held is None:
+        yield
+        return
+    token = _HANDLES_APART.set((held, dict(_login_handles(held))))
+    try:
+        yield
+    finally:
+        _HANDLES_APART.reset(token)
+
+
 async def audience_namespaces(org: str, audience: Audience) -> frozenset[str]:
     """Every namespace `audience` reads in `org` (the module's table), each inheriting
     branch of a repository it reads included. Read once per bound request; a read that
-    fails raises, and the request refuses."""
+    fails raises, and the request refuses. A read it needed that failed and was noted
+    (`fail_closed.note_unreadable`, as an unread public-grant switch is) is noted for each
+    check that awaits it, though the shared read runs in a task of its own."""
     held = _BOUND.get()
     if held is None or held.reach.org != org or held.reach.audience != audience:
         return await _namespaces(org, audience)
     if held.namespaces is None:
-        read = asyncio.ensure_future(_namespaces(org, audience))
+        read = asyncio.ensure_future(fail_closed.noting_failures(_namespaces(org, audience)))
         # The read runs on when every awaiter is cancelled, as a sibling task may still
         # await it; its failure is retrieved here, so the loop never logs it unretrieved.
         read.add_done_callback(lambda done: done.cancelled() or done.exception())
         held.namespaces = read
-    return await asyncio.shield(held.namespaces)
+    names, noted = await asyncio.shield(held.namespaces)
+    if noted:
+        fail_closed.note_unreadable()
+    return names
 
 
 async def audience_role(org: str, namespace: str, audience: Audience) -> Role | None:
@@ -665,21 +808,25 @@ async def _person_reach(org: str, handle: str) -> set[str]:
     collections they, their groups (none past `knowledge_identity_max_groups_per_reader`),
     everyone and the public principal read, and the repositories whose audience grants
     name one of their groups or the public principal: a person reads what each audience
-    they belong to reads."""
+    they belong to reads. `handle` is an account, read under its own spellings
+    (`aliases.account_spellings`), whose direct grants are read under the subjects the
+    gate reads an account's by (`aliases.account_grant_subjects`): a row under `public`
+    is the public principal's, whatever the handle."""
     from server.auth import aliases, sharing
     from server.auth.directory import directory
     from server.core import grant_cache
     from server.settings import settings
 
-    spellings = await aliases.verified_spellings(org, handle)
+    spellings = await aliases.account_spellings(org, handle, fresh=True)
     groups = sorted({g for s in spellings for g in await sharing.groups_of(org, s)})
     if len(groups) > settings.knowledge_identity_max_groups_per_reader:
         _tick("groups_capped")
         groups = []
     found = await sharing.audience_collections(org, [*spellings, *groups, EVERYONE, PUBLIC])
-    for ns, rank in (await grant_cache.grant_map(org, handle)).ranks.items():
-        if rank > 0 and ns and not sharing.collection_kind(ns):
-            found.add(ns)
+    for subject in await aliases.account_grant_subjects(org, handle, tied=spellings):
+        for ns, rank in (await grant_cache.grant_map(org, subject)).ranks.items():
+            if rank > 0 and ns and not sharing.collection_kind(ns):
+                found.add(ns)
     found |= await directory().audience_granted(org, [*groups, PUBLIC])
     return found
 
@@ -687,32 +834,123 @@ async def _person_reach(org: str, handle: str) -> set[str]:
 def note_withheld(namespace: str, reason: WithheldReason = "audience") -> None:
     """Note a namespace the caller reads and the audience cut: `audience` when the audience
     does not read it, `labelled_namespace` when it does not read a namespace of its default
-    label."""
+    label. Inside `withheld_held`, kept in that block's dict instead; inside `cuts_seen`,
+    in that block's `Cuts` too, but for a `noted_apart` block's cut; nothing outside a
+    bound request."""
     held = _BOUND.get()
-    if held is not None:
-        held.withheld[namespace] = reason
+    if held is None:
+        return
+    if (kept := _WITHHELD_HELD.get()) is not None:
+        kept[namespace] = reason
+        return
+    held.withheld[namespace] = reason
+    if (seen := _CUTS_SEEN.get()) is not None and not held.apart:
+        seen.withheld[namespace] = reason
+
+
+@contextmanager
+def withheld_held() -> Iterator[dict[str, WithheldReason]]:
+    """Keep the cuts noted inside (`note_withheld`) in the dict it yields rather than for
+    the bound request, in this task and the tasks it starts: for a check whose cut is
+    noted only where a row a read found stands behind it (`link_targets.readable_rows`),
+    or by each scope that takes a check several share (`namespace_labels._gate_check`).
+    A `noted_apart` block inside keeps its cuts to itself. Everything else the block notes
+    stays the request's."""
+    kept: dict[str, WithheldReason] = {}
+    token = _WITHHELD_HELD.set(kept)
+    try:
+        yield kept
+    finally:
+        _WITHHELD_HELD.reset(token)
 
 
 def note_unlisted() -> None:
     """Note that a read's scope cut namespaces the audience does not read without
-    naming them (an org-wide read's inclusion term)."""
+    naming them (an org-wide read's inclusion term); inside `cuts_seen`, in that block's
+    `Cuts` too, but for a `noted_apart` block's cut."""
     held = _BOUND.get()
     if held is not None:
         held.unlisted = True
+        if (seen := _CUTS_SEEN.get()) is not None and not held.apart:
+            seen.unlisted = True
+
+
+@contextmanager
+def cuts_seen() -> Iterator[Cuts]:
+    """The cuts the block notes for the bound request (`note_withheld`, `note_unlisted`),
+    in this task and the tasks it starts, kept in what it yields as well as noted for the
+    request, so what the block decides from them stands: for a read whose answer other
+    calls of the same caller and reach take, each of which notes them for itself
+    (`note_cuts`), or for a label scope whose later takers note them
+    (`LabelScope.withheld`). A cut a `withheld_held` block keeps, or one noted inside a
+    `noted_apart` block, is not the request's, and not seen, though the block is opened
+    inside it. A block inside another passes what it saw to the outer one."""
+    outer = _CUTS_SEEN.get()
+    seen = Cuts()
+    token = _CUTS_SEEN.set(seen)
+    try:
+        yield seen
+    finally:
+        _CUTS_SEEN.reset(token)
+        if outer is not None:
+            outer.withheld.update(seen.withheld)
+            outer.unlisted = outer.unlisted or seen.unlisted
+
+
+def note_cuts(cuts: Cuts) -> None:
+    """Note `cuts`, which a `cuts_seen` block saw, for the bound request, as its own reads
+    would have noted them."""
+    for namespace, reason in cuts.withheld.items():
+        note_withheld(namespace, reason)
+    if cuts.unlisted:
+        note_unlisted()
+
+
+@dataclass(frozen=True)
+class _OpenCount:
+    """The count open around a read of what the audience withheld (`counting_uncounted`):
+    `mark` marks it uncounted, `label_withheld` notes shadows a count can settle."""
+
+    mark: Callable[[], None]
+    label_withheld: Callable[[frozenset[str]], None]
+
+
+# The count open around this read of what the audience withheld; None outside one.
+_OPEN_COUNT: ContextVar[_OpenCount | None] = ContextVar("loom_reach_open_count", default=None)
+
+
+@contextmanager
+def counting_uncounted(
+    mark: Callable[[], None], label_withheld: Callable[[frozenset[str]], None]
+) -> Iterator[None]:
+    """Call `mark` on each `note_uncounted` of a read inside the block, and
+    `label_withheld` with the shadows of each `note_label_withheld`, in the tasks it starts
+    too: the reads of one answer's leg, which count what the audience withheld from them
+    (`coverage_tally.collect`). An inner block marks its own count alone."""
+    token = _OPEN_COUNT.set(_OpenCount(mark, label_withheld))
+    try:
+        yield
+    finally:
+        _OPEN_COUNT.reset(token)
 
 
 def note_uncounted() -> None:
-    """Note that the audience cut rows no read counts: the labelled rows of a label set
-    that names a namespace the caller reads and the audience does not."""
-    held = _BOUND.get()
-    if held is not None:
-        held.uncounted = True
+    """Mark the count open around this read (`counting_uncounted`): the audience cut
+    labelled rows no read counts, those of a label set that carries items or of a shadow
+    whose sets were read short. Nothing outside one."""
+    count = _OPEN_COUNT.get()
+    if count is not None:
+        count.mark()
 
 
-def audience_uncounted() -> bool:
-    """Whether the bound request's audience cut rows no read counts (`note_uncounted`)."""
-    held = _BOUND.get()
-    return held is not None and held.uncounted
+def note_label_withheld(shadows: frozenset[str]) -> None:
+    """Note `shadows` on the count open around this read (`counting_uncounted`): the rows
+    of their label sets the caller reads and the audience does not, which stay uncounted
+    until a count of the answer reads them (`coverage_tally.labels_counted`). Nothing
+    outside one."""
+    count = _OPEN_COUNT.get()
+    if count is not None:
+        count.label_withheld(shadows)
 
 
 def withheld_namespaces(reason: WithheldReason | None = None) -> frozenset[str]:
@@ -742,11 +980,9 @@ def audience_cut() -> bool:
 async def state() -> Literal["pending", "enforced"]:
     """`enforced` once every live replica runs `AUDIENCE_MIGRATION` or later, so each
     narrows a content read by its audience; `pending` before, and when the fleet cannot
-    be read. Kept `machines.FLEET_CACHE_S` in this process, a failed read for no later
+    be read. Kept `instances.FLEET_CACHE_S` in this process, a failed read for no later
     call."""
-    from server.auth import machines
-
-    return "enforced" if await machines.fleet_at_cached(AUDIENCE_MIGRATION) else "pending"
+    return "enforced" if await instances.fleet_at_cached(AUDIENCE_MIGRATION) else "pending"
 
 
 __all__ = [
@@ -755,25 +991,32 @@ __all__ = [
     "SELF",
     "Audience",
     "AudienceWithheld",
+    "Cuts",
     "Reach",
     "audience_allows",
     "audience_cut",
     "audience_namespaces",
     "audience_reads",
     "audience_role",
-    "audience_uncounted",
     "bound",
     "caller_only",
+    "counting_uncounted",
     "coverage_delegation",
     "current",
+    "cuts_seen",
     "for_token",
     "header_names_audience",
+    "in_noted_apart",
     "login_handle",
+    "login_handles_apart",
     "narrowed",
+    "note_cuts",
+    "note_label_withheld",
     "note_served",
     "note_uncounted",
     "note_unlisted",
     "note_withheld",
+    "noted_apart",
     "parse_audience",
     "person_of",
     "rebound",
@@ -782,5 +1025,6 @@ __all__ = [
     "state",
     "token_bound",
     "withheld_counts",
+    "withheld_held",
     "withheld_namespaces",
 ]

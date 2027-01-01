@@ -46,13 +46,14 @@ class BlacklistAddOutput(BaseModel):
     pattern_id: str
     # When the pattern was stored (UTC).
     created_at: datetime
-    # Rows the sweep tombstoned; 0 without `sweep`.
+    # Rows the sweep tombstoned that the caller reads; 0 without `sweep`. A match the caller
+    # cannot read is tombstoned too and counted in no field.
     swept: int = 0
     # True when more rows matched than one sweep takes; call `blacklist.sweep`.
     swept_truncated: bool = False
     # "" when the sweep finished, else why not (the pattern is stored either way):
-    # `<code>: <message>` (rerun with blacklist.sweep), RE2's reason when a regex cannot
-    # run (no query ran), or the kind of error the match query failed with.
+    # `<code>: <message>` (rerun with blacklist.sweep), the reason the write path refuses the
+    # regex (no query ran), or the kind of error the match query failed with.
     sweep_error: str = ""
     # Matched rows the sweep left: a person pinned or verified them, and the namespace's
     # `memory_protection` lets only a person's own call delete one.
@@ -70,16 +71,17 @@ class BlacklistSweepInput(BaseModel):
 class BlacklistSweepOutput(BaseModel):
     # The pattern swept with, echoed.
     pattern_id: str
-    # Live rows the pattern matched in this call: at most 5,000 in ClickHouse, plus,
-    # under the Postgres authority, the parked heads this call tombstoned or left protected.
+    # Live rows the caller reads that the pattern matched in this call, at most 5,000:
+    # ClickHouse's rows, or under the Postgres authority the authority's live heads. A match
+    # the caller cannot read is tombstoned too and counted in no field.
     matched: int
-    # Rows this call tombstoned.
+    # Of those rows, the ones this call tombstoned.
     tombstoned: int
     # True when more rows matched than one call takes; call again.
     truncated: bool
     # "" when the sweep finished, else `<code>: <message>` once rows may have landed (call
-    # again), RE2's reason when a regex cannot run (no query ran), or the kind of error
-    # the match query failed with; a failure before that is the call's.
+    # again), the reason the write path refuses the regex (no query ran), or the kind of
+    # error the match query failed with; a failure before that is the call's.
     error: str = ""
     # Matched rows this call left: a person pinned or verified them, and the namespace's
     # `memory_protection` lets only a person's own call delete one.

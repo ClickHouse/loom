@@ -220,7 +220,9 @@ class PublicLauncher(unittest.TestCase):
 
     def test_run_is_one_command_with_owned_images_and_identical_readonly_paths(self):
         docker = FakeDocker()
-        self.assertEqual(launch.execute("run", self.output, root=self.root, docker=docker), 0)
+        self.assertEqual(
+            launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5"), 0
+        )
         self.assertEqual(docker.containers, {})
         self.assertIsNone(docker.image)
         record = launch.read(self.output / "launch.json")
@@ -247,7 +249,9 @@ class PublicLauncher(unittest.TestCase):
         (worktree / "commondir").write_text("../..")
         (self.root / ".git").write_text("gitdir: " + str(worktree))
         docker = FakeDocker()
-        self.assertEqual(launch.execute("run", self.output, root=self.root, docker=docker), 0)
+        self.assertEqual(
+            launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5"), 0
+        )
         create = next(args for args, _ in docker.calls if args[0] == "create")
         self.assertIn(f"type=bind,src={common},dst={common},readonly", create)
 
@@ -255,30 +259,127 @@ class PublicLauncher(unittest.TestCase):
         docker = FakeDocker()
         docker.key = ""
         with self.assertRaises(launch.LaunchError):
-            launch.execute("run", self.output, root=self.root, docker=docker)
+            launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5")
         self.assertEqual(docker.calls, [])
         for invalid in ("0", "-1", "NaN", "Infinity"):
             with self.assertRaises(launch.argparse.ArgumentTypeError):
                 launch.budget(invalid)
-        with self.assertRaisesRegex(launch.LaunchError, "without a spending cap"):
+        with self.assertRaisesRegex(launch.LaunchError, "--budget-usd is a gateway allowance"):
             launch.execute("run", self.output, "10", root=self.root, docker=docker)
         self.output.mkdir()
         docker.key = "fixture-key"
         with self.assertRaisesRegex(launch.LaunchError, "fresh output path"):
-            launch.execute("run", self.output, root=self.root, docker=docker)
+            launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5")
         self.assertEqual(docker.calls, [])
 
-    def test_no_cap_is_forwarded_as_an_unlimited_frozen_run(self):
+    def test_a_run_needs_a_spend_cap_and_records_it_without_other_caps(self):
         docker = FakeDocker()
-        self.assertEqual(launch.execute("run", self.output, root=self.root, docker=docker), 0)
+        for study in ("primary", "corrections"):
+            with self.assertRaisesRegex(launch.LaunchError, "A run needs --max-spend-usd"):
+                launch.execute("run", self.output, root=self.root, docker=docker, study=study)
+            # Below one attempt at the $3.60 planning figure, no attempt could start.
+            with self.assertRaisesRegex(launch.LaunchError, "3.5 admits no attempt"):
+                launch.execute(
+                    "run",
+                    self.output,
+                    root=self.root,
+                    docker=docker,
+                    study=study,
+                    max_spend_usd="3.5",
+                )
+        self.assertEqual(docker.calls, [])
+        self.assertFalse(self.output.exists())
+        with patch.object(launch, "execute", return_value=0) as execute:
+            argv = ["run", "--output", str(self.output), "--max-spend-usd", "5"]
+            self.assertEqual(launch.main(argv), 0)
+        self.assertEqual(execute.call_args.kwargs["max_spend_usd"], "5")
+        self.assertEqual(
+            launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5"),
+            0,
+        )
         record = launch.read(self.output / "launch.json")
+        self.assertEqual(record["max_spend_usd"], "5")
         self.assertIsNone(record["budget_usd"])
+        self.assertIsNone(record["attempt_budget_usd"])
         create = next(args for args, _ in docker.calls if args[0] == "create")
         self.assertNotIn("--budget-usd", create)
 
+    def test_attempt_budget_reaches_plan_and_launch_record_and_corrections_refuse_it(self):
+        stdout = io.StringIO()
+        argv = ["plan", "--pilot-task", "pallets__flask-4230", "--attempt-budget-usd", "0.60"]
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(launch.main([*argv, "--json"]), 0)
+        described = json.loads(stdout.getvalue())
+        self.assertEqual(described["native_solver"]["options"]["max_budget_usd"], "0.6")
+        self.assertNotIn("max_budget_usd", launch.plan()["native_solver"]["options"])
+        docker = FakeDocker()
+        with self.assertRaisesRegex(
+            launch.LaunchError, "--attempt-budget-usd does not apply to --study corrections"
+        ):
+            launch.execute(
+                "run",
+                self.output,
+                root=self.root,
+                docker=docker,
+                study="corrections",
+                attempt_budget_usd="0.6",
+            )
+        self.assertEqual(docker.calls, [])
+        stderr = io.StringIO()
+        run = ["run", "--output", str(self.output), "--study", "corrections"]
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(launch.main([*run, "--attempt-budget-usd", "0.6"]), 2)
+        self.assertIn(
+            "--attempt-budget-usd does not apply to --study corrections", stderr.getvalue()
+        )
+        self.assertEqual(
+            launch.execute(
+                "run",
+                self.output,
+                root=self.root,
+                docker=docker,
+                attempt_budget_usd="0.6",
+                max_spend_usd="5",
+            ),
+            0,
+        )
+        self.assertEqual(launch.read(self.output / "launch.json")["attempt_budget_usd"], "0.6")
+
+    def test_plan_refuses_an_unknown_evaluation_like_run(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(launch.main(["plan", "--eval", "nosuch"]), 2)
+        self.assertIn("Factory launcher refused (FileNotFoundError)", stderr.getvalue())
+
+    def test_attempt_budget_refuses_cache_disabled_plans_and_runs_and_workspace_runs(self):
+        refusal = (
+            "--attempt-budget-usd does not apply with --disable-prompt-caching or "
+            "FACTORY_ANTHROPIC_WORKSPACE_MANIFEST"
+        )
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            plan = ["plan", "--disable-prompt-caching", "--attempt-budget-usd", "0.6"]
+            self.assertEqual(launch.main(plan), 2)
+        self.assertIn(refusal, stderr.getvalue())
+        run = ["run", "--output", str(self.output), "--max-spend-usd", "5"]
+        run += ["--attempt-budget-usd", "0.6"]
+        manifest = str(self.root / "workspaces.json")
+        for extra, workspaces in ((["--disable-prompt-caching"], None), ([], manifest)):
+            stderr = io.StringIO()
+            with patch.dict(os.environ), contextlib.redirect_stderr(stderr):
+                os.environ.pop(launch.MANIFEST_ENV, None)
+                if workspaces:
+                    os.environ[launch.MANIFEST_ENV] = workspaces
+                self.assertEqual(launch.main([*run, *extra]), 2)
+            self.assertIn(refusal, stderr.getvalue())
+        self.assertFalse(self.output.exists())
+
     def test_interrupt_gracefully_cleans_without_replaying_a_paid_run(self):
         docker = FakeDocker(interrupt=True)
-        self.assertEqual(launch.execute("run", self.output, root=self.root, docker=docker), 130)
+        self.assertEqual(
+            launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5"),
+            130,
+        )
         record = launch.read(self.output / "launch.json")
         self.assertEqual([r["action"] for r in record["containers"]], ["run", "cleanup"])
         self.assertTrue(any(args[0] == "graceful-interrupt" for args, _ in docker.calls))
@@ -293,7 +394,9 @@ class PublicLauncher(unittest.TestCase):
 
     def test_native_failure_is_not_replaced_by_successful_docker_attachment(self):
         docker = FakeDocker(exit_code=7)
-        self.assertEqual(launch.execute("run", self.output, root=self.root, docker=docker), 7)
+        self.assertEqual(
+            launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5"), 7
+        )
         self.assertEqual(launch.read(self.output / "launch.json")["state"], "failed")
         docker.key = ""
         self.assertEqual(launch.execute("cleanup", self.output, root=self.root, docker=docker), 0)
@@ -302,7 +405,7 @@ class PublicLauncher(unittest.TestCase):
     def test_foreign_owner_is_a_stopped_guard_not_a_cleanup_fallback(self):
         docker = FakeDocker(foreign=True)
         with self.assertRaises(launch.OwnershipError):
-            launch.execute("run", self.output, root=self.root, docker=docker)
+            launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5")
         self.assertFalse(
             any(
                 args[0] in {"create", "rm"} or args[:2] == ["image", "rm"]
@@ -312,7 +415,7 @@ class PublicLauncher(unittest.TestCase):
 
     def test_source_and_treatment_changes_block_resume(self):
         docker = FakeDocker(interrupt=True)
-        launch.execute("run", self.output, root=self.root, docker=docker)
+        launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5")
         before = len(docker.calls)
         with self.assertRaisesRegex(launch.LaunchError, "frozen Loom MCP schema profile"):
             launch.execute(
@@ -365,7 +468,7 @@ class PublicLauncher(unittest.TestCase):
 
     def test_output_lock_prevents_concurrent_resume_or_cleanup(self):
         docker = FakeDocker(interrupt=True)
-        launch.execute("run", self.output, root=self.root, docker=docker)
+        launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5")
         before = len(docker.calls)
         with launch.output_lock(self.output):
             with self.assertRaisesRegex(launch.LaunchError, "Another launcher"):
@@ -401,7 +504,7 @@ class PublicLauncher(unittest.TestCase):
 
     def test_profile_identity_cannot_change_on_resume_or_cleanup(self):
         docker = FakeDocker(interrupt=True)
-        launch.execute("run", self.output, root=self.root, docker=docker)
+        launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5")
         before = len(docker.calls)
         for action in ("resume", "cleanup"):
             with self.subTest(action=action), self.assertRaises(launch.LaunchError):

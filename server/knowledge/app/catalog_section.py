@@ -51,8 +51,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.auth import audience_label, machines, reach
-from server.core import governance_journal, leases
+from server.auth import audience_label, reach
+from server.core import governance_journal, instances, leases, tenant_pool
 from server.core.background import detached_task, register_deferred_task
 from server.core.ch import query_step_tag, query_tag, sequential_reads
 from server.core.datetimes import utc_now
@@ -86,6 +86,7 @@ from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.catalog import IndexEntry
 from server.llm import customer
+from server.llm.embedding_route import Reads
 from server.memory.api.models_loom_search import CatalogSearchHit
 from server.memory.app import read_receipts
 from server.memory.app.loom_search.sections import (
@@ -271,11 +272,11 @@ def rank(cards: Sequence[RankedCard], *, min_similarity: float) -> list[RankedCa
 class CatalogSection:
     """The catalogue cards the query names or means, over the namespaces of the knowledge
     section's scope (`scope`). It needs words, and a request that filters by literal
-    text, tags, dates or review, or orders by date, is left out: a card holds none of them
-    and is ranked by relevance alone. A source filter keeps the selected sources' cards.
-    A request at another time is left out too, since a card is read as it is now. It runs
-    beside the other sections (`run_sections`), and `mcp_loom_search_catalog_enabled`
-    turns it off."""
+    text, tags, dates, review or an entity type, or orders by date, is left out: a card
+    holds none of them and is ranked by relevance alone. A source filter keeps the
+    selected sources' cards. A request at another time is left out too, since a card is
+    read as it is now. It runs beside the other sections (`run_sections`), and
+    `mcp_loom_search_catalog_enabled` turns it off."""
 
     name = SECTION
 
@@ -285,7 +286,13 @@ class CatalogSection:
         if (skipped := time_skip(self.name, plan)) is not None:
             return skipped
         asked = plan.input
-        if asked.reviewed_only or asked.tags or asked.exclude_tags or date_window.asked(asked):
+        if (
+            asked.reviewed_only
+            or asked.entity_type is not None
+            or asked.tags
+            or asked.exclude_tags
+            or date_window.asked(asked)
+        ):
             return LegCoverage(leg=self.name, state="skipped", reason="filtered_out")
         # A filter first, then the words and the order (`order_skip`), as every section
         # checks them: a source filter keeps the selected sources' cards, and cards are
@@ -384,7 +391,7 @@ async def search(
     embedder = get_embedder()
     failed: str | None = None
     try:
-        vector = await bounded_embed(embedder, query)
+        vector = await bounded_embed(embedder, query, reads=Reads.of(org, namespaces))
     except Exception as e:  # noqa: BLE001 — a query with no vector still finds the cards it names
         failed = error_code(e)
         rows = await catalog_store.search_exact(
@@ -578,10 +585,10 @@ def _operation_hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
     parameters, for the audience the search named. None when the card does not list it,
     as for an operation the reader's role or subject is not admitted to, and under an
     audience that narrows the request for one its spec keeps to a role or a subject
-    (`LiveReach.audience_admits`), for every one of a source that reads a person's
-    account, and for every one in a namespace `LiveReach.admits` does not admit, such as
-    a bot's working namespace in its delegated or strict run that the audience does not
-    read (`cards._admitted`)."""
+    (`LiveReach.audience_admits`), for every one that reads a person's account, by its own
+    credential mode or else its source's, and for every one in a namespace
+    `LiveReach.admits` does not admit, such as a bot's working namespace in its delegated
+    or strict run that the audience does not read (`cards._admitted`)."""
     ops = card.live.operations if card.live is not None else []
     op = next((o for o in ops if o.id == r.item_key), None)
     if op is None:
@@ -665,7 +672,7 @@ async def refresh_index(
     another refresh holds the lease past `wait_s`. A read, an embed or a write that fails
     raises, keeping the lines written so far."""
     with query_tag(ROUTE), customer.for_org(org, namespace=namespace):
-        if not await machines.fleet_at_cached(catalog_store.INDEX_MIGRATION):
+        if not await instances.fleet_at_cached(catalog_store.INDEX_MIGRATION):
             return False
         try:
             async with leases.cluster_lease(
@@ -825,6 +832,10 @@ async def _write(
 
 
 async def _refresh_noted(org: str, namespace: str) -> None:
+    # The org's work, which no request holds: its key in the pools' tenant reserve.
+    # `refresh_index` names the org (`customer.for_org`), so under the Postgres authority
+    # every statement of it carries the org's quota key.
+    tenant_pool.set_key(org)
     key = (org, namespace)
     while True:
         try:
@@ -845,7 +856,8 @@ def start_refresh(org: str, namespace: str) -> None:
     one waits for it up to INDEX_LEASE_TTL_S and then reads them again: two changes in a row
     both reach the index. A process runs one such refresh per namespace: the changes that
     come while it waits or runs cost one more refresh between them, when it ends. The
-    refresh belongs to no request."""
+    refresh belongs to no request: it counts under the org's key in the pools' tenant
+    reserve."""
     key = (org, namespace)
     running = _NOTED.get(key)
     if running is not None and not running.done():

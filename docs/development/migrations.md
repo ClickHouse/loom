@@ -33,9 +33,9 @@ lexical order of their suffixes, which is not the order anyone intended.
 `tests/unit/test_migration_numeric_order.py` fails on a file not named
 `NNN_description.sql`, on a shared number, on a free number below a journal's last, and
 on a file that takes one of the old free numbers it pins in the ClickHouse journal; `000`
-stays free in the Postgres and router journals. A number two merged files already share
-stays, pinned in that test: a merged file is never renamed, since a deployed ledger that
-applied it refuses a build without its name.
+stays free in the Postgres, router and content shard journals. A number two merged files
+already share stays, pinned in that test: a merged file is never renamed, since a
+deployed ledger that applied it refuses a build without its name.
 
 A file numbered below another that merged first runs out of order: a ClickHouse
 database that already ran the higher file runs it afterwards, unlike a fresh install,
@@ -158,6 +158,15 @@ keeps every other index the setting names. A run that is not dry sends the `ALTE
 the value changes, outside the migration lock and with no ledger record; a dry run prints
 it. A boot runs the step only when files are pending
 ([merges and skip indexes](../architecture/clickhouse.md#merges-and-skip-indexes)).
+
+The same runs then turn `remove_empty_parts` off on each ReplicatedMergeTree table that
+takes sequential quorum inserts (`TABLES` in `server/core/schema/quorum_parts.py`), except
+one partitioned by org, on the same terms ([read-your-writes](../architecture/clickhouse.md#read-your-writes)).
+`RESTORE` compares the settings of a table in their order, so this one is kept last: after a
+migration that sets another setting on one of these tables, the step moves it to the end. A
+table that starts to take such an insert is added to that list;
+`tests/unit/test_quorum_parts.py` fails on a new module that sends one, not on a new table
+in a module it knows.
 
 **Block-number columns.** A lightweight `UPDATE` needs `enable_block_number_column` and
 `enable_block_offset_column` on its table, which `032_table_settings.sql` and

@@ -32,6 +32,7 @@ from server.memory.store import pg_memory
 from server.memory.store.reads import _GUIDANCE_COLUMNS
 from tests.integration._eventually import eventually
 from tests.integration._pg_database import own_database
+from tests.integration._pg_plans import explained_nodes, rolled_back
 from tests.integration._review_rule import rules_off
 from tests.integration._stored_memory import seal_as_boot, stored_rows
 from tests.integration.test_pg_head_readers import _READERS
@@ -93,6 +94,7 @@ async def plain(dsn: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]
             PROCEDURE_ID,
             seq=4,
             memory_type="procedural",
+            value=PROCEDURE_BODY,
             value_json=PROCEDURE_BODY,
         )
         yield c
@@ -183,15 +185,15 @@ _CONTENT = {
     str(MEMORY_ID): {"value": "value of k", "evidence": "seen in the logs"},
     str(OTHER_ID): {"value": "x" * 50, "concepts": ["c"]},
     str(HIGH_ID): {"value": "value of h", "entities": ["Alice"]},
-    str(PROCEDURE_ID): {"value": "value of p", "value_json": PROCEDURE_BODY},
+    str(PROCEDURE_ID): {"value": PROCEDURE_BODY, "value_json": PROCEDURE_BODY},
 }
 # The content fields a reader serves where it serves fewer than a row's (a value read as
 # `value_text`); the others serve every one.
 _SERVED = {
-    "parked_heads": ("value_text",),
     "export_memory_heads": ("value",),
     "heads_at_values": ("entities",),
     "head reader guidance_heads": (),
+    "head reader guidance_heads_in": (),
 }
 # The whole answer of a reader whose rows name no memory id.
 _ANSWERS = {
@@ -287,6 +289,13 @@ async def _captured(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[dict[str
     return sorted(captured, key=lambda r: (r["memory_key"], "version" in r, str(r)))
 
 
+async def _swept() -> list[dict[str, Any]]:
+    """A blacklist sweep's page of the org's heads, each opened as the sweep's thread opens
+    it."""
+    page = await pg_memory.swept_heads("o", None, after=None, limit=10)
+    return [pg_memory.open_swept(r) for r in page]
+
+
 _CONTENT_READERS: dict[str, Callable[[Any, pytest.MonkeyPatch], Awaitable[Any]]] = {
     **{
         f"head reader {name}": (lambda c, _m, read=read: read(c)) for name, read in _READERS.items()
@@ -294,7 +303,7 @@ _CONTENT_READERS: dict[str, Callable[[Any, pytest.MonkeyPatch], Awaitable[Any]]]
     "heads_by_keys within max_value_chars": lambda c, _m: pg_memory.heads_by_keys(
         [KEY, OTHER], max_value_chars=20
     ),
-    "parked_heads": lambda c, _m: pg_memory.parked_heads("o", None, after=None, limit=10),
+    "swept_heads": lambda c, _m: _swept(),
     "high_entities_by_ids": lambda c, _m: pg_memory.high_entities_by_ids(
         "o", "n", [str(HIGH_ID), str(MEMORY_ID)]
     ),
@@ -836,6 +845,48 @@ async def test_the_key_pass_waits_for_a_row_a_delete_holds_one_row_at_a_time(
     if rolled_back:
         for name, read in _READERS.items():
             _assert_opened(f"head reader {name}", await read(conn))
+
+
+async def test_a_key_page_reads_the_orgs_two_wraps_once_not_once_a_row(conn: Any) -> None:
+    """The key pass of an org below one key a heap page, here 1,000 keys in a partition
+    that also holds another org's 40,000: the page's re-wrap reads the org's wraps of the
+    retired generation and the next once, re-wraps nothing when the next is missing, and
+    re-wraps every key, each read as before."""
+    from server.core import content_keys
+    from server.erasure.store import key_retirement
+
+    part = await conn.fetchval(key_retirement._PARTITION, "small")
+    i = 0
+    while await conn.fetchval(key_retirement._PARTITION, f"big{i}") != part:
+        i += 1
+    refs = [("small", "bulk", uuid.UUID(int=n)) for n in range(1, 1001)]
+    async with conn.transaction():
+        before = await content_keys.keys_for(conn, refs)
+        await content_keys.keys_for(conn, [(f"big{i}", "bulk", uuid.uuid4()) for _ in range(40000)])
+    await conn.execute(f"ANALYZE {part}")
+    await _owe(conn, "small")
+    heap, _ = await key_retirement.heap_order("small")
+    assert not heap
+    assert await key_retirement.claim("small", heap)
+    r = await key_retirement.next_in_progress([])
+    assert r is not None and r.org == "small" and r.retiring == 1
+    page = key_retirement._key_page(part, None)
+    async with rolled_back(conn):
+        await conn.execute(key_retirement._key_page_end(part, None), "small")
+        last = await conn.fetchrow(key_retirement._SETTINGS)
+        args = ("small", 1, last["ns"], uuid.UUID(last["id"]))
+        plan = await conn.fetchval(key_retirement._EXPLAIN + page, *args)
+    wraps = [n for n in explained_nodes(plan) if n.get("Relation Name") == "content_key_wraps"]
+    assert wraps and {n["Actual Loops"] for n in wraps} == {1}
+    async with rolled_back(conn):
+        await conn.execute(
+            "DELETE FROM loom.content_key_wraps WHERE org = 'small' AND generation = 2"
+        )
+        assert await conn.execute(page, *args) == "UPDATE 0"
+    assert (await key_retirement.key_page(r))[1] == []
+    under = "SELECT count(*) FROM loom.content_keys WHERE org = 'small' AND wrap = $1"
+    assert [await conn.fetchval(under, g) for g in (1, 2)] == [0, 1000]
+    assert await content_keys.stored_keys(conn, refs) == before
 
 
 async def test_a_heap_walk_rewraps_its_pages_in_place_and_resumes_from_its_cursor(
@@ -1569,6 +1620,62 @@ async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
     # Marked: the next boot seals nothing, a plain row included.
     await _memory(plain, ("o", "n", "a", "u1", "s1", "late"), uuid.uuid4(), seq=5)
     assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
+
+
+@pytest.mark.parametrize("state", ["detached", "pending"])
+async def test_the_boot_seals_a_journal_partition_left_out(
+    plain: Any, admin: Any, dsn: str, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """The partitions holding the journal's plain rows, detached or with their detach
+    pending, are sealed with the journal: once attached again their rows read back sealed
+    and no page of the journal holds one. Fails when the boot walks the journal's attached
+    partitions alone."""
+    import asyncpg
+
+    from server import boot
+    from server.core import content_keys, hourly_partitions
+    from server.memory.store import pg_journal
+
+    @contextlib.asynccontextmanager
+    async def session() -> AsyncIterator[Any]:
+        yield plain
+
+    monkeypatch.setattr(pg, "migration_session", session)
+    found = await plain.fetch(
+        "SELECT DISTINCT tableoid::regclass::text AS name FROM loom.memory_journal"
+    )
+    first, *rest = [r["name"].removeprefix("loom.") for r in found]
+    # Postgres keeps one detach pending per table, so any other is detached in full.
+    for name in rest:
+        await plain.execute(hourly_partitions.detach_sql(pg_journal.TABLE, name, ""))
+    if state == "detached":
+        await plain.execute(hourly_partitions.detach_sql(pg_journal.TABLE, first, ""))
+    else:
+        reader = await asyncpg.connect(dsn)
+        try:
+            # A read of the journal open before the detach: the detach's wait for it times
+            # out after its first transaction, which leaves the detach pending.
+            async with reader.transaction():
+                await reader.fetchval("SELECT count(*) FROM loom.memory_journal")
+                await plain.execute(f"SET lock_timeout = '{hourly_partitions.LOCK_TIMEOUT}'")
+                with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
+                    await plain.execute(
+                        hourly_partitions.detach_sql(pg_journal.TABLE, first, "CONCURRENTLY")
+                    )
+                await plain.execute("RESET lock_timeout")
+        finally:
+            await reader.close()
+    state_sql = hourly_partitions.state_sql(pg_journal.TABLE)
+    assert await plain.fetchval(state_sql, f"loom.{first}") == state
+    assert await content_keys.seal_at_boot(boot.sealed_tables()) == 8
+    if state == "pending":
+        await plain.execute(hourly_partitions.detach_sql(pg_journal.TABLE, first, "FINALIZE"))
+    for name in (first, *rest):
+        await plain.execute(hourly_partitions.attach_sql(pg_journal.TABLE, name))
+    rows = await stored_rows(plain, "memory_journal", "org = 'o'")
+    values = {str(r["memory_id"]): r["row"]["value"] for r in rows}
+    assert values == {memory_id: c["value"] for memory_id, c in _CONTENT.items()}
+    assert await _pages_holding(admin, "loom.memory_journal", b"value of k") == 0
 
 
 @pytest.mark.parametrize(

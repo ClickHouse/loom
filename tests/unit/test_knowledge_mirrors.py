@@ -223,7 +223,11 @@ def test_a_replay_runs_each_step_over_the_mirrors_too(
         row["mirror_marked"] = True
         marked.append(True)
 
+    async def no_mark(*_: Any) -> None:
+        return None
+
     monkeypatch.setattr(replay, "_promote_mark", promote)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", no_mark)
     row: Any = {"requested_at": datetime(2026, 3, 4, 5, 6, 7)}
     asyncio.run(replay._run_steps(body, "e1", [("memory.tombstone", step)], row))
     assert marked == [True]
@@ -276,6 +280,7 @@ def test_an_erasure_fails_on_any_row_left_in_a_mirror(
     monkeypatch.setattr(saga, "authority_steps", lambda _: [])
     monkeypatch.setattr(owner_notices, "capture_namespace", no_owner)
     monkeypatch.setattr(owner_notices, "notify_namespace", no_owner)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", no_owner)  # no write mark
     holder: dict[str, Any] = {}
     row: Any = {}
     with pytest.raises(saga_steps.ErasureStepError) as failed:
@@ -407,6 +412,7 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
     monkeypatch.setattr(steps_graph, "count_orphan_row_links", _orphans)
     monkeypatch.setattr(resting_documents, "erased_residue", _no_residue)
     monkeypatch.setattr(steps_ledgers, "count_late_read_receipts", _none_left)
+    monkeypatch.setattr(steps_ledgers, "count_late_citation_credits", _none_left)
     monkeypatch.setattr(steps_memory, "count_shared_versions_before", _none_left)
     monkeypatch.setattr(steps_living_documents, "count_before", _none_left)
     monkeypatch.setattr(steps_living_documents, "count_drafts_before", _none_left)
@@ -423,7 +429,7 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
     assert asyncio.run(hygiene._re_verify_completed(None, row, resume=False)) == 0
     # Each check reads the namespace, its shadow and its mirror, as the saga erased them,
     # the decision marks naming their addresses too.
-    assert scopes == [["team", SHADOW, MIRROR]] * 9
+    assert scopes == [["team", SHADOW, MIRROR]] * 10
 
 
 def test_a_listing_row_is_a_full_row(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -12,6 +12,12 @@ from __future__ import annotations
 
 import re
 
+QUESTION_STOPWORDS = frozenset(
+    "how does do the a an are is where what when why in on of for to from "
+    "with and or get set old new".split()
+)
+
+
 RESPONSIBILITY = "responsibility"
 INCIDENT = "incident"
 OTHER = "other"
@@ -49,6 +55,11 @@ _CHANGE_TITLE_RE = re.compile(
 _ISSUE_REF_RE = re.compile(r"#\d{3,}|\b\d+\.\d+(\.\d+)?\b")
 
 
+def mentions_incident(query: str) -> bool:
+    """A question can mention a symptom even if its title is interrogative."""
+    return bool(_INCIDENT_WORD_RE.search(query))
+
+
 def question_kind(query: str) -> str:
     """`responsibility` | `incident` | `other` for a prose query."""
     q = (query or "").strip()
@@ -57,7 +68,7 @@ def question_kind(query: str) -> str:
     low = q.lower()
     interrogative = bool(_INTERROGATIVE_RE.match(q)) or q.endswith("?")
     responsibility_phrase = bool(_RESPONSIBILITY_PHRASE_RE.search(low))
-    incident_word = bool(_INCIDENT_WORD_RE.search(low))
+    incident_word = mentions_incident(low)
     change_title = bool(_CHANGE_TITLE_RE.match(q))
     issue_ref = bool(_ISSUE_REF_RE.search(q))
     if interrogative or responsibility_phrase:
@@ -80,3 +91,23 @@ def kind_allowed(kind: str, allowed: str) -> bool:
     """`allowed` is a comma-separated list of kinds, or `any`."""
     spec = {s.strip().lower() for s in (allowed or "").split(",") if s.strip()}
     return "any" in spec or kind in spec
+
+
+def asks_about_behavior(question: str) -> bool:
+    """A request for behavior can follow setup prose or a location question."""
+    if re.search(r"\b(?:why|what\s+(?:happens|if|values?)|in\s+what\s+order)\b", question, re.I):
+        return True
+    for clause in re.split(r"[?;\n]", question):
+        request = re.search(
+            r"\b(?:(?:how|when)\s+(?:does|do|did|is|are|will|would)|what\s+(?:does|do))\b",
+            clause,
+            re.I,
+        )
+        if request and not re.search(
+            r"\b(?:find|locate|locations?|(?:define|declare|export)s?|defined|declared|"
+            r"callers?|references?)\b(?!\s*\()",
+            clause[request.end() :],
+            re.I,
+        ):
+            return True
+    return False

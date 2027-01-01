@@ -178,7 +178,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(catalog, "index_lines", index_lines)
     monkeypatch.setattr(catalog_section.source_store, "inactive_namespaces", inactive_namespaces)
-    monkeypatch.setattr(catalog_section.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(catalog_section.instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(catalog_section.leases, "cluster_lease", cluster_lease)
     monkeypatch.setattr(catalog_section, "get_embedder", lambda: w.embedder)
     # A process that did not probe at boot, as the workers child, with the configured
@@ -598,6 +598,36 @@ async def test_the_refresh_a_write_starts_reads_with_sequential_consistency(
     assert await background.drain_task_sets(timeout_s=5)
     assert sequential == [("index", True), ("cards", True)]
     assert world.ch.markers()[-1]["name"] == ""
+
+
+async def test_the_refresh_a_write_starts_reads_as_the_orgs_own_and_not_the_writers(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refresh a card write starts belongs to no request, so its statements carry their
+    own tag and the org's tenant key, and the write keeps its own. Its quota key is the one
+    `customer.for_org` gives a job: the org's under the Postgres authority, none here, under
+    ClickHouse alone. Fails when the refresh counts under the `-` tenant key: the refreshes
+    of every org would then share the slots the tenant reserve leaves one key."""
+    from server.core import ch, tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+    readable = catalog.index_lines
+
+    async def index_lines(org: str, namespace: str) -> list[IndexLine]:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+        return await readable(org, namespace)
+
+    monkeypatch.setattr(catalog, "index_lines", index_lines)
+
+    async def write() -> tuple[str, str, str]:
+        ch.set_query_tag("knowledge.catalog.set req-1")
+        ch.set_quota_key(f"{ORG}:alice")
+        catalog_section.start_refresh(ORG, NS)
+        assert await background.drain_task_sets(timeout_s=5)
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(write()) == ("knowledge.catalog.set req-1", "acme:alice", "-")
+    assert seen == [(catalog_section.ROUTE, "", ORG)]
 
 
 async def test_a_failed_index_read_leaves_an_incomplete_marker(

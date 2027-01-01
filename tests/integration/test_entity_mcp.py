@@ -21,7 +21,10 @@ from tests.integration._resources import unique_org
 
 NS = "people"
 NAMES = ("billing-svc", "payments-ledger")
-POINTER = "A namespace admin decides identity in the dashboard (Graph view, select the name"
+POINTER = (
+    "A namespace admin decides identity in the dashboard (Review queue → Entity "
+    "suggestions; Graph view, select the name"
+)
 
 
 class _Person:

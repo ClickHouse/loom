@@ -15,6 +15,8 @@ from datetime import datetime
 from typing import Any, Literal
 
 import server.memory.store as memory_repo
+from server.auth import namespace_labels
+from server.auth.context import current_auth
 from server.core import lease_writes, leases, rmt_carry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, OverloadedError
@@ -25,8 +27,10 @@ from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_procedure import ProcedureRecordRunInput
 from server.memory.app import ops as memory_ops
 from server.memory.app import procedure as procedure_handlers
+from server.memory.app import run_reads
 from server.memory.app import write as write_mod
 from server.memory.app.provenance import label_actor
+from server.memory.domain.labels import Outcome as PerItemOutcome
 from server.memory.store import usage as usage_store
 from server.memory.store import usage_credit
 from server.memory.store.usage import (
@@ -138,7 +142,10 @@ async def record_report(
         )
     }
     before = await usage_credit.reported_kinds(
-        run.org, run.namespace, run.run_id, [str(r["memory_id"]) for r in rows.values()], ch=ch
+        run.org,
+        run.run_id,
+        [(str(r["namespace"]), str(r["memory_id"]), bool(r["kept"])) for r in rows.values()],
+        ch=ch,
     )
     keys: dict[str, list[str]] = {kind: [] for kind in REPORT_KINDS}
     credited: list[dict[str, Any]] = []
@@ -147,8 +154,8 @@ async def record_report(
         row = rows.get(key)
         if row is None:
             continue
-        memory_id = str(row["memory_id"])
-        counted = before.get(memory_id, set())
+        memory_id, stored = str(row["memory_id"]), str(row["namespace"])
+        counted = before.get((stored, memory_id), set())
         kind = next(k for k in REPORT_KINDS if k == named or k in counted or key in held[k])
         if key in held[kind] or (kind == USED_EVENT and len(keys[kind]) >= room):
             continue
@@ -159,10 +166,12 @@ async def record_report(
             credited.append(row)
         try:
             for event_type, count in due:
+                # Under the name the row is stored in, a labelled row's derived shadow, so a
+                # kept version's label is told apart from the shared row's of its id.
                 await memory_repo.record_usage_event(
                     memory_id=memory_id,
                     org=run.org,
-                    namespace=run.namespace,
+                    namespace=stored,
                     event_type=event_type,
                     event_count=count,
                     agent=run.agent,
@@ -281,14 +290,16 @@ async def retract_credit(
             ch=ch,
         )
         more, groups = len(groups) > limit, groups[:limit]
-        rows = usage_credit.compensating_rows(org, namespace, groups, now=naive_utc_now())
+        rows = usage_credit.compensating_rows(org, groups, now=naive_utc_now())
         if not dry_run:
             await usage_credit.insert_compensation(
                 rows, token=usage_credit.compensation_token(org, namespace, groups), ch=ch
             )
 
     def memories(*kinds: str) -> int:
-        # A group below zero is an over-cancel put back, not a credit retracted.
+        # A group below zero is an over-cancel put back, not a credit retracted. A memory
+        # with labels under both names (a build before stored-name credits wrote the
+        # namespace's) is one memory.
         return len({str(g["mid"]) for g in groups if g["event_type"] in kinds and g["net"] > 0})
 
     return CreditRetraction(
@@ -400,26 +411,48 @@ async def write_reflection(
     tags: list[str],
     confidence: float,
     ttl_seconds: int | None,
+    per_item_outcome: PerItemOutcome,
 ) -> None:
     """The run's `reflection` memory, through the normal memory.set path
-    (blacklist, embedding, provenance) under the run's own identity."""
-    await write_mod.handle_memory_set(
-        MemorySetInput(
-            org=org,
-            namespace=namespace,
-            agent=agent,
-            user_id=user_id,
-            session_id=session_id,
-            run_id=run_id,
-            memory_key=memory_key,
-            memory_type="reflection",
-            value=value,
-            tags=tags,
-            confidence=confidence,
-            source_trace=f"run:{run_id}",
-            ttl_seconds=ttl_seconds,
-        )
+    (blacklist, embedding, provenance) under the run's own identity, labelled as a
+    memory.set over the wire is (`labelled`), citing the run (`_cited_run`): a lesson
+    drawn from restricted items is kept or labelled as the run's other text is, with
+    `per_item_outcome`."""
+    body = MemorySetInput(
+        org=org,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
+        run_id=run_id,
+        memory_key=memory_key,
+        memory_type="reflection",
+        value=value,
+        tags=tags,
+        confidence=confidence,
+        source_trace=f"run:{run_id}",
+        ttl_seconds=ttl_seconds,
+        derived_from_run=await _cited_run(org, namespace, run_id),
+        per_item_outcome=per_item_outcome,
     )
+    await write_mod.handle_memory_set(body, labelled=True)
+
+
+async def _cited_run(org: str, namespace: str, run_id: str) -> str:
+    """The run a reflection on `run_id` into `namespace` cites (`derived_from_run`): that
+    run, when its record is the writer's own and a write may still cite it, so the run's
+    reads label the lesson and a run that read nothing declares no Loom source, as a
+    memory.set citing it does. '' for a person's write into a namespace that does not
+    label people's writes, which no run of theirs labels; for a run whose record is
+    another family's, or that has none a write may cite (begun while nothing was
+    recorded, or past retention): the request's own reads label the lesson then."""
+    p = run_reads.principal(current_auth())
+    if p is None:
+        return ""
+    if p.rule != "bot" and not await namespace_labels.label_person_writes(org, namespace):
+        return ""
+    begin = await run_reads.citable_begin(org, run_id)
+    return run_id if begin is not None and begin.family == p.family else ""
 
 
 async def link_derived_from(

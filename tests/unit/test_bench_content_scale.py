@@ -1,0 +1,1664 @@
+"""bench/content_scale.py and bench/content_scale_run.py: the plan of each rung, a hosted
+rung refused before anything is created, rung H3 refused on a generator whose rows are
+lighter than real ones or of another spec, rung L refused without a rig or a spec and run as
+load on a generator whose check failed or never ran, its results saved after each row and
+kept by a resumed run of the same draw, the vector-growth leg on small real and generated
+vectors over its calibration grid, its measurements kept and read back only by a run of the
+same queries, seed and settings, its check alone, and the generator's filtered check on the
+held-out vectors alone, rung H1's results and points saved as it measures them, kept
+services dropped with their hours in the spend, the growth fit over every file's points
+with the generator section rung H3 reads, its checkpoints' bytes among it, refused over
+generator points of another spec than the rig's, the judge's exit codes on merged results
+files and sections read whole, and rung L's share grants, truth chunks, result rows from
+stubbed searches, its scheduled writer, its timed writes of one document beside the batches,
+the documents of both drawn off the loop, each timed write and step and the write-chain
+section from them, the rate it reached and the process it runs in, and its readers' warm
+gets. The results saver makes its file's directory when it is made. No server and no
+spend."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import json
+import pickle
+import threading
+from collections.abc import Iterator
+from dataclasses import asdict
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+
+from bench import content_scale as cli
+from bench import content_scale_corpus as corpus
+from bench import content_scale_fit as fits
+from bench import content_scale_gates as gates
+from bench import content_scale_hosted as hosted
+from bench import content_scale_load as load
+from bench import content_scale_rig as rig
+from bench import content_scale_run as run
+from server.core import pg
+from server.knowledge.app import content_writer as cw
+from server.knowledge.domain.content_batch import Read
+from server.knowledge.domain.content_seal import doc_address
+from tests.unit.test_bench_content_scale_gates import (
+    checkpoint_bytes,
+    passing_h1,
+    passing_model,
+    passing_results,
+)
+
+
+def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys) -> None:
+    assert cli.main(["plan", "--rung", "H3"]) == 0
+    out = capsys.readouterr().out
+
+    assert "starts: no, rung H3 needs" in out
+    assert "leakage cases: " + "; ".join(gates.RUNGS["H3"].leakage) in out
+    assert f"held back: moves, until the build has {gates.MOVES.label}" in out
+    assert (
+        f"held back: org_deletion, until the build has {gates.MOVES.label}, "
+        f"{gates.ERASURE_AT_SCALE.label}"
+    ) in out
+
+    assert cli.main(["plan", "--rung", "H1"]) == 0
+    out = capsys.readouterr().out
+    assert f"held back: permissions, until the build has {gates.PERMISSION_FEEDS.label}" in out
+
+    assert "records as load" not in out
+
+    assert cli.main(["plan"]) == 0
+    out = capsys.readouterr().out
+    assert "starts: yes" in out
+    assert "reported by bench/prefix_dims.py: dimensions" in out
+    [load_line] = [line for line in out.splitlines() if "records as load" in line]
+    assert load_line == (
+        "  records as load, the generator is not evidence: "
+        "end_to_end, cold, exhaustive, latency, lexical, cost"
+    )
+
+
+@pytest.mark.parametrize(
+    ("extra", "why"),
+    [
+        ([], "name their endpoints"),
+        (["--writer", "w:1", "--search", "s:1"], "the spend's approval"),
+        (["--writer", "w:1", "--search", "s:1", "--approve-spend"], "--cloud-org and --service"),
+        (["--rung", "H2", "--writer", "w:1", "--search", "s:1", "--approve-spend"], "3x peak"),
+        (["--rung", "H3", "--writer", "w:1", "--search", "s:1", "--approve-spend"], "generator"),
+    ],
+)
+def test_a_hosted_rung_is_refused_before_anything_is_created(
+    tmp_path, capsys, monkeypatch, extra, why
+) -> None:
+    def no_run(*args: Any) -> None:
+        raise AssertionError("a refused rung runs nothing")
+
+    monkeypatch.setattr(run, "rung_l", no_run)
+    monkeypatch.setattr(hosted, "rung", no_run)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    out = tmp_path / "h1.json"
+
+    assert cli.main(["run", "--rung", "H1", "--out", str(out), *extra]) == 2
+
+    assert why in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_h2_with_every_argument_is_refused_until_the_build_has_its_needs(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    def no_run(*args: Any) -> None:
+        raise AssertionError("a refused rung runs nothing")
+
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    monkeypatch.setattr(hosted, "rung", no_run)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(gates.Need, "held", lambda self: self is not gates.BACKUPS)
+    out = tmp_path / "h2.json"
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps({"narrowest_draws": 40, "peak_rate": 300.0}))
+    argv = [
+        *("run", "--rung", "H2", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
+        *("--approve-spend", "--cloud-org", "o", "--service", "s", "--hourly-usd", "9"),
+        *("--texts", "c.jsonl", "--model", str(model), "--peak-rate", "300"),
+    ]
+
+    assert cli.main(argv) == 2
+
+    assert f"rung H2 needs {gates.BACKUPS.label}" in capsys.readouterr().err
+    assert not out.exists()
+
+
+RIG_SPEC = {"seed": 0, "dims": 1024}
+
+
+def _generator_section() -> dict[str, Any]:
+    """A growth file's generator section at `RIG_SPEC`: its rows as heavy as real ones at
+    one H1 checkpoint, and every check passed."""
+
+    def passed(names: tuple[str, ...]) -> list[dict[str, str]]:
+        return [{"name": name, "verdict": "pass", "detail": ""} for name in names]
+
+    return {
+        "spec": RIG_SPEC,
+        "tables": [
+            *checkpoint_bytes(fits.GENERATOR, 1e5, 100.0),
+            *checkpoint_bytes(fits.SELF_HOSTED, 1e5, 100.0),
+        ],
+        "generator_check": passed((fits.CALIBRATED, *fits.GENERATOR_FIGURES)),
+        "filtered_check": passed(fits.FILTERED_FIGURES),
+        "slope": {"verdict": "pass", "detail": ""},
+    }
+
+
+FAILED_DETAIL = "predicted 1861, real 2672 (1988 to 3333)"
+
+
+def _failed(key: str, at: int = 0) -> dict[str, Any]:
+    """A growth file whose generator section failed the `at`th check under `key`."""
+    section = _generator_section()
+    failed = section["slope"] if key == "slope" else section[key][at]
+    failed.update(verdict="fail", detail=FAILED_DETAIL)
+    return {"generator": section}
+
+
+def _without(key: str) -> dict[str, Any]:
+    """A growth file whose generator section has no checks under `key`."""
+    return {"generator": {k: v for k, v in _generator_section().items() if k != key}}
+
+
+def _lighter(table: str) -> dict[str, Any]:
+    """A growth file whose generator's `table` is 2% lighter a row than the real one."""
+    section = _generator_section()
+    lighter = next(r for r in section["tables"] if r["table"] == table)
+    lighter["bytes"] *= 0.98
+    return {"generator": section}
+
+
+ON_THE_RIG = ["--corpus", "generator", "--rig", "RIG"]
+PAST_IT = "rung H3's legs are not in this harness yet"  # past the generator's refusal
+
+
+@pytest.mark.parametrize(
+    ("extra", "growth", "why"),
+    [
+        ([], None, "--corpus generator"),
+        (["--corpus", "generator"], None, "the spec the rig calibrated: --rig"),
+        (ON_THE_RIG, None, "--growth, H1's growth file"),
+        (
+            ON_THE_RIG,
+            {"vector_growth": {}},
+            "the generator failed bytes a row (no checkpoint both measured):",
+        ),
+        (
+            ON_THE_RIG,
+            _lighter("postings"),
+            "the generator failed postings: bytes a chunk at 1e+05 chunks "
+            "(98.0 against 99.0, 1% under the real corpus's 100.0): H3's lines would pass "
+            "on a lighter load",
+        ),
+        (ON_THE_RIG, _without("tables"), "the generator failed bytes a row"),
+        # The rig's checks and H1's slope are recorded beside the gate, not required.
+        (ON_THE_RIG, _failed("generator_check", 1), PAST_IT),
+        (ON_THE_RIG, _failed("filtered_check", 1), PAST_IT),
+        (ON_THE_RIG, _without("filtered_check"), PAST_IT),
+        (ON_THE_RIG, _failed("slope"), PAST_IT),
+        (
+            ON_THE_RIG,
+            {"generator": {**_generator_section(), "spec": {**RIG_SPEC, "seed": 1}}},
+            "of another spec than --rig's",
+        ),
+        (ON_THE_RIG, {"generator": _generator_section()}, PAST_IT),
+    ],
+)
+def test_h3_is_refused_on_a_generator_lighter_than_real_rows_or_of_another_spec(
+    tmp_path, capsys, monkeypatch, extra, growth, why
+) -> None:
+    def no_run(*args: Any) -> None:
+        raise AssertionError("a refused rung runs nothing")
+
+    monkeypatch.setattr(hosted, "rung", no_run)
+    out = tmp_path / "h3.json"
+    rig = tmp_path / "rig.json"
+    rig.write_text(json.dumps({"spec": RIG_SPEC}))
+    argv = [
+        *("run", "--rung", "H3", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
+        *("--approve-spend", *(str(rig) if a == "RIG" else a for a in extra)),
+    ]
+    if growth is not None:
+        path = tmp_path / "h1-growth.json"
+        path.write_text(json.dumps(growth))
+        argv += ["--growth", str(path)]
+
+    assert cli.main(argv) == 2
+
+    assert why in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_rung_l_is_refused_without_a_rig(tmp_path, capsys, monkeypatch) -> None:
+    def no_run(*args: Any) -> None:
+        raise AssertionError("a refused rung runs nothing")
+
+    monkeypatch.setattr(run, "rung_l", no_run)
+    out = tmp_path / "l.json"
+
+    assert cli.main(["run", "--out", str(out)]) == 2
+
+    assert "rung L draws its corpus from the generator a rig calibrated: --rig" in (
+        capsys.readouterr().err
+    )
+    assert not out.exists()
+
+
+def _rig(tmp_path, checks: list[dict[str, str]], seed: int = 3) -> str:
+    path = tmp_path / "rig.json"
+    spec = corpus.Spec(seed=seed, topics=1024, doc_spread=0.4)
+    path.write_text(json.dumps({"spec": asdict(spec), "generator_check": checks}))
+    return str(path)
+
+
+PASSED = [{"name": "calibrated below the held-out size", "verdict": "pass", "detail": ""}]
+FAILED = [*PASSED, {"name": "rows for recall 0.95", "verdict": "fail", "detail": "outside"}]
+FILTERED = [{"name": fits.FILTERED_FIGURES[0], "verdict": "fail", "detail": "outside"}]
+
+
+@pytest.mark.parametrize("checks", [[], FAILED], ids=["never ran", "failed"])
+def test_rung_l_runs_on_a_generator_whose_check_failed_or_never_ran_as_load(
+    tmp_path, monkeypatch, checks
+) -> None:
+    seen: list[Any] = []
+
+    async def rung_l(args: Any, spec: corpus.Spec, generator: Any, save: Any, kept: Any) -> Any:
+        seen.append((spec, generator))
+        return await rung_l_saving(args, spec, generator, save, kept)
+
+    monkeypatch.setattr(run, "rung_l", rung_l)
+    rig_out, out = tmp_path / "rig.json", tmp_path / "l.json"
+    spec = corpus.Spec(seed=3, topics=1024, doc_spread=0.4)
+    found = {"spec": asdict(spec), "generator_check": checks, "filtered_check": FILTERED}
+    rig_out.write_text(json.dumps(found))
+
+    assert cli.main(["run", "--rig", str(rig_out), "--out", str(out)]) == 0
+
+    section = {**found, "load": True}
+    assert seen == [(spec, section)]
+    assert json.loads(out.read_text())["generator"] == section
+
+
+def test_rung_l_is_refused_on_a_rig_output_that_names_no_spec(tmp_path, capsys, monkeypatch):
+    def no_run(*args: Any) -> None:
+        raise AssertionError("a refused rung runs nothing")
+
+    monkeypatch.setattr(run, "rung_l", no_run)
+    rig_out, out = tmp_path / "rig.json", tmp_path / "l.json"
+    rig_out.write_text(json.dumps({"generator_check": PASSED}))
+
+    assert cli.main(["run", "--rig", str(rig_out), "--out", str(out)]) == 2
+
+    assert f"refused: {rig_out} names no generator spec: --rig takes the rig's output" in (
+        capsys.readouterr().err
+    )
+    assert not out.exists()
+
+
+async def rung_l_saving(
+    args: Any, spec: corpus.Spec, generator: Any, save: Any, kept: Any
+) -> dict[str, Any]:
+    """`run.rung_l` up to its first save, which a resumed run reads back."""
+    saved = {"rung": "L", "generator": generator, "drawn": run.drawn(args), "searches": []}
+    save(saved)
+    return saved
+
+
+def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(
+    tmp_path, monkeypatch, capsys
+):
+    out = tmp_path / "l.json"
+    seen: list[Any] = []
+
+    async def rung_l(
+        args: Any, spec: corpus.Spec, generator: Any, save: Any, kept: Any
+    ) -> dict[str, Any]:
+        seen.append((spec, kept))
+        saved = {
+            "rung": "L",
+            "generator": generator,
+            "drawn": run.drawn(args),
+            "searches": [{"row": 1}],
+        }
+        save(saved)
+        assert json.loads(out.read_text())["searches"] == [{"row": 1}]
+        return saved | {"searches": [{"row": 1}, {"row": 2}], "documents": args.documents}
+
+    monkeypatch.setattr(run, "rung_l", rung_l)
+    rig_out = _rig(tmp_path, PASSED)
+
+    first = ["run", "--rig", rig_out, "--out", str(out), "--documents", "10", "--queries", "5"]
+    assert cli.main(first) == 0
+
+    assert seen == [(corpus.Spec(seed=3, topics=1024, doc_spread=0.4), [])]
+    found = json.loads(out.read_text())
+    assert found["documents"] == 10 and len(found["searches"]) == 2
+    assert found["drawn"] == {
+        "documents": 10,
+        "seed": 0,
+        "queries": 5,
+        "ingest_rate": 0.0,
+        "lexical_weight": rig.LEXICAL_WEIGHT,
+    }
+    assert not (tmp_path / "l.json.part").exists()
+    # A resumed run keeps the rows the earlier one saved.
+    assert cli.main([*first, "--resume"]) == 0
+    assert seen[1][1] == [{"row": 1}, {"row": 2}]
+    # One with another rig's generator, or with no saved run, is refused before any load.
+    other = tmp_path / "other"
+    other.mkdir()
+    other_rig = _rig(other, PASSED, seed=4)
+    assert cli.main(["run", "--rig", other_rig, "--out", str(out), "--resume"]) == 2
+    assert f"refused: {out} holds no run of this rig's generator" in capsys.readouterr().err
+    missing = str(tmp_path / "none.json")
+    assert cli.main(["run", "--rig", rig_out, "--out", missing, "--resume"]) == 2
+    assert len(seen) == 2
+
+
+SAME_DRAW = ["--documents", "10", "--queries", "5"]
+
+
+@pytest.mark.parametrize(
+    ("changed", "edited", "why"),
+    [
+        (["--documents", "11", "--queries", "5"], {}, "other documents"),
+        (["--documents", "10", "--queries", "6"], {}, "other queries"),
+        ([*SAME_DRAW, "--seed", "1"], {}, "other seed"),
+        ([*SAME_DRAW, "--ingest-rate", "2"], {}, "other ingest_rate"),
+        ([], {}, "other documents, queries"),
+        # No flag sets the weight: a run saved at another one, or with none, is refused.
+        (SAME_DRAW, {"lexical_weight": rig.LEXICAL_WEIGHT + 0.5}, "other lexical_weight"),
+        (SAME_DRAW, {"lexical_weight": None}, "other lexical_weight"),
+    ],
+)
+def test_a_resumed_run_of_another_draw_is_refused(
+    tmp_path, capsys, monkeypatch, changed, edited, why
+) -> None:
+    monkeypatch.setattr(run, "rung_l", rung_l_saving)
+    rig_out, out = _rig(tmp_path, PASSED), tmp_path / "l.json"
+    base = ["run", "--rig", rig_out, "--out", str(out)]
+    assert cli.main([*base, *SAME_DRAW]) == 0
+    # `edited` replaces keys of the saved draw, and None drops one.
+    found = json.loads(out.read_text())
+    for key, value in edited.items():
+        if value is None:
+            del found["drawn"][key]
+        else:
+            found["drawn"][key] = value
+    out.write_text(json.dumps(found))
+
+    def no_run(*args: Any) -> None:
+        raise AssertionError("a refused resume loads nothing")
+
+    monkeypatch.setattr(run, "rung_l", no_run)
+
+    assert cli.main([*base, *changed, "--resume"]) == 2
+    assert f"refused: {out} holds a run drawn with {why}" in capsys.readouterr().err
+
+
+def test_judge_merges_results_files_and_exits_on_the_rungs_verdict(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    results = passing_results()
+    first = {k: results[k] for k in ("searches", "ingest")}
+    second = {k: v for k, v in results.items() if k not in first}
+    second["searches"] = []
+    paths = []
+    for name, part in (("a", first), ("b", second)):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(part))
+        paths += ["--results", str(path)]
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps(passing_model()))
+    empty = tmp_path / "empty.json"
+    empty.write_text("{}")
+
+    assert cli.main(["judge", *paths, "--model", str(model)]) == 0
+    assert cli.main(["judge", "--results", str(empty), "--model", str(model)]) == 1
+    assert cli.main(["judge", *paths]) == 1  # no model: the lines it gives fail
+
+
+def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
+    tmp_path, monkeypatch
+) -> None:
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    records = np.zeros((2, 2, 3), dtype=np.float32)
+    out = tmp_path / "h1.json"
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps({"narrowest_draws": 40}))
+
+    async def rung(args: Any, save: Any, keep: Any) -> dict[str, Any]:
+        assert hosted.model_of(args).narrowest_draws == 40
+        save({"rung": "H1", "loaded": {"documents": 10}})
+        assert json.loads(out.read_text())["loaded"] == {"documents": 10}
+        keep([(fits.Point(fits.SELF_HOSTED, 1e5, records), {"rows": 99})])
+        results = {"rung": "H1", "spend": [{"what": "rung H1", "hours": 1.0, "dollars": 9.0}]}
+        save(results)
+        return results
+
+    monkeypatch.setattr(hosted, "rung", rung)
+    argv = [
+        *("run", "--rung", "H1", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
+        *("--approve-spend", "--cloud-org", "o", "--service", "s", "--hourly-usd", "9"),
+        *("--texts", "c.jsonl", "--model", str(model)),
+    ]
+
+    assert cli.main(argv) == 0
+
+    assert json.loads(out.read_text())["spend"] == [
+        {"what": "rung H1", "hours": 1.0, "dollars": 9.0}
+    ]
+    [(point, meta)] = cli.load_points(tmp_path / "h1.npz")
+    assert (point.source, point.n, meta) == (
+        fits.SELF_HOSTED,
+        1e5,
+        {"rows": 99, "source": fits.SELF_HOSTED, "n": 1e5},
+    )
+    assert np.array_equal(point.records, records)
+
+
+def test_drop_stops_the_kept_services_and_adds_their_hours_to_the_spend(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    dropped: list[tuple[str, list[str]]] = []
+    left: list[str] = ["svc-s"]
+
+    async def drop_services(org: str, services: list[str]) -> list[str]:
+        dropped.append((org, list(services)))
+        return list(left)
+
+    monkeypatch.setattr(hosted, "drop_services", drop_services)
+    out = tmp_path / "h1.json"
+    kept = {"cloud_org": "o", "services": ["svc-w", "svc-s"], "hourly_usd": 9.0, "at": 0.0}
+    out.write_text(json.dumps({"rung": "H1", "spend": [{"hours": 1.0, "dollars": 9.0}]}))
+
+    assert cli.main(["drop", "--results", str(out)]) == 2
+    assert "the run kept no services" in capsys.readouterr().err
+
+    out.write_text(json.dumps({"rung": "H1", "spend": [], "kept": kept}))
+    assert cli.main(["drop", "--results", str(out)]) == 1
+    assert "drop them by hand: svc-s" in capsys.readouterr().err
+    found = json.loads(out.read_text())
+    assert found["kept"]["services"] == ["svc-s"]
+    assert [s["what"] for s in found["spend"]] == ["services kept for the rung's suites"]
+
+    left.clear()
+    assert cli.main(["drop", "--results", str(out)]) == 0
+    found = json.loads(out.read_text())
+    assert "kept" not in found and len(found["spend"]) == 2
+    assert dropped == [("o", ["svc-w", "svc-s"]), ("o", ["svc-s"])]
+
+
+def _points(
+    source: str, sizes: tuple[float, ...], slope: float, rung: str, spec: Any = None
+) -> list[Any]:
+    """Points whose rows for recall 0.95 grow as n ** slope, each query alike, a
+    generator's at `spec`."""
+    out = []
+    for n in sizes:
+        rows = 10 * n**slope
+        records = np.asarray([[[0.5, 1.0], [rows / 2, rows]]] * 6, dtype=np.float32)
+        meta: dict[str, Any] = {"rung": rung}
+        if rung != "rig":
+            bytes_a_row = 110 if source == fits.GENERATOR else 100
+            meta["parts"] = int(n) % 7
+            meta["tables"] = {
+                t: {"bytes": int(n) * bytes_a_row, "rows": int(n)} for t in gates.BYTES_TABLES
+            }
+        if spec is not None:
+            meta["spec"] = spec
+        out.append((fits.Point(source, n, records), meta))
+    return out
+
+
+def test_growth_fits_every_files_points_and_the_generators_slope_on_the_hosted_runs(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(cli.fits, "RESAMPLES", 50)
+    checkpoints = (1e5, 1e6, 1e7, 1e8)
+    real = tmp_path / "real.npz"
+    generated = tmp_path / "generated.npz"
+    rig_points = tmp_path / "rig.npz"
+    cli.save_points(real, _points(fits.SELF_HOSTED, checkpoints, 0.5, "H1"))
+    cli.save_points(generated, _points(fits.GENERATOR, checkpoints, 0.52, "H1", RIG_SPEC))
+    cli.save_points(rig_points, _points(fits.GENERATOR, (1e6, 3e6, 8.6e6), 0.7, "rig", RIG_SPEC))
+    rig = tmp_path / "rig.json"
+    checked = _generator_section()
+    del checked["slope"]
+    rig.write_text(json.dumps(checked))
+    out = tmp_path / "growth.json"
+
+    argv = [
+        *("growth", "--points", str(real), "--points", str(generated)),
+        *("--points", str(rig_points), "--rig", str(rig), "--out", str(out)),
+    ]
+    assert cli.main(argv) == 0
+
+    found = json.loads(out.read_text())
+    section = found["vector_growth"]
+    assert {p[0] for p in section["fit"]["points"]} == {fits.SELF_HOSTED, fits.GENERATOR}
+    assert section["generator_slope"]["verdict"] == "pass"
+    # The section rung H3's generator gate reads: each hosted checkpoint's rows and bytes by
+    # table, and beside them the rig's spec and checks and the slope check.
+    assert found["generator"] == {
+        **checked,
+        "tables": [
+            {"rung": "H1", "source": s, "n": n, "table": t, "bytes": int(n) * a, "rows": int(n)}
+            for s, a in ((fits.GENERATOR, 110), (fits.SELF_HOSTED, 100))
+            for n in checkpoints
+            for t in sorted(gates.BYTES_TABLES)
+        ],
+        "slope": section["generator_slope"],
+    }
+    assert gates.generator_bytes(found, gates.Model()).verdict == "pass"
+    # Each hosted checkpoint's parts, recorded beside the slope; the rig's points have none.
+    assert section["parts"] == [
+        {"source": source, "n": n, "parts": int(n) % 7}
+        for source in sorted((fits.GENERATOR, fits.SELF_HOSTED))
+        for n in checkpoints
+    ]
+
+    cli.save_points(generated, _points(fits.GENERATOR, checkpoints, 0.7, "H1", RIG_SPEC))
+    assert cli.main([*argv[:-4], "--out", str(out)]) == 0
+    section = json.loads(out.read_text())["vector_growth"]
+    assert section["generator_slope"]["verdict"] == "fail"
+    assert {p[0] for p in section["fit"]["points"]} == {fits.SELF_HOSTED}  # no rig check
+    # With no rig, no spec ties the slope check to a generator: no generator section.
+    assert "generator" not in json.loads(out.read_text())
+    assert cli.main(["growth", "--points", str(real), "--out", str(out)]) == 0
+    assert "generator_slope" not in json.loads(out.read_text())["vector_growth"]
+    assert "generator" not in json.loads(out.read_text())
+
+
+@pytest.mark.parametrize(
+    ("rung", "spec"),
+    [("H1", {**RIG_SPEC, "seed": 1}), ("H1", None), ("rig", {**RIG_SPEC, "topics": 1024})],
+)
+def test_growth_refuses_generator_points_of_another_spec_than_the_rigs(
+    tmp_path, rung, spec
+) -> None:
+    points = tmp_path / "points.npz"
+    cli.save_points(points, _points(fits.GENERATOR, (1e5, 1e6), 0.5, rung, spec))
+    rig = tmp_path / "rig.json"
+    rig.write_text(json.dumps(_generator_section()))
+    out = tmp_path / "growth.json"
+
+    with pytest.raises(SystemExit, match="generator points of another spec than"):
+        cli.main(["growth", "--points", str(points), "--rig", str(rig), "--out", str(out)])
+
+    assert not out.exists()
+
+
+def test_judge_reads_a_section_whole_from_its_own_file(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    results = passing_h1()
+    embedder = results.pop("embedder")
+    paths = {"results": tmp_path / "h1.json", "embedder": tmp_path / "cost.json"}
+    paths["results"].write_text(json.dumps(results))
+    paths["embedder"].write_text(json.dumps(embedder))
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps(passing_model()))
+    argv = ["judge", "--rung", "H1", "--results", str(paths["results"]), "--model", str(model)]
+
+    assert cli.main(argv) == 1
+    assert cli.main([*argv, "--section", f"embedder={paths['embedder']}"]) == 0
+    assert "spend: recorded" in capsys.readouterr().out
+
+
+def test_merged_joins_list_sections_and_takes_the_last_of_any_other(tmp_path) -> None:
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps({"searches": [1], "cost": {"x": 1}}))
+    b.write_text(json.dumps({"searches": [2], "cost": {"y": 2}}))
+
+    assert cli.merged([str(a), str(b)]) == {"searches": [1, 2], "cost": {"y": 2}}
+
+
+def test_the_saver_makes_its_files_directory_when_made(tmp_path) -> None:
+    out = tmp_path / "out" / "content_scale" / "results.json"
+
+    save = cli.saver(out)
+
+    assert out.parent.is_dir()
+    save({"searches": [1]})
+    assert json.loads(out.read_text()) == {"searches": [1]}
+
+
+def _small_grid(monkeypatch) -> None:
+    """The rig's grid cut to one spec of today's queries and one anchored."""
+    monkeypatch.setattr(cli, "GRID_TOPICS", (32,))
+    monkeypatch.setattr(cli, "GRID_DOC_SPREADS", (0.6,))
+    monkeypatch.setattr(cli, "GRID_CHUNK_SPREADS", (0.4,))
+    monkeypatch.setattr(cli, "GRID_ANCHORS", (2,))
+    monkeypatch.setattr(cli, "GRID_QUERY_SPREADS", (0.5,))
+
+
+def test_the_calibration_grid_holds_todays_queries_and_the_anchored_ones() -> None:
+    # The grid is fixed: changing it after reading the held-out results would fit the
+    # generator to the size it is checked on.
+    assert cli.GRID_TOPICS == (1024, 2048, 4096, 8192)
+    assert cli.GRID_DOC_SPREADS == (1.0, 0.8, 0.6, 0.4)
+    assert cli.GRID_CHUNK_SPREADS == (0.3, 0.4, 0.5)
+    assert cli.GRID_ANCHORS == (2, 4, 6)
+    assert cli.GRID_QUERY_SPREADS == (0.3, 0.4, 0.5, 0.6, 0.8, 1.0)
+    grid = cli.calibration_grid(3, 64)
+    queries = [(0, 0.0), *((a, q) for a in (2, 4, 6) for q in (0.3, 0.4, 0.5, 0.6, 0.8, 1.0))]
+
+    assert len(grid) == len(set(grid)) == 912
+    assert {(s.seed, s.dims) for s in grid} == {(3, 64)}
+    # The document axes outermost, topics first, and each document spec's query models
+    # together, today's first.
+    assert grid[:19] == [
+        corpus.Spec(
+            seed=3,
+            dims=64,
+            topics=1024,
+            doc_spread=1.0,
+            chunk_spread=0.3,
+            query_anchors=a,
+            query_spread=q,
+        )
+        for a, q in queries
+    ]
+    assert [(s.topics, s.doc_spread, s.chunk_spread) for s in grid[::19]] == [
+        (t, d, c)
+        for t in (1024, 2048, 4096, 8192)
+        for d in (1.0, 0.8, 0.6, 0.4)
+        for c in (0.3, 0.4, 0.5)
+    ]
+    assert [(s.query_anchors, s.query_spread) for s in grid] == queries * 48
+
+
+def test_a_measurement_is_kept_beside_the_output_and_read_back(tmp_path) -> None:
+    path = cli.measured_path(str(tmp_path / "rig.json"))
+    specs = [corpus.Spec(topics=t, query_anchors=a) for t in (8, 16) for a in (0, 4)]
+    asked: list[tuple[corpus.Spec, float]] = []
+
+    def measure(spec: corpus.Spec, n: float) -> dict[str, float]:
+        asked.append((spec, n))
+        return {"rows": n * spec.topics + spec.query_anchors, "never": float("inf")}
+
+    made_under = {"queries": 8, "seed": 1, "settings": {"content_list_rows": 355}}
+    first = cli.cached(path, measure, made_under)
+    got = {(spec, n): dict(first(spec, n)) for spec in specs for n in (100, 200)}
+    assert first(specs[0], 100) == got[specs[0], 100]
+    assert len(asked) == 8
+
+    assert path == tmp_path / "rig.measured.jsonl"
+    again = cli.cached(path, measure, made_under)
+    assert {(spec, n): dict(again(spec, n)) for spec in specs for n in (100, 200)} == got
+    assert len(asked) == 8  # a second pass measures nothing
+    # Figures made under other values are not read, and those values' own are measured and
+    # kept apart.
+    other = {**made_under, "settings": {"content_list_rows": 200}}
+    cli.cached(path, measure, {**made_under, "queries": 9})(specs[0], 100)
+    cli.cached(path, measure, {**made_under, "seed": 2})(specs[0], 100)
+    cli.cached(path, measure, other)(specs[0], 100)
+    assert len(asked) == 11
+    cli.cached(path, measure, other)(specs[0], 100)
+    cli.cached(path, measure, made_under)(specs[0], 100)
+    assert len(asked) == 11
+
+
+def test_the_rigs_check_alone_writes_no_growth_and_a_rerun_without_it_adds_the_growth(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(cli, "REAL_SIZES", (100, 200, 400, 1000))
+    monkeypatch.setattr(cli, "HELD_OUT", 1500)
+    monkeypatch.setattr(cli, "GENERATOR_SIZES", (1500, 3000))
+    monkeypatch.setattr(cli.fits, "RESAMPLES", 50)
+    _small_grid(monkeypatch)
+    drawn: list[tuple[int, bool]] = []
+    real_records = cli._generator_records
+
+    def records(spec: corpus.Spec, n: int, count: int, seed: int, *, codes: bool = True):
+        drawn.append((n, codes))
+        return real_records(spec, n, count, seed, codes=codes)
+
+    monkeypatch.setattr(cli, "_generator_records", records)
+    spec = corpus.Spec(seed=9, dims=24, topics=32)
+    vectors, queries = tmp_path / "v.npy", tmp_path / "q.npy"
+    np.save(vectors, np.concatenate([corpus.document_vectors(spec, d) for d in range(250)]))
+    np.save(queries, np.asarray([q.vector for q in corpus.queries(spec, 8)]))
+    out = tmp_path / "rig.json"
+    argv = [
+        *("rig", "--vectors", str(vectors), "--real-queries", str(queries)),
+        *("--queries", "8", "--check-only", "--out", str(out)),
+    ]
+
+    assert cli.main(argv) == 0
+
+    found = json.loads(out.read_text())
+    assert sorted(found) == ["generator_check", "real_figures", "spec"]
+    assert list(found["real_figures"]) == ["100", "200", "400", "1000", "1500"]
+    assert sorted(found["real_figures"]["1500"]) == sorted(cli.FIGURES)
+    assert found["spec"] in [asdict(s) for s in cli.calibration_grid(0, 24)]
+    assert [c["name"] for c in found["generator_check"]] == [
+        fits.CALIBRATED,
+        *fits.GENERATOR_FIGURES,
+    ]
+    assert not cli.points_path(str(out)).exists()
+    # Each spec at each calibration size it reached, and the pick at the held-out size with
+    # its codes: no growth size.
+    assert drawn[-1] == (1500, True)
+    assert {n for n, _ in drawn} <= {100, 200, 400, 1000, 1500}
+    lines = cli.measured_path(str(out)).read_text().splitlines()
+    assert len(lines) == len(drawn)
+
+    drawn.clear()
+    assert cli.main(argv) == 0
+    assert drawn == []  # a rerun reads every generator measurement back
+    assert json.loads(out.read_text()) == found
+    # A rerun without --check-only reads the calibration and the held-out prediction back
+    # and draws the generator at the growth sizes alone.
+    assert cli.main([a for a in argv if a != "--check-only"]) == 0
+    assert drawn == [(n, False) for n in cli.GENERATOR_SIZES]
+    grown = json.loads(out.read_text())
+    assert grown["spec"] == found["spec"]
+    assert grown["generator_check"] == found["generator_check"]
+    assert "vector_growth" in grown
+    assert cli.points_path(str(out)).exists()
+    assert len(cli.measured_path(str(out)).read_text().splitlines()) == len(lines)
+    # Lists of another size give other records: a rerun under them measures again.
+    drawn.clear()
+    monkeypatch.setattr(rig.settings, "content_list_rows", 40)
+    assert cli.main(argv) == 0
+    assert drawn[-1] == (1500, True)
+    assert len(cli.measured_path(str(out)).read_text().splitlines()) == len(lines) + len(drawn)
+
+
+def test_the_rig_fits_real_and_generated_vectors(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(cli, "REAL_SIZES", (100, 200, 400, 1000))
+    monkeypatch.setattr(cli, "HELD_OUT", 1500)
+    monkeypatch.setattr(cli, "GENERATOR_SIZES", (200, 600, 2000))
+    monkeypatch.setattr(cli.fits, "RESAMPLES", 50)
+    _small_grid(monkeypatch)
+    spec = corpus.Spec(seed=9, dims=24, topics=32)
+    real = np.concatenate([corpus.document_vectors(spec, d) for d in range(250)])[:1600]
+    vectors, queries = tmp_path / "v.npy", tmp_path / "q.npy"
+    np.save(vectors, real)
+    np.save(queries, np.asarray([q.vector for q in corpus.queries(spec, 8)]))
+    out = tmp_path / "rig.json"
+
+    assert (
+        cli.main(
+            ["rig", "--vectors", str(vectors), "--real-queries", str(queries), "--queries", "8",
+             "--out", str(out)]
+        )
+        == 0
+    )  # fmt: skip
+
+    found = json.loads(out.read_text())
+    assert found["spec"]["dims"] == 24
+    [calibrated, *figures] = found["generator_check"]
+    assert calibrated["name"] == "calibrated below the held-out size"
+    assert calibrated["detail"] == "calibrated on [100, 200, 400, 1000]; held out 1500"
+    assert [f["name"] for f in figures] == list(cli.fits.GENERATOR_FIGURES)
+    growth = found["vector_growth"]
+    assert sorted(growth) == ["fit", "fit at recall 0.9"]
+    fit = growth["fit"]
+    assert fit["figure"] == "rows for recall 0.95"
+    assert growth["fit at recall 0.9"]["figure"] == "rows for recall 0.9"
+    sources = {p[0] for p in fit["points"]}
+    passed = all(c["verdict"] == "pass" for c in found["generator_check"])
+    assert sources == ({"real", "generator"} if passed else {"real"})
+    assert sorted(p[1] for p in fit["points"] if p[0] == "real") == [100, 200, 400, 1000, 1500]
+
+
+def test_the_rig_draws_each_generator_size_once_and_its_codes_only_where_predicted(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(cli, "GENERATOR_SIZES", (300, 600, 3000))
+    monkeypatch.setattr(cli.fits, "RESAMPLES", 20)
+    drawn: list[tuple[int, bool]] = []
+    real = cli._generator_records
+
+    def records(spec: corpus.Spec, n: int, count: int, seed: int, *, codes: bool = True):
+        drawn.append((n, codes))
+        return real(spec, n, count, seed, codes=codes)
+
+    monkeypatch.setattr(cli, "_generator_records", records)
+    monkeypatch.setattr(cli.corpus.Spec, "dims", 16)
+
+    assert cli.main(["rig", "--queries", "6", "--out", str(tmp_path / "rig.json")]) == 0
+
+    # With no real vectors nothing is predicted: no code records, and no check.
+    assert drawn == [(300, False), (600, False), (3000, False)]
+    found = json.loads((tmp_path / "rig.json").read_text())
+    assert found["generator_check"] == []
+    assert found["vector_growth"]["fit"]["proven"] is False
+
+
+def test_the_rig_needs_the_real_queries_with_the_real_vectors(tmp_path) -> None:
+    with pytest.raises(SystemExit, match="go together"):
+        cli.main(["rig", "--vectors", str(tmp_path / "v.npy"), "--out", str(tmp_path / "o")])
+    with pytest.raises(SystemExit, match="--real-documents goes with --vectors"):
+        cli.main(["rig", "--real-documents", str(tmp_path / "d.npy"), "--out", str(tmp_path / "o")])
+    with pytest.raises(SystemExit, match="--check-only checks the generator against --vectors"):
+        cli.main(["rig", "--check-only", "--out", str(tmp_path / "o")])
+
+
+def test_the_rigs_generated_vectors_are_the_corpuss() -> None:
+    spec = corpus.Spec(seed=2, dims=12, topics=4, words=3)
+
+    values, scales, documents = cli._generated(spec, 30)
+
+    docs = list(corpus.documents(spec, 0, 10))
+    rows = np.concatenate([d.vectors for d in docs])[:30]
+    want_values, want_scales = corpus.int8_rows(rows)
+    assert np.array_equal(values, want_values)
+    assert np.array_equal(scales, want_scales)
+    want_documents = [d.index for d in docs for _ in d.vectors][:30]
+    assert documents.tolist() == want_documents
+
+
+def test_the_rig_writes_the_generators_filtered_check_with_the_real_documents(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(cli, "REAL_SIZES", (500, 1000, 2000, 4000))
+    monkeypatch.setattr(cli, "HELD_OUT", 8000)
+    monkeypatch.setattr(cli, "GENERATOR_SIZES", (1000, 3000, 10_000))
+    monkeypatch.setattr(cli.fits, "RESAMPLES", 50)
+    _small_grid(monkeypatch)
+    spec = corpus.Spec(seed=9, dims=24, topics=32)
+    real, _, documents = cli._generated(spec, 8000)
+    paths = {name: tmp_path / f"{name}.npy" for name in ("v", "q", "d")}
+    np.save(paths["v"], real.astype(np.float32))
+    np.save(paths["q"], np.asarray([q.vector for q in corpus.queries(spec, 8)]))
+    # A real corpus keys its documents by any id, a string here.
+    np.save(paths["d"], np.asarray([f"doc/{d:x}" for d in documents]))
+    out = tmp_path / "rig.json"
+    argv = [
+        *("rig", "--vectors", str(paths["v"]), "--real-queries", str(paths["q"])),
+        *("--queries", "8", "--real-documents", str(paths["d"]), "--out", str(out)),
+    ]
+
+    assert cli.main(argv) == 0
+
+    found = json.loads(out.read_text())
+    assert [c["name"] for c in found["filtered_check"]] == list(fits.FILTERED_FIGURES)
+    assert all(c["detail"].startswith("predicted ") for c in found["filtered_check"])
+    # The generator's points carry the spec `growth` ties them to; the real ones none.
+    points = cli.load_points(tmp_path / "rig.npz")
+    assert {p.source for p, _ in points} == {fits.REAL, fits.GENERATOR}
+    for p, m in points:
+        assert m.get("spec") == (found["spec"] if p.source == fits.GENERATOR else None)
+    # The check alone stops after the filtered check.
+    alone = tmp_path / "check.json"
+    assert cli.main([*argv[:-2], "--check-only", "--out", str(alone)]) == 0
+    checked = json.loads(alone.read_text())
+    kept = ("spec", "generator_check", "real_figures", "filtered_check")
+    assert checked == {k: found[k] for k in kept}
+    assert not cli.points_path(str(alone)).exists()
+
+
+@pytest.mark.parametrize(
+    ("rows", "documents", "why"),
+    [
+        (8, 9, "8 rows and 9 documents"),
+        # A held-out slice of a longer file would split the documents the check deals.
+        (10, 10, "the held-out vectors whole: 8 rows, not 10"),
+    ],
+)
+def test_the_rig_checks_the_real_documents_before_it_measures(
+    tmp_path, monkeypatch, rows, documents, why
+) -> None:
+    def no_records(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("the rig measured before it checked its inputs")
+
+    monkeypatch.setattr(cli, "HELD_OUT", 8)
+    monkeypatch.setattr(cli, "_records", no_records)
+    paths = {name: tmp_path / f"{name}.npy" for name in ("v", "q", "d")}
+    np.save(paths["v"], np.ones((rows, 4), dtype=np.float32))
+    np.save(paths["q"], np.ones((2, 4), dtype=np.float32))
+    np.save(paths["d"], np.arange(documents))
+    argv = ["rig", "--out", str(tmp_path / "o")]
+    for flag, name in (("--vectors", "v"), ("--real-queries", "q"), ("--real-documents", "d")):
+        argv += [flag, str(paths[name])]
+
+    with pytest.raises(SystemExit, match=why):
+        cli.main(argv)
+
+
+def _filtered_inputs(spec: corpus.Spec, n: int) -> tuple[Any, np.ndarray]:
+    values, scales, documents = cli._generated(spec, n)
+    return (values, scales, documents), np.asarray([q.vector for q in corpus.queries(spec, 40)])
+
+
+def test_the_filtered_check_passes_the_real_corpus_and_fails_one_unlike_it(monkeypatch) -> None:
+    monkeypatch.setattr(cli.fits, "RESAMPLES", 50)
+    spec = corpus.Spec(seed=3, dims=24, topics=64)
+    real, queries = _filtered_inputs(spec, 6000)
+
+    # A generator at the real corpus's own spec predicts its filtered rows exactly.
+    same = cli.filtered_check(spec, real, queries, seed=0)
+    assert [(c.name, c.verdict) for c in same] == [(n, "pass") for n in fits.FILTERED_FIGURES]
+
+    # One whose topics scatter far wider spreads a reader's top 10 over more lists.
+    wide = corpus.Spec(seed=3, dims=24, topics=4096, doc_spread=1.5, chunk_spread=1.5)
+    other = cli.filtered_check(wide, real, queries, seed=0)
+    assert [c.name for c in other if c.verdict == "fail"] == list(fits.FILTERED_FIGURES)
+
+
+def test_grants_read_their_share_of_each_classs_namespaces() -> None:
+    spec = corpus.Spec(seed=4, dims=8, topics=16, words=2)
+    total = 40_000
+    layout = corpus.Layout(total, wide_every=4000)
+    counts = [len(corpus.document_vectors(spec, d)) for d in range(total)]
+
+    grants = run.draw_grants(layout, counts, seed=1)
+
+    for cls, namespaces in run.SCOPES.items():
+        inside = sum(n for d, n in enumerate(counts) if load.namespace_of(d) in namespaces)
+        assert grants[cls][1.0] is None
+        for share in gates.SHARES[1:]:
+            groups = set(grants[cls][share])
+            # Every reader reads the namespace-wide documents beside its groups'.
+            held = sum(
+                n
+                for d, n in enumerate(counts)
+                if load.namespace_of(d) in namespaces
+                and (layout.group_of(d) is None or layout.group_of(d) in groups)
+            )
+            assert abs(held - share * inside) <= corpus.SHARE_TOLERANCE * share * inside
+    names = [c.name for c in run.cases(grants)]
+    assert len(names) == len(run.SCOPES) * len(gates.SHARES)
+    assert "org@0.001" in names
+
+
+def test_the_truths_chunks_are_the_loaders() -> None:
+    spec = corpus.Spec(seed=4, dims=8, topics=16, words=2)
+    layout = corpus.Layout(40, wide_every=7)
+
+    entries = {n: SimpleNamespace(ns_id=100 + i) for i, n in enumerate(load.NAMESPACES)}
+
+    chunks = [c for batch in run.chunks(spec, layout, 40, entries) for c in batch]
+
+    docs = list(corpus.documents(spec, 0, 40))
+    assert [c.id for c in chunks] == [
+        load.chunk_id(d.index, i) for d in docs for i in range(len(d.texts))
+    ]
+    assert [c.key for c in chunks] == [
+        (entries[load.namespace_of(d.index)].ns_id, doc_address(d.uri), 0, i)
+        for d in docs
+        for i in range(len(d.texts))
+    ]
+    assert all(c.namespace == load.namespace_of(c.id // load.CHUNK_IDS) for c in chunks)
+    assert all(c.group == layout.group_of(c.id // load.CHUNK_IDS) for c in chunks)
+    # The namespace-wide documents' chunks, alone, are what the statistics pass draws.
+    wide = [c for c in chunks if c.group is None]
+    assert wide
+    alone = [c for batch in run.wide_chunks(spec, layout, 40, entries) for c in batch]
+    assert [c.id for c in alone] == [c.id for c in wide]
+
+
+def _searched(page: list[int], ms: float, n: int) -> load.Searched:
+    return load.Searched(page, ms, 0, load.Reads(n, 10 * n, 4 * n, 6 * n, 0.1 * n, n))
+
+
+async def test_a_search_cell_times_early_and_complete_pages_in_passes_of_their_own(
+    monkeypatch,
+) -> None:
+    pages = iter(
+        [
+            # The early pass: query 0's page differs from its complete one.
+            _searched(list(range(9, -1, -1)), 30.0, 1),
+            _searched([1, 2], 40.0, 1),
+            # The complete pass: query 1 short, with no coverage note.
+            _searched(list(range(10)), 100.0, 2),
+            _searched([1, 2], 200.0, 4),
+        ]
+    )
+    calls: list[tuple[str, bool, load.Cache | None]] = []
+
+    async def measured(search: Any, servers: Any, cache: load.Cache) -> load.Searched:
+        calls.append(search.what + (cache,))
+        return next(pages)
+
+    def search_of(namespaces, text, groups, *, whole_org, early):
+        async def search() -> None:
+            calls.append((text, early, None))
+
+        search.what = (text, early)
+        return search
+
+    monkeypatch.setattr(load, "measured", measured)
+    monkeypatch.setattr(load, "search_of", search_of)
+    monkeypatch.setattr(run, "_last_ms", lambda shape, stage: 10.0)
+    queries = corpus.queries(corpus.Spec(dims=8, words=2), 2)
+    truth = [list(range(10)), list(range(10))]
+    a, b = (q.text for q in queries)
+
+    row = await run.search_cell("one", 0.1, [1, 2], load.Cache.COLD, queries, truth, [])
+
+    assert calls == [
+        (a, True, load.Cache.COLD),
+        (b, True, load.Cache.COLD),
+        (a, False, load.Cache.COLD),
+        (b, False, load.Cache.COLD),
+    ]
+    assert row["recall"] == pytest.approx(0.6)
+    assert row["first_page_recall"] == pytest.approx(0.6)
+    assert row["late_change_share"] == 0.5
+    assert row["unmarked_short"] == 1
+    assert (row["read_bytes"], row["fetched_bytes"], row["cached_bytes"]) == (30, 12, 18)
+    assert row["gets"] == 3 and row["statements"] == 3
+    assert row["p50_ms"] == pytest.approx(150.0)
+    assert row["first_result_ms"] == pytest.approx(130.0)
+    assert row["first_page_ms"] == pytest.approx(35.0)
+    assert (row["class"], row["share"], row["cache"]) == ("one", 0.1, "cold")
+    assert "complete_ms" not in row and "complete_recall" not in row
+    # The row is what the gates read.
+    results = {"searches": [row]}
+    assert gates._rows(results, "one", 0.1, "cold") == [row]
+
+    # A warm cell first runs every complete search once, untimed.
+    pages = iter([_searched(list(range(10)), 1.0, 1)] * 4)
+    calls.clear()
+    await run.search_cell("one", 0.1, [1, 2], load.Cache.WARM, queries, truth, [])
+    assert calls[:2] == [(a, False, None), (b, False, None)]
+    assert [c[1] for c in calls[2:]] == [True, True, False, False]
+
+
+async def test_the_writer_keeps_its_schedule_and_tells_each_landed_batch(monkeypatch) -> None:
+    clock = [0.0]
+    starts: list[tuple[float, int]] = []
+    landed: list[run.BatchLanded] = []
+
+    async def sleep(s: float) -> None:
+        clock[0] += s
+
+    async def write_batch(entry, docs, layout, group_index=None) -> load.Loaded:
+        assert group_index == layout.groups  # a group no reader is granted
+        assert not run._TIMED.get()  # nor is a batch's write timed
+        starts.append((clock[0], docs[0].index))
+        clock[0] += 3.0 if len(starts) < 3 else 7.0  # then longer than the schedule's step
+        if len(starts) == 5:
+            raise RuntimeError("the shard went away")
+        return load.Loaded(documents=len(docs) - 1)
+
+    monkeypatch.setattr(run.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(run.asyncio, "sleep", sleep)
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    spec = corpus.Spec(seed=1, dims=8, topics=4, words=2)
+    job = run.Ingest(spec, corpus.Layout(100), 100, 2.0, 10, 1)
+
+    with pytest.raises(RuntimeError, match="the shard went away"):
+        await run.ingest(SimpleNamespace(), job, landed.append)
+
+    # Batch k of 10 documents at 2 a second is due at 5k s, or starts as soon as the one
+    # before it ends.
+    assert [d for _, d in starts] == [100, 110, 120, 130, 140]
+    assert [t for t, _ in starts] == [0.0, 5.0, 10.0, 17.0, 24.0]
+    assert landed == [
+        run.BatchLanded(0, 0.0, 9),
+        run.BatchLanded(1, 5.0, 9),
+        run.BatchLanded(2, 10.0, 9),
+        run.BatchLanded(3, 17.0, 9),
+    ]
+
+
+async def test_a_timed_pair_adds_one_document_then_writes_it_again_both_timed(
+    monkeypatch,
+) -> None:
+    writes: list[tuple[list[corpus.Document], bool, bool]] = []
+
+    async def write_batch(entry, docs, layout, group_index=None, *, upserts=False) -> load.Loaded:
+        assert group_index == layout.groups  # the batches' group
+        writes.append((docs, upserts, run._TIMED.get()))
+        return load.Loaded(documents=len(docs))
+
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    spec = corpus.Spec(seed=1, dims=8, topics=4, words=2)
+    job = run.Ingest(spec, corpus.Layout(100), 100, 2.0, 10, 1)
+
+    await run.timed_pair(SimpleNamespace(), job, 3)
+
+    # Pair 3's document, past the batches', written alone, then alone again over its head
+    # with the next document's content; both timed, and nothing after them.
+    first = 100 + run.TIMED_PAST + 6
+    assert [([d.index for d in docs], upserts, timed) for docs, upserts, timed in writes] == [
+        ([first], False, True),
+        ([first], True, True),
+    ]
+    assert writes[0][0][0].texts == corpus.document(spec, first).texts
+    assert writes[1][0][0].texts == corpus.document(spec, first + 1).texts
+    assert not run._TIMED.get()
+
+
+async def test_the_writer_draws_its_documents_off_the_loop(monkeypatch) -> None:
+    drawn_on: list[int] = []
+    documents = corpus.documents
+
+    def recorded(spec: corpus.Spec, start: int, count: int) -> Iterator[corpus.Document]:
+        for d in documents(spec, start, count):
+            drawn_on.append(threading.get_ident())
+            yield d
+
+    async def write_batch(entry, docs, layout, group_index=None, *, upserts=False) -> load.Loaded:
+        if len(docs) > 1:
+            raise RuntimeError("one batch is enough")
+        return load.Loaded(documents=len(docs))
+
+    monkeypatch.setattr(corpus, "documents", recorded)
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    spec = corpus.Spec(seed=1, dims=8, topics=4, words=2)
+    job = run.Ingest(spec, corpus.Layout(100), 100, 2.0, 10, 1)
+
+    await run.timed_pair(SimpleNamespace(), job, 0)
+    with pytest.raises(RuntimeError, match="one batch is enough"):
+        await run.ingest(SimpleNamespace(), job, lambda _: None)
+
+    # The writer's loop times its writes (`timed_chain`): a pair's two documents and a
+    # batch's ten are drawn in threads.
+    assert len(drawn_on) == 12
+    assert threading.get_ident() not in drawn_on
+
+
+async def test_the_timed_pairs_keep_their_schedule(monkeypatch) -> None:
+    clock = [0.0]
+    starts: list[tuple[float, int]] = []
+
+    async def sleep(s: float) -> None:
+        clock[0] += s
+
+    async def timed_pair(entry, job, j: int) -> None:
+        starts.append((clock[0], j))
+        clock[0] += 3.0 if j == 1 else 0.5  # the second longer than the schedule's step
+        if j == 3:
+            raise RuntimeError("the shard went away")
+
+    monkeypatch.setattr(run.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(run.asyncio, "sleep", sleep)
+    monkeypatch.setattr(run, "timed_pair", timed_pair)
+    monkeypatch.setattr(run, "TIMED_IN_FLIGHT", 1)
+    job = run.Ingest(corpus.Spec(seed=1, dims=8), corpus.Layout(100), 100, 2.0, 10, 1)
+
+    with pytest.raises(RuntimeError, match="the shard went away"):
+        await run.timed_writes(SimpleNamespace(), job)
+
+    # Pair j is due at j * TIMED_EVERY_S, or starts once a slot frees.
+    assert run.TIMED_EVERY_S == 2.0
+    assert starts == [(0.0, 0), (2.0, 1), (5.0, 2), (6.0, 3)]
+
+
+def _entries(*over: Any) -> list[Any]:
+    return [SimpleNamespace(over=o) for o in over]
+
+
+@pytest.fixture
+def steps(monkeypatch) -> list[float]:
+    """The content writer's steps as fakes that each take their ms on a clock of the test's,
+    and a batch that runs them in the writer's order: the clock."""
+    clock = [0.0]
+    monkeypatch.setattr(run.time, "monotonic", lambda: clock[0])
+
+    def step(ms: float) -> Any:
+        async def call(*args: Any, **kwargs: Any) -> None:
+            clock[0] += ms / 1000
+
+        return call
+
+    for name, ms in zip(run.STEP_CALLS.values(), (5, 20, 30, 40, 10, 5), strict=True):
+        monkeypatch.setattr(run.cw, name, step(ms))
+
+    async def batch(b: Any, entries: list[Any]) -> list[Any]:
+        if not entries:
+            raise RuntimeError("no entries")
+        clock[0] += 0.1 if any(e.over for e in entries) else 0.002  # an upsert's build
+        for name in run.STEP_CALLS.values():
+            await getattr(run.cw, name)()
+        return [None] * len(entries)
+
+    monkeypatch.setattr(run.cw, "run", batch)
+    return clock
+
+
+@contextlib.contextmanager
+def _timed() -> Iterator[None]:
+    """A timed write's task, as `timed_pair` marks it."""
+    token = run._TIMED.set(True)
+    try:
+        yield
+    finally:
+        run._TIMED.reset(token)
+
+
+def test_each_writer_step_is_timed_around_a_function_the_content_writer_has() -> None:
+    assert tuple(run.STEP_CALLS) == gates.WRITE_STEPS
+    for name in run.STEP_CALLS.values():
+        assert inspect.iscoroutinefunction(getattr(cw, name)), name
+    assert inspect.iscoroutinefunction(cw.run)
+
+
+async def test_the_writer_times_each_timed_write_and_its_steps_as_the_chain_gate_reads(
+    steps,
+) -> None:
+    told: list[run.Told] = []
+
+    with run.timed_chain(told.append):
+        # A batch's write is not timed.
+        await run.cw.run(None, _entries(None))
+        with _timed():
+            for over in (None, None, Read(4, 9)):
+                await run.cw.run(None, _entries(over))
+            # A step outside a write is not timed, and a write that raises is not told.
+            await run.cw._heads()
+            with pytest.raises(RuntimeError, match="no entries"):
+                await run.cw.run(None, [])
+    # Once out, nothing is timed.
+    with _timed():
+        await run.cw.run(None, _entries(None))
+    assert len(told) == 3
+
+    assert [t.kind for t in told] == ["add", "add", "upsert"]
+    assert [t.ms for t in told] == pytest.approx([112.0, 112.0, 210.0])
+    assert [s.step for s in told[0].steps] == list(gates.WRITE_STEPS)
+    assert [s.ms for s in told[0].steps] == pytest.approx([5, 20, 30, 40, 10, 5])
+    assert [s.start_ms for s in told[2].steps] == pytest.approx([100, 105, 125, 155, 195, 205])
+    section = run.chain_section(told)
+    assert section is not None
+    assert [s["step"] for s in section["steps"]] == list(gates.WRITE_STEPS)
+    assert section["steps"][3] == {
+        "step": "rows",
+        "p50_ms": pytest.approx(40),
+        "p99_ms": pytest.approx(40),
+    }
+    assert section["count"] == 3
+    assert section["p50_ms"] == pytest.approx(112.0)
+    assert section["kinds"]["add"] == {"p99_ms": pytest.approx(112.0), "count": 2}
+    assert section["kinds"]["upsert"] == {"p99_ms": pytest.approx(210.0), "count": 1}
+    line = gates.write_chain({"write_chain": section}, gates.Model())
+    assert line.verdict == "pass", line.checks
+    assert run.chain_section([]) is None
+
+
+async def test_the_chains_steps_are_ordered_as_they_ran(steps, monkeypatch) -> None:
+    async def batch(b: Any, entries: list[Any]) -> list[Any]:
+        # The heads read twice, as a close of an unclosed batch reads them before the
+        # batch's own read, and the log after the heads.
+        await run.cw._heads()
+        for name in ("_heads", "_keys", "_send_before_heads", "_insert_heads", "_write_log"):
+            await getattr(run.cw, name)()
+        return [None] * len(entries)
+
+    monkeypatch.setattr(run.cw, "run", batch)
+    told: list[run.Told] = []
+
+    with run.timed_chain(told.append), _timed():
+        await run.cw.run(None, _entries(None))
+
+    [timed] = told
+    assert [s.step for s in timed.steps] == [
+        "heads read",
+        "keys and holds",
+        "rows",
+        "heads",
+        "batch log",
+    ]
+    assert timed.steps[0] == run.StepTimed("heads read", pytest.approx(0.0), pytest.approx(10.0))
+    section = run.chain_section(told)
+    checks = {c.name: c for c in gates.write_chain({"write_chain": section}, gates.Model()).checks}
+    assert checks["the log first"].verdict == "fail"
+    assert checks["step lease re-check"].detail == "not timed"
+
+
+def test_get_documents_are_ones_the_reader_reads_in_the_first_namespace() -> None:
+    layout = corpus.Layout(2000, fixed_groups=16, wide_every=50)
+    first = run.SCOPES["one"][0]
+
+    docs = run.get_documents(layout, [1, 2], 30, seed=3)
+
+    assert len(set(docs)) == 30
+    for d in docs:
+        assert load.namespace_of(d) == first
+        assert layout.group_of(d) in (None, 1, 2)
+    assert run.get_documents(layout, [1, 2], 30, seed=3) == docs
+    readable = [
+        d for d in range(2000) if load.namespace_of(d) == first and layout.group_of(d) in (None, 1)
+    ]
+    assert any(layout.group_of(d) is None for d in readable)
+    assert sorted(run.get_documents(layout, [1], 10**6, seed=3)) == readable
+
+
+async def test_each_reader_gets_its_documents_warm_then_timed(monkeypatch) -> None:
+    clock = [0.0]
+    calls: list[tuple[str, str, frozenset[bytes]]] = []
+
+    async def get(org: str, namespace: str, source_uri: str, principals: frozenset[bytes]):
+        assert org == load.ORG
+        # A document's first get is slow, a warm one 10 ms.
+        clock[0] += 1.0 if (namespace, source_uri, principals) not in calls else 0.010
+        calls.append((namespace, source_uri, principals))
+        return SimpleNamespace(document=None if source_uri.endswith("/missing") else object())
+
+    monkeypatch.setattr(run.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(run.shard_reads, "get", get)
+    monkeypatch.setattr(run, "GETS", 5)
+    layout = corpus.Layout(400, fixed_groups=8, wide_every=10)
+    grants = {1.0: None, 0.3: [0, 1, 2], 0.01: [3]}
+
+    rows = await run.timed_gets(layout, grants, seed=0)
+
+    assert rows == [
+        {"share": share, "p50_ms": pytest.approx(10.0), "p99_ms": pytest.approx(10.0), "count": 5}
+        for share in gates.GET_SHARES
+    ]
+    assert len(calls) == 20
+    for share, part in zip(gates.GET_SHARES, (calls[:10], calls[10:]), strict=True):
+        assert part[:5] == part[5:]  # the warm-up pass, then the timed one
+        groups = range(8) if grants[share] is None else grants[share]
+        assert {c[0] for c in part} == {run.SCOPES["one"][0]}
+        assert {c[2] for c in part} == {load.reader(groups)}
+        uris = [c[1] for c in part[:5]]
+        assert uris == [corpus.uri_of(d) for d in run.get_documents(layout, groups, 5, 0)]
+    assert gates.get({"get": rows}, gates.Model()).verdict == "pass"
+
+    # A get that finds nothing the reader reads stops the run.
+    monkeypatch.setattr(run.corpus, "uri_of", lambda d: "ladder://doc/missing")
+    with pytest.raises(SystemExit, match="found nothing"):
+        await run.timed_gets(layout, grants, seed=0)
+
+
+def test_the_writer_reaches_its_rate_only_while_its_batches_keep_their_schedule() -> None:
+    on_time = {k: run.BatchLanded(k, 5.0 * k, 10) for k in range(4)}
+
+    # A batch lands its writer's batch timers after it starts: no matter, it kept its slot.
+    assert run.reached_rate(on_time, 10, 2.0) == 2.0
+    # A late batch stretches the time; a refused document is not counted.
+    late = {**on_time, 3: run.BatchLanded(3, 17.0, 10)}
+    assert run.reached_rate(late, 10, 2.0) == pytest.approx(40 / 22)
+    refused = {**on_time, 3: run.BatchLanded(3, 15.0, 9)}
+    assert run.reached_rate(refused, 10, 2.0) == pytest.approx(39 / 20)
+    # Only the batches landed in order from the first: one still in flight ends the count.
+    gap = {0: run.BatchLanded(0, 0.0, 10), 2: run.BatchLanded(2, 10.0, 10)}
+    assert run.reached_rate(gap, 10, 2.0) == 2.0
+    assert run.reached_rate({1: run.BatchLanded(1, 5.0, 10)}, 10, 2.0) == 0.0
+
+
+@pytest.mark.parametrize("rate", [3.0, 7.0, 12.0, 15.0, 30.0])
+def test_a_writer_on_schedule_reaches_its_rate_exactly(rate: float) -> None:
+    # Due times as `ingest` computes them: dividing the documents by the end of the last
+    # one's slot would round below the rate at dozens of these counts.
+    on_time: dict[int, run.BatchLanded] = {}
+    for k in range(300):
+        on_time[k] = run.BatchLanded(k, k * 200 / rate, 200)
+        assert run.reached_rate(on_time, 200, rate) == rate
+    short = {0: run.BatchLanded(0, 0.0, 200), 1: run.BatchLanded(1, 200 / rate, 199)}
+    assert run.reached_rate(short, 200, rate) == pytest.approx(rate * 399 / 400)
+    # So the end-to-end line takes it at the reference rate.
+    results = passing_results()
+    results["ingest"]["docs_per_s"] = run.reached_rate(on_time, 200, rate)
+    model = passing_model() | {"ingest_docs_per_s": rate}
+    line = gates.end_to_end(results, gates.Model.from_json(model))
+    checks = {c.name: c for c in line.checks}
+    assert checks["a writer ingests throughout"].verdict == "pass"
+
+
+class Events:
+    def __init__(self, *told: run.Told) -> None:
+        self.told = list(told)
+
+    def get_nowait(self) -> run.Told:
+        if not self.told:
+            raise run.queue.Empty
+        return self.told.pop(0)
+
+
+class Process:
+    def __init__(self, alive: bool = True, stops: bool = True) -> None:
+        self.running, self.stops, self.exitcode = alive, stops, None
+        self.calls: list[str] = []
+
+    def is_alive(self) -> bool:
+        return self.running
+
+    def join(self, timeout: float | None = None) -> None:
+        self.calls.append(f"join {timeout}")
+        if self.stops:
+            self.running = False
+
+    def kill(self) -> None:
+        self.calls.append("kill")
+        self.running, self.stops = False, True
+
+
+def _writer(process: Process, *told: run.Told) -> run.Writer:
+    return run.Writer(process, Events(*told), SimpleNamespace(set=lambda: None), 2.0, 10)
+
+
+def test_the_writer_process_is_alive_until_it_tells_an_error_or_exits() -> None:
+    told = [run.BatchLanded(0, 0.0, 10), run.BatchLanded(1, 5.0, 10)]
+    timed = run.ChainTimed("add", 50.0, (run.StepTimed("heads read", 0.0, 5.0),))
+    assert pickle.loads(pickle.dumps(timed)) == timed  # as the writer's queue sends it
+    writer = _writer(Process(), told[0], timed, told[1])
+    assert writer.write_chain() is None
+
+    writer.poll()
+    assert writer.alive
+    assert writer.landed == {0: told[0], 1: told[1]}
+    assert writer.summary() == {"documents": 20, "batches": 2, "docs_per_s": 2.0, "error": ""}
+    assert writer.chains == [timed]
+    assert writer.write_chain() == run.chain_section([timed])
+    writer.events.told.append(run.WriterFailed("RuntimeError: the shard went away"))
+    # What it told is read only at a poll.
+    assert writer.alive
+    writer.poll()
+    assert not writer.alive
+    assert writer.summary()["error"] == "RuntimeError: the shard went away"
+
+    gone = _writer(Process(alive=False))
+    gone.process.exitcode = -9
+    assert not gone.alive
+    assert gone.summary()["error"] == "the writer process exited with code -9"
+
+
+def test_a_writer_process_is_asked_to_stop_and_killed_only_when_it_does_not() -> None:
+    stopped: list[bool] = []
+    writer = _writer(Process())
+    writer.stop = SimpleNamespace(set=lambda: stopped.append(True))
+
+    writer.close()
+
+    assert stopped == [True]
+    assert writer.process.calls == [f"join {run.STOP_WAIT_S}"]
+    stuck = _writer(Process(stops=False))
+    stuck.close()
+    assert stuck.process.calls == [f"join {run.STOP_WAIT_S}", "kill", "join None"]
+
+
+@pytest.fixture
+def stack(monkeypatch) -> list[str]:
+    """The writer process's stores as fakes: what it opened, entered and closed."""
+    seen: list[str] = []
+
+    class Cell:
+        async def connect(self) -> None:
+            seen.append("connect")
+
+        async def disconnect(self) -> None:
+            seen.append("disconnect")
+
+    async def opened(name: str) -> None:
+        seen.append(name)
+
+    @contextlib.asynccontextmanager
+    async def writing():
+        seen.append("writing")
+        try:
+            yield
+        finally:
+            seen.append("let go")
+
+    async def resolve(org: str, namespaces: list[str]) -> Any:
+        assert (org, namespaces) == (load.ORG, [run.INGEST])
+        return SimpleNamespace(placed={run.INGEST: SimpleNamespace(namespace=run.INGEST)})
+
+    monkeypatch.setattr(run.pg, "open_pool", lambda: opened("pool"))
+    monkeypatch.setattr(run.pg, "close_pool", lambda: opened("pool closed"))
+    monkeypatch.setattr(run.ch, "get_client", Cell)
+    monkeypatch.setattr(run.ch, "disconnect_content_shard_clients", lambda: opened("shards closed"))
+    monkeypatch.setattr(load, "writing", writing)
+    monkeypatch.setattr(run.content_directory, "resolve", resolve)
+    monkeypatch.setattr(run, "STOP_POLL_S", 0.01)
+    return seen
+
+
+async def test_the_writer_process_writes_until_stopped_then_lets_go(stack, monkeypatch) -> None:
+    told: list[run.Told] = []
+    timed: list[bool] = []
+
+    async def write_batch(entry, docs, layout, group_index=None, *, upserts=False) -> load.Loaded:
+        assert entry.namespace == run.INGEST
+        if run._TIMED.get():
+            timed.append(upserts)
+        return load.Loaded(documents=len(docs))
+
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    job = run.Ingest(
+        corpus.Spec(seed=1, dims=8, topics=4, words=2), corpus.Layout(10), 10, 1e3, 2, 1
+    )
+
+    await run.write_until(job, told.append, lambda: bool(told) and len(timed) >= 2)
+
+    assert told and all(isinstance(t, run.BatchLanded) and t.documents == 2 for t in told)
+    # Beside the batches, a timed add, then a timed upsert.
+    assert timed[:2] == [False, True]
+    assert stack == [
+        "pool",
+        "connect",
+        "writing",
+        "let go",
+        "shards closed",
+        "disconnect",
+        "pool closed",
+    ]
+
+
+@pytest.mark.parametrize("timed_fails", [False, True])
+async def test_the_writer_process_tells_the_error_that_stopped_it(
+    stack, monkeypatch, timed_fails: bool
+) -> None:
+    told: list[run.Told] = []
+
+    async def write_batch(entry, docs, layout, group_index=None, *, upserts=False) -> load.Loaded:
+        if run._TIMED.get() is timed_fails:
+            raise RuntimeError("the shard went away")
+        await asyncio.Event().wait()  # the other writes never end, and are cancelled
+        return load.Loaded(documents=len(docs))
+
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    job = run.Ingest(
+        corpus.Spec(seed=1, dims=8, topics=4, words=2), corpus.Layout(10), 10, 1e3, 2, 1
+    )
+
+    await run.write_until(job, told.append, lambda: False)
+
+    assert told == [run.WriterFailed("RuntimeError: the shard went away")]
+    assert stack[-4:] == ["let go", "shards closed", "disconnect", "pool closed"]
+
+
+def test_the_writer_process_stops_when_asked_or_when_its_run_is_gone(monkeypatch) -> None:
+    seen: list[bool] = []
+    flags = {"stop": False, "parent": True}
+
+    async def write_until(job: Any, tell: Any, stopped: Any) -> None:
+        seen.append(stopped())
+
+    parent = SimpleNamespace(is_alive=lambda: flags["parent"])
+    monkeypatch.setattr(run.multiprocessing, "parent_process", lambda: parent)
+    monkeypatch.setattr(run, "write_until", write_until)
+    stop = SimpleNamespace(is_set=lambda: flags["stop"])
+
+    job = run.Ingest(corpus.Spec(seed=1, dims=8), corpus.Layout(10), 10, 2.0, 10, 1)
+    for asked, alive in ((False, True), (True, True), (False, False)):
+        flags.update(stop=asked, parent=alive)
+        run._writer_main(job, SimpleNamespace(put=None), stop)
+
+    assert seen == [False, True, True]
+
+
+def test_the_writer_process_is_spawned_with_a_job_it_can_take(monkeypatch) -> None:
+    made: list[dict[str, Any]] = []
+
+    class Context:
+        Queue = Event = staticmethod(lambda: "made")
+
+        def Process(self, **kwargs: Any) -> Any:
+            made.append(kwargs)
+            return SimpleNamespace(start=lambda: None)
+
+    monkeypatch.setattr(
+        run.multiprocessing, "get_context", lambda how: Context() if how == "spawn" else None
+    )
+    job = run.Ingest(corpus.Spec(seed=1, dims=8), corpus.Layout(10), 10, 2.0, 10, 1)
+
+    writer = run.start_writer(job)
+
+    [kwargs] = made
+    assert kwargs["target"] is run._writer_main and kwargs["daemon"]
+    # A spawned process gets its job pickled.
+    assert pickle.loads(pickle.dumps(kwargs["args"][0])) == job
+    assert (writer.rate, writer.batch) == (2.0, 10)
+
+
+def test_a_rigs_output_gives_its_spec_and_section_whatever_its_check_and_refuses_none(
+    tmp_path,
+) -> None:
+    path = tmp_path / "rig.json"
+    path.write_text(json.dumps({"spec": {"seed": 2, "topics": 1024}, "generator_check": FAILED}))
+
+    spec, section = run.rig_generator(str(path))
+
+    assert spec == corpus.Spec(seed=2, topics=1024)
+    assert section == {
+        "spec": asdict(spec),
+        "generator_check": FAILED,
+        "filtered_check": [],
+        "load": True,
+    }
+    path.write_text(json.dumps({"spec": {}, "generator_check": PASSED}))
+    with pytest.raises(ValueError, match="names no generator spec"):
+        run.rig_generator(str(path))
+
+
+class Client:
+    def __init__(self, server: str) -> None:
+        self.server = server
+
+    async def query_all(self, sql: str) -> list[dict[str, str]]:
+        assert "serverUUID()" in sql
+        return [{"id": self.server}]
+
+
+async def test_a_searchs_reads_are_summed_on_every_server_once(monkeypatch) -> None:
+    clients = {"search": Client("a"), "writer": Client("a")}
+
+    async def search_client(shard: int) -> Client:
+        return clients["search"]
+
+    async def writer_client(shard: int) -> Client:
+        return clients["writer"]
+
+    monkeypatch.setattr(run.content_directory, "search_client", search_client)
+    monkeypatch.setattr(run.content_directory, "writer_client", writer_client)
+    cell = Client("b")
+
+    # Two endpoints of one server, as the shard's services and a cell may be.
+    assert await run.reached(3, cell) == [clients["search"], cell]
+    clients["writer"] = Client("c")
+    assert await run.reached(3, cell) == [clients["search"], clients["writer"], cell]

@@ -11,7 +11,7 @@ import logging
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 from server.core import governance_journal, grant_cache, mode_steps, pg, pg_grants
 from server.core.datetimes import as_aware_utc, to_naive_utc
@@ -144,32 +144,101 @@ async def reached(emails: Sequence[str], reach: Reach) -> set[tuple[str, str]]:
     return {(str(r["email"]), str(r["org"])) for r in found}
 
 
-async def reader_rows(org: str, subject: str, owner: str) -> list[dict[str, Any]]:
+# The arms of a statement of readers' contact rows on the heads, as `reader_identity` reads
+# them, filled in with `str.format`, each at most `limit` rows: the active verified accounts
+# `accounts` matches, each with its link's signed domain and issuer ('' with none), and the
+# verified aliases `aliases` matches, lower-cased as the rows keep them (`pg_alias_rows`),
+# each a row of its person with no password, domain or issuer.
+_ACCOUNT_ROWS: Final = (
+    "(SELECT n.namespace, n.owner_email, n.contact_email, n.password_hash, "
+    "coalesce(l.hosted_domain, '') AS hosted_domain, coalesce(l.issuer, '') AS issuer "
+    "FROM loom.namespaces AS n LEFT JOIN loom.sso_links AS l ON l.org = n.org "
+    "AND l.namespace = n.namespace AND l.email = n.contact_email AND l.linked "
+    "WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {verified} "
+    "AND ({accounts}) LIMIT {limit})"
+)
+_ALIAS_ROWS: Final = (
+    "(SELECT '' AS namespace, a.person, a.address, '', '', '' "
+    "FROM loom.person_aliases AS a WHERE a.org = $1 AND a.state = 'verified' "
+    "AND {aliases} LIMIT {limit})"
+)
+# One reader's rows: the accounts whose handle is $3, those of another handle whose email is
+# $2, both in any case, and the aliases of the person $4; at most $5. The two account reads
+# are arms of their own, each on its index: one read of either condition is taken for a read
+# of the whole org under a generic plan beside many small orgs.
+_BY_HANDLE: Final = equals(folded("n.owner_email"), folded("$3::text"))
+_BY_EMAIL: Final = equals(folded("n.contact_email"), folded("$2::text"))
+_READER_ROWS: Final = (
+    " UNION ALL ".join(
+        (
+            _ACCOUNT_ROWS.format(
+                verified=pg_grants.VERIFIED_EMAIL, accounts=_BY_HANDLE, limit="$5"
+            ),
+            _ACCOUNT_ROWS.format(
+                verified=pg_grants.VERIFIED_EMAIL,
+                accounts=f"{_BY_EMAIL} AND NOT ({_BY_HANDLE})",
+                limit="$5",
+            ),
+            _ALIAS_ROWS.format(aliases="a.person = $4", limit="$5"),
+        )
+    )
+    + " LIMIT $5"
+)
+# The handles `reader_rows_many`'s subjects ($2) are read as, as `reader_identity` reads them.
+_HANDLES: Final = (
+    f"SELECT {folded('n.owner_email')} AS handle FROM loom.namespaces AS n "
+    f"WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL} "
+    f"AND {folded('n.contact_email')} = ANY($2::text[]) "
+    "UNION SELECT a.person FROM loom.person_aliases AS a "
+    "WHERE a.org = $1 AND a.state = 'verified' AND a.address = ANY($2::text[])"
+)
+# Many readers' rows: those of each subject ($2) and of each handle its address is read as;
+# at most $3.
+_READER_ROWS_MANY: Final = (
+    f"WITH handles AS ({_HANDLES}) "
+    + _ACCOUNT_ROWS.format(
+        verified=pg_grants.VERIFIED_EMAIL,
+        accounts=(
+            f"{folded('n.owner_email')} = ANY($2::text[]) "
+            f"OR {folded('n.contact_email')} = ANY($2::text[]) "
+            f"OR {folded('n.owner_email')} IN (SELECT handle FROM handles)"
+        ),
+        limit="$3",
+    )
+    + " UNION ALL "
+    + _ALIAS_ROWS.format(
+        aliases=(
+            "(a.person = ANY($2::text[]) OR a.address = ANY($2::text[]) "
+            "OR a.person IN (SELECT handle FROM handles))"
+        ),
+        limit="$3",
+    )
+    + " LIMIT $3"
+)
+
+
+async def reader_rows(org: str, subject: str, owner: str, limit: int) -> list[dict[str, Any]]:
     """`reader_identity.resolve_reader`'s accounts: the active verified accounts of `org`
-    whose handle is `owner` or whose email is `subject`, in any case, each with its link's
-    signed domain and issuer ('' with none), and the verified aliases of the person `owner`,
-    lower-cased as the rows keep it (`pg_alias_rows`), each a row of its person with no
-    password, domain or issuer; at most 129."""
+    whose handle is `owner` or whose email is `subject`, in any case, and the verified
+    aliases of the person `owner` (`_READER_ROWS`); at most `limit`."""
     from server.auth import pg_alias_rows
 
     await mode_steps.ready(STEP)
     await mode_steps.ready(pg_alias_rows.STEP)
-    return await pg.fetch_rows(
-        "(SELECT n.namespace, n.owner_email, n.contact_email, n.password_hash, "
-        "coalesce(l.hosted_domain, '') AS hosted_domain, coalesce(l.issuer, '') AS issuer "
-        "FROM loom.namespaces AS n LEFT JOIN loom.sso_links AS l ON l.org = n.org "
-        "AND l.namespace = n.namespace AND l.email = n.contact_email AND l.linked "
-        f"WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL} "
-        f"AND ({equals(folded('n.owner_email'), folded('$3::text'))} "
-        f"OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT 129) "
-        "UNION ALL (SELECT '' AS namespace, a.person, a.address, '', '', '' "
-        "FROM loom.person_aliases AS a WHERE a.org = $1 AND a.state = 'verified' "
-        "AND a.person = $4 LIMIT 129) LIMIT 129",
-        org,
-        subject,
-        owner,
-        owner.lower(),
-    )
+    return await pg.fetch_rows(_READER_ROWS, org, subject, owner, owner.lower(), limit)
+
+
+async def reader_rows_many(org: str, subjects: Sequence[str], limit: int) -> list[dict[str, Any]]:
+    """`reader_rows` for many readers in one statement: the active verified accounts of
+    `org` whose handle or email is one of `subjects` (each lower-cased), or whose handle is
+    one those addresses are read as (the owner of a verified account at one, the person of
+    a verified alias at one), and the verified aliases of those handles and at those
+    addresses (`_READER_ROWS_MANY`); at most `limit`."""
+    from server.auth import pg_alias_rows
+
+    await mode_steps.ready(STEP)
+    await mode_steps.ready(pg_alias_rows.STEP)
+    return await pg.fetch_rows(_READER_ROWS_MANY, org, list(subjects), limit)
 
 
 # The second of a link `l` plus $4, past $3: whole seconds, as ClickHouse's toUnixTimestamp.

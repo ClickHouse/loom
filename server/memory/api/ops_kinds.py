@@ -85,7 +85,8 @@ memory_chain = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
-    # Served whole or refused: its edges name its nodes, and its own `cut` is the walk's.
+    # Served whole or refused: its edges name its nodes, and its own `cut` is the walk's or
+    # the decision leg's.
     reply_shape=ReplyShape(kind="whole", narrow=("depth", "direction")),
 )
 

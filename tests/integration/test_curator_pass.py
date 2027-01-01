@@ -110,10 +110,12 @@ NO_OPINIONS: dict[str, Any] = {"items": [], "withheld": [], "unavailable": "", "
 
 
 @pytest.fixture
-async def org(control_plane_url: str, mint_test_token: Any):
+async def org(control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch):
     """A fresh org over HTTP, with the in-process client the tick reads through."""
     from server.core.ch import get_client
 
+    # The in-process ticks exercise model work even when the HTTP server only runs findings.
+    monkeypatch.setattr(settings, "curator_enabled", True)
     ch = get_client()
     await ch.connect()
     try:
@@ -325,6 +327,7 @@ async def test_status_follows_a_pass(org: _Org, monkeypatch: pytest.MonkeyPatch)
         "mode": "findings",
         "counts": dict.fromkeys(codes.SECTIONS, 0),
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
     due = _at(int(row["run_id"].removeprefix("cur-")) + int(settings.curator_cadence_seconds))
     ok = await _with_the_switch_on(org, team, monkeypatch)
@@ -381,6 +384,7 @@ async def test_a_failed_pass_is_reported_with_its_outcome(
         "mode": "findings",
         "counts": {},
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
     failed = await _with_the_switch_on(org, team, monkeypatch)
     assert (failed["state"], failed["last_pass"]) == ("failed", last)
@@ -432,7 +436,7 @@ async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones
     meta = row["metadata"]
     assert (row["status"], meta["mode"], meta["outcome"]) == ("completed", "assist", "ok")
     assert (meta["model"], meta["llm_calls"], meta["spend_usd"]) == ("ok", 3, 0.0)
-    assert meta["prompt_version"] == 2
+    assert meta["prompt_version"] == 3
     sent = "\n".join(model.prompts)
     assert all(mark in sent for mark in ("GUIDE-MARK", "KEPT-MARK", "EDITED-MARK", "OBJECT-MARK"))
     assert "SECRET-MARK" not in sent and "PRIVATE-MARK" not in sent
@@ -465,7 +469,7 @@ async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones
             "title": "True for a moment, a task or one person only",
         },
         "guide_revision": 1,
-        "prompt_version": 2,
+        "prompt_version": 3,
     }
     assert served["opinions"]["withheld"] == []
     assert _opinion_counts(served) == (3, 0)
@@ -762,8 +766,7 @@ async def test_spend_is_recorded_for_the_namespace_under_the_curator_operation(
         daily_cost_cap_usd=cap,
     )
     await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
-    for i in range(filed):
-        await _propose(org, team, f"rule-{i}", f"Rule {i} of the deploy checklist.")
+    await _proposed(org, team, "rule", filed)
 
     await get_emitter().start()
     try:
@@ -775,7 +778,7 @@ async def test_spend_is_recorded_for_the_namespace_under_the_curator_operation(
     # The share ends the model work and leaves the pass completed.
     assert (row["status"], meta["outcome"], meta["model"]) == ("completed", "ok", "over_cap")
     calls = meta["llm_calls"]
-    assert calls == len(model.prompts) == len(meta["opinions"]) < filed
+    assert calls == len(_sent(model, team)) == len(meta["opinions"]) < filed
     # The calls stop at the first read that finds the share spent: at most one call past it.
     assert share * cap <= calls * per_call < share * cap + per_call + 1e-9
     assert meta["spend_usd"] == pytest.approx(calls * per_call)
@@ -842,7 +845,7 @@ async def test_setup_says_why_no_opinion_was_given(
         True,
     )
     # The deployment's switch is the server's own: the entry and the state agree on it.
-    assert setup["deployment_on"]["met"] is await org.switch_on()
+    assert setup["deployment_on"]["met"] is await org.switch_on(assist=True)
     assert (served["state"] == "deployment_off") is not setup["deployment_on"]["met"]
     # Nothing was spent, and the curator's cap is its share of the namespace's.
     budget = served["budget"]
@@ -940,6 +943,7 @@ async def test_a_request_is_served_within_one_tick_and_its_row_records_the_spend
         "usd": 0.0,
         "model": "",
         "model_title": "",
+        "counts_withheld": False,
     }
     queued = await _opinions(org, team)
     assert (queued["request"], queued["items"]) == (reported, [])
@@ -1770,7 +1774,7 @@ async def _next_pass(org: _Org, namespace: str) -> dict[str, Any]:
     tick of a later cadence would. Returns the questions its row holds."""
     newest = (await org.passes(namespace))[-1]
     started_s = pass_started_s(newest["run_id"]) + 1
-    await worker._recorded_pass(org.org, namespace, "assist", started_s, True)
+    await worker._recorded_pass(org.org, namespace, "assist", started_s, True, offset=0)
     row = (await org.passes(namespace))[-1]
     assert row["run_id"] == pass_run_id(started_s)
     return dict(row["metadata"]["questions"])
@@ -1966,8 +1970,8 @@ async def test_two_passes_at_once_draft_a_report_once(
     started_s = int(time.time())
 
     await asyncio.gather(
-        worker._recorded_pass(org.org, team, "assist", started_s, True),
-        worker._recorded_pass(org.org, team, "assist", started_s + 1, True),
+        worker._recorded_pass(org.org, team, "assist", started_s, True, offset=0),
+        worker._recorded_pass(org.org, team, "assist", started_s + 1, True, offset=0),
     )
 
     ((cid, status, *_),) = _report_drafts(ch_client, org, team)

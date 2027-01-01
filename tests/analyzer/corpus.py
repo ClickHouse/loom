@@ -62,11 +62,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from server.core.ch_statement_text import (  # noqa: E402
-    _DIGEST_LITERALS,
-    _DIGEST_WS,
-    statement_digest,
-)
+from server.core.ch_statement_text import masked_statement, statement_digest  # noqa: E402
 
 SHAPES_PATH = Path(__file__).with_name("shapes.txt")
 HEAD_CHARS = 200
@@ -157,7 +153,8 @@ class _Row(dict[str, Any]):
 
 class RecordingCH:
     """Async stub for `server.core.ch.CHClient`: records every statement, returns
-    what `rows(sql, params)` says (default: nothing)."""
+    what `rows(sql, params)` says (default: nothing, but the grant map's read answers its
+    one row: no grants)."""
 
     def __init__(self, rows: Callable[[str, dict[str, Any]], list[dict[str, Any]]] | None = None):
         self.calls: list[tuple[str, str, dict[str, Any], ExternalData | None]] = []
@@ -165,9 +162,10 @@ class RecordingCH:
         self.inserts: list[tuple[str, int]] = []
 
     def _answer(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if self._rows is None:
-            return []
-        return [r if isinstance(r, _Row) else _Row(r) for r in self._rows(sql, params)]
+        rows = [] if self._rows is None else self._rows(sql, params)
+        if not rows and "groupArray((namespace, rank, classes))" in sql:
+            rows = [{"grants": [], "expires_at": None}]
+        return [r if isinstance(r, _Row) else _Row(r) for r in rows]
 
     async def query_all(
         self,
@@ -196,9 +194,11 @@ class RecordingCH:
         *,
         settings: dict[str, Any] | None = None,
         external_data: ExternalData | None = None,
+        form_params: bool = False,
         dedup: bool = True,
-    ) -> None:
+    ) -> int:
         self.calls.append(("execute", sql, dict(params or {}), external_data))
+        return 0
 
     async def command(self, sql: str, params: dict[str, Any] | None = None) -> None:
         self.calls.append(("command", sql, dict(params or {}), None))
@@ -260,7 +260,7 @@ def _client_patched(ch: RecordingCH) -> Iterator[None]:
         if not (name == "server" or name.startswith("server.")) or mod is None:
             continue
         if getattr(mod, "get_client", None) is original:
-            mod.get_client = _stub
+            vars(mod)["get_client"] = _stub
             patched.append(mod)
     try:
         yield
@@ -272,7 +272,7 @@ def _client_patched(ch: RecordingCH) -> Iterator[None]:
         for name, mod in list(sys.modules.items()):
             if (name == "server" or name.startswith("server.")) and mod is not None:
                 if getattr(mod, "get_client", None) is _stub:
-                    mod.get_client = original
+                    vars(mod)["get_client"] = original
 
 
 @contextlib.contextmanager
@@ -302,6 +302,21 @@ def _auth_context(claim: str = "listed") -> Iterator[None]:
         current_auth_var.reset(token)
 
 
+@contextlib.contextmanager
+def _label_scope_kept() -> Iterator[None]:
+    """The label scope loader and the check of an org's labelled rows as they were before
+    the combination. A drive that installs a loader (`label_scope.install`) also sets the
+    check that every org may hold labelled rows, which would otherwise reach every later
+    combination, case and test in the process."""
+    from server.core import label_scope
+
+    kept = label_scope._loader, label_scope._labels_possible
+    try:
+        yield
+    finally:
+        label_scope._loader, label_scope._labels_possible = kept
+
+
 @dataclasses.dataclass
 class CaseRun:
     case: Case
@@ -315,8 +330,12 @@ def _drop_read_caches() -> None:
     to minutes) answer from the cache when anything earlier in the same
     process filled it (a previous case, a second render, unit tests
     collected into the same run), and the statement behind them would drop
-    out of the corpus as "gone". Every combo starts from empty caches."""
+    out of the corpus as "gone". Every combo starts from empty caches. The
+    grant cache is one of them: it keeps an org's value for
+    `grant_cache_ttl_seconds`, so a read an earlier case filled would send
+    its statement only in a render slow enough for the value to lapse."""
     from server.auth import aliases
+    from server.core import grant_cache
     from server.identity.app import namespace_classification, namespace_kinds, namespace_visibility
     from server.insights.app import agents
     from server.knowledge.app import copy_freshness
@@ -341,6 +360,7 @@ def _drop_read_caches() -> None:
     key_axis._KEY_AXIS_AUTO.clear()
     copy_freshness.reset()
     scan_ceiling.reset()
+    grant_cache.clear()
 
 
 async def run_case(case: Case) -> CaseRun:
@@ -353,7 +373,12 @@ async def run_case(case: Case) -> CaseRun:
         ch = RecordingCH(case.rows)
         setting_values = {k: v for k, v in combo.items() if k in fields}
         claim = combo.get("claim", "listed")
-        with _settings_applied(setting_values), _client_patched(ch), _auth_context(claim):
+        with (
+            _settings_applied(setting_values),
+            _client_patched(ch),
+            _auth_context(claim),
+            _label_scope_kept(),
+        ):
             try:
                 await case.drive(ch, combo)
             except Exception as exc:  # noqa: BLE001 — a builder that stops after its first statement still rendered it
@@ -421,8 +446,7 @@ def shape_of(sql: str) -> str:
 
 
 def masked_head(sql: str) -> str:
-    flat = _DIGEST_WS.sub(" ", str(sql or "")).strip()
-    return _DIGEST_LITERALS.sub("?", flat)[:HEAD_CHARS].rstrip()
+    return masked_statement(sql)[:HEAD_CHARS].rstrip()
 
 
 def collect(runs: Sequence[CaseRun]) -> dict[str, Shape]:
@@ -546,7 +570,9 @@ def placeholders(sql: str) -> dict[str, str]:
 
 
 def _split_top(s: str) -> list[str]:
-    parts, depth, cur = [], 0, []
+    parts: list[str] = []
+    depth = 0
+    cur: list[str] = []
     for ch in s:
         if ch == "(":
             depth += 1
@@ -649,7 +675,9 @@ def _fits(value: Any, ch_type: str) -> bool:
 
 # --------------------------------------------------------------------------- analyzer
 
-_LEAD = re.compile(r"^\s*(?:--[^\n]*\n\s*|/\*.*?\*/\s*)*([A-Za-z]+)", re.S)
+_LEAD = re.compile(
+    r"^\s*(?:--[^\n]*\n\s*|/\*.*?\*/\s*)*(?:\(\s*(?=SELECT\b))?([A-Za-z]+)", re.I | re.S
+)
 _INSERT_SELECT = re.compile(
     r"^\s*INSERT\s+INTO\s+\S+\s*(?:\([^)]*\)\s*)?(?:SETTINGS\s+[^\n]*?\s+)?(SELECT|WITH)\b(.*)$",
     re.I | re.S,

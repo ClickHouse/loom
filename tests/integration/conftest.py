@@ -11,9 +11,9 @@ a test marked `lite_differs(reason)` skips with its reason: it needs what Loom L
 not have by design. A test marked `undeclared` skips there too: Lite boots with mirrored
 sources on, which sets the mirror latch.
 
-A file marked `oldest_clickhouse` asserts behaviour that depends on the ClickHouse
-release. It runs in the ordinary parts, and CI's `integration-oldest` job runs it once
-more (`-m oldest_clickhouse`) on the oldest release Loom runs on.
+A file or case marked `oldest_clickhouse` asserts behaviour that depends on the
+ClickHouse release. It runs in the ordinary parts, and CI's `integration-oldest` job
+runs it once more (`-m oldest_clickhouse`) on the oldest release Loom runs on.
 
 A test marked `replicated_ch` runs against two or three ClickHouse replicas
 (`two_replica_shape`, `two_replica_shape_pg`, `three_replica_shape`) and skips while their
@@ -73,6 +73,7 @@ from tests import _loop_state
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
 from tests.integration import _moved_tables, _session_protection
 from tests.integration._bisect_links import bisect_world  # noqa: F401 — a fixture
+from tests.integration._fake_notes import notes  # noqa: F401 — a fixture
 from tests.integration._redact import redact
 from tests.integration._replica_shapes import (  # noqa: F401 — fixtures
     three_replica_shape,
@@ -85,10 +86,12 @@ from tests.integration._required_receipts import (  # noqa: F401 — fixtures
 )
 from tests.integration._resources import (
     NO_CH_TARGET,
+    SYNCHRONOUS_INSERTS,
     ch_client_from_env,
     ch_target,
     ch_target_configured,
     minted_orgs,
+    place_org,
     purge,
     purge_pg,
     remove_worker_sources,
@@ -188,6 +191,15 @@ def ch_target_required() -> None:
     ch_target()
 
 
+@pytest_asyncio.fixture
+async def erasure_history(ch_target_required: None) -> AsyncIterator[None]:
+    """A user erasure under Postgres reads names from ClickHouse history too."""
+    from tests.integration._in_process import stores
+
+    async with stores():
+        yield
+
+
 @pytest.fixture
 def require_real_llm(control_plane_url: str) -> None:
     """Skip unless the server under test runs a real LLM (its /v1/health says
@@ -208,14 +220,15 @@ def require_real_embedder(control_plane_url: str) -> None:
 
 
 @pytest_asyncio.fixture
-async def agent(control_plane_url: str):
-    """A Loom Agent in a unique namespace of `test-org`, authenticated with the
+async def agent(control_plane_url: str, request: pytest.FixtureRequest):
+    """A Loom Agent in a unique namespace of the test module's `ORG`, else of `test-org`
+    (the org of the seeded token), authenticated with the
     `LOOM_API_KEY` the root conftest seeds for every test (or the caller's own)."""
     from loom import Agent
 
     ns = f"test-{os.urandom(4).hex()}"
     async with Agent(
-        org="test-org",
+        org=getattr(request.module, "ORG", "test-org"),
         namespace=ns,
         agent="test-agent",
         base_url=control_plane_url,
@@ -257,9 +270,7 @@ def reference_extractor(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def ch_client() -> Iterator[Any]:
     """Sync client on the configured store. Synchronous inserts, and no block
     deduplication: two identical event rows are two events."""
-    client = ch_client_from_env(
-        settings={"async_insert": 0, "wait_for_async_insert": 1, "insert_deduplicate": 0}
-    )
+    client = ch_client_from_env(settings=SYNCHRONOUS_INSERTS)
     try:
         yield client
     finally:
@@ -439,6 +450,35 @@ async def _store_state_on_the_shared_loop(
 
 
 @pytest.fixture(autouse=True)
+async def _cell_rows_read(_store_state_on_the_shared_loop: None) -> AsyncIterator[None]:
+    """Against a cell (`LOOM_CELL` set, as the fault gate's leakage phase runs) an op a test
+    runs in this process needs what a server reads at boot and then on a timer
+    (`boot.start_cell_gate`): the deployment's id, without which the router places no org,
+    and the cell's rows, without which every route answers 503. The pool the read opened is
+    closed, since a test may run its op on a loop of its own (`_in_process.run`). No timer
+    reads the rows again here, so for the test this process alone takes them for an hour, and
+    with them the revocation list and the signing keys, whose age the same setting bounds: a
+    test may run an op later after its start than a server lets them age."""
+    from server import boot
+    from server.core import cell, pg, pg_profile
+    from server.settings import settings
+
+    if not (settings.cell and pg.enabled()):
+        yield
+        return
+    cell.set_operator_orgs(boot.operator_orgs)
+    try:
+        if not cell.deployment_id():
+            cell.set_deployment_id(await pg_profile.deployment_id())
+        assert await cell.refresh(), cell.read_error()
+    finally:
+        await pg.close_pool()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(settings, "jwt_revocation_max_stale_seconds", 3600.0)
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _no_dependency_held() -> Iterator[None]:
     """A dependency outage an in-process job or turn confirmed (`dependency_holds`) would
     hold every later pass this process runs: each test ends with none held."""
@@ -446,6 +486,26 @@ def _no_dependency_held() -> Iterator[None]:
 
     yield
     dependency_holds._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _label_scope_loader_put_back() -> Iterator[None]:
+    """An in-process lifespan installs the label scope loader, with its check of an org's
+    labelled rows, and its bot resolver (`boot.start_token_state`) and leaves them set. A
+    search leg a later test calls with a query no search loaded a scope for is refused
+    while a loader is installed (`search_sql.label_of`), and read with the plain filter
+    without one; a check left set answers a later in-process call: the one installed with
+    a loader alone says yes for every org, so the call withholds its store figures and
+    step counts. Each test ends with the loader, the check and the resolver it started
+    with."""
+    from server.auth import namespace_labels
+    from server.core import label_scope
+
+    loader, possible = label_scope._loader, label_scope._labels_possible
+    bot_of = namespace_labels._bot_of
+    yield
+    label_scope._loader, label_scope._labels_possible = loader, possible
+    namespace_labels._bot_of = bot_of
 
 
 @pytest.fixture(autouse=True)
@@ -459,14 +519,6 @@ def _code_registry_read() -> Iterator[None]:
     repos._registry_loaded = True
     yield
     repos._registry_loaded = before
-
-
-@pytest.fixture(autouse=True, scope="session")
-def _operations_imported() -> None:
-    """The server imports every op at boot (`server.transport.http`); in-process calls
-    import them first too, or the first `code.symbol` lead leg imports the registry for
-    its policy gate inside the call, and the definition's bounded reads time out."""
-    import server.operations.registry  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -559,8 +611,14 @@ def governance_bypass_none(_purge_minted_orgs: None) -> Iterator[None]:
     from server.auth.jwt import mint_token
 
     org = unique_org("governance-check")
+    place_org(_server_used[0], org)
+    # The op is an org admin's; the platform role adds the deployment's own checks to it.
     token = mint_token(
-        subject="test-suite", org=org, namespaces=["*"], roles=["platform_admin"], ttl_seconds=60
+        subject="test-suite",
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin", "platform_admin"],
+        ttl_seconds=60,
     )
     with httpx.Client(base_url=_server_used[0], timeout=60.0) as c:
         response = c.post(

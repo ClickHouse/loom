@@ -128,6 +128,27 @@ async def test_no_limit_counts_nothing_and_reads_nothing(
     assert result.overdue == 0 and world["calls"] == []
 
 
+@pytest.mark.parametrize(
+    "root, signer, due",
+    [
+        ("none", False, False),
+        ("unavailable", False, False),
+        ("ready", False, True),
+        ("ready", True, False),
+    ],
+)
+async def test_only_a_ready_sealing_root_and_missing_signer_skip_the_boot_wait(
+    monkeypatch: pytest.MonkeyPatch, root: str, signer: bool, due: bool
+) -> None:
+    async def key_ready() -> bool:
+        assert root == "ready"
+        return signer
+
+    monkeypatch.setattr(upkeep.secrets_at_rest, "sealing_state", lambda: root)
+    monkeypatch.setattr(upkeep.audit_keys, "ready", key_ready)
+    assert await upkeep.first_pass_due() is due
+
+
 async def test_each_pass_keeps_the_audit_key_first_and_counts_when_that_fails(
     monkeypatch: pytest.MonkeyPatch, world: dict[str, Any]
 ) -> None:
@@ -195,7 +216,7 @@ def test_a_reading_lasts_two_of_the_workers_registered_intervals() -> None:
     assert credential_age.FRESH_FOR_S == 2 * credential_age.INTERVAL_S
 
 
-def test_the_gauge_reports_by_kind_on_the_lease_holder_alone(
+def test_the_gauge_reports_by_kind_only_where_the_workers_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from types import SimpleNamespace
@@ -209,7 +230,7 @@ def test_the_gauge_reports_by_kind_on_the_lease_holder_alone(
         (0, "repository"),
         (2, "source"),
     ]
-    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(held=False))
+    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(fresh=lambda: False))
     assert credential_age.reading(None) == []
     credential_age.forget()
 

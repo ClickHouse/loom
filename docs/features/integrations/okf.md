@@ -57,6 +57,13 @@ session. `--dry-run` lists what it would remove. When a namespace holds more tha
 2,000 session digests the server serves, the export says so and removes no session digest
 file.
 
+Every read of the export sends `include_per_item: false`, so the bundle holds no row whose
+label carries a per-item item, no row kept for a person because it drew on one, and none
+of their raw chunks, session digests or typed edges, the export's own rows included. Such
+a row leaves the bundle as a deleted row does, and the summary line counts those rows the
+caller's own check admits, naming no item
+([rows that drew on per-item items](../../operations/okf-sync.md#rows-that-drew-on-per-item-items)).
+
 `memory.list` serves no rejected row, so the bundle holds no file for one. A row rejected
 at the source with `memory.reject` leaves the bundle as a deleted row does: the next
 export that read every row removes its file, and an import of that bundle with `--prune`
@@ -382,18 +389,33 @@ such as the mark, and stores any other behind `okf:` (`okf:transcript:sess-a`,
 `okf:curated_doc://handbook`); a chunk sent with none is stored as `okf:import`. A digest is
 stored only where it repeats the current text of the rows it names, so it is as copied as
 those rows.
+The chunks take the label of what the importing request's runs read
+([labels](../../architecture/labels.md#evidence-imports)); the bundle names no label of its
+own. `loom export` and `loom import` are separate runs, so an import carries the export's
+label only when one bot's token makes both calls: when the import's run recorded nothing,
+the reads that token made within `labels_token_run_window_s`, the export's among them,
+label the chunks, which are then stored for the restricted namespace's readers alone. A
+person's run labels the chunks only in a target that labels people's writes. An import
+whose runs read nothing stores its chunks for every reader of the namespace, and chunks
+drawn from restricted documents' per-item reads are refused.
+A token pinned to a user restores concepts, chunks and digests under that user.
+For a bundle with concept links, use `--no-links` because comparing those links requires
+access to the whole namespace. Naming a different user with `--user-id` fails. Without a pin or an explicit user, a raw
+chunk keeps its file's `loom.user_id`. When several chunks share a session and index,
+the export adds a numeric suffix to each extra file so each keeps its own links.
+
 A session digest travels with its rows, into a session the target did not write in. The
 importing Loom stores a digest only where it finds the rows the digest repeats: under the
-agent of the call, the user the import names with `--user-id` or else the digest's own,
+agent of the call, the user the token pins or the import names with `--user-id`, else the digest's own,
 and the digest's session. The import sends a digest under `--agent`, or without it under
 the agent its file names (`okf-import` for a file that names no agent), and only when the
 digest names a row and two things hold under that agent, user and session: the import
 places there every row the digest repeats, and the target holds there no row of its own,
 one no import wrote. So a bundle that comes back to the namespace that wrote its rows
 sends no digest of a session that namespace wrote in. An import with `--agent`
-places its rows in the default session with no user: it sends the digest of a named
+uses the default session unless told otherwise. It sends the digest of a named
 session only with `--keep-sessions` or with a `--session-id` that names the session, and
-the digest of a user's rows only with `--user-id`. The evidence line counts the digests
+the digest of a user's rows only with `--user-id` or a token pin. The evidence line counts the digests
 the import did not send apart from the items the target skipped
 (`0/3 session digests re-embedded by the server, 3 digest(s) not sent`), and a dry run
 says how many it would not send.
@@ -559,8 +581,8 @@ author's row. A link is retracted only when all of these hold:
   line. With `--no-links` it prints no line for the links.
 - The caller holds a live row of the link whose explanation starts with `okf bundle: `.
   The import reads its own rows with `memory.export_evidence kind=edges` and `own: true`:
-  the rows the token's subject authored. A link made by hand carries no such explanation
-  and stays.
+  the rows the token's subject authored, less those that name a row the token does not
+  read. A link made by hand carries no such explanation and stays.
 - The bundle no longer has the edge.
 - Both keys of the link are in the bundle or are keys of rows this run pruned. Every
   import writes an explanation that starts the same way, and the imports of one subject
@@ -804,8 +826,9 @@ uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --js
   pruned by that run, and the last line counts the link as kept. That happens when the
   pruning run passed `--no-links`, its bundle was not marked `loom.links_complete`, the
   server did not list the caller's own links, the read of them failed or was answered in
-  part, the retraction failed, or the run stopped between the row prune and the
-  retraction. A link at a row deleted at the target by other means stays the same way.
+  part, the read left the link out because it names a row the token does not read, the
+  retraction failed, or the run stopped between the row prune and the retraction. A link
+  at a row deleted at the target by other means stays the same way.
   The count of kept links also holds every live link with a key outside this bundle that
   an import of another bundle wrote under the same subject, and no output names the kept
   links: `memory.export_evidence` with `kind: edges` and `own: true` lists the caller's

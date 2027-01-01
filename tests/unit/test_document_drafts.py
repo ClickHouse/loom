@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.knowledge.domain import document_review as dr
 from server.knowledge.domain import drafts
 from server.knowledge.domain.drafts import DraftRow, Live
@@ -58,6 +59,7 @@ def _row(**over: Any) -> DraftRow:
         "updated_at": AT,
         "version": 1,
         "bytes": 4,
+        "label_recorded": "carried",  # the write computed no label
     }
     return DraftRow(**(base | over))
 
@@ -159,6 +161,45 @@ def test_a_retry_of_the_same_proposal_is_recognised() -> None:
     assert not drafts.same_proposal(row, **(same | {"content_sha256": "b" * 64}))
     assert not drafts.same_proposal(row, **(same | {"replaces": []}))
     assert not drafts.same_proposal(row, **(same | {"derived_from": ""}))
+    # A draft a build that records no label wrote holds none a write proposes.
+    assert not drafts.same_proposal(dataclasses.replace(row, label_recorded=""), **same)
+
+
+def test_a_draft_records_its_authors_label_joined_with_the_draft_it_builds_on() -> None:
+    """A draft records the label its write computed, joined with the removals of the
+    author's draft version it builds on, in the head columns; its publish stores it as the
+    author's own write over the row it builds on would: joined with the removals of a live
+    row, alone over a deleted one, and that row's own label for a write that computed
+    none. A draft that records none has no label to publish."""
+    mine = {
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": ["hr#3:x"],
+        "derived_from_run": "run-1",
+    }
+    plain = label_scope.head_defaults()
+    labelled = _row(**drafts.drafted_label(mine))
+    assert (labelled.label_recorded, labelled.reach_removed) == ("computed", ("hr#3:x",))
+    assert drafts.published_label(labelled) == mine
+    carried = _row(**drafts.drafted_label({}))
+    assert (carried.label_recorded, drafts.published_label(carried)) == ("carried", {})
+    assert drafts.published_label(_row(label_recorded="")) is None
+    # A new version keeps the removals of the version it builds on, with its own run.
+    again = _row(**drafts.drafted_label(plain, labelled))
+    assert drafts.published_label(again) == mine | {"derived_from_run": ""}
+    assert drafts.published_label(_row(**drafts.drafted_label({}, labelled))) == mine
+    assert (
+        drafts.published_label(_row(**drafts.drafted_label(plain, _row(label_recorded=""))))
+        == plain
+    )
+    live = _head("a.md").model_copy(update={"reach_removed": ["fin#0:y"], "derived_from_run": "r"})
+    gone = live.model_copy(update={"superseded_at": AT})
+    assert drafts.publish_label(mine, live)["reach_removed"] == ["fin#0:y", "hr#3:x"]
+    assert drafts.publish_label(mine, gone) == mine
+    for row in (live, gone):
+        kept = drafts.publish_label({}, row)
+        assert (kept["reach_removed"], kept["derived_from_run"]) == (["fin#0:y"], "r")
+    assert drafts.publish_label(mine, None) == mine
 
 
 @pytest.mark.parametrize(
@@ -390,9 +431,9 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
     from server.knowledge.app.link_targets import LinkPlan, ResolvedSource, ResolvedTarget
     from server.knowledge.domain.document_links import TargetHead
     from server.knowledge.store import document_drafts as store
-    from tests.unit.test_bulk_add_replace import _Store
+    from tests.unit.document_store_fake import DocumentStore
 
-    world = _Store(monkeypatch)
+    world = DocumentStore(monkeypatch)
     uris = ("a.md", "built.md", "kept.md", "ended.md", "same.md", "old.md", "old2.md", "src.md")
     world.documents = {uri: _head(uri) for uri in uris}
     # holds what kept.md sends: `derived_from` stores the text as `derived`
@@ -467,6 +508,110 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
         "kept.md": (4, (), sent),
         "a.md": (4, (), ""),
     }
+
+
+EDITED = "# A\n\nEdited.\n"
+ROUTES_HELD = ("upsert", "bulk_add", "rebuild")
+
+
+async def _held_draft(monkeypatch: pytest.MonkeyPatch, route: str, held: str, content: str) -> Any:
+    """The draft row an agent's write of `content` stores under Agent drafts over the
+    live document of class `held`, whose text is `# A`: a `knowledge.upsert` with another
+    title, a `knowledge.bulk_add` entry with another title, or a write of the live fields
+    with `derived_from`, held under the claim with its links (`rebuild`)."""
+    from unittest.mock import AsyncMock
+
+    from server.knowledge.api.models_knowledge import (
+        KnowledgeAddInput,
+        KnowledgeBulkAddInput,
+        KnowledgeUpsertInput,
+    )
+    from server.knowledge.app import document_rules, link_targets, writes
+    from server.knowledge.app import drafts as app
+    from server.knowledge.app.link_targets import LinkPlan
+    from server.knowledge.store import document_drafts as store
+    from tests.unit.document_store_fake import DocumentWrites
+
+    world = DocumentWrites(monkeypatch)
+    world.documents = {"a.md": _head("a.md").model_copy(update={"source_class": held})}
+    monkeypatch.setattr(link_targets, "declaring_replaces", AsyncMock(return_value=set()))
+    monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
+    read = AsyncMock(side_effect=lambda _o, namespaces: dict.fromkeys(namespaces, DRAFTS_ON))
+    monkeypatch.setattr(document_rules, "rules_for_many", read)
+    monkeypatch.setattr(document_rules, "_protections", AsyncMock(return_value={}))
+    insert = AsyncMock()
+    monkeypatch.setattr(store, "of_documents", AsyncMock(return_value=[]))
+    monkeypatch.setattr(store, "full_rows", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        store, "open_counts", AsyncMock(return_value={"ns": drafts.OpenCounts(0, 0, AT)})
+    )
+    monkeypatch.setattr(store, "insert", insert)
+    monkeypatch.setattr(app, "_dry_run", AsyncMock(return_value=app._DryRun()))
+    monkeypatch.setattr(app, "_token_creator", AsyncMock(return_value=""))
+    monkeypatch.setattr(writes.anchoring_app, "marks_open", AsyncMock(return_value=[]))
+    monkeypatch.setattr(writes.document_effects, "after_publish_many", AsyncMock(return_value=[]))
+    if route == "upsert":
+        body = KnowledgeUpsertInput(
+            org="o", namespace="ns", source_uri="a.md", content=content, title="B"
+        )
+        out = await writes.handle_knowledge_upsert(body)
+        assert out.outcome == "draft"
+    elif route == "bulk_add":
+        entry = {"source_uri": "a.md", "content": content, "title": "B"}
+        answer = await writes.handle_knowledge_bulk_add(
+            KnowledgeBulkAddInput(org="o", namespace="ns", entries=[entry])
+        )
+        assert [o.outcome for o in answer.outcomes] == ["draft"]
+    else:
+        built = [{"source_uri": "src.md", "revision": 2}]
+        sent = KnowledgeAddInput(
+            org="o", namespace="ns", source_uri="a.md", content=content, title="A",
+            derived_from=built,
+        )  # fmt: skip
+        stamp = writes.authorship(sent)
+        rebuilt = await writes._rebuild(
+            sent,
+            LinkPlan(derived_from=()),
+            route="knowledge.add",
+            review_route="knowledge.add",
+            stamp=stamp,
+            kind=None,
+        )
+        assert isinstance(rebuilt, app.DraftStored) and rebuilt.outcome == "draft"
+    assert world.document_inserts == 0
+    ((written,), _) = insert.await_args
+    (row,) = written
+    return row
+
+
+# The class a draft stores over a live document whose text, `# A`, the write keeps.
+_KEPT_TEXT = [
+    ("imported", "imported"),
+    ("external", "external"),
+    # A document that stores no class is read as copied text and stays as stored.
+    ("", ""),
+    ("derived", "derived"),
+]
+HELD_WRITES = [
+    *((route, held, "# A\n", stored) for route in ROUTES_HELD for held, stored in _KEPT_TEXT),
+    # Other text is the writer's own; a rebuild holds only the live text.
+    ("upsert", "imported", EDITED, "asserted"),
+    ("bulk_add", "imported", EDITED, "asserted"),
+]
+
+
+@pytest.mark.parametrize(("route", "held", "content", "stored"), HELD_WRITES)
+async def test_a_held_write_stores_the_class_its_publish_would_store(
+    monkeypatch: pytest.MonkeyPatch, route: str, held: str, content: str, stored: str
+) -> None:
+    """Fails when an agent's write held as a draft stores the class the write declares on
+    the draft row where its publish would store another: a draft that keeps the text a
+    live document holds as copied would name a class of Loom's own, and a read would
+    serve its title, note and text by that class. A draft of other text stores its
+    writer's class."""
+    row = await _held_draft(monkeypatch, route, held, content)
+    assert (row.source_uri, row.content, row.state) == ("a.md", content, "open")
+    assert row.source_class == stored
 
 
 async def test_an_unchanged_write_judged_a_draft_that_sends_only_an_empty_replaces_stores_nothing(
@@ -585,7 +730,7 @@ async def test_a_batch_reads_its_drafts_once_and_writes_them_in_one_insert(
     batch = app.DraftBatch("o", "ns", uris, stamp=stamp, at=AT)
 
     def edit(expected: str | None = None) -> app.Proposal:
-        return app.Proposal("A", "", "# A\n\nEdited.\n", (), "{}", "", expected)
+        return app.Proposal("A", "", "# A\n\nEdited.\n", (), "{}", "", expected, "asserted")
 
     new = await batch.store("a.md", _head("a.md"), edit())
     with pytest.raises(DraftLimitError):
@@ -976,7 +1121,8 @@ async def test_a_retry_of_a_write_that_took_its_drafts_links_is_the_same_draft(
     assert [s.model_dump() for s in built.derived_from or []] == json.loads(sources)
     batch = app.DraftBatch("o", "ns", ["a.md"], stamp=STAMP, at=AT)
     head = _head("a.md").model_copy(update={"revision": 3})
-    stored = await batch.store("a.md", head, writes.proposal_of(built, kind=None))
+    proposal = writes.proposal_of(built, kind=None, source_class="asserted")
+    stored = await batch.store("a.md", head, proposal)
     assert isinstance(stored, app.DraftStored)
     assert stored.outcome == "draft" and stored.draft == second
 
@@ -1251,7 +1397,7 @@ async def test_a_decisions_audit_row_keeps_the_notes_length_and_no_hash_of_it(
         decision="reject",
         note=note,
     )
-    await drafts_app._record(sent, _row(), PERSON, "http")
+    await drafts_app._record(sent, _row(), PERSON, "http", {})
     [row] = emitted
     assert (row["event_type"], row["subject"]["note_chars"]) == (
         "knowledge.draft_decide",
@@ -1260,3 +1406,23 @@ async def test_a_decisions_audit_row_keeps_the_notes_length_and_no_hash_of_it(
     written = json.dumps(row["subject"])
     assert note not in written and hashlib.sha256(note.encode()).hexdigest() not in written
     assert "note_sha256" not in row["subject"]
+
+
+def test_a_publish_settled_over_a_head_the_read_leaves_out_names_the_reason() -> None:
+    """Fails when a publish the write path settled over a head ClickHouse does not hold
+    answers that a revision was published after the draft was made, or when a `conflict`
+    without that mark stops answering it."""
+    from server.core.errors import DraftOutdatedError
+    from server.knowledge.app import drafts as app
+    from server.knowledge.domain import write_outcome
+    from server.knowledge.store import pg_documents
+
+    draft = _row(base_revision=1)
+    live = write_outcome.Live(True, 1, "b" * 64, AGENT, AT, "doc-1")
+    marked = write_outcome.Settled("conflict", live, live.current(), unpublished=True)
+    refused = app._settled(draft, marked)
+    assert isinstance(refused, pg_documents.HeadUnpublished)
+    detail = refused.to_detail()
+    assert detail["reason"] == "head_unpublished" and repr(draft.source_uri) in detail["message"]
+    unmarked = write_outcome.Settled("conflict", live, live.current())
+    assert isinstance(app._settled(draft, unmarked), DraftOutdatedError)

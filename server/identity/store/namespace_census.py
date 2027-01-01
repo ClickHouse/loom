@@ -9,7 +9,7 @@ from typing import Any
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import ch_names, pg_mirrors, pg_registry
+from server.core import ch_names, pg_mirrors, pg_registry, shard_replaced_tables
 from server.core.cell_ch import LOG_TABLES, databases
 from server.core.ch import decision_reads
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
@@ -90,11 +90,11 @@ _ERASURE_SCOPE = (
     " JSONExtract(scope_value, 'namespaces', 'Array(String)')), {ns:String}))"
     " OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String}))"
 )
-# Tables outside the erasure census whose live rows a later owner of the name would
+# Tables outside `census.namespace_tables` whose live rows a later owner of the name would
 # inherit (a grant, an outside target, a source, a mirror, a tree node, an identity
-# link, an open erasure), each with the condition that makes its row live. Every other
-# table keyed by namespace is counted by the census or exempt with a reason
-# (tests/unit/test_in_use_coverage.py).
+# link, an open erasure, a measurement task), each with the condition that makes its row
+# live. Every other table keyed by namespace is counted by the census or exempt with a
+# reason (tests/unit/test_in_use_coverage.py).
 STATE_TABLES: dict[str, str] = {
     "loom.namespace_grants": f"FINAL WHERE {_AT} AND {LIVE_GRANT}",
     "loom.memory_webhooks": f"FINAL WHERE {_AT} AND is_deleted = 0",
@@ -121,6 +121,11 @@ STATE_TABLES: dict[str, str] = {
     "loom.qa_sources": "FINAL WHERE org = {org:String} AND active"
     " AND JSONHas(namespaces_json, {ns:String})",
     "loom.collections": f"FINAL WHERE {_AT} AND NOT deleted",
+    # A deployment decision stratum's rows, which the census counts by the task's
+    # namespace or an item's (`STRATA_NS_EQ`). A later owner of the name would read the
+    # latest task back, its rule, drawer and report, and be refused a draw while it is
+    # open; every read takes a task's rows until their TTL drops them, so any row counts.
+    "loom.decision_strata": f"WHERE {_AT}",
     # sso_links, sql_access and erasure_requests are not sorted by the name. Each lists
     # the keys that ever had a row of the name, from a projection sorted by it (migration
     # 187), then reads those keys' newest versions through the table's own key. The
@@ -151,6 +156,7 @@ REQUEST_TRACES: frozenset[str] = frozenset(
         "loom.memory_exposures",
         "loom.read_receipts",
         "loom.read_receipts_private",
+        "loom.citation_credits",
         "loom.search_trace_log",
         "loom.code_search_trace",
         "loom.code_search_outcome",
@@ -187,11 +193,11 @@ async def in_use(
         if t not in pg_answered and t not in skip_state
     ]
     # The table names come from the erasure registry (census.namespace_tables), never
-    # from a request.
+    # from a request. A table content shards replace is left out, as `_org_probe` does:
+    # `steps_pg.pg_holds_namespace` reads the keys the shard's documents are sealed under.
+    left_out = pg_answered | shard_replaced_tables.guarded()
     branches += [
-        f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)"
-        for table in tables
-        if table not in pg_answered
+        f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables if table not in left_out
     ]
     # A decision statement: its answer decides whether a new owner may claim the name.
     with pg_mirrors.reading(pg_mirrors.orgs([org])), decision_reads():
@@ -220,35 +226,43 @@ WHERE database IN {dbs:Array(String)}
 """
 
 
-async def org_in_use(org: str, *, ch: _CHClient | None = None) -> bool:
+async def org_in_use(
+    org: str, *, ch: _CHClient | None = None, pg_answered: frozenset[str] = frozenset()
+) -> bool:
     """Whether `org` holds any row, live or not, in a table `_ORG_TABLES_SQL` lists but the
     log tables: an org with no router exists only as the claim its tokens carry, so its
     rows are what say it is taken. Two statements: the listing, then one probe whose
-    branches each stop at one row; both again once if a listed table is gone by the probe."""
+    branches each stop at one row; both again once if a listed table is gone by the probe.
+
+    A table in `pg_answered` is left out: the caller read its rows in Postgres instead
+    (under the Postgres authority, `ledger_reads.pg_answered_org_tables`)."""
     ch = ch or _default_client()
     # Decision statements: their answer decides whether a new owner may claim the org.
     with decision_reads():
         try:
-            return await _org_probe(org, ch)
+            return await _org_probe(org, ch, pg_answered)
         except DatabaseError as e:
             # A table dropped between the listing and the probe, such as a table rebuild's
             # twin, which holds only copies of a listed table's rows. An operator rebuild
             # run drops one twin, so one retry covers it. List again.
             if error_code(e) != UNKNOWN_TABLE_CODE:
                 raise
-            return await _org_probe(org, ch)
+            return await _org_probe(org, ch, pg_answered)
 
 
-async def _org_probe(org: str, ch: _CHClient) -> bool:
+async def _org_probe(org: str, ch: _CHClient, pg_answered: frozenset[str]) -> bool:
     listed = await ch.query_all(
         _ORG_TABLES_SQL, {"dbs": databases(), "copy": ch_names.PROVIDER_COPY_PREFIX}
     )
     names = [f"{ch_names.logical(r['database'])}.{r['name']}" for r in listed]
-    # The table names come from system.tables, never from a request.
+    # The table names come from system.tables, never from a request. A table content shards
+    # replace holds no rows under the Postgres authority, and the guard refuses its probe;
+    # `steps_pg.pg_holds_org` reads the keys the org's shard documents are sealed under.
+    left_out = LOG_TABLES | pg_answered | shard_replaced_tables.guarded()
     branches = [
         f"(SELECT 1 FROM {t} WHERE org = {{org:String}} LIMIT 1)"
         for t in names
-        if t not in LOG_TABLES
+        if t not in left_out
     ]
     # One org's rows: a security mirror among the tables waits for that org's deliveries
     # alone, so another org's backlog never holds a sign-up.

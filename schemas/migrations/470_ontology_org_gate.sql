@@ -1,0 +1,8 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- merges the org layer into each namespace's vocabulary: the rows of
+-- loom.namespace_ontology under the reserved namespace `_org`, and a namespace's
+-- `follows` and `tombstoned_follows` over an org term's name (`ONTOLOGY_ORG_MIGRATION` in
+-- server/identity/domain/ontology_layers.py). The org layer and follows of its terms are
+-- stored only once every live process runs this version (`machines.require_fleet`): an
+-- older build never reads the org layer, and reads a follow as a term the namespace does
+-- not hold.

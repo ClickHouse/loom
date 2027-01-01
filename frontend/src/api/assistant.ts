@@ -3,7 +3,10 @@
 // and read-only; namespace.tune's one draft that calls a model, entity types, is asked
 // for only when an admin turns it on in the tune card. The types mirror their server
 // models. Its writes are namespace.tune_apply (WRITER), sent from the tune card's
-// dialog, and namespace.register_ontology (ADMIN), an ontology draft's Accept or Reject.
+// dialog; namespace.register_ontology (ADMIN), an ontology draft's Accept or Reject; and
+// namespace.apply_ontology (ADMIN, api/structure.ts), one per namespace for the rejects
+// still held as the page goes (`heldRejects`): it keeps the entry of a name stored since
+// the drafts were read, where the reject's register is refused.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 
@@ -333,13 +336,10 @@ export async function tuneNamespace(
  *  as namespace.tune drafted it to POST /v1/namespace.register_ontology, an admin's op.
  *  Both carry `if_match_sha256: "absent"`: once the namespace stores an entry of the drafted
  *  kind and name the write is refused with 409 (`termMoved`), and a server a release behind
- *  stores it without the check and names `if_match_sha256` in `ignored_args`.
- *  `keepalive`: sent as the page goes, and allowed to finish after it. */
-export async function decideOntologyDraft(
-  write: TuneApply,
-  opts: { keepalive?: boolean } = {},
-): Promise<{ registered: boolean; ignored_args?: string[] }> {
-  return post("/v1/namespace.register_ontology", write.args, undefined, opts);
+ *  stores it without the check and names `if_match_sha256` in `ignored_args`. The rejects
+ *  held as the page goes are sent as one `namespace.apply_ontology` instead (`heldRejects`). */
+export async function decideOntologyDraft(write: TuneApply): Promise<{ registered: boolean; ignored_args?: string[] }> {
+  return post("/v1/namespace.register_ontology", write.args);
 }
 
 // ===== namespace.tune_apply (server/identity/api/models_namespace_tune.py) =====
@@ -414,8 +414,8 @@ export interface WorklistItem {
   source_class: string;
   sensitivity: string;
   updated_at: string;
-  /** Retrieval reads over the window that returned any live copy of the row's key; the
-   *  copies of a key share the count. */
+  /** Retrieval reads over the window that returned any live copy of the row's key stored
+   *  under the row's name that the caller may read; the copies stored there share the count. */
   served_count: number;
   served_agents: number;
   last_served_at: string | null;
@@ -447,7 +447,10 @@ export interface WorklistItem {
 }
 
 /** One waiting thing that is not a memory row. It carries no value or text of the thing it
- *  names, and no count but an entity kind's open suggestions. */
+ *  names but the names it quotes in `label` (under `decision_owner_inactive` the owner's,
+ *  under `definition_dispute` the names its definitions hold, under the channel kinds the
+ *  channel's, under `stale_section` the section's headings), and no count but an entity
+ *  kind's open suggestions or a person's open decisions, in `open_count`. */
 export interface WorklistEntry {
   kind: string;
   /** What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
@@ -472,8 +475,14 @@ export interface WorklistEntry {
    *  relation: one row resting on two upstreams, or on one by two relations, is two
    *  entries with one `ref`. Absent under every other kind. */
   upstream?: { key: string; relation: string };
-  /** Under `entity_suggestion`, the entity kind's open suggestions. Absent under every other
-   *  kind. */
+  /** Under `entity_suggestion`, the entity kind's open suggestions; under
+   *  `decision_owner_inactive`, the person's open decisions; under `decision_orphaned`, the
+   *  collection's decisions no one can read, at least this many when `state` is `capped`;
+   *  under `decision_owner_unadmitted`, the private decisions you review whose owner can no
+   *  longer read them, at least this many when `state` is `capped`; and under
+   *  `kept_person_inactive`, on the person's first entry, the memories kept for the person
+   *  (the person is `label`). Absent under every other kind, on the person's other entries
+   *  and from a server a release behind. */
   open_count?: number;
 }
 
@@ -503,12 +512,12 @@ export interface NamespaceWorklist {
   /** The kinds that were not read for the caller, in the fixed order. */
   not_listed?: WorklistNotListed[];
   unknown_kinds?: string[];
-  /** False when the namespace recorded no served read in the window: every count is 0 and
-   *  the order is by last write. */
+  /** False when no served read of a row the caller may read is recorded in the window:
+   *  every count is 0 and the order is by last write. */
   served_recorded: boolean;
   served_covers: string;
-  /** Every served read the namespace recorded in the window, of any key. A server a
-   *  release behind sends none of the fields below. */
+  /** Every served read in the window of the rows the caller may read, of any key; null
+   *  when it could not be summed. A server a release behind sends none of the fields below. */
   served_total?: number | null;
   /** Whether the items' run numbers could be read: `recorded`, `not_recorded` or
    *  `unavailable`. */

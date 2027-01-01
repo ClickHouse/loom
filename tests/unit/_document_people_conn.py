@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
 
+from server.core.ascii_case import ascii_lower
 from server.erasure.domain.scopes import PERSON_COLUMNS
 from server.erasure.store.predicates import PRINCIPAL_KINDS
 
@@ -21,7 +22,9 @@ _KEYS = {HEADS: ("namespace", "source_uri"), OWED: ("namespace", "source_uri", "
 class DocumentPeopleConn:
     """A connection over the rows of `rows` (by table, each in key order) that records each
     statement, the ends of its transactions among them, and answers as Postgres would with
-    no legal-hold filter. The read of the org's fences answers `fenced`. A page takes, past
+    no legal-hold filter. The read of the org's fences answers `fenced`, the read of the
+    values longer in bytes than in characters (`pg_spellings.wide_values`) those of the
+    rows' person columns, and a page matches a name folded under "C". A page takes, past
     its key bound and up to its size, the rows that name the user in one of
     `PERSON_COLUMNS`: a head whatever the name's time, an owed row only for a name set
     before the page's time bound when it binds one. It stands ERASED in for each name set
@@ -46,6 +49,9 @@ class DocumentPeopleConn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         flat = self._record(sql, args)
+        if "octet_length(v) > length(v)" in flat:
+            values = {str(r[c]) for t in (HEADS, OWED) for r in self.rows[t] for c in r}
+            return [{"v": v} for v in sorted(values) if len(v.encode()) > len(v)]
         table = HEADS if f"FROM {HEADS} " in flat else OWED
         # The org, the spellings, ERASED and the time bound if any, then the page size as
         # `$n` and the last row's key after it.
@@ -74,7 +80,7 @@ class DocumentPeopleConn:
 
 
 def _names(row: dict[str, Any], column: str, spellings: list[str]) -> bool:
-    return re.sub(PRINCIPAL_KINDS, "", str(row.get(column) or "")).lower() in spellings
+    return ascii_lower(re.sub(PRINCIPAL_KINDS, "", str(row.get(column) or ""))) in spellings
 
 
 def _set_before(row: dict[str, Any], column: str, bound: datetime) -> bool:

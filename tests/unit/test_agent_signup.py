@@ -21,6 +21,7 @@ from fastapi import HTTPException
 import server.auth.self_signup as ss
 from server.auth import claim_codes, passwords
 from server.auth.jwt import verify_token
+from server.core.errors import BackendUnavailableError, SelfSignupDisabledError
 from tests.unit import org_connection_fake
 
 
@@ -28,11 +29,19 @@ class _FakeCH:
     def __init__(self, existing: bool = False) -> None:
         self.existing = existing
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
+        # The rows of `absorbs_here.unlanded`'s read: absorbs begun here and not landed.
+        self.absorbs: list[dict[str, Any]] = []
+        self.claim_reads = 0
 
     async def query_one(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
         return {"x": 1} if self.existing else None
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        assert "loom.move_partitions" in sql
+        self.claim_reads += 1
+        return self.absorbs
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
         self.inserts.append((table, rows))
@@ -205,9 +214,8 @@ async def test_signup_is_gated_like_the_human_route(
     from server.settings import settings
 
     monkeypatch.setattr(settings, "self_signup", "off")
-    with pytest.raises(HTTPException) as e:
+    with pytest.raises(SelfSignupDisabledError):
         await _signup(_open)
-    assert e.value.status_code == 404 and e.value.detail["code"] == "SELF_SIGNUP_DISABLED"
     monkeypatch.setattr(settings, "self_signup", "open")
     monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
     with pytest.raises(HTTPException) as e:
@@ -237,12 +245,42 @@ async def test_no_sign_up_lands_in_an_org_with_its_own_connection(
 
 
 @pytest.mark.asyncio
+async def test_a_sign_up_waits_while_an_absorb_brings_its_org(
+    _open: _FakeCH, auth_attempts: Any
+) -> None:
+    """503 with a 60 s wait, nothing written, no attempt counted, however often it is
+    sent."""
+    _open.absorbs = [{"move_id": "absorb:d2:dev", "orgs": '["dev"]', "source": ""}]
+    for _ in range(ss.AGENT_SIGNUPS_PER_HOUR + 1):
+        with pytest.raises(BackendUnavailableError) as e:
+            await _signup(_open)
+        assert e.value.to_detail()["retry_after_s"] == 60
+    assert _open.inserts == [] and auth_attempts.rows == []
+    _open.absorbs = []  # landed
+    assert (await _signup(_open)).org == "dev"
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_name_is_refused_before_the_wait(_open: _FakeCH) -> None:
+    _open.absorbs = [{"move_id": "absorb:d2:dev", "orgs": '["dev"]', "source": ""}]
+    with pytest.raises(HTTPException) as e:
+        await _signup(_open, name="---")
+    assert e.value.status_code == 422 and _open.claim_reads == 0
+
+
+@pytest.mark.asyncio
 async def test_sixth_signup_from_one_address_is_429(_open: _FakeCH) -> None:
     for i in range(5):
         await _signup(_open, name=f"bot-{i}")
     with pytest.raises(HTTPException) as e:
         await _signup(_open, name="bot-6")
     assert e.value.status_code == 429 and e.value.detail["code"] == "RATE_LIMITED"
+    # An address this process saw over its limit is refused with no claims read.
+    _open.absorbs = [{"move_id": "absorb:d2:dev", "orgs": '["dev"]', "source": ""}]
+    reads = _open.claim_reads
+    with pytest.raises(HTTPException) as e:
+        await _signup(_open, name="bot-7")
+    assert e.value.status_code == 429 and _open.claim_reads == reads
 
 
 # ---- the CLI ----
@@ -387,12 +425,12 @@ def test_the_connect_block_hands_an_address_on_whole_or_as_the_placeholder() -> 
     claim = " and enter name 'agent-x' and code C where it asks"
     lines = ci.connect_lines(out, base_url="https://h", token_path="t", config_path="c")
     assert "    export LOOM_BASE_URL=https://h\n" in lines
-    assert lines.count(f" 'https://h/mcp?toolset={ci.CODING_TOOLSET}' ") == 2
+    assert lines.count(" 'https://h/mcp?toolset=coding&schema_profile=compact' ") == 2
     assert f"    open https://h/{claim}\n" in lines
 
     lines = ci.connect_lines(out, base_url=_CREDENTIAL, token_path="t", config_path="c")
     assert "    export LOOM_BASE_URL='<server-url>'\n" in lines
-    assert lines.count(f" '<server-url>/mcp?toolset={ci.CODING_TOOLSET}' ") == 2
+    assert lines.count(" '<server-url>/mcp?toolset=coding&schema_profile=compact' ") == 2
     assert f"    open https://loom.example/base/{claim}\n" in lines
     assert not any(mark in lines for mark in ("robot", "s3cret", "key=word", "frag"))
 
@@ -411,7 +449,7 @@ def test_the_connect_block_holds_the_address_as_one_word_of_a_shell() -> None:
 
     out = {"namespace": "agent-x", "org": "dev", "subject": "sa:x", "claim_code": "C"}
     address = "https://h.example/$(id)/`id`/\"it's"
-    mcp = f"{address}/mcp?toolset={ci.CODING_TOOLSET}"
+    mcp = f"{address}/mcp?toolset=coding&schema_profile=compact"
     block = ci.connect_lines(out, base_url=address, token_path="t", config_path="c")
 
     def after(mark: str) -> str:

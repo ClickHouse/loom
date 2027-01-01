@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,7 +26,14 @@ from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.registry import ALL_OPERATIONS
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-from tests.unit.session_reach_fakes import everyone, mine_only
+from tests.unit.session_reach_fakes import everyone, mine_only, read_for_a_group
+from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
+    _WORDS,
+    _minuted,
+    _words,
+    records,
+)
+from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
 
 
 def test_scope_reads_the_support_type_and_the_legacy_window() -> None:
@@ -97,7 +105,7 @@ class _FakeCH:
                 for t in sorted({c["thread_id"] for c in in_reach})
             ]
         if "memory_belief_sources" in sql:
-            assert ("tombstoned_at IS NULL" in sql or "tomb_latest IS NULL" in sql) and params
+            assert "NOT tombstoned" in sql and params
             return self.links
         if "FROM loom.memory FINAL" in sql and "memory_id IN" in sql:
             assert params is not None
@@ -274,6 +282,43 @@ async def test_a_row_that_names_no_class_is_named_imported(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("found_by", ["key", "open user"])
+async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
+    monkeypatch: pytest.MonkeyPatch, found_by: str
+) -> None:
+    """Fails when the links of a row stored in its target's derived shadow, or the turns
+    they name, are read under the target alone: an extraction links a fact it stores apart
+    under the namespace the fact is in, and stores the turns of a call per-item reads
+    attribute there too, so its evidence would read as none. The target is read too, where
+    a consolidation links a summary's sources and an earlier capture stored its turns; by
+    `memory_id` and the links' ids alone either way."""
+
+    class _Apart(_Row):
+        namespace = "ns~derived"
+
+    head = {"mid": "mem-1", "stored_in": "ns~derived", "value": _Row.value, "source_class": ""}
+    link = {"eid": "e1", "support_type": "extracted_from", "char_start": 0, "char_end": 3}
+    turn = {"eid": "e1", "role": "user", "observed_at": datetime(2026, 1, 5), "content": "Max!"}
+    ch = _FakeCH(links=[link], evidence=[turn], heads=[head])
+
+    async def fake_get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        return _Apart() if found_by == "key" else None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    user = "x" if found_by == "key" else "*"
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(org="o", namespace="ns", agent="a", user_id=user, memory_key="k")
+    )
+    assert out.found and out.memory_id == "mem-1"
+    (links,) = [c for c in ch.calls if "mid" in c]
+    assert (links["ns"], links["mid"]) == (["ns", "ns~derived"], "mem-1")
+    (turns,) = [c for c in ch.calls if "ids" in c]
+    assert (turns["ns"], turns["ids"]) == (["ns", "ns~derived"], ["e1"])
+    assert [(it.evidence_id, it.content) for it in out.items] == [("e1", "Max!")]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("user_id", "session_id"), [("*", "-"), ("u", "*")])
 @pytest.mark.parametrize(
     ("stored", "named"), [("imported", "imported"), ("asserted", ""), ("", "imported")]
@@ -318,7 +363,56 @@ async def test_a_read_under_a_wildcard_user_or_session_names_the_class_of_the_ro
 
 
 @pytest.mark.asyncio
+async def test_a_decision_found_under_a_wildcard_axis_takes_its_trust_from_where_it_is_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision the open-axis read (`_key_head`) finds in its target's derived shadow takes
+    its trust fields from its key there, the name it is stored under, as a read that serves
+    the row by its key (`get_by_key`) does. Fails when the trust read keys it by the target,
+    whose key holds another row or none: `[('ns', ...)] == [('ns~derived', ...)]`."""
+    head = {
+        "mid": "mem-w",
+        "stored_in": "ns~derived",
+        "value": "Ship on Fridays.",
+        "sensitivity": "",
+        "memory_type": "decision",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s1",
+        "source_resource_id": "",
+        "source_class": "",
+        "label_set_id": 7,
+        "reach_removed": [],
+    }
+    ch = _FakeCH(links=[], evidence=[], heads=[head])
+    trusted: list[tuple[str, ...]] = []
+
+    async def missed(identity: Any, key: str, **kw: Any) -> Any:
+        return None
+
+    async def apply_page_trust(org: str, pairs: Any, **_: Any) -> None:
+        trusted.extend(
+            tuple(r[c] for c in ("namespace", "agent", "user_id", "session_id", "memory_key"))
+            for _m, r in pairs
+        )
+
+    monkeypatch.setattr(memory_repo, "get_by_key", missed)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(evidence_reads, "apply_page_trust", apply_page_trust)
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(
+            org="o", namespace="ns", agent="a", user_id="u", session_id="*", memory_key="k"
+        )
+    )
+    assert (out.found, out.memory_id) == (True, "mem-w")
+    assert trusted == [("ns~derived", "a", "u", "s1", "k")]
+
+
+@pytest.mark.asyncio
 async def test_a_high_rows_evidence_read_is_audited(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the read of a `high` row writes no audit row, or does not tell the trust
+    read that it serves the value (`serves_high_value`), so the row's people are left out
+    as a listing leaves them out."""
     from server.observability import audit
 
     class _HighRow(_Row):
@@ -332,13 +426,54 @@ async def test_a_high_rows_evidence_read_is_audited(monkeypatch: pytest.MonkeyPa
     async def fake_emit(event: str, **kw: Any) -> None:
         audits.append(f"{event}:{kw['subject']['memory_key']}")
 
+    told: list[dict[str, Any]] = []
+
+    async def apply_page_trust(org: str, pairs: Any, **kw: Any) -> None:
+        told.append(kw)
+
     monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _FakeCH(links=[], evidence=[]))
     monkeypatch.setattr(audit, "emit", fake_emit)
+    monkeypatch.setattr(evidence_reads, "apply_page_trust", apply_page_trust)
     out = await handle_memory_evidence(
         MemoryEvidenceInput(org="o", namespace="ns", agent="a", memory_key="vault")
     )
     assert out.found and audits == ["memory.sensitive_read:vault"]
+    assert [kw.get("serves_high_value") for kw in told] == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_high_decisions_evidence_read_serves_its_people_and_check_flags(
+    monkeypatch: pytest.MonkeyPatch,
+    trust_reads: SimpleNamespace,  # noqa: F811
+    records: SimpleNamespace,  # noqa: F811
+) -> None:
+    """The handler over a `high` mined decision whose record names its people and whose
+    edge flags a word of its outcome: the read serves the value and writes an audit row.
+    Fails when it serves the value without the decision's people, its check flags or the
+    class its record is read by, or writes no audit row."""
+    from server.observability import audit
+
+    row = _minuted(trust_reads, records, "high")
+    said = "Ship the beta on the 18th"
+    head = SimpleNamespace(**{**row, "value": said, "source_class": "derived"})
+
+    async def fake_get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        return head
+
+    audits: list[str] = []
+
+    async def fake_emit(event: str, **kw: Any) -> None:
+        audits.append(f"{event}:{kw['subject']['memory_key']}")
+
+    monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _FakeCH(links=[], evidence=[]))
+    monkeypatch.setattr(audit, "emit", fake_emit)
+    asked = {"namespace": row["namespace"], "agent": row["agent"], "memory_key": row["memory_key"]}
+    out = await handle_memory_evidence(MemoryEvidenceInput(org="o", **asked))
+    assert (out.found, out.value) == (True, said)
+    assert (_words(out), out.source_class) == (_WORDS, "external")
+    assert audits == [f"memory.sensitive_read:{row['memory_key']}"]
 
 
 @pytest.mark.asyncio
@@ -383,6 +518,17 @@ def _turn_ch(conversations: list[dict[str, Any]], **evidence: Any) -> _FakeCH:
     }
     link = {"eid": "e1", "support_type": "extracted_from", "char_start": 0, "char_end": 0}
     return _FakeCH(links=[link], evidence=[row], conversations=conversations)
+
+
+def _every_session(read: list[str]) -> Callable[[str], Reach]:
+    """A reach that reads every session, and lists in `read` each namespace it was read
+    for: a read that takes no reach leaves `read` as it was."""
+
+    def reach(namespace: str) -> Reach:
+        read.append(namespace)
+        return everyone(namespace)
+
+    return reach
 
 
 async def _evidence_item(
@@ -533,18 +679,35 @@ async def test_failed_turn_read_no_link(monkeypatch: pytest.MonkeyPatch) -> None
 async def test_narrowed_scope_no_link(
     monkeypatch: pytest.MonkeyPatch, narrowed: ReadFilters
 ) -> None:
-    # A token bounded below the namespace gets no link, and its read reads no reach and
-    # sends no probe.
+    # A token bounded below the namespace gets no link to a recorded thread every reader
+    # of the namespace opens, and its read reads no reach and sends no probe.
     from server.memory.app import evidence_reads
 
-    def no_reach(_namespace: str) -> Reach:
-        raise AssertionError("a narrowed read reads no session reach")
-
+    read: list[str] = []
     monkeypatch.setattr(evidence_reads, "request_scope", lambda: narrowed)
     ch = _turn_ch([{"thread_id": "s1", "msg_id": "u-1"}])
-    item = await _evidence_item(monkeypatch, ch, no_reach)
+    item = await _evidence_item(monkeypatch, ch, _every_session(read))
     assert (item.thread_id, item.msg_id, item.recorded) == ("", "", False)
-    assert not any("tids" in call for call in ch.calls)
+    assert read == [] and not any("tids" in call for call in ch.calls)
+
+
+@pytest.mark.asyncio
+async def test_a_read_for_an_audience_gets_no_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A read for an audience that narrows it holds the rows of no one user, a scope
+    # bounded below the namespace: the excerpt of a recorded thread every reader of the
+    # namespace opens is served with no link, and the read reads no reach and sends no
+    # probe. Read for the caller alone, the same item links its thread and its turn.
+    read: list[str] = []
+    recorded = [{"thread_id": "s1", "msg_id": "u-1"}]
+    alone = await _evidence_item(monkeypatch, _turn_ch(recorded), _every_session(read))
+    assert (alone.thread_id, alone.msg_id, alone.recorded) == ("s1", "u-1", True)
+    assert read == ["ns"]
+    ch = _turn_ch(recorded)
+    with read_for_a_group("o"):
+        item = await _evidence_item(monkeypatch, ch, _every_session(read))
+    assert (item.thread_id, item.msg_id, item.recorded) == ("", "", False)
+    assert item.content == "Fix the flaky test in ingest."
+    assert read == ["ns"] and not any("tids" in call for call in ch.calls)
 
 
 @pytest.mark.asyncio

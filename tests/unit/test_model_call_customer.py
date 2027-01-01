@@ -787,6 +787,7 @@ def test_code_ingest_names_each_repos_org_in_its_commits_bootstrap_and_walk(
 
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget, repo_registry
+    from tests.unit.claims_fake import held_leases
 
     seen: list[str] = []
     cfg = SimpleNamespace(org="acme", namespace="code-a", label="code-a", source="config")
@@ -796,10 +797,13 @@ def test_code_ingest_names_each_repos_org_in_its_commits_bootstrap_and_walk(
 
     async def run_repo(cfg: Any, result: Any, budget: Any) -> Any:
         await _model_call(seen)
-        return SimpleNamespace(cfg=cfg, bootstrap=True, walk=True, documents=False)
+        return pass_budget.RepoPass(cfg, None, "", "", False, bootstrap=True, walk=True)
 
     async def leg(plan: Any, result: Any, budget: Any) -> None:
         await _model_call(seen)
+
+    async def no_drain(plan: Any) -> bool:
+        return False
 
     monkeypatch.setattr(repo_registry, "refresh_db_repos", nothing)
     monkeypatch.setattr(w, "_inactive_namespaces", nothing)
@@ -811,6 +815,8 @@ def test_code_ingest_names_each_repos_org_in_its_commits_bootstrap_and_walk(
     monkeypatch.setattr(w, "_run_repo", run_repo)
     monkeypatch.setattr(w, "_bootstrap_leg", leg)
     monkeypatch.setattr(w, "_walk_leg", leg)
+    monkeypatch.setattr(w, "_owes_drain", no_drain)
+    held_leases(monkeypatch)
     result = pass_budget.CodeIngestResult()
     asyncio.run(w._run(result))
     assert seen == ["acme"] * 3 and not result.errors
@@ -978,9 +984,9 @@ def test_the_entity_extractor_names_each_rows_org(metered, monkeypatch, caplog) 
     async def under_cap(pairs: Any) -> dict[Any, bool]:
         return dict.fromkeys(pairs, False)
 
-    async def extract(value: str) -> list[str]:
+    async def extract(value: str) -> ee.Named:
         await _model_call(seen)
-        return ["alice"]
+        return ee.Named(["alice"], {})
 
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
     monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
@@ -1321,7 +1327,10 @@ def test_a_batch_embed_refuses_before_reading_the_cache(metered, monkeypatch, pr
         else gemini_mod.GeminiEmbedder(model="gemini-embedding-001", dim=8, api_key="k")
     )
     with pytest.raises(customer.Unattributed):
-        asyncio.run(embedder._embed_many_raw(["text"]))
+        if isinstance(embedder, embed_mod.OpenAIEmbedder):  # its cache's model is the call's
+            asyncio.run(embedder._embed_many_raw(["text"], embedder.model_name))
+        else:
+            asyncio.run(embedder._embed_many_raw(["text"]))
 
 
 def test_settings_refuse_a_feature_header_without_the_customer_header(monkeypatch) -> None:

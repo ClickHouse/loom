@@ -21,6 +21,7 @@ from server.auth.context import set_current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.core import ch
 from server.core.errors import BackendUnavailableError
+from server.core.grant_cache import GrantMap
 from server.insights.app import compliance_sections as sections
 from server.operations import registry
 from server.operations.base import Role
@@ -182,7 +183,9 @@ async def test_a_scope_that_hid_namespaces_for_a_failed_read_stops_the_plan(
         async def repositories(self, org: str) -> list[str]:
             return []
 
-    async def unread_grant(auth: Any, role: Role, org: str, namespace: str) -> bool | None:
+    async def unread_grant(
+        auth: Any, role: Role, org: str, namespace: str, *, grants: GrantMap | None = None
+    ) -> bool | None:
         fail_closed.note_unreadable()  # as a grant read that fails notes it
         return None
 
@@ -374,6 +377,24 @@ async def test_bots_list_the_registry_then_each_consent(monkeypatch) -> None:
     assert world.calls == []
 
 
+async def test_bots_cut_each_bots_roles_to_the_view_of_an_org_admin_who_is_a_platform_admin(
+    monkeypatch,
+) -> None:
+    """The pack is an org admin's: the registry is read for the bound caller with the org
+    admin's cut (`platform=False`), never the registry view a platform admin's listing
+    reads, whatever else the caller's token holds."""
+    world = World().install(monkeypatch)
+    world.registry = [{"name": "b1", "org": "acme"}]
+    world.bots["b1"] = {"name": "b1", "namespace_roles": ["team=viewer"]}
+    caller = principal(Role.ORG_ADMIN, Role.PLATFORM_ADMIN, org="acme")
+    set_current_auth(caller)
+    try:
+        await section_pages("bots")
+    finally:
+        set_current_auth(None)
+    assert world.bot_reads == [(caller, False)]
+
+
 async def test_credentials_page_through_the_orgs_listing(monkeypatch) -> None:
     world = World().install(monkeypatch)
     world.serve(
@@ -460,7 +481,6 @@ async def test_governance_lists_sources_live_sources_trackers_then_holds(monkeyp
     [live] = [args for name, _, _, args in world.calls if name == "live.source.list"]
     assert live["fields"] == [
         "name",
-        "source_id",
         "engine",
         "credential_mode",
         "host",

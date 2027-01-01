@@ -6,7 +6,9 @@
  * why, the rule and the person erasures that keep it out; a document in an item the
  * administrator is not admitted to shows its source and listing state alone. An entry that
  * names nothing shows what to give instead. Read from stored state, with no upstream call;
- * an edit drops the answer, and closing the dialog aborts the call.
+ * an edit drops the answer, and closing the dialog aborts the call. Beside each person
+ * erasure that keeps a document out whole, Let a document back in opens that entry's
+ * one-document Remove with the match's address filled in; the answer is read again after.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -27,8 +29,10 @@ import {
   MORE_MATCH,
   SOURCES_WITHOUT_PATTERN,
   type LocateEntry,
+  type LocateHolder,
   type LocateMatch,
 } from "../lib/sourceLocate";
+import { LET_BACK, LetDocumentBackDialog, letBackLabel } from "./LetDocumentBackDialog";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 
 export const CHECK_LINK_TITLE = "Check a link";
@@ -40,6 +44,9 @@ export const CHECKING = "Checking…";
 export const NOT_SERVED = "This server does not check links yet.";
 export const TOO_MANY = `Give at most ${LOCATE_MAX_ENTRIES} links at a time.`;
 export const TOO_LONG = `A line is longer than ${ENTRY_MAX_CHARS} characters.`;
+
+/** The let-back a holder's button opened: the entry, and the match it keeps out. */
+type LetBack = { entryId: string; address: string; holders: LocateHolder[] };
 
 type Shown =
   | { kind: "idle" }
@@ -56,7 +63,7 @@ export function entriesProblem(entries: string[]): string | null {
   return null;
 }
 
-function MatchRow({ match }: { match: LocateMatch }) {
+function MatchRow({ match, onLetBack }: { match: LocateMatch; onLetBack: (b: LetBack) => void }) {
   return (
     <li className="space-y-0.5 py-1.5">
       <div className="flex flex-wrap items-baseline gap-2">
@@ -77,7 +84,21 @@ function MatchRow({ match }: { match: LocateMatch }) {
       {match.holders.length > 0 && (
         <ul aria-label="Person erasures" className="text-xs text-text-muted">
           {match.holders.map((h) => (
-            <li key={h.entry_id}>{holderLine(h)}</li>
+            <li key={h.entry_id} className="flex flex-wrap items-center gap-2">
+              <span>{holderLine(h)}</span>
+              {/* Only a holder that keeps the document out whole lets it back: one that keeps
+                  the person's turns alone out would be refused. */}
+              {h.whole && match.address && (
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  aria-label={letBackLabel(h.entry_id)}
+                  onClick={() => onLetBack({ entryId: h.entry_id, address: match.address, holders: match.holders })}
+                >
+                  {`${LET_BACK}…`}
+                </Button>
+              )}
+            </li>
           ))}
         </ul>
       )}
@@ -85,7 +106,7 @@ function MatchRow({ match }: { match: LocateMatch }) {
   );
 }
 
-function EntryAnswer({ entry }: { entry: LocateEntry }) {
+function EntryAnswer({ entry, onLetBack }: { entry: LocateEntry; onLetBack: (b: LetBack) => void }) {
   const kinds = entry.unrecognised?.kinds_not_reading ?? [];
   const unpatterned = entry.unrecognised?.sources_without_pattern ?? [];
   return (
@@ -94,7 +115,7 @@ function EntryAnswer({ entry }: { entry: LocateEntry }) {
       {entry.matches.length > 0 && (
         <ul className="divide-y divide-border text-sm">
           {entry.matches.map((m, i) => (
-            <MatchRow key={`${i}:${m.address}`} match={m} />
+            <MatchRow key={`${i}:${m.address}`} match={m} onLetBack={onLetBack} />
           ))}
         </ul>
       )}
@@ -129,6 +150,7 @@ export function CheckLinkDialog({
   const mounted = useMounted();
   const [text, setText] = useState("");
   const [shown, setShown] = useState<Shown>({ kind: "idle" });
+  const [letBack, setLetBack] = useState<LetBack | null>(null);
   const asking = useRef<AbortController | null>(null);
   useEffect(() => () => asking.current?.abort(), []);
   const entries = entriesOf(text);
@@ -191,13 +213,26 @@ export function CheckLinkDialog({
         {shown.kind === "answered" && (
           <ul aria-label="Answers" className="divide-y divide-border">
             {shown.entries.map((entry, i) => (
-              <EntryAnswer key={`${i}:${entry.entry}`} entry={entry} />
+              <EntryAnswer key={`${i}:${entry.entry}`} entry={entry} onLetBack={setLetBack} />
             ))}
           </ul>
         )}
         {shown.kind === "absent" && <p className="text-sm">{NOT_SERVED}</p>}
       </div>
       {shown.kind === "failed" && <ErrorNote>{shown.line}</ErrorNote>}
+      {letBack && (
+        <LetDocumentBackDialog
+          place={place}
+          entryId={letBack.entryId}
+          address={letBack.address}
+          holders={letBack.holders}
+          onClose={() => setLetBack(null)}
+          onDone={() => {
+            setLetBack(null);
+            void check();
+          }}
+        />
+      )}
     </DialogFrame>
   );
 }

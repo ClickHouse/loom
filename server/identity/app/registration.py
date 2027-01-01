@@ -16,6 +16,7 @@ from typing import Any
 
 from server.core.errors import AuthInsufficientError
 from server.core.listed_names import quoted_name, quoted_scope
+from server.core.principals import is_platform
 from server.core.repo_base import _CHClient
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -99,17 +100,12 @@ async def refused_as_in_use(org: str, namespace: str, *, ch: _CHClient | None = 
     return True
 
 
-async def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsufficientError:
+def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsufficientError:
     """The refusal of a non-admin who would rewrite a registered name or register an
     in-use one as new: one answer, so the two cannot be told apart."""
-    from server.auth.authz import Role, scope_refusal
-
-    return await scope_refusal(
+    return AuthInsufficientError(
         f"{quoted_name(caller)} is not an admin of {quoted_scope(org, namespace)}; "
-        "cannot update an existing namespace",
-        Role.ADMIN,
-        org,
-        namespace,
+        "cannot update an existing namespace"
     )
 
 
@@ -123,7 +119,7 @@ async def namespace_claimable(org: str, namespace: str, *, kinds: tuple[str, ...
     admin; and a row of another kind keeps its data under that kind's rules, which only
     `namespace.register` changes."""
     from server.auth.authz import Role, grant_role_for, row_reach
-    from server.auth.context import current_auth, current_caller
+    from server.auth.context import caller_in, current_auth
     from server.auth.default_namespace import auth_off_subject
     from server.auth.fail_closed import note_answered_unverified
     from server.identity.app.namespace_classification import note_restricted
@@ -131,7 +127,7 @@ async def namespace_claimable(org: str, namespace: str, *, kinds: tuple[str, ...
     row = await namespace_row(org, namespace)
     if row is None:
         return not await refused_as_in_use(org, namespace)
-    subject = current_caller()[0] or auth_off_subject()
+    subject = caller_in(org) or auth_off_subject()
     if row.get("active") is not False or not subject or str(row.get("kind")) not in kinds:
         return False
     if current_auth() is None:
@@ -143,6 +139,18 @@ async def namespace_claimable(org: str, namespace: str, *, kinds: tuple[str, ...
     if verdict is None:
         note_answered_unverified()
     return bool(verdict)
+
+
+def refuse_platform_creator(subject: str) -> None:
+    """Refuse a create by an operator in another org (`platform:<subject>`,
+    `principals.subject_in`), before anything is written: the creator of a namespace, a
+    collection, a repository or a tracker source administers it, and a platform grant gives
+    viewer or writer only."""
+    if is_platform(subject):
+        raise AuthInsufficientError(
+            "an operator of the deployment creates no namespace, collection, repository or "
+            "tracker source in another org: a platform grant opens one that exists there"
+        )
 
 
 def admin_grantee(namespace: str, subject: str) -> str:
@@ -194,5 +202,6 @@ __all__ = [
     "namespace_row",
     "not_admin_error",
     "put_back",
+    "refuse_platform_creator",
     "refused_as_in_use",
 ]

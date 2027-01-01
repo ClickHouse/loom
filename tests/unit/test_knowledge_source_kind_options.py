@@ -26,7 +26,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import source_gates
 from server.knowledge.app import sources as app
-from server.knowledge.domain import kinds, recording_scope
+from server.knowledge.domain import access_list, kinds, recording_scope
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import (
     BACKFILL_GATED_ABOVE,
@@ -122,6 +122,10 @@ def test_the_gate_names_the_highest_migration_a_call_s_shapes_need() -> None:
     assert source_gates.gate_of("slack", [], {}, wide) == SLACK_BACKFILL_MIGRATION
     known = {"backfill_days": BACKFILL_GATED_ABOVE}
     assert source_gates.gate_of("slack", [], {}, known) == SLACK_SOURCE_MIGRATION
+    # Per-item access on a shared add: an older build would store it for every reader.
+    mirrored = source_gates.gate_of("gdrive", folder, {}, {}, access=domain.MIRRORED_ACCESS)
+    assert mirrored == access_list.LIST_ORIGIN_MIGRATION
+    assert source_gates.gate_of("gdrive", folder, {}, {}, access=domain.NAMESPACE_ACCESS) == 0
 
 
 def test_an_option_s_own_gate_fires_when_it_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -360,6 +364,7 @@ def test_the_row_holds_the_options_and_keeps_a_key_this_build_does_not_know() ->
         "include_comments": False,
         "rolling_days": 28,
         "rolling_rederive": True,
+        "terms_attestation": None,
     }
     plain = dataclasses.replace(src, kind_options={})
     assert json.loads(store._raw_columns(plain)["options_json"]) == {}

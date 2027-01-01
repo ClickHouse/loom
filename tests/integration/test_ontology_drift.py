@@ -67,6 +67,7 @@ async def indexed(
     from server.auth import machines
     from server.code.app.index import repo_registry
     from server.code.domain.index.repos import RepoConfig, set_registry_repos
+    from server.core import instances
     from server.core.ch import get_client
     from server.settings import settings
 
@@ -104,7 +105,7 @@ async def indexed(
     monkeypatch.setattr(repo_registry, "registry_read", lambda: True)
     # The fleet gates are the unit tests'; this process is no replica of a fleet.
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     env = _Repo(repo, cfg.namespace, name, f"vocab-{tag}")
     await env.commit({"models/customer.py": CUSTOMER_PY})
     try:

@@ -81,6 +81,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w.on_hold: set[str] = {HELD}  # type: ignore[attr-defined]
     w.deleted: set[str] = set()  # type: ignore[attr-defined]
     w.gone: set[str] = set()  # type: ignore[attr-defined]
+    # The held set each read of the holds answered, and the one each rewrite of the
+    # person's items was handed.
+    w.read: list[HeldSet] = []  # type: ignore[attr-defined]
+    w.handed: list[HeldSet] = []  # type: ignore[attr-defined]
     world_waits = hold_waits.record_waits
 
     async def head_facts(org: str, ns: str, uris: Sequence[str]) -> dict[str, HeadFacts]:
@@ -91,7 +95,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         }
 
     async def held_set(org: str, ns: str) -> HeldSet:
-        return HeldSet({}, {HELD: (7,)})
+        answered = HeldSet({}, {HELD: (7,)})
+        w.read.append(answered)  # type: ignore[attr-defined]
+        return answered
 
     async def held_documents(org: str, ns: str, uris: Sequence[str], **kw: Any) -> Any:
         return {u: (7,) for u in uris if u in w.on_hold}  # type: ignore[attr-defined]
@@ -141,9 +147,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return await world_waits(org, ns, erasure_id, kind, held, **kw)
 
     async def rewrite_page(
-        run: Any, ns: str, sel: Any, page: Sequence[str], held: Any, not_live: set[str]
+        run: Any, ns: str, sel: Any, page: Sequence[str], not_live: set[str], *, held: HeldSet
     ) -> int:
         writes.append(f"{unrecorded(page)}rewrite:{','.join(page)}")
+        w.handed.append(held)  # type: ignore[attr-defined]
         return len(page)
 
     monkeypatch.setattr(document_state, "head_facts", head_facts)
@@ -260,6 +267,17 @@ async def test_each_kept_row_is_recorded_before_its_write_then_erased_by_its_lab
     assert erased == 4  # the memory, the upload, the synced document, the clear head
     assert run.counts["added_erased_document"] == 3
     assert (run.counts["added_units_removed"], run.counts["added_head_kept"]) == (1, 1)
+
+
+async def test_the_persons_items_are_rewritten_by_the_held_set_the_batch_read(
+    world: World,
+) -> None:
+    """The rewrite of the person's items is handed the held set the batch's outcomes were
+    recorded from, the one read of the holds the batch made, so a page judges its
+    documents by the read their records rest on."""
+    await speaker_added.step(_run())
+    [read], [handed] = world.read, world.handed  # type: ignore[attr-defined]
+    assert handed is read
 
 
 async def test_each_item_keeps_its_heads_removals_and_heads_are_matched_a_page_at_a_time(
@@ -439,7 +457,7 @@ async def test_a_memory_whose_key_was_written_again_is_left_to_the_new_memory(
     columns = ("namespace", "agent", "user_id", "session_id", "memory_key")
     at = dict(zip(columns, ("ops", *MKEY), strict=True))
 
-    async def get_by_key(identity: Any, memory_key: str, **kw: Any) -> Any:
+    async def head_at_key(identity: Any, memory_key: str, **kw: Any) -> Any:
         return SimpleNamespace(memory_id=REWRITTEN, tombstoned_at=None, version=3)
 
     async def write_tombstone_row(head: Any, **kw: Any) -> None:
@@ -476,7 +494,7 @@ async def test_a_memory_whose_key_was_written_again_is_left_to_the_new_memory(
         return 0
 
     monkeypatch.setattr(derived_erasure, "tombstone_id", _TOMBSTONE)
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head_at_key)
     monkeypatch.setattr(handlers, "_write_tombstone_row", write_tombstone_row)
     monkeypatch.setattr(derived_erasure, "redact", redact)
     monkeypatch.setattr(derived_rows, "unredacted_versions_by_ids", _UNREDACTED)

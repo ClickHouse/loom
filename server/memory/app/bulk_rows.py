@@ -15,11 +15,13 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from fastapi import HTTPException
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.datetimes import parse_iso_dt, to_naive_utc
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.pg_lease import PublicationPending
 from server.embedding.documents import fit_inputs
+from server.llm import embedding_route
+from server.llm.embedding_route import Stored
 from server.memory.api.models_bulk import (
     BLACKLISTED,
     CHECKS_REQUIRED,
@@ -61,11 +63,12 @@ from server.memory.domain.temporal_sql import past_end
 from server.memory.store import protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.pg_memory import policy_part
-from server.memory.store.rows import MemoryRow, next_version, version_over
+from server.memory.store.rows import MemoryRow, json_column, next_version, version_over
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
+    from server.identity.domain.ontology_notes import Note
     from server.memory.app.search.clock import StageClock
     from server.memory.domain.conflicts import ConflictResult
 
@@ -182,12 +185,19 @@ class _BulkWriteState:
     """Request-scoped state that flows between the phases of
     `handle_memory_bulk_set`; created at the top of the call, never shared."""
 
+    # Whether the entries are counted (`bulk_set._bulk_record_write_metrics`).
+    counted: bool = False
+    # Whether the batch's insert step is past its rows, whatever then fails: committed under
+    # Postgres, inserted on ClickHouse, or done with no row to insert. A pass that raises
+    # then counts its entries by their results (`bulk_set._bulk_set_once`).
+    landed: bool = False
     # False: a restatement, merge or identity duplicate records no `evidence` event.
     reinforce: bool = True
+    # True: a stored row whose value runs past its excerpt is also cut into verbatim
+    # chunks, as memory.set cuts its own (`bulk_set._write_long_value_chunks`).
+    chunk_long_values: bool = False
     # Entries the conflict check reaches; None reads bulk_conflict_check_max_entries.
     conflict_check_cap: int | None = None
-    # Memory key -> {entity: accepted type}, the types an extraction gave each entry.
-    entity_types: dict[str, dict[str, str]] = field(default_factory=dict)
     existing_ids: dict[str, str] = field(default_factory=dict)
     # Ids minted for keys with no row yet: a key written twice in one batch is one row.
     new_ids: dict[str, str] = field(default_factory=dict)
@@ -215,7 +225,7 @@ class _BulkWriteState:
     people_only: bool = False
     # Who a new pin of the batch records as its maker (`provenance.hold_mark`).
     hold_mark: str = ""
-    # Under Postgres, each other key's deleted head: a write goes above it too.
+    # Each other key's deleted head: a write goes above it too.
     deleted_heads: dict[str, Any] = field(default_factory=dict)
     # Under the Postgres authority: the scope generations the verdicts are reached at.
     generations: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -246,8 +256,10 @@ class _BulkWriteState:
     identity_duplicates: dict[str, str] = field(default_factory=dict)
     identity_dup_ids: list[str] = field(default_factory=list)
     # A byte-identical restatement of the SAME key is the frequency signal: it reinforces the
-    # live row instead of vanishing. These are the rows to reinforce.
-    restated_ids: list[str] = field(default_factory=list)
+    # live row instead of vanishing. These are the rows to reinforce, each as (the name it
+    # is stored in, its memory id), where its evidence is recorded: a kept version in the
+    # derived shadow keeps the id of the shared row beside it.
+    restated: list[tuple[str, str]] = field(default_factory=list)
     # Whether the rows store the evidence class each entry states (`evidence_stored`), read
     # once a pass with the live rows (`bulk_set._bulk_existing_lookup`).
     states_evidence: bool = False
@@ -260,6 +272,7 @@ class _BulkWriteState:
     key_of: dict[str, str] = field(default_factory=dict)
     # One per entry, in order; version 0 for an entry that wrote nothing.
     results: list[_BulkSetResult] = field(default_factory=list)
+    value_updates_linked: int = 0
     # (row_idx, embed_text, excerpt, key_text) per searchable kept entry.
     pending: list[tuple[int, str, str, str]] = field(default_factory=list)
     # (entry, serialized_value, tags, entities, expires_at) per kept entry.
@@ -267,6 +280,15 @@ class _BulkWriteState:
         default_factory=list
     )
     skipped_unchanged: int = 0
+    # Key -> (memory_id, content_sha256) of the stored row each unchanged entry restates:
+    # an entry that sent `entity_types` types it (`bulk_set._mark_stated_facts`).
+    unchanged: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # The pairs of the entries' `entity_types` that resolved on a row that states its
+    # facts (`types_resolved`), counted before their insert.
+    types_resolved: int = 0
+    # Each entry's ontology notes, in order, read once the pass read its keys' stored rows
+    # (`bulk_set._entry_notes`); none for a dry run.
+    notes: Sequence[Sequence[Note]] = ()
     # Keys of the entries the blacklist refused.
     skipped_blacklisted: list[str] = field(default_factory=list)
     # Keys with an entry the blacklist could not check: every later entry of the key is
@@ -280,9 +302,6 @@ class _BulkWriteState:
     # before the entry loop, and the entries the skip gate left out for it, in order.
     checks_held: dict[tuple[str, str], ChecksHeld] = field(default_factory=dict)
     skipped_checks_required: list[ChecksHeld] = field(default_factory=list)
-    # Write outcomes for `loom.memory.writes`: created / updated.
-    n_created: int = 0
-    n_updated: int = 0
     # The write's clock: a row's expiry is settled against it at build and at replay.
     now_utc: datetime = field(default_factory=lambda: datetime.now(UTC))
     # Keys of a step built without a vector whose labels the replay changed: its row lands
@@ -494,10 +513,11 @@ class _LockView:
         self.lock_until = cols.get("lock_until")
 
 
-def _note_restatement(state: _BulkWriteState, memory_id: str) -> None:
-    """Reinforce `memory_id` once for a byte-identical restatement of its value."""
-    if memory_id and memory_id not in state.restated_ids:
-        state.restated_ids.append(memory_id)
+def _note_restatement(state: _BulkWriteState, namespace: str, memory_id: str) -> None:
+    """Reinforce the row of `memory_id` stored under `namespace` once for a byte-identical
+    restatement of its value."""
+    if memory_id and (namespace, memory_id) not in state.restated:
+        state.restated.append((namespace, memory_id))
 
 
 def _refuse_entry(state: _BulkWriteState, memory_key: str, verdict: str) -> None:
@@ -575,7 +595,10 @@ def _bulk_skip_gate(
         return True
     if latest is None and restated and _restates_stored_row(state, entry):
         state.skipped_unchanged += 1
-        _note_restatement(state, state.existing_ids.get(entry.memory_key, ""))
+        state.unchanged[entry.memory_key] = (own_id, entry_sha)
+        live = state.existing_rows.get(entry.memory_key)
+        if live is not None:
+            _note_restatement(state, live.namespace, str(live.memory_id or ""))
         state.results.append(_BulkSetResult(memory_key=entry.memory_key, version=0))
         return True
     # The same bytes already live under this identity, in another session or under another
@@ -1052,14 +1075,16 @@ def write_step_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
             StepOutcome.PROTECTED,
             StepOutcome.LOCKED,
         ):
-            # It was built and counted as a write of a key the batch had already seen.
+            # The replay keeps the row it built out: its result names none.
             res.version, res.memory_id = 0, ""
-            state.n_updated -= 1
         if step.outcome in (StepOutcome.UNCHANGED, StepOutcome.RELABEL):
             # The same bytes again: a restatement, whether or not it changes a label.
-            _note_restatement(state, str(row["memory_id"]))
+            _note_restatement(state, str(row["namespace"]), str(row["memory_id"]))
         if step.outcome is StepOutcome.UNCHANGED:
             state.skipped_unchanged += 1
+            if step.repeats is None:  # a repeat's entry, the same, typed the row it repeats
+                key = str(row["memory_key"])
+                state.unchanged[key] = (str(row["memory_id"]), str(row["content_sha256"]))
         elif step.outcome is StepOutcome.PINNED:
             res.conflict_verdict = PINNED
             state.skipped_pinned.append(res.memory_key)
@@ -1071,6 +1096,55 @@ def write_step_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
             state.skipped_locked.append(res.memory_key)
         elif step.outcome is StepOutcome.COPY:
             _copy_verdict(state, plan, step)
+
+
+# The `loom.memory.writes` outcome of an entry a refusal left out, by its verdict. Any
+# other refusal is `rejected`, as memory.set counts one whose code it maps to no outcome.
+_REFUSAL_OUTCOMES: dict[str, str] = {
+    BLACKLISTED: "blacklisted",
+    UNCHECKED: "blacklisted",
+    PROTECTED: "protected",
+}
+# The outcome of an entry by its conflict verdict. Under any other verdict an entry that
+# wrote a row is `created` or `updated`.
+_VERDICT_OUTCOMES: dict[str, str] = {
+    "merge": "merged",
+    "duplicate": "duplicate",
+    "conflict": "conflicted",
+}
+
+
+def entry_outcomes(state: _BulkWriteState, *, lost: bool = False) -> list[str]:
+    """The `loom.memory.writes` outcome of each entry, in order, read from its result once
+    the verdicts are settled: what a memory.set that waits for its verdict counts for the
+    same refusal or verdict (`set_commit.count_write`). An entry that wrote no row and met
+    neither is `deduplicated`, a new key folded into another row of its bytes, or
+    `unchanged`, a restatement of what its key holds. `lost`: the commit's answer was
+    lost, so an entry whose row it held is an `error`, as memory.set counts one."""
+    outcomes: list[str] = []
+    written: set[str] = set()  # the keys an earlier entry of the batch wrote a row of
+    for res in state.results:
+        key, verdict = res.memory_key, res.conflict_verdict
+        if lost and res.version:
+            outcome = "error"
+        elif verdict in REFUSED:
+            outcome = _REFUSAL_OUTCOMES.get(verdict, "rejected")
+        elif verdict in _VERDICT_OUTCOMES:
+            outcome = _VERDICT_OUTCOMES[verdict]
+        elif res.version:
+            # A row over one an earlier entry of the batch wrote is a new version too:
+            # `created` would show creation volume for a corpus that re-extracts its keys.
+            outcome = "updated" if key in state.existing_ids or key in written else "created"
+        elif key in state.identity_duplicates and key not in written:
+            # Folded into another row of its bytes (`_bulk_skip_gate`), as only an entry of
+            # a key the batch built no row of is: once one landed, the entry restates it.
+            outcome = "deduplicated"
+        else:
+            outcome = "unchanged"
+        if res.version:
+            written.add(key)
+        outcomes.append(outcome)
+    return outcomes
 
 
 def advise_branches(state: _BulkWriteState, entries: Sequence[_BulkSetEntry]) -> None:
@@ -1099,7 +1173,7 @@ def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) ->
     res.pinned_blocker_id = src.pinned_blocker_id
     if src.conflict_verdict == "merge":
         plan.merged.append(res.memory_key)
-        _note_restatement(state, plan.merged_into.get(id(repeated.row), ""))
+        _note_restatement(state, *plan.merged_into.get(id(repeated.row), ("", "")))
     elif src.conflict_verdict == "rejected":
         plan.rejected_pinned.append(res.memory_key)
 
@@ -1251,7 +1325,7 @@ async def _bulk_build_rows(
             "memory_key": entry.memory_key,
             "memory_type": entry.memory_type,
             "value": serialized_value,
-            "value_json": (serialized_value if isinstance(entry.value, dict) else "{}"),
+            "value_json": json_column(entry.value, serialized_value),
             "confidence": entry.confidence,
             "source_trace": entry.source_trace,
             # Provenance: writer from the token, class from the source_trace convention
@@ -1321,18 +1395,6 @@ async def _bulk_build_rows(
             "updated_at": now_utc.replace(tzinfo=None),
         }
         memory_row = _full_version_row(state, memory_row, now_utc.replace(tzinfo=None))
-        # created vs updated, decided per row rather than labelling the whole batch
-        # "created". Only byte-identical restatements are diverted by the skip-gate above; an
-        # entry whose key already exists with DIFFERENT content is inserted as a new version,
-        # and calling that "created" would make the panel show healthy creation volume for a
-        # corpus re-extracting the same keys: the same false signal the counter exists to
-        # remove, with the opposite sign. `existing_ids` is the same lookup the pin and
-        # skip-gate checks use.
-        if entry.memory_key in state.existing_ids or entry.memory_key in state.built:
-            # A key an earlier entry of this batch built is a new version, not a creation.
-            state.n_updated += 1
-        else:
-            state.n_created += 1
         result = _BulkSetResult(
             memory_key=entry.memory_key, version=version, memory_id=str(memory_row["memory_id"])
         )
@@ -1404,6 +1466,55 @@ async def _bulk_contextualize(
     return pending
 
 
+async def _embed_by_store(
+    input: MemoryBulkSetInput,
+    state: _BulkWriteState,
+    embedder: Any,
+    entity_texts: list[str],
+    retired: Sequence[tuple[str, str]],
+) -> list[list[float]]:
+    """The vectors of the pending value and key texts, `entity_texts` and the `retired`
+    texts, in that order, in one embed request per namespace their rows land in, each under
+    its own `embedding_route.storing`: the target, under its entries' label removals, and
+    its derived shadow for labelled entries. A replaced text is stored where the entry
+    revising it is, an entity text in the target."""
+    values: list[tuple[str, bool]] = []  # (text, stored in the shadow)
+    keys: list[tuple[str, bool]] = []
+    removals: list[str] = []
+    in_shadow: dict[str, bool] = {}  # memory key -> its row is stored in the shadow
+    for idx, embed_text, _, key_text in state.pending:
+        label = state.entry_metas[idx][0]._label
+        shadow = label is not None and label.stored_apart
+        if label is not None and not shadow:
+            removals += label.reach_removed
+        in_shadow[str(state.memory_rows[idx]["memory_key"])] = shadow
+        values.append((embed_text, shadow))
+        if key_text:
+            keys.append((key_text, shadow))
+    texts = [
+        *values,
+        *keys,
+        *((text, False) for text in entity_texts),
+        *((text, in_shadow.get(key, False)) for key, text in retired),
+    ]
+    vectors: list[list[float]] = [[] for _ in texts]
+    calls = (
+        (False, Stored(input.org, input.namespace, tuple(dict.fromkeys(removals)))),
+        (True, Stored(input.org, naming.shadow_of(input.namespace))),
+    )
+    for side, stored in calls:
+        at = [i for i, (_, shadow) in enumerate(texts) if shadow is side]
+        if not at:
+            continue
+        with embedding_route.storing(*stored):
+            got = await embedder.embed_many(
+                await fit_inputs(embedder, [texts[i][0] for i in at], path="memory")
+            )
+        for i, vector in zip(at, got, strict=True):
+            vectors[i] = list(vector)
+    return vectors
+
+
 async def _bulk_embed_rows(
     input: MemoryBulkSetInput,
     state: _BulkWriteState,
@@ -1413,7 +1524,8 @@ async def _bulk_embed_rows(
     retired: Sequence[tuple[str, str]] = (),
 ) -> tuple[list[int], list[list[float]], dict[str, list[float]]]:
     """Phase 6: ONE embed call for the value, key, entity and retired texts (`retired`:
-    (memory key, the replaced value's text), into `state.retired_vectors`); one
+    (memory key, the replaced value's text), into `state.retired_vectors`), one more when
+    some rows land in the derived shadow and others in the target; one
     full-column embedding row per pending item appended to
     `state.embedding_rows`. Returns (memory-row index of each embedding row,
     the value vectors, entity -> vector)."""
@@ -1430,19 +1542,15 @@ async def _bulk_embed_rows(
     entity_embeddings: dict[str, list[float]] = {}
     state.pending = await _bulk_contextualize(input, state.pending, clock, state.retry.contexts)
     if state.pending:
-        # ONE batched embed call: value texts first, key texts appended.
+        # One batched embed call a namespace the rows land in: value texts first, key
+        # texts appended.
         # Search ranks on min(value_distance, key_distance), and embeddings is
         # RMT(version), so a row missing its key vector both loses that axis and
         # (on overwrite) replaces a prior real key vector with the default [].
         value_texts = [embed_text for _, embed_text, _, _ in state.pending]
         key_texts = [key_text for _, _, _, key_text in state.pending if key_text]
-        retired_texts = [text for _, text in retired]
         clock.mark("prepare")
-        batch_vectors = await embedder.embed_many(
-            await fit_inputs(
-                embedder, value_texts + key_texts + entity_texts + retired_texts, path="memory"
-            )
-        )
+        batch_vectors = await _embed_by_store(input, state, embedder, entity_texts, retired)
         clock.mark("embed")
         value_vectors = [list(v) for v in batch_vectors[: len(value_texts)]]
         _n_vk = len(value_texts) + len(key_texts)

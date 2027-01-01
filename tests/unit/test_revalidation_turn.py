@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -19,7 +20,7 @@ import pytest
 
 from server.clients import upstream_draw
 from server.core import ch, upstream_budget
-from server.knowledge.app import revalidation, source_draw, source_sync
+from server.knowledge.app import revalidation, source_covering, source_draw, source_sync
 from server.knowledge.app.revalidation import (
     RevalidateResult,
     RevalidationCopy,
@@ -116,11 +117,10 @@ def test_a_turn_ends_with_the_pass_in_its_draw_scope_and_retires_nothing(
     # The turn's budget: its class, credential and upstream.
     assert scope is not None and scope.cls == "sync"
     assert (scope.credential_id, scope.upstream) == source_draw.key_parts(world.sources[0])
-    # The turn's tag, its op and turn id, with the pass's word after them.
+    # The turn's tag, its op, turn id and call tag, with the pass's word after them.
     [tag] = pages.tags
-    assert re.match(
-        r"^worker\.knowledge_source_sync\.turn st_[0-9a-f]{32} knowledge\.revalidation$", tag
-    )
+    turn = r"^worker\.knowledge_source_sync\.turn st_[0-9a-f]{32} [0-9a-f]{32}"
+    assert re.match(turn + r" knowledge\.revalidation$", tag)
     # The changed record is a new version of the first copy; every copy stays.
     assert world.upserts == 4 and sorted(world.docs) == copies
     assert "A reply edited." in world.docs[copies[0]]["input"].content
@@ -134,6 +134,9 @@ def test_a_turn_ends_with_the_pass_in_its_draw_scope_and_retires_nothing(
         "skipped": 0,
         "gone": 0,
         "moved": 0,
+        "retired": 0,
+        "relocated": 0,
+        "held": 0,
     }
     assert entry["previous_rotation_ended_at"] == NOW.isoformat(timespec="seconds")
 
@@ -148,6 +151,34 @@ def test_a_budget_store_outage_during_the_pass_leaves_the_turn_ok(
     assert detail["status"] == "ok"
     assert detail[revalidation.STATE_KEY]["last"]["pass"] == "partial"
     assert world.upserts == 3  # the turn's own writes; the pass wrote none
+
+
+def test_the_tenant_question_has_the_turns_deadline(
+    world: _Store, pages: _PageChanges, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The question waits for the budget until the deadline of the turn's own draws, not
+    only until the pass stops starting work."""
+    opened: list[upstream_draw.DrawScope] = []
+    asked: list[upstream_draw.DrawScope | None] = []
+    sync_scope = source_draw.sync_scope
+
+    @contextmanager
+    def recorded(src: KnowledgeSource, **kw: Any) -> Iterator[upstream_draw.DrawScope]:
+        with sync_scope(src, **kw) as scope:
+            opened.append(scope)
+            yield scope
+
+    async def shared_tenant(src: KnowledgeSource, *, deadline: float) -> str:
+        asked.append(upstream_draw.current())
+        return ""
+
+    monkeypatch.setattr(source_draw, "sync_scope", recorded)
+    monkeypatch.setattr(source_covering, "shared_tenant", shared_tenant)
+    _run()
+    turn, revalidation_pass, question = opened
+    assert asked == [question] and pages.scopes == [revalidation_pass]
+    assert question is not turn and turn.deadline is not None
+    assert question.deadline == turn.deadline
 
 
 def test_a_turn_that_failed_runs_no_pass(world: _Store, pages: _PageChanges) -> None:

@@ -4,6 +4,7 @@ refreshes when the version moves or the TTL runs out. CH-free."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 
 import pytest
@@ -36,6 +37,7 @@ def env(monkeypatch):
     monkeypatch.setattr(bl.settings, "blacklist_cache_ttl_seconds", 300)
     monkeypatch.setattr(bl, "_dirty", True)
     monkeypatch.setattr(bl, "_cache", {})
+    monkeypatch.setattr(bl, "_read_again_at", 0.0)
     return ch, clock
 
 
@@ -71,6 +73,47 @@ async def test_the_ttl_refreshes_even_when_the_version_holds(env) -> None:
     assert ch.row_reads == 2
 
 
+async def test_a_write_to_a_swept_key_reads_the_watermark_inside_the_interval(env) -> None:
+    """Fails when the throttle holds for a write that read a sweep's tombstone: a pattern
+    another replica just added would not refuse it. One read answers one request."""
+    ch, clock = env
+    await bl.find_match(org="o", namespace="ns", value="v")
+    ch.version = 2
+    await _writes(1, clock, 0.1)
+    assert ch.row_reads == 1  # inside the interval, an ordinary write reads nothing
+    bl.read_again()
+    await _writes(1, clock, 0.1)
+    assert ch.row_reads == 2
+    reads = ch.version_reads
+    await _writes(5, clock, 0.1)
+    assert ch.version_reads == reads
+
+
+@pytest.mark.parametrize("step", [2.5, 301.0], ids=["a_check", "a_whole_load"])
+async def test_a_check_already_reading_does_not_take_back_a_reread(env, step: float) -> None:
+    """Fails when a check, or a whole load, that read the watermark before a pattern was
+    added ends after a write asked for a new read, and restarts the interval over that
+    request."""
+    ch, clock = env
+    await bl.find_match(org="o", namespace="ns", value="v")
+    read = ch.query_one
+
+    async def bumped_after(sql, params=None):
+        seen = await read(sql, params)
+        ch.query_one = read
+        ch.version = 2
+        clock["t"] += 0.1
+        bl.read_again()
+        clock["t"] += 0.1
+        return seen
+
+    ch.query_one = bumped_after
+    await _writes(1, clock, step)
+    assert bl._cached_version == (1, 1)
+    await _writes(1, clock, 0.1)
+    assert bl._cached_version == (1, 2)
+
+
 async def test_refusals_are_coalesced_into_one_write_per_pattern_per_interval(env) -> None:
     ch, clock = env
     executed: list[dict] = []
@@ -84,6 +127,7 @@ async def test_refusals_are_coalesced_into_one_write_per_pattern_per_interval(en
     for _ in range(100):  # a client retrying a refused write
         clock["t"] += 0.1
         await bl.note_hit("00000000-0000-0000-0000-000000000001")
+    await asyncio.gather(*bl._hit_writes)  # the writes run after the refusals answered
     # 10 s of refusals, a 30 s interval: the first one writes, the rest wait
     assert [{k: p[k] for k in ("pid", "n")} for p in executed] == [
         {"pid": "00000000-0000-0000-0000-000000000001", "n": 1}
@@ -91,6 +135,7 @@ async def test_refusals_are_coalesced_into_one_write_per_pattern_per_interval(en
     assert isinstance(executed[0]["at"], datetime)  # bound: a replicated table refuses now()
     clock["t"] += 30.0
     await bl.note_hit("00000000-0000-0000-0000-000000000001")
+    await asyncio.gather(*bl._hit_writes)
     assert executed[-1]["n"] == 100  # every refusal counted, in one mutation
     await bl.note_hit("00000000-0000-0000-0000-000000000001")
     assert await bl.flush_hits() == 1 and executed[-1]["n"] == 1
@@ -102,8 +147,6 @@ async def test_a_refresh_that_read_earlier_never_replaces_one_that_read_later(
 ) -> None:
     """Two refreshes overlap: the one that started first and finishes last leaves the
     later one's cache in place."""
-    import asyncio
-
     reads = iter([(1, 1), (2, 2)])
     slow = asyncio.Event()
 
@@ -134,8 +177,6 @@ async def test_a_refresh_that_started_before_an_invalidation_leaves_the_cache_di
     """A pattern added while a refresh reads: that read predates it, so the cache it
     installs (a cold one keeps the patterns it read) stays dirty, and the next check
     reads again."""
-    import asyncio
-
     reading = asyncio.Event()
     row = {
         "pattern_id": "p1",

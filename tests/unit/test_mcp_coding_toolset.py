@@ -169,6 +169,7 @@ def test_coding_roster_is_the_six_memory_verbs_plus_the_code_tools():
         "assistant",
         "all",
         "context",
+        "recall",
     )
     assert CURATED_TOOLSETS == {"core", "coding", "atomic", "tasks", "tracker", "context"}
 
@@ -322,12 +323,13 @@ def test_activation_triggers_are_one_list_on_both_tiers():
         "Do NOT call for general knowledge",
     ):
         assert must in coding_s["description"], must
-    # The same schema less the date window, the every-tag and excluded-tag filters, the
-    # section options, the live deadline, the reply shaping, the linked items and the facet
-    # options, which the coding listing does not list.
+    # The same schema less the date window, the entity type, the every-tag and excluded-tag
+    # filters, the section options, the live deadline, the reply shaping, the linked items
+    # and the facet options, which the coding listing does not list.
     unlisted = (
         "since",
         "until",
+        "entity_type",
         "tags_every",
         "exclude_tags",
         "sections",
@@ -849,18 +851,18 @@ def test_a_tool_the_plugin_listing_leaves_out_stays_callable(monkeypatch, mode: 
 
 
 def test_the_codex_connection_lists_decision_record(monkeypatch) -> None:
-    """The Codex plugin's entry names `?toolset=coding` and no schema profile, so it lists
-    the whole `coding` roster: the decision record is listed, and the duplicate check,
-    which only the `tracker` roster lists, runs through `loom_op`."""
+    """The Codex plugin lists decision recording and runs the tracker duplicate
+    check through `loom_op`."""
     from server.core.paths import REPO_ROOT
 
     entry = json.loads((REPO_ROOT / "integrations/codex-plugin/.mcp.json").read_text())
     parts = urlsplit(entry["mcpServers"]["loom"]["url"])
-    assert parse_qs(parts.query) == {"toolset": ["coding"]}
+    assert parse_qs(parts.query) == {"toolset": ["coding"], "schema_profile": ["plugin"]}
     post, seen = _stubbed_mcp(
         monkeypatch, f"{parts.path}?{parts.query}", {"tracker.duplicate_check"}
     )
     listed = _names(post("tools/list", {})["tools"])
+    assert listed.isdisjoint(PLUGIN_UNLISTED)
     assert "loom_decision_record" in listed
     assert "loom_tracker_duplicate_check" not in listed
     # A tracker call names its index, as the plugin's hook does: no default fills it.
@@ -1036,7 +1038,7 @@ def test_the_primers_drop_the_collections_clause_when_search_does_not_span_them(
 
 def test_memory_scoped_primers_set_the_task_pack_order() -> None:
     """The primer owns session order, and both discovery surfaces describe the task pack."""
-    from scripts.codegen.page_summary import first_sentence  # the docs generator, kept lazy
+    from server.core.sentence_cut import first_sentence
 
     coding = mcp_primer._coding_instructions("coding", {"namespace": "project"})
     assert "First step of each task: call `loom_context_pack` with the task as `query`" in coding

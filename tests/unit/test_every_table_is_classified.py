@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 
+from scripts.codegen import content_schema
 from server.erasure.store import census as erasure_census
 from tests.unit.schema_ddl import SCHEMA, columns, tables
 
@@ -93,13 +94,13 @@ def test_the_review_moved_the_named_tables_into_the_census() -> None:
         "loom.context_blobs",
         "loom.memory_exposures",
         "loom.events",
+        "loom.search_trace_log",
         "loom.code_search_trace",
         # The user's supporter rows, and any candidate the erasure leaves unsupported.
         "loom.learnings_queue",
         "loom.learnings_supporters",
     ):
         assert t in user, t
-    assert "loom.search_trace_log" not in user  # no user axis
     # namespace_snapshots stays out: it holds counts and a namespace name, never the payload
     assert "loom.namespace_snapshots" in erasure_census.NO_MEMORY_CONTENT
     # embedding_cache is deleted at both scopes but not counted: traffic refills it
@@ -144,11 +145,14 @@ def _person_id_failures(
 
 
 def _speaker_steps() -> dict[str, str]:
-    return {s.table: s.speaker_step for s in erasure_census._CENSUS if s.speaker_step}
+    rows = (*erasure_census._CENSUS, *erasure_census.CONTENT_SHARD_SUBSTRATES)
+    return {s.table: s.speaker_step for s in rows if s.speaker_step}
 
 
 def test_every_table_with_a_person_identifier_is_classified() -> None:
     schema = {f"loom.{t}": columns(t) for t in tables()}
+    # A content shard's tables (schemas/content_schema.sql), named as the census names them.
+    schema |= {f"content.{n}": list(t.columns) for n, t in content_schema.tables().items()}
     assert not set(erasure_census.PERSON_ID_TABLES) - set(schema)
     assert _person_id_failures(schema, erasure_census.PERSON_ID_TABLES, _speaker_steps()) == []
     # A person erasure reaches the code tables an upstream author's login names.

@@ -61,8 +61,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     from server.knowledge.store import blobs
     from server.knowledge.store import vector_copy as copy_repo
 
-    async def _no_index(spec: object, org: str) -> frozenset[str]:
-        return frozenset()
+    async def _no_index(spec: object, org: str) -> dict[str, str]:
+        return {}
 
     async def _no_copy_rows(*args: object, **kwargs: object) -> None:
         return None
@@ -81,7 +81,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     monkeypatch.setattr(blobs, "put", s.put)
     monkeypatch.setattr(blobs, "delete", s.delete)
     # A chunk insert asks which namespaces have a vector index: none here.
-    monkeypatch.setattr(index_state, "indexed_namespaces", _no_index)
+    monkeypatch.setattr(index_state, "copy_tables", _no_index)
     # A write reads the stored vectors it can reuse: none here.
     monkeypatch.setattr(copy_repo, "vectors_by_input", _no_stored)
     # A chunk insert writes its copy rows first, each in the cluster of its namespace's
@@ -311,13 +311,15 @@ def test_delete_and_bulk_delete_supersede_without_touching_the_originals(
 
 
 def test_bad_base64_is_a_validation_error(store) -> None:
+    """Refused where the write first reads the bytes it sends (`_fresh_original`), before
+    it decides anything over its address."""
     from server.core.errors import ValidationError
 
     bad = KnowledgeAddInput(
         org="o", namespace="n", source_uri="doc-a", content="x", original_bytes_b64="not base64!"
     )
-    with pytest.raises(ValidationError):
-        asyncio.run(kh._resolve_blob(bad, None, uploader="-", fresh=kh._fresh_original(bad)))
+    with pytest.raises(ValidationError, match="original_bytes_b64 is not valid base64"):
+        kh._fresh_original(bad)
 
 
 def test_an_end_user_s_upload_is_recorded_before_its_bytes() -> None:

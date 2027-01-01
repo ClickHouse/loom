@@ -161,7 +161,7 @@ def test_initialize_instructions_gate_profile_on_auth(monkeypatch: pytest.Monkey
     def _rules(toolset: Any, defaults: Any) -> str:
         return "PRIMER"
 
-    async def _profile(auth: Any, defaults: Any) -> str:
+    async def _profile(auth: Any, defaults: Any, **_naming: Any) -> str:
         seen.append(auth)
         return "\n\nPROFILE"
 
@@ -194,6 +194,7 @@ def test_initialize_result_carries_instructions(monkeypatch: pytest.MonkeyPatch)
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         return "SESSION-START-PRIMER"
 
@@ -207,7 +208,7 @@ def test_initialize_result_carries_instructions(monkeypatch: pytest.MonkeyPatch)
     result = resp["result"]
     assert result["instructions"] == "SESSION-START-PRIMER"
     # The handshake contract is otherwise unchanged.
-    assert result["protocolVersion"] == mcp_config.MCP_PROTOCOL_VERSION
+    assert result["protocolVersion"] == mcp_config.served_legacy_versions()[0]
     assert "tools" in result["capabilities"]
 
 
@@ -257,6 +258,7 @@ def test_initialize_survives_instructions_failure(monkeypatch: pytest.MonkeyPatc
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         raise RuntimeError("CH down")
 
@@ -284,6 +286,7 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         return "PRIMER-WITH-PROFILE"
 
@@ -337,6 +340,7 @@ def test_initialize_survives_ledger_failure(monkeypatch: pytest.MonkeyPatch) -> 
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         return "PRIMER"
 
@@ -447,6 +451,7 @@ def _mcp_client(monkeypatch: pytest.MonkeyPatch):
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         return ""
 

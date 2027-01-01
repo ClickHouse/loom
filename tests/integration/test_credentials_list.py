@@ -28,9 +28,11 @@ import pytest
 import pytest_asyncio
 from cryptography.fernet import Fernet
 
+from server.core import instances
 from server.identity.domain.credentials import Cursor, credential_id, encode_cursor
 from tests.integration import _in_process
 from tests.integration._resources import unique_org
+from tests.unit._fleet import lowest_live
 
 PLAIN = "plain-credential-canary"
 PURPOSE = "knowledge_sources.credential"
@@ -46,8 +48,9 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 
     import httpx
 
-    from server.auth import account_lifecycle, machines, revocation
+    from server.auth import account_lifecycle, revocation
     from server.auth.context import set_current_auth
+    from server.identity.app.admin_account_routes import org_router
     from server.identity.app.admin_account_routes import router as admin_routes
     from server.knowledge.app.connected_accounts import stop_subjects
     from server.settings import settings
@@ -59,10 +62,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
 
     async def stop_without_provider(subjects: list[str], **kw: Any) -> None:
         # A revocation stops its subject's accounts here; no provider is called from a test.
@@ -74,6 +74,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
         app = HTTPApplication()
         http_transport.attach(app)
         app.include_router(admin_routes)
+        app.include_router(org_router)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             yield client
@@ -84,6 +85,16 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 async def _post(client: Any, bearer: str, body: dict[str, Any]) -> Any:
     return await client.post(
         "/v1/credentials.list",
+        json=body,
+        headers={"Authorization": f"Bearer {bearer}"},
+        timeout=60.0,
+    )
+
+
+async def _deployment_page(client: Any, bearer: str, body: dict[str, Any]) -> Any:
+    """A page of the deployment's list, which `/v1/admin/credentials.list` alone answers."""
+    return await client.post(
+        "/v1/admin/credentials.list",
         json=body,
         headers={"Authorization": f"Bearer {bearer}"},
         timeout=60.0,
@@ -285,11 +296,12 @@ async def test_another_org_the_deployment_and_a_role_below_admin_are_refused(
     assert r.status_code == 422, r.text[:300]
 
 
-async def test_a_platform_admin_lists_another_org_and_the_deployment(
+async def test_a_platform_admin_lists_the_deployment_on_the_admin_route(
     served: Any, mint_test_token: Any, ch_client: Any
 ) -> None:
-    """Fails when the deployment list misses an org's row, the signing key in force or the
-    analysis service's secret, or lists a retired key, which no rotation would take off."""
+    """Fails when the deployment list misses the signing key in force or the analysis
+    service's secret, lists a retired key, which no rotation would take off, or lists any
+    org's row; or when the op answers a platform admin's call."""
     org, ns, tag = unique_org("cred-platform"), "support", uuid.uuid4().hex[:8]
     await _source(org, ns, "chat")
     platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
@@ -320,17 +332,19 @@ async def test_a_platform_admin_lists_another_org_and_the_deployment(
         column_names=["id", "sealed", "version"],
     )
     try:
-        mine = await _listed(served, platform, {"org": org})
-        assert _sources_of(mine) == [(ns, "chat")]
+        # platform_admin reaches no tenant: the op refuses the call in either scope.
+        for body in ({"org": org}, {"scope": "deployment"}):
+            r = await _post(served, platform, body)
+            assert r.status_code == 403, (body, r.text[:300])
 
-        # The deployment list walks the deployment's values (the signing keys first, the
-        # analysis secret after every org's sealed sources) and every org's rows.
+        # The deployment list walks the deployment's own values alone: the signing keys
+        # first, the analysis secret after them.
         seen: list[dict[str, Any]] = []
         cursor = None
         while True:
-            page = await _listed(
-                served, platform, {"scope": "deployment", "limit": 500, "cursor": cursor}
-            )
+            r = await _deployment_page(served, platform, {"limit": 500, "cursor": cursor})
+            assert r.status_code == 200, r.text[:500]
+            page = r.json()
             seen += page["credentials"]
             cursor = page["next_cursor"]
             if cursor is None or any(c["credential_id"] == ids[str(analysis)] for c in seen):
@@ -341,7 +355,7 @@ async def test_a_platform_admin_lists_another_org_and_the_deployment(
                 f"DELETE FROM {table} WHERE toString({key}) = {{v:String}}",
                 parameters={"v": value},
             )
-    assert [(c["org"], c["namespace"]) for c in seen if c["org"] == org] == [(org, ns)]
+    assert {c["owner_scope"] for c in seen} == {"deployment"}
     by_id = {c["credential_id"]: c for c in seen}
     key, secret = by_id[ids[live]], by_id[ids[str(analysis)]]
     assert (key["kind"], key["owner_scope"], key["org"]) == ("signing_key", "deployment", "")
@@ -371,7 +385,7 @@ async def test_a_platform_admin_lists_the_audit_key_by_age_and_never_its_private
     seen: list[dict[str, Any]] = []
     cursor = None
     while True:
-        r = await _post(served, platform, {"scope": "deployment", "limit": 500, "cursor": cursor})
+        r = await _deployment_page(served, platform, {"limit": 500, "cursor": cursor})
         assert r.status_code == 200, r.text[:500]
         assert "PRIVATE KEY" not in r.text
         assert not [s for s in sealed if str(s["sealed_private"])[:12] in r.text]
@@ -385,7 +399,7 @@ async def test_a_platform_admin_lists_the_audit_key_by_age_and_never_its_private
         assert (row["org"], row["owner_scope"], row["held_by"]) == ("", "deployment", "loom")
         assert row["age_days"] is not None and row["age_days"] >= 0 and row["sealed_at"]
     # Only the deployment's list holds it, never an org's.
-    org_list = await _listed(served, platform, {"org": org})
+    org_list = await _listed(served, _org_admin(mint_test_token, org), {"org": org})
     assert not [c for c in org_list["credentials"] if c["kind"] == "audit_key"]
 
 
@@ -454,7 +468,8 @@ def _connection_id() -> str:
 
 
 def _sealed_back(purpose: str, plain: str, *, days: int) -> str:
-    """`plain` sealed under the root in force, its token dated `days` back."""
+    """`plain` sealed under the token signing secret, which no root opens, its token dated
+    `days` back: its head dates it all the same."""
     from server.core import secrets_at_rest
     from server.settings import settings
 
@@ -979,8 +994,6 @@ async def test_changes_outside_the_view_leave_its_answer_as_it_was(
     assert ("source", "plans") not in mine
     # R's admin sees the sync it may see: K3's verification through R's source.
     assert mine[("connected_account", w.Q)]["verified_at"] is not None
-    platform = _cut(await _listed(served, _platform(mint_test_token, w.org), {"org": w.org}))
-    assert ("source", "plans") not in platform
 
     # Q's source in N goes: K3 stays, with no use the org admin sees; once Q is revoked,
     # it leaves every list.
@@ -998,11 +1011,7 @@ async def test_changes_outside_the_view_leave_its_answer_as_it_was(
     await _admin_call(
         served, mint_test_token, w.org, "revoke_subject", {"org": w.org, "subject": w.Q}
     )
-    for bearer, body in (
-        (admin, {}),
-        (r_admin, {}),
-        (_platform(mint_test_token, w.org), {"org": w.org}),
-    ):
+    for bearer, body in ((admin, {}), (r_admin, {})):
         assert ("connected_account", w.Q) not in _cut(await _listed(served, bearer, body))
 
 
@@ -1014,9 +1023,8 @@ async def test_each_reader_gets_its_own_cut_of_the_restricted_fixture(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when R's admin is listed a use in N, a bot key or an unused account; when its
-    holder call answers another row; when the platform admin's bot key lacks a role the
-    bot registry lists; when a grant on R does not admit R's rows; or when an untold view
-    lists a use or a scope."""
+    holder call answers another row; when a platform admin's op call is answered; when a
+    grant on R does not admit R's rows; or when an untold view lists a use or a scope."""
     from server.auth import org_view
 
     w = await _restricted(served, mint_test_token, ch_client, "cred-readers", stored=stored)
@@ -1043,14 +1051,9 @@ async def test_each_reader_gets_its_own_cut_of_the_restricted_fixture(
         [one] = (await _listed(served, r_admin, {"holders": [holder]}))["credentials"]
         assert one == cut[key]
 
-    # The platform admin: the org admin's cut, but every role of the bot key.
-    platform = _platform(mint_test_token, w.org)
-    seen = _cut(await _listed(served, platform, {"org": w.org}))
-    assert sorted(_uses(seen[("bot_key", w.bot)])) == [
-        (w.N, w.bot, "viewer"),
-        (w.R, w.bot, "writer"),
-    ]
-    assert ("source", "plans") not in seen and ("delegation", w.RAY) not in seen
+    # A platform admin lists no org's credentials: the op refuses it.
+    r = await _post(served, _platform(mint_test_token, w.org), {"org": w.org})
+    assert r.status_code == 403, r.text[:300]
 
     # An org admin with a direct grant on R reaches R's rows.
     reach = mint_test_token(
@@ -1137,7 +1140,6 @@ async def test_each_removal_takes_its_row_out_of_every_list(
         "org admin": (_org_admin(mint_test_token, org), {}),
         "namespace admin": (ns_admin, {}),
         "repository admin": (repo_admin, {}),
-        "platform admin": (_platform(mint_test_token, org), {"org": org}),
     }
     gone = {
         ("source", "chat"),

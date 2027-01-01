@@ -31,7 +31,6 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -46,7 +45,7 @@ from server.auth import delegation, grant_claims, local_orgs, tenancy
 from server.auth.jwt import AuthInfo
 from server.code.app import coverage_watch, repo_admin, search_fanout
 from server.code.app.index import maintainers
-from server.core import instances, org_names, scan_slots, tenant_slots
+from server.core import absorbs_here, instances, org_names, scan_slots, tenant_slots
 from server.core.errors import (
     AuthInsufficientError,
     GrantBusyError,
@@ -59,7 +58,7 @@ from server.core.errors import (
     WrongCellError,
     register_exception_handler,
 )
-from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_scope
+from server.core.listed_names import LISTED_BYTES, NAME_NOT_SHOWN, quoted_name, quoted_scope
 from server.erasure.app import speaker_preview, speaker_saga
 from server.identity.api.models_collections import CollectionCreateInput, CollectionMoveInput
 from server.identity.api.models_org import OrgUpdateInput
@@ -420,7 +419,7 @@ def test_the_registration_refusal_names_the_scope_through_the_rule(name_id: str)
     writes the scope or the caller another way than the rule does."""
     name = _NAMES[name_id]
     with acting_as(ALICE):
-        message = str(asyncio.run(registration.not_admin_error(ORG, name, name)))
+        message = str(registration.not_admin_error(ORG, name, name))
     written = f"{quoted_name(name)} is not an admin of {quoted_scope(ORG, name)}; cannot update"
     _names_it(message, written, name)
 
@@ -490,7 +489,7 @@ def test_the_fan_out_refusal_lists_namespaces_up_to_the_bound() -> None:
     bound on listed names: two plain names of 1,020 letters are 2,046 bytes as listed."""
     refused = ["x" * 1_020, "y" * 1_020]
     listed = ", ".join(f"'{name}'" for name in refused)
-    assert len(listed) == 2_046
+    assert len(listed) == LISTED_BYTES
     message = _raised(search_fanout.authorize(ORG, ["n", *refused]))
     assert message == f"code.search: not authorized to read namespace(s) [{listed}] in org 'o'"
 
@@ -609,14 +608,16 @@ def test_the_session_delete_refusal_names_the_session_and_the_namespace_through_
     name = _NAMES[name_id]
 
     async def _two_writers(_org: str, pairs: list[tuple[str, str]], **_k: Any) -> Any:
-        return {pair: {"alice", "ben"} for pair in pairs}
+        return conversations.session_lexical.SessionWriters(
+            {pair: {"alice", "ben"} for pair in pairs}, {}
+        )
 
     async def _mine(*_a: Any, **_k: Any) -> tuple[str, ...]:
         return ("alice",)
 
     monkeypatch.setattr(conversations.session_lexical, "session_writers", _two_writers)
     monkeypatch.setattr(conversations, "my_writer_list", _mine)
-    message = _raised(conversations._authorize_session_delete(ORG, name, name, "alice"))
+    message = _raised(conversations._authorize_session_delete(ORG, name, name, "alice", "alice"))
     quoted = quoted_name(name)
     assert message == (
         f"part of session {quoted} was written by another writer or before Loom recorded "
@@ -729,7 +730,7 @@ def test_the_index_refusal_writes_the_subject_quoted(env: _Env, name_id: str) ->
     token = AuthInfo(
         subject=subject, org=ORG, namespaces=("n",), roles=(Role.VIEWER,), is_service_account=True
     )
-    body = access_refusal.refusal(token, ORG, "other", noted=False)
+    body = access_refusal.refusal(token, ORG, "other")
     assert body["error"].startswith(
         f"No access: {quoted_name(subject)} cannot read the index 'o/other'. "
     )
@@ -767,7 +768,7 @@ def test_the_index_refusal_names_a_token_without_a_subject_in_fixed_words() -> N
         subject="", org=ORG, namespaces=("n",), roles=(Role.VIEWER,), is_service_account=True
     )
     for auth in (None, nameless):
-        body = access_refusal.refusal(auth, ORG, "other", noted=False)
+        body = access_refusal.refusal(auth, ORG, "other")
         assert body["error"].startswith("No access: this token cannot read the index 'o/other'. ")
 
 
@@ -1012,13 +1013,12 @@ def _reads(message: str, expected: str, org: str) -> None:
 # lease.
 _ROW = {
     "version": 1,
+    "origin": "admin",
     "state": "active",
     "owner_claim_version": 1,
     "request_hash": "00",
     "suspended_at": None,
 }
-_SUSPENDED_AT = local_orgs._now()
-_DELETABLE_AT = local_orgs._iso(_SUSPENDED_AT + timedelta(days=1))
 _CLAIM = (b"", 5, 60)
 
 
@@ -1037,6 +1037,18 @@ _DIRECTORY: dict[str, tuple[dict[str, Any] | None, Callable[[str], Any], str]] =
         _ROW,
         lambda org: _created(org, "admin"),
         "org {org} exists: another request created it",
+    ),
+    "configured": (
+        {**_ROW, "origin": "config", "request_hash": ""},
+        lambda org: _created(org, "admin"),
+        "org {org} exists: the configuration names it; org.update reissue_owner_claim gives "
+        "it an owner claim",
+    ),
+    "backfilled": (
+        {**_ROW, "origin": "backfill", "request_hash": ""},
+        lambda org: _created(org, "admin"),
+        "org {org} exists: it was in use before it had a row; org.update "
+        "reissue_owner_claim gives it an owner claim",
     ),
     "in-use": (
         None,
@@ -1064,23 +1076,12 @@ _DIRECTORY: dict[str, tuple[dict[str, Any] | None, Callable[[str], Any], str]] =
         "org {org} is at claim version 1, so a reissue is claim version 2",
     ),
     "delete-of-no-row": (None, _deleted, "the org directory has no org {org}"),
-    "delete-of-an-active-org": (
-        _ROW,
-        _deleted,
-        "org {org} is active: suspend it with org.update before deleting it",
-    ),
-    "delete-inside-the-grace": (
-        {**_ROW, "state": "suspended", "suspended_at": _SUSPENDED_AT},
-        _deleted,
-        "org {org} was suspended less than its grace ago: delete it after "
-        f"{_DELETABLE_AT}, or now with immediate and a reason",
-    ),
     "close-of-no-row": (None, local_orgs.mark_deleted, "the org directory has no org {org}"),
     "close-of-an-active-org": (_ROW, local_orgs.mark_deleted, "org {org} is active, not deleting"),
     "claim-spent": (
         None,
         lambda org: local_orgs.claimed(org, 1, b""),
-        "org {org}'s owner claim is spent, expired or reissued",
+        "the owner claim of org {org} is spent, expired or reissued",
     ),
 }
 
@@ -1096,14 +1097,19 @@ def test_the_org_directory_names_the_org_through_the_rule(
     row, change, words = _DIRECTORY[text]
 
     @asynccontextmanager
-    async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
-        yield row
+    async def _changing(org: str) -> AsyncIterator[tuple[dict[str, Any] | None, list[Any]]]:
+        yield row, []
 
-    async def _in_use(org: str) -> bool:
+    async def _used(org: str) -> bool:
         return True
 
+    async def _unlanded(ch: Any, orgs: list[str]) -> dict[str, tuple[str, str]]:
+        return {}
+
     monkeypatch.setattr(local_orgs, "_changing", _changing)
-    monkeypatch.setattr(local_orgs, "in_use", _in_use)
+    monkeypatch.setattr(local_orgs, "_used", _used)
+    # no absorb begun here brings the org: a create reads the claims before the use
+    monkeypatch.setattr(absorbs_here, "unlanded", _unlanded)
     monkeypatch.setattr(instances, "every_live_replica_at", lambda migration: True)
     monkeypatch.setattr(org_names, "chosen_refusal", lambda *args, **kwargs: "")
     org = _NAMES[org_id]
@@ -1145,7 +1151,6 @@ _CELL = "cell-a"
 # its end.
 _PLACED = {**_ROW, "cell": _CELL, "reconciled_generation": 1, "mutation_generation": 1}
 _NO_ROWS = _RouterRows()
-_ROUTER_DELETABLE_AT = datetime.now(UTC) + timedelta(days=1)
 
 
 def _router_created(org: str) -> Any:
@@ -1166,7 +1171,16 @@ def _router_updated(org: str, version: int, **change: Any) -> Any:
 
 def _router_deleted(org: str) -> Any:
     return router_orgs.delete(
-        _CELL, "credential", name=org, actor="admin", grace_s=86_400, immediate=False, reason=""
+        _CELL,
+        "credential",
+        name=org,
+        actor="admin",
+        grace_s=86_400,
+        immediate=False,
+        reason="",
+        receipt_sha256=None,
+        due=False,
+        reissue=False,
     )
 
 
@@ -1208,17 +1222,7 @@ _ROUTER: dict[str, tuple[_RouterRows, Callable[[str], Any], str]] = {
         lambda org: _router_updated(org, 1, claim=_CLAIM),
         "org {org} is at claim version 1, so a reissue is claim version 2, not 5",
     ),
-    "delete-of-an-active-org": (
-        _RouterRows(_PLACED),
-        _router_deleted,
-        "org {org} is active: suspend it with org.update before deleting it",
-    ),
-    "delete-inside-the-grace": (
-        _RouterRows({**_PLACED, "state": "suspended"}, _ROUTER_DELETABLE_AT),
-        _router_deleted,
-        "org {org} was suspended less than its grace ago: delete it after "
-        f"{_ROUTER_DELETABLE_AT.isoformat()}, or now with immediate and a reason",
-    ),
+    "delete-of-no-row": (_NO_ROWS, _router_deleted, "the org directory has no org {org}"),
     "close-of-an-active-org": (
         _RouterRows(_PLACED),
         lambda org: router_orgs.deleted(_CELL, "credential", org),
@@ -1229,7 +1233,7 @@ _ROUTER: dict[str, tuple[_RouterRows, Callable[[str], Any], str]] = {
         lambda org: router_orgs.claimed(
             _CELL, "credential", name=org, claim_version=1, claim_hash=b""
         ),
-        "org {org}'s owner claim is spent, expired or reissued",
+        "the owner claim of org {org} is spent, expired or reissued",
     ),
     "not-placed": (
         _NO_ROWS,
@@ -1364,10 +1368,9 @@ def test_an_org_update_refusal_names_the_org_through_the_rule(
         return {"version": 3}
 
     monkeypatch.setattr(org_ops, "_admin", lambda **kwargs: "admin")
-    monkeypatch.setattr(org_ops, "current_caller", lambda: ("alice", org))
     monkeypatch.setattr(org_ops.org_admin_changes, "org_here", _row)
     change, words = _UPDATES[text]
-    with pytest.raises(LoomServerError) as refused:
+    with acting_as(principal(org=org)), pytest.raises(LoomServerError) as refused:
         asyncio.run(org_ops.handle_update(OrgUpdateInput(name=org, version=1, **change)))
     _reads(refused.value.message, words.format(org=quoted_name(org)), org)
 
@@ -1387,7 +1390,9 @@ def test_an_admin_route_names_the_org_it_refuses_through_the_rule(
     caller = AuthInfo(
         subject="alice", org=org, namespaces=("*",), roles=(), is_service_account=False
     )
-    message = _raised(admin_routes.admit_org(caller, org, "mint a token for"), HTTPException)
+    message = _raised(
+        admin_routes.admit_org(caller, org, "mint a token for", platform=False), HTTPException
+    )
     expected = (
         f"cannot mint a token for org {quoted_name(org)}: the subject this token acts for "
         "is refused there"

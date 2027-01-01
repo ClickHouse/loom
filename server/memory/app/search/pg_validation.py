@@ -22,17 +22,28 @@ from typing import TYPE_CHECKING, Any
 from server.core import pg, unconfirmed
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
-from server.memory.app.pg_admission import ProjectionBehindError, wait_confirmed, wait_searchable
+from server.memory.app.pg_admission import (
+    ProjectionBehindError,
+    wait_confirmed,
+    wait_kept,
+    wait_searchable,
+)
+from server.memory.app.search.knobs import fill_places
+from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.set_chunks import set_chunk_identities
-from server.memory.domain.context_block import without_held_values
+from server.memory.domain.context_block import is_named_match, without_held_values
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import hit_row, hit_row_key, is_replaced, is_shared_row
+from server.memory.domain.trust import attests
 from server.memory.store import pg_memory
 from server.observability import degradations, pg_pipeline
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.core.label_scope import LabelScope
+    from server.memory.api.models_search import _MemorySearchHit
     from server.memory.app.search.context import SearchContext
 
 
@@ -43,6 +54,7 @@ async def admit(
     owed: int = pg_memory.SEARCHED,
     *,
     parked: pg_memory.Parked | None = None,
+    deadline: float | None = None,
 ) -> bool:
     """Whether the rest of the read goes sequentially, which the barrier's one statement
     decides: a revision of these namespaces (all the org's when None) still owes ClickHouse
@@ -57,14 +69,87 @@ async def admit(
     namespaces owing one of `owed` (`pg_memory.Parked`): nothing waits for it, so the
     search reads without its rows and its answer names `memory.search: writes_parked` in
     `degraded`. A delivery waited for can park during the wait, which then ends without
-    it, so the namespaces waited for are probed again."""
+    it, so the namespaces waited for are probed again. A wait no request waits on, or one
+    of several waits that share one budget, passes its own `deadline` (monotonic) in place
+    of LOOM_PG_PROJECTION_WAIT_MS."""
     if not pg.enabled():
         return False
     listing = await unconfirmed.listing()
     seen = await pg_memory.barrier(org, namespaces, owed, parked=parked, marked=listing is not None)
     if seen.parked:
         note_parked()
-    return await admit_seen(org, namespaces, seen, listing, cap_s, owed, parked=parked)
+    return await admit_seen(
+        org, namespaces, seen, listing, cap_s, owed, parked=parked, deadline=deadline
+    )
+
+
+async def admit_readable(
+    org: str, namespaces: Sequence[str], *, owed: int, scope: LabelScope, deadline: float
+) -> None:
+    """`admit`'s wait over the revisions of `namespaces` whose journal rows `scope` admits
+    alone, for a read that reports on what its caller reads of names holding rows it may not
+    read (`namespace.rollback`): an owed delivery of a revision it leaves out is not waited
+    for, and on self-managed replicas only the delivery markers of the revisions it keeps,
+    those their publication leaves included, are confirmed (`wait_kept`). A revision whose
+    journal row is not found is kept. The wait runs until `deadline` (monotonic), moved on
+    by the time the read that finds them takes (`pg_memory.unpublished`), so that read is
+    not taken from it, and fails closed: 503 PROJECTION_BEHIND past it while one it keeps is
+    owed or unconfirmed, and when the read finds more than `pg_memory.UNPUBLISHED_MAX`.
+    That read's condition passes over every revision of `namespaces`, so its caller runs
+    this as private work."""
+    if not pg.enabled() or not namespaces:
+        return
+    started = time.monotonic()
+    listing = await unconfirmed.listing()
+    confirming = listing if listing is not None and not listing.shared else None
+    found = await pg_memory.unpublished(
+        org, namespaces, owed, marked=confirming is not None, scope=scope
+    )
+    if found is None:
+        raise ProjectionBehindError(
+            "Too many earlier writes are still being published. Try again shortly."
+        )
+    deadline += time.monotonic() - started
+    owing: dict[str, list[int]] = {}
+    for u in found:
+        if not u.marker:
+            owing.setdefault(u.namespace, []).append(u.seq)
+    for namespace, seqs in sorted(owing.items()):
+        await wait_searchable(org, namespace, max(seqs), deadline=deadline, owed=owed, seqs=seqs)
+    if confirming is not None and found:
+        ids: dict[str, set[int]] = {}
+        for u in found:
+            if u.marker:
+                ids.setdefault(u.namespace, set()).add(u.marker)
+        kept = unconfirmed.Kept(
+            {namespace: frozenset(marks) for namespace, marks in ids.items()},
+            {namespace: frozenset(seqs) for namespace, seqs in owing.items()},
+        )
+        await wait_kept(org, kept, confirming, deadline=deadline)
+
+
+async def admit_review_rows(
+    org: str, namespaces: Sequence[str], *, check_markers: bool = False
+) -> bool:
+    """Wait for committed memory rows and return whether the read needs sequential reads,
+    refusing while a delivery owing one is parked: for a read whose answer turns on a row
+    ClickHouse lacks. A missing proposal or duplicate could otherwise look like an empty
+    queue, and a writer's row that took a removal could leave a past-time record query's
+    history start counting a record the reader may not read.
+    """
+    listing = await unconfirmed.listing()
+    owed = pg_memory.MEMORY_ROW
+    # A release makes a parked row due again. Check both states in the same snapshot.
+    seen = await pg_memory.barrier(
+        org, namespaces, owed, parked="history", marked=check_markers or listing is not None
+    )
+    if seen.parked:
+        raise ProjectionBehindError(
+            "A memory delivery is parked. Ask an operator to restore publication before retrying."
+        )
+    return await admit_seen(
+        org, namespaces, seen, listing, None, owed, require_published_history=True
+    )
 
 
 async def admit_seen(
@@ -77,20 +162,23 @@ async def admit_seen(
     *,
     parked: pg_memory.Parked | None = None,
     require_published_history: bool = False,
+    deadline: float | None = None,
 ) -> bool:
     """The wait `admit` describes, for what a statement of the barrier's kind saw (`seen`,
     read under `listing`), and whether the rest of the read goes sequentially. The search
     overlay's gap read (`server.memory.app.search.overlay`) waits here too, for the
     namespaces past its cap that hold an owed delivery, and confirms the markers of
     `namespaces`, those it does not overlay, up to `seen.marked`.
-    The proposal queue requires every delivery through that generation, including
-    any that parked while the wait ran."""
+    With `require_published_history`, which `admit_review_rows` passes, every delivery
+    through that generation must be published, including any that parked while the wait
+    ran. `deadline`, as `admit` takes it."""
     confirming = listing if listing is not None and not listing.shared else None
     if not seen.behind and not (confirming and seen.marked):
         return bool(seen.marked)
     started = time.monotonic()
-    wait_s = settings.pg_projection_wait_ms / 1000
-    deadline = started + (wait_s if cap_s is None else min(wait_s, cap_s))
+    if deadline is None:
+        wait_s = settings.pg_projection_wait_ms / 1000
+        deadline = started + (wait_s if cap_s is None else min(wait_s, cap_s))
     failure = "deadline"
     try:
         for namespace, through in sorted(seen.behind.items()):
@@ -102,7 +190,7 @@ async def admit_seen(
             ):
                 failure = "unpublished"
                 raise ProjectionBehindError(
-                    "A memory delivery has not reached the proposal queue yet."
+                    "A memory delivery has not reached ClickHouse yet. Try again shortly."
                 )
         if confirming is not None:
             await wait_confirmed(
@@ -131,10 +219,19 @@ def _ms_since(started: float) -> float:
 
 # The wait's name in a report's `skipped` lines and, for audit and validate, coverage.
 PROJECTION = "projection"
-# True inside a report's `published_reads`: a report nested in it waits no second time.
-_published: ContextVar[bool] = ContextVar("pg_published_reads", default=False)
+# A nested report may also read a shadow the enclosing report did not wait for.
+# A covered org with no set of names means its caller found Postgres down.
+_published: ContextVar[tuple[str, frozenset[str] | None] | None] = ContextVar(
+    "pg_published_reads", default=None
+)
 
 
+# What `published_reads` raises when its wait fails and it was given no `skip`.
+UNPUBLISHED_ERRORS = (
+    ProjectionBehindError,
+    pg.PostgresUnavailableError,
+    pg.PgPoolBusyError,
+)
 _UNPUBLISHED = {
     ProjectionBehindError.code: "ClickHouse has not yet published every write the "
     "namespace committed; the report reads what it holds",
@@ -158,21 +255,29 @@ async def published_reads(
     waited for) and read sequentially when the barrier says so (a delivery owed or an
     unconfirmed marker). Past the wait, with Postgres down or with this process's
     pool full, the call fails with that 503, or, given `skip`, reads what ClickHouse holds
-    and reports why through `skip`. A report run inside another's reads (tune's audit)
-    waits no second time, and neither does one whose caller already found Postgres down
-    (`down`, said by that caller). On ClickHouse, the reads as they are."""
-    if _published.get():
-        yield
-        return
+    and reports why through `skip`. A nested read waits only for additional
+    namespaces. A caller that found Postgres down can suppress the wait with
+    `down`. On ClickHouse, the reads as they are."""
+    covered = _published.get()
+    prior: frozenset[str] = frozenset()
+    if covered is not None and covered[0] == org:
+        if covered[1] is None:
+            yield
+            return
+        prior = covered[1]
+        namespaces = [name for name in namespaces if name not in prior]
+        if not namespaces:
+            yield
+            return
     sequential = True
     if not down:
         try:
             sequential = await admit(org, namespaces)
-        except (ProjectionBehindError, pg.PostgresUnavailableError, pg.PgPoolBusyError) as e:
+        except UNPUBLISHED_ERRORS as e:
             if skip is None:
                 raise
             skip(f"{e.code}: {_UNPUBLISHED[e.code]}")
-    token = _published.set(True)
+    token = _published.set((org, None if down else prior.union(namespaces)))
     try:
         with sequential_reads() if sequential else nullcontext():
             yield
@@ -198,13 +303,77 @@ def doc_version(h: Any) -> int:
     return int(h.version or h._row_version)
 
 
+def _digest_diverges(head_digest: str, served_digest: str) -> bool:
+    """Whether the head holds a different body than the one this hit served."""
+    return is_content_hash(served_digest) and head_digest != served_digest
+
+
+def head_current(hit: _MemorySearchHit, head: dict[str, Any]) -> bool:
+    """A vector rewrite advances the search copy without changing its memory.
+    For a matching body, check what the copy says about the head. Repeated
+    rewrites can advance the copy by more than one version."""
+    version = int(head.get("version") or 0)
+    if version < hit._reviewed_version:
+        return False
+    stored = doc_version(hit)
+    if version == stored:
+        return True
+    # A promotion or edit can keep the same body and change its type.
+    # An unshared copy must also have the same effective source.
+    shared = is_shared_row(hit)
+    kind, status, source, verified = hit._row_fact or (
+        hit.memory_type,
+        hit.status,
+        hit.source_class,
+        hit.verified,
+    )
+    if kind != head.get("memory_type", kind):
+        return False
+    if not shared and fenced_class(source) != fenced_class(str(head.get("source_class", source))):
+        return False
+    if version > stored:
+        return True
+    if not version or hit._row_tags is None:
+        return False
+    if shared:
+        # A promoted copy has its own lifecycle and carries no tags.
+        return not hit._row_tags
+    return (
+        "tags" in head
+        and set(hit._row_tags) == set(head["tags"])
+        and status == head.get("status")
+        and verified
+        == attests(
+            head.get("verified_by"),
+            hash_text(head.get("verified_sha256")),
+            hash_text(head.get("content_sha256")),
+        )
+    )
+
+
+def head_holds_hit(
+    head: dict[str, Any], hit: _MemorySearchHit, served: str, *, require_current: bool
+) -> bool | None:
+    """True for this body, False for a known mismatch, None for another revision.
+    A review or a match by name must also survive a newer revision. An edit to tags alone keeps
+    the same body on either a personal or a shared row."""
+    if require_current and not head_current(hit, head):
+        return False
+    digest = hash_text(head.get("content_sha256"))
+    if int(head.get("version") or 0) != doc_version(hit) and not (
+        is_content_hash(digest) and digest == served
+    ):
+        return False if require_current else None
+    return not _digest_diverges(digest, served)
+
+
 def doc_sha256(h: Any) -> str:
     """The content hash of the stored row a hit's text came from, which the head must
     hold; '' where the leg read none, where it is no content hash, and for a hit showing
     a chunk's passage, which the chunk is judged by. A hit read back from a parked page
     has none here: the page keeps it as the hit's guidance digest (`search_pages.parked_row`)
     and the page's head read drops a hit whose head holds another
-    (`guidance._head_holds_hit`)."""
+    (`head_holds_hit`)."""
     sha = hash_text(h._row_content_sha256)
     return sha if h._row_chunk is None and is_content_hash(sha) else ""
 
@@ -272,6 +441,33 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
     return out
 
 
+def _refill(
+    ctx: SearchContext, page: list[Any], tail: list[Any], stale: list[bool], *, named: bool
+) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
+    """Select from checked candidates before deciding if another read is needed."""
+    gone_hits = [h for h, s in zip(page + tail, stale, strict=True) if s]
+    gone_ids = {id(h) for h in gone_hits}
+    kept = [h for h in page if id(h) not in gone_ids]
+    rest = [h for h in ctx.page_tail if id(h) not in gone_ids]
+    # A stale row holds nothing: what a key holds is read from the rows left.
+    fills = {id(h) for h in without_held_values([*kept, *rest])}
+    eligible = [h for h in tail if id(h) in fills]
+    count = len(page) - len(kept)
+    # A surviving name still consumes a place when an ordinary hit goes stale.
+    if not named or not count:
+        return gone_hits, kept, rest, eligible[:count]
+    session_cap = int(ctx.actual_work.get("diversify_session_cap") or 0)
+    added = fill_places(
+        ctx.input,
+        kept,
+        eligible,
+        count,
+        session_cap=session_cap,
+        per_key_cap=rows_per_key(ctx.query_shape),
+    )
+    return gone_hits, kept, rest, added
+
+
 async def validate(ctx: SearchContext) -> list[Any]:
     """Drop the stale memory hits from the page and refill it from the remainder,
     updating `final_hits`, `page_tail`, `candidates_total`, `candidate_notes`,
@@ -281,17 +477,37 @@ async def validate(ctx: SearchContext) -> list[Any]:
     page: list[Any] = ctx.final_hits
     if not pg.enabled():
         return page
-    # Room for the replaced rows the refill may pass over.
-    tail = ctx.page_tail[: len(page) + sum(map(is_replaced, ctx.page_tail))]
+    # Rejected versions of the same named fact can fill an entire page.
+    # Check the other matches and leave room for ordinary replacements.
+    named = any(map(is_named_match, page))
+    extra = sum(is_replaced(h) or (named and is_named_match(h)) for h in ctx.page_tail)
+    tail = ctx.page_tail[: len(page) + extra]
     checked = page + tail
     stale = await stale_flags(ctx.input.org, ctx.input.namespace, checked)
-    gone_hits = [h for h, s in zip(checked, stale, strict=True) if s]
-    gone_ids = {id(h) for h in gone_hits}
-    kept = [h for h in page if id(h) not in gone_ids]
-    rest = [h for h in ctx.page_tail if id(h) not in gone_ids]
-    # A stale row holds nothing: what a key holds is read from the rows left.
-    fills = {id(h) for h in without_held_values([*kept, *rest])}
-    kept += [h for h in tail if id(h) in fills][: len(page) - len(kept)]
+    lost = sum(is_named_match(h) and s for h, s in zip(page, stale[: len(page)], strict=True))
+    gone_hits, kept, rest, added = _refill(ctx, page, tail, stale, named=named)
+    # A speaker or a fact that displaces a chunk can occur anywhere in the pool.
+    rebalance = (
+        named
+        and len(kept) < len(page)
+        and (
+            getattr(ctx.input, "per_speaker_quota", None)
+            or getattr(ctx.input, "chunk_cap_share", None)
+        )
+    )
+    if (
+        named
+        and len(tail) < len(ctx.page_tail)
+        and (len(kept) + len(added) < len(page) or rebalance)
+    ):
+        remaining = ctx.page_tail[len(tail) :]
+        stale.extend(await stale_flags(ctx.input.org, ctx.input.namespace, remaining))
+        gone_hits, kept, rest, added = _refill(ctx, page, ctx.page_tail, stale, named=named)
+    if named and len(kept) < len(page):
+        ctx.name_rejected = bool(lost)
+        # A replacement that is itself a name already gets the same checks.
+        ctx.named_replacements = {id(h) for h in added if not is_named_match(h)}
+    kept += added
     used = {id(h) for h in kept}
     # The remainder a next page serves: the rows neither used nor found stale.
     ctx.page_tail = [h for h in rest if id(h) not in used]

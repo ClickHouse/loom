@@ -43,7 +43,7 @@ Export the rows about a user, a namespace, a list of namespaces or a person from
 | `conversation_threads` | `ErasureExportSection \| None` | Threads in scope with their title, metadata and `sensitivity`. |
 | `agent_events` | `ErasureExportSection \| None` | Per-request ledger rows in scope, by namespace, agent and time. |
 | `audit_log` | `ErasureExportSection \| None` | Audit rows in scope, by namespace, event type and time; for `user_id`, rows whose subject mentions the user id. |
-| `read_receipts` | `ErasureExportSection \| None` | The read receipts the requester may see (as `audit.reads` shows them) of the scope's namespaces, or naming the user or the person, kept within the receipt retention before `as_of`; a private receipt only for a platform admin, as codes and… |
+| `read_receipts` | `ErasureExportSection \| None` | The read receipts the requester may see (as `audit.reads` shows them) of the scope's namespaces, or naming the user or the person, kept within the receipt retention before `as_of`; a private receipt with auth off only, as codes and ids. |
 | `items` | `ErasureExportSection \| None` | Each document the preview listed with only the person's passages, read from its current text, up to `erasure_export_conversation_max_bytes` of text a page plus the row that crosses it. |
 | `derived_rows` | `ErasureExportSection \| None` | The documents, memories and shadow rows built from the person's items that quote or name them, which the requester administers, with their current text, up to `erasure_export_conversation_max_bytes` a page plus the row that crosses it. |
 | `decisions` | `ErasureExportSection \| None` | The decisions that quote the person, which the requester administers, with their text, up to `erasure_export_conversation_max_bytes` of it a page plus the row that crosses it. |
@@ -89,7 +89,7 @@ Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `scope_type` | `Literal['user_id', 'namespace', 'namespace_list', 'session', 'speaker']` | required | What `scope_value` names: `user_id` (the rows filed under one user id, the end user an agent or an end-user token named, across the org's namespaces, org admin only; what a person writes under their own account is filed under another user… |
-| `scope_value` | `str` | required | The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...], "external": bool}, or (for `session`) {"namespace": ..., "session_id": ...}, whose session id is never "-"; only a platform admin with auth… |
+| `scope_value` | `str` | required | The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...], "external": bool}, or (for `session`) {"namespace": ..., "session_id": ...}, whose session id is never "-"; no caller names a mirror, a… |
 | `requester` | `str` | required | email or service account that requested the erasure |
 | `urgency` | `Literal['normal', 'urgent']` | `'normal'` | `normal` or `urgent`; recorded on the saga's ledger row, the saga runs the same either way. |
 | `purge` | `bool` | `False` | Removed, as every erasure deletes its scope's rows and none tombstones them: accepted, unused and named in `ignored_args`, as is a `purge` key of a namespace list's object. |
@@ -101,21 +101,22 @@ Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `erasure_id` | `str` | Id of the saga; pass it to `erasure.status`. |
-| `status` | `Literal['in_progress', 'completed', 'failed']` | `completed`, `failed` when a step or the residue check failed (the recovery worker retries a failed saga), or `in_progress` when another run of the saga is still at work or the call stopped it a minute before its write deadline, for the… |
-| `steps` | `list[_ErasureStepResult]` | Per-step row counts; empty for a withheld mirror receipt, disclosing no failed stage. |
+| `status` | `Literal['in_progress', 'completed', 'failed']` | `completed`, `failed` when a step or the residue check failed (the recovery worker retries a failed saga), or `in_progress` when another run of the saga is still at work or the call stopped it a minute before its write deadline or could… |
+| `steps` | `list[_ErasureStepResult]` | Per-step row counts; empty for a withheld mirror receipt, disclosing no failed stage, and each 0 where `counts_withheld` is true but for a step of the scope counts, each other step then noted `withheld`. |
 | `requested_at` | `datetime` | When the saga was registered (UTC). |
 | `completed_at` | `datetime \| None` | When the saga reached its terminal state (UTC); `None` while it runs. |
-| `residue_count` | `int` | Rows left in scope; zero for a withheld mirror receipt, so zero alone does not prove absence. |
-| `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence. |
-| `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld; only status/list to a flat platform admin expose marked evidence. |
-| `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld. |
-| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors; `None` without a complete census, `[]` for a withheld mirror receipt. |
+| `residue_count` | `int` | Rows left in scope; zero where `counts_withheld` is true, so zero alone does not prove absence. |
+| `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` where `counts_withheld` is true does not prove absence. |
+| `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld, as a marked (mirror) receipt is from every caller. |
+| `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld (`counts_withheld`). |
+| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors, each without `residue` and `rows` where `counts_withheld` is true, but for those… |
 | `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them, as `erasure.status` answers them; namespace admins of their namespaces and org admins, less the restricted namespaces and collections an org admin may not read. |
 | `waiting_on_holds` | `list[WaitingOnHold] \| None` | Those not erased yet, by the hold that keeps them; the same readers. |
 | `holds_partial` | `bool \| None` | True when the erasure's scope reaches namespaces whose legal holds you may not read, so the two fields above may leave some out; the same readers. |
 | `purge` | `bool` | Always true: every erasure deletes its scope's rows and never tombstones them. |
-| `failure_reason` | `str` | Failure reason, or `""` on success; withheld mirror receipts use `ERASURE_FAILED` for every cause. |
+| `failure_reason` | `str` | Failure reason, or `""` on success; withheld mirror receipts use `ERASURE_FAILED` for every cause, and a residue failure names no count where `counts_withheld` is true. |
 | `steps_completed` | `list[str]` | Names of the steps finished so far, sorted; empty for a withheld mirror receipt. |
+| `counts_withheld` | `bool` | True when the answer leaves the receipt's counts out (each above, as zero, `{}` or `None`): a mirror's and a session erasure's for every caller, and a namespace, namespace-list or user erasure's for a caller with a principal; with auth off… |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: the removed `purge`. |
 | `memories_written_left` | `list[MemoriesWrittenLeft] \| None` | For a `user_id` erasure, the memories the user wrote under their own account (as a person, a service account whose subject is one of the user's spellings, or a token the person made, directly or below a token of theirs, revoked or expired… |
 | `memories_written_left_truncated` | `bool` | True when more namespaces hold such memories than the list names. |
@@ -189,18 +190,19 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `erasure_id` | `str` | The saga id asked about. |
 | `org` | `str \| None` | The tenant (first element of the identity tuple). |
 | `scope_type` | `str \| None` | The saga's scope kind (`user_id`, `namespace`, `namespace_list`, `session` or `speaker`); `None` when not found. |
-| `scope_value` | `str \| None` | The saga's scope (user id, namespace, the JSON list, the session's JSON object, or a speaker scope's namespaces and identifier counts, never its hashes); a list shows a reserved name (`acl-`, `crs-`, `~derived`) only to a platform admin. |
+| `scope_value` | `str \| None` | The saga's scope (user id, namespace, the JSON list, the session's JSON object, or a speaker scope's namespaces and identifier counts, never its hashes); a list never shows a reserved name (`acl-`, `crs-`, `~derived`). |
 | `requester` | `str \| None` | Who asked for the erasure, as given in the request. |
 | `status` | `Literal['in_progress', 'completed', 'failed'] \| None` | `in_progress`, `completed` or `failed`; `None` when not found. |
 | `current_step` | `int \| None` | How many steps have finished; 99 once completed, zero for a withheld mirror receipt. |
 | `requested_at` | `datetime \| None` | When the saga was registered (UTC). |
 | `completed_at` | `datetime \| None` | When the saga reached its terminal state (UTC); `None` while in progress. |
-| `failure_reason` | `str \| None` | Failure reason, or `None` without a failure; withheld mirror receipts use `ERASURE_FAILED` for every cause. |
-| `residue_count` | `int` | Rows left in scope; zero for a withheld mirror receipt, so zero alone does not prove absence. |
-| `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence. |
-| `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld; a flat platform admin retains marked evidence. |
-| `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld. |
-| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors. |
+| `failure_reason` | `str \| None` | Failure reason, or `None` without a failure; withheld mirror receipts use `ERASURE_FAILED` for every cause, and a residue failure names no count where `counts_withheld` is true. |
+| `residue_count` | `int` | Rows left in scope; zero where `counts_withheld` is true, so zero alone does not prove absence. |
+| `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` where `counts_withheld` is true does not prove absence. |
+| `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld, as a marked (mirror) receipt is from every caller. |
+| `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld (`counts_withheld`). |
+| `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors, each without `residue` and `rows` where `counts_withheld` is true, but for those… |
+| `counts_withheld` | `bool` | True when the answer leaves the receipt's counts out: its residue, census, the rows and residue of each store reached, `derived_outside_scope`, owner notices' and held documents and a residue failure's counts. |
 | `storage_clear_at` | `datetime \| None` | When the rows the saga deleted had left every active ClickHouse part (UTC): the first time the compaction pass found every table the saga deletes rewritten since the saga completed. |
 | `keys_retired` | `bool \| None` | Under the Postgres authority, once the saga completed: whether every content key and answer key it deleted is out of Postgres's files (its org's wrap retired and the tables of keys rewritten since), so the ciphertext its deletes left… |
 | `purge` | `bool` | Whether the saga deleted its scope's rows: true for every saga this build runs; false for one an older build may have tombstoned (`loom erasure-re-verify --purge`). |
@@ -218,6 +220,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `titles_kept` | `int \| None` |  |
 | `decisions_purged` | `int \| None` |  |
 | `decisions_outside_scope` | `int \| None` |  |
+| `decisions_person_removed` | `int \| None` | kept decisions this erasure removed the person from (an earlier version scrubbed, a proposal deleted or the person's keys cleared), each counted once |
 | `found_after_preview` | `int \| None` |  |
 | `name_only_not_erased` | `int \| None` |  |
 | `deleted_documents_purged` | `int \| None` |  |
@@ -226,7 +229,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `left_out` | `int \| None` |  |
 | `code_rows_stripped` | `int \| None` |  |
 | `matched_ids` | `list[SpeakerReceiptId] \| None` | The upstream ids the preview matched, each as its hash, never in clear. |
-| `mirror_lines` | `list[SpeakerReceiptMirror] \| None` | One line per mirror the request named, included or left; for a platform admin, also one `leave` line for each mirror it did not name whose line counts a derived row. |
+| `mirror_lines` | `list[SpeakerReceiptMirror] \| None` | One line per mirror the request named, included or left; with auth off, also one `leave` line for each mirror it did not name whose line counts a derived row. |
 | `upstream_holders` | `list[str] \| None` | The kinds of the sources the erasure covered, whose upstream system keeps its own original of what Loom erased. |
 | `held_outside` | `list[str] \| None` | The copies of the person's words Loom keeps no record of, which no erasure reaches: a table source owner's raw copy, a chat app's posted answers, conversations a browser assistant keeps, results a caller kept. |
 | `unattributed` | `str \| None` | What the erasure leaves inside a message, comment or block credited to another author; the same words on every receipt. |
@@ -234,7 +237,8 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `derived_erased` | `dict[str, int] \| None` | A `speaker` erasure's documents, memories and shadow rows built from the person's items that it erased with every version, by kind; a held document counts once its hold is released, in a namespace you administer. |
 | `derived_scrubbed` | `dict[str, int] \| None` | A `speaker` erasure's derived rows it kept whose earlier versions it scrubbed of the person's words, by kind. |
 | `derived_outside_scope` | `int \| None` | A `speaker` erasure's derived rows that quote or name the person outside its reach, left in place; a `namespace` or `namespace_list` erasure's rows of other namespaces labelled with an erased name, or carrying a removal of one, that it… |
-| `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released. |
+| `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released: the first 500, in (namespace, source_uri) order, with no cursor. |
+| `held_derived_total` | `int \| None` | Every such document, listed or not: the CLI and the dashboard print how many held_derived does not list. |
 | `added_rows` | `list[AddedOutcome] \| None` | A `speaker` erasure's rows its requester added from the identifier search (None for other scopes): the first 500 it kept that you read, in (namespace, key) order, with no cursor. |
 | `added_rows_total` | `int \| None` | Every added row it kept, listed or not: the CLI and the dashboard print how many added_rows does not list. |
 | `added_erased` | `dict[str, int] \| None` | The added rows erased by kind (`document`, `memory`; a held document once its hold is released). |
@@ -270,7 +274,7 @@ The words kept out after speaker erasures in one namespace: one entry per erased
 
 ## `erasure.suppressions_remove`
 
-Stop keeping one erased person's words out of later syncs.
+Let one erased person's words back into later syncs, or, with `address`, one document.
 
 `POST /v1/erasure.suppressions_remove` · not served over MCP · role `admin` · idempotent · audited · experimental
 
@@ -279,11 +283,13 @@ Stop keeping one erased person's words out of later syncs.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `entry_id` | `str` | required | The entry id from erasure.suppressions_list. |
-| `confirm` | `str` | `''` | The entry id again; required. |
+| `address` | `str \| None` | `None` | A link or a stored address: let only this document back, resolved as Check a link resolves it; omitted, the whole entry is removed. |
+| `confirm` | `str` | `''` | The entry id again; with address, the address again, never the entry id: a server a release behind ignores address and would remove the whole entry. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `removed` | `bool` | False: the entry was already removed |
-| `returns` | `str` | What removal changes: documents already rewritten stay as they are; later syncs and uploads include the person's turns again. |
+| `returns` | `str` | What comes back: after removal, later syncs and uploads include the person's turns again and documents already rewritten stay as they are; with `address`, that one document is stored again at its next sync. |
+| `address` | `str` | With `address`: the document's address as Loom stores it, which the link resolved to and the entry no longer holds; '' otherwise. |
 
 <!-- prettier-ignore-end -->

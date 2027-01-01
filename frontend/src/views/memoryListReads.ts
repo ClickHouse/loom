@@ -9,6 +9,7 @@ import {
   type MemoryListEntry,
   type MemoryListResponse,
   type SearchHit,
+  type TypeCheck,
 } from "../api";
 import { CARD_VALUE_CHARS } from "../components/MemoryCard";
 import { toastError, toastErrorLine } from "../components/Toast";
@@ -27,6 +28,7 @@ import {
 } from "../lib/memoriesSearch";
 import { pastCoverage } from "../lib/pastTimeWords";
 import { notesOf, withNotes, withPrivateHits } from "../lib/privateNotes";
+import type { TypeRefusal } from "./recent/EntityTypeSelect";
 
 // The fields the page and its cards read. Field names are a quarter of a row, so a field
 // the page does not read costs on every row. `sensitivity`, which marks a high row sent
@@ -93,6 +95,7 @@ function listRequest(filter: ListFilter, showDeleted: boolean) {
     pinnedOnly: filter.status === "pinned" && !showDeleted,
     conflictedOnly: filter.status === "conflicted" && !showDeleted,
     undecidedOnly: filter.status === "undecided" && !showDeleted,
+    keptOnly: filter.status === "kept" && !showDeleted,
     instructionState: showDeleted ? undefined : INSTRUCTION_STATES[filter.status],
     applies: showDeleted ? undefined : APPLIES[filter.status],
     fields: showDeleted ? WITH_RESTORE_FIELDS : LIVE_LIST_FIELDS,
@@ -210,6 +213,11 @@ async function readSearchPreviews(
  * so it is not made. A hit is a row only when it names its writer. An answer the server did
  * not filter (`reviewFilter: "ignored"`) or whose review read failed (`"unchecked"`) shows
  * no hit at all.
+ *
+ * `entityType` asks it for the rows naming an entity of that type, under the same rules: no
+ * keyword read, a hit only as the row of its writer, and no hit when the server ignored the
+ * field (`typeFilter: "ignored"`) or refused the type as unknown (`"unknown"`) or pending
+ * (`"pending"`) here.
  */
 export function useMemorySearch(
   identity: Identity,
@@ -218,7 +226,10 @@ export function useMemorySearch(
   entries: MemoryListEntry[] | null,
   memoriesVersion: number,
   reviewedOnly = false,
+  entityType = "",
 ) {
+  // A filter only the ranked search applies: the keyword and marker reads know neither.
+  const searchOnly = reviewedOnly || entityType !== "";
   // Ordered array (not Set) to preserve the server's relevance ranking. Each entry is a row's
   // whole identity (`rowIdOf`), not its key: two rows of one key in different sessions
   // are two rows. Null = no active search.
@@ -259,6 +270,9 @@ export function useMemorySearch(
   // Why a `reviewedOnly` answer shows no hit: the server ignored the field, or could not
   // read the reviews. Null for an answer that was filtered, and without the filter.
   const [reviewFilter, setReviewFilter] = useState<"ignored" | "unchecked" | null>(null);
+  // Why an `entityType` answer shows no hit, and how the shown one checked its hits.
+  const [typeFilter, setTypeFilter] = useState<"ignored" | TypeRefusal | null>(null);
+  const [typeCheck, setTypeCheck] = useState<TypeCheck | null>(null);
   // The search is a pasted marker and no memory of this namespace carries it.
   const [markerMissing, setMarkerMissing] = useState(false);
   // Counts the searches run again by hand (`retry`): part of the ranked search's key.
@@ -266,11 +280,13 @@ export function useMemorySearch(
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   // Another namespace's results are not this one's, and an unfiltered answer's rows are not
   // the filtered one's: they go during render, before the next paint can use them.
-  const scopeKey = `${identity.org}/${identity.namespace}\n${reviewedOnly}`;
+  const scopeKey = `${identity.org}/${identity.namespace}\n${reviewedOnly}\n${entityType}`;
   const [stateFor, setStateFor] = useState(scopeKey);
   if (stateFor !== scopeKey) {
     setStateFor(scopeKey);
     setReviewFilter(null);
+    setTypeFilter(null);
+    setTypeCheck(null);
     setSearchHits(null);
     setSearchWhy(new Map());
     setSearchExtra(new Map());
@@ -305,6 +321,8 @@ export function useMemorySearch(
       setRankedError(null);
       setSearchNotes([]);
       setReviewFilter(null);
+      setTypeFilter(null);
+      setTypeCheck(null);
       setMarkerMissing(false);
       // A search cut short (the box cleared while it read) is not still searching.
       setSearching(false);
@@ -324,7 +342,7 @@ export function useMemorySearch(
         // A pasted marker names one memory by its id: it is listed by the marker, with no
         // ranked search (a marker is not words). The marker read applies no review rule, so
         // under "Verified by another person" the box searches as for any words.
-        if (!reviewedOnly && isMarker(rawQuery)) {
+        if (!searchOnly && isMarker(rawQuery)) {
           rankedRef.current?.ac.abort();
           rankedRef.current = null;
           rankedShownRef.current = null;
@@ -367,13 +385,15 @@ export function useMemorySearch(
         // here shows as it now is; so does an agent change, as the search reads that agent's
         // rows alone. A tag change alone reuses the ranking. The filter is part of the key:
         // an unfiltered answer is never reused for the filtered list, or the other way.
-        const mode = `${reviewedOnly}\n${attempt}`;
+        const mode = `${reviewedOnly}\n${entityType}\n${attempt}`;
         const rankedKey = `${identity.org}/${identity.namespace}\n${filter.agent}\n${memoriesVersion}\n${mode}\n${rawQuery}`;
         if (rankedRef.current?.key !== rankedKey) {
           rankedRef.current?.ac.abort();
           setRankedError(null);
           setSearchNotes([]);
           setReviewFilter(null);
+          setTypeFilter(null);
+          setTypeCheck(null);
           const rac = new AbortController();
           const promise = searchMemory(identity, rawQuery, {
             agent: filter.agent || undefined,
@@ -384,6 +404,7 @@ export function useMemorySearch(
             // The excerpt is a chunk card's only text; `none` clears it on every hit.
             bodies: "excerpt",
             ...(reviewedOnly ? { reviewed_only: true } : {}),
+            ...(entityType ? { entity_type: entityType } : {}),
             signal: rac.signal,
           });
           // Awaited below; a rejection before then is not unhandled, and is not kept for the
@@ -394,8 +415,9 @@ export function useMemorySearch(
           rankedRef.current = { key: rankedKey, promise, ac: rac };
         }
         const ranked = rankedRef.current.promise;
-        // The keyword read holds rows nobody reviewed: under the filter it is not made.
-        const kw = reviewedOnly
+        // The keyword read holds rows nobody reviewed and rows of every type: under either
+        // filter it is not made.
+        const kw = searchOnly
           ? null
           : await listMemories(identity, KEYWORD_PAGE, {
               contains: rawQuery.trim(),
@@ -421,7 +443,7 @@ export function useMemorySearch(
         // The ranked keys shown for this same query, kept until the new ranking answers, so
         // the list does not shrink to the keyword rows and grow back after a write. Only
         // those the page or the keyword read holds: a copy read before a write is not today's.
-        const shownKey = `${identity.org}/${identity.namespace}\n${filter.agent}\n${reviewedOnly}\n${rawQuery}`;
+        const shownKey = `${identity.org}/${identity.namespace}\n${filter.agent}\n${reviewedOnly}\n${entityType}\n${rawQuery}`;
         const kept = (rankedShownRef.current?.key === shownKey ? rankedShownRef.current.keys : []).filter((k) =>
           held.has(k),
         );
@@ -438,12 +460,16 @@ export function useMemorySearch(
         // empties. Either way the failure is said.
         const [r, failure] = await ranked.then(
           (res) => [res, null] as const,
-          (e) => [null, humanizeError(e, { bare: true, read: true })] as const,
+          (e: unknown) => [null, e] as const,
         );
         if (cancelled) return;
         if (r === null) {
           setRanking(false);
-          setRankedError(failure);
+          // A type retired since the select was read, or still pending, is said under the
+          // select, in the page's words; any other failure in the server's.
+          const refused = entityType !== "" ? typeRefused(failure) : null;
+          setTypeFilter(refused);
+          setRankedError(refused ? null : humanizeError(failure, { bare: true, read: true }));
           setSearchNotes([]);
           // The new ranking failed: the hits kept from the last one are not today's, so the
           // list goes back to the keyword rows and the next run keeps none of them.
@@ -463,8 +489,9 @@ export function useMemorySearch(
         // Every note of the answer, before the review filter decides: an answer that shows
         // no row keeps its notes too.
         setSearchNotes(r.degraded ?? []);
-        // An answer the server did not filter, or whose review read failed, shows no row:
-        // its hits would stand under a label that says another person verified them.
+        setTypeCheck(r.type_check ?? null);
+        // An answer the server did not filter, by review or by type, or whose review read
+        // failed, shows no row: its hits would stand under a filter they did not pass.
         const unfiltered = !reviewedOnly
           ? null
           : (r.ignored_args ?? []).includes("reviewed_only")
@@ -472,9 +499,11 @@ export function useMemorySearch(
             : (r.degraded ?? []).some((note) => note.includes("review_check"))
               ? ("unchecked" as const)
               : null;
-        if (unfiltered) {
+        const untyped = entityType !== "" && (r.ignored_args ?? []).includes("entity_type");
+        if (unfiltered || untyped) {
           rankedShownRef.current = null;
           setReviewFilter(unfiltered);
+          setTypeFilter(untyped ? "ignored" : null);
           setRanking(false);
           setSearchHits([]);
           setSearchExtra(new Map());
@@ -485,7 +514,7 @@ export function useMemorySearch(
         // Under the filter a hit is shown as the row of the writer it names; one that names
         // none could only be matched by its key, which another writer's row shares.
         const results = withPrivateHits(r.results || [], r.private_results).filter(
-          (h) => !reviewedOnly || hasWriterTuple(h),
+          (h) => !searchOnly || hasWriterTuple(h),
         );
         // A hit held by a loaded row is settled and shows now; one outside the loaded rows
         // is read on its own, and one that named less than its writer is ranked as the row
@@ -561,7 +590,7 @@ export function useMemorySearch(
       clearTimeout(t);
       ac.abort();
     };
-  }, [rawQuery, identity, filter, memoriesVersion, reviewedOnly, attempt]);
+  }, [rawQuery, identity, filter, memoriesVersion, reviewedOnly, entityType, searchOnly, attempt]);
 
   // Keep entriesRef current for the search effect (which reads it without
   // subscribing, to avoid re-running on every poll refresh).
@@ -583,9 +612,20 @@ export function useMemorySearch(
     searching,
     ranking,
     reviewFilter,
+    typeFilter,
+    typeCheck,
     markerMissing,
     retry,
   };
+}
+
+/** Why a search refused the asked type as not an accepted one where it reads; null for any
+ *  other failure. */
+function typeRefused(e: unknown): TypeRefusal | null {
+  const reason = e instanceof ApiError ? e.detail.reason : undefined;
+  if (reason === "entity_type_unknown") return "unknown";
+  if (reason === "entity_type_pending") return "pending";
+  return null;
 }
 
 /** The reader's own private notes about the namespace that pass the list's filter: the newest
@@ -645,10 +685,12 @@ export function useMemoryListRead({
   // the server matched the tags as the page does. Otherwise the rows on screen are the count.
   const [serverMatches, setServerMatches] = useState<number | null>(null);
   // The status filter was answered by the server over the whole namespace (Pinned,
-  // Conflicted or Undecided), not kept among the newest rows read.
+  // Conflicted, Undecided or Kept for you), not kept among the newest rows read.
   const [statusServed, setStatusServed] = useState(false);
   const [newRows, setNewRows] = useState<Set<string>>(new Set());
-  const knownRows = useRef<Set<string>>(new Set());
+  // The ids of the rows the current read last painted: a refresh repaints when the answer
+  // lists other rows than these.
+  const shownRows = useRef<Set<string>>(new Set());
   // Values the list response did not carry (a server predating the preview
   // field), read back in ONE memory.bulk_get for the page instead of one
   // memory.get per card.
@@ -703,7 +745,7 @@ export function useMemoryListRead({
         setRefreshing(true);
       }
       setBulkValues(new Map());
-      knownRows.current = new Set();
+      shownRows.current = new Set();
       setNewRows(new Set());
 
       const fillMissingValues = async (rows: MemoryListEntry[]) => {
@@ -753,7 +795,16 @@ export function useMemoryListRead({
         });
       };
       const asked = { ...request, agent: filter.agent || undefined, signal };
+      // The reads sent so far and the latest of them the page took: one that painted its rows
+      // or was answered "unchanged". A refresh that lands after a later read was taken lists
+      // the rows of before it: it is dropped, or a slow read would put a row that left back on
+      // the page until the next refresh. A first read is always taken: a refresh that lands
+      // before it paints its rows and does not say which filter they were read for.
+      let sent = 0;
+      let taken = 0;
       const fetchOnce = async (isFirst: boolean) => {
+        const order = ++sent;
+        const wanted = () => live() && (isFirst || order > taken);
         try {
           // Recently-deleted is a bounded 14-day grace set; fetch it in one shot
           // (no live-total pagination, which would be wrong for the deleted view).
@@ -775,11 +826,39 @@ export function useMemoryListRead({
             peek: paged,
             known_version: isFirst ? undefined : knownVersion || undefined,
           });
-          if (!live()) return;
+          if (!wanted()) return;
           if (r.unchanged) {
+            taken = Math.max(taken, order);
             if (off === 0) takeNotes(r);
             return;
           }
+          // An ended list whose ends the server could not read lists no row and says so. At a
+          // refresh that is no word that the rows or the reader's notes left: the page keeps
+          // what it shows, and follows the next answer that lists a row or has no such note.
+          // The answer is not taken: an earlier refresh still on its way lists rows read after
+          // the ones on the page.
+          const endsUnread =
+            request.applies === "ended" &&
+            r.entries.length === 0 &&
+            (r.degraded ?? []).some((note) => note.includes("fact_scope_unverified"));
+          if (endsUnread && !isFirst && !failed) return;
+          // Fill before painting so a list without values never sends 100 cards to
+          // their per-card fallback while the one bulk read is in flight.
+          await fillMissingValues(r.entries);
+          if (!wanted()) return;
+          let next = r.bounds?.next ?? null;
+          const holdsNotes = off === 0 ? !!r.private_total : hasNotes.current;
+          // A viewer's page is capped at 100 rows, so a page of 100 brought no row after it.
+          if (paged && !next && r.truncated && holdsNotes) {
+            const after = await listMemories(identity, 1, { ...asked, offset: off + lim, include_profile: true });
+            if (!wanted()) return;
+            next = after.entries[0] ?? null;
+          }
+          taken = Math.max(taken, order);
+          // Known once nothing is left to read: were a read above to fail, the next refresh would
+          // answer "unchanged" and the page keep its old rows.
+          knownVersion = r.namespace_version ?? "";
+          // The list's figures are the taken read's, as its rows are.
           setTruncated(filtered && r.truncated);
           if (filtered) {
             const ignored = r.ignored_args ?? [];
@@ -789,6 +868,7 @@ export function useMemoryListRead({
               (filter.status === "pinned" && !ignored.includes("pinned_only")) ||
               (filter.status === "conflicted" && !ignored.includes("conflicted_only")) ||
               (filter.status === "undecided" && !ignored.includes("undecided_only")) ||
+              (filter.status === "kept" && !ignored.includes("kept_only")) ||
               (INSTRUCTION_STATES[filter.status] !== undefined && !ignored.includes("instruction_state")) ||
               (APPLIES[filter.status] !== undefined && !ignored.includes("applies"));
             setStatusServed(served);
@@ -797,21 +877,6 @@ export function useMemoryListRead({
           }
           // The namespace's total follows every browsed answer, the 8 s refresh included.
           if (!filtered && !showDeleted) setBrowsedTotal(r.total);
-          // Fill before painting so a list without values never sends 100 cards to
-          // their per-card fallback while the one bulk read is in flight.
-          await fillMissingValues(r.entries);
-          if (!live()) return;
-          let next = r.bounds?.next ?? null;
-          const holdsNotes = off === 0 ? !!r.private_total : hasNotes.current;
-          // A viewer's page is capped at 100 rows, so a page of 100 brought no row after it.
-          if (paged && !next && r.truncated && holdsNotes) {
-            const after = await listMemories(identity, 1, { ...asked, offset: off + lim, include_profile: true });
-            if (!live()) return;
-            next = after.entries[0] ?? null;
-          }
-          // Known once nothing is left to read: were a read above to fail, the next refresh would
-          // answer "unchanged" and the page keep its old rows.
-          knownVersion = r.namespace_version ?? "";
           // With the rows below, so no note shows before the rows it stands among.
           if (off === 0) takeNotes(r);
           const at = {
@@ -825,7 +890,7 @@ export function useMemoryListRead({
           if (isFirst || failed || hiddenProfiles !== (r.hiddenProfiles ?? 0)) {
             failed = false;
             hiddenProfiles = r.hiddenProfiles ?? 0;
-            knownRows.current = new Set(r.entries.map((e) => rowIdOf(identity.namespace, e)));
+            shownRows.current = new Set(r.entries.map((e) => rowIdOf(identity.namespace, e)));
             setEntries(r.entries);
             setListedIn(`${identity.org}/${identity.namespace}`);
             setEntriesAt(at);
@@ -834,18 +899,18 @@ export function useMemoryListRead({
             // Next comes back with the rows it read, not before them.
             setRefreshing(false);
           } else {
-            // Another session can write a new row under a key already on screen.
-            const fresh = new Set<string>();
-            for (const e of r.entries) {
-              const id = rowIdOf(identity.namespace, e);
-              if (!knownRows.current.has(id)) {
-                fresh.add(id);
-                knownRows.current.add(id);
-              }
-            }
-            if (fresh.size > 0) {
+            // The rows on screen follow the rows the answer lists: one comes (another session
+            // wrote it), one leaves with none in its place (a sync, a session that runs again,
+            // a delete, a restore). The same rows set nothing, so no card renders again.
+            const ids = new Set(r.entries.map((e) => rowIdOf(identity.namespace, e)));
+            const fresh = new Set([...ids].filter((id) => !shownRows.current.has(id)));
+            const left = [...shownRows.current].some((id) => !ids.has(id));
+            if (fresh.size > 0 || left) {
+              shownRows.current = ids;
               setEntries(r.entries);
               setEntriesAt(at);
+            }
+            if (fresh.size > 0) {
               setNewRows((prev) => new Set([...prev, ...fresh]));
               // Clear the "new" highlight after 4s, unless the effect is left first. A timer
               // that fires drops its abort listener, so a long-lived poll does not pile them up.
@@ -868,6 +933,7 @@ export function useMemoryListRead({
           if (isFirst && filter.status === "scope_ended" && e instanceof ApiError && e.status === 422) {
             setRefreshing(false);
             setStatusServed(false);
+            setTruncated(false);
             setEntries([]);
             setFirstNotes(NO_NOTES);
             setReadFor(filter);
@@ -881,6 +947,8 @@ export function useMemoryListRead({
             // Say so inline — an empty list that is really a failed read looked like "no
             // memories yet".
             setLoadError({ text: humanizeError(e, { read: true }), requestId: errorRequestId(e) });
+            // The list before this one may have been cut: no row of it is on the page.
+            setTruncated(false);
             setEntries([]);
           }
         }

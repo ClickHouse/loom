@@ -75,6 +75,8 @@ async def test_repo_lookup_uses_key_suffix_and_identity_eligibility() -> None:
         agent="a",
         user_id="u",
         ch=ch,
+        session_id=None,
+        session_ids=[],
     )
     assert rows and rows[0]["memory_key"] == "user_maya_age"
     sql, params = ch.calls[0]
@@ -95,7 +97,10 @@ async def test_empty_facets_skip_the_query() -> None:
             raise AssertionError("must not query")
 
     assert (
-        await memory_repo.find_by_key_facet(org="o", namespace="n", facets=["!!"], ch=_CH()) == []
+        await memory_repo.find_by_key_facet(
+            org="o", namespace="n", facets=["!!"], ch=_CH(), session_id=None, session_ids=[]
+        )
+        == []
     )
 
 
@@ -124,6 +129,8 @@ class _SearchInput:
     namespace = "n"
     agent = "*"
     user_id = None
+    session_id = None
+    session_ids = ()
     scope = "private"
     top_k = 3
     query = "How many individuals are 28 years old or older?"
@@ -174,7 +181,7 @@ def test_count_question_completes_the_facet_and_widens_the_window(
     monkeypatch.setattr(settings, "memory_ask_identifier_injection", False)
     monkeypatch.setattr(settings, "memory_ask_code_enrichment", False, raising=False)
 
-    res = asyncio.run(ma.ask(_SearchInput(), llm=None, allow_synthesis=False))
+    res = asyncio.run(ma.ask(_SearchInput(), llm=None, allow_synthesis=False, held_out=True))
     assert res.source == "retrieval_only"
     assert res.facets == ["age"]
     assert res.facet_memories_added == 6  # the duplicate key was not added twice
@@ -207,7 +214,7 @@ def test_non_count_question_never_completes(monkeypatch: pytest.MonkeyPatch) -> 
     class _SI(_SearchInput):
         query = "How old is Maya?"
 
-    res = asyncio.run(ma.ask(_SI(), llm=None, allow_synthesis=False))
+    res = asyncio.run(ma.ask(_SI(), llm=None, allow_synthesis=False, held_out=True))
     assert res.facets == [] and res.facet_memories_added == 0
 
 

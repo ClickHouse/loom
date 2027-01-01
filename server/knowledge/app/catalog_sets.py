@@ -41,7 +41,7 @@ from server.knowledge.app.catalog_stats import Generation, GenerationOf
 from server.knowledge.domain.catalog_card import RESERVED_PREFIX_START, RESERVED_PREFIXES
 from server.knowledge.domain.sources import (
     REPO_DOCUMENTS_ACTOR,
-    SOURCE_METADATA_OWNERS,
+    SOURCE_ACTORS,
     json_object,
 )
 from server.knowledge.store import catalog as catalog_store
@@ -60,8 +60,6 @@ SETS_AT_ONCE = 2  # not a setting: the counts one replica runs at once, each a F
 SET_KINDS: tuple[catalog_store.StatKind, ...] = ("pushed", "repo_set")
 # A tag Loom writes on a copy itself, or a page property's facet: no pushed set.
 RESERVED_RE = "^(" + "|".join(map(re.escape, (*RESERVED_PREFIXES, RESERVED_PREFIX_START))) + ")"
-# The writers whose documents are a source's or a repository's, never a pushed set.
-SOURCE_ACTORS = tuple(SOURCE_METADATA_OWNERS)
 # {(org, namespace)} of the refreshes this replica started, each held SETS_FRESH_S unless
 # it found no free slot: the reads between start none, so the lease is taken once a
 # window, not once a read.

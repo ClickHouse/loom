@@ -20,11 +20,12 @@ export function setFoldOpen(name: string, open: boolean): void {
   }
 }
 
-/** A panel's open state, folded until someone opens it. */
-export function useFold(name: string): [boolean, () => void] {
-  const [open, setOpen] = useState(() => foldOpen(name));
+/** A panel's open state, folded until someone opens it. Without a `name` the browser does
+ *  not remember it, and the panel is folded again on its next view. */
+export function useFold(name?: string): [boolean, () => void] {
+  const [open, setOpen] = useState(() => name !== undefined && foldOpen(name));
   const toggle = () => {
-    setFoldOpen(name, !open);
+    if (name !== undefined) setFoldOpen(name, !open);
     setOpen(!open);
   };
   return [open, toggle];

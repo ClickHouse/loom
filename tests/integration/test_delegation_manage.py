@@ -128,6 +128,7 @@ async def test_a_renewal_link_extends_the_same_consent_and_the_grant_is_re_signe
     bot = f"desk{uuid.uuid4().hex[:6]}x"
     key = await _keyed_bot(w, bot)
     await _grant_ada(w, w.ordinary)
+    await _grant_ada(w, w.restricted)
     token, grant = await _tokens(w, bot, key)
     cid = pyjwt.decode(token, options={"verify_signature": False})["delegation_id"]
 
@@ -152,14 +153,16 @@ async def test_a_renewal_link_extends_the_same_consent_and_the_grant_is_re_signe
     # The renewal ends the consent later than the grant was signed for.
     monkeypatch.setattr(settings, "auth_delegation_max_days", 6)
     page = await signed_in(w, _state(link), w.ada)
-    assert f"<b>{bot}</b>" in page.text and w.ordinary in page.text
+    assert f"<b>{bot}</b>" in page.text
+    assert w.ordinary in page.text and w.restricted in page.text
     decided = await w.client.post(
         f"{consent.PAGE_PATH}/decide", data={"ticket": ticket_of(page), "decision": "approve"}
     )
     assert decided.status_code == 303, decided.text[:400]
     assert parse_qs(urlsplit(decided.headers["location"]).query)["renewed"] == ["1"]
     versions = await _rows(w, bot)
-    assert [v["consent_id"] for v in versions] == [cid, cid]
+    # A merge may have folded the consent's first version into the renewed one.
+    assert {v["consent_id"] for v in versions} == {cid}
 
     after = await exchange(w, bot, key, grant)
     assert after.status_code == 200, after.text[:400]
@@ -254,7 +257,8 @@ async def test_erasing_an_admin_who_revoked_a_consent_deletes_every_version_of_i
     )
     r = await _revoke(w, admin, cid)
     assert (r.status_code, r.json()["revoked"]) == (200, True), r.text[:400]
-    assert [v["revoked"] for v in await _rows(w, bot)] == [0, 1]
+    # The live version stays beneath the tombstone until a merge folds it away.
+    assert [v["revoked"] for v in await _rows(w, bot)] in ([0, 1], [1])
 
     params = {
         "org": w.org,
@@ -270,5 +274,5 @@ async def test_erasing_an_admin_who_revoked_a_consent_deletes_every_version_of_i
         return int(row["n"])
 
     assert await counted() == 1  # the tombstone, as the census counts it
-    assert await saga_steps._step_delete_consents_by_user(w.org, lead) == 2
+    assert await saga_steps._step_delete_consents_by_user(w.org, lead) in (1, 2)
     assert await _rows(w, bot) == [] and await counted() == 0

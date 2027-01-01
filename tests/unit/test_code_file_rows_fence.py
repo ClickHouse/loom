@@ -341,6 +341,9 @@ async def test_a_bootstrap_slice_whose_file_row_insert_fails_in_its_fence_keeps_
         async def get_state(self, org: str, ns: str, key: str) -> str:
             return ""
 
+        async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+            return dict.fromkeys(keys, "")
+
         async def set_state(self, org: str, ns: str, key: str, value: str, **k: Any) -> None:
             self.state[key] = value
 
@@ -633,7 +636,7 @@ async def test_a_commit_round_a_held_write_ended_does_not_land(
             embed_reuse_from="",
             denylist=None,
             result=CodeIngestResult(),
-            gitrepo=SimpleNamespace(show_file=show_file),
+            gitrepo=SimpleNamespace(show_file=show_file, is_ancestor=None),
             ingest_file=nothing,
             tombstone_file=nothing,
             on_round=on_round,

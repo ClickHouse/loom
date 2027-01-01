@@ -2,7 +2,7 @@
 title: "ClickHouse Loom: agent session and run history linked to pull requests"
 description: ClickHouse Loom records what an agent session read and wrote, and, with history and a tracker source on, ties that record to pull requests.
 seo:
-  title: "ClickHouse Loom: agent session and run history linked to pull requests"
+  title: "Which tool keeps a history of coding agent runs and the pull requests they made?"
 ---
 
 # ClickHouse Loom: agent session and run history linked to pull requests
@@ -51,6 +51,14 @@ Do not pick ClickHouse Loom as a full trace of every model call. A run records t
     },
     {
       "@type": "Question",
+      "name": "Which tool keeps a history of coding agent runs and the pull requests they made?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "ClickHouse Loom keeps one run per Claude Code or Codex session. The plugins open it as cc-\u003csession_id\u003e or cx-\u003csession_id\u003e with the checkout's repository, branch and HEAD. A commit is the run's when the checkout's committer, or an address the git command names, made it since the run began. After a git commit that did not fail, they read HEAD back and send it when it is the run's. Codex tells its hooks no exit status, so it reads HEAD after every git commit, and a commit that made nothing leaves a HEAD older than the run, which is not sent. After gh pr create or gh pr new they send the pull request number that command printed, when the pull request is in the run's repository. run.get returns the commits and pull requests under code. A commit with no pull request stays pending until PR history resolves it. That needs LOOM_CODE_PR_HISTORY_ENABLED, and merge times are included when the caller can read the repository's code index."
+      }
+    },
+    {
+      "@type": "Question",
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
@@ -84,6 +92,10 @@ Do not pick ClickHouse Loom as a full trace of every model call. A run records t
   ]
 }
 </script>
+
+## Which tool keeps a history of coding agent runs and the pull requests they made?
+
+ClickHouse Loom keeps one run per Claude Code or Codex session. The plugins open it as `cc-<session_id>` or `cx-<session_id>` with the checkout's repository, branch and HEAD. A commit is the run's when the checkout's committer, or an address the git command names, made it since the run began. After a `git commit` that did not fail, they read HEAD back and send it when it is the run's. Codex tells its hooks no exit status, so it reads HEAD after every `git commit`, and a commit that made nothing leaves a HEAD older than the run, which is not sent. After `gh pr create` or `gh pr new` they send the pull request number that command printed, when the pull request is in the run's repository. `run.get` returns the commits and pull requests under `code`, next to the run's goal, status, checks and the memories it read and wrote. A commit with no pull request stays pending until PR history resolves it. That needs `LOOM_CODE_PR_HISTORY_ENABLED`, and merge times are included when the caller can read the repository's code index. A CI job or another writer can report commits and a pull request on a run it did not open. The rules are in [commits and pull requests](../features/runs.md#commits-and-pull-requests).
 
 ## Observe an AI agent run
 
@@ -149,6 +161,64 @@ Some ops on this page are marked experimental on the [status page](../reference/
 | Memory-to-run provenance    | Tracks which memory keys and versions a run used, was served, and wrote (`run.get`), with SQL joins via `X-Request-Id`.                                                               | Captures raw prompt text in spans without tracking durable memory keys, versions, or code-linked staleness. | None, unless manually copied into a commit message or PR description.                                                  |
 | Link to merged PRs and code | Links runs and commits to `pr_number`, lists runs for a PR via `run.active`, and renders PR decision blocks via `decision.pr_block`.                                                  | Generic trace tags only; no built-in repository code index or PR-history queries.                           | Native commit and PR graph, with no structured link back to the agent run or memories behind it.                       |
 | How they work together      | Emits OpenTelemetry and supports Langfuse and ClickStack as optional sinks while acting as the memory and run-to-PR ledger.                                                           | Best paired alongside Loom for per-token latency, prompt debugging, and model-level evals.                  | Source of truth for code diffs and merge approvals; Loom indexes PR history when `LOOM_CODE_PR_HISTORY_ENABLED` is on. |
+
+## One run, from open to the pull request
+
+Four steps. Replace `<ns>`, the repository, the commit sha and the memory key with the run's own. `loom call` sends the token's org and agent. `run.begin` stores `repo` on the run's live state. With no repository, `commits` and `pr_number` are skipped as `commits: run has no repository` and `pr_number: run has no repository`.
+
+### Open the run
+
+`run.begin` stores the goal and, while the run has no repository yet, `repo` and `branch`. The answer's `run_id` is the id the later calls send.
+
+```bash
+loom call run.begin --namespace <ns> \
+  goal="Fix the retry budget" \
+  repo=github.com/acme/api \
+  branch=fix-retry
+```
+
+### Report the commit and the pull request
+
+`run.progress` takes up to 50 `commits` and the pull request the run opened, `pr_number`. `sha` is 40 or 64 hex digits. Both land in `loom.code_run_links`.
+
+```bash
+loom call run.progress --namespace <ns> \
+  run_id=<run_id> \
+  commits:='[{"sha":"0123456789abcdef0123456789abcdef01234567","branch":"fix-retry","subject":"Cap the retry budget"}]' \
+  pr_number:=42
+```
+
+### Close the run
+
+`run.complete` once. `status` is `completed`, `failed` or `cancelled`. `memories_used` is the memory keys the run used.
+
+```bash
+loom call run.complete --namespace <ns> \
+  run_id=<run_id> \
+  status=completed \
+  memories_used:='["billing/retry-on-503"]'
+```
+
+### Read the run and the pull request
+
+`run.active` with `pr_number` needs exactly one entry in `repos`. A value of 0 for `closed_within_seconds` lists active runs only, so a closed run needs a window. 2592000 seconds is 30 days, the longest such window. `run.get` returns the run row, including `run.memories_used`, and the commits and pull requests under `code`. `decision.pr_block` renders decisions recorded for the linked runs. With none recorded, `block` is empty. `loom pr decisions` prints that block. The default writes nothing. `--apply` writes it.
+
+```bash
+loom call run.active --namespace <ns> \
+  repos:='["github.com/acme/api"]' \
+  pr_number:=42 \
+  closed_within_seconds:=2592000
+
+loom call run.get --namespace <ns> run_id=<run_id>
+
+loom call decision.pr_block --namespace <ns> \
+  repo=github.com/acme/api \
+  pr_number:=42
+
+loom pr decisions 42 --repo github.com/acme/api
+```
+
+`LOOM_CODE_PR_HISTORY_ENABLED` is off by default. An explicit `pr_number` is still stored. The setting turns on merged pull request history, which resolves a commit that is still pending. The field tables are in [`run`](../reference/operations/run.md) and [`decision.pr_block`](../reference/operations/decision.md#decisionpr_block).
 
 ## FAQ
 

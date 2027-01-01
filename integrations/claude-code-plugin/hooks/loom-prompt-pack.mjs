@@ -13,8 +13,8 @@
 // names the checkout's remotes and no prompt text). `on`: the prompt is searched in
 // whatever index the lookup matched to the checkout. `off`: no request.
 //
-// Select one bounded lookup for a qualifying indexed-code question: symbol,
-// callers or impact for a clear named target, otherwise search. Self-contained
+// Select a bounded lookup for a qualifying indexed-code question. A compact
+// traceback comparison reads two definitions in one batch. Self-contained
 // and local-only tasks skip it. In compact mode LOOM_PROMPT_FOCUS=on
 // allows recent files to break ties and a verified inline read to retire
 // its exact location pointer. LOOM_PROMPT_OVERLAP=on lets reads break
@@ -50,8 +50,8 @@
 // is said about tests, and nothing where LOOM_TEST_GATE says off or block:
 // the line is the test gate's.
 //
-// A search whose query reads as a bug report (twelve words or more, or a word
-// such as `error` or `crash`) asks the server's pick model
+// Outside compact mode a search whose query reads as a bug report (twelve words
+// or more, or a word such as `error` or `crash`) asks the server's pick model
 // (LOOM_CODE_SEARCH_PICK_MODEL) to choose the pointers. It carries what is left
 // of the prompt's bound, less 300 ms and 60,000 ms at most, as the server's
 // deadline, so a pick that would run late is skipped or cut and the ranking
@@ -74,9 +74,11 @@
 //                                   or medium. A search with no semantic leg reads
 //                                   0.5: 0.5 or lower sends its pointers too
 //   LOOM_PROMPT_PACK_TOP_K=3        pointers per prompt
+//   LOOM_PROMPT_PACK_CAUSE=on|off   off asks for the ranking without the cause call
 //   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 the bound of a prompt that asks for no pick (one
-//                                   that does not read as a bug report, and a named
-//                                   question whatever it reads as): the repository
+//                                   that does not read as a bug report, a named
+//                                   question whatever it reads as, and every prompt
+//                                   under LOOM_PROMPT_PLAN=compact): the repository
 //                                   lookup, the answer and the test line share it
 //   LOOM_PROMPT_PACK_PICK_TIMEOUT_MS=6000 that bound for a searched prompt that reads as
 //                                   a bug report, in place of the one above and on every
@@ -97,6 +99,7 @@
 
 import {
   envNumber,
+  envSwitch,
   gateAdvises,
   gitToplevel,
   planeEnabled,
@@ -114,6 +117,8 @@ import {
   checkPointer,
   codeLookup,
   editPointer,
+  definitionPathPointer,
+  dispatchPointer,
   requestsRecheck,
   lookupBody,
   packPayload,
@@ -122,6 +127,7 @@ import {
   pointerBlock,
   PROMPT_TIMEOUT_MS,
   renderPack,
+  tracebackText,
 } from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
@@ -197,8 +203,11 @@ function requestLookup(op, body, options) {
 
 function renderLookup(lookup, body, response, repo, token) {
   if (!response || response.abstain || response.ambiguous) return "";
+  if (lookup.dispatch) return dispatchPointer(lookup, response, repo, token);
   if (lookup.op === "code.edit_context") {
+    if (lookup.traceback) return tracebackText(lookup, response, repo, token);
     if (lookup.localRead) return editPointer(lookup.name, response, token);
+    if (lookup.definitions) return definitionPathPointer(lookup, response, repo, token);
     const flow = response.flow;
     if (flow?.status !== "found" || !Array.isArray(flow.hops) || !flow.hops.length) return "";
     const first = flow.hops[0];
@@ -344,6 +353,7 @@ async function main() {
   const left = until - Date.now();
   // The repository lookup used the bound up: the prompt goes on without pointers.
   if (!body || left <= 0) return finish("unavailable");
+  if (pick && !envSwitch("LOOM_PROMPT_PACK_CAUSE", true)) body.omit_pick_cause = true;
   // The server skips a pick it cannot finish by the deadline, cuts one that runs past it,
   // and answers with the ranking it has: without a deadline a late pick is no answer at all.
   if (pick || body.connectivity) body.deadline_ms = pickDeadline(left);
@@ -359,6 +369,7 @@ async function main() {
         })
       : null;
   let text = sent ? sent.text : renderLookup(lookup, body, res, repo, token);
+  if (lookup.traceback && Date.now() >= until) text = "";
   if (body.connectivity && text && (res.partial || res.epistemic === "partial")) text = `Partial search. ${text}`;
   // Drop an oversized pointer whole. Truncating can change the path or hide uncertainty.
   if (lookup.compact) {

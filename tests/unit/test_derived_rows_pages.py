@@ -8,32 +8,43 @@ left in one statement, each key bound to the version that ended its judged head.
 A defect these fail on: a read capped at one page (the rows past it never judged or
 scrubbed), a page that restarts from the first row (a loop or a duplicate), a cursor
 taken from a column out of the sort order (a row skipped), a statement per row, a
-decided row read to its end, or a census statement per key or one that loses the pairing
-of a key and its bound."""
+decided row read to its end, a census statement per key or one that loses the pairing
+of a key and its bound, a read of the documents built from the items, of their links into
+a mirror, of the memory edges into the items or of the labelled rows whose cursor the
+primary index cannot prune, a documents read or a memory edges read after a slice's first
+that runs on past its limit, or a slice's first memory edges read on one thread."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
 from server.erasure.store import derived_rows
-from server.knowledge.domain.document_links import target_key
+from server.knowledge.domain.document_links import REVERSE_IN_ORDER, target_key
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import ddl
 
 ORG = "acme"
+OTHER = ("meetings", "meeting://acme/b")
 
 
 class PagedCH:
-    """Serves a keyset read from `rows`: those whose sort key is past `after`, in order,
-    `lim` at most; records each `after` it was asked from."""
+    """Serves a keyset read from `rows`: those whose sort key is past its cursor, in
+    order, `lim` at most; records each statement and the cursor it was asked from, bound
+    as one tuple (`after`) or column by column (`a0`, `a1`, ...)."""
 
     def __init__(self, rows: Sequence[dict[str, Any]], sort: Callable[[dict[str, Any]], Any]):
         self.rows = sorted(rows, key=sort)
         self.sort = sort
         self.afters: list[Any] = []
+        self.sqls: list[str] = []
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        after = params["after"]
+        columns = [params[f"a{i}"] for i in range(len(params)) if f"a{i}" in params]
+        after = params["after"] if "after" in params else tuple(columns)
         self.afters.append(after)
+        self.sqls.append(sql)
         past = [r for r in self.rows if self.sort(r) > after and self._wanted(r, params)]
         return past[: params["lim"]]
 
@@ -80,6 +91,109 @@ async def test_every_document_built_from_an_item_is_read_past_the_first_page() -
         (item[0], tk, "wiki", "wiki://acme/notes/01"),
         (item[0], tk, "wiki", "wiki://acme/notes/03"),
     ]
+
+
+async def test_a_documents_read_starts_past_its_cursor_in_key_order_on_one_thread() -> None:
+    """Fails when a read of the documents built from the items compares its cursor as a
+    tuple, which the primary index does not prune, so each read reads every edge of its
+    items before the cursor, or runs without `REVERSE_IN_ORDER`, so it reads every edge
+    past it: either way the reads of E edges, 5,000 a read, read on the order of
+    E² / 10,000 rows together. Its rows come in the reverse table's key order (its kind
+    fixed) across every key it binds, so a read of several items takes the settings as a
+    read of one does."""
+    ch = RecordingCH(strict=False)
+    for items in ([("meetings", "meeting://acme/a")], [("meetings", "meeting://acme/a"), OTHER]):
+        await derived_rows.documents_from(ORG, items, ch=ch)  # type: ignore[arg-type]
+    assert [len(s.params["keys"]) for s in ch.calls] == [1, 2]
+    for s in ch.calls:
+        sql = " ".join(s.sql.split())
+        assert sql.endswith(
+            "ORDER BY target_namespace, target_key, namespace, source_uri LIMIT {lim:UInt32}"
+            + REVERSE_IN_ORDER
+        )
+        assert (
+            "(target_namespace > {a0:String} OR (target_namespace = {a0:String}"
+            " AND (target_key > {a1:UInt64} OR (target_key = {a1:UInt64}"
+            " AND (namespace > {a2:String} OR (namespace = {a2:String}"
+            " AND source_uri > {a3:String}))))))"
+        ) in sql
+        assert not re.search(r"\(target_namespace, target_key, namespace, source_uri\)\s*>", sql)
+        assert [s.params[f"a{i}"] for i in range(4)] == ["", 0, "", ""]
+
+
+async def test_every_other_paged_read_starts_past_its_cursor_column_by_column() -> None:
+    """Fails when the links, memory edges or labelled rows read compares its cursor as a
+    tuple, which the primary index does not prune, so each read reads every row of its
+    range before the cursor. The memory edges read orders by `loom.operator_edges`' sort
+    key past the org, and a slice's first read, whose cursor bounds nothing, keeps its
+    threads; the links read (an order past its table's sort key) and the labelled read
+    (two tables' rows merged under DISTINCT) sort what they read and keep their threads."""
+    ch = RecordingCH(strict=False)
+    await derived_rows.links_into(ORG, [("wiki", "wiki://acme/notes")], ["mirror"], ch=ch)  # type: ignore[arg-type]
+    await derived_rows.memory_edges(ORG, ["meeting://acme/planning"], ch=ch)  # type: ignore[arg-type]
+    await derived_rows.labelled_keys(ORG, [("wiki~derived", 41)], ch=ch)  # type: ignore[arg-type]
+    links, edges, labelled = (" ".join(s.sql.split()) for s in ch.calls)
+    assert (
+        "(namespace > {a0:String} OR (namespace = {a0:String} AND (source_uri > {a1:String}"
+        " OR (source_uri = {a1:String} AND (target_namespace > {a2:String}"
+        " OR (target_namespace = {a2:String} AND target_uri > {a3:String}))))))"
+    ) in links
+    assert (
+        "(namespace > {a0:String} OR (namespace = {a0:String} AND (from_key > {a1:String}"
+        " OR (from_key = {a1:String} AND to_key > {a2:String}))))"
+    ) in edges
+    assert labelled.count("(memory_key = {a4:String} AND label_set_id > {a5:UInt64})") == 2
+    for sql in (links, edges, labelled):
+        assert not re.search(r"\)\s*>\s*\{after:", sql)
+    assert edges.endswith("ORDER BY namespace, from_key, to_key LIMIT {lim:UInt32}")
+    assert all("SETTINGS" not in sql for sql in (links, edges, labelled))
+    starts = [[s.params.get(f"a{i}") for i in range(6)] for s in ch.calls]
+    assert starts == [
+        ["", "", "", "", None, None],
+        ["", "", "", None, None, None],
+        ["", "", "", "", "", 0],
+    ]
+
+
+async def test_a_memory_edges_read_runs_on_one_thread_once_its_cursor_bounds_it() -> None:
+    """Fails when a slice's first memory edges read, whose cursor bounds nothing, runs on
+    one thread: a read finding fewer edges than its limit then reads every granule of the
+    org that the `to_key` index keeps on one thread, two to five times as long as on its
+    threads in an org of tens of millions of edges. Fails too when a later read keeps its
+    threads, which read every granule past its cursor whatever its limit: from the second
+    read on, it runs on one thread in blocks smaller than a granule of
+    `loom.operator_edges`."""
+    a, b = (f"meeting://acme/{c * 40_000}" for c in "ab")  # too long to share a slice
+    rows = [{"namespace": "wiki", "from_key": f"notes/{i}", "to_key": a} for i in range(3)]
+    rows.append({"namespace": "wiki", "from_key": "notes/9", "to_key": b})
+    ch = PagedCH(rows, lambda r: (r["namespace"], r["from_key"], r["to_key"]))
+    edges = await derived_rows.memory_edges(ORG, [a, b], limit=2, ch=ch)  # type: ignore[arg-type]
+    assert [e.memory_key for e in edges] == ["notes/0", "notes/1", "notes/2", "notes/9"]
+    # Slice a in two reads, the second on from its first page; then slice b in one.
+    assert ch.afters == [("", "", ""), ("wiki", "notes/1", a), ("", "", "")]
+    assert ["SETTINGS" in sql for sql in ch.sqls] == [False, True, False]
+    first, later = derived_rows._MEMORY_EDGES, derived_rows._MEMORY_EDGES_IN_ORDER
+    assert ch.sqls == [first, later, first]
+    assert " ".join(later.split()) == " ".join(first.split()) + derived_rows._EDGES_IN_ORDER
+
+
+def test_the_in_order_settings_run_a_read_on_one_thread() -> None:
+    """Fails when the settings of the documents read or of the later memory edges reads
+    lose `max_threads = 1`: on its threads, a FINAL read in key order reads ahead through
+    every granule past its cursor that its key range or skip index keeps, whatever its
+    LIMIT."""
+    for settings in (REVERSE_IN_ORDER, derived_rows._EDGES_IN_ORDER):
+        assert dict(re.findall(r"(\w+) = (\w+)", settings)).get("max_threads") == "1", settings
+
+
+def test_the_memory_edges_read_merges_in_blocks_smaller_than_a_granule_of_its_table() -> None:
+    """Fails when the read's block reaches a granule of `loom.operator_edges`: in blocks of
+    a whole granule, a read whose `to_key` filter keeps few rows of each granule reads on
+    through several more granules of each part past its limit."""
+    block = re.search(r"max_block_size = (\d+)", derived_rows._EDGES_IN_ORDER)
+    granule = re.findall(r"index_granularity = (\d+)", ddl("operator_edges"))
+    assert block is not None and len(granule) == 1
+    assert int(block[1]) < int(granule[0])
 
 
 async def test_every_memory_edge_into_an_item_is_read_past_the_first_page() -> None:

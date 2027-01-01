@@ -10,12 +10,19 @@ document that now holds the knowledge. A reporter lists the reports they filed w
 same op. A report never edits its target; the fix is an ordinary memory or document write.
 A participant who reads a meeting, a thread or a decision from one asks its admins to
 remove it, or their words in it, with a [removal request](#removal-requests): a report of
-kind `remove` that an admin resolves with what was done.
+kind `remove` that an admin resolves with what was done. A person's `wrong` label on an
+assistant answer (`assistant.feedback.submit`) files a review draft on each verified item
+the answer cited that the labeler reads, skipping an item whose namespace's rules deny the
+call or whose cited version has moved: an open `incorrect` report with the labeler as its
+reporter, written under the server's own `actor` `process:answer-feedback` with
+`source_class` `derived`, since the server, not the labeler, composes its text
+([review drafts](assistant.md#review-drafts-and-answer-reports)).
 
 ```mermaid
 flowchart LR
     A["agent or client"] -->|"knowledge.reports.submit"| R["loom.knowledge_reports"]
     P["participant (viewer)"] -->|"knowledge.reports.request_removal"| R
+    L["person labelling an answer"] -->|"assistant.feedback.submit: wrong"| R
     R -->|"knowledge.reports.list / get"| M["maintainers (admins)"]
     R -->|"knowledge.reports.list / get: their own"| A
     M -->|"knowledge.reports.update"| R
@@ -91,6 +98,30 @@ caller before the report, so neither answer says whether it exists; a namespace 
 person cannot be folded still reads as a maintainer, unmatched as the reporter. With auth
 off no token names a caller, so every caller is the reporter, as every caller is a
 maintainer.
+
+Nor do the request's figures say it. A read addressed by a report's id decides whether the
+caller administers the namespace before the report is read, whatever the read finds, and
+for a caller who is no maintainer the read is private work (`ch.uncounted_in_request`):
+only the stored row says whether the report is the caller's, and its rows and bytes would
+tell another person's report from no report. That read counts in no `ch` or `pg` part of
+`Server-Timing` and in no statement figure of the ledger row, so another person's report
+and a missing id give the same answer, the same statements and the same figures. This
+holds for `get` (and `run.revision_runs`, which reads a report by its rule), the related
+reports a `get` lists, the related reports a submit or an update names,
+`knowledge.reports.evidence`, a `report:` reference of a correction
+([corrections](corrections.md)) and a report a suite case's origin names ([regression
+suites](regression-suites.md)). A maintainer reads every report, so their reads stay
+counted, with two exceptions. `knowledge.reports.evidence` answers the reporter alone, so
+its read of the report is private work for every caller. The reports the cases of a
+`knowledge.suites.get` answer name are read in one statement, private work unless the
+caller administers every namespace it reads. A reporter who is no maintainer loses the
+figures of the reads of reports alone: their own report's and those of the reports it
+relates. The role check does not depend on any report and stays counted, as does the rest
+of the request. A read that serves one report (`served_report`) takes the label scope
+before the read, counted. Under ClickHouse `latest_many` and `reporters` take the scope
+inside the read, so where the request has not taken it before, its build is private work
+too; a check of it that cannot be verified still marks the answer the server's
+(`fail_closed.noting_unverified_private`).
 
 The caller must be able to read the target: a memory key is read as `memory.get` reads it
 under the body's identity tuple (`readable_version` in `server/memory/app/handlers.py`,
@@ -450,12 +481,17 @@ missing report a 404. This `reason` is not the op's `reason` field, which holds 
 maintainer's words.
 
 An accepted [correction plan](corrections.md#reports) resolves each report it names
-through this same update, as the reviewer who accepted it: a report about a memory row
-on the revision the plan's item published, and a report with no target by a reference to
-the row the plan added. Every rule above applies, so a resolution the rules refuse leaves
-the report open and the plan's line holds the refusal's code. A report someone resolved
-or dismissed meanwhile is left as it is. A plan resolves no report on a document: such a
-report is resolved or dismissed here, by a maintainer.
+through this same update, as the reviewer who accepted it. A report on a procedure is
+resolved once the procedure serves the plan's graph with no revision under test, on the
+version of the procedure's row the accept reads then: each evaluation of the procedure
+rewrites the row, so that version can be later than the published one. A report about
+any other memory row is resolved on the revision readers are served of the row the
+plan's item published, which is the published version or that of a later copy of the
+row. A report with no target is resolved by a reference to the row the plan added. Every
+rule above applies, so a resolution the rules refuse leaves the report open and the
+plan's line holds the refusal's code. A report someone resolved or dismissed meanwhile
+is left as it is. A plan resolves no report on a document: such a report is resolved or
+dismissed here, by a maintainer.
 
 Whether a resolve needs a revision or a reference is known only once the report is read, so
 these rules run under the report's claim (under the Postgres authority, before a write
@@ -544,33 +580,39 @@ stale read (409).
 `knowledge.reports.evidence` lets the reporter add references to their own report; any
 other caller is answered not found, also while another change holds the report's claim,
 since the reporter is checked before the claim (under the Postgres authority no claim is
-waited for, and the reporter is checked on each read of the report). A report waiting for
+waited for, and the reporter is checked on each read of the report). Each read of the
+report is private work, which no figure of the request counts. A report waiting for
 evidence goes back to `taken` when a maintainer holds it, else to `open`.
 
 ## Removal requests
 
 A person who reads a meeting transcript, a chat, issue, change request or email thread,
-a page whose turn map names who wrote its blocks, or a decision mined from a meeting or a
-chat asks the namespace's admins to take it out of Loom with
-`knowledge.reports.request_removal` (viewer, audited, experimental). Those documents are
-the ones a person erasure acts on (`turn_mapped_doc`). The request is a report of kind
-`remove`; `knowledge.reports.submit` never files one. It names its target in one of two
-ways:
+a page whose turn map names who wrote its blocks, or a decision mined from a meeting, a
+chat, an email thread or an issue thread asks the namespace's admins to take it out of
+Loom with `knowledge.reports.request_removal` (viewer, audited, experimental). Those
+documents are the ones a person erasure acts on (`turn_mapped_doc`). The request is a
+report of kind `remove`; `knowledge.reports.submit` never files one. It names its target
+in one of two ways:
 
 | `target`     | What the server reads                                                                                                                                                                                                                                                         |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `source_uri` | The address of a transcript, of a chat, issue, change request or email thread, or of a page, or a Slack or Drive link to it, resolved to the stored address. The namespace's own copy is read as `knowledge.get` reads it, and the report stores the address, never the link. |
-| `memory_id`  | A decision's memory id, read as `memory.get_by_id` reads it, in the namespace the request names. Its origin is `meeting` or `chat`. The report stores the row's identity tuple and key, as a report about a memory does.                                                      |
+| `memory_id`  | A decision's memory id, read as `memory.get_by_id` reads it, in the namespace the request names. Its origin is `meeting`, `chat`, `email` or `issue`. The report stores the row's identity tuple and key, as a report about a memory does.                                    |
 
 An item the caller cannot read, or that is gone, answers 404 with one message, whatever
 the reason, so a request never says whether a link names something the caller cannot
 read. A mirrored copy answers so too: it is removed where its source is held, and no
-admin of the namespace removes it, so the dashboard offers no request on one. A document
-whose turn map names no author, and a memory that is not a decision from a meeting or a
-chat, are refused 422 with `reason` `not_discussion`. `remove_what` is `item` (keep the
-meeting, thread or page out of Loom) or `my_words` (remove the requester's words from
-it), and `note` holds up to 2,000 characters for the admins. A token that names no person
-cannot file one while auth is required.
+admin of the namespace removes it, so the dashboard offers no request on one. A link is
+resolved under the caller's label scope, the request's store figures held back first
+(`sources.document_address` with `scope`): a form whose newest row carries a removal
+entry the caller does not hold holds nothing, so a message link whose thread the caller
+cannot read names its channel-day, as when no thread is stored, and the request is filed
+about the day, with the same reads, or answers 404. A document whose turn map names no
+author, and a memory that is not a decision from a meeting or a chat, are refused 422
+with `reason` `not_discussion`. `remove_what` is `item` (keep the meeting, thread or page
+out of Loom) or `my_words` (remove the requester's words from it), and `note` holds up to
+2,000 characters for the admins. A token that names no person cannot file one while auth
+is required.
 
 The report's id hashes the org, the namespace, the requester, the target and
 `remove_what`, and not the note: the same person asking the same thing about the same
@@ -586,7 +628,7 @@ names a legal hold. A directory that cannot be read leaves the email empty and n
 `knowledge: requester_email_unread` as degraded.
 
 Every reader of a removal request whose address is served also reads what its document
-is (`target_discussion`): `meeting` for a transcript, `chat` for a chat, issue, change
+is (`removal_item`): `meeting` for a transcript, `chat` for a chat, issue, change
 request or email thread, `page` for another page whose turn map names who wrote its
 blocks; for a decision, the document it cites, in the detail an admin reads. A document
 action records it when an admin resolves the request, so it still names the item once
@@ -832,7 +874,11 @@ the server from the token (`writer_actor`, `source_class_for(default="asserted")
 from the body: a maintainer's change names the maintainer, added evidence the reporter.
 `written_by` holds the person that token stands for, folded as the reporter is, so a
 service account's version names its creator while its `actor` names the account. With
-auth off the writer is the agent that filed the report, or `-` for an update.
+auth off the writer is the agent that filed the report, or `-` for an update. A review
+draft, which a person's `wrong` label on an assistant answer files, carries the server's
+own `actor` `process:answer-feedback` with `source_class` `derived`, while its reporter
+and `written_by` name the labeler
+([review drafts](assistant.md#review-drafts-and-answer-reports)).
 
 ## Read scope
 
@@ -881,17 +927,15 @@ ClickHouse step, a page per transaction that holds the org's report lock
 `pg_erasure_page_rows` rows and at 16 MiB of the stored size of what it removes, so such a
 writer waits for one bounded page. A user's pages, and the residue census and
 `loom reconcile` when they count a user's reports, read only the reports that name the user,
-through the GIN index on `person_keys`: `<org>/<name>` for the reporter, the user id, the
-assignee, `reason_by` and `written_by`, lower-cased, which every write of a row sets. The
-read stays on that index whatever share of the table names the user. A user erasure clears
-names in place and keeps the version, so a writer builds its change from a head it read
-after it started: the version of an earlier read cannot show that it is stale. The
-ClickHouse steps take no write fence under that authority: no build writes the ClickHouse
-table there, so the rows they reach are the frozen ones the first boot copied. Deleting a
-memory, a document or a source deletes no report: a report copies nothing from its target,
-which then reads as gone, so only the reporter reads the report's words. A reference to the
-deleted item stays too: its kind, key, agent and revision are served as stored, since
-nothing reads the item again.
+through the GIN index on `person_keys` ([person keys](#person-keys)). The read stays on that
+index whatever share of the table names the user. A user erasure clears names in place and
+keeps the version, so a writer builds its change from a head it read after it started: the
+version of an earlier read cannot show that it is stale. The ClickHouse steps take no write
+fence under that authority: no build writes the ClickHouse table there, so the rows they
+reach are the frozen ones the first boot copied. Deleting a memory, a document or a source
+deletes no report: a report copies nothing from its target, which then reads as gone, so
+only the reporter reads the report's words. A reference to the deleted item stays too: its
+kind, key, agent and revision are served as stored, since nothing reads the item again.
 
 Each write takes the org's durable write fence (`writer_lease_name` in
 `server/knowledge/domain/reports.py`), which both report erasure steps take too. Inside it,
@@ -909,6 +953,53 @@ it holds the lock. A wait for the lock, or for a head another write holds, past
 `pg_commit_lock_timeout_ms` answers 503 with a retry. While a user erasure is open the
 check reads the spellings of the people the write names from the directory on the same
 connection, and a directory that cannot be read answers 409 as an erasure does.
+
+### Person keys
+
+Under the Postgres authority a report's row holds `person_keys`: one `<org>/<name>` for each
+of its five names, the reporter, the user id, the assignee, `reason_by` and `written_by`.
+`person_keys` in `server/erasure/domain/person_keys.py` makes a key of the org as stored and
+the name lower-cased by Python's `str.lower()` and otherwise unchanged, and leaves `''` and
+`-` out. Every write of a row sets its keys from its names (`write_version` in
+`server/knowledge/app/reports.py`), and a user erasure looks a row up by the keys the
+function makes of the user's spellings. A correction's row holds the keys of its own names
+([corrections](corrections.md#erasure)), and this section holds for both tables.
+
+A row whose keys name the user while none of its names does would match every page of the
+user: the page that reads one deletes and clears its other rows, and then the step fails.
+The erasure's `failure_reason`, its `erasure.failed` audit row and, once the saga is
+abandoned, the `last_error` of its `erasure.abandoned` audit row count such rows of the page
+and name none, and the server log names each by its namespace and id, as many as one line
+holds, with a count of the rest. Such a row is one of two kinds, and the reason and the log
+line read the same for both:
+
+- A newer build's row holds the key of a name this build does not read. Only a newer build
+  writes one, so a table no newer build has written to holds none. Nothing on this build
+  repairs it, and an operator leaves its keys as they are: keys set from the names this
+  build reads leave that name out, so the erasure would complete while the row names the
+  user, and no census would count the row. The erasure completes on a build that reads the
+  name.
+- A corrupt row fails every later run the same way after its page until a write sets its
+  keys: every write of a row sets them from the names the writing build reads, and an
+  operator can set them too. The keys the row needs are those of its names as the newest
+  build that has written to the table reads them: an older build's write, and keys an
+  operator makes of an older build's names, leave out the key of a name only the newest
+  build reads. `lower()` over the name columns as declared, `COLLATE "C"`, lowers ASCII
+  letters alone, so `JOSÉ@x.io` gives `josÉ@x.io` there and `josé@x.io` on the server: an
+  operator takes the key of a name beyond ASCII from the function. A row whose key is folded
+  another way stays when that person is erased, and no census counts it.
+
+[Troubleshooting](../operations/troubleshooting.md#a-user-erasure-fails-with-person_keys-that-name-the-user)
+has the check that tells the two kinds apart. For either kind the erasure then completes
+when the recovery worker runs it again, or `loom erasure-re-verify --id <id> --resume` does
+once recovery has stopped retrying it.
+
+A change that adds a name to either table's keys, in a new column or an existing one, needs
+a [rolling-upgrade rule](rolling-upgrades.md#the-rules) of its own: a write by the build
+before it sets a row's keys from the names that build reads, without the new name's key. It
+also adds the name's column to that table's statement in the troubleshooting entry, where an
+operator reads the names to key by hand; `tests/unit/test_pg_reports.py` compares each
+statement with the names its table's keys hold.
 
 ## Rolling upgrades
 

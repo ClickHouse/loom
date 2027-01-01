@@ -81,6 +81,9 @@ def world(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any, tmp_path: Path) -
                 "task_inboxes",
                 "task_poster_policies",
                 "tasks",
+                # the sign-up reads the absorbs begun here (`absorbs_here.unlanded`)
+                "move_partitions",
+                "deployment_moves",
             )
         ),
     )
@@ -109,9 +112,6 @@ def world(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any, tmp_path: Path) -
     async def emit(event_type: str, **kw: Any) -> str:
         events.append((event_type, kw))
         return ""
-
-    async def no_restricted(subject: str, org: str, names: list[str]) -> list[str]:
-        return list(names)
 
     from contextlib import asynccontextmanager
 
@@ -145,7 +145,6 @@ def world(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any, tmp_path: Path) -
 
     monkeypatch.setattr(agent_claim.audit, "emit", emit)
     monkeypatch.setattr(agent_claim, "hash_password_off_loop", counted_hash)
-    monkeypatch.setattr(login, "widen_with_restricted_grants", no_restricted)
     monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
     # Subject cutoffs as the revocation table holds them, read by the bearer
     # check (`is_revoked`) and by every OAuth grant (`subjects_revoked`).

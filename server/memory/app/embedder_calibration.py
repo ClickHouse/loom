@@ -38,13 +38,15 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from server.core import readiness
+from server.core.background import detached_task
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
+from server.llm.embedding_route import DEPLOYMENT_TEXT, Stored
 from server.memory.store import calibration as calibration_store
 from server.memory.store import pg_calibration
 from server.memory.store.rows import next_version
-from server.observability import degradations
+from server.observability import degradations, roots
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -536,6 +538,7 @@ async def calibrate_embedder(
     *,
     paraphrase_pair_purpose: Literal["document_document", "query_document"] = "document_document",
     cap_at_answers: bool = False,
+    corpus: Stored = DEPLOYMENT_TEXT,
 ) -> CalibrationResult | None:
     """Probe the configured embedder and compute percentile-based
     thresholds. Returns None on probe failure (gates fall through to
@@ -547,7 +550,8 @@ async def calibrate_embedder(
     query/document positives as both positive distributions. The module rule
     corpora stay built in. Ordinary memory paraphrases use document/document
     vectors. Rule pairs are always document/document: the instructions plan
-    embeds both the rule and the file line as documents.
+    embeds both the rule and the file line as documents. `corpus`: the namespace whose
+    text the probes are (`code.calibrate`'s), else the deployment's own.
     """
     from server.embedding.documents import embed_shrinking
     from server.embedding.embedder import get_embedder
@@ -592,9 +596,13 @@ async def calibrate_embedder(
             with customer.system():
                 async with asyncio.TaskGroup() as calls:
                     va = calls.create_task(
-                        embedder.embed(a) if query else embed_shrinking(embedder, a, path="memory")
+                        embedder.embed(a)
+                        if query
+                        else embed_shrinking(embedder, a, path="memory", stored=corpus)
                     )
-                    vb = calls.create_task(embed_shrinking(embedder, b, path="memory"))
+                    vb = calls.create_task(
+                        embed_shrinking(embedder, b, path="memory", stored=corpus)
+                    )
         return _cosine(va.result(), vb.result())
 
     # Code calibration passes its positives as both positive corpora: each pair is
@@ -830,7 +838,11 @@ async def refresh_shared() -> None:
         if _calibration is None or (readable and _calibration_source == "probe"):
             # A replica whose boot probe failed retries; one that probed while
             # the table was unreadable publishes once it can.
-            c = _calibration or await calibrate_embedder()
+            c = _calibration
+            if c is None:
+                # The probe's model calls belong to no request: a trace root of their own.
+                with roots.background("embedder_calibration"):
+                    c = await calibrate_embedder()
             published = c is not None and readable and await publish_calibration(c)
             set_calibration(c, source="shared" if published else "probe")
     except Exception as e:  # noqa: BLE001 — a refresh tick keeps the current calibration
@@ -860,9 +872,9 @@ def start_refresh_loop() -> asyncio.Task[None]:
 
     from server.core.retirement import get_gate
 
-    _refresh_task = get_gate().track(
-        asyncio.get_running_loop().create_task(_loop(), name="loom-calibration-refresh")
-    )
+    # The loop belongs to the process: started at boot or by an op, it must not hold the
+    # boot probe's or the op's span as the parent of every span it opens.
+    _refresh_task = get_gate().track(detached_task(_loop(), name="loom-calibration-refresh"))
     return _refresh_task
 
 

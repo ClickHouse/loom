@@ -40,6 +40,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core import audit_label
 from server.core.ch import own_write_reads
 from server.core.errors import LLMDisabledError
 from server.core.naming import is_reserved_name
@@ -266,7 +267,11 @@ async def _under_cap(org: str, namespace: str) -> bool:
     """Whether the step may spend more in the namespace (`gates.under_cap`). The calls
     finished so far are flushed first, so the read sees them."""
     await get_emitter().flush_now()
-    return await gates.under_cap(org, namespace)
+    try:
+        return await gates.under_cap(org, namespace)
+    except Exception as e:  # noqa: BLE001 — an unreadable budget must stop model calls
+        pass_context.note_failure(e, "prerequisite")
+        return False
 
 
 async def _eligible(org: str, namespace: str, guide_revision: int) -> list[dict[str, Any]]:
@@ -563,7 +568,8 @@ async def overridden(org: str, namespace: str, read: Lookback) -> Overridden:
     `fits`. An `unclear` verdict, an opinion on other content, one stored after the
     decision and a decision by anything that is not a person count as none; the
     guide's revision is not compared, and a rejection a later reopen undid counts as
-    none.
+    none. A decision whose audit row the request is not served counts as none, as in
+    the counts beside this one (`store.proposal_decisions`).
 
     The rows read are whole from `since_s` (`Lookback.whole_from_s`): an earlier
     decision is not counted, and neither is a later one whose opinion is in a row that
@@ -597,8 +603,11 @@ async def overridden(org: str, namespace: str, read: Lookback) -> Overridden:
     )
     if len(decisions) > codes.OVERRIDE_DECISION_ROWS:
         return Overridden(unavailable=codes.TOO_LARGE)
-    # A rejection a reopen undid is no decision, as in the counts beside this one.
+    # A rejection a reopen undid is no decision, as in the counts beside this one, and so
+    # is one on a proposal whose label the request's scope does not admit.
     standing = codes.standing_decisions(decisions)
+    shown = await audit_label.served_labels(org, (str(d["labels"]) for d in standing))
+    standing = [d for d in standing if str(d["labels"]) in shown]
     # The keyed prefix cannot be computed in a statement: the key never leaves the
     # process. One hash a distinct content, whatever the number of decisions on it.
     prefixes = {sha: hash_prefix(sha) for sha in {d["content_sha256"] for d in standing}}

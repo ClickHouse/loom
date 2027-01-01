@@ -46,6 +46,9 @@ from tests.unit.test_knowledge_source_slack import (
     _update,
     _World,
 )
+from tests.unit.test_knowledge_source_slack import (
+    _chat_mined_by_default as _chat_mined_by_default,  # the fixture
+)
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
 from tests.unit.test_knowledge_source_sync_slack import (
@@ -962,6 +965,19 @@ def test_the_update_audit_row_names_the_confirmed_channels_and_the_notice_s_hash
     assert subject["members_notified"] is True
     assert subject["notice_sha256"] == sha256_text(_notice())
     assert "eng-api" not in json.dumps(subject)
+
+
+def test_the_update_audit_row_of_a_source_of_public_channels_names_the_follow_item_with_its_patterns(
+    world: _World,
+) -> None:
+    """A source of public channels states its options in an update's answer, and the audit
+    row names the follow item the update set as the answer names it, patterns included."""
+    _added(world)
+    body = _update(add_items=[FOLLOW])
+    out = asyncio.run(app.handle_knowledge_source_update(body))
+    assert out.kind_options is not None and out.kind_options.private_channels is None
+    subject = app.source_update_audit_subject(body, out.model_dump())
+    assert subject["added"] == out.added == [FOLLOW]
 
 
 # ---- list and inspect -------------------------------------------------------------------

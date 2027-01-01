@@ -10,7 +10,8 @@ item.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import functools
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -65,6 +66,18 @@ class Listing:
     filters: list[tuple[dict[str, Any], list[str], list[str]]] = field(default_factory=list)
     mime_types: list[str] = field(default_factory=list)
     prefixes: list[str] = field(default_factory=list)
+    # With a cap on each query (`list_items`), the stamp a query cut at it listed every file
+    # up to, the lowest of them: '' when no query was cut, so the listing is whole from its
+    # `modified_after` on.
+    cut_at: str = ""
+
+    def cut(self, found: list[dict[str, Any]]) -> None:
+        """Note a query cut at its cap, whose `found` came oldest change first and holds
+        more than one stamp: it listed every file changed up to the stamp before its last
+        file's."""
+        stamps = [stamp(f) for f in found]
+        listed_to = max(t for t in stamps if t < stamps[-1])
+        self.cut_at = min(self.cut_at, listed_to) if self.cut_at else listed_to
 
     def reads_kind(self, state: dict[str, Any]) -> bool:
         """Whether `include` names the file's kind; a file whose kind the store did not
@@ -159,9 +172,14 @@ async def list_items(
     pace_s: float = gdrive.PAGE_PACE_S,
     out_of_time: Callable[[], bool] = lambda: False,
     limit: int | None = None,
+    cap: int | None = None,
 ) -> Listing:
     """Every file the items list, each once, or only those changed after
-    `modified_after`. A rate limit, a refused credential or a failed query raises;
+    `modified_after`. With `cap`, each query stops once more than `cap` files are in and
+    they hold more than one stamp, and the listing records where it is whole to
+    (`Listing.cut`), so a listing too long for one turn goes on from there: a query whose
+    files past the cap share one stamp pages on until a later one comes, since no cut
+    divides one stamp. A rate limit, a refused credential or a failed query raises;
     a single file or a shared drive that answers 404 is noted and the rest listed.
     The recursive folders are walked on every listing, together, so a new file in a new
     subfolder comes in with the next turn (files moved in keep their change time, so they
@@ -174,8 +192,12 @@ async def list_items(
     not whole."""
     if limit is not None and (type(limit) is not int or limit <= 0):
         raise ValueError("listing file bound refused")
+    if cap is not None and (limit is not None or type(cap) is not int or cap <= 0):
+        raise ValueError("listing cap refused")
     out = Listing(mime_types=include_mime_types(include), prefixes=include_media_prefixes(include))
     files: dict[str, dict[str, Any]] = {}
+
+    bounded = functools.partial(_bounded, out=out, limit=limit, cap=cap)
 
     def add(found: list[dict[str, Any]], whole: bool = True) -> None:
         # A bounded query stops paging once its raw rows pass the bound, and a repeated
@@ -194,17 +216,27 @@ async def list_items(
     if out.ran_out or out_of_time():
         out.ran_out = True
         return out
-    found, whole = await gdrive.list_all(
-        token,
-        sorted(out.folders),
-        out.mime_types,
-        prefixes=out.prefixes,
-        modified_after=modified_after,
-        fields=fields,
-        pace_s=pace_s,
-        limit=limit,
-    )
-    add(found, whole)
+    folders = sorted(out.folders)
+    # Capped, the folders are listed a query at a time, each to its own cap.
+    step = max(1, len(folders)) if cap is None else gdrive.MAX_PARENTS
+    for start in range(0, len(folders), step):
+        if start and out_of_time():
+            out.ran_out = True
+            return out
+        chunk = folders if cap is None else folders[start : start + gdrive.MAX_PARENTS]
+        found, whole = await bounded(
+            functools.partial(
+                gdrive.list_all,
+                token,
+                chunk,
+                out.mime_types,
+                prefixes=out.prefixes,
+                modified_after=modified_after,
+                fields=fields,
+                pace_s=pace_s,
+            )
+        )
+        add(found, whole)
     for n, item in enumerate(items):
         # A folder item was listed above; every other type asks the store.
         if item["type"] != "folder" and out_of_time():
@@ -213,14 +245,16 @@ async def list_items(
         if item["type"] == "shared_drive":
             out.drives.add(item["id"])
             try:
-                found, whole = await gdrive.list_query(
-                    token,
-                    gdrive.drive_query(out.mime_types, out.prefixes),
-                    drive_id=item["id"],
-                    modified_after=modified_after,
-                    fields=fields,
-                    pace_s=pace_s,
-                    limit=limit,
+                found, whole = await bounded(
+                    functools.partial(
+                        gdrive.list_query,
+                        token,
+                        gdrive.drive_query(out.mime_types, out.prefixes),
+                        drive_id=item["id"],
+                        modified_after=modified_after,
+                        fields=fields,
+                        pace_s=pace_s,
+                    )
                 )
             except gdrive.NotFound:
                 # A drive the account left lists nothing, which says nothing is absent.
@@ -233,13 +267,15 @@ async def list_items(
             mime_types = include_mime_types(include, item.get("kinds"))
             prefixes = include_media_prefixes(include, item.get("kinds"))
             out.filters.append((item, mime_types, prefixes))
-            found, whole = await gdrive.list_query(
-                token,
-                gdrive.filter_query(item, mime_types, prefixes),
-                modified_after=modified_after,
-                fields=fields,
-                pace_s=pace_s,
-                limit=limit,
+            found, whole = await bounded(
+                functools.partial(
+                    gdrive.list_query,
+                    token,
+                    gdrive.filter_query(item, mime_types, prefixes),
+                    modified_after=modified_after,
+                    fields=fields,
+                    pace_s=pace_s,
+                )
             )
             add(found, whole)
         elif item["type"] == "file":
@@ -250,6 +286,66 @@ async def list_items(
             ):
                 add([meta])
     out.files = [f for k, f in files.items() if k]
+    return out
+
+
+async def _bounded(
+    run: Callable[..., Awaitable[tuple[list[dict[str, Any]], bool]]],
+    *,
+    out: Listing,
+    limit: int | None,
+    cap: int | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """A `list_items` query, `run(...)`, to `limit`; or past `cap` until its files hold
+    more than one stamp, a query cut there noted on `out`."""
+    if cap is None:
+        return await run(limit=limit)
+
+    def cut(found: list[dict[str, Any]]) -> bool:
+        # Oldest change first, so the first and last files differ once two stamps are in.
+        return len(found) > cap and stamp(found[0]) != stamp(found[-1])
+
+    found, whole = await run(until=cut)
+    if cut(found):
+        out.cut(found)
+    return found, whole
+
+
+def stamp(f: Mapping[str, Any]) -> str:
+    """A listed file's change time, its `modifiedTime`; '' when it has none."""
+    return str(f.get("modifiedTime") or "")
+
+
+async def reach(
+    token: Credential,
+    items: list[dict[str, Any]],
+    include: list[str],
+    *,
+    pace_s: float = gdrive.PAGE_PACE_S,
+    out_of_time: Callable[[], bool] = lambda: False,
+) -> Listing:
+    """What the items reach (`Listing.reaches`), with no file listed, for a change list's
+    changes: the recursive folders walked as `list_items` walks them, and the other folders,
+    the shared drives, the single files and the filters recorded."""
+    out = Listing(mime_types=include_mime_types(include), prefixes=include_media_prefixes(include))
+    roots = [i["id"] for i in items if i["type"] == "folder" and i.get("recursive")]
+    if roots:
+        await walk(token, roots, out, pace_s=pace_s, out_of_time=out_of_time)
+    for item in items:
+        if item["type"] == "folder" and not item.get("recursive"):
+            out.folders.add(item["id"])
+        elif item["type"] == "shared_drive":
+            out.drives.add(item["id"])
+        elif item["type"] == "file":
+            out.file_ids.add(item["id"])
+        elif item["type"] == "filter":
+            out.filters.append(
+                (
+                    item,
+                    include_mime_types(include, item.get("kinds")),
+                    include_media_prefixes(include, item.get("kinds")),
+                )
+            )
     return out
 
 
@@ -272,4 +368,4 @@ async def _file_item(
     return meta
 
 
-__all__ = ["Listing", "drive_token", "list_items", "walk"]
+__all__ = ["Listing", "drive_token", "list_items", "reach", "stamp", "walk"]

@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
+from server.core import embed_controls
 from server.core.naming import MINT_NAMESPACES_MAX, NO_NAMESPACE_NAMED, names_no_namespace
 from server.operations.base import GRANT_ROLES
 
@@ -151,6 +152,21 @@ class TenantInflightSetInput(BaseModel):
     def _cap_or_clear(self) -> TenantInflightSetInput:
         if self.clear == (self.per_process is not None):
             raise ValueError("exactly one of per_process or clear: true")
+        return self
+
+
+class ContentEmbeddingSetInput(embed_controls.ControlsInput):
+    """Install an org's content embedding controls ({org, weight, daily_tokens, window_days,
+    sources}, each optional, an unset one at its default, checked as a stored override is),
+    or remove them so the defaults apply again ({org, clear: true})."""
+
+    org: str = Field(min_length=1, max_length=256)
+    clear: bool = False
+
+    @model_validator(mode="after")
+    def _controls_or_clear(self) -> ContentEmbeddingSetInput:
+        if self.clear and self.model_fields_set - {"org", "clear"}:
+            raise ValueError("clear: true takes no control")
         return self
 
 
@@ -485,6 +501,15 @@ class TenantInflightSetOutput(BaseModel):
     applied: int
 
 
+class ContentEmbeddingSetOutput(BaseModel):
+    ok: bool
+    org: str
+    # The org's controls now, each left out at its default; {} once cleared.
+    controls: dict[str, Any]
+    # The org's controls before; {} when the defaults applied.
+    previous: dict[str, Any]
+
+
 class SettingRow(BaseModel):
     name: str
     env: str
@@ -512,12 +537,35 @@ class ClickHouseFloor(BaseModel):
     admitted: bool | None
 
 
+# `mirror_readiness.State`'s values.
+MirrorState = Literal["green", "red", "unknown"]
+
+
+class MirrorPrerequisite(BaseModel):
+    name: str
+    state: MirrorState
+    # What holds while it is green.
+    means: str
+
+
+class MirrorReadiness(BaseModel):
+    # Green once every prerequisite holds; unknown while one could not be read.
+    state: MirrorState
+    # Whether LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is on in the answering process.
+    switch: bool
+    prerequisites: list[MirrorPrerequisite]
+    # The line `loom doctor` prints for it, in the same words.
+    summary: str
+
+
 class SettingsListOutput(BaseModel):
     settings: list[SettingRow]
     # The ClickHouse version this deployment runs against Loom's floor.
     clickhouse: ClickHouseFloor | None = None
     # What holds while a setting's value is in force, each beside its setting.
     notices: list[SettingWarning] = []
+    # Whether per-item paths may serve once the mirrored sources switch is on.
+    mirror_readiness: MirrorReadiness | None = None
 
 
 class CellSettingRow(SettingRow):

@@ -1,21 +1,32 @@
 """The live operation route against a scripted origin and protocol server: a grant
 binds one operation and its body, only the operation's own reviewed tool is called,
-every request stays on the profile's origin, and what one call answers is bounded."""
+every request stays on the profile's origin, a profile's credential block mints the
+token its service operations send, its service headers carry their records' tokens in
+place of one, and what one call answers is bounded."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID, uuid4
 
 import httpx
+import jwt
 import pytest
-from live_fakes import PERSON_TOKEN, SERVICE_TOKEN, Live, http_op
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from live_fakes import ORG, PERSON_TOKEN, SERVICE_TOKEN, Live, http_op
+from loom_source_worker import live_ops
+from loom_source_worker._syntax import basic_authorization
+from loom_source_worker.client_credentials import TokenSource
 from loom_source_worker.mapping import definition_digest
 from loom_source_worker.read_service import ReadLimits
 from loom_source_worker.sync_types import ToolDefinition
@@ -66,6 +77,74 @@ class _Calls:
 def _server(*tools: ToolDefinition) -> tuple[ToolServer, _Calls]:
     calls = _Calls()
     return ToolServer(list(tools) or [tool("get_status"), tool("remove_all")], calls), calls
+
+
+# The token endpoint a credential block names, and the client it mints for.
+_LOGIN = "login.example.com"
+_CLIENT = "acme-live-reader"
+_SECRET = "s3cret-live-client-value"
+_APP = "Iv1.acme-live-app"
+
+
+class _Minting(Origin):
+    """`site` with a token endpoint beside it at `_LOGIN`, on one transport. Each mint
+    answers the next of `tokens` for an hour: as an OAuth token endpoint at
+    `/oauth2/token`, and with a 201 as a GitHub App installation's token URL at any other
+    path. `mints` are the requests it answered."""
+
+    def __init__(self, site: Origin, *tokens: str) -> None:
+        super().__init__(site.answer)
+        self.site, self.tokens = site, list(tokens)
+        self.mints: list[httpx.Request] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.headers["host"] != _LOGIN:
+            return await self.site.handle_async_request(request)
+        self.mints.append(request)
+        token = self.tokens.pop(0)
+        if request.url.path == "/oauth2/token":
+            return json_answer({"access_token": token, "token_type": "Bearer", "expires_in": 3600})
+        expires = datetime.fromtimestamp(time.time() + 3600, UTC).isoformat()
+        grant = {"token": token, "expires_at": expires, "permissions": {"metadata": "read"}}
+        return json_answer(grant, 201)
+
+
+def _secret_block(directory: Path) -> dict[str, Any]:
+    """A client secret block, its secret in a file under `directory`."""
+    path = directory / "client-secret"
+    path.write_text(_SECRET + "\n")
+    os.chmod(path, 0o400)
+    return {
+        "kind": "client_secret",
+        "token_url": f"https://{_LOGIN}/oauth2/token",
+        "client_id": _CLIENT,
+        "secret_file": str(path),
+    }
+
+
+def _app_block(directory: Path) -> dict[str, Any]:
+    """A GitHub App block, its private key in a file under `directory`."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    path = directory / "app-key.pem"
+    path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    os.chmod(path, 0o400)
+    return {
+        "kind": "github_app",
+        "token_url": f"https://{_LOGIN}/app/installations/4242/access_tokens",
+        "client_id": _APP,
+        "key_file": str(path),
+    }
+
+
+def _bearers(origin: Origin) -> list[str]:
+    """The bearer token of each request `origin` answered."""
+    return [request.headers["authorization"].removeprefix("Bearer ") for request in origin.requests]
 
 
 async def test_a_body_other_than_the_one_the_grant_signs_is_refused_before_anything_is_read() -> (
@@ -242,6 +321,29 @@ async def test_a_number_no_json_writes_is_refused_though_it_passes_its_bounds() 
         "refused",
         "param_invalid",
         "ratio",
+    )
+    assert origin.requests == []
+
+
+async def test_a_request_past_the_bound_of_a_path_once_encoded_names_no_parameter() -> None:
+    """A value the schema admits can take the path and query past 2,048 characters once
+    percent-encoded: each parameter passed, so the refusal names none."""
+    origin = Origin(_items)
+    text = {"type": "string", "maxLength": 4096}
+    op = http_op(
+        "list_items",
+        kind="query",
+        call={"path": ["v1", "items"], "query": {"q": {"$param": "q"}}},
+        parameters={**_NO_PARAMETERS, "properties": {"q": text}},
+        golden={"q": "lag"},
+    )
+    live = Live(origin, [op])
+    status, answer = await live.call("list_items", {"q": "\u00e9" * 400})
+    assert (status, answer["status"], answer["reason"], answer["parameter"]) == (
+        200,
+        "refused",
+        "param_invalid",
+        None,
     )
     assert origin.requests == []
 
@@ -541,6 +643,193 @@ async def test_an_expired_bearer_asks_for_a_reconnect() -> None:
     live.service_record(auth="bearer", expires_at=1)
     assert await live.call("get_item", {"id": "one"}) == (409, {"status": "reconnect"})
     assert origin.requests == []
+
+
+# The headers a profile's service operations send in place of a bearer token, each with
+# the token of its own record.
+_KEYS = {"X-Api-Key": "tok-api-key-5d21", "X-App-Key": "tok-app-key-8b4e"}
+
+
+def _headed(origin: Origin, op: dict[str, Any]) -> tuple[Live, dict[str, UUID]]:
+    """A companion whose profile sends each of `_KEYS` with the token of its own
+    `bearer` record for the organization, and the record of each header by name."""
+    records = {name: uuid4() for name in _KEYS}
+    live = Live(
+        origin,
+        [op],
+        service_record=False,
+        bearer_audience="https://pages.example.com/api",
+        service_headers={name: {ORG: str(record)} for name, record in records.items()},
+    )
+    for name, record in records.items():
+        live.service_record("bearer", connection=record, token=_KEYS[name])
+    return live, records
+
+
+def _keys(request: httpx.Request) -> dict[str, str]:
+    """The service headers `request` carried, by the name the profile writes."""
+    return {name: request.headers.get(name, "") for name in _KEYS}
+
+
+async def test_service_headers_send_each_records_token_and_no_bearer_over_http() -> None:
+    """Fails when a service operation of a profile with service headers sends a bearer
+    token, leaves a header out, sends one record's token in another's header, or
+    answers a token."""
+    origin = Origin(_items)
+    live, _ = _headed(origin, http_op())
+    status, answer = await live.call("get_item", {"id": "one"})
+    assert (status, answer["status"]) == (200, "ok")
+    (request,) = origin.requests
+    assert _keys(request) == _KEYS and "authorization" not in request.headers
+    assert (request.url.host, request.headers["host"]) == (str(PIN), "pages.example.com")
+    assert not any(token in json.dumps(answer) for token in _KEYS.values())
+
+
+async def test_service_headers_go_with_every_message_of_a_tool_call() -> None:
+    """Fails when a message of the protocol session, the ones that open it included, is
+    sent without the service headers or with a bearer token."""
+    server, calls = _server()
+    live, _ = _headed(server, _status_op())
+    status, answer = await live.call("get_status", {"service": "api"})
+    assert (status, answer["rows"]) == (200, [["operational"]])
+    assert calls.made == [("get_status", {"service": "api"})]
+    assert len(server.requests) == 4
+    for request in server.requests:
+        assert _keys(request) == _KEYS and "authorization" not in request.headers
+
+
+@pytest.mark.parametrize(
+    ("auth", "changed", "reply"),
+    [
+        ("bearer", {"expires_at": 1}, (409, {"status": "reconnect"})),
+        ("bearer", {"state": "revoked"}, (403, {"status": "denied"})),
+        ("bearer", {"org": "globex"}, (403, {"status": "denied"})),
+        ("bearer", {"audience": "https://pages.example.com/other"}, (403, {"status": "denied"})),
+        ("anonymous", {}, (403, {"status": "denied"})),
+    ],
+    ids=["expired", "revoked", "other-org", "other-audience", "anonymous"],
+)
+async def test_one_service_header_record_that_does_not_serve_sends_nothing(
+    auth: str, changed: dict[str, Any], reply: tuple[int, dict[str, str]]
+) -> None:
+    """Fails when a profile with service headers sends the headers whose records serve,
+    or any request, while one record is expired or written for anything else."""
+    origin = Origin(_items)
+    live, records = _headed(origin, http_op())
+    live.service_record(auth, connection=records["X-App-Key"], **changed)
+    assert await live.call("get_item", {"id": "one"}) == reply
+    assert origin.requests == []
+
+
+async def test_a_service_header_without_the_organizations_record_is_denied() -> None:
+    """Fails when a profile with service headers sends the header whose record serves,
+    or any request, while another header names no record for the organization."""
+    origin = Origin(_items)
+    record = uuid4()
+    live = Live(
+        origin,
+        [http_op()],
+        service_record=False,
+        bearer_audience="https://pages.example.com/api",
+        service_headers={"X-Api-Key": {ORG: str(record)}, "X-App-Key": {}},
+    )
+    live.service_record("bearer", connection=record, token=_KEYS["X-Api-Key"])
+    assert await live.call("get_item", {"id": "one"}) == (403, {"status": "denied"})
+    assert origin.requests == []
+
+
+async def test_service_headers_follow_no_redirect_and_are_not_sent_again() -> None:
+    """Fails when the service headers reach the place a redirect points to, or a request
+    refused with a 401 is sent again with them."""
+    origin = Origin(
+        lambda request: httpx.Response(302, headers={"location": "https://elsewhere.example.com/"})
+    )
+    live, _ = _headed(origin, http_op())
+    _, answer = await live.call("get_item", {"id": "one"})
+    assert (answer["status"], answer["reason"]) == ("unavailable", "upstream_error")
+    origin.answer = lambda request: json_answer({}, 401)
+    assert await live.call("get_item", {"id": "one"}) == (409, {"status": "reconnect"})
+    assert [request.url.host for request in origin.requests] == [str(PIN), str(PIN)]
+    assert all(_keys(request) == _KEYS for request in origin.requests)
+
+
+async def test_a_credential_blocks_http_operation_sends_its_minted_token_and_reads_no_record(
+    tmp_path: Path,
+) -> None:
+    """Fails when a `service` operation of a profile with a client secret block reads a
+    record, mints without the client's Basic authorization, sends the origin any token
+    but the minted one or the token anywhere else, or mints again while it is fresh."""
+    site = Origin(_items)
+    minting = _Minting(site, "tok-minted-1", "tok-minted-2")
+    live = Live(minting, [http_op()], service_record=False, credential=_secret_block(tmp_path))
+    for _ in range(2):
+        status, answer = await live.call("get_item", {"id": "one"})
+        assert (status, answer["status"]) == (200, "ok")
+        assert "tok-minted-1" not in json.dumps(answer)
+    assert _bearers(site) == ["tok-minted-1", "tok-minted-1"]
+    (mint,) = minting.mints
+    assert mint.headers["authorization"] == basic_authorization(_CLIENT, _SECRET)
+    assert live.mount.requests == []
+
+
+async def test_a_credential_blocks_tool_call_sends_its_minted_token_and_reads_no_record(
+    tmp_path: Path,
+) -> None:
+    """Fails when a tool call of a profile with a GitHub App block reads a record, mints
+    with anything but the app's assertion, or sends a message of the session without the
+    minted token."""
+    server, calls = _server()
+    minting = _Minting(server, "ghs-minted-1")
+    live = Live(minting, [_status_op()], service_record=False, credential=_app_block(tmp_path))
+    status, answer = await live.call("get_status", {"service": "api"})
+    assert (status, answer["rows"]) == (200, [["operational"]])
+    assert set(_bearers(server)) == {"ghs-minted-1"} and "tools/call" in server.methods
+    (mint,) = minting.mints
+    assert mint.url.path == "/app/installations/4242/access_tokens"
+    assertion = mint.headers["authorization"].removeprefix("Bearer ")
+    assert jwt.decode(assertion, options={"verify_signature": False})["iss"] == _APP
+    assert calls.made == [("get_status", {"service": "api"})] and live.mount.requests == []
+
+
+async def test_a_minted_token_past_its_life_is_minted_again_and_not_answered_reconnect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a call after the minted token's life answers `reconnect`, as a service
+    record past its expiry does, or sends the expired token, rather than minting again."""
+    now = [1000.0]
+    monkeypatch.setattr(live_ops, "TokenSource", functools.partial(TokenSource, now=lambda: now[0]))
+    site = Origin(_items)
+    minting = _Minting(site, "tok-minted-1", "tok-minted-2")
+    live = Live(minting, [http_op()], service_record=False, credential=_secret_block(tmp_path))
+    assert (await live.call("get_item", {"id": "one"}))[0] == 200
+    now[0] += 3600
+    status, answer = await live.call("get_item", {"id": "one"})
+    assert (status, answer["status"]) == (200, "ok")
+    assert _bearers(site) == ["tok-minted-1", "tok-minted-2"] and len(minting.mints) == 2
+
+
+async def test_an_origin_that_refuses_a_minted_token_is_asked_once_more_with_a_new_one(
+    tmp_path: Path,
+) -> None:
+    """Fails when a 401 to a minted token does not mint once and send the request once
+    more with the new token, or when an origin that refuses that one too is asked a third
+    time or answers anything but `reconnect`."""
+    refused = {"tok-minted-1"}
+
+    def items(request: httpx.Request) -> httpx.Response:
+        if request.headers["authorization"].removeprefix("Bearer ") in refused:
+            return httpx.Response(401)
+        return _items(request)
+
+    site = Origin(items)
+    minting = _Minting(site, "tok-minted-1", "tok-minted-2", "tok-minted-3")
+    live = Live(minting, [http_op()], service_record=False, credential=_secret_block(tmp_path))
+    status, answer = await live.call("get_item", {"id": "one"})
+    assert (status, answer["status"]) == (200, "ok") and len(minting.mints) == 2
+    refused |= {"tok-minted-2", "tok-minted-3"}
+    assert await live.call("get_item", {"id": "one"}) == (409, {"status": "reconnect"})
+    assert _bearers(site) == ["tok-minted-1", "tok-minted-2", "tok-minted-2", "tok-minted-3"]
+    assert len(minting.mints) == 3
 
 
 async def test_an_operation_that_sends_no_credential_reads_no_record() -> None:

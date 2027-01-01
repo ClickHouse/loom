@@ -481,9 +481,10 @@ def test_fork_apply_prints_the_original_and_the_findings(
     lines = capsys.readouterr().out.splitlines()
     assert lines[:3] == [
         f"saved {FORK} revision 1 as a draft (content_sha256 {sha})",
-        "The draft is not served until it is published. second-admin@example.com can "
-        "publish it from the dashboard, the CLI or an SDK; an agent's tool connection does "
-        "not publish.",
+        "Only writers can read this draft. second-admin@example.com can publish it from the "
+        "dashboard, the CLI or an SDK. Other writers may review it. Approval by an "
+        "administrator who did not contribute lets a contributor publish this revision. Agents "
+        "cannot approve or publish via MCP.",
         f"Forked from {SKILL}, revision 1.",
     ]
     assert [line.split()[:2] for line in lines[3:]] == [["finding", "original_namespace"]]

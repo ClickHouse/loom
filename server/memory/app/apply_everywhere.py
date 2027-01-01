@@ -4,8 +4,10 @@ everywhere (Revise), and the undo that gives it back the scope the last one remo
 Both write a new version through memory.update_by_id's revision path, which checks
 `if_match_sha256`, the lock, the expiry, conflicts (a pinned everywhere memory the new
 version contradicts refuses it, 409 PINNED_CONFLICT), the blacklist and the namespace's
-review rule, and writes the hash-only audit row. The write is conditional on the version
-the answer was decided on (a change since, of the tags alone included, answers 409), and
+review rule, and writes the hash-only audit row. The version keeps the row's label, as
+memory.lock's does: it adds no text of its own, so the caller's reads take no part in it
+and the memory stays where it is stored. The write is conditional on the version the
+answer was decided on (a change since, of the tags alone included, answers 409), and
 keeps the row's char cap. The version drops the scope tags and keeps the provenance
 (`fact_scope.kept_tags`). An undo writes the previous version's tags back, only while the
 two newest versions are live versions of one memory that differ in their scope tags alone.
@@ -33,6 +35,7 @@ from server.memory.app.id_namespace import namespace_for_id
 from server.memory.app.search import pg_validation
 from server.memory.app.update import (
     ambiguous_key,
+    candidate_key,
     live_rows_for_key,
     revise_fetched_row,
     revised_tags,
@@ -54,6 +57,7 @@ async def _resolve(input: MemoryApplyEverywhereInput) -> MemoryRow | None:
     AMBIGUOUS_KEY, listing them). The check that admits the caller names the namespace of
     the call's ledger row: by id the one that holds the id, by key the one the call
     names."""
+    at_key = None
     if input.memory_id:
         namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
         memory_id = input.memory_id
@@ -75,14 +79,18 @@ async def _resolve(input: MemoryApplyEverywhereInput) -> MemoryRow | None:
             raise ambiguous_key(
                 input.memory_key, input.namespace, rows, other=", or memory_id with one of the ids"
             )
-        namespace = input.namespace if rows else None
-        memory_id = str(rows[0]["memory_id"]) if rows else ""
+        if not rows:
+            return None
+        namespace = str(rows[0]["namespace"])
+        memory_id = str(rows[0]["memory_id"])
+        at_key = candidate_key(rows[0], input.memory_key)
     if namespace is None:
         return None
     return await memory_repo.get_by_id(
         memory_id,
         org=input.org,
         namespace=namespace,
+        at_key=at_key,
         fresh=True,
         strong=True,  # the head feeds a write
         scope=WHOLE_NAMESPACE,
@@ -96,7 +104,11 @@ async def _undo_tags(head: MemoryRow) -> tuple[list[str], UndoRefusal]:
     the head's identity, a deleted memory's included, so the version before must be a live
     version of the same memory. The two versions are read with the head's reach
     (`WHOLE_NAMESPACE`), not through memory.history, whose read scope, guards and audit are
-    for the text it serves: an undo serves none."""
+    for the text it serves: an undo serves none. A head in a derived shadow reads that
+    shadow's versions alone; a head in the target reads the target's versions and the
+    shadow's versions the caller reads. Each is judged by the target's label scope
+    (`list_history`): a version the caller may not read is absent, as one never stored, so
+    the answer and the tags written back never come from it."""
     # Under the Postgres authority, once ClickHouse holds the namespace's committed rows.
     await pg_validation.admit(head.org, [head.namespace], owed=pg_memory.MEMORY_ROW)
     with sequential_reads():  # the versions decide a write
@@ -208,5 +220,6 @@ async def handle_memory_apply_everywhere(
         ),
         head,
         op=_OP,
+        labelled=False,
     )
     return _answer(out, head, tags, by_id=by_id)

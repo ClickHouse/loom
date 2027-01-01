@@ -37,6 +37,7 @@ from server.knowledge.api.models_reports import (
 from server.knowledge.app import document_removals, document_state, record_writes
 from server.knowledge.app import removal_requests as app
 from server.knowledge.app import reports as reports_app
+from server.knowledge.app import sources as sources_app
 from server.knowledge.domain import reports as rules
 from server.knowledge.domain.removals import Removal
 from server.knowledge.store import pg_reports
@@ -55,6 +56,8 @@ ABANDONED = "max_attempts (5) exceeded; last: purge: TimeoutError"
 # the unit conftest stubs the report store's).
 STATUS_AS_CALLER = erasure_handlers.speaker_status_as_caller
 ERASURES_WAITING = hold_waits.erasures_waiting
+# The link's resolution, which the `world` fixture answers from its table.
+DOCUMENT_ADDRESS = sources_app.document_address
 TAKEN_READS = (
     reports_store.taken_by_erasure,
     reports_store.completed_taking,
@@ -235,7 +238,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     from server.knowledge.app import document_reads, sources
 
-    async def address_of(org: str, namespace: str, value: str) -> str | None:
+    async def address_of(org: str, namespace: str, value: str, **_: Any) -> str | None:
         return w.addresses.get(value)
 
     monkeypatch.setattr(sources, "document_address", address_of)
@@ -408,6 +411,88 @@ async def test_an_unreadable_or_unknown_item_is_one_not_found(world: _World) -> 
     assert world.inserts == []
 
 
+# A removal entry of another namespace, which a scope that does not hold it leaves out once
+# it lapsed (`label_scope.removals_admit`).
+LAPSED = "elsewhere#0:dropped"
+TEAM = "T0123ABCD"
+PERMALINK = "https://acme.slack.com/archives/C0123ABCD/p1701234567123456"
+HIDDEN_THREAD = f"slack://{TEAM}/C0123ABCD/1701234567.123456"
+DAY = f"slack://{TEAM}/C0123ABCD/day/2023-11-29"
+
+
+async def test_a_link_whose_thread_the_caller_s_labels_hide_answers_as_with_no_thread(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a message link whose thread carries a removal entry the caller does not
+    hold, while its channel-day is readable, answers otherwise than the same link with no
+    thread stored: not found where the other files the request about the day, another
+    request, other reads of the heads, the labels or the copy, or store figures held back
+    in one and not the other. The link is resolved by the real `document_addresses_in`
+    and the label read by the real `documents.label_hidden`, over faked keyed reads."""
+    from server.core import label_scope, request_work
+    from server.core.label_scope import LabelScope
+    from server.knowledge.app import document_reads
+    from server.knowledge.store import documents as documents_repo
+
+    monkeypatch.setattr(sources_app, "document_address", DOCUMENT_ADDRESS)
+    rows: dict[str, list[str]] = {}  # address: the removal entries of its newest row
+    sent: list[Any] = []
+
+    async def heads(org: str, namespace: str, keys: Any) -> dict[str, Any]:
+        sent.append(("heads", sorted(keys)))
+        return {k: SimpleNamespace(deleted=False) for k in keys if k in rows}
+
+    async def newest(org: str, namespace: str, uris: list[str], *_: Any, **__: Any) -> Any:
+        sent.append(("labels", sorted(uris)))
+        return {
+            u: {"source_uri": u, "version": 1, "superseded_at": None, "reach_removed": rows[u]}
+            for u in uris
+            if u in rows
+        }
+
+    async def teams(org: str, namespace: str) -> tuple[str, ...]:
+        sent.append(("teams",))
+        return (TEAM,)
+
+    async def copy(org: str, namespace: str, address: str, owner: Any, **_: Any) -> Any:
+        # As `knowledge.get` reads it: a row the caller's labels hide is no copy.
+        sent.append(("copy", address))
+        if address not in rows or rows[address]:
+            return None
+        doc = SimpleNamespace(
+            metadata=json.dumps({"source_kind": "slack"}), revision=2, content_sha256="c" * 64
+        )
+        return doc, ""
+
+    async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={NS: (LAPSED,)})
+
+    monkeypatch.setattr(document_state, "head_facts", heads)
+    monkeypatch.setattr(documents_repo, "_newest", newest)
+    monkeypatch.setattr(sources_app.store, "slack_team_ids", teams)
+    monkeypatch.setattr(document_reads, "document_copy", copy)
+    monkeypatch.setattr(label_scope, "_loader", hiding)
+
+    async def told() -> tuple[Any, ...]:
+        world.rows.clear()
+        world.inserts.clear()
+        sent.clear()
+        with request_work.bind(request_work.RequestWork()):
+            try:
+                out = await _ask(target={"source_uri": PERMALINK})
+                answer: Any = (out.report_id, out.state, world.inserts[0]["target_key"])
+            except NotFoundError as e:
+                answer = (e.status_code, str(e))
+            return answer, request_work.store_parts_withheld(), list(sent)
+
+    rows[DAY] = []
+    no_thread = await told()
+    rows[HIDDEN_THREAD] = [LAPSED]
+    assert await told() == no_thread
+    (_, _, key), withheld, _ = no_thread
+    assert (key, withheld) == (DAY, True)
+
+
 async def test_a_document_is_read_in_the_namespaces_own_copy(world: _World) -> None:
     """Fails when a request reads a mirrored copy: no admin of the namespace removes one,
     and every document action on the request reads the namespace's own copy."""
@@ -518,7 +603,7 @@ async def test_a_request_names_its_document_as_its_newest_version_says(
     world.documents[issue] = {"source_item_type": "issue_thread"}
     world.documents[_PAGE] = {"source_kind": "notion", "source_item_type": "other_document"}
     world.heads.update({ADDRESS: False, issue: True, _PAGE: False})
-    action = rules.resolution_action_text("deleted_for_good", "", "", removed, discussion="meeting")
+    action = rules.resolution_action_text("deleted_for_good", "", "", removed, item="meeting")
     rows = [
         world.report("rep-1", target_copy=""),
         world.report("rep-2", target_key=issue, target_copy=""),
@@ -538,7 +623,7 @@ async def test_a_request_names_its_document_as_its_newest_version_says(
         listed = await reports_app.handle_knowledge_reports_list(
             KnowledgeReportsListInput(org=ORG, namespace=NS)
         )
-        served = {r.report_id: r.target_discussion for r in listed.reports}
+        served = {r.report_id: r.removal_item for r in listed.reports}
         assert served == {
             "rep-1": "meeting",
             "rep-2": "chat",
@@ -551,10 +636,10 @@ async def test_a_request_names_its_document_as_its_newest_version_says(
     from server.knowledge.app import report_refs
 
     monkeypatch.setattr(report_refs, "readable", AsyncMock(return_value=[]))
-    monkeypatch.setattr(reports_app, "_readable_reports", AsyncMock(return_value=set()))
+    monkeypatch.setattr(report_refs, "readable_reports", AsyncMock(return_value={}))
     monkeypatch.setattr(reports_app, "_served_search", AsyncMock(return_value=None))
     monkeypatch.setattr(app, "admin_fields", AsyncMock(return_value=(ANA, issue)))
-    for row, admin, discussion in [
+    for row, admin, item in [
         (rows[0], False, "meeting"),
         (rows[1], False, "chat"),
         (rows[2], False, ""),
@@ -570,7 +655,7 @@ async def test_a_request_names_its_document_as_its_newest_version_says(
             KnowledgeReportsGetInput(org=ORG, namespace=NS, report_id=row["report_id"])
         )
         assert got.report is not None
-        assert got.report.target_discussion == discussion, (row["report_id"], admin)
+        assert got.report.removal_item == item, (row["report_id"], admin)
 
 
 async def test_asking_again_with_another_note_answers_the_same_request(world: _World) -> None:
@@ -685,7 +770,7 @@ async def test_excluded_resolves_once_the_head_is_gone_and_keeps_the_address(
         "ref": "",
         "reason": "",
         "address": ADDRESS,
-        "discussion": "meeting",
+        "item": "meeting",
     }
     # Reads serve no address.
     served = reports_app.served_action(world.rows["rep-1"]["resolution_action"])
@@ -772,6 +857,16 @@ def _taken_by_erasure(world: _World, report_id: str = "rep-1") -> None:
     world.report(
         report_id, remove_what="my_words", state="taken", assignee=OLGA, resolution_action=action
     )
+
+
+async def test_a_finished_request_is_answered_as_its_write_stamped_it(world: _World) -> None:
+    """Fails when the write that finishes a request answers the version as built from
+    the head it read, before the write stamps it: the stored version holds the assignee
+    the finish writes as."""
+    _taken_by_erasure(world)
+    written = await app.finish(ORG, NS, "rep-1", ERASURE)
+    assert written == world.inserts[-1]
+    assert (written["state"], written["actor"], written["written_by"]) == ("resolved", OLGA, OLGA)
 
 
 async def test_a_hold_released_after_the_ledger_row_is_gone_resolves_the_request(

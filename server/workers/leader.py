@@ -14,8 +14,9 @@ The timings, all from the TTL T (`supervisor_lease_ttl_s`, `lease_config`):
   renew   every T/6; a failed renewal is retried every T/12
   lose    T/2 after the last renewal that landed was sent: the workers stop,
           even while a renewal call is still blocked (`keep_lease`'s deadline)
-  drain   T/6: in-process workers get that long, and a workers child is
-          killed then (`child.py`), so the workers are stopped by 2T/3
+  drain   T/6: a workers child is killed then (`child.py`), so its workers are
+          stopped by 2T/3; in-process workers are cancelled again then and
+          awaited until they end, with a warning
   expiry  T after the server stamped that renewal; only then can another
           process take over, so T/3 is the margin
 
@@ -35,7 +36,8 @@ take waits for those still running. The round whose renewal finds no row ends th
 takes none, so the workers stop before a later round takes a larger token. A term's renewals
 and release run on a session of its own (`pg.open_election`), takes and the holder read on
 the pool. Every call runs on the serving loop and is cut at T/12 (`row_call_timeout_s`), its
-wait for that loop included. One holder at a time, and a token of its own per term, need
+wait for that loop included; where the workers run on that loop, `loop_hold` names a pass
+that holds it that long. One holder at a time, and a token of its own per term, need
 `LOOM_PG_DURABILITY=synchronous`; the rest is in docs/architecture/failure-and-recovery.md
 ("Background workers").
 
@@ -93,6 +95,7 @@ from server.core.schema.migrate_lease import (
     describe_error,
 )
 from server.settings import settings
+from server.workers import loop_hold
 
 log = logging.getLogger("loom.workers.leader")
 
@@ -188,6 +191,8 @@ class SupervisorLease:
         # A Keeper key lost between the thread's renewal and the round that stops the
         # workers: latched so no round takes a new term until this one's workers stopped.
         self._loss_latched = False
+        # When the lease loop ended, on the election's clock (`end_renewals`).
+        self._renewals_ended: float | None = None
 
     def step(self) -> None:
         """Acquire when free, renew when held. Blocking: run it in a thread."""
@@ -322,6 +327,32 @@ class SupervisorLease:
     def fresh(self) -> bool:
         """Held, and renewed recently enough to start a pass. No store call."""
         return self.remaining_s() > 0
+
+    def renewals_overdue(self) -> bool:
+        """Whether the election's renewals have gone unanswered for `lose_after`: a lapse. A
+        hand-over stops the workers while the renewals are current. A shutdown ends the
+        lease loop before it stops the workers, so the renewals are judged as they stood
+        when the loop ended (`end_renewals`). False outside `auto` and with no election
+        open."""
+        lock = self._lock
+        if self.mode != "auto" or lock is None:
+            return False
+        now = lock.clock() if self._renewals_ended is None else self._renewals_ended
+        return now - lock.last_renew >= lock.cfg.lose_after
+
+    def end_renewals(self) -> None:
+        """Note that the lease loop ended. A shutdown ends it before it stops the workers,
+        so the time the rest of the shutdown takes is no lapse (`renewals_overdue`)."""
+        lock = self._lock
+        if lock is not None:
+            self._renewals_ended = lock.clock()
+
+    def since_renewals_ended(self) -> float:
+        """Seconds since the lease loop ended, on the election's clock; 0 while it runs."""
+        lock = self._lock
+        if lock is None or self._renewals_ended is None:
+            return 0.0
+        return lock.clock() - self._renewals_ended
 
     @property
     def token(self) -> int | None:
@@ -620,7 +651,9 @@ async def decide_supervisor(mode: str) -> SupervisorLease:
 
 
 def drain_timeout_s() -> float:
-    """How long a holder that lost the lease waits for its workers (T/6)."""
+    """How long a holder that lost the lease gives its workers to stop (T/6, at most 10 s):
+    a workers child is killed then, and in-process workers are cancelled again and awaited
+    until they end."""
     return min(10.0, float(settings.supervisor_lease_ttl_s) / 6)
 
 
@@ -644,8 +677,9 @@ async def keep_lease(
     a held KeeperMap lock beside the loop's own steps: a renewal that waits for the event
     loop is overdue whenever a step of some worker holds the loop for `lose_after` (T/2),
     and the deadline would then stop every worker with the pass in flight. Under Postgres
-    the `RowElection` renewals stay on the loop's steps, unchanged. A renewal that fails
-    still lets the deadline stop them."""
+    the `RowElection` renewals stay on the loop's steps, unchanged, and where the workers
+    run on that loop a thread names a pass that holds it long enough to cut a renewal
+    (`_watch_loop`). A renewal that fails still lets the deadline stop them."""
     stop = threading.Event()
     if lease.renews_on_thread():
         stop = renew_on_thread(
@@ -654,10 +688,26 @@ async def keep_lease(
             name="supervisor-lease-renew",
             on_error=lambda e: log.warning("supervisor lease: renewal: %s", describe_error(e)),
         )
+    watch = _watch_loop(lease)
     try:
         await _keep_lease(lease, on_acquired, on_lost)
     finally:
         stop.set()
+        watch.set()
+        lease.end_renewals()
+
+
+def _watch_loop(lease: SupervisorLease) -> threading.Event:
+    """Watch the serving loop for a step that holds it long enough to cut a renewal call
+    (`loop_hold`) where the passes run on the loop the renewals wait for: `auto` under the
+    Postgres authority with the workers inline (a workers pod). A Keeper lease renews on a
+    thread, which a step that keeps the GIL can starve unseen, so there
+    `loop_hold.may_have_held` cannot rule a hold out. A workers child runs its passes in a
+    process of its own (`lease_lapsed`). Setting the returned event ends the watch."""
+    if lease.mode == "auto" and pg.enabled() and settings.workers_process == "inline":
+        bound = row_call_timeout_s(int(settings.supervisor_lease_ttl_s))
+        return loop_hold.watch(asyncio.get_running_loop(), bound)
+    return threading.Event()
 
 
 async def _keep_lease(
@@ -735,9 +785,9 @@ async def _stop(on_lost: Callable[[], Awaitable[None]]) -> None:
 
 
 async def shutdown(lease: SupervisorLease, supervisor: Any) -> None:
-    """Stop the workers whatever `held` says (one that did not drain after a
-    lost lease still runs; a no-op when none do), then give the lease up, even
-    when the shutdown budget cuts the stop short (a workers child is killed then)."""
+    """Stop the workers whatever `held` says (a workers pod's sharded workers run on
+    after a lost lease; a no-op when none run), then give the lease up, even when the
+    shutdown budget cuts the stop short (a workers child is killed then)."""
     try:
         await supervisor.stop_all(drain_timeout_s=drain_timeout_s())
     finally:
@@ -773,6 +823,37 @@ def set_current(lease: WorkersLease) -> None:
 
 def current() -> WorkersLease | None:
     return _CURRENT
+
+
+def lost_workers_lease() -> bool:
+    """Whether this process no longer runs the deployment's passes under the workers'
+    lease: its lease is not fresh (a holder whose renewals lapsed, a workers child past its
+    parent's deadline), or it is a `SupervisorLease` not held, whose `fresh` has no
+    deadline outside `auto` (`on` with the cell gate shut, `off`). A gauge reader then
+    drops this process's last readings: the holder's are the ones that count. A workers
+    child never holds the lease, and runs the passes while its parent's is fresh. False
+    with no lease set. No store call."""
+    lease = current()
+    if lease is None:
+        return False
+    return not lease.fresh() or (isinstance(lease, SupervisorLease) and not lease.held)
+
+
+def lease_lapsed() -> bool:
+    """Whether a workers lease this process renews lapsed: a `SupervisorLease` whose
+    renewals are overdue. A stop on a hand-over finds none, nor does one on a shutdown whose
+    renewals were current when the lease loop ended. A workers child renews none: its
+    passes run in a process of their own, so none of them can hold its parent's loop or GIL
+    and cause the lapse. No store call."""
+    lease = current()
+    return isinstance(lease, SupervisorLease) and lease.renewals_overdue()
+
+
+def since_lapse_judged() -> float:
+    """Seconds since `lease_lapsed` judged the renewals: since the lease loop ended, 0 while
+    it runs or with no `SupervisorLease` set."""
+    lease = current()
+    return lease.since_renewals_ended() if isinstance(lease, SupervisorLease) else 0.0
 
 
 def leads_deployment() -> bool:
@@ -825,8 +906,10 @@ __all__ = [
     "holder_live",
     "keep_lease",
     "lease_config",
+    "lease_lapsed",
     "leading_term",
     "leads_deployment",
+    "lost_workers_lease",
     "newer_build",
     "read_holder",
     "row_call_timeout_s",
@@ -835,5 +918,6 @@ __all__ = [
     "serve_shards",
     "set_current",
     "shutdown",
+    "since_lapse_judged",
     "stand_aside_reason",
 ]

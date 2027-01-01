@@ -21,7 +21,7 @@ import logging
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any, get_args
 
 import pydantic
@@ -30,7 +30,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
-from server.core import admission, ttl_cache
+from server.core import admission
 from server.core.ch import sequential_reads_active
 from server.core.document_formats import format_of
 from server.core.errors import (
@@ -50,10 +50,14 @@ from server.knowledge.app import (
     extractors,
     ingest_jobs,
     item_links_write,
+    mail_access,
+    mail_guard,
     media_sources,
     suppression,
     upload_routes,
+    worker_mail,
     worker_originals,
+    worker_threads,
     writes,
 )
 from server.knowledge.app import source_worker_turns as turns
@@ -72,9 +76,9 @@ from server.knowledge.domain.transcript_upload import parse_transcript_json
 from server.knowledge.domain.worker_originals import (
     CLAIM_HEADER,
     ORIGINALS,
-    PUT_STATUSES,
     WORKER_ORIGINALS_MIGRATION,
     kind_of,
+    original_format,
 )
 from server.knowledge.store import blobs, ingestions
 from server.memory.domain.labels import LabelSet
@@ -140,6 +144,14 @@ def _original(
 )
 def test_a_format_is_transcribed_converted_or_extracted(fmt: str, kind: str) -> None:
     assert kind_of(fmt) == kind
+
+
+def test_a_mail_file_a_worker_sends_is_read_as_text() -> None:
+    """Fails when a worker's `.eml` original is threaded as an ingest's mail file is: a
+    worker sends its mail as email thread records."""
+    assert original_format("note.eml", "message/rfc822") == "text"
+    assert kind_of(original_format("box.mbox", "")) == "document"
+    assert original_format("call.vtt", "") == "transcript"
 
 
 _SECRET = "acme-board-minutes.pdf"
@@ -218,13 +230,71 @@ def test_a_stored_original_beside_bytes_the_request_sends_is_refused() -> None:
     assert alone == writes._Fresh(*stored, b64="")
 
 
+# Every status a put may answer. A worker that does not know one fails its turn on it, so
+# a worker sends an original only once the claim lists ORIGINALS, and only a put that
+# sent one is answered the six after `access_missing`; likewise an issue thread's record
+# only once it lists `issue_thread_put`, and only such a put, or an email thread's, is
+# answered `invalid_format`; an email thread's only once it lists `email_thread_put`, and
+# only such a put is answered `mailbox_refused`; and only an email thread's put, once the
+# claim lists `mail_terms`, is answered the three after it. A worker that does not know
+# those sends no member list, so none of a mirrored mail source's threads could be
+# written from it anyway.
+PUT_STATUSES = (
+    "stored",
+    "unchanged",
+    "too_large",
+    "over_cap",
+    "over_budget",
+    "access_missing",
+    "queued",
+    "upload_required",
+    "object_mismatch",
+    "no_extractor",
+    "extraction_failed",
+    "extractor_unavailable",
+    "invalid_format",
+    "mailbox_refused",
+    "mailbox_members_unknown",
+    "access_mismatch",
+    "acl_too_large",
+)
+
+
+# The functions whose answer an email thread's put answers as its status
+# (`worker_mail.thread_of`): each string they return counts as answered.
+_STATUS_FUNCTIONS = {(mail_guard, "access_status"), (mail_access, "check_access")}
+
+
+def _strings(node: ast.AST, module: ModuleType) -> set[str]:
+    """The non-empty strings `node` names: a literal, a constant of `module`, or one of a
+    module it imports (`mail_access.TOO_LARGE`)."""
+    found: set[str] = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Constant):
+            value = n.value
+        elif isinstance(n, ast.Name):
+            value = getattr(module, n.id, None)
+        elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
+            value = getattr(getattr(module, n.value.id, None), n.attr, None)
+        else:
+            continue
+        if isinstance(value, str) and value:
+            found.add(value)
+    return found
+
+
 def test_the_status_list_names_every_status_a_put_answers() -> None:
     """Fails when a put answers a status `PUT_STATUSES` leaves out, or the list names one
     no put answers: a worker that does not know a status fails its turn on it."""
     answered = set(get_args(turns.CopyStatus))
-    app = Path(__file__).parents[2] / "server/knowledge/app"
-    for module in ("worker_originals.py", "source_worker_turns.py"):
-        for node in ast.walk(ast.parse((app / module).read_text())):
+    for module in (worker_originals, turns, worker_threads, worker_mail, mail_guard, mail_access):
+        for node in ast.walk(ast.parse(Path(str(module.__file__)).read_text())):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                if (module, node.name) in _STATUS_FUNCTIONS:
+                    for ret in ast.walk(node):
+                        if isinstance(ret, ast.Return) and ret.value is not None:
+                            answered |= _strings(ret.value, module)
+                continue
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
                 continue
             if node.func.id == "_answer":
@@ -233,7 +303,8 @@ def test_the_status_list_names_every_status_a_put_answers() -> None:
                 sent = [k.value for k in node.keywords if k.arg == "status"]
             else:
                 continue
-            answered |= {v.value for v in sent if isinstance(v, ast.Constant)}
+            for value in sent:
+                answered |= _strings(value, module)
     assert answered == set(PUT_STATUSES)
 
 
@@ -242,7 +313,6 @@ def test_the_status_list_names_every_status_a_put_answers() -> None:
 
 def _open(world: ops._World, *migrations: int) -> None:
     world.fleet.update({WORKER_ORIGINALS_MIGRATION, *migrations})
-    ttl_cache.clear_all()  # the fleet answer a process keeps
 
 
 def test_the_claim_lists_originals_once_every_process_takes_them(world: ops._World) -> None:
@@ -498,11 +568,11 @@ def test_a_document_put_over_a_head_that_moved_keeps_its_upload_as_its_original(
     heads_under_claim = writes.source_claims.heads_under_claim
     moved: list[int] = []
 
-    async def moving(org: str, ns: str, read: Any) -> Any:
+    async def moving(org: str, ns: str, read: Any, **kw: Any) -> Any:
         # Another write of the copy lands between the write's read and its claim.
         head = library.docs[uri]
         library.docs[uri] = head | {"version": head["version"] + 1, "blob_path": "f" * 64}
-        heads = await heads_under_claim(org, ns, read)
+        heads = await heads_under_claim(org, ns, read, **kw)
         moved.append(len(heads.moved))
         return heads
 
@@ -529,6 +599,43 @@ def test_an_original_past_retention_is_unchanged_before_its_upload(
         assert (out.status, out.source_uri) == ("unchanged", uri)
     assert (library.writes, files.extracted) == (0, [])
     assert ops._put(claim, _original(modified_at=_at(20))).status == "upload_required"
+
+
+def test_an_original_before_the_window_is_unchanged_unless_the_source_holds_its_copy(
+    world: ops._World,
+    library: ops._Library,
+    files: _Files,
+    controls: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an original's put skips the source's first-run window a text put
+    answers, or keeps out one whose copy the source holds: its bytes would be asked for
+    and stored before the window, or a stored copy would never be written again. Fails too
+    when a put inside the window reads whether a copy is held."""
+    src = _assigned(world)
+    claim = ops._claim().claim
+    controls["now"] = Controls(src.source_id, backfill_days=10)
+    uri = assigned_uri(src.source_id, "page-1")
+    read: list[str] = []
+    holds_copy = turns.holds_copy
+
+    async def counted(src: domain.KnowledgeSource, home: str, at: str, moved_from: str) -> bool:
+        read.append(at)
+        return await holds_copy(src, home, at, moved_from)
+
+    monkeypatch.setattr(turns, "holds_copy", counted)
+    files.upload(PDF)
+    sent: tuple[dict[str, Any], ...] = ({}, {"upload_id": UPLOAD_ID})
+    for fields in sent:
+        out = ops._put(claim, _original(modified_at=_at(100), **fields))
+        assert (out.status, out.source_uri) == ("unchanged", uri)
+    assert (library.writes, files.extracted, read) == (0, [], [uri, uri])
+    read.clear()
+    assert ops._put(claim, _original(modified_at=_at(9))).status == "upload_required"
+    assert read == []
+    library.seed(src.source_id, "page-1")
+    assert ops._put(claim, _original(modified_at=_at(100))).status == "upload_required"
+    assert read == [uri]
 
 
 @pytest.mark.parametrize("case", ["no_extractor", "too_large"])
@@ -646,6 +753,29 @@ def test_a_new_title_under_a_stricter_policy_masks_the_value_in_the_description_
     assert row["description"] == masked and CLOUD not in row["content"]
     [span] = hidden_text.spans_of(row["hidden_json"])
     assert row["content"][span.start : span.end].strip() == HIDDEN
+
+
+def test_a_first_write_of_an_extracted_original_is_screened_under_the_source_s_policy(
+    world: ops._World,
+    library: ops._Library,
+    files: _Files,
+    stricter: Callable[[], None],
+    reads: list[list[str]],
+) -> None:
+    """Fails when the first write of a document extracted from its original stores a value
+    the source's policy masks in clear, in its text or in its description."""
+    src = world.assign()
+    claim = ops._claim().claim
+    uri = assigned_uri(src.source_id, "page-1")
+    stricter()
+    keyed = f"The quay gate opens with {CLOUD} after dark."
+    files.blocks = (Block(id="b1", type="paragraph", text=keyed),)
+    files.upload(PDF)
+    assert ops._put(claim, _original(upload_id=UPLOAD_ID)).status == "stored"
+    row = library.docs[uri]
+    masked = keyed.replace(CLOUD, screen.mask("cloud_key"))
+    assert row["description"] == masked
+    assert CLOUD not in row["content"] and screen.mask("cloud_key") in row["content"]
 
 
 def test_the_same_bytes_at_another_revision_write_the_row_alone_and_keep_their_reading(

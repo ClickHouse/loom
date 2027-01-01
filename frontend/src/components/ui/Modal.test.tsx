@@ -78,6 +78,23 @@ describe("Modal", () => {
     await waitFor(() => expect(add).toHaveFocus());
   });
 
+  // Fails when a dialog waiting on its write offers a close button that looks pressable and
+  // does nothing, or closes on Escape or an overlay press unless its caller guards them too.
+  it("disables its close button and ignores Escape and the overlay with closeDisabled", async () => {
+    const onOpenChange = vi.fn();
+    const { rerender } = render(<Modal open onOpenChange={onOpenChange} title="Apply" closeDisabled />);
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close).toBeDisabled();
+    await userEvent.click(close);
+    await userEvent.keyboard("{Escape}");
+    fireEvent.pointerDown(document.body);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    rerender(<Modal open onOpenChange={onOpenChange} title="Apply" />);
+    expect(close).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
   // styles.css pads the title clear of the close button by Click UI's test id; a Click UI
   // release that drops the id would let a long title run under the button.
   it("draws its title on the element styles.css pads", () => {
@@ -426,36 +443,60 @@ describe("Modal whose opener is gone", () => {
     expect(focused).not.toHaveBeenCalled();
   });
 
-  // Fails when a dialog whose opener sat in a dialog that closed earlier moves no focus.
-  it("gives the focus to the page's heading when it took over from the dialog that held its opener", async () => {
-    function Page() {
-      const [first, setFirst] = useState(true);
-      const [second, setSecond] = useState(false);
-      return (
-        <main id="main">
-          <h1>Rules</h1>
-          <Modal open={first} onOpenChange={setFirst} title="Edit rule">
-            <button
-              type="button"
-              onClick={() => {
-                setFirst(false);
-                setSecond(true);
-              }}
-            >
-              Delete
-            </button>
-          </Modal>
-          <Modal open={second} onOpenChange={setSecond} title="Delete rule?" />
-        </main>
-      );
-    }
-    const user = userEvent.setup();
-    render(<Page />);
-    await user.click(await screen.findByRole("button", { name: "Delete" }));
-    await screen.findByRole("dialog", { name: "Delete rule?" });
-    expect(screen.queryByRole("dialog", { name: "Edit rule" })).toBeNull();
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await waitFor(() => expect(heading()).toHaveFocus());
-  });
+  it.each(["hide", "unmount", "navigate"])(
+    "returns focus only to the page that opened the replacement dialog (%s)",
+    async (close) => {
+      function Page() {
+        const [first, setFirst] = useState(true);
+        const [second, setSecond] = useState(false);
+        const [left, setLeft] = useState(false);
+        if (left)
+          return (
+            <main id="main" key="next">
+              <h1>Settings</h1>
+            </main>
+          );
+        return (
+          <main id="main">
+            <h1>Rules</h1>
+            <Modal open={first} onOpenChange={setFirst} title="Edit rule">
+              <button
+                type="button"
+                onClick={() => {
+                  setFirst(false);
+                  setSecond(true);
+                }}
+              >
+                Delete
+              </button>
+            </Modal>
+            {(second || close === "hide") && (
+              <Modal
+                open={second}
+                onOpenChange={(next) => {
+                  setSecond(next);
+                  if (!next && close === "navigate") setLeft(true);
+                }}
+                title="Delete rule?"
+              />
+            )}
+          </main>
+        );
+      }
+      const user = userEvent.setup();
+      render(<Page />);
+      await user.click(await screen.findByRole("button", { name: "Delete" }));
+      await screen.findByRole("dialog", { name: "Delete rule?" });
+      expect(screen.queryByRole("dialog", { name: "Edit rule" })).toBeNull();
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      if (close === "navigate") {
+        await afterClose();
+        await afterClose();
+        expect(screen.getByRole("heading", { name: "Settings" })).not.toHaveFocus();
+      } else {
+        await waitFor(() => expect(heading()).toHaveFocus());
+      }
+    },
+  );
 });

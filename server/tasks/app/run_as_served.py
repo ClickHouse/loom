@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core.ch import query_tag
 from server.core.datetimes import as_aware_utc, utc_now
+from server.core.field_classes import Cut
 from server.core.hashing import served_row_value
 from server.core.past_time import (
     Gap,
@@ -39,6 +40,7 @@ from server.core.past_time import (
 )
 from server.core.read_envelope import Coverage
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.past_time import LadderVersion, overtaken, takes_over
 from server.memory.domain.read_receipts import DOCUMENT, MEMORY, SKILL
 from server.tasks.api.models_run import (
     RunRelianceNow,
@@ -136,14 +138,14 @@ def _live(head: Any, now: datetime) -> bool:
     return head is not None and head.tombstoned_at is None and not _expired(head.expires_at, now)
 
 
-def _held(ladder: dict[str, list[tuple[KeyId, int, str]]], key: str) -> list[Held]:
+def _held(ladder: dict[str, list[LadderVersion]], key: str) -> list[Held]:
     """The versions the memory history holds of `key`, as `resolve` takes them."""
-    return [Held(key_id[:3], version, sha) for key_id, version, sha in ladder.get(key, [])]
+    return [Held(v.key_id[:3], v.version, v.sha256) for v in ladder.get(key, [])]
 
 
 def _ladder_matches(
     items: Sequence[Reliance],
-    ladder: dict[str, list[tuple[KeyId, int, str]]],
+    ladder: dict[str, list[LadderVersion]],
     shared: Mapping[str, Collection[int]],
     floors: Mapping[str, int],
 ) -> tuple[
@@ -229,6 +231,40 @@ def _served_shared(found: SharedServed) -> RunRelianceServed:
     )
 
 
+def _ended_by(
+    row: Any, key_id: KeyId, held: Sequence[LadderVersion], serving: Collection[str]
+) -> list[int]:
+    """When each version of the ladder above `row`, the version a receipt matched under the
+    identity `key_id`, that ends it counts from (`LadderVersion.at`), as a read at another
+    time dates it (`past_time._dated`): under its own name any version, and under another
+    name whose head the check serves (`serving`) one a read by key takes over it
+    (`takes_over`). A version there the caller may not read, a delete, or one of an
+    unserved status above a served one does not end it. A judged retirement ends it when
+    it took effect, after its stamp, and one that a newer version of its name overtook
+    before then (`overtaken`) ends nothing: a name's list holds its newest versions, so
+    every version above one it lists."""
+    of_key = [v for v in held if v.key_id == key_id]
+    return [
+        v.at
+        for v in of_key
+        if v.version > row.version
+        and (
+            v.namespace == row.namespace
+            or (
+                v.namespace in serving
+                and takes_over(
+                    row.status, by_status=v.status, readable=v.readable, deleted=v.deleted
+                )
+                and not overtaken(
+                    v.version,
+                    v.at,
+                    ((o.version, o.at) for o in of_key if o.namespace == v.namespace),
+                )
+            )
+        )
+    ]
+
+
 def _since(answer: KeyAnswer, head: Any, bounds: Any, now: datetime) -> str:
     """The served version against today: `deleted` when today's read serves no head of
     the key, `current` when the key's newest version has its content and status,
@@ -251,11 +287,13 @@ def _item_revisions(
     matches: list[Resolved],
     read: VersionsRead,
     shared: SharedVersions,
-    held: list[tuple[KeyId, int, str]],
+    held: list[LadderVersion],
     content: Content,
     now: datetime,
 ) -> str | None:
     """Fill the item's revisions in `content`; the `since` of its newest served one."""
+    from server.memory.app.past_time import served_head, serving_names
+
     out: list[RunRelianceRevision] = []
     newest_since: str | None = None
     for revision, match in zip(item.revisions, matches, strict=True):
@@ -273,16 +311,27 @@ def _item_revisions(
         if answer is None or target is None or not answer.found or answer.row is None:
             out.append(_not_served(revision, answer, content))
             continue
-        key_id, version = target[0], answer.row.version
-        bounds = read.bounds.get(key_id)
-        since = _since(answer, read.heads.get(key_id), bounds, now)
+        key_id = target[0]
+        # The served version's own name dates its marker; today's head is the one a read
+        # by key serves, judged by its own name's newest version, and the names whose head
+        # the check serves are those whose versions may take over the served one.
+        of_key, heads = read.bounds.get(key_id, {}), read.heads.get(key_id, {})
+        bounds = of_key.get(answer.row.namespace)
+        today = served_head(heads, now)
+        since = _since(
+            answer,
+            None if today is None else today[1],
+            None if today is None else of_key.get(today[0]),
+            now,
+        )
         newest_since = newest_since or since
         content.nearest = content.nearest or match.match == "nearest_version"
+        serving = serving_names(heads, of_key, read.window, now)
         served = _served_version(
             answer,
             since=since,
             anonymized_at=bounds.anonymized_at if bounds else None,
-            above=[v for k, v, _ in held if k == key_id and v > version],
+            above=_ended_by(answer.row, key_id, held, serving),
         )
         out.append(_stamped(revision, match.match, served))
     content.revisions[(MEMORY, item.key)] = out
@@ -293,8 +342,11 @@ def _item_now(
     holder: KeyId | None, read: VersionsRead, now: datetime
 ) -> tuple[RunRelianceNow, bool]:
     """What today's read serves under `holder`, and whether the key is labelled high."""
+    from server.memory.app.past_time import served_head
+
     answers = [a for (k, _), a in read.answers.items() if k == holder]
-    head = None if holder is None else read.heads.get(holder)
+    picked = None if holder is None else served_head(read.heads.get(holder, {}), now)
+    head = None if picked is None else picked[1]
     hidden = any(a.dropped or a.verdict == "not_retained" for a in answers)
     if head is None or hidden or not _live(head, now):
         return RunRelianceNow(), False
@@ -400,8 +452,11 @@ async def _documents(
     ch: Any,
 ) -> None:
     """The document items: the passages the receipts name, as their ingestions hold
-    them now. A receipt of the whole document answers a pointer and no text."""
-    from server.knowledge.app import past_time
+    them now, each with the values of a field class hidden from the request masked
+    under the document stored where its chunk is, the namespace's or its derived
+    shadow's, cut on both sides (`field_masking.mask_texts`). A receipt of the whole
+    document answers a pointer and no text."""
+    from server.knowledge.app import field_masking, past_time
 
     named, cut = await runs_store.receipted_passages(
         ch, org, namespace, label, [item.key for item in items]
@@ -411,6 +466,13 @@ async def _documents(
     read = await past_time.passages_as_served(
         org, namespace, {uri: [(v, idx) for _, v, idx in triples] for uri, triples in named.items()}
     )
+    masked = await field_masking.mask_texts(
+        org,
+        [((read.stored_in[(uri, v)], uri), (text,)) for (uri, v, _), text in read.text.items()],
+        "fetch",
+        cut=Cut.BOTH,
+    )
+    shown = {key: text for key, (text,) in zip(read.text, masked, strict=True)}
     for item in items:
         uri, item_id = item.key, (DOCUMENT, item.key)
         live = read.live.get(uri)
@@ -419,9 +481,9 @@ async def _documents(
             number = max(revision.versions, default=0)
             mine = [(v, idx) for r, v, idx in named.get(uri, []) if r == number]
             passages = [
-                RunReliancePassage(chunk_idx=idx, text=read.text[(uri, v, idx)])
+                RunReliancePassage(chunk_idx=idx, text=shown[(uri, v, idx)])
                 for v, idx in mine
-                if (uri, v, idx) in read.text
+                if (uri, v, idx) in shown
             ]
             stored = [v for v, _ in mine if (uri, v) in read.stored]
             whole = any(idx < 0 and (uri, v) in read.stored for v, idx in mine)

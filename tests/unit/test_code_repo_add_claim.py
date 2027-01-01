@@ -1,6 +1,7 @@
 """A self-service repository checks its name again under the account claim after the
 remote probe, writes the creator's grant first, and waits on no claim inside it."""
 
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -10,6 +11,17 @@ import pytest
 
 from server.code.app import repo_admin
 from server.core.errors import ValidationError
+from tests.unit.principals import acting_as, principal
+
+# The token `_register` reads its creator from.
+_ALICE = principal(org="dev", subject="alice", service_account=False)
+
+
+@pytest.fixture
+def alice() -> Iterator[None]:
+    """`alice` of dev makes the add."""
+    with acting_as(_ALICE):
+        yield
 
 
 def _given(*, name_stem: str = "", base_namespace: str = "") -> repo_admin.EntryKeywords:
@@ -27,6 +39,7 @@ def _given(*, name_stem: str = "", base_namespace: str = "") -> repo_admin.Entry
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("alice")
 async def test_a_name_taken_during_the_probe_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -56,7 +69,6 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
     monkeypatch.setattr(repo_admin, "account_change", _account_change)
     emptied = AsyncMock()
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", emptied)
-    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
     monkeypatch.setattr(repo_admin, "_namespace_taken", _taken)
     monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=True))
     insert = AsyncMock()
@@ -103,6 +115,7 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("alice")
 async def test_no_claim_is_waited_on_under_the_account_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -128,7 +141,6 @@ async def test_no_claim_is_waited_on_under_the_account_claim(
     cfg = SimpleNamespace(org="dev", namespace="code-x")
     monkeypatch.setattr(repo_admin, "account_change", _account_change)
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
-    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
     monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
     monkeypatch.setattr("server.code.app.index.erasing.refuse_erased", AsyncMock())
     monkeypatch.setattr(
@@ -172,6 +184,7 @@ async def test_no_claim_is_waited_on_under_the_account_claim(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("alice")
 async def test_a_branch_already_indexed_under_another_name_is_refused_under_its_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -194,7 +207,6 @@ async def test_a_branch_already_indexed_under_another_name_is_refused_under_its_
         return True
 
     monkeypatch.setattr(repo_admin, "account_change", _account_change)
-    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
     monkeypatch.setattr(repo_admin.reg, "read_registry", _read)
     monkeypatch.setattr(repo_admin, "_indexed", _indexed)
     insert = AsyncMock()
@@ -216,6 +228,7 @@ async def test_a_branch_already_indexed_under_another_name_is_refused_under_its_
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("alice")
 async def test_a_registry_that_cannot_be_read_stops_the_add_before_the_namespace_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -231,7 +244,6 @@ async def test_a_registry_that_cannot_be_read_stops_the_add_before_the_namespace
         yield
 
     monkeypatch.setattr(repo_admin, "account_change", _account_change)
-    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
     monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=False))
     indexed = Mock(return_value=False)
     monkeypatch.setattr(repo_admin, "_indexed", indexed)
@@ -263,6 +275,23 @@ def test_the_fleet_gate_of_a_custom_name_is_the_migration_that_adds_the_stem() -
     journal = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
     files = sorted(journal.glob("*_code_repo_name_stem.sql"))
     assert [int(f.name[:3]) for f in files] == [CODE_REPO_NAME_STEM_MIGRATION]
+
+
+def test_the_fleet_gate_of_a_rows_settings_is_the_migration_that_adds_them() -> None:
+    """The gate, the governance field's first migration and the file move together through a
+    renumber, and the gate asks for each column the file adds."""
+    import re
+    from pathlib import Path
+
+    from server.code.app.repo_admin import _SETTINGS_DEFAULTS
+    from server.code.domain.index.repos import CODE_REPO_SETTINGS_MIGRATION
+    from server.core.governance_fields import _ORG_READABLE_SINCE
+
+    journal = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    (file,) = journal.glob("*_code_repo_entry_settings.sql")
+    assert int(file.name[:3]) == CODE_REPO_SETTINGS_MIGRATION == _ORG_READABLE_SINCE
+    added = re.findall(r"ADD COLUMN IF NOT EXISTS\s+`?(\w+)", file.read_text())
+    assert sorted(added) == sorted(_SETTINGS_DEFAULTS)
 
 
 def _entry(repo: str, branch: str, stem: str, namespace: str) -> Any:

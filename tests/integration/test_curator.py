@@ -280,7 +280,7 @@ async def test_a_rejected_draft_is_not_drafted_again(
     team, gap, model = await _drafted(org, monkeypatch)
     people = _people(org, team)
     (row,) = _candidates(ch_client, org, team)
-    assert await learnings_store.open_curator_drafts(org.org, team, limit=21) == 1
+    assert await learnings_store.open_drafts(org.org, team, CURATOR_DRAFT_KIND, limit=21) == 1
     done = await _ok(
         org,
         people["alice"],
@@ -291,12 +291,14 @@ async def test_a_rejected_draft_is_not_drafted_again(
         reason="The handbook is out of date.",
     )
     assert done["new_status"] == "rejected"
-    assert await learnings_store.open_curator_drafts(org.org, team, limit=21) == 0
+    assert await learnings_store.open_drafts(org.org, team, CURATOR_DRAFT_KIND, limit=21) == 0
 
     # A second pass of the namespace, a second later than the first, on a fleet that has
     # the table of the finding counts, as the tick before it ran.
     (first,) = await org.passes(team)
-    await worker._recorded_pass(org.org, team, "assist", int(first["run_id"][4:]) + 1, True)
+    await worker._recorded_pass(
+        org.org, team, "assist", int(first["run_id"][4:]) + 1, True, offset=0
+    )
     second = (await org.passes(team))[-1]
     assert second["run_id"] != first["run_id"]
     questions = second["metadata"]["questions"]
@@ -661,7 +663,7 @@ async def test_a_rewritten_draft_reads_rewritten_and_is_not_open_or_drafted_agai
     alice = _people(org, team)["alice"]
     entry = await _entry(org, alice, team)
     assert (entry["status"], entry["decision"], entry["memory_id"]) == ("pending", "", "")
-    assert await learnings_store.open_curator_drafts(org.org, team, limit=21) == 1
+    assert await learnings_store.open_drafts(org.org, team, CURATOR_DRAFT_KIND, limit=21) == 1
 
     done = await _rewrite(org, alice, team, entry)
     assert done.status_code == 200, done.text
@@ -676,13 +678,15 @@ async def test_a_rewritten_draft_reads_rewritten_and_is_not_open_or_drafted_agai
     assert (again.json()["decision"], again.json()["memory_id"]) == ("rewritten", memory_id)
     assert len(await _versions(ch_client, org, team, curator_questions.draft_key(gap))) == 1
 
-    assert await learnings_store.open_curator_drafts(org.org, team, limit=21) == 0
+    assert await learnings_store.open_drafts(org.org, team, CURATOR_DRAFT_KIND, limit=21) == 0
     status = await org.call("curator.status", namespace=team, sections=["drafts"])
     assert (status["drafts"]["open"], status["drafts"]["items"]) == (0, [])
 
     # A second pass of the namespace, a second later than the first.
     (first,) = await org.passes(team)
-    await worker._recorded_pass(org.org, team, "assist", int(first["run_id"][4:]) + 1, True)
+    await worker._recorded_pass(
+        org.org, team, "assist", int(first["run_id"][4:]) + 1, True, offset=0
+    )
     second = (await org.passes(team))[-1]
     assert second["run_id"] != first["run_id"]
     assert second["metadata"]["questions"]["counts"] == {"draftable": 0, "already_drafted": 1}
@@ -1602,10 +1606,12 @@ NOTE = (
 
 
 class _Asker:
-    """The token a search is made with: a person's, by its subject."""
+    """The token a search is made with: a person's of `org`, by its subject."""
 
-    def __init__(self, subject: str) -> None:
-        self.subject, self.creator = subject, ""
+    wields_platform_admin = False
+
+    def __init__(self, subject: str, home: str) -> None:
+        self.subject, self.creator, self.org = subject, "", home
 
 
 async def _mirrored(o: _Org, copy: str = mirrored_cases.UNRELATED) -> str:
@@ -1637,7 +1643,7 @@ async def _search(
         patch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
         patch.setattr(gaps_app, "current_capture_level", lambda: "query")
         patch.setattr(gaps_app, "current_operation", lambda: op)
-        patch.setattr("server.auth.context.current_auth", lambda: _Asker(asker))
+        patch.setattr("server.auth.context.current_auth", lambda: _Asker(asker, o.org))
         patch.setattr("server.memory.app.after_write.schedule", schedule)
         if op == mirrored_cases.READS_THE_MIRROR:
             assert request_work.mark_mirrored()
@@ -2032,7 +2038,7 @@ async def _next_pass(o: _Org, namespace: str) -> None:
     pass row is named by the second it began."""
     rows = await o.passes(namespace)
     started = int(rows[-1]["run_id"][4:]) + 1 if rows else int(time.time())
-    await worker._recorded_pass(o.org, namespace, "assist", started, True)
+    await worker._recorded_pass(o.org, namespace, "assist", started, True, offset=0)
 
 
 def _correction_calls(model: _Model) -> list[str]:

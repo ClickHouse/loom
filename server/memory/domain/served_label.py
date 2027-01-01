@@ -7,8 +7,8 @@ prints a label opens with one legend line naming each label it printed. Every le
 is a sentence that holds no "; " (the prompt-recall hook splits the legend there), has no
 final period and names its label word. A scope label (`scope_label`) explains itself and
 has no legend part; an undecided row's label names its scope inside the same parenthetical.
-A meeting or chat decision no person confirmed carries `unconfirmed meeting` or
-`unconfirmed chat` in its parenthetical, and a decision whose document was removed the
+A discussion decision no person confirmed carries `unconfirmed <origin>` (meeting, chat,
+email or issue) in its parenthetical, and a decision whose document was removed the
 bracket label ` source_gone=true`. The legend also explains the bracket labels of a line
 cited from a meeting or chat (` speaker=`, ` at=`, ` offset=`), one part each, last.
 """
@@ -25,6 +25,7 @@ from server.memory.domain import decision_statement, memory_stage, record_kinds
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.event_refs import EventFlag, phrase
 from server.memory.domain.excerpt import readable_excerpt
+from server.memory.domain.lineage import DISCUSSION_ORIGINS
 from server.settings import settings
 
 UNDECIDED_PART: Final = "undecided: put forward, never decided"
@@ -61,8 +62,8 @@ UPSTREAM_PART: Final = (
     "confirmed, so read that memory first and ask the user before keeping or changing this one"
 )
 UNCONFIRMED_PART: Final = (
-    "unconfirmed meeting or chat: mined from a meeting or chat and confirmed by no person, "
-    "so treat it as a lead and cite the speaker and time"
+    "unconfirmed meeting, chat, email or issue: mined from a discussion and confirmed by no "
+    "person, so treat it as a lead and cite the speaker and time"
 )
 # The bracket label of a decision whose document was removed while a person kept it.
 SOURCE_GONE_LABEL: Final = " source_gone=true"
@@ -111,7 +112,10 @@ LEGEND_PARTS: Final[tuple[LegendPart, ...]] = (
     LegendPart("(undecided", UNDECIDED_PART),
     LegendPart("said=assistant", SAID_PART, WRITER_CLAUSE),
     LegendPart("(undecided", RULE_PART),
-    LegendPart(("unconfirmed meeting", "unconfirmed chat"), UNCONFIRMED_PART),
+    LegendPart(
+        ("unconfirmed meeting", "unconfirmed chat", "unconfirmed email", "unconfirmed issue"),
+        UNCONFIRMED_PART,
+    ),
     LegendPart(SOURCE_GONE_LABEL.lstrip(), SOURCE_GONE_PART),
     LegendPart("(out of date:", OUT_OF_DATE_PART, OTHERS_CLAUSE, sign_in_only=True),
     LegendPart("(contradicted", CONTRADICTED_PART),
@@ -144,7 +148,7 @@ def label(
     set-aside row (`not_current`, from `kind_label`; required, so no line that serves a row
     leaves it out), then an upstream change (`upstream`, from `upstream_label`). Else the
     row's words, `undecided` (with `said=assistant`) for an undecided row, then
-    `unconfirmed <kind>` for a meeting or chat decision no person confirmed (`unconfirmed`,
+    `unconfirmed <kind>` for a discussion decision no person confirmed (`unconfirmed`,
     from `unconfirmed_of`), carry the row's scope label (`scope_label`) after them,
     `(undecided, this session only)`, so the legend still tells the reader to ask or check
     before acting on it; a row with no words prints its scope label alone."""
@@ -167,18 +171,19 @@ def label(
 
 
 def unconfirmed_of(hit: Mapping[str, Any] | Any) -> str:
-    """`meeting` or `chat` for a served decision (a model or its dump) mined from one that
-    no person confirmed (`review_state.unconfirmed_kind` of its `origin` and
-    `confirmation`), else ""."""
-    # Imported here: review_state imports the erasure scopes, which import this module.
-    from server.memory.domain.review_state import unconfirmed_kind
+    """The origin of a served decision (a model or its dump) mined from a discussion
+    (`lineage.DISCUSSION_ORIGINS`) that no person confirmed (its `confirmation` state is
+    `unconfirmed`), else "". A document decision no person confirmed answers "" too: the
+    legend's sentence is about a discussion, and the decision's use_guidance says it is a
+    lead."""
 
     def get(obj: Any, name: str) -> Any:
         return obj.get(name) if isinstance(obj, Mapping) else getattr(obj, name, None)
 
     confirmation = get(hit, "confirmation")
     state = get(confirmation, "state") if confirmation is not None else ""
-    return unconfirmed_kind(str(get(hit, "origin") or ""), str(state or ""))
+    origin = str(get(hit, "origin") or "")
+    return origin if origin in DISCUSSION_ORIGINS and str(state or "") == "unconfirmed" else ""
 
 
 def line_label(
@@ -196,7 +201,7 @@ def line_label(
     event makes the memory out of date (`event`, a flag or its dump), else the label of the
     day a user contradicted it, of a refuted or set-aside row (`not_current`), of a changed
     upstream (`upstream`, a search hit's `upstream_change` or its dump), of its stage, of
-    an unconfirmed meeting or chat decision (`unconfirmed`) and of its scope (`label`)."""
+    an unconfirmed discussion decision (`unconfirmed`) and of its scope (`label`)."""
     return label(
         stage,
         said_by,

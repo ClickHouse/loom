@@ -24,7 +24,7 @@ OPERATIONS: list[Operation] = [
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
         deployment_scoped=True,
-        maturity="experimental",
+        contract=1,
         idempotent=True,
     ),
 ]

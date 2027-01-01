@@ -181,6 +181,17 @@ async def search(
     return _result_page(data, object_type)
 
 
+async def users(token: Credential, *, cursor: str = "") -> ResultPage:
+    """One page of the workspace's users, people and bots, from `cursor` ('' for the first
+    page). A person's `person.email` is answered only to an integration that may read
+    users' emails; one that may read no user information is refused."""
+    params: dict[str, Any] = {"page_size": _PAGE_SIZE}
+    if cursor:
+        params["start_cursor"] = cursor
+    data = await _call("GET", "/users", token, "users", params=params)
+    return _result_page(data, "user")
+
+
 def _incomplete(data: dict[str, Any]) -> bool:
     """Whether an answer says the store did not return everything it matched."""
     status = data.get("request_status")
@@ -283,7 +294,7 @@ async def _every_page(
 
 
 async def page_blocks(
-    token: Credential, page_id: str, *, max_requests: int
+    token: Credential, page_id: str, *, max_requests: int, synced_copies: bool = True
 ) -> list[dict[str, Any]]:
     """A page's blocks in order, each block with children carrying them under
     `children`; child pages and databases are not read into it. A meeting block's
@@ -292,8 +303,9 @@ async def page_blocks(
     pointer, or one the store answers 404 for, is left out of it, and the converter counts
     it (`convert.page_markdown`). A synced copy whose
     original the integration cannot see (404, 403) is marked `unreadable` and read
-    no further. TooLarge once the walk would take more than `max_requests`
-    requests."""
+    no further; without `synced_copies` every synced copy is, since its content is the
+    original's, which may live on a page of its own. TooLarge once the walk would take
+    more than `max_requests` requests."""
     requests = 0
 
     async def children(block_id: str) -> list[dict[str, Any]]:
@@ -322,6 +334,9 @@ async def page_blocks(
                 continue
             # A synced copy's content lives under the block it was synced from.
             synced = (block.get("synced_block") or {}).get("synced_from") or {}
+            if synced and not synced_copies:
+                block["unreadable"] = True
+                continue
             if block.get("type") in _OTHER_PAGES or not (block.get("has_children") or synced):
                 continue
             nested = str(synced.get("block_id") or block.get("id") or "")
@@ -390,6 +405,7 @@ __all__ = [
     "query_window",
     "search",
     "title_of",
+    "users",
     "valid_id",
     "valid_token",
 ]

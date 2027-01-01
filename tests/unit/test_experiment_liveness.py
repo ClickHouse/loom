@@ -16,7 +16,6 @@ moment once each ran."""
 from __future__ import annotations
 
 import asyncio
-import subprocess
 import sys
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -25,12 +24,14 @@ from typing import Any
 import pytest
 
 from server.core import pg_lease
+from server.core.errors import ErasureUnfinished
 from server.core.paths import REPO_ROOT
 from server.memory import store as memory_repo
 from server.memory.app import kind_status
 from server.memory.domain.record_kinds import STATUS_BY as BY
 from server.memory.store import lifecycle, pg_memory, refusals
 from server.memory.store.rows import identity_key
+from tests._inner_run import run_inner
 from tests.unit.copy_fakes import unlabelled_copies
 from tests.unit.memory_rows import memory_head, projection_row
 from tests.unit.memory_store import pair_read_from
@@ -215,7 +216,8 @@ def test_importing_the_registry_registers_the_hook() -> None:
         "from server.memory.store import lifecycle\n"
         "assert lifecycle._experiment_hook is kind_status._heard\n"
     )
-    subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, check=True)
+    done = run_inner([sys.executable, "-c", code], cwd=REPO_ROOT)
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_the_hook_writes_as_the_requests_principal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -585,13 +587,9 @@ class _Embedder:
         return [[0.1, 0.2, 0.3] for _ in texts]
 
 
-@pytest.mark.parametrize("follow_up_fails", [False, True])
-def test_bulk_set_hears_its_batch_once(
-    monkeypatch: pytest.MonkeyPatch, follow_up_fails: bool
-) -> None:
-    from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
+def bulk_write_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real bulk write over a store that holds nothing."""
     from server.memory.app import bulk_set, session_summary
-    from server.memory.app.extract import handler
 
     async def none(*_a: Any, **_k: Any) -> Any:
         return None
@@ -611,6 +609,17 @@ def test_bulk_set_hears_its_batch_once(
     monkeypatch.setattr("server.memory.store.usage.record_usage_event", none)
     for name in ("write_entity_vectors", "write_entity_edges", "write_entity_triples"):
         monkeypatch.setattr(bulk_set, name, none)
+
+
+@pytest.mark.parametrize("follow_up_fails", [False, True])
+def test_bulk_set_hears_its_batch_once(
+    monkeypatch: pytest.MonkeyPatch, follow_up_fails: bool
+) -> None:
+    from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
+    from server.memory.app import bulk_set
+    from server.memory.app.extract import handler
+
+    bulk_write_stubs(monkeypatch)
     heard: list[tuple[list[str], list[Any]]] = []
 
     async def after_set(rows: Any, heads: Any) -> None:
@@ -650,12 +659,12 @@ def test_memory_set_hears_its_row_once_it_landed(
     async def resolve(inp: Any) -> tuple[Any, str, str]:
         return inp, "experiment", ""
 
-    async def fetch(inp: Any, ch: Any) -> tuple[None, Any, None, Any, None]:
+    async def fetch(inp: Any, ch: Any) -> tuple[None, Any, None, Any, None, None]:
         from server.memory.domain.labels import Pair
 
-        return None, planned, None, Pair(served=planned, hidden=(), live=(planned,)), None
+        return None, planned, None, Pair(served=planned, hidden=(), live=(planned,)), None, None
 
-    async def unguarded(*_a: Any) -> tuple[bool, None]:
+    async def unguarded(*_a: Any, **_k: Any) -> tuple[bool, None]:
         return False, None
 
     async def expiry(*_a: Any, **_k: Any) -> None:
@@ -824,7 +833,7 @@ def test_the_erasure_step_waiting_for_another_erasure_runs_again(
     from server.erasure.app import saga
     from server.erasure.app.saga_steps import ErasureStepError
 
-    waits = refusals.ErasureUnfinished("Memory intake waits for an unfinished erasure")
+    waits = ErasureUnfinished("Memory intake waits for an unfinished erasure")
     recomputed, raised = _erasure_step(
         monkeypatch, {"a": waits, "b": BackendUnavailableError("ClickHouse is down")}
     )

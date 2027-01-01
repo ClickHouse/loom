@@ -17,9 +17,10 @@ then the names of the tokens its former holder made (parent before child,
 `hand_down_lineage`); then an address's sign-up claim (`self_signup.email_claim`);
 then an org's collection tree or a SCIM group; then a subject's repository claim
 (`maintainers.repo_change`), the repository's admins and the namespaces'
-admins, or the trusts; then a bot; then a grant (several sorted by namespace), a
-person's consent to the bot (`consent_change`) or a group's (`group_consent_change`),
-inside which nothing is claimed.
+admins, or the trusts, or a public client's URL (`public_client_change`); then a bot;
+then a grant (several sorted by namespace), a person's consent to the bot
+(`consent_change`) or a group's (`group_consent_change`), inside which nothing is
+claimed.
 The retention clauses' claim (`retention_clauses_change`) comes after an account claim
 or an org's default retention claim, and nothing is claimed inside it.
 Taken the other way round, two changes wait each other out and both answer
@@ -181,6 +182,13 @@ def bot_change(name: str) -> AbstractAsyncContextManager[None]:
     return _claimed("bot:" + json.dumps(name), f"the bot {name}")
 
 
+def public_client_change(org: str, url: str) -> AbstractAsyncContextManager[None]:
+    """Hold the client ID URL `url` in `org` from the check that no other bot of the org
+    registers it to the save of the bot that does: two creates at once must not both find
+    it free."""
+    return _claimed("public_client:" + json.dumps([org, url]), "the public client's URL")
+
+
 def source_change(org: str, name: str) -> AbstractAsyncContextManager[None]:
     """Hold the registry row of the tracker source `name` of `org` from the read that
     takes it as stored to the write of its next version. Every op that writes the row
@@ -217,6 +225,20 @@ def model_calls_change(org: str) -> AbstractAsyncContextManager[None]:
     return _claimed(
         "model_calls:" + json.dumps(org), f"the model-call switch of {quoted_name(org)}"
     )
+
+
+def embedding_route_change(org: str) -> AbstractAsyncContextManager[None]:
+    """Hold the org's embedding route from its read to its write: an org admin's save
+    must not write back the admission or hold a platform admin set since."""
+    return _claimed(
+        "embedding_route:" + json.dumps(org), f"the embedding route of {quoted_name(org)}"
+    )
+
+
+def embedding_route_admissions() -> AbstractAsyncContextManager[None]:
+    """Hold every org's embedding route admission while one is changed, deployment-wide:
+    two admissions checked apart could each take a private range the other overlaps."""
+    return _claimed("embedding_route_admissions", "the embedding route admissions")
 
 
 def org_retention_change(org: str) -> AbstractAsyncContextManager[None]:

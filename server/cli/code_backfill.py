@@ -332,7 +332,9 @@ async def worker_run(args: argparse.Namespace, head: str, started: int) -> _Run:
     cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
-    embedder = get_embedder() if args.embed else None
+    # A full `--embed` indexes here and fills embeddings in the parent afterwards, so a
+    # worker parses only. A repair embeds each re-read chunk as it writes it.
+    embedder = get_embedder() if args.embed and not _defer_embeddings(args) else None
     _share_cpus(embedder, started)  # not `--workers`: a run starts no more than it has batches
     return await _Run.open(CodeRepo(), cfg, args, head, org=org, ns=ns, embedder=embedder)
 
@@ -461,14 +463,22 @@ async def _index_phase(
 
 
 async def _backfill(args: argparse.Namespace) -> int:
-    # The run's `--workers` processes close on this stack once the run returns, its records
-    # written, as one process retires after its command returns; the refresh lease the run
-    # takes is released after them.
+    # Keep the refresh lease until both the workers and any deferred fill have finished.
+    rc: int | None = None
     try:
         async with contextlib.AsyncExitStack() as stack:
-            return await _backfill_run(args, stack)
+            rc = await _backfill_run(args, stack)
+            return rc
     except leases.LeaseLost as e:
-        return _refresh_lease_lost(e)
+        if rc is None:
+            return _refresh_lease_lost(e)
+        # Lost while the workers retired, each exiting 0 or interrupted
+        # (`code_backfill_workers.opened` fails the run otherwise): the run's own writes
+        # have landed, and those of each worker that exited 0.
+        print(
+            f"the lease {e} was lost after the run's last write: its exit stands", file=sys.stderr
+        )
+        return rc
 
 
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:
@@ -523,7 +533,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             )
             return 2
     # Before the head is resolved: the run indexes the head it finds once it holds the entry.
-    if not await _held_refresh_lease(stack, org, ns):
+    if not await _held_refresh_lease(stack, org, ns, "loom code backfill"):
         return 1
 
     head = await _backfill_head(git_dir, cfg, args)
@@ -536,7 +546,11 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         + (f", vectors reused from {cfg.embed_reuse_from}" if cfg.embed_reuse_from else "")
         + ")"
     )
-    if embedder is not None:
+    defer = _defer_embeddings(args)
+    if embedder is not None and defer:
+        print(f"embeddings for {embedder.model_name} follow once this index is searchable")
+        embedder = None
+    elif embedder is not None:
         print(f"embedding inline with {embedder.model_name}")
     else:
         label = served_model_label(settings.embedding_model)
@@ -574,7 +588,10 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     counters = index_counters()
     second: dict[str, int] | None = None
     edge_batches = len(_cursor_batches(paths, size=size)) if owed else 0
-    workers = await stack.enter_async_context(_workers_for(args, head, len(batches), edge_batches))
+    worker_stack = await stack.enter_async_context(contextlib.AsyncExitStack())
+    workers = await worker_stack.enter_async_context(
+        _workers_for(args, head, len(batches), edge_batches)
+    )
     if workers is None:
         _share_cpus(embedder, 1)  # this process embeds only when it starts no worker
     held = await _index_phase(
@@ -585,7 +602,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # call to a function that moved out of a gone file otherwise keeps no edge.
         await _retire_gone(run, tree, counters)
     if getattr(args, "contract_facets", False) and not held:
-        await _retire_orphan_contracts(run, counters)
+        await _retire_orphan_facets(run, counters)
     if owed and not held:
         if recorded:
             print(f"edge second pass owed by an earlier run of this backfill ({recorded})")
@@ -658,11 +675,33 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if suffix:
         print(f"twin backfill complete at {head[:12]} (watermark untouched): {counters}")
         return backfill_index_exit_code(counters["files"], counters["errors"])
+    if defer:
+        # The parse pool was sized without reserving memory for the local model.
+        await worker_stack.aclose()
+    return await _finish_embeddings(run, head, counters, paths=len(paths), defer=defer)
+
+
+async def _finish_embeddings(
+    run: _Run, head: str, counters: dict[str, int], *, paths: int, defer: bool
+) -> int:
+    """Publish the index result before the optional embedding pass."""
+    from server.code.app.index.bootstrap import maybe_finish_embedding
+    from server.core.ch import sequential_reads
+
     print(f"backfill index phase complete at {head[:12]}: {counters}")
-    _note(phase="index", head=head[:12], total_paths=len(paths), **counters)
-    if not args.embed:
-        print(embed_line(args))
-    return backfill_index_exit_code(counters["files"], counters["errors"])
+    _note(phase="index", head=head[:12], total_paths=paths, **counters)
+    code = backfill_index_exit_code(counters["files"], counters["errors"])
+    if not defer:
+        if not run.args.embed:
+            print(embed_line(run.args))
+        return code
+    print(f"searchable at {head[:12]} before embeddings", flush=True)
+    rc = await _backfill_embed(run.repo, run.org, run.ns, run.args)
+    if rc != 0:
+        return rc
+    with sequential_reads():
+        await maybe_finish_embedding(run.cfg, run.repo)
+    return code
 
 
 def prefix_coverage_note(all_paths: list[str], prefixes: tuple[str, ...], *, top: int = 6) -> str:
@@ -756,46 +795,37 @@ def lane_languages(text: str) -> tuple[str, ...]:
     return langs
 
 
-async def _retire_orphan_contracts(run: _Run, counters: dict[str, int]) -> None:
-    """The orphan sweep of `--contract-facets`: tombstone the live contract facts of the
-    paths the index no longer holds, 100 paths at a time, each path counted in
-    `contracts_retired`. Those are the rows of files deleted or renamed while a build
-    that did not retire them served, which the re-read of the tip cannot see. A path's
-    rows younger than two ingest passes are kept (`orphan_contract_paths`): under ClickHouse
-    alone an ingest pass may run beside the sweep, and a file being ingested writes them
-    before its file row. A failed read or write is named on stderr and counted in `errors`,
-    and the run still closes its index phase; the next run retires what is left."""
-    from server.code.store.index import CodeRepo
-    from server.settings import settings
+# not a setting: the orphan paths a read of the sweep takes from each table; the sweep reads
+# again until one comes back short
+_ORPHANS_PER_READ = 1_000
 
-    grace_s = 2 * int(settings.code_ingest_max_pass_seconds)
-    try:
-        orphans = await run.repo.orphan_contract_paths(run.org, run.ns, grace_s)
-    except Exception as e:  # noqa: BLE001 — the index phase must still close
-        counters["errors"] += 1
-        print(f"  ! read the orphan contract paths: {type(e).__name__}: {e}", file=sys.stderr)
-        return
+
+async def _retire_orphan_facets(run: _Run, counters: dict[str, int]) -> None:
+    """The orphan sweep of `--contract-facets`: tombstone the live test facets and contract
+    facts of the paths the index no longer holds (`orphans.retire_orphan_rows`, as the
+    retirement scan does), each path counted in `orphans_retired`. A failed read or write is
+    named on stderr and counted in `errors`, and the run still closes its index phase; the
+    next run, or the worker's next retirement scan, retires what is left."""
+    from server.code.app.index import orphans
+
     retired = 0
-    for start in range(0, len(orphans), 100):
-        batch = orphans[start : start + 100]
+    while True:
         try:
-            live = await run.repo.live_contracts_for_paths(run.org, run.ns, batch)
-            rows = [
-                CodeRepo.tombstone_of("code_contract_facets", r) for rs in live.values() for r in rs
-            ]
-            if rows:
-                await run.repo.insert_rows("code_contract_facets", rows)
+            n, done = await orphans.retire_orphan_rows(
+                run.repo, run.org, run.ns, orphans.FACET_TABLES, limit=_ORPHANS_PER_READ
+            )
         except Exception as e:  # noqa: BLE001 — the index phase must still close
             counters["errors"] += 1
-            print(
-                f"  ! retire the contract facts of {len(batch)} paths from {batch[0]}: "
-                f"{type(e).__name__}: {e}",
-                file=sys.stderr,
-            )
-            continue
-        retired += sum(1 for rs in live.values() if rs)
-    counters["contracts_retired"] = retired
-    print(f"retired the contract facts of {retired} files the index no longer holds")
+            print(f"  ! retire the orphan facet rows: {type(e).__name__}: {e}", file=sys.stderr)
+            break
+        retired += n
+        # A read that came back full is read again; one that retired nothing is not.
+        if done or not n:
+            break
+    counters["orphans_retired"] = retired
+    print(
+        f"retired the test facets and contract facts of {retired} file(s) the index no longer holds"
+    )
 
 
 def _repair_refusal(args: argparse.Namespace) -> str:
@@ -843,6 +873,21 @@ def _fake_embedder_refusal(
             "Or pass --allow-fake-embedder for a dev run."
         )
     return refused + " or pass --allow-fake-embedder for a dev run."
+
+
+def _defer_embeddings(args: argparse.Namespace) -> bool:
+    """A full index with `--embed` writes the structural index first, which lexical
+    search already serves, then fills embeddings in the same run. A repair embeds
+    inline: every re-read chunk is new. A twin label (`--embedding-model-suffix`)
+    embeds inline too, under the label it is building. A `--limit` sample embeds
+    inline as well: its coverage is not the tree, so it must not settle the stage."""
+    return (
+        bool(getattr(args, "embed", False))
+        and getattr(args, "phase", "index") == "index"
+        and not _is_repair(args)
+        and not getattr(args, "limit", None)
+        and not str(getattr(args, "embedding_model_suffix", "") or "")
+    )
 
 
 def _is_repair(args: argparse.Namespace) -> bool:
@@ -1278,18 +1323,17 @@ async def _backfill_batch_rounds(
     reuse_from: str = "",
     edges_only: bool = False,
 ) -> None:
-    """One cursor batch of the CLI backfill in rounds of
-    `code_ingest_round_files`: the round's sources
-    are read first, `RoundReads.prefetch` parses them and answers every
-    file's live-edge / live-symbol / declined-site / caller-guard / name reads
-    from one statement each, and `ingest_file` runs against the wrapper with
-    the parse it already holds. A per-file `live_symbols_for_path` read is one
-    whole-namespace-slice scan per file (~1 s, growing with the branch), which
-    caps a 50k-file release branch at ~2 files/s whatever `--concurrency`.
-    With `embedding_model` the round also reads its chunk index, a refused path's
-    rows and, from `reuse_from`, the vectors its new files copy, once each; the
-    edge pass (`edges_only`) reads no chunk but a refused path's.
-    Round size 0 keeps the per-file reads (the wrapper then only delegates).
+    """One cursor batch of the CLI backfill in rounds of `code_ingest_round_files`: the
+    round's sources are read first, `RoundReads.prefetch` parses them and answers every
+    file's live-edge / live-symbol / declined-site / caller-guard / name reads from one
+    statement each, and `ingest_file` runs against the wrapper with the parse it already
+    holds. A per-file `live_symbols_for_path` read is one whole-namespace-slice scan per
+    file (~1 s, growing with the branch), which caps a 50k-file release branch at ~2 files/s
+    whatever `--concurrency`. The round also reads, once, the contract facts, registration
+    facts and file row of a refused path and, outside the edge pass, of a path no parser
+    reads; with `embedding_model`, the round's chunk index and, from `reuse_from`, the
+    vectors its new files copy. The edge pass (`edges_only`) reads no chunk but a refused
+    path's. Round size 0 keeps the per-file reads (the wrapper then only delegates).
 
     The rows a round's failed writes left out are added to `counters` as the round
     ends, however it ends, and the batch ends with that round: the run stops there
@@ -1451,10 +1495,12 @@ def _chunk_key(row: dict[str, Any]) -> tuple[str, str]:
 async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace) -> int:
     from server.code.workers.embed_recovery import CodeEmbedRecoveryResult, OrgCalls, _embed_rows
     from server.core import org_registry
+    from server.core.ch import sequential_reads
     from server.embedding.embedder import get_embedder
     from server.settings import settings
 
     embedder = get_embedder()
+    _share_cpus(embedder, 1)  # the same one-thread streams an inline local embed uses
     total = 0
     started = time.monotonic()
     result = CodeEmbedRecoveryResult()
@@ -1496,16 +1542,16 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         return code
 
     async def _pending() -> list[Any]:
-        # --include-poisoned: rows that exhausted their attempts get one more
-        # pass (inputs are bounded now).
-        rows: list[Any] = await repo.pending_embed_chunks(
-            org,
-            ns,
-            embedder.model_name,
-            settings.code_embed_max_attempts,
-            500,
-            include_poisoned=bool(getattr(args, "include_poisoned", False)),
-        )
+        # Read the index workers' stubs and the vectors written by the preceding page.
+        with sequential_reads():
+            rows: list[Any] = await repo.pending_embed_chunks(
+                org,
+                ns,
+                embedder.model_name,
+                settings.code_embed_max_attempts,
+                500,
+                include_poisoned=bool(getattr(args, "include_poisoned", False)),
+            )
         return rows
 
     # The first page and the published chunk counts are read before the org is

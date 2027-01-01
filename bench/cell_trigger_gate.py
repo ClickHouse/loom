@@ -698,6 +698,8 @@ async def _proof(
 
 
 async def _preflight(args: argparse.Namespace, fixture: Fixture) -> None:
+    from server.core import pg
+
     conn = ch = None
     failure: BaseException | None = None
     try:
@@ -721,6 +723,14 @@ async def _preflight(args: argparse.Namespace, fixture: Fixture) -> None:
     try:
         if conn is not None:
             await _close_pg(conn)
+    except BaseException as error:  # noqa: BLE001 — preserve the first work or close failure.
+        if failure is None:
+            failure = error
+    try:
+        # The proof's reads of the live processes open the process's pool on this loop. The
+        # driver runs on a loop of its own, whose close refuses while another holds one.
+        async with asyncio.timeout(IO_S):
+            await pg.close_pool()
     except BaseException as error:  # noqa: BLE001 — preserve the first work or close failure.
         if failure is None:
             failure = error
@@ -923,6 +933,7 @@ async def _memory_set(
                         "memory_key": key,
                         "memory_type": "semantic",
                         "value": value,
+                        "labels": [],  # a bot's write declares its derivation
                     },
                 )
                 _require(response.status_code == 200, "memory.set HTTP status")
@@ -1307,7 +1318,9 @@ async def _verify(
                 record["targets"] in (None, 0)
                 and record["attempts"] in (None, 0)
                 and record["last_error"] in (None, ""),
-                "delivery settled without failure",
+                # `last_error` is an error's type and code, never its text (`record_failure`).
+                f"delivery settled without failure: targets={record['targets']}, "
+                f"attempts={record['attempts']}, last_error={record['last_error']!r}",
             )
             head = pg_memory.decode_head({**record, "row": json.loads(record["row"])})
             revision = pg_memory.decode_stored(
@@ -1476,11 +1489,13 @@ async def _query_costs(ch: Any, dbs: list[str]) -> dict[str, Any]:
 async def _physical(conn: Any, ch: Any, *, query_costs: dict[str, Any]) -> dict[str, Any]:
     from server.core.ch_names import database, telemetry_database
 
+    # The tables with live or dead rows: an entry for every table of the schema would
+    # exceed the size of one record.
     pg = await conn.fetch(
         "SELECT relname, n_live_tup AS estimated_rows, "
         "pg_total_relation_size(relid) AS bytes, seq_scan, seq_tup_read, idx_scan, "
         "idx_tup_fetch, n_dead_tup, n_mod_since_analyze FROM pg_stat_user_tables WHERE "
-        "schemaname='loom' ORDER BY relname"
+        "schemaname='loom' AND n_live_tup + n_dead_tup > 0 ORDER BY relname"
     )
     parts = await ch.query_all(
         "SELECT database, table, sum(rows) AS rows, sum(bytes_on_disk) AS "

@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol, get_args
 
+from server.core.datetimes import UNIX_EPOCH, as_aware_utc
+
 KINDS: Final = ("privacy", "restorable")
 STATES: Final = ("candidate", "deferred", "removed", "purged", "cancelled")
 PRIVACY_CAUSES: Final = (
@@ -259,6 +261,15 @@ class Removal:
     profile_digest: str = ""
 
 
+def deferred_ns(r: Removal) -> int:
+    """The first nanosecond of the millisecond the record was deferred in: a head written
+    in that millisecond counts as newer. The release leg runs a deferral only while the
+    address's head is older than this."""
+    if r.changed_at is None:
+        return 0
+    return (as_aware_utc(r.changed_at) - UNIX_EPOCH) // timedelta(milliseconds=1) * 1_000_000
+
+
 def _newest(
     records: Sequence[Removal], doc_id: str | None, kind: str, states: Collection[str]
 ) -> Removal | None:
@@ -301,13 +312,13 @@ def receipt_subject(
     late: bool | None = None,
     purged: int | None = None,
     hold_ids: Sequence[int] = (),
-    decisions_kept: int | None = None,
-    copies_reached: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """The subject of every `COPIES_PURGED` row: the source, its kind, the cause and how it
     was decided, the records removed and deferred, and when no live copy was left, always;
     each of the other keys only when given, so every purge's row has one shape and an
-    unset key never reads as null. Ids, names, counts and times only."""
+    unset key never reads as null. Ids, names, counts and times only. Stored whole, and
+    read without its counts and holds by a reader who may not read every copy
+    (`uncounted_receipt`)."""
     subject: dict[str, Any] = {
         "source": source,
         "source_id": source_id,
@@ -324,8 +335,23 @@ def receipt_subject(
         "late": late,
         "purged": purged,
         "hold_ids": [int(h) for h in hold_ids],
-        "decisions_kept": decisions_kept,
-        "copies_reached": [dict(c) for c in copies_reached],
     }
     subject.update((k, v) for k, v in optional.items() if v not in ("", None, []))
     return subject
+
+
+# The keys of a `COPIES_PURGED` subject that count the source's copies.
+RECEIPT_COUNTS: Final = ("removed", "purged", "deferred")
+
+
+def uncounted_receipt(subject: Mapping[str, Any]) -> dict[str, Any]:
+    """A `COPIES_PURGED` subject as a reader who may not read every copy gets it
+    (`failure_reason.caller_audit_subject`): each count it holds (`RECEIPT_COUNTS`) null,
+    and no `hold_ids`. Its source, cause, mechanism and times stay. The counts take the
+    source's copies at every home, its namespace's mirror among them, which each reader
+    reads through its own access list, and a hold named says a copy was deferred; the
+    copies are gone once the purge has counted them, so no reader with a principal, a
+    namespace admin included, can be judged to read them all."""
+    cut = {k: v for k, v in subject.items() if k != "hold_ids"}
+    cut.update((k, None) for k in RECEIPT_COUNTS if k in cut)
+    return cut

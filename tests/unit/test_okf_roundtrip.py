@@ -20,7 +20,7 @@ from bench.okf_roundtrip import (
     retrieval_overlap,
 )
 from server.memory.domain import okf_evidence as ev
-from tests.unit.test_okf_cli_sync import _Deployment, _FakeLoom
+from tests.unit.okf_fakes import Deployment, FakeLoom
 
 
 def test_compare_rows_ignores_bundle_tags_and_counts_missing() -> None:
@@ -130,8 +130,9 @@ def test_edge_drift_counts_travelled_edges_by_kind_and_leaves_the_chain_home() -
     assert edge_drift([], [])["edges_travelled_pct"] == 100.0
 
 
-class _Served(_Deployment):
-    """The sync tests' fake Loom, one per namespace, as the client the bench opens."""
+class _Served(Deployment):
+    """The OKF stand-in (`tests/unit/okf_fakes.py`), one per namespace, as the client the
+    bench opens."""
 
     async def close(self) -> None:
         pass
@@ -185,7 +186,7 @@ async def test_an_edge_listing_read_in_part_is_named_and_no_links_reads_none(
 ) -> None:
     """Fails when the bench counts a listing the server answered in part as every edge
     without saying so, or reads the edges of a run with --no-links."""
-    fake = _FakeLoom()
+    fake = FakeLoom()
     fake.link("a", "b", "supports", author="writer", why="")
     fake.edge_page = {"degraded": ["cursor_reset"]}
     edges = await _typed_edges(fake, "acme", "src", no_links=False)  # type: ignore[arg-type]

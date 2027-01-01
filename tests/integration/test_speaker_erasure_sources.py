@@ -23,7 +23,7 @@ holds none of the person's words while the revision below does: the meeting is c
 In a namespace whose mirrored chat source keeps its copy of a thread in the namespace's
 mirror, a mirror line the request includes loses the person's words in every row of the
 mirror while the other author's stay, the census counts none left, and the receipt's line
-counts the copy for a platform admin alone. A line the request leaves keeps the mirror's
+withholds the count even from a platform admin. A line the request leaves keeps the mirror's
 copies as they were, and the namespace's own thread is erased all the same. When the
 person's message in a thread is deleted and posted again corrected between the preview
 and the confirmation, the confirmation refuses nothing, and no row of the thread holds
@@ -359,13 +359,16 @@ def _erased(url: str, token: str, org: str, sent: dict[str, Any]) -> dict[str, A
     return status
 
 
-def test_an_included_mirror_line_loses_the_persons_words_and_counts_for_a_platform_admin(
+def test_an_included_mirror_line_loses_the_persons_words_and_hides_counts_from_a_platform_admin(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
     org, ns = unique_org("speaker-mirror"), f"eng-{uuid.uuid4().hex[:8]}"
     chats = _Chats(ch_client, org, ns)
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
-    platform = mint_test_token(org=org, roles=["platform_admin"], subject="root")
+    # The platform role grants no extra visibility into a mirror.
+    platform = mint_test_token(
+        org=org, namespaces=[ns], roles=["admin", "platform_admin"], subject="root"
+    )
     sent = _request(control_plane_url, admin, org, ns)
     assert json.loads(sent["scope_value"])["mirrors"] == {chats.mirror: "include"}
     assert any(ANSWER in content for content in chats.contents(chats.mirror))
@@ -377,10 +380,10 @@ def test_an_included_mirror_line_loses_the_persons_words_and_counts_for_a_platfo
         assert rows and all(ASK in content for content in rows), (where, rows)
     assert PINNED in chats.contents(chats.mirror)
     line = {"code": chats.mirror, "choice": "include"}
-    assert status["mirror_lines"] == [{**line, "count": None}], status
+    assert status["mirror_lines"] == [{**line, "count": None, "derived": None}], status
     read = {"org": org, "erasure_id": status["erasure_id"]}
     by_platform = _speakers.post(control_plane_url, platform, "erasure.status", read)
-    assert by_platform["mirror_lines"] == [{**line, "count": 1}], by_platform
+    assert by_platform["mirror_lines"] == [{**line, "count": None, "derived": None}], by_platform
 
 
 def test_a_left_mirror_line_keeps_its_copies_and_the_namespace_is_still_erased(
@@ -399,9 +402,9 @@ def test_a_left_mirror_line_keeps_its_copies_and_the_namespace_is_still_erased(
     rows = chats.thread_rows(ns, chats.home)
     assert rows and all(ASK in content for content in rows), rows
     assert chats.heads(chats.mirror) == kept
-    assert status["mirror_lines"] == [{"code": chats.mirror, "choice": "leave", "count": None}], (
-        status
-    )
+    assert status["mirror_lines"] == [
+        {"code": chats.mirror, "choice": "leave", "count": None, "derived": None}
+    ], status
 
 
 ANSWER_CORRECTED = "Yes, the export ships on Thursday after the review."
@@ -590,7 +593,7 @@ def test_the_persons_code_rows_lose_their_text_and_a_later_sync_writes_none_back
         ch_client, "loom.code_pr_history", "title, body_excerpt, files, merge_commit_sha", org, ns
     )
     assert [r for r in history if r[0] == 41] == [
-        (41, "", "", ["services/upload/retry.py"], "f" * 40)
+        (41, "", "", ["services/upload/retry.py"], b"f" * 40)
     ], history
     assert all(_OTHER in r[1] for r in history if r[0] == 42), history
     reviews = _code_rows(ch_client, "loom.code_pr_reviews", "body", org, ns)

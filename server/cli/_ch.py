@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import logging
 import signal
 import sys
@@ -40,9 +41,18 @@ if TYPE_CHECKING:
     from server.knowledge.app.threads_boot import Copied
 
 
+# The leases this module takes (the fault gate's census reads it): none.
+LEASE_KINDS: tuple[str, ...] = ()
+
+
 class OrgNotHeld(SystemExit):
     """A command declared an org this cell does not hold, or the cell cannot tell: it
     exits with the message, as an operator error does, not with a traceback."""
+
+
+class CellStateUnanswered(OrgNotHeld):
+    """A read of the cell's state (its deployment id, its mode or tenancy rows) failed
+    because Postgres did not answer (`_outage`); a later run may succeed."""
 
 
 def dry_run_orgs(args: object) -> tuple[str | None, ...]:
@@ -71,6 +81,12 @@ def writes(reason: str) -> OrgFree:
 
 def revokes(reason: str) -> OrgFree:
     return OrgFree("revocation", reason)
+
+
+def operator_actor() -> str:
+    """The actor of a write a person makes on the host with the deployment's credentials,
+    as its audit rows name it."""
+    return f"operator:{getpass.getuser()}"
 
 
 def _declared(orgs: Iterable[str | None] | None, org_free: OrgFree | None) -> tuple[str, ...]:
@@ -122,7 +138,8 @@ async def _read_state() -> tuple[str, str]:
 async def check_unset_cell() -> None:
     """With `LOOM_CELL` unset, refuse an org-declaring command once its deployment is a
     cell past `recording`, as the transports gate a server process with it unset; under
-    the ClickHouse authority no cell runs and nothing is read. A failed read refuses."""
+    the ClickHouse authority no cell runs and nothing is read. A failed read refuses, or
+    asks for a later run when Postgres did not answer (`_refusal`)."""
     from server.core import cell, pg
 
     if not pg.enabled():
@@ -132,9 +149,10 @@ async def check_unset_cell() -> None:
     except pg.AuthorityMismatch:
         raise  # another deployment's Postgres: refused as `check_configured` refuses it
     except Exception as e:  # noqa: BLE001 — an unread cell state refuses the command
-        raise OrgNotHeld(
-            f"refusing: this deployment's cell state could not be read "
-            f"({type(e).__name__}: {_read_failure(e)})"
+        raise _refusal(
+            e,
+            f"this deployment's cell state could not be read "
+            f"({type(e).__name__}: {_read_failure(e)})",
         ) from None
     if found in ("open", "recording"):
         return
@@ -154,6 +172,14 @@ def _read_failure(e: BaseException) -> str:
     if isinstance(e, TimeoutError):
         return f"no answer within {_STATE_READ_S:g} s"
     return str(e) or "no reason given"
+
+
+def _refusal(cause: BaseException | None, why: str) -> OrgNotHeld:
+    """`why` as the exit of a cell check that failed for `cause`: `CellStateUnanswered`
+    when Postgres did not answer, which a later run may find answering."""
+    if cause is not None and _outage(cause):
+        return CellStateUnanswered(f"{why}; try again")
+    return OrgNotHeld(f"refusing: {why}")
 
 
 def _outage(e: BaseException) -> bool:
@@ -284,7 +310,7 @@ async def check_orgs(orgs: Iterable[str]) -> None:
     try:
         cell.set_deployment_id(await pg_profile.deployment_id())
     except Exception as e:  # noqa: BLE001 — an unread Postgres refuses the command
-        raise OrgNotHeld(f"refusing: this cell's Postgres could not be read ({e})") from None
+        raise _refusal(e, f"this cell's Postgres could not be read ({e})") from None
     await cell.refresh()
     if reason := cell.cli_gate_reason():
         raise OrgNotHeld(f"refusing: {reason}")
@@ -304,7 +330,8 @@ async def check_orgs(orgs: Iterable[str]) -> None:
             ValidationError,
             *ORG_REFUSED,
         ) as e:
-            raise OrgNotHeld(f"refusing: {e.message}") from None
+            # A tenancy read Postgres did not answer is a 503 raised from the outage.
+            raise _refusal(e.__cause__, e.message) from None
 
 
 async def connect_declared(
@@ -488,7 +515,8 @@ async def connect_external(
 
 
 async def disconnect(ch: CHClient) -> None:
-    """Close the Postgres pool a command opened, then `ch`."""
+    """Close the Postgres pool a command opened, then the content shard clients it reached
+    and `ch`."""
     from server.core import pg, retirement
 
     pg.expect_deployment(None)
@@ -498,9 +526,20 @@ async def disconnect(ch: CHClient) -> None:
             await pg.close_pool()
     except BaseException:  # Keep the pool close failure while closing ClickHouse.
         with suppress(BaseException):
-            await ch.disconnect()
+            await _close_clickhouse(ch)
         raise
     else:
+        await _close_clickhouse(ch)
+
+
+async def _close_clickhouse(ch: CHClient) -> None:
+    """The content shard clients a command reached, none outside the Postgres authority,
+    then `ch`: an open client at loop close leaks its HTTP session."""
+    from server.core.ch import disconnect_content_shard_clients
+
+    try:
+        await disconnect_content_shard_clients()
+    finally:
         await ch.disconnect()
 
 
@@ -695,6 +734,11 @@ def _print_sql_surface(verdict: Verdict) -> None:
     unprobed is reported, not a failure."""
     if verdict.closed:
         print(f"  ✗ Postgres: the SQL surface admits no row: {verdict.closed}", file=sys.stderr)
+        print(
+            "    If ClickHouse needs a different address to reach Postgres, set "
+            "LOOM_SQL_SURFACE_PG_HOST to that host:port and run `loom migrate` again.",
+            file=sys.stderr,
+        )
     elif verdict.unpointed:
         print(f"  · Postgres: {verdict.unpointed}")
     elif verdict.unprobed:

@@ -101,7 +101,10 @@ async def _init(args: argparse.Namespace) -> int:
 def next_line(args: argparse.Namespace) -> str:
     """What `loom code init` names to run next, on the code namespace it was given."""
     backfill = code_command(args, "backfill", "--embed")
-    return f"next: {backfill}   (or --phase index, then --phase embed)"
+    return (
+        f"next: {backfill}   "
+        "(searchable when the index phase ends; embeddings follow in the same run)"
+    )
 
 
 async def _export_pairs(args: argparse.Namespace) -> int:
@@ -149,7 +152,9 @@ async def _reconcile(args: argparse.Namespace) -> int:
         async with contextlib.AsyncExitStack() as stack:
             # Before the head is resolved, as in a backfill: the heal writes at the head it
             # finds once it holds the entry, not at one the holder it waited for moved past.
-            if not await _held_refresh_lease(stack, cfg.org, cfg.namespace):
+            if not await _held_refresh_lease(
+                stack, cfg.org, cfg.namespace, "loom code reconcile --heal"
+            ):
                 return 1
             return await _heal_stale(repo, cfg, args, embedder)
     except leases.LeaseLost as e:
@@ -267,7 +272,7 @@ async def _heal_owing(
         # only a step that failed outright stops the run.
         try:
             deps = await resolve_owed_dependents(
-                repo, cfg, head, owed, result=outcome, reraise=True
+                repo, cfg, head, owed, result=outcome, reraise=True, at_head=True
             )
         except Exception:  # noqa: BLE001 — a failed read or clear of the record included
             stopped = True
@@ -464,8 +469,10 @@ async def _warm(args: argparse.Namespace) -> int:
     import json as _json
 
     from server.code.app.answers import ask
+    from server.code.app.ask import head_before
     from server.code.app.common import resolve_code_thresholds
     from server.code.store.index import CodeRepo
+    from server.core import request_work
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
     from server.llm.client import get_llm_client, get_llm_client_for_model
@@ -508,6 +515,10 @@ async def _warm(args: argparse.Namespace) -> int:
 
     hits = misses = abstains = 0
     for i, q in enumerate(questions, 1):
+        # Each question is a call of its own, keyed as code.ask keys it: by the index head
+        # and, for an entry another Loom instance indexes, the shipment applied last.
+        request_work.begin()
+        across, _as_of, head = await head_before(repo, org, ns)
         res = await ask(
             repo,
             org,
@@ -522,12 +533,15 @@ async def _warm(args: argparse.Namespace) -> int:
                 "noise_floor": noise_floor,
                 "confident_similarity": confident_similarity,
             },
+            index_head=head,
+            across=across if across.watch is not None else None,
         )
+        across.end_window()
         if res.source == "cached":
             hits += 1
         elif res.abstain:
             abstains += 1
-            print(f"  [{i}] ABSTAINED (won't cache): {q[:70]}")
+            print(f"  [{i}] ABSTAINED: {q[:70]}")
         else:
             misses += 1
         if i % 10 == 0:
@@ -535,7 +549,7 @@ async def _warm(args: argparse.Namespace) -> int:
     print(
         f"warm complete: {len(questions)} questions — "
         f"{misses} newly synthesized+cached, {hits} already cached, "
-        f"{abstains} abstained (not cached; likely off-index — check wording)"
+        f"{abstains} abstained (likely off-index — check wording)"
     )
     _note(questions=len(questions), synthesized=misses, cached=hits, abstained=abstains)
     return 0
@@ -680,6 +694,7 @@ async def _describe(args: argparse.Namespace) -> int:
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
+    from server.llm import embedding_route
     from server.llm.client import get_llm_client, llm_is_fake
     from server.observability import cost_accumulator
     from server.settings import settings
@@ -766,9 +781,11 @@ async def _describe(args: argparse.Namespace) -> int:
             )
         )
         try:
-            # As ingest embeds a chunk's context text: a document, cut as code is.
+            # As ingest embeds a chunk's context text: a document, cut as code is, judged by
+            # the org's embedding route as the repository's text.
             (clipped,) = await clip_for_embedding([ctx], embedder)
-            (vec,) = await embedder.embed_many([clipped])
+            with embedding_route.storing(org, ns):
+                (vec,) = await embedder.embed_many([clipped])
         except Exception as e:  # noqa: BLE001 — one chunk's embed failure skips that chunk
             print(f"  ! embed failed for {path}#{chunk.scope}: {e}", file=sys.stderr)
             return False

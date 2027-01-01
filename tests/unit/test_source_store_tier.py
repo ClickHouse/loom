@@ -125,13 +125,9 @@ def test_a_changed_assignment_keeps_its_tier_and_override() -> None:
     assert assigned_sources._change(held, _assigned(), REGISTRANT) is None
 
 
-def test_a_paused_worker_registration_keeps_its_tier(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a worker registration's pause, which encodes the row again from its
-    config and selection, drops the tier and so lets a held source sync."""
-    from server.knowledge.app import connected_sources
-    from server.knowledge.app import sources as source_ops
-
-    row = encode_worker_source(
+def _registration() -> KnowledgeSource:
+    """A worker source registration, as its worker registers it."""
+    return encode_worker_source(
         org="acme",
         namespace="team",
         name="handbook",
@@ -150,7 +146,15 @@ def test_a_paused_worker_registration_keeps_its_tier(monkeypatch: pytest.MonkeyP
         ),
         selection=(ResourceIdentity(type="resource", id="doc:one"),),
     )
-    held = dataclasses.replace(row, tier="staging", tier_override=OVERRIDE)
+
+
+def test_a_paused_worker_registration_keeps_its_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a worker registration's pause, which encodes the row again from its
+    config and selection, drops the tier and so lets a held source sync."""
+    from server.knowledge.app import connected_sources
+    from server.knowledge.app import sources as source_ops
+
+    held = dataclasses.replace(_registration(), tier="staging", tier_override=OVERRIDE)
     written: list[KnowledgeSource] = []
 
     @contextlib.asynccontextmanager

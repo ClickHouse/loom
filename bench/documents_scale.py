@@ -51,8 +51,9 @@ corpus's model, a provider's, and every leg's searches spend on it:
         --leg permissioned --corpus encyclopedia-1536 --corpus-dir <dir>
 
 The `analyst-isolation` leg (`bench/documents_scale_analyst.py`) measures the semantic
-search while `insights.query` saturates a separate analyst compute: it needs a server
-with `LOOM_CH_ANALYST_HOST` set, and a URL of each compute, which reaches every replica of
+search while `insights.query` saturates a separate analyst compute. It needs a test server
+with `LOOM_CH_ANALYSIS_ENABLED=true` and `LOOM_CH_ANALYST_HOST` set.
+Supply a URL of each compute which reaches every replica of
 its cluster `default` (a server with no such cluster takes one URL per node):
 
     PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full \\
@@ -93,9 +94,10 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from itertools import accumulate
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -305,8 +307,8 @@ CHUNK_COLUMNS = {
     "reach_removed": "CAST([] AS Array(String))",
 }
 # Each loom.chunk_ivf column the loader writes, as the chunk's own column: a search reads
-# a namespace's vectors from its copy rows, which a write stores first. `set_id`, `cid`
-# and `band` take their defaults, the fresh tier.
+# a namespace's vectors from its copy rows, which a write stores first. `cid` and `band`
+# take their defaults, the fresh tier; `insert_rows` adds `set_id`.
 COPY_COLUMNS = (
     "org",
     "namespace",
@@ -326,16 +328,25 @@ COPY_COLUMNS = (
 )
 
 
-def _rows_sql(first: int, count: int, largest: int, versions: int, corpus: str = "") -> str:
+def _rows_sql(
+    first: int,
+    count: int,
+    largest: int,
+    versions: int,
+    corpus: str = "",
+    narrow: Sequence[int] = (),
+) -> str:
     """One row per chunk of documents `first` to `first + count - 1` in each of
     `versions` versions (the live one, then the retired ones): its address, version and
-    text. The first `largest` documents are the source `src00/`; the rest spread evenly
-    over the other eleven. With `corpus` (a numbered corpus table) chunk `n` takes the
-    text of corpus row `n` in place of drawn words, and its vector as `vec`."""
-    uri = (
-        f"concat('src', leftPad(toString(if(d < {largest}, 0, 1 + (d - {largest}) % "
-        f"{SOURCES - 1})), 2, '0'), '/doc', toString(d))"
-    )
+    text. The first `largest` documents are the source `src00/`, and each next `narrow`
+    count the next source (`src01/`, `src02/`, ...); the rest spread evenly over the
+    other sources. With `corpus` (a numbered corpus table) chunk `n` takes the text of
+    corpus row `n` in place of drawn words, and its vector as `vec`."""
+    bounds = list(accumulate((largest, *narrow)))
+    source = f"{len(bounds)} + (d - {bounds[-1]}) % {SOURCES - len(bounds)}"
+    for i, bound in reversed(list(enumerate(bounds))):
+        source = f"if(d < {bound}, {i}, {source})"
+    uri = f"concat('src', leftPad(toString({source}), 2, '0'), '/doc', toString(d))"
     words = (
         f"arrayStringConcat(arrayMap(i -> {_WORD_SQL}, "
         f"arrayMap(j -> {_RANK_SQL}, range({WORDS_PER_CHUNK}))), ' ')"
@@ -404,16 +415,18 @@ def insert_rows(
     rows: str,
     *,
     source_class: str = "asserted",
-    chunk_columns: dict[str, str] | None = None,
-    document_columns: dict[str, str] | None = None,
+    chunk_columns: Mapping[str, str] | None = None,
+    document_columns: Mapping[str, str] | None = None,
 ) -> None:
     """The chunk of each row `rows` selects (the columns of `_rows_sql`), its copy row
     first, and the document of each live first chunk, into `namespace`, as a write
     stores them: a chunk of a namespace whose vector is in its copy row
-    (`vector_copy.drops_vector`) stores none of its own. `chunk_columns` and
+    (`vector_copy.drops_vector`) stores none of its own, and a copy row of a derived
+    shadow takes its chunk's label set as its set (`copy_set_id`). `chunk_columns` and
     `document_columns` replace or add columns of `CHUNK_COLUMNS` and `DOCUMENT_COLUMNS`.
     A drawn vector is drawn again for each statement, so an access mirror's chunk and
     copy row hold the same vector only when it is a corpus's."""
+    from server.core.vectors.index.domain import copy_set_id_sql
     from server.core.vectors.placeholders import EMPTY_VECTOR_SQL
     from server.knowledge.domain.vector_copy import drops_vector
 
@@ -421,6 +434,7 @@ def insert_rows(
     settings = {"max_insert_threads": 2, "max_threads": 4}
     chunk = {**CHUNK_COLUMNS, **(chunk_columns or {})}
     copy = {c: chunk[c] for c in COPY_COLUMNS}
+    copy["set_id"] = copy_set_id_sql("{ns:String}", label=chunk["label_set_id"], other="0")
     if drops_vector(namespace):
         chunk["embedding"] = EMPTY_VECTOR_SQL
     for table, columns, where in (
@@ -459,19 +473,48 @@ def load_documents(
     source_class: str = "asserted",
     batch: int = 5_000,
     corpus: CorpusSpec | None = None,
+    narrow: Sequence[int] = (),
+    first: int = 0,
+    uri_prefix: str = "",
+    chunk_columns: Mapping[str, str] | None = None,
+    document_columns: Mapping[str, str] | None = None,
 ) -> None:
-    """`docs` documents of `CHUNKS_PER_DOC` chunks into `namespace`: each live chunk and
-    document row and, with `versions` above 1, the retired versions' chunks and their
-    supersession rows. `largest`: the documents of `src00/` (every one when None).
-    `corpus`: chunk `n` takes corpus row `n`'s text and vector."""
-    big = docs if largest is None else largest
-    over = corpus_chunk_columns(corpus) if corpus else None
-    for first in range(0, docs, batch):
+    """Documents `first` to `first + docs - 1` of `CHUNKS_PER_DOC` chunks into
+    `namespace`: each live chunk and document row and, with `versions` above 1, the
+    retired versions' chunks and their supersession rows. `largest`: the documents of
+    `src00/` (every one when None); `narrow`: those of each next source (`_rows_sql`).
+    `corpus`: chunk `n` takes corpus row `n`'s text and vector. `uri_prefix`: document
+    `d` is at `<uri_prefix>doc<d>` instead. `chunk_columns` and `document_columns` set or
+    replace columns as `insert_rows` takes them, as SQL over the loader's row: its
+    document `d`, chunk `c`, chunk number `n` and `text`. The supersession rows are those
+    of documents 0 to `docs - 1` of `src00/`, so retired versions refuse `first` and
+    `uri_prefix`."""
+    if versions > 1 and (first or uri_prefix):
+        raise ValueError("retired versions are loaded from document 0 of src00/ only")
+    big = first + docs if largest is None else largest
+    chunks = {**(corpus_chunk_columns(corpus) if corpus else {}), **(chunk_columns or {})}
+    prefix = uri_prefix.replace("\\", "\\\\").replace("'", "\\'")
+    last = first + docs
+    for start in range(first, last, batch):
         rows = _rows_sql(
-            first, min(batch, docs - first), big, versions, corpus.numbered if corpus else ""
+            start,
+            min(batch, last - start),
+            big,
+            versions,
+            corpus.numbered if corpus else "",
+            narrow,
         )
-        insert_rows(ch, namespace, rows, source_class=source_class, chunk_columns=over)
-        print(f"  {namespace}: {min(docs, first + batch):,}/{docs:,} documents", flush=True)
+        if uri_prefix:
+            rows = f"SELECT * REPLACE (concat('{prefix}doc', toString(d)) AS uri) FROM ({rows})"
+        insert_rows(
+            ch,
+            namespace,
+            rows,
+            source_class=source_class,
+            chunk_columns=chunks,
+            document_columns=document_columns,
+        )
+        print(f"  {namespace}: {min(last, start + batch):,}/{last:,} documents", flush=True)
     if versions > 1:
         load_supersessions(ch, namespace, docs, versions - 1)
 
@@ -499,7 +542,8 @@ def partitions(ch: Any) -> list[dict[str, Any]]:
     return [{"partition": r[0], "chunks": int(r[1]), "parts": int(r[2])} for r in rows]
 
 
-def _most_parts(ch: Any) -> int:
+def most_parts(ch: Any) -> int:
+    """The most active parts a loom.chunks partition holds."""
     return max((p["parts"] for p in partitions(ch)), default=0)
 
 
@@ -832,12 +876,14 @@ def run_case(
 
 
 def free_server(base_url: str, corpus: CorpusSpec | None = None) -> dict[str, Any]:
-    """The build and embedder of the server under test. Without `corpus` its embedder
-    must be the fake one the random vectors are loaded for, so the run calls no provider.
-    With `corpus` it must be the corpus's model at the corpus's width: the server embeds
-    the held-out query texts, and a fake embedder would rank nothing the corpus holds."""
+    """The build, version and embedder of the server under test. Without `corpus` its
+    embedder must be the fake one the random vectors are loaded for, so the run calls no
+    provider. With `corpus` it must be the corpus's model at the corpus's width: the
+    server embeds the held-out query texts, and a fake embedder would rank nothing the
+    corpus holds."""
     health = httpx.get(f"{base_url}/v1/health", timeout=30).json()
     model, dims = health.get("embedding_model"), health.get("embedding_dim_configured")
+    served = {"build": health.get("build_commit"), "version": health.get("version")}
     if corpus is None:
         # The fake embedder takes its width from LOOM_EMBEDDING_DIM, not from its name.
         if (model, dims) != (EMBED_MODEL, EMBED_DIM):
@@ -845,14 +891,14 @@ def free_server(base_url: str, corpus: CorpusSpec | None = None) -> dict[str, An
                 f"the server embeds with {model!r} at {dims} dimensions: start it with "
                 f"LOOM_EMBEDDING_MODEL={EMBED_MODEL} and LOOM_EMBEDDING_DIM={EMBED_DIM}"
             )
-        return {"build": health.get("build_commit"), "embedding_model": EMBED_MODEL}
+        return {**served, "embedding_model": EMBED_MODEL}
     if health.get("fake_embedding") or (model, dims) != (corpus.model, corpus.dims):
         raise SystemExit(
             f"the server embeds with {model!r} at {dims} dimensions"
             f"{' (a fake embedder)' if health.get('fake_embedding') else ''}; corpus "
             f"{corpus.name} holds {corpus.model!r} at {corpus.dims}"
         )
-    return {"build": health.get("build_commit"), "embedding_model": model, "embedding_dim": dims}
+    return {**served, "embedding_model": model, "embedding_dim": dims}
 
 
 def auth_on(base_url: str) -> bool:
@@ -881,28 +927,33 @@ def bench_tokens(base_url: str) -> Tokens:
     return Tokens(ops=bearer(ORG, "admin"), admin=bearer("*", "platform_admin"))
 
 
-def serves_loaded_store(base_url: str, headers: dict[str, str] | None = None) -> None:
+def serves_loaded_store(
+    base_url: str,
+    headers: dict[str, str] | None = None,
+    *,
+    namespace: str = NS_A,
+    query: str = "",
+) -> None:
     """Refuse a server that does not read the ClickHouse this run loaded: a semantic
-    search in `a` returns a hit there. The run sets rate limits and, in `backfill`, writes
-    documents through the server, into whatever store it is on."""
+    search of `query` (a word of the vocabulary by default) in `namespace`, loaded there,
+    returns a hit. The run sets rate limits and, in `backfill`, writes documents through
+    the server, into whatever store it is on."""
     body = {
         "org": ORG,
-        "namespace": NS_A,
-        "query": word(0),
+        "namespace": namespace,
+        "query": query or word(0),
         "top_k": 1,
         "search_mode": "semantic",
         "namespace_scope": "this",
         "rerank": "none",
     }
     r = httpx.post(f"{base_url}/v1/{SEARCH}", json=body, timeout=120, headers=headers or {})
+    where = f"a search in {ORG}/{namespace} through {base_url}"
     if r.status_code != 200:
-        raise SystemExit(
-            f"a search in {ORG}/{NS_A} through {base_url} answered {r.status_code}: {r.text[:200]}"
-        )
+        raise SystemExit(f"{where} answered {r.status_code}: {r.text[:200]}")
     if not r.json().get("results"):
         raise SystemExit(
-            f"a search in {ORG}/{NS_A} through {base_url} returned no hit: the server does "
-            "not read the store this run loaded"
+            f"{where} returned no hit: the server does not read the store this run loaded"
         )
 
 
@@ -1140,10 +1191,14 @@ def upload(run: Run, _keep: Keep) -> dict[str, Any]:
 
 
 def backfill_batch(
-    rng: random.Random, i: int, size: int, addresses: int | None = None
+    rng: random.Random,
+    i: int,
+    size: int,
+    addresses: int | None = None,
+    namespace: str = NS_BACKFILL,
 ) -> dict[str, Any]:
     """Call `i` of a back-fill: `knowledge.bulk_add` with `replace` of `size` documents of
-    `CHUNKS_PER_DOC` chunks of drawn words into `backfill`, at the addresses from
+    `CHUNKS_PER_DOC` chunks of drawn words into `namespace`, at the addresses from
     `i * size` on, wrapped at `addresses` when set."""
 
     def text() -> str:
@@ -1153,7 +1208,7 @@ def backfill_batch(
     numbers = (first + j for j in range(size))
     return {
         "org": ORG,
-        "namespace": NS_BACKFILL,
+        "namespace": namespace,
         "replace": True,
         "entries": [
             {"source_uri": f"{LARGEST}doc{n % addresses if addresses else n}", "content": text()}
@@ -1173,11 +1228,12 @@ async def backfill_writer(
     answered: Callable[[str, float], None] | None = None,
     stop: asyncio.Event | None = None,
     max_in_flight: int = MAX_IN_FLIGHT,
+    namespace: str = NS_BACKFILL,
 ) -> LoopResult:
-    """A back-fill at `docs_per_s` documents a second for `seconds`, open loop: calls of
-    `backfill_batch` of `batch` documents each on `http`, which carries the server and the
-    writer's token, at most `max_in_flight` at once. `addresses` wraps the addresses, so
-    most calls replace documents an earlier one wrote; None writes new ones.
+    """A back-fill into `namespace` at `docs_per_s` documents a second for `seconds`, open
+    loop: calls of `backfill_batch` of `batch` documents each on `http`, which carries the
+    server and the writer's token, at most `max_in_flight` at once. `addresses` wraps the
+    addresses, so most calls replace documents an earlier one wrote; None writes new ones.
     `answered(outcome, ms)` gets each call's outcome (`scale_load.call_outcome`, or the
     transport error's name) and its time. Call `i`'s body is drawn in a thread, so drawing
     it delays no other send of the event loop, from a generator of its own seeded by `i`
@@ -1188,7 +1244,7 @@ async def backfill_writer(
 
     async def write(i: int) -> None:
         drawn = random.Random(f"{seed}:{i}")
-        body = await asyncio.to_thread(backfill_batch, drawn, i, batch, addresses)
+        body = await asyncio.to_thread(backfill_batch, drawn, i, batch, addresses, namespace)
         t = time.perf_counter()
         try:
             r = await http.post(f"/v1/{BULK_ADD}", json=body)
@@ -1216,7 +1272,7 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     def sample() -> None:
         sampler = ch_client(run.env)  # its own client: the search's reads use run.ch
         while not stop.wait(1.0):
-            peak.append(_most_parts(sampler))
+            peak.append(most_parts(sampler))
 
     probe = httpx.post(
         f"{run.base_url}/v1/{BULK_ADD}",
@@ -1226,7 +1282,7 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     )
     if "replace" in (probe.json().get("ignored_args") or []):
         return {"not_built": "the build ignores replace"}
-    peak = [_most_parts(run.ch)]
+    peak = [most_parts(run.ch)]
 
     def write_failed(outcome: str, _ms: float) -> None:
         if outcome != "ok":
@@ -1251,12 +1307,12 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     writer.join()
     stop.set()
     watcher.join()
-    after = _most_parts(run.ch)
+    after = most_parts(run.ch)
     waited = 0
     while after > 30 and waited < 1800:
         time.sleep(30)
         waited += 30
-        after = _most_parts(run.ch)
+        after = most_parts(run.ch)
     bar = 2 * run.shape.time_bar(_SEMANTIC.p95_ms or 0)
     misses = _at_most("the active parts in one partition", max(peak), 300)
     misses += _at_most(f"the active parts {waited} s after the end", after, 30)
@@ -1276,38 +1332,43 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     }
 
 
-# The tables that hold a document vector, each in its `embedding` column: the chunks, the
-# coded copy every search reads and the `hnsw` index rows.
-VECTOR_TABLES = ("chunks", "chunk_ivf", "chunk_vectors")
+# The tables that hold a document vector beside the graph tables, each in its
+# `embedding` column: the chunks and the coded copy every search reads.
+VECTOR_TABLES = ("chunks", "chunk_ivf")
 
 
 def stored_bytes(run: Run, _keep: Keep) -> dict[str, Any]:
     """The bytes the document vectors take on disk, the compressed `embedding` column of
-    each of `VECTOR_TABLES`' active parts (`system.parts_columns`), against what one
-    full-precision copy of each copy row's vector takes (`full`, two bytes a value), the
-    codes of those rows (`codes`, one bit a value) and the index rows' copy (`index`, two
-    bytes a value). The chunks of an access mirror and of a derived shadow keep their
-    vectors (`kept`, two bytes a value) beside their copy rows. Held to: the chunks at
-    most 1% of `full` past `kept`, and the three tables at most 10% over
+    the active parts (`system.parts_columns`) of each of `VECTOR_TABLES` and of every
+    document graph table, where a namespace's `hnsw` index rows may be placed, against
+    what one full-precision copy of each copy row's vector takes (`full`, two bytes a
+    value), the codes of those rows (`codes`, one bit a value) and the index rows' copy
+    (`index`, two bytes a value). The chunks of an access mirror and of a derived shadow
+    keep their vectors (`kept`, two bytes a value) beside their copy rows. Held to: the
+    chunks at most 1% of `full` past `kept`, and the tables together at most 10% over
     `full + codes + index + kept`. The counts read narrow columns alone; with no copy
     row the leg is not built."""
+    from server.core.vectors.index.classes import graph_tables
     from server.knowledge.domain.vector_copy import keeps_vector_sql
 
     ch = run.ch
+    graphs = [t.removeprefix("loom.") for t in graph_tables("documents")]
+    tables = [*VECTOR_TABLES, *graphs]
     stored = {
         str(table): int(n)
         for table, n in ch.query(
             "SELECT table, sum(column_data_compressed_bytes) FROM system.parts_columns "
             "WHERE database = 'loom' AND table IN {tables:Array(String)} "
             "AND column = 'embedding' AND active GROUP BY table",
-            parameters={"tables": list(VECTOR_TABLES)},
+            parameters={"tables": tables},
         ).result_rows
     }
     copies = int(ch.query("SELECT count() FROM loom.chunk_ivf").result_rows[0][0])
     if not copies:
         return {"not_built": "loom.chunk_ivf holds no row"}
     dim = int(ch.query("SELECT max(embedding_dim) FROM loom.chunks").result_rows[0][0])
-    indexed = int(ch.query("SELECT count() FROM loom.chunk_vectors").result_rows[0][0])
+    counts = " + ".join(f"(SELECT count() FROM loom.{t})" for t in graphs)
+    indexed = int(ch.query(f"SELECT {counts}").result_rows[0][0])
     kept_rows = int(
         ch.query(
             f"SELECT count() FROM loom.chunks WHERE {keeps_vector_sql()} AND notEmpty(embedding)"
@@ -1316,12 +1377,12 @@ def stored_bytes(run: Run, _keep: Keep) -> dict[str, Any]:
     full, codes = copies * dim * 2, copies * dim // 8
     index, kept = indexed * dim * 2, kept_rows * dim * 2
     chunks = stored.get("chunks", 0)
-    total = sum(stored.get(t, 0) for t in VECTOR_TABLES)
+    total = sum(stored.get(t, 0) for t in tables)
     whole = 1.1 * (full + codes + index + kept)
     misses = _at_most("the chunks' vector bytes", chunks, 0.01 * full + kept)
-    misses += _at_most("the vector bytes of the three tables", total, whole)
+    misses += _at_most("the vector bytes of the chunk, copy and graph tables", total, whole)
     return {
-        "stored_bytes": {t: stored.get(t, 0) for t in VECTOR_TABLES},
+        "stored_bytes": {t: stored.get(t, 0) for t in tables},
         "copy_rows": copies,
         "index_rows": indexed,
         "kept_rows": kept_rows,

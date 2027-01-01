@@ -65,7 +65,8 @@ def _primary_keys(ch: Captured) -> list[tuple[list[str], str, Kept, Kept]]:
         line["explain"] for line in run([], f"EXPLAIN indexes = 1 {sql}", params, path=ch.path)
     )
     out = []
-    for analysis in plan.split("PrimaryKey")[1:]:
+    # Under FINAL, a used skip index adds a `PrimaryKeyExpand` step, which lists no keys.
+    for analysis in re.split(r"PrimaryKey$", plan, flags=re.MULTILINE)[1:]:
         lines = [line.strip(" │├└─") for line in analysis.splitlines()]
         at = lines.index("Keys:")
         condition = next(i for i in range(at, len(lines)) if lines[i].startswith("Condition:"))
@@ -102,7 +103,13 @@ def _document(uri: str) -> str:
 async def test_the_candidate_read_is_a_range_of_the_documents_key_past_the_page(
     tmp_path: Path,
 ) -> None:
-    ch = Captured(tmp_path, ddl("documents"), *(_document(f"docs/{i}.md") for i in range(5)))
+    # Keep the five parts separate across the setup, read and EXPLAIN processes.
+    ch = Captured(
+        tmp_path,
+        ddl("documents"),
+        "ALTER TABLE loom.documents MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1",
+        *(_document(f"docs/{i}.md") for i in range(5)),
+    )
     rows = await store.witness_candidates(
         ORG, CandidateFilter(("pub",)), after=("pub", "docs/2.md"), n=1_000, ch=ch
     )

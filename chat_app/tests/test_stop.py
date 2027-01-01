@@ -5,9 +5,11 @@ refused privately and the answer goes on. Each case runs on both stores."""
 from __future__ import annotations
 
 import asyncio
+import json
 from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,10 +18,12 @@ from core.test_limits import waited
 from core.turns import QUESTION, TTL, put, turn
 from fake_loom import FakeLoom
 from loom_chat_app import intake, metrics
-from loom_chat_app.adapters.base import MessageRef, PlatformEvent, Posted
+from loom_chat_app.adapters.base import MessageRef, PlatformError, PlatformEvent, Posted
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import State, Store
+
+CHART = Path(__file__).parent / "fixtures" / "answers" / "chart.json"
 
 
 @pytest.fixture
@@ -187,16 +191,15 @@ async def test_a_stop_once_the_stream_ended_is_ignored_and_the_answer_posts_whol
 ) -> None:
     runner = make_runner()
     tid, task = await running(store, platform, fake_loom, runner)
-    post = runner.post
+    post_parts = runner.post_parts
     posting, release = asyncio.Event(), asyncio.Event()
 
-    async def held(*args: Any, **kwargs: Any) -> Posted | None:
-        if kwargs.get("part") == "answer":
-            posting.set()
-            await release.wait()
-        return await post(*args, **kwargs)
+    async def held(*args: Any, **kwargs: Any) -> list[Posted]:
+        posting.set()
+        await release.wait()
+        return await post_parts(*args, **kwargs)
 
-    monkeypatch.setattr(runner, "post", held)
+    monkeypatch.setattr(runner, "post_parts", held)
     fake_loom.gate.set()
     # Loom's stream ended; the answer's post is under way.
     await asyncio.wait_for(posting.wait(), 5)
@@ -209,6 +212,43 @@ async def test_a_stop_once_the_stream_ended_is_ignored_and_the_answer_posts_whol
     assert [p.metadata.get("part") for p in platform.posts] == ["answer"]
     assert "Stopped." not in texts(platform)
     assert (fake_loom.completions[tid], fake_loom.disconnects[tid]) == (1, 0)
+    assert stops == {("button", "ended"): 1}
+
+
+async def test_a_stop_while_the_charts_post_comes_too_late_and_they_post(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+    stops: Counter[tuple[str, str]],
+) -> None:
+    runner = make_runner()
+    fake_loom.charts = [json.loads(CHART.read_text("utf-8"))["chart"]]
+    tid, task = await running(store, platform, fake_loom, runner)
+    [progress] = [p for p in platform.posts if p.metadata.get("part") == "progress"]
+    upload = platform.upload
+    uploading, release = asyncio.Event(), asyncio.Event()
+
+    async def held(png: bytes, *, title: str, alt: str) -> Posted:
+        uploading.set()
+        await release.wait()
+        return await upload(png, title=title, alt=alt)
+
+    monkeypatch.setattr(platform, "upload", held)
+    fake_loom.gate.set()
+    # The answer shows and its progress message is gone; a click sent before it went
+    # arrives while the chart uploads.
+    await asyncio.wait_for(uploading.wait(), 5)
+    assert progress not in platform.posts
+    stale = action(progress.posted.conversation, progress.posted.key, tid, "member-1")
+    await runner.progress.stop(stale)
+    await runner.progress.poll_stops()
+    release.set()
+    await task
+    done = await turn(store, tid)
+    assert (done.state, done.outcome) == ("posted", "ok")
+    assert [p.metadata.get("part") for p in platform.posts] == ["answer", "chart"]
     assert stops == {("button", "ended"): 1}
 
 
@@ -304,6 +344,33 @@ async def test_a_stopped_turn_whose_wait_ran_out_ends_stopped_not_busy(
     assert expired is not None
     await runner.expire(expired)
     await assert_stopped(store, platform, fake_loom, tid, "remote")
+
+
+@pytest.mark.parametrize("retryable", [False, True])
+async def test_a_stopped_turn_whose_note_the_platform_refuses_still_ends_stopped(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    retryable: bool,
+) -> None:
+    runner = make_runner(limits={"queue_wait_s": 30})
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    assert await store.request_stop(tid) == "admitted"
+    await waited(backend, 31)
+    expired = await store.expire_queued(runner.holder, queue_wait_s=30, ttl_s=TTL)
+    assert expired is not None
+    # `Stopped.` is best effort: the conversation was archived, or the platform failed.
+    platform.fail["post"] = [PlatformError("is_archived", retryable=retryable)]
+    await runner.expire(expired)
+    done = await turn(store, tid)
+    assert (done.state, done.outcome, done.reason) == ("posted", "stopped", "remote")
+    assert texts(platform) == [] and done.marks["open"] == {}
+    assert platform.marks == [(MessageRef("dm-1", "m1"), "white_check_mark")]
 
 
 async def test_two_stops_at_once_end_a_waiting_turn_once(

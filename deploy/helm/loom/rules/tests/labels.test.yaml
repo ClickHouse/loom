@@ -45,3 +45,31 @@ tests:
       - eval_time: 25m
         alertname: LoomRunLabelUnavailable
         exp_alerts: []
+  - name: a labelled output waiting 8 days for 2 hours fires
+    interval: 1m
+    input_series:
+      - series: loom_governance_labelled_awaiting_review_oldest_s_seconds{job="loom/loom.loom",instance="loom-worker-1:12"}
+        values: 691200+60x120
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomLabelledReviewBacklog
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: LoomLabelledReviewBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "A labelled output has waited for review for more than 7 days"
+              description: "The oldest labelled_output item has waited 8d 1h 30m 0s; nobody has declassified its rows or marked its run reviewed."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomlabelledreviewbacklog
+  - name: a labelled output waiting 6 days fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_governance_labelled_awaiting_review_oldest_s_seconds{job="loom/loom.loom",instance="loom-worker-1:12"}
+        values: 518400+60x120
+    alert_rule_test:
+      - eval_time: 110m
+        alertname: LoomLabelledReviewBacklog
+        exp_alerts: []

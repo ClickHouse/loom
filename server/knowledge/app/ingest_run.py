@@ -34,15 +34,18 @@ it is:
 Every slow step runs before anything is published, so a job that fails leaves the
 earlier revision serving. Chunks a publish inserted for a document row it never wrote
 (an error, a cancel, a cancelled pass, a crash) are retired by the job's retry, its
-failure or its next run; the document row names the job that wrote it (`ingestion_id`),
-which is how a run tells its own publish, and a job put back to write a transcript's
-turn map holds the revision it published on its own row. A job is taken under a lease,
-so two workers never run it at once (under the Postgres authority its row's own,
-`pg_jobs.JobLease`; otherwise a deployment-wide lease on its id), and re-read under it,
-so a cancel (recorded apart from the job's versions, `ingest_jobs.request_cancel`) or a
-finished run is seen. Under Postgres a run takes only a job Postgres holds: once a
-running job's row is deleted, the run's next read or save of it, or its dataset catalog
-write, finds it gone and stops it, and no worker runs the copy ClickHouse still holds.
+failure or its next run; a run whose job row is gone deletes the chunk version it saved
+as its own clock stamp and sent no document row for, with that version's dataset rows,
+and writes no retirement (`_drop_unsent`). The document row names the job that wrote it
+(`ingestion_id`), which is how a run tells its own publish, and a job put back to write
+a transcript's turn map holds the revision it published on its own row. A job is taken
+under a lease, so two workers never run it at once (under the Postgres authority its
+row's own, `pg_jobs.JobLease`; otherwise a deployment-wide lease on its id), and re-read
+under it, so a cancel (recorded apart from the job's versions,
+`ingest_jobs.request_cancel`) or a finished run is seen. Under Postgres a run takes only
+a job Postgres holds: once a running job's row is deleted, the run's next read or save
+of it, its dataset catalog write, or the read that follows a lease renewal that found no
+row, finds it gone and stops it, and no worker runs the copy ClickHouse still holds.
 A transient failure (an extractor, store or provider outage) whose dependency is
 confirmed down holds the job: back to pending until the hold ends, its attempt given
 back unless the run's call reached the service it failed on, an extraction whose body
@@ -58,6 +61,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import functools
 import json
 import logging
 import time
@@ -67,20 +71,20 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from server.auth.machines import fleet_at_cached
 from server.clients._vendor import CredentialRefused, TooLarge, VendorError
 from server.core import governance_journal, ifc, leases, org_quota, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import to_naive_utc
-from server.core.document_formats import MEDIA_FORMATS, SERVER_FORMATS, read_format
+from server.core.document_formats import MAIL_FORMAT, MEDIA_FORMATS, TRANSCRIPT_FORMAT, read_format
 from server.core.error_summary import error_summary
 from server.core.errors import (
-    BACKEND_NOT_NOW,
     AuthInsufficientError,
     BackendUnavailableError,
     ChecksRequiredError,
     DocumentLockedError,
+    EmbeddingRouteHeld,
     EmbedTimeoutError,
+    ErasureUnfinished,
     HoldsUnreadableError,
     LegalHoldError,
     OverloadedError,
@@ -91,10 +95,13 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.hashing import sha256_document_text
+from server.core.instances import fleet_at_cached
 from server.core.leases import LeaseLost
+from server.core.logging_config import log_value
 from server.core.naming import is_mirror_name
 from server.core.pg import PostgresUnavailableError
 from server.core.pg_lease import PublicationPending
+from server.core.shielded import shielded
 from server.embedding.embedder import EmbedderExtraMissing, EmbedderKeyMissing
 from server.knowledge.app import (
     attribution_optout,
@@ -111,6 +118,7 @@ from server.knowledge.app import (
     ingest_jobs,
     legal_holds,
     media_sources,
+    mirror_readiness,
     private_sync,
     screening,
     source_claims,
@@ -139,6 +147,7 @@ from server.knowledge.domain import (
     transcript_upload,
     unfurl,
 )
+from server.knowledge.domain import mail_ingest as mail_rules
 from server.knowledge.domain.attribution_optout import OptOut, relabel
 from server.knowledge.domain.chunking import (
     Chunk,
@@ -166,11 +175,20 @@ from server.knowledge.domain.ingest_states import (
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import datasets as datasets_repo
-from server.knowledge.store import discussion_turns, held_items, ingestions, pg_datasets, pg_jobs
+from server.knowledge.store import (
+    discussion_turns,
+    erasure_hold,
+    held_items,
+    ingestions,
+    pg_datasets,
+    pg_jobs,
+)
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, OlderNotRetired
 from server.knowledge.store.ingestions import Lane
 from server.knowledge.store.pg_documents import HeadMoved
+from server.llm import customer
+from server.memory.domain.provenance import kept_text_class
 from server.observability import metrics
 from server.observability.otel import traced
 from server.settings import settings
@@ -187,6 +205,12 @@ log = logging.getLogger(__name__)
 # (`pg_jobs.take`); every save carries it.
 _RUN_TOKEN: contextvars.ContextVar[int | None] = contextvars.ContextVar(
     "knowledge_ingest_token", default=None
+)
+# The (address, chunk version) this task's run saved on its job as its own clock stamp
+# and has sent no document row for: the version a run whose job row is gone deletes
+# (`_drop_unsent`).
+_UNSENT: contextvars.ContextVar[tuple[str, int] | None] = contextvars.ContextVar(
+    "knowledge_ingest_unsent", default=None
 )
 
 # The lease a job runs under, and the claim a publish of one source runs under.
@@ -211,15 +235,16 @@ _RETRY_MAX_S = 3600  # not a setting: a longer outage is the attempts' to ride o
 # (`outcome_unknown`) stops the run as an uncertain insert does, and the next one
 # settles it; one that committed nothing (a lock timeout under an erasure) retries.
 _TRANSIENT = (
-    *BACKEND_NOT_NOW,
+    *pg.STORE_NOT_NOW,
     EmbedTimeoutError,
     ProviderUnavailableError,
     EmbedderKeyMissing,
     EmbedderExtraMissing,
     ExtractorUnavailable,
-    PostgresUnavailableError,
     HoldsUnreadableError,
 )
+# How often a job an unfinished erasure holds back asks again (`_erasure_wait`).
+_ERASURE_WAIT = timedelta(seconds=30)  # not a setting: an erasure's steps run within minutes
 # How long a deleted or cancelled job's transcription runs on: its job is read again this
 # often while the call runs.
 WATCH_S = 15.0  # not a setting: a cut call frees its transcriber this soon
@@ -328,6 +353,23 @@ def _author(job: dict[str, Any]) -> dict[str, str]:
     return {c: str(job[c]) for c in datasets_repo.AUTHOR}
 
 
+def _stored_author(
+    job: dict[str, Any], prior: DocumentRow | None, parsed: Parsed
+) -> dict[str, str]:
+    """The author columns the job's document row, its chunks and its held values store
+    over `prior`: the job's, with the class of a write that keeps a live document's text
+    (`kept_text_class`) when `prior` is live and holds the parsed text, so an ingest of
+    the text a copied document holds stores no weaker class than it."""
+    author = _author(job)
+    if (
+        prior is not None
+        and prior.superseded_at is None
+        and prior.content == parsed.rendered.content
+    ):
+        author["source_class"] = kept_text_class(author["source_class"], prior.source_class)
+    return author
+
+
 def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
@@ -407,6 +449,110 @@ async def _retire_unpublished(job: dict[str, Any]) -> None:
             job["org"], job["namespace"], job["source_uri"], only_version=version
         )
         await datasets_repo.forget(job["org"], job["namespace"], [job["source_uri"]], only=version)
+
+
+async def _save_version(job: dict[str, Any], version: int, over: int) -> dict[str, Any]:
+    """The job saved at the publish stage with the chunk version its run inserts next.
+    A version above one past `over`, the version of the row this run read, is the run's
+    own clock stamp, which another writer's chunks carry only when its clock read the
+    same nanosecond or the row it read is numbered one below: it is noted for this
+    task, and deleted by this run once the job's row is gone. One past `over` is a
+    number another writer that read the same row takes too, so it is not noted: while
+    the job's row is there, a run that stops after it is retired by its retry, its
+    failure or its next run, as any version is."""
+    saved = await _save(job, stage=ingestions.PUBLISH, doc_version=version)
+    _UNSENT.set((job["source_uri"], version) if version > over + 1 else None)
+    return saved
+
+
+async def _drop_unsent(job: dict[str, Any]) -> None:
+    """Delete the chunk version this run saved as its own clock stamp and sent no
+    document row for, with the version's dataset rows: the job's row is gone, so
+    nothing retires it later. Deleted, not retired: a retirement is a row of the
+    address, and a deleted job writes none. Raises nothing but a cancel of its task,
+    which leaves both deletes running to their end: the run ends as its job's
+    deletion ended it."""
+    unsent = _UNSENT.get()
+    if unsent is None:
+        return
+    await shielded(_delete_unsent(job, *unsent), name="knowledge.ingest.unsent_version")
+
+
+async def _delete_unsent(job: dict[str, Any], uri: str, version: int) -> None:
+    """`_drop_unsent`'s two deletes, bound by the org and namespace the job was taken by:
+    one's failure is logged and does not skip the other. A publish an unfinished erasure
+    held back runs them too (`_held_back`)."""
+    from server.knowledge.store import chunks as chunks_repo
+
+    org, ns, job_id = job["org"], job["namespace"], job["ingestion_id"]
+    # The job's row may be gone: each warning names the scope and the version beside its id.
+    try:
+        with governance_journal.not_journalled("knowledge.reingest"):
+            await chunks_repo.delete_versions(org, ns, [(uri, version)])
+    except Exception as e:  # noqa: BLE001 — the run ends as a deleted job's whatever this does
+        log.warning(
+            "knowledge_ingest: job %s of %s/%s: the delete of its chunk version %d failed: %s",
+            job_id,
+            log_value(org),
+            log_value(ns),
+            version,
+            error_summary(e),
+        )
+    try:
+        await datasets_repo.forget(org, ns, [uri], only=version)
+    except Exception as e:  # noqa: BLE001 — the run ends as a deleted job's whatever this does
+        log.warning(
+            "knowledge_ingest: job %s of %s/%s: the delete of the dataset rows of its chunk"
+            " version %d failed: %s",
+            job_id,
+            log_value(org),
+            log_value(ns),
+            version,
+            error_summary(e),
+        )
+
+
+async def _held_back(job: dict[str, Any], uri: str, version: int) -> None:
+    """Delete what a publish put in before an unfinished erasure held its document row
+    back (ErasureUnfinished, raised before the row was sent): the chunk version and its
+    dataset rows (`_delete_unsent`), not retired, so their text and author do not outlive
+    the erasure, and the vectors the chunks put in the index table
+    (`chunk_writes.reset_after_erasure`). Raises nothing but a cancel of its task, which
+    leaves the deletes running to their end."""
+
+    async def deletes() -> None:
+        await _delete_unsent(job, uri, version)
+        await chunk_writes.reset_after_erasure(job["org"], job["namespace"])
+
+    await shielded(deletes(), name="knowledge.ingest.held_back_version")
+
+
+async def _gone(job: dict[str, Any]) -> bool:
+    """Whether the job's row is gone, read once after a lost lease: under the
+    Postgres authority a renewal that finds no row loses the lease. Under the
+    ClickHouse authority the read is sequentially consistent, since it decides a
+    delete."""
+    try:
+        with sequential_reads():
+            await _current(job)
+    except JobGone:
+        return True
+    except LeaseLost:
+        return False
+    except Exception as e:  # noqa: BLE001 — a lost lease ends the run whatever this read does
+        log.warning(
+            "knowledge_ingest: job %s: its row was not read after its lease was lost: %s",
+            job["ingestion_id"],
+            error_summary(e),
+        )
+    return False
+
+
+async def _deleted(job: dict[str, Any]) -> None:
+    """End the run of a job whose row is gone: the chunk version it saved as its own
+    clock stamp and sent no document row for is deleted, and the deletion is logged."""
+    await _drop_unsent(job)
+    log.info("knowledge_ingest: job %s was deleted while it ran", job["ingestion_id"])
 
 
 async def _end(
@@ -715,7 +861,7 @@ async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
     own, fails `unsupported_format` before its original is read: media goes only to the
     transcribe worker."""
     opts = json.loads(job["options"] or "{}")
-    declared = str(opts.get("format") or "")
+    declared = _declared(job)
     if read_format(job["filename"], job["content_type"], declared) in MEDIA_FORMATS:
         raise JobFailed("unsupported_format", media.UNQUEUED_TEXT)
     data = await _original(job)
@@ -737,15 +883,83 @@ async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
     return artifact, len(data)
 
 
+def _declared(job: dict[str, Any]) -> str:
+    """The format the job's options declare, as the build that queued it read its file
+    (`job_routes.job_declared_format`): a mail file an older build queued with none reads
+    as text."""
+    declared = str(json.loads(job["options"] or "{}").get("format") or "")
+    return job_routes.job_declared_format(job["filename"], job["content_type"], declared)
+
+
+def _job_format(job: dict[str, Any]) -> str:
+    """The format the job's file is read by: its declared format (`_declared`), else its
+    name's, else its media type's; '' for a name refused where an extractor is asked
+    (`unsupported_format`)."""
+    return read_format(job["filename"], job["content_type"], _declared(job))
+
+
 def _server_converts(job: dict[str, Any]) -> bool:
-    """Whether the server converts the job's file itself: an audio or video job's stored
-    transcript, or a file of `SERVER_FORMATS` by its declared format, else its name, else
-    its media type, so a job an older build queued with no format converts by its name."""
+    """Whether the server converts the job's file into one transcript itself: an audio or
+    video job's stored transcript, or a transcript file by its declared format, else its
+    name, else its media type, so a job an older build queued with no format converts by
+    its name. A mail file is threaded apart (`_run_mail`)."""
     if job.get("transcript_sha256"):
         return True
-    declared = str(json.loads(job["options"] or "{}").get("format") or "")
-    # '' for a name refused where an extractor is asked (`unsupported_format`)
-    return read_format(job["filename"], job["content_type"], declared) in SERVER_FORMATS
+    return _job_format(job) == TRANSCRIPT_FORMAT
+
+
+async def _run_mail(job: dict[str, Any]) -> str:
+    """A mail upload's run (`mail_ingest.run_mail_job`): its file threaded and each thread
+    written, the job then `ready`, or `partial` when a thread was refused or left past the
+    bound, its coverage counting threads. A mail source that cannot take the threads now
+    leaves the job waiting (`_busy_for`), the attempt refunded, and its next run composes
+    every thread again, HTML reads included, but writes again only what changed; a store
+    that asks it to slow down waits as long as asked; a cancel (`_cancelled`, read before
+    each thread) ends it `cancelled` with the threads written before it counted, and any
+    other failure ends as a job's does (`_after_failure`)."""
+    from server.knowledge.app import mail_ingest  # it builds on the source worker turns
+
+    busy_for = _busy_for(job)  # from the wait the job was taken after
+    job = await _save(
+        job,
+        state="processing",
+        stage=ingestions.PUBLISH,
+        format=MAIL_FORMAT,
+        attempts=int(job["attempts"]) + 1,
+    )
+    try:
+        data = await _original(job)
+        counts = await mail_ingest.run_mail_job(job, data, functools.partial(_cancelled, job))
+    except mail_rules.Cancelled as e:  # the threads written before it stay
+        return await _end(job, "cancelled", e.code, str(e), **_mail_counts(e.counts))
+    except media_sources.SourceBusy:
+        return await _wait(job, app_media.Wait(media.Waits.SOURCE_BUSY, _now() + busy_for))
+    except media_sources.Deferred as e:
+        until = _now() + timedelta(seconds=e.retry_after_s)
+        return await _wait(job, app_media.Wait(media.Waits.RATE_LIMITED, until))
+    except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
+        return await _after_failure(job, e)
+    state = "ready" if counts.complete else "partial"
+    await _save(
+        job,
+        state=state,
+        stage="",
+        **_mail_counts(counts),
+        error_code="",
+        error_message="",
+        failure_class="",
+    )
+    log.info("knowledge_ingest: mail job %s wrote %d threads", job["ingestion_id"], counts.kept)
+    return state
+
+
+def _mail_counts(counts: mail_rules.Counts) -> dict[str, Any]:
+    """The columns that record what a mail job made of its threads, which its status
+    reads: its coverage, in threads, and its warnings."""
+    return {
+        "coverage": json.dumps(counts.coverage(), sort_keys=True),
+        "warnings": counts.warnings(),
+    }
 
 
 def _converted(job: dict[str, Any], data: bytes) -> tuple[transcript_upload.Converted, str]:
@@ -1179,8 +1393,9 @@ async def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
     publish over the source's newest row `prior` (`document_rules.judge`: the source is a
     repository's document, whose text is edited in its file, the job's agent publishes
     over a protected document or under a protected prefix, or over a published document
-    under Agent drafts, which holds text edits only, or the source is a new document at a
-    `catalog://` address, `card_address`, or at an `entity:` address, `entity_address`);
+    under Agent drafts, which holds text edits only, or the source is at a `code:closing/`
+    address, `closing_address`, or a new document at a `catalog://` address,
+    `card_address`, or at an `entity:` address, `entity_address`);
     JobFailed `legal_hold` when the publish drops a `source:*` tag of a held document,
     worded for any reader of the job's status, who may not read the holds."""
     org, ns, uri, tags = job["org"], job["namespace"], job["source_uri"], list(job["tags"])
@@ -1270,7 +1485,8 @@ def _chunk_rows(
     """The new version's chunk rows, embedded with the model that counted them, each
     written by `author_kind`; a chunk of a passage a person shows to agents (`visible`,
     which the row keeps) is not hidden. Each carries the label of `prior`, the row the
-    version replaces, which the version keeps."""
+    version replaces, which the version keeps, and the class the document row stores
+    over it (`_stored_author`)."""
     from server.knowledge.store import chunks as chunks_repo
 
     embedder = parsed.embedder
@@ -1299,7 +1515,7 @@ def _chunk_rows(
         embedding_model=embedder.model_name,
         embedding_dim=embedder.dim,
         now=now,
-        author=_author(job),
+        author=_stored_author(job, prior, parsed),
         author_kinds=[author_kind] * len(parsed.chunks),
         head=prior,
     )
@@ -1341,7 +1557,7 @@ async def _publish(
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
     # Recorded before the insert, so a run that stops after it is retired; the
     # stage goes with it, so the publish stage always names this version.
-    job = await _save(job, stage=ingestions.PUBLISH, doc_version=version)
+    job = await _save_version(job, version, documents_repo.version_of(prior))
     await chunk_writes.insert_chunks(rows)
     datasets_read = await _publish_datasets(job, parsed, version, revision, prior, lease)
     # Set while the document row's insert has been sent and has not returned:
@@ -1365,10 +1581,15 @@ async def _publish(
             )
             # an ingested document's chunks follow its blocks: no key output keyed them
             effects = WriteContext.stored(
-                row, route="knowledge.ingest", actor=row["actor"], prior=prior, keys_digest=""
+                row,
+                route="knowledge.ingest",
+                actor=row["actor"],
+                prior=prior,
+                keys_digest="",
+                answers=False,
             )
             await _current(job)  # a deleted job writes no document row
-            values = await _insert_held(job, parsed, revision, now)
+            values = await _insert_held(job, parsed, row, now, prior)
             in_flight = True
             try:
                 landed = await _insert_landing(row, prior, parsed.admission, values)
@@ -1384,32 +1605,40 @@ async def _publish(
             lease.let_expire()
         raise
     except Exception as e:
-        if in_flight and isinstance(e, _TRANSIENT) and _may_have_landed(e):
-            lease.let_expire()
-            raise _InsertUncertain(e) from e
+        _raise_if_uncertain(e, in_flight, lease)
         if published:  # whatever failed after the row, the publish stands
             raise _AfterRow(revision, OlderNotRetired.unwrap(e)) from e
+        if isinstance(e, ErasureUnfinished):  # the row was not sent: the job waits
+            await _held_back(job, uri, version)
         raise
     return job, revision
 
 
 async def _insert_held(
-    job: dict[str, Any], parsed: Parsed, revision: int, at: datetime
+    job: dict[str, Any],
+    parsed: Parsed,
+    row: DocumentInsertRow,
+    at: datetime,
+    prior: DocumentRow | None,
 ) -> screening.HeldWrite:
     """The held rows of the values the version's text holds (`screening.held_rows`), put
-    in before the document row, since a person's list of held values joins on its
-    revision; taken back when their own insert fails."""
+    in before `row`, the document row, since a person's list of held values joins on its
+    revision; taken back when their own insert fails. They store the author the document
+    row stores over `prior` (`_stored_author`) and its label; a job decides over the head
+    as read, so it carries every row its text keeps a placeholder of."""
     values = await screening.held_write(
         await screening.held_rows(
             parsed.screened,
             org=job["org"],
             namespace=job["namespace"],
             source_uri=job["source_uri"],
-            revision=revision,
+            revision=int(row["revision"]),
             chunk_of=_chunk_of(parsed),
-            author=_author(job),
+            author=_stored_author(job, prior, parsed),
             actor=str(job["actor"]),
             at=at,
+            label=held_items.label_of(row),
+            scope=None,
         )
     )
     try:
@@ -1529,11 +1758,11 @@ def _document_row(
 ) -> DocumentInsertRow:
     """The loom.documents row the job publishes over `prior`: its extracted text and the
     spans of the passages the original hid, original and artifact, at `version` and
-    `revision`, written by `author_kind`."""
+    `revision`, written by `author_kind`, under the class `_stored_author` gives."""
     checked = parsed.artifact.attrs.get("hidden_checked") is True
     sha, content_type, filename = _served_original(job)
     return documents_repo.build_document_row(
-        **_author(job),
+        **_stored_author(job, prior, parsed),
         prior=prior,
         org=job["org"],
         namespace=job["namespace"],
@@ -1577,10 +1806,22 @@ def _served_original(job: dict[str, Any]) -> tuple[str, str, str]:
     return job["sha256"], job["content_type"], job["filename"]
 
 
+def _raise_if_uncertain(e: Exception, in_flight: bool, lease: Any) -> None:
+    """Raise `_InsertUncertain` when the document row's insert was in flight and failed
+    in a way that may still land it, the lease left to expire: the row may be in, so the
+    job is neither failed nor retried by this run."""
+    if in_flight and isinstance(e, _TRANSIENT) and _may_have_landed(e):
+        lease.let_expire()
+        raise _InsertUncertain(e) from e
+
+
 def _may_have_landed(e: Exception) -> bool:
     """Whether a transient failure of the document's insert may still have written it:
     a ClickHouse insert that failed may land later; a Postgres commit only when its
-    answer was lost."""
+    answer was lost; never an unfinished erasure's refusal, raised before the row was
+    sent."""
+    if isinstance(e, ErasureUnfinished):
+        return False
     if isinstance(e, PostgresUnavailableError):
         return pg.may_have_committed(e)
     return True
@@ -1597,7 +1838,11 @@ async def _insert_document(
     the older versions' chunks retired (`retire_older`); False when the row is committed
     and still owed to ClickHouse (Postgres authority). OlderNotRetired when only the
     retirement failed, the row in; JobFailed when a write of the source committed since
-    `prior` was read, or the source is new and its org at its documents limit."""
+    `prior` was read, or the source is new and its org at its documents limit. The run's
+    note of its unsent chunk version is dropped before the row is sent."""
+    # From here the row may land and decides what its chunks are: the version is no
+    # longer this run's to delete.
+    _UNSENT.set(None)
     try:
         await documents_repo.insert_one(
             row,
@@ -1618,9 +1863,12 @@ async def _insert_document(
 async def _refuse_early(job: dict[str, Any]) -> DocumentRow | None:
     """End the job before anything is extracted or embedded when the review refuses it
     over the source's newest row (advisory: the publish judges again under the claim),
-    or when it is a new source of an org at its documents limit. Returns that row."""
+    or when it is a new source of an org at its documents limit, and wait (ErasureUnfinished,
+    `_erasure_wait`) while an unfinished erasure may reach its namespace, whose store would
+    refuse the document row after the embed. Returns that row."""
     # not served: a write's prior row; the write serves no text
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
+    await erasure_hold.hold(org, ns, what="A document ingest")
     prior = await documents_repo.get_one(org, ns, uri, include_superseded=True)
     await _judge(job, prior)
     room = await org_quota.room(org, org_quota.DOCUMENTS)
@@ -1715,6 +1963,25 @@ async def _hold(
     return "pending"
 
 
+async def _erasure_wait(job: dict[str, Any], e: ErasureUnfinished) -> str:
+    """Back to pending for `_ERASURE_WAIT`, the attempt given back: an unfinished erasure
+    may reach the job's namespace (ErasureUnfinished, raised before anything was sent), a
+    wait for that scope, not a failure of the job or of a store. Its class is `dependency`
+    (`failures.ERASURE_WAIT`), as a held sync item's is. An erasure of the namespace
+    deletes the job; one abandoned lets its next run publish."""
+    await _retire_unpublished(job)
+    await _save(
+        job,
+        state="pending",
+        attempts=int(job["attempts"]) - 1,
+        error_code="retrying",
+        error_message=_told(job, "retrying", str(e))[:2000],
+        failure_class=failures.failure_class(e),
+        next_attempt_at=_now() + _ERASURE_WAIT,
+    )
+    return "pending"
+
+
 async def _run_again(job: dict[str, Any]) -> str:
     """Back to pending at once, the attempt not counted: the run stopped for
     another write (an approval), not for a failure."""
@@ -1752,6 +2019,18 @@ async def _after_failure(job: dict[str, Any], e: Exception, *, refund: bool = Tr
         return "processing"
     if isinstance(e, datasets.ApprovalLanded):
         return await _run_again(job)
+    if isinstance(e, ErasureUnfinished):
+        return await _erasure_wait(job, e)
+    if isinstance(e, EmbeddingRouteHeld | customer.SwitchUnread):
+        # The org's embedding route held the call, or a fail-closed copy is unread (the
+        # embedding routes, the model-call switch or the extraction policies): this job
+        # waits, no attempt spent, and no other org's.
+        if isinstance(e, EmbeddingRouteHeld):
+            wait_s = e.hold_s
+        else:
+            wait_s = settings.model_calls_policy_refresh_seconds
+        held = dependency_holds.held_for("embedder", wait_s)
+        return await _hold(job, str(e), held, refund=refund)
     if isinstance(e, _TRANSIENT):
         # A dependency confirmed down holds the job uncharged; one that answers (this
         # job's own input draws the failure) charges it. An extractor is asked, and held,
@@ -1779,7 +2058,8 @@ async def run(job: dict[str, Any], lease: Any) -> str:
     finished (a pass cancelled at its deadline, a process that died) did not
     count its failure. An audio or video job waiting for its transcript runs its
     transcribe stage (`_transcribe`); a source media job with its transcript writes it as
-    the source's copy (`_write_source`). A job whose extractor service a run of this process
+    the source's copy (`_write_source`); a mail upload writes one document a thread
+    (`_run_mail`). A job whose extractor service a run of this process
     found down since the worker read it (the queue leaves out a job of a route held
     before, `ingest_jobs.due`) waits out that hold with no call and no attempt counted
     (`_route_held`)."""
@@ -1791,6 +2071,8 @@ async def run(job: dict[str, Any], lease: Any) -> str:
         return await _write_source(job)
     if (route_hold := _route_held(job)) is not None:
         return await _hold(job, _HELD_ROUTE_TEXT, route_hold, refund=False)
+    if _job_format(job) == MAIL_FORMAT:
+        return await _run_mail(job)
     job = await _save(
         job, state="processing", stage=ingestions.PARSE, attempts=int(job["attempts"]) + 1
     )
@@ -2021,7 +2303,7 @@ async def _watched[T](job: dict[str, Any], call: Awaitable[T]) -> tuple[T, dict[
                 if tick % HEARTBEAT_TICKS == 0:
                     job = await _save(job)
                 misses = 0
-            except app_media.STORE_ERRORS:
+            except pg.STORE_NOT_NOW:
                 misses += 1
                 if misses >= WATCH_MISSES:
                     raise
@@ -2177,10 +2459,11 @@ def _call_outcome(e: Exception) -> str:
     `busy`, every slot taken; `no_extractor`, the route no longer declares the format;
     `unavailable`, any other outage; `source_read`, the store's read of the media;
     `rate_limited`, a source's budget or store asked it to wait; `source_busy`, its
-    source is paused or held by its environment tier, or its credential's checkout did not
-    answer; `source_changed`, the source item changed or went; `lease_lost`, another run
-    took the job; a failure's own code; else `error`. A call whose own run was cancelled
-    raises no Exception, and `_media_call` names it `stopped`."""
+    source is paused or held by its environment tier, its credential's checkout did not
+    answer, or this replica waits for mirror readiness (`_readiness_wait`);
+    `source_changed`, the source item changed or went; `lease_lost`, another run took the
+    job; a failure's own code; else `error`. A call whose own run was cancelled raises no
+    Exception, and `_media_call` names it `stopped`."""
     if isinstance(e, ExtractionFailed):
         return e.code
     if isinstance(e, JobGone) or (isinstance(e, JobFailed) and e.code == "cancelled"):
@@ -2191,12 +2474,12 @@ def _call_outcome(e: Exception) -> str:
         return "no_extractor"
     if isinstance(e, ExtractorUnavailable):
         return "unavailable"
+    if isinstance(e, media_sources.SourceBusy) or _readiness_wait(e):
+        return "source_busy"
     if isinstance(e, (SourceReadFailed, SourceSizeMismatch, VendorError)):
         return "source_read"
     if isinstance(e, media_sources.Deferred):
         return "rate_limited"
-    if isinstance(e, media_sources.SourceBusy):
-        return "source_busy"
     if isinstance(e, media_sources.SourceMediaGone):
         return "source_changed"
     if isinstance(e, LeaseLost):
@@ -2327,14 +2610,15 @@ async def _source_stopped(
 ) -> tuple[str, str]:
     """The state and end of a source media job whose read of its source or its store
     stopped on `e`: a budget refusal or a store 429 (`Deferred`) waits `rate_limited`, and
-    a source paused or held by its environment tier, or a credential checkout that did not
-    answer (`SourceBusy`), `source_busy` for `busy_for` (`_busy_for`), no failure; a source
+    a source paused or held by its environment tier, a credential checkout that did not
+    answer (`SourceBusy`) or a stream that met mirror readiness not green
+    (`_readiness_wait`), `source_busy` for `busy_for` (`_busy_for`), no failure; a source
     gone, or an item gone, trashed or at another revision, cancels it `source_changed`;
     any other read ends as `_source_failed` says."""
     if isinstance(e, media_sources.Deferred):
         until = _now() + timedelta(seconds=e.retry_after_s)
         return await _wait(job, app_media.Wait(media.Waits.RATE_LIMITED, until)), "waiting"
-    if isinstance(e, media_sources.SourceBusy):
+    if isinstance(e, media_sources.SourceBusy) or _readiness_wait(e):
         busy = app_media.Wait(media.Waits.SOURCE_BUSY, _now() + busy_for)
         return await _wait(job, busy), "waiting"
     if isinstance(e, media_sources.SourceMediaGone):
@@ -2344,6 +2628,23 @@ async def _source_stopped(
     return _failure_end(await _source_failed(job, e))
 
 
+def _cause[E: BaseException](e: BaseException, kind: type[E]) -> E | None:
+    """`e`, else the first exception of its cause chain, that is a `kind`; None for none."""
+    cause: BaseException | None = e
+    while cause is not None:
+        if isinstance(cause, kind):
+            return cause
+        cause = cause.__cause__
+    return None
+
+
+def _readiness_wait(e: BaseException) -> bool:
+    """Whether `e` holds a connected checkout's wait for mirror readiness
+    (`mirror_readiness.NotServing`), as the check once a stream's body ends raises it
+    inside the extraction's `SourceReadFailed`: a wait, never a failed read."""
+    return _cause(e, mirror_readiness.NotServing) is not None
+
+
 async def _source_failed(job: dict[str, Any], e: Exception) -> str:
     """The state a failed read of a job's media leaves it in, `e` as raised or as the
     extraction wraps its stream's failure (`SourceReadFailed`): a source item past
@@ -2351,9 +2652,7 @@ async def _source_failed(job: dict[str, Any], e: Exception) -> str:
     fails `too_large` with that bound, a credential the store refused fails
     `credential_invalid`, and any other read (no answer, an error answer, a body short of
     its length, an upload's store) is tried again (`_retry_or_fail`)."""
-    cause: BaseException | None = e
-    while cause is not None and not isinstance(cause, VendorError):
-        cause = cause.__cause__
+    cause = _cause(e, VendorError)
     if isinstance(cause, TooLarge):
         bound = settings.knowledge_stt_max_media_bytes
         text = media.too_large_text(None, bound, source=True)
@@ -2643,7 +2942,7 @@ async def _rechunk_or_reflag(
         passage=tuple(m.passage for m in marks),
         hidden=tuple(m.hidden for m in marks),
     )
-    await _save(job, stage=ingestions.PUBLISH, doc_version=version)
+    await _save_version(job, version, live.version)
     if not await chunk_writes.copy_revision(
         org,
         ns,
@@ -2678,7 +2977,7 @@ async def _recut(
     and inserted, as `_rechunk_or_reflag` answers."""
     rows, recut, digest = await _recut_rows(job, r, version=version, keys=keys)
     # Recorded before the insert, so a run that stops after it is retired.
-    await _save(job, stage=ingestions.PUBLISH, doc_version=version)
+    await _save_version(job, version, r.live.version)
     await chunk_writes.insert_chunks(rows)
     return len(rows), True, recut, digest
 
@@ -2759,6 +3058,7 @@ async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tupl
                 actor=RECHECK_HIDDEN_ACTOR,
                 prior=head,
                 keys_digest=keys,
+                answers=False,
             )
             await _current(job)  # a deleted job writes no document row
             in_flight = True
@@ -2778,12 +3078,12 @@ async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tupl
             lease.let_expire()
         raise
     except Exception as e:
-        if in_flight and isinstance(e, _TRANSIENT) and _may_have_landed(e):
-            lease.let_expire()
-            raise _InsertUncertain(e) from e
+        _raise_if_uncertain(e, in_flight, lease)
         if published:
             raise _AfterRow(live.revision, OlderNotRetired.unwrap(e)) from e
-        if carried:  # shielded: a cancelled run's cleanup still runs
+        if rechunked and isinstance(e, ErasureUnfinished):  # its chunks and tables go
+            await _held_back(job, uri, version)
+        elif carried:  # shielded: a cancelled run's cleanup still runs
             await asyncio.shield(datasets_repo.forget(org, ns, [uri], only=version))
         raise
     return chunks, rechunked
@@ -2795,8 +3095,11 @@ async def take_and_run(job: dict[str, Any], *, lane: Lane = Lane.INGEST) -> str 
     caller's `lane` (a worker never runs the other lane's job, so a lagging replica's row
     sends no media through the ingest queue), it waits behind an earlier open job of its
     source (`_take`), it was deleted while it ran, or the lease was lost (the job
-    is another worker's then, and this run writes nothing more). A job in a mirror runs
-    whole, its lease included, inside the private scope (`private_sync.scope`)."""
+    is another worker's then, or its row is gone). A run whose job row is gone, at a
+    read, a save, its dataset catalog write or the one read after a lost lease, deletes
+    the chunk version it saved as its own clock stamp and sent no document row for
+    (`_drop_unsent`). A job in a mirror runs whole, its lease included, inside the
+    private scope (`private_sync.scope`)."""
     private = is_mirror_name(str(job["namespace"]))
     with private_sync.scope() if private else contextlib.nullcontext():
         return await _take_and_run(job, lane)
@@ -2808,6 +3111,7 @@ async def _take_and_run(job: dict[str, Any], lane: Lane) -> str | None:
         return None
     lease, row = taken
     reset = _RUN_TOKEN.set(None if row is None else lease.token)
+    unsent = _UNSENT.set(None)
     try:
         async with lease.renewed():
             current = row if row is not None else await _read(job)
@@ -2841,12 +3145,17 @@ async def _take_and_run(job: dict[str, Any], lane: Lane) -> str | None:
                 )
             return await run(current, lease)
     except JobGone:
-        log.info("knowledge_ingest: job %s was deleted while it ran", job["ingestion_id"])
+        await _deleted(job)
         return None
     except LeaseLost:
-        log.warning("knowledge_ingest: lost the lease of job %s", job["ingestion_id"])
+        # A renewal that finds no row loses the lease too: the job is read once to tell.
+        if await _gone(job):
+            await _deleted(job)
+        else:
+            log.warning("knowledge_ingest: lost the lease of job %s", job["ingestion_id"])
         return None
     finally:
+        _UNSENT.reset(unsent)
         _RUN_TOKEN.reset(reset)
 
 

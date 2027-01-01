@@ -2,7 +2,8 @@
 
 Each check is one query; `count() OVER ()` rides every sample row so a
 check costs one round-trip. A failing check lands in `skipped`, the others
-still return. Severity totals drive `healthy`; `strict` folds warnings in.
+still return. `healthy` is no error with every `error` check run and the
+projection awaited; `strict` holds warnings and `warning` checks to the same.
 """
 
 from __future__ import annotations
@@ -20,14 +21,16 @@ from server.identity.domain import ontology_layers
 from server.memory.app import code_link_reads, event_ref_reads
 from server.operations import toolsets
 from server.transport import mcp_descriptions
+from tests.unit import clickhouse_local
 from tests.unit.event_ref_fakes import marked, repo_entry
 
 _STALE_LINKS = code_link_reads.stale_links  # the real read, before `_no_code_links`
 _SKIP_CAUSE = event_ref_reads.event_stale_skip_cause  # the real one, before `_no_event_refs`
 # the checks read from the code links or the event refs rather than with SQL of their own
 _CODE_LINK_CHECKS = ("code_links_stale", "code_rename_edits", "event_stale")
-# the check read from the namespace's vocabulary, which a report scoped to keys leaves out
-_VOCABULARY_CHECKS = ("ontology_warnings",)
+# the checks read from the namespace's vocabulary, which a report scoped to keys leaves out
+_VOCABULARY_CHECKS = ("ontology_warnings", "types_over_offer")
+_KEYS_SCOPED = [f"{check}: keys_scoped" for check in _VOCABULARY_CHECKS]
 
 
 class _CH:
@@ -179,7 +182,63 @@ async def test_one_failing_check_is_skipped_not_raised(monkeypatch: pytest.Monke
     # every other check, the two read from the code links and the unlinked memories by cause
     others = len(nv._CHECKS) - 1 + len(_VOCABULARY_CHECKS)
     assert len(out.findings) == others + len(_CODE_LINK_CHECKS) + len(nv._CODE_UNLINKED)
+    # `orphan_vectors` reports at `error`: no error was found and this one was not looked for.
+    assert out.errors == 0 and out.healthy is False
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_warning_check_fails_the_verdict_under_strict_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _CH({"status = 'conflicted'": RuntimeError("boom")})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    out = await nv.handle_namespace_validate(_inp())
+    assert out.coverage.rules_skipped == ["conflicted_aging"]
     assert out.healthy is True
+    out = await nv.handle_namespace_validate(_inp(strict=True))
+    assert out.coverage.rules_skipped == ["conflicted_aging"]
+    assert out.warnings == 0 and out.healthy is False
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.asyncio
+async def test_a_skipped_info_check_or_evidence_read_leaves_the_verdict_to_the_findings(
+    monkeypatch: pytest.MonkeyPatch, strict: bool
+) -> None:
+    """An `info` check cannot fail the verdict and the evidence read is no check: with
+    either one skipped the findings decide, under `strict` too."""
+    ch = _CH({"confidence < {floor:Float32}": RuntimeError("boom")})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    out = await nv.handle_namespace_validate(_inp(strict=strict))
+    assert out.coverage.rules_skipped == ["unsourced_low_confidence"]
+    assert out.healthy is True
+
+    row = {
+        "total": 1,
+        "memory_key": "k1",
+        "memory_id": "00000000-0000-0000-0000-000000000001",
+        "confidence": 0.1,
+        "agent": "a",
+    }
+    cite = "toString(memory_id) AS id, version, sensitivity"
+    ch = _CH({"confidence < {floor:Float32}": [row], cite: TimeoutError("boom")})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    out = await nv.handle_namespace_validate(_inp(strict=strict))
+    assert out.coverage.rules_skipped == ["evidence"] and out.infos == 1
+    assert out.healthy is True
+
+
+@pytest.mark.asyncio
+async def test_every_check_reports_at_the_severity_the_verdict_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The verdict reads a skipped check's severity from `_severity`, which holds no
+    finding: a check added with no entry there would be skipped without failing it."""
+    monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
+    out = await nv.handle_namespace_validate(_inp())
+    assert len(out.findings) == len(out.coverage.rules_run) - 1  # the evidence read
+    assert [nv._severity(f.check) for f in out.findings] == [f.severity for f in out.findings]
+    assert nv._severity("evidence") == "" and nv._severity("projection") == ""
 
 
 @pytest.mark.asyncio
@@ -279,6 +338,42 @@ def test_divergent_status_joins_on_the_full_identity_and_names_the_reconcile() -
     assert f"USING ({nv._IDENT})" in sql and "session_id" in nv._IDENT
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_unembedded_ages_a_row_from_its_updated_at() -> None:
+    """A key's next value answered `pending` keeps the key's `created_at` and holds a stub
+    with no vector over its old document until its step lands one. The check passes it over;
+    a key whose stub has waited past the grace since its `updated_at` is reported."""
+    hour_ago = "now() - INTERVAL 1 HOUR"
+    memory = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "version, value, created_at, updated_at) VALUES "
+        f"('o', 'ns', 'a', '-', '-', 'revised', 2, 'v2', {hour_ago}, now()), "
+        f"('o', 'ns', 'a', '-', '-', 'stalled', 1, 'v', {hour_ago}, {hour_ago}), "
+        f"('o', 'ns', 'a', '-', '-', 'embedded', 1, 'v', {hour_ago}, {hour_ago})"
+    )
+    vectors = (
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, scope, embedding_model, embedding_dim, created_at, version, "
+        "embed_retry_at) VALUES "
+        f"('o', 'ns', 'a', '-', '-', 'revised', 'private', 'm', 768, {hour_ago}, 1, NULL), "
+        f"('o', 'ns', 'a', '-', '-', 'revised', 'private', 'm', 0, {hour_ago}, 2, "
+        "now64(3) + INTERVAL 10 MINUTE), "
+        f"('o', 'ns', 'a', '-', '-', 'stalled', 'private', 'm', 0, {hour_ago}, 1, NULL), "
+        f"('o', 'ns', 'a', '-', '-', 'embedded', 'private', 'm', 768, {hour_ago}, 1, NULL)"
+    )
+    local = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl_less_vector_codec("memory_embeddings"),
+        memory,
+        vectors,
+    )
+    params: dict[str, Any] = {"org": "o", "lim": 10, "grace": 600, "keys": []}
+    sql = nv._filled(nv._CHECKS["unembedded"][2], label_scope.every_row("ns"), params)
+    rows = await local.query_all(sql, params=params)
+    assert [r["memory_key"] for r in rows] == ["stalled"]
+
+
 # ---------------------------------------------------------------------------
 # A report scoped to the keys one session wrote.
 # ---------------------------------------------------------------------------
@@ -345,8 +440,8 @@ async def test_a_keys_list_one_parameter_cannot_carry_is_refused_before_any_read
 ) -> None:
     """Every check but `event_stale` binds the keys whole, as one parameter. A list longer
     than one parameter carries, or one UTF-8 cannot encode, is refused with 422, before
-    the wait on the projection and before any statement: a report whose checks refused the
-    parameter would list them as skipped and still read `healthy`. The message names the
+    the wait on the projection and before any statement: a report whose checks all refused
+    the parameter would list them as skipped and judge nothing. The message names the
     field and holds no key."""
     waits: list[Any] = []
 
@@ -398,7 +493,7 @@ async def test_two_hundred_keys_that_fit_one_read_reach_every_check(
     ch = _CH({})
     monkeypatch.setattr(nv, "get_client", lambda: ch)
     out = await nv.handle_namespace_validate(_inp(keys=keys))
-    assert out.keys_scoped == 200 and out.skipped == ["ontology_warnings: keys_scoped"]
+    assert out.keys_scoped == 200 and out.skipped == _KEYS_SCOPED
     assert {f.check for f in out.findings} == {
         *nv._CHECKS,
         *_CODE_LINK_CHECKS,
@@ -480,6 +575,7 @@ async def test_findings_carry_the_contract_and_cite_the_live_revisions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     revision = {
+        "namespace": "ns",
         "memory_key": "k1",
         "id": "00000000-0000-0000-0000-000000000001",
         "version": 7,
@@ -553,8 +649,8 @@ async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplet
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under Postgres, a wait for ClickHouse to publish the namespace's commits that runs
-    out does not fail the report: it runs every check and names the projection in
-    `skipped` and `coverage`."""
+    out does not fail the report: it runs every check, names the projection in `skipped`
+    and `coverage`, and does not answer healthy."""
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
 
@@ -567,6 +663,62 @@ async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplet
     assert {*nv._CHECKS} <= set(out.coverage.rules_run)
     assert out.coverage.rules_skipped == ["projection"] and not out.coverage.complete
     assert [s.split(": ")[:2] for s in out.skipped] == [["projection", "PROJECTION_BEHIND"]]
+    assert out.errors == 0 and out.healthy is False
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reads", ["set", "own_rows"])
+async def test_a_validation_waits_for_publication_in_the_shadows_it_reads(
+    monkeypatch: pytest.MonkeyPatch, reads: str
+) -> None:
+    """The caller reads label set 7 of the target's derived shadow, on every row of it or
+    on the rows it wrote alone (`LabelScope.own_only`), and the checks read the shadow's
+    rows of that set: a memory stored there with no vector is reported. Fails when the
+    wait for ClickHouse names the target alone, or leaves out a shadow the checks read on
+    the caller's own rows: a labelled memory just committed under Postgres would be missing
+    from the report."""
+    from server.core.naming import shadow_of
+    from server.memory.app.search import pg_validation
+
+    shadow = shadow_of("ns")
+    writer = "agent:a"
+    seen: list[str] = []
+    scope = (
+        label_scope.LabelScope(targets=("ns",), shadows={shadow: (7,)})
+        if reads == "set"
+        else label_scope.LabelScope(
+            targets=("ns",), own_only={shadow: frozenset({7})}, own_actor=writer
+        )
+    )
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        assert targets == scope.targets
+        return scope
+
+    async def published(_org: str, names: list[str]) -> bool:
+        seen.extend(names)
+        return True
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_validation, "admit", published)
+    ch = _CH({})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    await nv.handle_namespace_validate(_inp())
+    assert seen == ["ns", shadow]
+    # The statement the report sent for `unembedded` reads the shadow's row.
+    hour_ago = "now() - INTERVAL 1 HOUR"
+    local = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl_less_vector_codec("memory_embeddings"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "version, value, created_at, updated_at, actor, label_set_id) VALUES "
+        f"('o', '{shadow}', 'a', '-', '-', 'labelled', 1, 'v', {hour_ago}, {hour_ago}, "
+        f"'{writer}', 7)",
+    )
+    marker = "a high row is never embedded, by design"
+    [(sql, params)] = [(q, p) for q, p in zip(ch.sqls, ch.params, strict=True) if marker in q]
+    assert [r["memory_key"] for r in await local.query_all(sql, params=params)] == ["labelled"]
 
 
 @pytest.mark.asyncio
@@ -788,7 +940,7 @@ def _skip_cause(monkeypatch: pytest.MonkeyPatch) -> None:
     """The real skip cause, over a namespace whose memories name no repository."""
     from server.memory.store import event_refs
 
-    async def code_namespaces_of(org: str, ns: str, *, limit: int) -> list[str]:
+    async def code_namespaces_of(org: str, ns: str, *, scope: Any, limit: int) -> list[str]:
         return []
 
     monkeypatch.setattr(event_ref_reads, "event_stale_skip_cause", _SKIP_CAUSE)
@@ -892,10 +1044,38 @@ async def test_vocabulary_warnings_are_reported_from_the_cached_snapshot(
         "parent_type_chain_broken",
     )
     assert "Accept or restore svc" in sample["text"]
-    assert out.healthy is True and read == [("o", "ns")]
+    # each vocabulary check reads the snapshot, a cache hit after the first
+    assert out.healthy is True and read == [("o", "ns")] * 2
     out = await nv.handle_namespace_validate(_inp(keys=["k"]))
     assert "ontology_warnings" not in {f.check for f in out.findings}
     # The keyed report names the check it left out, and stays complete.
-    assert out.skipped == ["ontology_warnings: keys_scoped"] and out.coverage.complete
+    assert out.skipped == _KEYS_SCOPED and out.coverage.complete
     assert "ontology_warnings" not in out.coverage.rules_run
-    assert read == [("o", "ns")]
+    assert read == [("o", "ns")] * 2
+
+
+@pytest.mark.parametrize(("accepted", "count"), [(21, 1), (20, 0)])
+@pytest.mark.asyncio
+async def test_more_types_than_extraction_offers_warn_once(
+    monkeypatch: pytest.MonkeyPatch, accepted: int, count: int
+) -> None:
+    """`types_over_offer` warns while the namespace accepts more entity types than an input
+    is offered, with the text namespace.list_ontology serves, and only then."""
+    rows = [
+        {"kind": "entity_type", "name": f"type{i:02}", "status": "accepted"}
+        for i in range(accepted)
+    ]
+
+    async def load_snapshot(org: str, namespace: str) -> Any:
+        return ontology_layers.derive(namespace_ontology._BASE, rows)
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load_snapshot)
+    monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
+    out = await nv.handle_namespace_validate(_inp(strict=True))
+    found = next(f for f in out.findings if f.check == "types_over_offer")
+    assert (found.count, found.severity, found.kind) == (count, "warning", "usage_heuristic")
+    assert out.healthy is (count == 0)
+    if count:
+        [sample] = found.samples
+        assert (sample["types_accepted"], sample["offered_per_input"]) == (21, 20)
+        assert sample["text"].startswith("Extraction offers up to 20 types per input")

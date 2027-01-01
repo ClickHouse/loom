@@ -5,6 +5,7 @@ import { LONG_CALL_MS, post } from "../api";
 import type { CheckSummary, CodeId, RequestOpts, RunDecision, RunSummaryWire } from "../api";
 import type { TierHealth } from "../lib/tierHealth";
 import type { SourceCardSummary } from "./catalog";
+import type { WithheldTarget } from "./grants";
 
 // ---------------------------------------------------------------------------
 // Code plane (server/code/api/). Every input extends _CodeIdentity:
@@ -59,7 +60,7 @@ export interface CodeRepoSummary {
    *  exists on the branch namespace (fail-open true on a grants read failure, so adopt is
    *  never offered by mistake). `unreadable_reason`: why `readable` is false for this
    *  caller; `token_scope` = a restricted namespace where the caller holds a live grant
-   *  reaching viewer but the sign-in does not name it. */
+   *  reaching viewer but the token, no sign-in of theirs, does not name it. */
   /** The namespace's classification as resolved for this row ("restricted" | "standard");
    *  the card's pill reads it, never the viewer's own standing. */
   classification?: "standard" | "restricted";
@@ -418,16 +419,25 @@ export interface RepoAudienceCounts {
   rows: number;
 }
 
+/** A dry run of an audience grants change: its counts, the hash its confirm sends and, for a
+ *  change that adds or drops `public`, each place the caller reads whose rows it withholds
+ *  (`withheld`, cut at its first 200 places when `withheld_truncated`). */
+export type RepoAudiencePreview = RepoAudienceCounts & {
+  preview_sha256: string;
+  withheld?: WithheldTarget[];
+  withheld_truncated?: boolean;
+};
+
 /** An audience grants change, as `code.repo.set_access` answers it: the list before and
- *  after (unchanged by a dry run), who set it, a dry run's counts with the hash its confirm
- *  sends, or a confirmed `public` addition's counts as it applied. */
+ *  after (unchanged by a dry run), who set it, a dry run's preview, or a confirmed `public`
+ *  addition's counts as it applied. */
 export interface CodeRepoSetAudienceResult {
   org: string;
   namespace: string;
   audience_grants: string[];
   previous_audience_grants: string[];
   audience_grants_source: AudienceGrantsSource;
-  audience_preview?: (RepoAudienceCounts & { preview_sha256: string }) | null;
+  audience_preview?: RepoAudiencePreview | null;
   audience_applied?: RepoAudienceCounts | null;
   ignored_args?: string[] | null;
 }
@@ -565,6 +575,50 @@ export interface CodeCompilerTier {
   note: string;
 }
 
+export type CodeRepoChange =
+  | { access_token: string }
+  | { depends_on: string[] }
+  | { forge: "" | "git" | "forgejo" }
+  | { org_readable: boolean };
+
+export function updateCodeRepo({ org, namespace }: CodeId, change: CodeRepoChange) {
+  return post<{ refresh_pending: boolean; effective_within_s: number }>("/v1/code.repo.update", {
+    org,
+    namespace,
+    ...change,
+  });
+}
+
+export type CodeSettingApplies = "at_once" | "next_pass" | "remove_add" | "configuration" | "never";
+
+/** What a repository entry says about itself, as `code.index_status` answers it. */
+export interface CodeRepoSettings {
+  source: "config" | "registry";
+  remote: string;
+  branch: string;
+  forge: string;
+  depends_on: string[];
+  org_readable: boolean;
+  trunk: boolean;
+  scip_producer: string;
+  scip_extra_producers: string[];
+  scip_ts_projects: string[];
+  path_prefixes: string[];
+  exclude: string[];
+  exclude_generated: boolean;
+  embed_exclude: string[];
+  include_contrib: boolean;
+  include_contrib_paths: string[];
+  ignore_file: string;
+  embed_reuse_from: string;
+  git_extra_branches: string;
+  git_fetch_pr_heads: boolean;
+  indexer: string;
+  access_token_stored: boolean;
+  applies: Record<string, CodeSettingApplies>;
+  at_default: string[];
+}
+
 export interface CodeIndexStatus extends Omit<CodeRepoSummary, "indexed_at"> {
   scip_commit: string;
   scip_commit_py: string;
@@ -572,12 +626,13 @@ export interface CodeIndexStatus extends Omit<CodeRepoSummary, "indexed_at"> {
   compiler_tiers: CodeCompilerTier[];
   pr_cursor: string;
   last_refresh_detail: string;
-  /** Deployment-level read rule (LOOM_CODE_ORG_READABLE): when true, every
-   *  org principal reads this entry regardless of namespace visibility. */
+  /** The entry's org-wide read rule as of the cached status. The settings
+   *  on a full answer hold the value as of this request. */
   org_readable?: boolean;
   path_prefixes: string[];
   state: Record<string, { value: string; detail: string; updated_at: string }>;
   workers: Record<string, CodeWorkerStatus>;
+  settings?: CodeRepoSettings | null;
 }
 
 export async function codeIndexStatus(id: CodeId, opts: RequestOpts = {}): Promise<CodeIndexStatus> {

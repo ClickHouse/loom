@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -28,7 +29,7 @@ from pydantic import ValidationError as ModelError
 
 from server.auth import bearer
 from server.auth.jwt import AuthInfo
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
 from server.core.listed_names import quoted_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import handlers, speaker_entries, speaker_saga
@@ -492,6 +493,22 @@ def test_the_audit_row_an_http_call_writes_names_a_member_id_the_preview_found(
     ]
 
 
+async def test_a_started_erasure_answers_its_id_when_its_row_cannot_be_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failed read of the request time, once the saga runs, loses its id."""
+    world.preview()
+    monkeypatch.setattr(speaker_saga, "authorize", AsyncMock(return_value="scope"))
+    monkeypatch.setattr(handlers, "run_erasure_detached", AsyncMock(return_value=sw.ERASURE_ID))
+    down = AsyncMock(side_effect=BackendUnavailableError("ClickHouse is down"))
+    monkeypatch.setattr(erasure_ledger, "fetch_request_status", down)
+    before = datetime.now(UTC)
+    out = await handlers.handle_erasure_request(_body(world))
+    assert (out.erasure_id, out.status, out.steps) == (sw.ERASURE_ID, "in_progress", [])
+    assert before <= out.requested_at <= datetime.now(UTC)
+    down.assert_awaited_once()
+
+
 async def test_another_namespaces_found_ids_are_not_read(world: World) -> None:
     world.preview()
     world.preview(ns="ops", identified=["U07"])
@@ -629,3 +646,42 @@ def test_a_name_that_normalizes_to_blank_is_refused(req: dict[str, Any]) -> None
             requester="ops",
             preview_sha256="0" * 64,
         )
+
+
+async def test_the_person_keys_the_preview_recorded_are_stored_in_the_scope(world: World) -> None:
+    """The keys are read from the record's one namespace-less row and stored sorted, and
+    no saga item holds them."""
+    d = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)])
+    world.add(d)
+    world.preview(d, person_keys=["k2", "k1"])
+    out = await speaker_saga.prepare(_body(world), decisions_reach="scope")
+    assert parse_speaker_scope(out.scope_value).person_keys == ("k1", "k2")
+    assert not [k for k in world.item_store if k[0] != PREVIEW_ID]
+
+
+async def test_a_record_whose_upstream_ids_name_no_record_stores_no_key(world: World) -> None:
+    d = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)])
+    world.add(d)
+    world.preview(d, person_keys=[])
+    out = await speaker_saga.prepare(_body(world), decisions_reach="scope")
+    assert json.loads(out.scope_value)["person_keys"] == []
+    assert parse_speaker_scope(out.scope_value).person_keys == ()
+
+
+@pytest.mark.parametrize("fleet_ready", [True, False])
+async def test_a_record_without_person_keys_is_refused_stale_before_the_rollout_wait(
+    world: World, fleet_ready: bool
+) -> None:
+    """An earlier build's preview wrote no person-keys row, and the upstream ids' keys can
+    no longer be computed: the request is refused as a gone record is, before any wait for
+    the fleet, and writes nothing."""
+    d = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)])
+    world.add(d)
+    world.preview(d, person_keys=None)
+    if not fleet_ready:
+        world.fleet_runs = 0
+    with pytest.raises(PreconditionFailedError) as e:
+        await speaker_saga.prepare(_body(world), decisions_reach="scope")
+    assert e.value.extra.get("reason") == "preview_stale"
+    assert e.value.message == speaker_saga._RECORD_GONE
+    assert world.calls == [] and world.entries == {}

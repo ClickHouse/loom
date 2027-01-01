@@ -5,9 +5,11 @@ batch writes after its rows, and the readers that give closure from links."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
+import inspect
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,6 +21,7 @@ from server.clients.github import GitHubError
 from server.code.app import closing
 from server.code.domain import pr_links
 from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
+from server.core import naming, request_work
 from server.core.hashing import sha256_text
 from server.knowledge.app import item_links_read, item_links_write
 from server.knowledge.app.item_links_read import (
@@ -32,12 +35,16 @@ from server.knowledge.app.item_links_read import (
 from server.knowledge.app.item_links_write import Asserted
 from server.knowledge.domain.item_links import Authority, ItemRef
 from server.knowledge.domain.source_profile import digest_text
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.store.documents import DocumentRow
 from server.observability import degradations
 from server.operations.base import Role
 from server.workers import pass_context
+from tests.fixtures.links.link_world import LinkWorld
 from tests.unit.code_closing_fakes import CFG, NS, ORG, REPO, World, issue, ledger_row, totals
 from tests.unit.code_closing_fakes import world as world  # the fixture
-from tests.unit.test_item_links_write import Store
+from tests.unit.test_code_history_intent import _Embedder, _SearchRepo
+from tests.unit.test_item_links_write import REMOVAL, Store, deleted, doc, labelled, stored
 from tests.unit.test_item_links_write import links as links  # the fixture
 
 CUT = "x" * BODY_EXCERPT_CHARS  # an excerpt cut where the ledger cuts it
@@ -116,7 +123,9 @@ async def test_record_never_fails_the_ledger_write(
 async def test_record_for_an_entry_with_a_bare_name_writes_nothing(world: World) -> None:
     """An entry named with no owner, such as a mirror's bare name, has no address for its
     changes or issues: nothing would read, catch up or retract links written under one."""
-    cfg = SimpleNamespace(org=ORG, namespace=NS, repo="widgets", label="widgets")
+    cfg = SimpleNamespace(
+        org=ORG, namespace=NS, repo="widgets", remote_repo="widgets", label="widgets"
+    )
     await closing.record(cfg, [ledger_row(7, "Fixes #3")], {})
     assert world.batches == []
 
@@ -352,6 +361,71 @@ async def test_a_change_derived_from_its_cut_excerpt_alone_is_read_again_once_it
     assert await closing.catch_up(CFG, world, full) == 0 and world.reads == ["generation"]
 
 
+async def test_a_renamed_entry_derives_from_what_its_remote_states(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ledger's rows may be of the repository the entry is named after: PR 1 is the
+    remote's too, 2 is not, 3 is another change there, 4 has no stored text. An edit of PR 1 that
+    keeps its closing line keeps its link when a rules change derives it again."""
+    cfg = SimpleNamespace(**{**vars(CFG), "repo": "Original/Widgets"})
+    world.rows = {
+        n: ledger_row(n, text) for n, text in ((1, "Fixes #11"), (2, "Fixes #12"), (3, "Fixes #13"))
+    } | {4: ledger_row(4)}
+    fetched: list[int] = []
+    refetch = _rereads({1: "Fixes #11", 2: None, 3: "Fixes #33", 4: "Fixes #44"}, fetched)
+
+    def closed() -> dict[int, list[str]]:
+        return {o.item.revision - 100: _closes(o) for batch in world.batches for o in batch}
+
+    assert await closing.catch_up(cfg, world, None) == 0 and world.batches == []
+    assert await closing.catch_up(cfg, world, refetch) == 4
+    assert sorted(fetched) == [1, 2, 3, 4]
+    assert closed() == {1: [issue(11)], 2: [], 3: [issue(33)], 4: [issue(44)]}
+    assert await closing.catch_up(cfg, world, refetch) == 0 and len(fetched) == 4
+
+    monkeypatch.setattr(pr_links, "rules_digest", lambda: "changed")
+    monkeypatch.setattr(pr_links, "record_digests", lambda **_: {"rules": "changed"})
+    world.batches.clear()
+    edited = _rereads(
+        {1: "Fixes #11\n\nAdditional notes.", 2: None, 3: "Fixes #33", 4: "Fixes #44"}
+    )
+    assert await closing.catch_up(cfg, world, edited) == 4
+    assert closed() == {1: [issue(11)], 2: [], 3: [issue(33)], 4: [issue(44)]}
+
+
+async def test_an_unchanged_ledger_is_derived_again_for_another_remote(world: World) -> None:
+    """A complete pass for the repository the entry is named after does not stand for the
+    one its remote names later, nor that one's for a third."""
+    world.rows = {3: ledger_row(3, "Fixes #13")}
+    assert await closing.catch_up(CFG, world, _rereads({3: "Fixes #13"})) == 1
+    assert await closing.catch_up(CFG, world, _rereads({})) == 0
+    for remote, n in (("Fork/Widgets", 33), ("Other/Widgets", 34)):
+        cfg = SimpleNamespace(**{**vars(CFG), "remote_repo": remote})
+        world.repository = remote
+        world.batches.clear()
+        assert await closing.catch_up(cfg, world, _rereads({3: f"Fixes #{n}"})) == 1
+        ((stated,),) = world.batches
+        assert _closes(stated) == [pr_links.issue_address(remote, n)]
+        assert await closing.catch_up(cfg, world, _rereads({})) == 0
+
+
+async def test_a_fork_only_pr_closes_nothing_after_switching_back_to_the_original(
+    world: World,
+) -> None:
+    fork = SimpleNamespace(**{**vars(CFG), "remote_repo": "Fork/Widgets"})
+    assert not await closing.has_remote_history(CFG, world)
+    await closing.note_remote(fork, world)
+    world.rows = {3: ledger_row(3, "Fixes #13")}
+    verify = await closing.has_remote_history(CFG, world)
+    assert verify
+    assert await closing.catch_up(CFG, world, None, verify_remote=verify) == 0
+    fetched: list[int] = []
+    refetch = _rereads({3: None}, fetched)
+    assert await closing.catch_up(CFG, world, refetch, verify_remote=verify) == 1
+    ((stated,),) = world.batches
+    assert fetched == [3] and _closes(stated) == []
+
+
 async def test_a_tombstoned_row_retracts_its_links_without_a_read(world: World) -> None:
     world.rows = {1: ledger_row(1, f"Fixes #5\n{CUT}", tombstoned=True)}
     refetch = _rereads({1: AssertionError("a tombstoned change is not read again")})
@@ -402,7 +476,7 @@ async def test_with_no_second_read_a_rules_change_keeps_only_a_cut_changes_links
 
 @pytest.mark.parametrize("name", ["", "widgets"])
 async def test_an_entry_with_no_owner_name_is_skipped(world: World, name: str) -> None:
-    cfg = SimpleNamespace(org=ORG, namespace=NS, repo=name, label="local")
+    cfg = SimpleNamespace(org=ORG, namespace=NS, repo=name, remote_repo=name, label="local")
     world.rows = {7: ledger_row(7, "Fixes #3")}
     assert await closing.catch_up(cfg, world) == 0 and world.reads == []
 
@@ -476,6 +550,80 @@ async def test_a_failed_record_leaves_the_owner_for_the_next_catch_up(
     assert links.newest_records()[(ORG, NS, _owner(7))]["revision"] == 107
 
 
+# Who stored a document at a change's owner: an import or an earlier build, with or
+# without a source's tag, or a source's sync, whose row the wave would derive
+# (`item_links_write.written_by_source`) but for the owner.
+_STORED_BY = [("ops@example.com", ()), ("ops@example.com", ("source:docs",))]
+_STORED_BY += [(SYNC_WORKER_ACTOR, ("source:docs",))]
+
+
+def _at_owner(owner: str, actor: str, tags: tuple[str, ...]) -> DocumentRow:
+    row = labelled(doc(owner, namespace=NS, actor=actor, tags=tags), 9, REMOVAL)
+    assert item_links_write.written_by_source(row) is (actor == SYNC_WORKER_ACTOR)
+    return row
+
+
+def _aliases(links: Store, owner: str) -> list[int]:
+    """Whether each lookup alias the owner holds is removed, newest version of each."""
+    return [a["removed"] for a in links.newest_aliases().values() if a["owner_uri"] == owner]
+
+
+@pytest.mark.parametrize(("actor", "tags"), _STORED_BY)
+async def test_a_document_at_a_changes_owner_leaves_its_links_and_record(
+    links: Store, actor: str, tags: tuple[str, ...]
+) -> None:
+    """A document stored at a change's owner: its failed wave, its write and its deletion
+    leave the change's closing links and derivation record as the code plane wrote them,
+    so its closure needs no catch-up pass to come back; the document's own lookup alias
+    comes and goes."""
+    await _batch(_asserted(7, "Closes #12", 107))
+    owner = _owner(7)
+    record, closes = links.newest_records()[(ORG, NS, owner)], links.live(owner, NS)
+    row = _at_owner(owner, actor, tags)
+    links.fail = {"aliases": 1}
+    await item_links_write.on_wave([stored(row)])
+    await item_links_write.on_wave([stored(row)])
+    assert _aliases(links, owner) == [0]
+    await item_links_write.on_wave([deleted(row)])
+    assert links.newest_records()[(ORG, NS, owner)] == record
+    assert links.live(owner, NS) == closes and len(closes) == 1
+    assert _aliases(links, owner) == [1]
+
+
+@pytest.mark.parametrize(("actor", "tags"), _STORED_BY)
+async def test_a_catch_up_wave_over_a_document_at_a_changes_owner_leaves_its_rows(
+    links: Store, monkeypatch: pytest.MonkeyPatch, actor: str, tags: tuple[str, ...]
+) -> None:
+    """A catch-up wave (`catch_up_wave`, which a source's turn and the org's alias walk
+    run) over a document at a change's owner: a failed wave of it marks no record
+    `pending`, a live one takes its lookup alias and a deleted one loses it, and the
+    change's links and record stay as the code plane wrote them."""
+    await _batch(_asserted(7, "Closes #12", 107))
+    owner = _owner(7)
+    record, closes = links.newest_records()[(ORG, NS, owner)], links.live(owner, NS)
+    heads = [_at_owner(owner, actor, tags)]
+
+    @contextlib.asynccontextmanager
+    async def claimed(*_: Any, **__: Any) -> AsyncIterator[bool]:
+        yield True
+
+    async def read(*_: Any, **__: Any) -> list[DocumentRow]:
+        return heads
+
+    monkeypatch.setattr(item_links_write, "claim_sources", claimed)
+    monkeypatch.setattr(item_links_write.documents_store, "get_many_by_uris", read)
+    links.fail = {"aliases": 1}
+    with pytest.raises(ConnectionError):
+        await item_links_write.catch_up_wave(ORG, NS, [owner])
+    assert await item_links_write.catch_up_wave(ORG, NS, [owner]) == 1
+    assert _aliases(links, owner) == [0]
+    heads[0] = heads[0].model_copy(update={"superseded_at": heads[0].ingested_at})
+    assert await item_links_write.catch_up_wave(ORG, NS, [owner]) == 0
+    assert links.newest_records()[(ORG, NS, owner)] == record
+    assert links.live(owner, NS) == closes and len(closes) == 1
+    assert _aliases(links, owner) == [1]
+
+
 # ---- readers ----------------------------------------------------------------------------
 
 
@@ -488,7 +636,7 @@ def ends(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The namespace's repository, the code plane's own ends and a source's links, each
     read recorded."""
     seen: dict[str, Any] = {"owned": [], "readable": [], "own": {}, "theirs": {}}
-    entry = SimpleNamespace(repo=REPO)
+    entry = SimpleNamespace(remote_repo=REPO)
     monkeypatch.setattr(closing, "repo_for_namespace", lambda org, ns: entry)
 
     async def owned_ends(org: str, ns: str, at: list[str], **kw: Any) -> dict[str, Any]:
@@ -499,7 +647,7 @@ def ends(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         org: str, ns: str, at: Sequence[str], direction: str, scopes: closing.LinkScopes
     ) -> dict[str, Any]:
         seen["readable"].append((list(at), direction))
-        return {a: seen["theirs"][a] for a in at if a in seen["theirs"]}
+        return {a: [(e, ()) for e in seen["theirs"][a]] for a in at if a in seen["theirs"]}
 
     monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
     monkeypatch.setattr(closing, "_readable", readable)
@@ -536,7 +684,7 @@ async def test_closed_issues_reads_the_changes_outward(ends: dict) -> None:
     assert ends["readable"] == [([change], "out")]
 
 
-@pytest.mark.parametrize("entry", [None, SimpleNamespace(repo="widgets")])
+@pytest.mark.parametrize("entry", [None, SimpleNamespace(remote_repo="widgets")])
 async def test_a_namespace_with_no_owner_named_repository_reads_nothing(
     ends: dict, monkeypatch: pytest.MonkeyPatch, entry: Any
 ) -> None:
@@ -647,17 +795,19 @@ async def test_one_link_scopes_reads_the_callers_scope_once_for_a_requests_reads
     async def relations(org: str, ns: str) -> Any:
         return SimpleNamespace(derived_names=())
 
-    async def none_keyed(org: str, refs: Sequence[Any]) -> list[Any]:
+    async def none_keyed(scope: LinkScope, refs: Sequence[Any]) -> list[Any]:
         return []
 
     async def owned_ends(org: str, ns: str, at: list[str], **kw: Any) -> dict[str, Any]:
         return {}
 
     monkeypatch.setattr(closing, "fleet_at_cached", gate)
-    monkeypatch.setattr(closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(repo=REPO))
+    monkeypatch.setattr(
+        closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(remote_repo=REPO)
+    )
     monkeypatch.setattr(closing, "load_relations", relations)
     monkeypatch.setattr(item_links_read, "scope_for", scope_for)
-    monkeypatch.setattr(item_links_read, "with_keys", none_keyed)
+    monkeypatch.setattr(item_links_read, "address_keys", none_keyed)
     monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
     set_current_auth(_reader())
     try:
@@ -697,7 +847,7 @@ async def test_the_audit_index_serves_a_sources_extractor_as_a_lead_and_the_own_
     async def relations(org: str, ns: str) -> Any:
         return SimpleNamespace(derived_names=())
 
-    async def with_keys(org: str, refs: Sequence[Any]) -> list[Any]:
+    async def address_keys(scope: LinkScope, refs: Sequence[Any]) -> list[Any]:
         return [dataclasses.replace(r, keys=(i + 1,)) for i, r in enumerate(refs)]
 
     async def node_links(
@@ -707,21 +857,26 @@ async def test_the_audit_index_serves_a_sources_extractor_as_a_lead_and_the_own_
         # the stored rule: an extractor's row is a lead unless the scope lists its version
         strong = {pair[1] for pair in getattr(scope.downgraded, "pairs", ()) if pair[0] == NS}
         served = [
-            SimpleNamespace(other_address=pr_links.change_address(REPO, n))
+            SimpleNamespace(other_address=pr_links.change_address(REPO, n), owners=())
             for asserter, n in stored.items()
             if not asserter.startswith("extractor:") or asserter in strong
         ]
-        return {s: SimpleNamespace(links=served if s.address == issue(12) else []) for s in seeds}
+        return {
+            s: SimpleNamespace(links=served if s.address == issue(12) else [], owner_rows={})
+            for s in seeds
+        }
 
     async def owned_ends(org: str, ns: str, at: list[str], **kw: Any) -> dict[str, Any]:
         assert "scope" not in kw and kw["authority"] is Authority.STRONG
         return {a: [_end(pr_links.change_address(REPO, 7))] if a == issue(12) else [] for a in at}
 
     monkeypatch.setattr(closing, "fleet_at_cached", gate)
-    monkeypatch.setattr(closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(repo=REPO))
+    monkeypatch.setattr(
+        closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(remote_repo=REPO)
+    )
     monkeypatch.setattr(closing, "load_relations", relations)
     monkeypatch.setattr(item_links_read, "scope_for", scope_for)
-    monkeypatch.setattr(item_links_read, "with_keys", with_keys)
+    monkeypatch.setattr(item_links_read, "address_keys", address_keys)
     monkeypatch.setattr(item_links_read, "node_links", node_links)
     monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
     monkeypatch.setattr(closing.settings, "knowledge_links_traverse_max_seeds", 2)
@@ -736,3 +891,215 @@ async def test_the_audit_index_serves_a_sources_extractor_as_a_lead_and_the_own_
         assert pairs == (("fixes", "in"),)
         assert terms == authority_terms(scope, "strong")
         assert "startsWith(asserter, 'extractor:')" in terms.where
+
+
+async def test_a_closure_notes_the_rows_of_the_source_links_that_add_to_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a closure a labelled document's link adds a change to notes no row on the
+    run's record of the caller's reads: the caller is served change 9 from that document,
+    and a write drawn from the answer carries no label. A labelled document's link to the
+    change the code plane's own link already names adds nothing and is noted nowhere."""
+    shadow = naming.shadow_of("pub")
+    adds, repeats = 7, 8  # the label sets of the two documents, both readable
+    source = LinkWorld(shadows={shadow: (adds, repeats)})
+    source.doc("docs/x.md", ns=shadow, label_set_id=adds)
+    source.doc("docs/y.md", ns=shadow, label_set_id=repeats)
+    for owner, n in (("docs/x.md", 9), ("docs/y.md", 7)):
+        source.link(owner, pr_links.change_address(REPO, n), issue(12), ns=shadow, relation="fixes")
+    source.install(monkeypatch)
+
+    async def gate(migration: int) -> bool:
+        return True
+
+    async def owned_ends(org: str, ns: str, at: list[str], **kw: Any) -> dict[str, Any]:
+        return {a: [_end(pr_links.change_address(REPO, 7))] if a == issue(12) else [] for a in at}
+
+    monkeypatch.setattr(closing, "fleet_at_cached", gate)
+    monkeypatch.setattr(closing, "load_relations", source.load_relations)
+    monkeypatch.setattr(
+        closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(remote_repo=REPO)
+    )
+    monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
+    set_current_auth(_reader())
+    try:
+        with request_work.collect_served() as served:
+            got = await closing.closing_changes(ORG, NS, [12])
+    finally:
+        set_current_auth(None)
+    assert got == {12: [7, 9]}
+    assert served.label_sets == {(shadow, adds)}
+
+
+async def test_an_item_at_the_issue_s_address_the_reader_may_not_read_adds_no_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the keys of an issue a closure reads take the aliases of an item stored
+    at its address that the reader may not read: its self-alias adds a key to the read,
+    so a readable `fixes` link toward that alias adds change 9 to the issue's closure only
+    while that item asserts it. The same item, readable, adds it."""
+    moved = f"{issue(12)}-moved"
+    source = LinkWorld(reach={"pub", NS})
+    source.doc("docs/x.md")
+    source.link("docs/x.md", pr_links.change_address(REPO, 9), moved, relation="fixes")
+    source.install(monkeypatch)
+
+    async def gate(migration: int) -> bool:
+        return True
+
+    async def owned_ends(org: str, ns: str, at: list[str], **kw: Any) -> dict[str, Any]:
+        return {a: [] for a in at}
+
+    monkeypatch.setattr(closing, "fleet_at_cached", gate)
+    monkeypatch.setattr(closing, "load_relations", source.load_relations)
+    monkeypatch.setattr(
+        closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(remote_repo=REPO)
+    )
+    monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
+
+    async def closed() -> dict[int, list[int]]:
+        set_current_auth(_reader())
+        try:
+            return await closing.closing_changes(ORG, NS, [12])
+        finally:
+            set_current_auth(None)
+
+    missing = await closed()
+    source.doc(issue(12), ns=NS)
+    source.withheld.add((NS, issue(12)))
+    source.alias(moved, issue(12), ns=NS, reason="moved")
+
+    assert await closed() == missing == {12: []}
+    source.withheld.clear()
+    assert await closed() == {12: [9]}
+
+
+class _CountedRepo(_SearchRepo):
+    """The PR plane's and the index's reads of a code search, each one statement of the
+    request's own: its summary folds into the request (`request_work.note_ch_summary`)."""
+
+    sent = 0
+
+    def __getattribute__(self, name: str) -> Any:
+        attr = super().__getattribute__(name)
+        if name.startswith("_") or not inspect.iscoroutinefunction(attr):
+            return attr
+
+        async def read(*args: Any, **kw: Any) -> Any:
+            _CountedRepo.sent += 1
+            request_work.note_ch_summary(dict(_STATEMENT))
+            return await attr(*args, **kw)
+
+        return read
+
+
+# One statement's summary, as a read of the search's own sends it.
+_STATEMENT = {"read_rows": 3, "read_bytes": 1000, "elapsed_ns": 10**6}
+
+
+def _noted(read: Any) -> Any:
+    """`read`, each call one statement whose rows and bytes grow with the rows it answers."""
+
+    async def call(*args: Any, **kw: Any) -> Any:
+        got = await read(*args, **kw)
+        request_work.note_ch_summary(
+            {"read_rows": len(got), "read_bytes": 5000 * len(got), "elapsed_ns": 10**6}
+        )
+        return got
+
+    return call
+
+
+@pytest.mark.usefixtures("scalar_code_repo")
+async def test_a_history_search_counts_its_own_reads_and_none_of_its_closing_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the closing read behind `code.search`'s history route counts in the
+    request, or when the request's own reads stop counting: links of documents the caller
+    may not read, beside the readable one that closes issue 117585, send the closing
+    read more pages, and the request's `Server-Timing` and ledger figures are still those
+    of the search's own reads, the code plane's closing ends among them."""
+    from server.code.app import search as cs
+    from server.observability.event_args import request_work_columns
+    from server.settings import settings
+    from server.transport.http import server_timing_header
+
+    source = LinkWorld()
+    source.doc("docs/x.md")
+    source.link("docs/x.md", pr_links.change_address(REPO, 117600), issue(117585), relation="fixes")
+    source.install(monkeypatch)
+    monkeypatch.setattr(item_links_read.store, "end_rows", _noted(source.end_rows))
+    monkeypatch.setattr(item_links_read.documents, "head_columns", _noted(source.head_columns))
+    noted_aliases = _noted(source.owned_alias_addresses)
+
+    async def aliases(org: str, owners: Any, **kw: Any) -> Any:
+        # The store sends no statement for no item.
+        read = noted_aliases if owners else source.owned_alias_addresses
+        return await read(org, owners, **kw)
+
+    monkeypatch.setattr(item_links_read.store, "owned_alias_addresses", aliases)
+
+    async def gate(migration: int) -> bool:
+        return True
+
+    async def owned_ends(org: str, ns: str, at: list[str], **kw: Any) -> dict[str, Any]:
+        _CountedRepo.sent += 1
+        request_work.note_ch_summary(dict(_STATEMENT))
+        return {}
+
+    monkeypatch.setattr(closing, "fleet_at_cached", gate)
+    monkeypatch.setattr(closing, "load_relations", source.load_relations)
+    monkeypatch.setattr(
+        closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(remote_repo=REPO)
+    )
+    monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
+    monkeypatch.setattr(closing, "_LINKS_READ", 1)
+    for name, value in {
+        "knowledge_links_hub_degree": 1,
+        "code_fusion_signals": False,
+        "code_search_pr_leg": "off",
+        "code_search_history_route": "number",
+        "code_search_history_max_prs": 3,
+        "code_search_history_anchor_max_files": 5,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+
+    async def searched() -> tuple[list[int], str, dict[str, str], int, int]:
+        pages, _CountedRepo.sent = len(source.pages), 0
+        set_current_auth(_reader())
+        try:
+            with request_work.http_owner({}):
+                bag = request_work.begin()
+                res = await cs.search(
+                    _CountedRepo(),
+                    ORG,
+                    NS,
+                    query="what fixed issue 117585",
+                    top_k=3,
+                    token_budget=3000,
+                    embedder=_Embedder(),
+                )
+                header = server_timing_header(9, 8, narrowed=False)
+        finally:
+            set_current_auth(None)
+        prs = [p["pr_number"] for p in res.history["prs"]]
+        return prs, header, request_work_columns(bag), _CountedRepo.sent, len(source.pages) - pages
+
+    await searched()  # fills the search's own caches, which the later searches then read
+    readable = await searched()
+    for i in range(4):
+        hidden = f"docs/h{i}.md"
+        source.doc(hidden)
+        source.withheld.add(("pub", hidden))
+        source.link(
+            hidden, pr_links.change_address(REPO, 117700 + i), issue(117585), relation="fixes"
+        )
+    refused = await searched()
+    assert readable[0] == [117600]
+    sent = readable[3]
+    assert readable[1] == (
+        f'app;dur=9, handler;dur=8, ch;dur={float(sent):.1f};desc="{sent} statements, {sent} kB"'
+    )
+    assert readable[2]["out_ch_statements"] == str(sent)
+    assert refused[4] > readable[4]
+    assert refused[:4] == readable[:4]

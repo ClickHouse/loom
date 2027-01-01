@@ -142,6 +142,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | The run's user and conversation, as run.begin took them: a token narrowed to one session resolves its scope from these, and completes only its own run. |
@@ -169,6 +170,9 @@ Close the run when the task ends; a later call keeps that close's status and add
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `status` | `Literal['active', 'completed', 'failed', 'cancelled']` | The status the run was closed with. |
 | `duration_ms` | `int` | Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`. |
@@ -181,7 +185,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 | `misled_applied` | `int` | memories_misled keys with a live memory row that the run had not reported so before (each got `misled`). |
 | `likely_used_applied` | `int` | memories_likely_used keys with a live memory row that the run had not reported before (each got `likely_used`). |
 | `memories_written` | `list[str]` | memory_keys written under this run_id (derived from loom.memory). |
-| `recalled` | `int` | distinct memory_keys memory.search returned under this run_id — needs LOOM_SEARCH_TRACE_LOG_ENABLED; -1 when the trace log is off. |
+| `recalled` | `int` | Distinct keys searches returned under the run that your labels read; -1 when the trace log is off (LOOM_SEARCH_TRACE_LOG_ENABLED), under the Postgres memory authority when ClickHouse lags past the wait, or when the server closed the run. |
 | `observations` | `int` | episodic observations (observe.record) tagged with this run_id. |
 | `procedure_runs_recorded` | `int` | procedural memories in memories_used that got a procedure.record_run row (path empty, ok = the run's outcome) — the ledger procedure.evolve reads. 0 on a `none` outcome. |
 | `reflection_key` | `str` | memory_key of the reflection written from `reflection`; "" when none. |
@@ -215,8 +219,8 @@ Replay one run: goal, status, final response, the memories it used, the memory_k
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when no run with this id exists in the namespace; every other field is then empty. |
 | `run` | `RunRow \| None` | The run row, its `memories_written` read live; `None` when not found. |
-| `recalled` | `int` | Live derivations (not stored on the row): what the run recalled, observed and cost. |
-| `recalled_keys` | `list[str]` | Keys memory.search returned under the run plus keys the hooks reported as served; empty when neither is known. |
+| `recalled` | `int` | How many `recalled_keys` there are; -1 when the trace log is off and none of the keys the hooks reported is served to you. |
+| `recalled_keys` | `list[str]` | Keys memory.search returned under the run, from searches logged from a minute before its start, plus keys the hooks reported as served, each only while your labels read its rows now; empty when none is known or served. |
 | `observations` | `int` | Episodic observations (`observe.record`) tagged with this run's id. |
 | `turns` | `int` | The session's turns in loom.agent_turn_usage (the plugin's Stop hook writes them) made while the run was open; 0 when the run has no session or the hook is not installed. |
 | `unpriced_turns` | `int` | Those turns whose model the price table does not know: each costs 0, so `cost_usd` and a cost budget leave them out. |
@@ -261,7 +265,7 @@ A verdict on a CLOSED run, usually days after it — a maintainer confirmed the 
 | `skipped_active` | `int` | Runs of the target left alone because they are still active (not closed). |
 | `unchanged` | `int` | Closed runs that already carried this grade, source, reason and ref. |
 | `memories_counted` | `int` | Distinct memories the graded runs used (memories_used). |
-| `proposals_decided` | `list[RunGradeProposal]` | Proposals the owner-set `auto` policy rejected on this grade, each at `reject_after_fails` failed graded runs; no policy accepts a proposal. |
+| `proposals_decided` | `list[RunGradeProposal]` | Proposals the namespace policy decided on this grade, those whose row your label scope admits; none when that scope cannot be read. |
 
 ## `run.intent`
 
@@ -271,6 +275,7 @@ Record what a run is changing (files, symbols, a diff) and hear of the other act
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -290,6 +295,9 @@ Record what a run is changing (files, symbols, a diff) and hear of the other act
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `recorded` | `int` | The intent rows written: one per file, symbol and caller. |
 | `run_id` | `str` | The run the intents were recorded under. |
@@ -342,6 +350,7 @@ Record what the run reports: its live state, the checks it ran, the commits it m
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | The run's user and conversation, as run.begin took them (empty reads as `-`): a token narrowed to one session resolves its scope from these, and reports only on its own run. |
@@ -363,6 +372,9 @@ Record what the run reports: its live state, the checks it ran, the commits it m
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `run_id` | `str` | The run the report named. |
 | `state_recorded` | `bool` | Whether the run's live state was written. |
 | `checks_recorded` | `int` | The checks stored, one for each distinct check id the call sent. |

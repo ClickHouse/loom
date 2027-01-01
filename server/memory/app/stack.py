@@ -26,6 +26,7 @@ from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.decision_trust import (
     GUIDANCE_WIRE,
+    ROW_PEOPLE_WIRE,
     TrustFields,
     apply_trust,
     facts_of,
@@ -119,15 +120,16 @@ async def recall_guidance_with_events(
     """`recall_guidance_for_rows`, the event flag of each row that is out of date
     (`guidance_event_flags`), the newest change of each row a memory it rests on changed
     (`upstream.row_flags`), and each decision's trust fields, read beside them, which
-    its guidance is decided with and its listed line serves. `namespace` is the one a
-    listing addresses: a definition saved for the whole of it reads its dispute too."""
+    its guidance is decided with and its listed line serves with its people fields.
+    `namespace` is the one a listing addresses: a definition saved for the whole of it
+    reads its dispute too."""
     return await _recall_guidance(
         org,
         rows,
         None,
         guidance_event_flags(org, rows),
         row_flags(org, rows, op="memory.stack"),
-        trust_fields(org, rows, want=GUIDANCE_WIRE),
+        trust_fields(org, rows, want=GUIDANCE_WIRE | ROW_PEOPLE_WIRE),
         namespace,
     )
 
@@ -260,12 +262,12 @@ async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:
 async def _raise_to_usage_totals(
     ch: Any, input: MemoryStackInput, rows: list[dict[str, Any]]
 ) -> None:
-    """Raise the counters of the rows a section serves to their usage totals."""
-    totals = await memory_repo.usage_totals_by_id(
-        input.org, input.namespace, [str(r["memory_id"]) for r in rows], ch=ch
+    """Raise the counters of the rows a section serves to their own usage totals."""
+    totals = await memory_repo.usage_totals_of_rows(
+        input.org, [(str(r["namespace"]), str(r["memory_id"])) for r in rows], ch=ch
     )
     for r in rows:
-        r.update(usage_counters.raised(r, totals.get(str(r["memory_id"]))))
+        r.update(usage_counters.raised(r, totals.get((str(r["namespace"]), str(r["memory_id"])))))
 
 
 async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> None:
@@ -281,16 +283,20 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     }
     scope = scope_and(request_scope(), params)
     label = await label_scope.scope(input.org, [input.namespace])
+    label_where = label_scope.namespaces_sql(label, params, table="loom.memory")
+    names = label_scope.key_sql(label, params, table="loom.memory")
+    # Each row carries every column its trust fields fold (`pinned` among them), so the
+    # trust read reads no head beside it, which would leave out a requested version.
     pinned_rows = await ch.query_all(
         f"""
         SELECT memory_key, memory_type, value, recall_count, last_recalled_at, actor,
-               status, source_class, requires_review, verified_by, verified_sha256,
+               status, pinned, source_class, requires_review, verified_by, verified_sha256,
                verified_at, confirmed_at, content_sha256, source_resource_id, source_trace,
                conflict_with, memory_id, namespace, tags, files, user_id, agent, session_id,
-               version, redacted_at
+               version, redacted_at, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND {label_scope.namespaces_sql(label, params)}
+          AND {label_where}
           AND agent = {{agent:String}}
           AND user_id = {{uid:String}}
           AND session_id = {{sid:String}}
@@ -302,7 +308,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
           AND (agent, user_id, session_id, memory_key) IN (
               SELECT agent, user_id, session_id, memory_key
               FROM loom.memory
-              WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+              WHERE org = {{org:String}} AND {names}
                 AND agent = {{agent:String}} AND user_id = {{uid:String}}
                 AND session_id = {{sid:String}} AND pinned = 1
           )
@@ -322,7 +328,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     )
     # Neither the WHERE nor the ORDER BY reads the counters: raise only the rows served.
     await _raise_to_usage_totals(ch, input, pinned_rows)
-    pinned_rows, dropped = await current_file_rows(input.org, pinned_rows)
+    pinned_rows, dropped = await current_file_rows(input.org, pinned_rows, requested=True)
     fill.stale_dropped += dropped
     note_selected(input.namespace, pinned_rows)  # past the head filter: the rows served
     guidance, flags, upstream, trust = await recall_guidance_with_events(input.org, pinned_rows)
@@ -380,23 +386,16 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
-    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
-    # The ORDER BY reads the score as last folded, from this writer's rows of the fold's
-    # table (by `ns`: it holds no label column); the rows served are raised to their usage
-    # totals.
+    label_where = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory"
+    )
+    # The pick orders by the score as last folded, from this writer's rows of the fold's
+    # table, each row's own memory's under the name it is stored in; the rows served are
+    # raised to their usage totals.
     usage = usage_counters.folded_join("agent = {agent:String} AND user_id = {uid:String}")
-    recent_rows = await ch.query_all(
-        f"""
-        SELECT memory_key, memory_type, value, recall_count, evidence_count,
-               last_recalled_at, actor,
-               status, source_class, requires_review, verified_by, verified_sha256,
-               verified_at, confirmed_at, content_sha256, source_resource_id, source_trace,
-               conflict_with, memory_id, namespace, tags, files, user_id, agent, session_id,
-               version, redacted_at
-        FROM loom.memory FINAL
-        {usage}
+    where = f"""
         WHERE org = {{org:String}}
-          AND {names}
+          AND {label_where}
           AND agent = {{agent:String}}
           AND user_id = {{uid:String}}
           AND session_id = {{sid:String}}
@@ -412,15 +411,46 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
           -- newest rows of a recorded session are, is no standing context either
           AND memory_type NOT IN {{unsearched:Array(String)}}
           AND NOT {TRANSCRIPT_ROW_SQL}
-          {scope}
-        ORDER BY {usage_score.helped_sql()} DESC, updated_at DESC
-        LIMIT {{lim:UInt32}}
+          {scope}"""
+    # Without lazy column reads, FINAL reads every named column of the session's rows before
+    # it filters: a scalar picks the rows on the narrow columns, building the usage join
+    # once and sorting the keys itself (groupArray keeps no order), and the read takes those
+    # rows, filtered again since it resolves each key's version apart from the pick. has()
+    # finds them through the primary key; `IN picked` would read the whole session.
+    # Each row carries every column its trust fields fold (`pinned` among them), so the
+    # trust read reads no head beside it, which would leave out a requested version.
+    recent_rows = await ch.query_all(
+        f"""
+        WITH (
+            SELECT arrayMap(
+                r -> (r.3, r.4),
+                arrayReverseSort(groupArray((score, updated_at, namespace, memory_key)))
+            )
+            FROM (
+                SELECT {usage_score.helped_sql()} AS score, updated_at, namespace, memory_key
+                FROM loom.memory FINAL
+                {usage}
+                {where}
+                ORDER BY score DESC, updated_at DESC
+                LIMIT {{lim:UInt32}}
+            )
+        ) AS picked
+        SELECT memory_key, memory_type, value, recall_count, evidence_count,
+               last_recalled_at, actor,
+               status, pinned, source_class, requires_review, verified_by, verified_sha256,
+               verified_at, confirmed_at, content_sha256, source_resource_id, source_trace,
+               conflict_with, memory_id, namespace, tags, files, user_id, agent, session_id,
+               version, redacted_at, label_set_id, reach_removed
+        FROM loom.memory FINAL
+        {where}
+          AND has(picked, (namespace, memory_key))
+        ORDER BY indexOf(picked, (namespace, memory_key))
         """,
         params=params,
     )
     await _raise_to_usage_totals(ch, input, recent_rows)
     most_recent_excerpt = ""
-    recent_rows, dropped = await current_file_rows(input.org, recent_rows)
+    recent_rows, dropped = await current_file_rows(input.org, recent_rows, requested=True)
     fill.stale_dropped += dropped
     note_selected(input.namespace, recent_rows)  # past the head filter: the rows served
     guidance, flags, upstream, trust = await recall_guidance_with_events(input.org, recent_rows)
@@ -496,7 +526,7 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
         match_input._serve_line = await current_serve_line(input.org, input.namespace)
         match_input._repo_tags = current_request_repos()
         pm_out = await handle_procedure_match(match_input)
-        for m in own_procedures(list(pm_out.matches)):
+        for m in own_procedures(list(pm_out.matches), input.org):
             steps_text = "\n".join(m.steps) if m.steps else ""
             val = (f"{m.situation}\n{steps_text}").strip()
             if not val:
@@ -586,6 +616,7 @@ def _render(
                 item.key,
                 revision=item.version or 0,
                 doc_version=int(getattr(hit, "doc_version", 0) or 0),
+                stored_at=stored,
             )
         fill.add(entry)
     return MemoryStackOutput(

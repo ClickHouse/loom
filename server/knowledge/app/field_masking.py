@@ -3,14 +3,25 @@
 A facet field a source's profile declares with a class is classed in the namespace the
 source is registered in. To a caller whose access there does not include the class
 (`field_access.held`), its cells read `masked`, and so does every spelling of a value the
-item holds under it, at any revision, in every content field of the answer
-(`server.operations.content`). A model nested in an answer that names another item (a
-link's node, a replacing document) is masked by that item's values, and a derived link's
-`projected` by the item it was read from, the link's end. A mirrored copy is
-masked as its namespace's, a derived shadow as its target's. Masking runs before the
-answer is built, so nothing recorded from an answer holds a hidden value. A read whose
-masking cannot be decided refuses (`FieldClassesUnavailable`); the answer of a write that is
-stored reads MASKED in every text instead (`mask_written`).
+item holds under it (as stored, with every run of whitespace one space, in that form as a
+heading is cleaned, and in the form quotes are compared in, each composed and decomposed,
+and each of these with every character drawn as nothing written as `⟨U+XXXX⟩`), at any
+revision, in every content field of the answer (`server.operations.content`). A
+whole word is read in the text served, except in a text that spells cleaned headings
+(`_CLEANED`), where a spelling is found wherever its characters stand and each word it
+stands in reads `masked` with it; the passage around a quote is also read in the stored
+words it was cut from (`ItemMasking.as_cut`). A model nested in an answer that names
+another item (a link's node, a replacing document) is masked by that item's values, a
+link's edge by the values of the items it records, its two ends, every other item the link
+found at the address of either end and every item that asserts the link, taken together,
+and a derived link's `projected` by the item it was read from, the link's end.
+A mirrored copy is masked as its namespace's, a derived shadow as its target's. Masking
+runs before the answer is built, so nothing recorded from an answer holds a hidden value. A
+read whose masking cannot be decided refuses (`FieldClassesUnavailable`); the answer of a
+write that is stored reads MASKED in every text instead (`mask_written`). A read that masks
+nothing refuses the same way where a class is hidden from it only in a namespace whose
+classes were read while a role they rest on could not be (`Masking.unverified`): it may
+read the class.
 """
 
 from __future__ import annotations
@@ -19,20 +30,31 @@ import asyncio
 import dataclasses
 import logging
 import math
+import re
+import unicodedata
+from bisect import bisect_left
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from operator import itemgetter
 from typing import Any, Final
 
 from pydantic import BaseModel
 
 from server.auth import field_access
+from server.auth.fail_closed import keeping_unverified, noting_failures
 from server.core import grant_cache
 from server.core.ch import decision_reads, query_tag
 from server.core.error_summary import error_summary
-from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    LoomServerError,
+    ValidationError,
+)
 from server.core.field_classes import (
     MASKED,
+    MIN_TERM_CHARS,
     NO_MASKING,
     Cut,
     Declaration,
@@ -45,10 +67,12 @@ from server.core.field_classes import (
     origin_source,
     text_terms,
 )
+from server.core.invisible_chars import escape_invisible
 from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name, target_of
 from server.core.ttl_cache import TtlCache
-from server.knowledge.api.models_anchors import DraftOut
+from server.knowledge.api.models_anchors import AutomaticOut, DraftOut, OpenDraftOut
+from server.knowledge.api.models_covering import AnchoredSection, CheckoutLinesOut, HookMarkRow
 from server.knowledge.api.models_discussion import (
     DiscussionDocument,
     DiscussionHit,
@@ -67,20 +91,29 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeOutlineOutput,
     _CitedChunk,
     _KnowledgeListEntry,
+    _OutlineEntry,
     _SearchHit,
 )
 from server.knowledge.api.models_links import GraphEdge
 from server.knowledge.domain import doc_lines
 from server.knowledge.domain.catalogue_declaration import CatalogueColumns
+from server.knowledge.domain.citations import CutFrom, compared_text
 from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.entity_catalog import catalogue_of
 from server.knowledge.domain.facets import INPUT_TEXT, INPUT_TITLE
 from server.knowledge.domain.grep_match import CUT, LINE_CHARS_MAX
+from server.knowledge.domain.section_split import (
+    _HTML_H,
+    _atx_line,
+    _clean_title,
+    without_closing_hashes,
+)
 from server.knowledge.store import field_classes as store
 from server.knowledge.store import mirrors
 from server.knowledge.store import sources as sources_store
 from server.live.domain.jsonrows import row_text, rows_sha256
 from server.live.domain.model import JsonValue, LegResult, ResultTable
+from server.memory.domain import prompt_fence
 from server.observability import degradations, metrics
 from server.operations.content import content_names
 from server.settings import settings
@@ -110,11 +143,50 @@ _ITEM_TEXT: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     DiscussionParticipant: frozenset({"email"}),
     _SearchHit: frozenset({"glossary_name"}),
 }
+# What a heading is cleaned of holds one of these (`section_split._clean_title`, with the
+# closing `#` run and the heading id): a spelling without any is its own cleaned form.
+_HEADING_MARKUP: Final = frozenset("<>`*#\x00")
+# Left out of a cleaned form, which still holds them where the spelling holds one end of a
+# pair: the emphasis and code marks, and those with the brackets of a tag or an autolink.
+_PAIR_MARKS_OUT: Final = str.maketrans("", "", "*`")
+_MARKS_OUT: Final = str.maketrans("", "", "*`<>")
+# Stand before the first `>` of a spelling that begins inside the attributes of a tag
+# (`_after_attributes`).
+_ATTRIBUTE_MARKS: Final = frozenset("=\"'")
+# The one `<hN>` tag a spelling that is no whole heading line, or the text after the
+# attributes of a tag a spelling begins inside, begins or ends with.
+_HEADING_TAG: Final = re.compile(r"^\s*<h[1-6][^>]*>|</h[1-6]>\s*$", re.IGNORECASE)
+# Stands where a bracket is put beside a spelling (`_closed`): no blank, and a character
+# no pattern of the heading cleaner reads, so the text around it is cleaned as it is
+# around a bracket the cleaner leaves.
+_UNREAD: Final = "\x01"
 # Texts cut out of a longer one, which may begin or end inside a value (`Terms.mask`).
 _WINDOWS: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     DocumentPassage: frozenset({"content"}),
     KnowledgeFacetExplain: frozenset({"excerpt"}),
     _KnowledgeListEntry: frozenset({"content_preview"}),
+}
+# Content fields that spell headings as they are cleaned, where a letter can stand beside
+# a value (`Terms.mask`, `cleaned`): a section's address, its path and the line that
+# locates it, under these names in every model, and the fields of `_CLEANED` in theirs.
+_CLEANED_NAMES: Final = frozenset({"section", "section_path", "location"})
+# The lines of the file hook are no entry: each is composed around a location read as
+# such a text, past the words that name a copied repository's file by its field, and is
+# then read as a composed line (`_COMPOSED`), as the words Loom adds to it spell no
+# heading (`covering._named`).
+_CLEANED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
+    _OutlineEntry: frozenset({"path", "title", "address"}),
+    AutomaticOut: frozenset({"off_sections"}),
+    OpenDraftOut: frozenset({"clears_marks"}),
+}
+# Lines the file hook composes, which can hold `data` blocks: each is read as one text by
+# whole words, with the marker words of its blocks left as composed
+# (`ItemMasking.composed`). The lines of a document row are read so where `covering`
+# composes them.
+_COMPOSED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
+    HookMarkRow: frozenset({"line", "short_line"}),
+    CheckoutLinesOut: frozenset({"changes", "still_names", "predates"}),
+    AnchoredSection: frozenset({"edit_line", "edit_line_short"}),
 }
 
 Item = tuple[str, str]  # (storage namespace, address)
@@ -124,14 +196,20 @@ class FieldClassesUnavailable(BackendUnavailableError):
     """503: the org's field class declarations could not be read or are more than one read
     takes, or a mirror's owner, the caller's grants or the values a read's items hold
     under a hidden field could not be read; nothing was served. (Values past one read's
-    bound mask the items' texts whole.) Resend after `retry_after_s`."""
+    bound mask the items' texts whole.) A read that masks nothing also answers it where a
+    class is hidden from the request only in a namespace whose classes were read while a
+    role could not be (`_refused`). Resend after `retry_after_s`. Where an answer is
+    served without the part that raised it, `degraded` names the reason alone
+    (`noted_as`)."""
+
+    noted_as = "field_classes_unavailable"
 
     def __init__(self) -> None:
         super().__init__(
             "The field classes of what this read serves could not be read, so nothing was "
             "served; try again in a few seconds.",
             retry_after_s=5,
-            reason="field_classes_unavailable",
+            reason=self.noted_as,
         )
 
 
@@ -197,9 +275,11 @@ async def check_declarations(org: str, adding: Sequence[Declaration], *, replaci
 
 
 async def masking_for(org: str, storage: Iterable[str]) -> Masking:
-    """The names hidden from the caller in each storage namespace a read touches. A
-    mirror's owner or a grant that cannot be read raises `FieldClassesUnavailable`, as
-    the declarations do."""
+    """The names hidden from the caller in each storage namespace a read touches, and
+    which of those namespaces had their classes read while a role they rest on could not
+    be (`Masking.unverified`): a failed read `field_access.held` noted and answered past,
+    with the classes the grant maps list. A mirror's owner or a grant that cannot be read
+    raises `FieldClassesUnavailable`, as the declarations do."""
     classes = await org_classes(org)
     if not classes.by_namespace:
         return NO_MASKING  # the common case: one cached lookup
@@ -212,12 +292,16 @@ async def masking_for(org: str, storage: Iterable[str]) -> Masking:
         return NO_MASKING
     declaring = sorted({scope[s] for s in wanted})
     try:
-        held = await asyncio.gather(*(field_access.held(org, d) for d in declaring))
+        # Each read in a task of its own, so it reports only the failed reads it noted and
+        # leaves none in the request's context.
+        read = await asyncio.gather(
+            *(noting_failures(field_access.held(org, d)) for d in declaring)
+        )
     except Exception as e:  # an unread grant refuses the read, never unmasks
         raise FieldClassesUnavailable() from e
-    by_ns = dict(zip(declaring, held, strict=True))
-    hidden = {s: names for s, d in wanted.items() if (names := hidden_names(d, by_ns[scope[s]]))}
-    return Masking(hidden)
+    by_ns = dict(zip(declaring, read, strict=True))
+    hidden = {s: names for s, d in wanted.items() if (names := hidden_names(d, by_ns[scope[s]][0]))}
+    return Masking(hidden, frozenset(s for s in hidden if by_ns[scope[s]][1]))
 
 
 async def _declaring(org: str, storage: set[str]) -> dict[str, str]:
@@ -244,25 +328,90 @@ def _too_deep(depth: int) -> bool:
 @dataclass(slots=True)
 class ItemMasking:
     """One served item's masking: its hidden names with their classes, the terms of the
-    values it holds under them, the classes of those values, and the read's count of what
-    was replaced, by class."""
+    values it holds under them, the classes of those values, the read's count of what
+    was replaced, by class, and whether its namespace's classes were read while a role
+    they rest on could not be (`Masking.unverified`)."""
 
     hidden: Mapping[str, str]
     terms: Terms
     value_classes: frozenset[str]
     counts: Counter[str]
+    unverified: bool = False
 
-    def masked(self, text: str, *, cut: Cut = Cut.NONE, counted: bool = True) -> MaskedText:
+    def masked(
+        self, text: str, *, cut: Cut = Cut.NONE, counted: bool = True, cleaned: bool = False
+    ) -> MaskedText:
         """`text` masked, `cut` naming the sides it was cut out of a longer text on;
         `counted` False for a text whose cuts another served field already counts (a span
-        of the content)."""
-        m = self.terms.mask(text, cut=cut)
+        of the content); `cleaned` for a text that spells headings as they are cleaned
+        (`Terms.mask`)."""
+        m = self.terms.mask(text, cut=cut, cleaned=cleaned)
         if counted:
             self.counts.update(m.classes)
         return m
 
-    def text(self, text: str, *, cut: Cut = Cut.NONE) -> str:
-        return self.masked(text, cut=cut).text
+    def as_cut(self, text: str, cut_from: Sequence[CutFrom]) -> MaskedText:
+        """`text`, compared text cut on both sides, masked and counted once, with the
+        word edges of each passage of `cut_from` read in the stored words it was cut
+        from: the compared form can put a word character beside a value where the
+        stored text has none. A passage that is its own stored words is masked in the
+        text alone. Any other is served only where its part of the masked text stands
+        in its stored words masked, compared and masked again; where it does not, or its
+        stored words are not known, the whole text reads MASKED, under the classes the
+        three masks found, else the classes of the item's values. A text that names no
+        passage, and a passage that is empty or does not lie in the text, is read as one
+        whose stored words are not known. An empty text, and the text of an item with no
+        spelling, is masked as `masked` does."""
+        served = self.terms.mask(text, cut=Cut.BOTH)
+        unknown: Sequence[CutFrom] = [(0, len(text), None)]
+        for start, end, source in (cut_from or unknown) if text and self.terms.spellings else ():
+            if not 0 <= start < end <= len(text):
+                source = None
+            if source == text[start:end]:
+                continue
+            classes = self.value_classes
+            if source is not None:
+                stored = self.terms.mask(source, cut=Cut.BOTH)
+                again = self.terms.mask(compared_text(stored.text), cut=Cut.BOTH)
+                if served.text[served.at(start) : served.at(end, end=True)] in again.text:
+                    continue
+                classes = (served.classes | stored.classes | again.classes) or classes
+            served = MaskedText(MASKED, ((0, len(text)),), frozenset(classes))
+            break
+        self.counts.update(served.classes)
+        return served
+
+    def text(self, text: str, *, cut: Cut = Cut.NONE, cleaned: bool = False) -> str:
+        return self.masked(text, cut=cut, cleaned=cleaned).text
+
+    def composed(self, line: str) -> str:
+        """`line`, which Loom composed, read once as one text by whole words
+        (`Terms.replaced`), with the marker words of the `data` blocks it holds
+        (`prompt_fence.data_marker_words`) left as composed: the `<<data` or `<</data`
+        and the code of each marker stand, and the label between them is read like the
+        text around the block. A range of that read that lies inside one marker word
+        replaces nothing. Any other reads MASKED in each piece of it outside the marker
+        words (`_pieces`), so one that runs across a marker word reads MASKED on each
+        side of it. The line is counted once, under the classes of the ranges that
+        replaced something, and is returned itself when none did. A line of an item
+        whose values could not all be read reads MASKED whole, markers included."""
+        if self.terms.whole or not self.terms.spellings:
+            return self.text(line)
+        words = prompt_fence.data_marker_words(line)
+        parts: list[str] = []
+        classes: set[str] = set()
+        at = 0
+        for start, stop, found in self.terms.replaced(line):
+            pieces = _pieces(words, start, stop)
+            if pieces:
+                classes |= found
+            for piece_start, piece_stop in pieces:
+                parts += [line[at:piece_start], MASKED]
+                at = piece_stop
+        if not parts:
+            return line
+        self.counts.update(classes)
+        return "".join([*parts, line[at:]])
 
     def opt(self, text: str | None, *, cut: Cut = Cut.NONE) -> str | None:
         return None if text is None else self.text(text, cut=cut)
@@ -279,6 +428,31 @@ class ItemMasking:
         _record(self.counts, surface)
 
 
+def _pieces(words: Sequence[tuple[int, int]], start: int, stop: int) -> list[tuple[int, int]]:
+    """The pieces of the range from `start` to `stop` of a line that lie outside `words`,
+    the marker words of its `data` blocks (`prompt_fence.data_marker_words`, two for each
+    marker), in order and none empty. The blank that leads a label, right after the first
+    word of its marker, is in no piece, so a marker whose label is replaced still opens
+    its block (`prompt_fence.has_fence`)."""
+    pieces: list[tuple[int, int]] = []
+    at = start
+    # The words are in order and share no character: the first the range can touch is
+    # the first that ends at or after `start`, and none after the first that begins at
+    # or after `stop` is read.
+    for n in range(bisect_left(words, start, key=itemgetter(1)), len(words)):
+        word_start, word_stop = words[n]
+        if word_start >= stop:
+            break
+        if word_start > at:
+            pieces.append((at, word_start))
+        # A label stands between the two words of its marker, after one blank.
+        labelled = n % 2 == 0 and words[n + 1][0] > word_stop
+        at = word_stop + 1 if labelled else word_stop
+    if at < stop:
+        pieces.append((at, stop))
+    return pieces
+
+
 @dataclass(slots=True)
 class _Walk:
     """The masking of the items a page of answers serves, by where each is stored."""
@@ -286,8 +460,8 @@ class _Walk:
     _by_item: Mapping[Item, ItemMasking]
     counts: Counter[str]
     # An answer's own address -> where its item is stored, where the two differ (a
-    # mirrored copy): a model nested in the answer that names the address names the
-    # stored item.
+    # mirrored copy): a model nested in the answer that records no place and names the
+    # address names the stored item. A place a model records is looked up as recorded.
     stored: Mapping[Item, Item] = dataclasses.field(default_factory=dict)
     # The masking of an item `_by_item` does not hold: None, as it hides nothing, unless
     # the masking could not be read (`_unread`).
@@ -302,12 +476,16 @@ class _Walk:
         self, m: BaseModel, item: ItemMasking | None, *, skip: Collection[str] = ()
     ) -> dict[str, Any]:
         """Each field of `m` masking changes, with its masked value: a content field (and
-        `_ITEM_TEXT`) under `item`, a model nested in it under the item it names (`_named`)
-        or else `item`. A nested model that changes is copied, never changed in place, as
-        a cache may share it. The fields of `skip` are the caller's."""
+        `_ITEM_TEXT`) under `item`, a model nested in it under the items it records or the
+        item it names (`item_of`), or else `item`. A field that spells cleaned headings
+        (`_CLEANED_NAMES`, `_CLEANED`) is read as one, and so is a line the file hook
+        composes (`_COMPOSED`). A nested model that changes is copied, never changed in
+        place, as a cache may share it. The fields of `skip` are the caller's."""
         kind = type(m)
         text = content_names(kind) | _ITEM_TEXT.get(kind, frozenset())
         windows = _WINDOWS.get(kind, frozenset())
+        headings = _CLEANED_NAMES | _CLEANED.get(kind, frozenset())
+        lines = _COMPOSED.get(kind, frozenset())
         out: dict[str, Any] = {}
         for name in kind.model_fields:
             if name in skip:
@@ -317,7 +495,14 @@ class _Walk:
                 masked = self.values_of(value, m._projected_from)
             else:
                 cut = Cut.BOTH if name in windows else Cut.NONE
-                masked = self.value(value, item, text=name in text, cut=cut)
+                masked = self.value(
+                    value,
+                    item,
+                    text=name in text,
+                    cut=cut,
+                    cleaned=name in headings,
+                    composed=name in lines,
+                )
             if masked is not value:
                 out[name] = masked
         return out
@@ -329,14 +514,21 @@ class _Walk:
         *,
         text: bool,
         cut: Cut = Cut.NONE,
+        cleaned: bool = False,
+        composed: bool = False,
         depth: int = 0,
     ) -> Any:
         """`v` masked, `v` itself when nothing in it changes. Under `text`, a string is
-        masked and a mapping's value under a hidden key reads MASKED, a list of values
-        [MASKED] (`_masked_cell`); anything else only has the models in it walked."""
+        masked, as a text that spells cleaned headings under `cleaned` and as a line the
+        file hook composes under `composed` (`ItemMasking.composed`), and a mapping's
+        value under a hidden key reads MASKED, a list of values [MASKED]
+        (`_masked_cell`); anything else only has the models in it walked, each field of
+        a model read as its own model names it."""
         masker = item if text else None
         if isinstance(v, str):
-            return masker.text(v, cut=cut) if masker is not None else v
+            if masker is None:
+                return v
+            return masker.composed(v) if composed else masker.text(v, cut=cut, cleaned=cleaned)
         if isinstance(v, BaseModel):
             changes = self.changes(v, self.item_of(v, item))
             return v.model_copy(update=changes) if changes else v
@@ -348,36 +540,76 @@ class _Walk:
             out = {
                 k: _masked_cell(x)
                 if masker is not None and masker.cell(str(k))
-                else self.value(x, item, text=text, cut=cut, depth=depth + 1)
+                else self.value(
+                    x, item, text=text, cut=cut, cleaned=cleaned, composed=composed, depth=depth + 1
+                )
                 for k, x in v.items()
             }
             return v if all(out[k] is x for k, x in v.items()) else out
-        items = [self.value(x, item, text=text, cut=cut, depth=depth + 1) for x in v]
+        items = [
+            self.value(
+                x, item, text=text, cut=cut, cleaned=cleaned, composed=composed, depth=depth + 1
+            )
+            for x in v
+        ]
         return v if all(a is b for a, b in zip(items, v, strict=True)) else type(v)(items)
 
     def values_of(self, v: dict[str, list[str]] | None, at: Item | None) -> Any:
         """`v`, the facet values of the item stored at `at` by field (a derived link's
         `projected`), masked by that item's masking, whichever item the answer names
-        them under: a hidden field's cell reads [MASKED], each other value is masked by
-        the item's values. None, withheld, when `at` is unknown or its masking could not
-        be read (`_unread`), as what they hide is not known."""
+        them under or shows at that address: a hidden field's cell reads [MASKED], each
+        other value is masked by the item's values. None, withheld, when `at` is unknown
+        or its masking could not be read (`_unread`), as what they hide is not known."""
         if v is None:
             return v
         if at is None:
             return None
-        key = self.stored.get(at, at)
-        if key not in self._by_item and self.default is not None:
+        if at not in self._by_item and self.default is not None:
             return None
-        return self.value(v, self.at(key), text=True)
+        return self.value(v, self.at(at), text=True)
 
     def item_of(self, m: BaseModel, outer: ItemMasking | None) -> ItemMasking | None:
-        """The masking of the item `m` names (`_named`), else `outer`'s."""
-        named = _named(m)
+        """The masking of the items an edge records (`GraphEdge._masked_under`), joined;
+        else that of the item stored where `m` records (`_stored_at`), whatever copy an
+        answer shows at that address; else that of the item an answer serves at the
+        address `m` names (`_address`, through `stored`); else `outer`'s."""
+        if isinstance(m, GraphEdge) and m._masked_under:
+            return self.joined(m._masked_under)
+        placed: Item | None = getattr(m, "_stored_at", None)
+        if placed is not None:
+            return self.at(placed)
+        named = _address(m)
         return outer if named is None else self.at(self.stored.get(named, named))
 
     def at(self, key: Item) -> ItemMasking | None:
         """The masking of the item stored at `key`, the one lookup of a walk."""
         return self._by_item.get(key, self.default)
+
+    def joined(self, keys: Iterable[Item]) -> ItemMasking | None:
+        """One masking for a model that carries the text of the items stored at `keys`:
+        the names hidden in any of them and the spellings of them all, each under the
+        class of the first of `keys` that holds it. A text is then masked in one pass, so
+        a spelling of one item inside a longer one of another never splits it, and a cell
+        under a hidden name is counted once. None when none of them hides a name. Each of
+        `keys` is where an item is stored and names that item, whatever copy an answer
+        shows at its address."""
+        found = [m for key in dict.fromkeys(keys) if (m := self.at(key)) is not None]
+        if len(found) < 2:
+            return found[0] if found else None
+        hidden: dict[str, str] = {}
+        spellings: dict[str, str] = {}
+        for m in found:
+            for name, cls in m.hidden.items():
+                hidden.setdefault(name, cls)
+            for spelling, cls in m.terms.spellings.items():
+                spellings.setdefault(spelling, cls)
+        return ItemMasking(
+            hidden,
+            Terms(spellings, frozenset(c for m in found for c in m.terms.whole)),
+            frozenset(c for m in found for c in m.value_classes),
+            self.counts,
+            any(m.unverified for m in found),
+        )
 
 
 def _masked_cell(v: Any) -> Any:
@@ -400,32 +632,120 @@ def _address(m: BaseModel) -> Item | None:
     return (ns, uri) if isinstance(ns, str) and ns and isinstance(uri, str) and uri else None
 
 
-def _refs(value: Any, out: set[Item], depth: int = 0) -> None:
-    """Into `out`, the item each model nested in `value` names (`_named`), and the item
-    a derived link's `projected` was read from."""
+def _refs(value: Any, out: set[Item], placed: set[Item], depth: int = 0) -> None:
+    """Into `placed`, each place a model nested in `value` records: where its item is
+    stored (`_stored_at`), where the items an edge records are (`GraphEdge._masked_under`)
+    and where the item a derived link's `projected` was read from is. Into `out`, the
+    address of each nested model that records no place (`_address`), which names the
+    item an answer serves there."""
     if isinstance(value, BaseModel):
-        if isinstance(value, GraphEdge) and value._projected_from is not None:
-            out.add(value._projected_from)
+        if isinstance(value, GraphEdge):
+            placed.update(value._masked_under)
+            if value._projected_from is not None:
+                placed.add(value._projected_from)
         for name in type(value).model_fields:
             v = getattr(value, name)
-            if isinstance(v, BaseModel) and (named := _named(v)) is not None:
-                out.add(named)
-            _refs(v, out)
+            _ref(v, out, placed)
+            _refs(v, out, placed)
     elif isinstance(value, list | tuple | dict) and not _too_deep(depth):
         for v in value.values() if isinstance(value, dict) else value:
-            if isinstance(v, BaseModel) and (named := _named(v)) is not None:
-                out.add(named)
-            _refs(v, out, depth + 1)
+            _ref(v, out, placed)
+            _refs(v, out, placed, depth + 1)
+
+
+def _ref(v: Any, out: set[Item], placed: set[Item]) -> None:
+    """The item of a nested model `v`: into `placed` the place it records, else into `out`
+    the address it names; nothing for a value that is no model or names no item."""
+    if not isinstance(v, BaseModel):
+        return
+    stored: Item | None = getattr(v, "_stored_at", None)
+    if stored is not None:
+        placed.add(stored)
+    elif (named := _address(v)) is not None:
+        out.add(named)
+
+
+def _forms(spellings: Iterable[str]) -> Iterator[str]:
+    """Each stored spelling of a value (`text_terms`) as two kinds of served text spell
+    it, where that differs, each distinct form once: with every run of whitespace one
+    space; for a spelling that holds markup, as a heading is cleaned (`section_split`),
+    which is the spelling, also the heading text of one that is an ATX or `<hN>` heading
+    line and, of any other, the spelling without the one `<hN>` tag it begins or ends
+    with, also the text after the first `>` of a spelling that begins inside the
+    attributes of a tag, as it stands and without the one `<hN>` tag it begins or ends
+    with (`_after_attributes`), each without the inline markup, the closing `#` run and
+    the heading id, each also as a heading is cleaned that closes a bracket the spelling
+    leaves open at its start, at its end or at both (`_closed`), and each cleaned form
+    without any `*` or backtick, and without any `*`, backtick, `<` or `>`, which one
+    end of an emphasis pair, of a code span, of a tag or of an autolink leaves in it;
+    and in the form quotes are compared in (`compared_text`), which the passage around a
+    quote is cut from; and, for a spelling past ASCII, the spelling and each of these with
+    its letters composed and with them decomposed (NFC, NFD). A form shorter than
+    MIN_TERM_CHARS is left out, as a stored spelling that short is. The spelling and each
+    form are also yielded with every character drawn as nothing written as `⟨U+XXXX⟩`
+    (`escape_invisible`), as a line of the file hook writes one before a mask reads it."""
+    for s in spellings:
+        forms = [" ".join(s.split()), compared_text(s)]
+        if not _HEADING_MARKUP.isdisjoint(s):
+            atx, tagged = _atx_line(s), _HTML_H.match(s)
+            texts = [without_closing_hashes(s)]
+            if atx:
+                texts.append(atx[1])
+            elif tagged:
+                texts.append(tagged.group(2))
+            else:
+                texts.append(_HEADING_TAG.sub("", s))
+            texts += _after_attributes(texts[0])
+            for text in dict.fromkeys(texts):
+                # A text that holds no bracket leaves none open.
+                closed = _closed(text) if "<" in text or ">" in text else ()
+                for cleaned in (_clean_title(text), *closed):
+                    unmarked = (cleaned.translate(m) for m in (_PAIR_MARKS_OUT, _MARKS_OUT))
+                    forms += [cleaned, *(" ".join(u.split()) for u in unmarked)]
+        if not s.isascii():
+            forms += [unicodedata.normalize(to, f) for to in ("NFC", "NFD") for f in (s, *forms)]
+        spelled = dict.fromkeys([s, *forms])
+        for form in dict.fromkeys(w for f in spelled for w in (f, escape_invisible(f))):
+            if form != s and len(form) >= MIN_TERM_CHARS:
+                yield form
+
+
+def _after_attributes(text: str) -> Iterator[str]:
+    """The text after the first `>` of a spelling that begins inside the attributes of a
+    tag, as it stands and without the one `<hN>` tag it begins or ends with: where the
+    text before that `>` holds `=` or a quote and no `<`."""
+    before, closes, after = text.partition(">")
+    if closes and "<" not in before and not _ATTRIBUTE_MARKS.isdisjoint(before):
+        yield after
+        yield _HEADING_TAG.sub("", after)
+
+
+def _closed(text: str) -> Iterator[str]:
+    """`text` as a heading is cleaned with a `<` before it, a `>` after it and both: the
+    forms of a spelling that holds one bracket of a tag or of an autolink, or one of each
+    tag of a pair, whose heading holds the other. Each only where the cleaner reads every
+    bracket put there, whatever other markup it cleans the text of: a bracket it leaves
+    stands where `_UNREAD` does in the text cleaned with that character in its place."""
+    for before, after in (("<", ""), ("", ">"), ("<", ">")):
+        cleaned = _clean_title(f"{before}{text}{after}")
+        kept_before = before and "<" + _clean_title(f"{_UNREAD}{text}{after}")[1:]
+        kept_after = after and _clean_title(f"{before}{text}{_UNREAD}")[:-1] + ">"
+        if cleaned not in (kept_before, kept_after):
+            yield cleaned
 
 
 async def _items(org: str, keys: Iterable[Item], counts: Counter[str]) -> dict[Item, ItemMasking]:
     """The masking of each item whose storage namespace hides a name from the caller; the
-    values they hold under those names come from one read keyed by item. When that read
-    meets its bound the values are incomplete, and the items' texts read MASKED whole."""
+    values they hold under those names come from one read keyed by item and are looked
+    for as stored (`text_terms`) and in their `_forms`. The stored spellings of an item
+    come before every form, so a stored spelling keeps its class where a form of another
+    value is the same text. When that read meets its bound the values are incomplete: no
+    spelling is built, and the items' texts read MASKED whole."""
     keys = sorted(set(keys))
     if not keys:
         return {}
-    masking = await masking_for(org, {ns for ns, _ in keys})
+    with keeping_unverified():
+        masking = await masking_for(org, {ns for ns, _ in keys})
     if masking.empty():
         return {}
     hiding = [k for k in keys if masking.names(k[0])]
@@ -435,36 +755,45 @@ async def _items(org: str, keys: Iterable[Item], counts: Counter[str]) -> dict[I
     except Exception as e:  # unread values refuse the read, never unmask it
         raise FieldClassesUnavailable() from e
     capped = len(rows) >= limit
-    pairs: dict[Item, list[tuple[str, str]]] = {}
+    stored: dict[Item, list[tuple[str, str]]] = {}
+    forms: dict[Item, list[tuple[str, str]]] = {}
     classes: dict[Item, set[str]] = {}
-    for r in rows:
+    for r in rows if not capped else ():
         cls = masking.names(r.namespace).get(r.field)
         if cls is not None:
             key = (r.namespace, r.source_uri)
             classes.setdefault(key, set()).add(cls)
-            pairs.setdefault(key, []).extend((cls, s) for s in text_terms(r.value_type, r.value))
+            spellings = text_terms(r.value_type, r.value)
+            stored.setdefault(key, []).extend((cls, s) for s in spellings)
+            forms.setdefault(key, []).extend((cls, s) for s in _forms(spellings))
     out = {}
     for k in hiding:
-        names = masking.names(k[0])
+        names, unverified = masking.names(k[0]), k[0] in masking.unverified
         if capped:
             every = frozenset(names.values())
-            out[k] = ItemMasking(names, Terms.every(every), every, counts)
+            out[k] = ItemMasking(names, Terms.every(every), every, counts, unverified)
         else:
-            terms = Terms.of(pairs.get(k, ()))
-            out[k] = ItemMasking(names, terms, frozenset(classes.get(k, ())), counts)
+            terms = Terms.of([*stored.get(k, ()), *forms.get(k, ())])
+            out[k] = ItemMasking(names, terms, frozenset(classes.get(k, ())), counts, unverified)
     return out
 
 
 async def _page(
-    org: str, answers: Sequence[tuple[Item, BaseModel]], *, also: Iterable[Item] = ()
+    org: str,
+    answers: Sequence[tuple[Item, BaseModel]],
+    *,
+    also: Iterable[Item] = (),
+    placed: Iterable[Item] = (),
 ) -> _Walk | None:
     """The masking of a page of answers, each with where its item is stored, of the items
-    the models nested in them name, and of `also`; None when nothing they serve is hidden
-    from the caller, which takes no read past the cached declarations of an org that has
-    none."""
+    the models nested in them name by address, of `also`, and of the items stored at
+    `placed` and at the places those models record (`_refs`); None when nothing they
+    serve is hidden from the caller, which takes no read past the cached declarations of
+    an org that has none."""
     keys = {key for key, _ in answers}
     refs = keys | set(also)
-    if not refs or not (await org_classes(org)).by_namespace:
+    places = set(placed)
+    if not (refs or places) or not (await org_classes(org)).by_namespace:
         return None
     # An address another answer's item is stored at names that item.
     stored: dict[Item, Item] = {}
@@ -472,9 +801,11 @@ async def _page(
         if (own := _address(m)) is not None and own not in keys:
             stored.setdefault(own, key)
     for _, m in answers:
-        _refs(m, refs)
+        _refs(m, refs, places)
     counts: Counter[str] = Counter()
-    items = await _items(org, {stored.get(k, k) for k in refs}, counts)
+    # A place a nested model records is where an item is stored: it names that item,
+    # and no copy an answer shows at the same address.
+    items = await _items(org, {stored.get(k, k) for k in refs} | places, counts)
     return _Walk(items, counts, stored) if items else None
 
 
@@ -502,20 +833,26 @@ def _record(counts: Counter[str], surface: str) -> None:
 
 
 def _moved_turns[D: (DiscussionHit, DiscussionDocument)](d: D, text: MaskedText) -> D:
-    """`d` with its turns' and low-confidence spans' offsets moved into the masked `text`
-    they point into."""
+    """`d` with the offsets of its turns, its low-confidence spans and a document's
+    program turns (`_machine_spans`) moved into the masked `text` they point into, which
+    the answer's `range` counts."""
+
+    def at(start: int, end: int) -> tuple[int, int]:
+        return text.at(start), text.at(end, end=True)
 
     def moved[S: (Turn, LowConfidenceSpan)](s: S) -> S:
-        return s.model_copy(
-            update={"char_start": text.at(s.char_start), "char_end": text.at(s.char_end, end=True)}
-        )
+        start, end = at(s.char_start, s.char_end)
+        return s.model_copy(update={"char_start": start, "char_end": end})
 
-    return d.model_copy(
+    out = d.model_copy(
         update={
             "turns": [moved(t) for t in d.turns],
             "low_confidence_spans": [moved(s) for s in d.low_confidence_spans],
         }
     )
+    if isinstance(out, DiscussionDocument):
+        out._machine_spans = tuple(at(start, end) for start, end in out._machine_spans)
+    return out
 
 
 # ------------------------------------------------------------------ search
@@ -586,23 +923,31 @@ async def mask_document(org: str, out: KnowledgeGetOutput, stored: Item) -> None
 
 async def mask_graph(org: str, out: KnowledgeGetOutput) -> None:
     """Mask the graph of an answer of several documents, whose items are masked as each is
-    read: each node by its own item, and each edge by the item of the node it is from, but
-    a derived link's `projected` by the item it was read from (`_Walk.values_of`)."""
+    read: each node by its own item, and each edge once, by the items it records
+    (`GraphEdge._masked_under`: its two ends, every other item its link found at the
+    address of either end and every item that asserts its link) joined (`_Walk.joined`),
+    but a derived link's `projected` by the item stored where it was read from
+    (`_Walk.values_of`). The values of the nodes' and the edges' items come from one
+    read."""
     graph = out.graph
     if graph is None:
         return
     walk = await _page(
         org,
         [(at, n) for n in graph.nodes if (at := _named(n)) is not None],
-        also=[at for e in graph.edges if (at := e._projected_from) is not None],
+        placed=[
+            at
+            for e in graph.edges
+            for at in (*e._masked_under, e._projected_from)
+            if at is not None
+        ],
     )
     if walk is None:
         return
-    source = {n.address: walk.item_of(n, None) for n in graph.nodes}
     out.graph = graph.model_copy(
         update={
             "nodes": [walk.value(n, None, text=False) for n in graph.nodes],
-            "edges": [walk.value(e, source.get(e.from_), text=False) for e in graph.edges],
+            "edges": [walk.value(e, None, text=False) for e in graph.edges],
         }
     )
     _record(walk.counts, "fetch")
@@ -619,7 +964,10 @@ def mask_entity(
     other name and attribute is masked by the values those hold. A catalogue's record with
     no `columns`, whose live source declares the catalogue no more, cannot tell which
     column filled each, so all of them read masked, counted under the first hidden class.
-    Its own address, key and live call name the address the caller sent, so they stay."""
+    Its own address, key and live call name the address the caller sent, so they stay.
+    With no name hidden it is left whole."""
+    if not hidden:
+        return
     unknown = columns is None and catalogue_of(entity.origin) is not None
     first = min(hidden.values())
 
@@ -755,7 +1103,8 @@ def _explained(
 
 async def mask_answers(org: str, answers: Sequence[tuple[Item, BaseModel]], surface: str) -> None:
     """Mask each answer in place under the item it serves, (storage namespace, address),
-    and each model nested in it under the item that model names."""
+    and each model nested in it under the item that model names, an edge under the items
+    it records (`_Walk.item_of`)."""
     _mask_each(await _page(org, answers), answers, surface)
 
 
@@ -771,6 +1120,23 @@ def _mask_each(walk: _Walk | None, answers: Sequence[tuple[Item, BaseModel]], su
     for key, m in answers:
         walk.apply(m, walk.at(key))
     _record(walk.counts, surface)
+
+
+async def masked_attributes(
+    org: str, links: Sequence[tuple[Sequence[Item], Mapping[str, str]]]
+) -> list[Mapping[str, str]]:
+    """Each link's attributes as an edge serves them: masked once under the maskings of
+    the items stored at its keys joined, as an edge is under the items it records
+    (`GraphEdge._masked_under`), in one values read, for a filter that matches only what
+    the reader is served. A link that hides nothing keeps its attributes. Nothing is
+    served, so nothing is counted; a masking that cannot be read raises
+    `FieldClassesUnavailable`."""
+    walk = await _page(org, [], placed=[key for keys, _ in links for key in keys])
+    if walk is None:
+        return [attributes for _, attributes in links]
+    return [
+        walk.value(dict(attributes), walk.joined(keys), text=True) for keys, attributes in links
+    ]
 
 
 async def mask_list_rows(org: str, rows: Sequence[_KnowledgeListEntry]) -> None:
@@ -848,10 +1214,20 @@ class PageMasking:
         its fields in `skip`."""
         self._walk.apply(m, self._walk.at(key), skip=skip)
 
-    def text(self, key: Item, text: str) -> str:
-        """`text` masked under the item stored at `key`."""
+    def text(self, key: Item, text: str, *, cleaned: bool = False, composed: bool = False) -> str:
+        """`text` masked under the item stored at `key`; `cleaned` for a text that spells
+        headings as they are cleaned (`Terms.mask`), `composed` for a line the file hook
+        composes, which can hold `data` blocks (`ItemMasking.composed`)."""
         item = self._walk.at(key)
-        return text if item is None else item.text(text)
+        if item is None:
+            return text
+        return item.composed(text) if composed else item.text(text, cleaned=cleaned)
+
+    def reads_whole(self, key: Item) -> bool:
+        """Whether every text of the item stored at `key` reads MASKED whole: its values
+        could not all be read (`Terms.whole`)."""
+        item = self._walk.at(key)
+        return item is not None and bool(item.terms.whole)
 
     def counts(self) -> Counter[str]:
         """What the masking replaced so far, by class (a copy): for an answer that counts
@@ -894,48 +1270,73 @@ _MASKING_READS: Final = (
 # only where each of its parties does, and the refusal does not say which one lacks it.
 _GRANT_STEP: Final = (
     "ask an admin of the namespace to add the class to the grant that lacks it: yours, that "
-    "of a bot the request runs through, or that of the audience it reads for"
+    "of a bot or trusted caller the request runs through, or that of the audience it reads for"
 )
+
+
+def _refused(unverified: bool, message: str, **extra: Any) -> LoomServerError:
+    """What a read that masks nothing answers where a class is hidden: 403
+    `field_class_not_granted` in `message`'s words, or `FieldClassesUnavailable` where
+    a role the class rests on could not be read (`Masking.unverified`): the request
+    may read the class, so the call can be sent again."""
+    if unverified:
+        return FieldClassesUnavailable()
+    return AuthInsufficientError(message, reason="field_class_not_granted", **extra)
 
 
 async def refuse_hidden(
     org: str, namespaces: Iterable[str], op: str, *, instead: str = _MASKING_READS
 ) -> None:
-    """403 `field_class_not_granted` for a read of `op` that serves the text of many items
-    of `namespaces` and masks none of it, when a field class is hidden from the request in
-    any of them; `instead` says what the caller may do. Called once the gate admitted the
-    caller to each, so it tells nothing of a namespace the caller does not read."""
-    masking = await masking_for(org, namespaces)
-    hidden = sorted((ns, cls) for ns, names in masking.hidden.items() for cls in names.values())
+    """403 `field_class_not_granted` or, where a role the class rests on could not be
+    read, 503 `field_classes_unavailable` (`_refused`), for a read of `op` that serves the
+    text of many items of `namespaces` and masks none of it, when a field class is hidden
+    from the request in any of them; `instead` says what the caller may do. A class hidden
+    with every role read decides first. Called once the gate admitted the caller to each,
+    or for a namespace an export shows its caller that declares no class (the personal
+    collection of an exported user), so it tells nothing of a namespace the caller does
+    not read."""
+    with keeping_unverified():
+        masking = await masking_for(org, namespaces)
+    hidden = sorted(
+        (ns in masking.unverified, ns, cls)
+        for ns, names in masking.hidden.items()
+        for cls in names.values()
+    )
     if hidden:
-        ns, cls = hidden[0]
-        raise AuthInsufficientError(
+        unverified, ns, cls = hidden[0]
+        raise _refused(
+            unverified,
             f"{op} does not mask field values, and namespace {quoted_name(ns)} has a field "
             f"of the class {quoted_name(cls)}, which this request does not read there; "
             f"{instead}, or {_GRANT_STEP}.",
-            reason="field_class_not_granted",
         )
 
 
 def refuse_hidden_filters(masking: Masking, filters: Iterable[FacetPredicate]) -> None:
-    """403 `field_class_not_granted` for the first field (sorted) of `filters`, the facet
-    predicates a read keeps items by, that `masking` hides in a namespace and that a
-    predicate compares values of: the items it keeps would confirm a value the caller does
-    not see. A test of whether an item holds a value is served, as a `count` of the field
-    is, and so is counting the field, as MASKED. The refusal names a field and a class the
-    caller sees in the namespace's facet rules, and a namespace it reads, so it confirms
-    no value."""
-    for field in sorted({f.field for f in filters if f.by_value}):
-        found = sorted((ns, names[field]) for ns, names in masking.hidden.items() if field in names)
-        if found:
-            ns, cls = found[0]
-            raise AuthInsufficientError(
-                f"facet field {quoted_name(field)} carries the class {quoted_name(cls)}, which "
-                f"this request does not read in namespace {quoted_name(ns)}, so it cannot be "
-                f"filtered on; drop the filter, or {_GRANT_STEP}.",
-                reason="field_class_not_granted",
-                field=field,
-            )
+    """403 `field_class_not_granted` or, where a role the class rests on could not be
+    read, 503 `field_classes_unavailable` (`_refused`), for the first field (sorted) of
+    `filters`, the facet predicates a read keeps items by, that `masking` hides in a
+    namespace and that a predicate compares values of: the items it keeps would confirm a
+    value the caller does not see. A field hidden with every role read decides first. A
+    test of whether an item holds a value is served, as a `count` of the field is, and so
+    is counting the field, as MASKED. The 403 names a field and a class the caller sees in
+    the namespace's facet rules, and a namespace it reads, so it confirms no value."""
+    compared = {f.field for f in filters if f.by_value}
+    found = sorted(
+        (ns in masking.unverified, field, ns, cls)
+        for ns, names in masking.hidden.items()
+        for field, cls in names.items()
+        if field in compared
+    )
+    if found:
+        unverified, field, ns, cls = found[0]
+        raise _refused(
+            unverified,
+            f"facet field {quoted_name(field)} carries the class {quoted_name(cls)}, which "
+            f"this request does not read in namespace {quoted_name(ns)}, so it cannot be "
+            f"filtered on; drop the filter, or {_GRANT_STEP}.",
+            field=field,
+        )
 
 
 def record_aggregate(masking: Masking, fields: Iterable[str]) -> None:
@@ -948,39 +1349,49 @@ def record_aggregate(masking: Masking, fields: Iterable[str]) -> None:
 
 
 async def refuse_classed_items(org: str, items: Iterable[Item], op: str) -> None:
-    """403 `field_class_not_granted` for a read of `op` that computes over `items`, when one
-    of them holds a value of a field class the caller does not read: a value computed
-    across items cannot be masked by the values of any one of them."""
+    """403 `field_class_not_granted` or, where a role the class rests on could not be
+    read, 503 `field_classes_unavailable` (`_refused`), for a read of `op` that computes
+    over `items`, when one of them holds a value of a field class the caller does not
+    read: a value computed across items cannot be masked by the values of any one of
+    them. A class hidden with every role read decides first."""
     found = await _items(org, items, Counter())
-    classes = sorted({c for m in found.values() for c in m.value_classes})
+    classes = sorted({(m.unverified, c) for m in found.values() for c in m.value_classes})
     if classes:
-        raise AuthInsufficientError(
-            f"{op} reads items that hold values of the field class {quoted_name(classes[0])}, "
+        unverified, cls = classes[0]
+        raise _refused(
+            unverified,
+            f"{op} reads items that hold values of the field class {quoted_name(cls)}, "
             "which this request does not read in the namespace, and cannot mask them; read "
             f"the items with knowledge.get, which masks them, or {_GRANT_STEP}.",
-            reason="field_class_not_granted",
         )
 
 
-def original_refused(item: ItemMasking) -> AuthInsufficientError:
-    """403 for an original file whose item holds a value of a class the caller does not
-    read: its bytes cannot be masked."""
-    return AuthInsufficientError(
+def original_refused(item: ItemMasking) -> LoomServerError:
+    """403 `field_class_not_granted` or, where a role the class rests on could not be
+    read, 503 `field_classes_unavailable` (`_refused`), for an original file whose item
+    holds a value of a class the caller does not read: its bytes cannot be masked."""
+    return _refused(
+        item.unverified,
         f'the original file holds values of the field class "{min(item.value_classes)}", which '
         "this request does not read in the namespace; read its text with knowledge.get, "
         f"which masks them, or {_GRANT_STEP}.",
-        reason="field_class_not_granted",
     )
 
 
 async def mask_texts(
-    org: str, rows: Sequence[tuple[Item, Sequence[str]]], surface: str, *, cut: Cut = Cut.NONE
+    org: str,
+    rows: Sequence[tuple[Item, Sequence[str]]],
+    surface: str,
+    *,
+    cut: Cut = Cut.NONE,
+    cleaned: bool = False,
 ) -> list[list[str]]:
     """Each row's texts masked under the item it names, as new lists, `cut` naming the
-    sides each was cut out of a longer text on: for an answer a process keeps unmasked
-    and masks on every serve, and for the text a model reads."""
+    sides each was cut out of a longer text on and `cleaned` that each spells headings
+    as they are cleaned (`Terms.mask`): for an answer a process keeps unmasked and masks
+    on every serve, and for the text a model reads."""
     flat = [(key, t) for key, texts in rows for t in texts]
-    masked = iter(await masked_texts(org, flat, surface, cut=cut))
+    masked = iter(await masked_texts(org, flat, surface, cut=cut, cleaned=cleaned))
     return [[next(masked).text for _ in texts] for _, texts in rows]
 
 
@@ -990,12 +1401,17 @@ async def masked_texts(
     surface: str,
     *,
     cut: Cut = Cut.NONE,
+    cleaned: bool = False,
     written: bool = False,
+    cut_from: Sequence[Sequence[CutFrom]] | None = None,
 ) -> list[MaskedText]:
     """Each text masked under the item it names, with the ranges the masking replaced, so
-    an offset into a text moves into its masked one (`MaskedText.at`); `cut` as
-    `mask_texts` takes it. `written` for texts a write that is stored answers with: a
-    masking that cannot be read masks each whole (`mask_written`)."""
+    an offset into a text moves into its masked one (`MaskedText.at`); `cut` and
+    `cleaned` as `mask_texts` takes them. `written` for texts a write that is stored
+    answers with: a masking that cannot be read masks each whole (`mask_written`).
+    `cut_from` for passages of compared text, one entry per text: each text is cut on
+    both sides, and its word edges are also read in the stored words its entry names
+    (`ItemMasking.as_cut`), whatever `cut` and `cleaned` say."""
     if not texts:
         return []
     counts: Counter[str] = Counter()
@@ -1007,7 +1423,15 @@ async def masked_texts(
         if not written:
             raise
         walk = _unread(e)
-    out = [item.masked(t, cut=cut) if (item := walk.at(key)) else MaskedText(t) for key, t in texts]
+    out = []
+    for n, (key, t) in enumerate(texts):
+        item = walk.at(key)
+        if item is None:
+            out.append(MaskedText(t))
+        elif cut_from is None:
+            out.append(item.masked(t, cut=cut, cleaned=cleaned))
+        else:
+            out.append(item.as_cut(t, cut_from[n]))
     _record(walk.counts, surface)
     return out
 
@@ -1032,7 +1456,8 @@ async def mask_live_results(found: Sequence[tuple[str, LegResult]]) -> list[LegR
     scopes = sorted(
         {(org, r.namespace) for org, r in found if r.table is not None and r.table.rows}
     )
-    maskings = await asyncio.gather(*(masking_for(org, [ns]) for org, ns in scopes))
+    with keeping_unverified():
+        maskings = await asyncio.gather(*(masking_for(org, [ns]) for org, ns in scopes))
     hidden = {(org, ns): m.names(ns) for (org, ns), m in zip(scopes, maskings, strict=True)}
     counts: Counter[str] = Counter()
     out = []

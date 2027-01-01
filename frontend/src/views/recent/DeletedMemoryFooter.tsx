@@ -2,9 +2,9 @@
 // decision the cascade deleted for good (its document was removed for privacy) offers
 // nothing; one it retired with its document offers that document's restore, which brings
 // the decision back with it, before a restore of the decision alone. A row whose text is
-// refused (its trace says so, or the server refused its restore) says that, drops the
-// document's restore, which would not bring it back either, and keeps its own Restore in
-// place, unavailable with that reason.
+// refused (the list or its trace says so, or the server refused its restore) says that,
+// drops the document's restore, which would not bring it back either, and keeps its own
+// Restore in place, unavailable with that reason.
 import { Button } from "@clickhouse/click-ui/Button";
 import { useEffect, useState } from "react";
 import {
@@ -164,13 +164,15 @@ export function DeletedMemoryFooter({
   onRestored: () => void;
 }) {
   const kind = cascadeKind(entry.source_trace);
-  // A list entry does not say whether memory.delete or memory.clear removed it, so a
-  // restore the server refused is what tells for a row whose trace does not. The refusal
-  // is held by the entry's version: the list keys a row without it, so a key written and
-  // removed again reaches this footer as another version, and is judged anew.
+  // The list marks a row whose restore would be refused (`restore_refused`). A server a
+  // release behind sends no mark, and neither does a row the list did not check: there the
+  // trace tells for a delete of one version, and a restore the server refused for any
+  // other. That refusal is held by the entry's version: the list keys a row without it, so
+  // a key written and removed again reaches this footer as another version, and is judged
+  // anew.
   const version = entry.version_text ?? String(entry.version);
   const [refusedVersion, setRefusedVersion] = useState<string | null>(null);
-  const refused = refusedVersion === version || deleteRefusedText(entry.source_trace);
+  const refused = entry.restore_refused || refusedVersion === version || deleteRefusedText(entry.source_trace);
   // The cascade leaves a decision whose text is refused deleted when its document comes
   // back, so a refused row maps to no document.
   const id = memoryId || entry.memory_id;

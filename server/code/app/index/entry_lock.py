@@ -32,11 +32,15 @@ The wrapper hands its command the lease's holder (`HOLDER_ENV`); an upload that 
 (`code.scip_ingest`'s `entry_lease_holder`) is refused once another holder has the
 entry, so a batch completes only while its pass held the lease.
 
-In Postgres mode the other code passes hold an entry's lease the same way,
-without the host's file (`pass_lease`, `fenced`): the Python, TypeScript and Go tiers
-take `code_tier:<tier>:<org>/<namespace>`, the PR history pass
-`code_pr_history:<org>/<namespace>`, and the ingest pass the lease `code.refresh` takes,
-`code_refresh:<org>/<namespace>`.
+The ingest pass holds an entry's lease the same way in both modes, without the host's
+file (`fenced`): the lease `code.refresh` takes, `code_refresh:<org>/<namespace>`. In
+Postgres mode the other code passes do too (`pass_lease`): the Python, TypeScript and Go
+tiers take `code_tier:<tier>:<org>/<namespace>`, and the PR history pass
+`code_pr_history:<org>/<namespace>`.
+
+The memory link worker's queue lease, `code_links/queue`, takes this TTL and this fence for
+its cursors (`server.memory.app.code_links.queue_lease`); an erasure waits for it, so the
+TTL also bounds how long a killed worker holds an erasure up.
 
 A tier's native pass and an uploaded batch of the tier never write the entry's compiler
 rows at once, in one process or on two hosts: each holds the lease
@@ -122,9 +126,12 @@ class EntryLockUnavailable(Exception):
 
 
 class EntryLockLost(Exception):
-    """A lease was lost while it was held, the entry's or a tier's rows lease
-    (`tier_rows`, `batch_held`), which the message names: another process may run
-    the entry, or write the tier's rows, now, so the holder writes nothing further."""
+    """A lease a holder writes under was lost while it was held: an entry's, a tier's rows
+    lease (`tier_rows`, `batch_held`) or the memory link worker's, which the message names.
+    Another process may do its work now, so the holder writes nothing further."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"lease {name} lost")
 
 
 class OrderUnread(Exception):
@@ -155,7 +162,7 @@ def check_held() -> None:
     claim = _claim.get()
     for held in (lease, claim.lease if claim is not None else None):
         if held is not None and not held.held:
-            raise EntryLockLost(f"lease {held.name} lost")
+            raise EntryLockLost(held.name)
 
 
 def _part(name: str) -> str:
@@ -276,7 +283,7 @@ async def _renewed(lease: leases.Lease) -> AsyncIterator[None]:
         async with lease.renewed():
             yield
     except leases.LeaseLost as e:
-        raise EntryLockLost(f"lease {lease.name} lost") from e
+        raise EntryLockLost(lease.name) from e
 
 
 @contextlib.asynccontextmanager

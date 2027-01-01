@@ -25,6 +25,19 @@ def kept_aliases(existing: dict[str, Any]) -> list[str]:
     return sorted(kept)
 
 
+def cleared_addresses(existing: dict[str, Any]) -> list[str]:
+    """The addresses a release takes off `existing`: its contact email. The retry of a
+    release cut off after its rewrite reads a row with no owner and no contact, whose
+    cleared addresses are in `released_aliases`; a row registered again under an owner
+    after a release keeps them too, but they were never its own."""
+    contact = str(existing.get("contact_email") or "")
+    if contact:
+        return [contact]
+    if existing.get("owner_email"):
+        return []
+    return [a for a in existing.get("released_aliases") or [] if "@" in a]
+
+
 def owner_moved(existing: dict[str, Any], owner: str) -> bool:
     """Whether writing `owner` over an account with a login (an email, or a
     password such as an agent's claim code) changes who the login signs in as."""

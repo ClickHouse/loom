@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,9 +18,21 @@ from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers
 from server.erasure.domain.scopes import names_purge, parse_namespace_list
 from server.erasure.store import census as erasure_census
+from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_memory as memory_steps
+
+
+@pytest.fixture(autouse=True)
+def no_waiting_erasure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A completing erasure reads the erasures of its scope left waiting for a reconcile:
+    this ledger holds none."""
+
+    async def none(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(erasure_ledger, "waiting", none)
 
 
 class _CH:
@@ -95,9 +109,13 @@ async def test_residue_census_counts_the_whole_list() -> None:
     # `handler_checks`), and `loom.instance_transfer_orgs` has no namespace column.
     org_wide = ("FROM loom.idempotency", "FROM loom.instance_transfer_orgs")
     scoped = [q for q, _ in ch.queries if not any(t in q for t in org_wide)]
-    # A label's items belong to the namespace of their mirror.
-    by_mirror = [q for q in scoped if "FROM loom.label_item_sets" in q]
-    assert by_mirror and all("mirror IN {ns:Array(String)}" in q for q in by_mirror)
+    # A label's items and an observed item's presenters belong to the namespace of their
+    # mirror.
+    mirrored = ("FROM loom.label_item_sets", "FROM loom.knowledge_presenter_sets")
+    by_mirror = [q for q in scoped if any(t in q for t in mirrored)]
+    assert len(by_mirror) == len(mirrored) and all(
+        "mirror IN {ns:Array(String)}" in q for q in by_mirror
+    )
     assert all("namespace IN {ns:Array(String)}" in q for q in scoped if q not in by_mirror)
     assert all(p["ns"] == ["a", "b"] for _, p in ch.queries)
 
@@ -400,6 +418,10 @@ def test_external_false_is_only_allowed_for_a_namespace_list() -> None:
     assert parse_external_flag('["a"]', default=True) is True
 
 
+async def _no_mark(*a: Any) -> None:
+    """Stands in for the write mark a namespace saga moves around its steps."""
+
+
 async def test_a_loom_only_saga_never_calls_the_external_backends(monkeypatch) -> None:
     import server.erasure.app.saga as h
 
@@ -416,6 +438,7 @@ async def test_a_loom_only_saga_never_calls_the_external_backends(monkeypatch) -
         return SimpleNamespace(step=step_name, rows_affected=0, status="completed")
 
     monkeypatch.setattr(h, "_do_step", fake_do_step)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", _no_mark)
     import server.erasure.app.backends as eb
 
     monkeypatch.setattr(eb, "all_backends", lambda: [_Backend()])
@@ -507,6 +530,7 @@ async def test_the_namespace_saga_runs_the_entity_graph_step(monkeypatch) -> Non
         return SimpleNamespace(step=step_name, rows_affected=0, status="completed")
 
     monkeypatch.setattr(h, "_do_step", fake_do_step)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", _no_mark)
     await h._saga_namespace("o", ["lme-1"], completed=set(), row={}, external=False)
     assert calls.index("entity_graph.delete") == calls.index("graph_links.delete") + 1
 
@@ -557,8 +581,9 @@ async def test_inside_a_saga_the_tag_is_deterministic_and_a_pending_mutation_is_
         assert ch.commands == []  # nothing resubmitted
         assert row is not None and row["is_done"] == 1
         assert "is_done = 0" in ch.polls[0][0] and ch.polls[0][1]["pat"] == f"%{t1}%"
-        # no pending mutation → submit as usual, with the same deterministic tag; the
-        # stamp a re-run binds is a later time and stays out of the tag
+        # no pending mutation → submit as usual, under the same deterministic tag followed
+        # by the 32 digits of the send; the stamp a re-run binds is a later time and stays
+        # out of the tag
         ch2 = _CH()
         ch2.poll_rows = [
             [],
@@ -573,7 +598,9 @@ async def test_inside_a_saga_the_tag_is_deterministic_and_a_pending_mutation_is_
             ch=ch2,
         )
         ((_, sent),) = ch2.commands
-        assert sent["erasure_mutation_tag"] == t1 and sent["now"] == "a later time"
+        sent_tag = sent["erasure_mutation_tag"]
+        assert sent_tag.startswith(t1) and re.fullmatch(r"[0-9a-f]{32}", sent_tag[len(t1) :])
+        assert sent["now"] == "a later time"
     # outside a saga: unique per call, no pending probe
     assert erasure_mutations.mutation_tag(
         "loom.memory", "DELETE", "x"
@@ -598,7 +625,8 @@ class _Mutations(_CH):
         if "SELECT DISTINCT namespace" in sql:
             return [{"namespace": n} for n in self.order]
         self.polls.append((" ".join(sql.split()), dict(params or {})))
-        if (params or {}).get("pat", "").strip("%") not in self.submitted:
+        pattern = (params or {}).get("pat", "").strip("%")
+        if not any(pattern in tag for tag in self.submitted):  # as `LIKE` matches
             return []
         done = 0 if "is_done = 0" in sql else 1
         return [{"mutation_id": "m1", "is_done": done, "parts_to_do": 0, "latest_fail_reason": ""}]
@@ -738,3 +766,84 @@ async def test_gc_run_does_not_readd_explicit_names_the_scan_fenced_off(monkeypa
     explicit = ("lme-empty", "lme-busy", "lme-owned", "keep-ab")
     rc = await hygiene._gc_run(_CH(), args, prefixes=(), explicit=explicit)
     assert rc == 0 and seen["names"] == ["lme-empty"]
+
+
+@pytest.fixture
+def repository_checks(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """An org admin erasing a list of repositories its own claim names, so the gate
+    decides each one without the admin's reach: `a-repo`'s check could not be verified,
+    `b-repo` is refused for sure."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import authz, namespace_labels, tenancy
+    from server.auth.context import set_current_auth
+    from server.auth.directory import directory
+    from server.auth.jwt import AuthInfo
+    from server.core import request_work
+    from server.operations.base import Role
+
+    async def check(gate: Any, auth: Any, namespace: str, *a: Any) -> None:
+        refused = PermissionError("refused")
+        refused.unverified = namespace == "a-repo"  # type: ignore[attr-defined]
+        raise refused
+
+    async def no_labels(org: str) -> Any:
+        return namespace_labels._state_of([])
+
+    async def no_saga(*a: Any, **k: Any) -> None:
+        raise AssertionError("a refused erasure starts no saga")
+
+    monkeypatch.setattr(handlers, "begin_erasure", no_saga)
+    monkeypatch.setattr(namespace_labels, "_load", no_labels)
+    monkeypatch.setattr(directory(), "is_restricted", AsyncMock(return_value=False))
+    monkeypatch.setattr(directory(), "is_repository", AsyncMock(return_value=True))
+    monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock())
+    monkeypatch.setattr(authz.CachedGate, "_check", check)
+    set_current_auth(
+        AuthInfo(
+            subject="root",
+            org="o",
+            namespaces=("a-repo", "b-repo"),
+            roles=(Role.ORG_ADMIN,),
+            is_service_account=False,
+        )
+    )
+    request_work.begin()
+    try:
+        yield
+    finally:
+        set_current_auth(None)
+
+
+def _list_erasure(*names: str) -> ErasureRequestInput:
+    return ErasureRequestInput(
+        org="o", scope_type="namespace_list", scope_value=json.dumps(list(names)), requester="r"
+    )
+
+
+@pytest.mark.usefixtures("repository_checks")
+async def test_a_repository_check_that_could_not_be_verified_refuses_retryably_and_marks() -> None:
+    """Fails when an org admin's erasure of a repository whose check could not be verified
+    starts a saga, answers the 404 of a name hidden for sure, or is not counted as the
+    server's: it answers a retryable 403 AUTH_INSUFFICIENT and marks the request."""
+    from server.auth import fail_closed
+    from server.core.errors import AuthInsufficientError
+
+    with pytest.raises(AuthInsufficientError) as refused:
+        await handlers.handle_erasure_request(_list_erasure("a-repo"))
+    detail = refused.value.to_detail()
+    assert (detail["code"], detail["retryable"]) == ("AUTH_INSUFFICIENT", True)
+    assert fail_closed.answered_unverified()
+
+
+@pytest.mark.usefixtures("repository_checks")
+async def test_a_name_refused_for_sure_after_an_unverified_one_refuses_unmarked() -> None:
+    """Fails when a name hidden for sure, read after one whose check could not be
+    verified, answers anything but the 404 of a hidden name, or leaves the request
+    counted as the server's: the sure refusal decides the answer."""
+    from server.auth import fail_closed
+    from server.core.errors import NamespaceNotFoundError
+
+    with pytest.raises(NamespaceNotFoundError):
+        await handlers.handle_erasure_request(_list_erasure("a-repo", "b-repo"))
+    assert not fail_closed.answered_unverified()

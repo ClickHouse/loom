@@ -7,7 +7,8 @@ user prompt, `max_tokens`, the response format and any extra keyword the
 caller passed (a temperature, a tool schema), and the org the client serves:
 one org is never served another's answer, nor learns from a fast reply that
 another asked the same, and a client built with no org calls the provider.
-After a provider call it writes the row fire-and-forget. The evidence a
+After a provider call it writes the row fire-and-forget, except in a request that
+served a per-item item, whose completions hold what only its reader may read. The evidence a
 synthesis read is inside the user prompt, so a memory that changes, arrives or
 leaves the window changes the key — staleness is impossible by construction,
 not by TTL (a question-keyed cache could serve an answer its evidence no longer
@@ -36,6 +37,7 @@ from collections.abc import Iterable, Iterator
 from contextvars import ContextVar
 from typing import Any
 
+from server.core import request_work
 from server.core.background import TaskSet
 from server.llm import customer
 from server.llm.client import LLMClient, LLMResult
@@ -53,13 +55,18 @@ _TASKS = TaskSet()
 PUT_QUERY_TAG = "llm_response_cache.put"
 
 
-# The memory keys of the window a cached call rendered ride the
+# The memory keys a cached call's prompt was written from ride the
 # row (`window_keys`) so a `user_id` erasure and `memory.redact`
-# can delete cached text by key. `ask()` publishes the synthesis pool once it
-# is final; `_synthesize` narrows it to the rows it renders (the block plus the
-# memories opened past it) for the duration of its provider call; the judge and
-# the selector run under the pool. Empty outside an ask — a row written with
-# no window has no key axis and leaves with the TTL.
+# can delete cached text by key. `ask()` publishes them once, when its window
+# is settled: the keys of the synthesis pool and of every ranked row outside it
+# (`ask.synthesis._publish_window_keys`). Every model call of the ask that
+# follows (the premise check, each synthesis, the deep pass's selector, the
+# judge) stores that list, in the ask's context or in a task started from it.
+# An ask empties the list when it starts (`ask.handler._handle_ask`), as does each MCP
+# entry (`transport._common.begin_call`), and a model call of the ask that prints memory
+# rows while it is empty skips the cache (`ask.synthesis._holds_unkeyed_text`): a row
+# written with no window lists no key: `memory.redact` finds none, and a `user_id`
+# erasure deletes every such row of the org.
 _WINDOW: ContextVar[tuple[str, ...]] = ContextVar("loom_llm_cache_window", default=())
 
 
@@ -69,7 +76,8 @@ _BYPASS: contextvars.ContextVar[bool] = contextvars.ContextVar("llm_cache_bypass
 @contextlib.contextmanager
 def bypass() -> Iterator[None]:
     """Calls inside skip the response cache (read and write): for a caller
-    that found a cached reply unusable and needs the provider's own answer."""
+    that found a cached reply unusable and needs the provider's own answer,
+    and for a call whose reply the cache must not keep."""
     token = _BYPASS.set(True)
     try:
         yield
@@ -80,16 +88,6 @@ def bypass() -> Iterator[None]:
 def set_window_keys(keys: Iterable[Any]) -> None:
     """Publish the window for every cached call that follows in this task."""
     _WINDOW.set(_dedup(keys))
-
-
-@contextlib.contextmanager
-def window_keys_scope(keys: Iterable[Any]) -> Iterator[None]:
-    """Narrow the window for one call; the enclosing value returns afterwards."""
-    token = _WINDOW.set(_dedup(keys))
-    try:
-        yield
-    finally:
-        _WINDOW.reset(token)
 
 
 def current_window_keys() -> tuple[str, ...]:
@@ -234,8 +232,11 @@ class CachedLLMClient:
         """Fire-and-forget insert; never awaited by the request. Nothing in
         here may raise into the answer: a stub result without token counts,
         a client that is not connected, a missing table all cost one
-        provider call later, not the ask."""
+        provider call later, not the ask. A request that served a per-item
+        item (`request_work.mirror_marked`) keeps no completion."""
         global errors
+        if request_work.mirror_marked():
+            return
         try:
             asyncio.get_running_loop()
             from server.core.datetimes import naive_utc_now
@@ -264,17 +265,19 @@ class CachedLLMClient:
             async def _bg() -> None:
                 global errors
                 try:
-                    from server.core.ch import set_query_tag
+                    from server.core.ch import set_query_tag, without_quota_key
 
                     set_query_tag(PUT_QUERY_TAG)  # detached: no request tag to inherit
-                    await self._client().insert(
-                        table, [row], settings={"async_insert": 1, "wait_for_async_insert": 0}
-                    )
+                    # Every caller's writes share one async-insert buffer: no quota key.
+                    with without_quota_key():
+                        await self._client().insert(
+                            table, [row], settings={"async_insert": 1, "wait_for_async_insert": 0}
+                        )
                 except Exception as e:  # noqa: BLE001 — a lost write costs one provider call later
                     errors += 1
                     log.debug("llm response cache write failed: %s", str(e)[:120])
 
-            _TASKS.spawn(_bg(), name="llm-response-cache-put", detached=True)
+            _TASKS.spawn(_bg(), name="llm-response-cache-put", keep_keys=True)
         except Exception as e:  # noqa: BLE001 — the write is optional, the answer is not
             errors += 1
             log.debug("llm response cache write skipped: %s", str(e)[:120])

@@ -25,7 +25,7 @@ import pytest
 import tests.unit.test_mentor as tm
 from server.core import ttl_cache
 from server.erasure.domain.scopes import ERASED
-from server.erasure.store.steps_memory import EVENTS_SCRUB_MUTATION
+from server.erasure.store import steps_memory as memory_steps
 from server.insights.api.models_mentor import MentorBriefInput, MentorBriefOutput
 from server.insights.app import mentor as m
 from server.insights.app import mentor_brief as handler
@@ -566,15 +566,14 @@ def test_a_brief_names_a_key_or_a_prefix_only_while_a_live_row_holds_it(
 
 
 def _scrub_user(ch: KeptCH, user: str) -> None:
-    """The user erasure's statement on the ledger's two tables, from its own constant."""
-    for table in ("loom.agent_events", "loom.agent_events_private"):
+    """The user erasure's statement on the ledger's two tables, from its own constants."""
+    params = {"org": "o", "uid": user, "p": f"user:{user}", "spellings": [user], "naming": [user]}
+    for table in memory_steps.EVENT_TABLES:
         asyncio.run(
             ch.execute(
-                f"ALTER TABLE {table} {EVENTS_SCRUB_MUTATION}, "
-                f"subject = if(subject = {{p:String}}, '{ERASED}', subject) "
-                "WHERE org = {org:String} AND (user_id = {uid:String} OR subject = {p:String}) "
-                "SETTINGS mutations_sync = 2",
-                {"org": "o", "uid": user, "p": f"user:{user}"},
+                f"ALTER TABLE {table} {memory_steps._USER_EVENTS_SCRUB} "
+                f"WHERE {memory_steps._USER_EVENTS} SETTINGS mutations_sync = 2",
+                params,
             )
         )
 

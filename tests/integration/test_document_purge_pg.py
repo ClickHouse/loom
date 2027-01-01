@@ -479,22 +479,29 @@ async def test_the_reconcile_deletes_what_is_below_each_floor_and_fences_no_head
     assert (await _held(own_pg))["heads"] == {("kept.md", 3)}
 
 
-async def test_a_floor_that_deletes_no_key_leaves_the_org_unmarked(own_pg: Any) -> None:
+async def test_a_floor_under_a_kept_head_rotates_its_sources_key(own_pg: Any) -> None:
     """`kept.md` of org-a's namespace a holds a head at version 2 and the deliveries of
     versions 1 and 2. `pg_documents.drop_purged` with the floor at its head's version
-    deletes the delivery of version 1 and no head, so the head keeps the source's key and
-    org-a is not marked owed a retirement of its wrap. Fails when the delete marks the org
-    whether or not it deleted a key, which has the retirement worker wrap every live key
-    of the org again for nothing."""
-    from server.knowledge.domain.sealed_documents import name_key_id
-    from server.knowledge.store import pg_documents
+    deletes the delivery of version 1 and no head, and rotates the source's key under the
+    same id: the delivery of version 2 opens under the new key, and org-a is marked owed the
+    retirement that deletes the old key's wrap. Fails when the delete keeps the key, which
+    opens the restored rows of the version it deleted for as long as the source lives."""
+    from server.core import content_keys
+    from server.knowledge.domain.sealed_documents import name_key_id, source_key_ref
+    from server.knowledge.store import document_text, pg_documents
 
+    ref = source_key_ref(*_HERE, "kept.md")
     await _commit([_text("kept.md", 1, "k")], {})
     await _commit([_text("kept.md", 2, "k")], {"kept.md": 1})
+    old = await content_keys.stored_keys(own_pg, [ref])
     assert await _owed(own_pg) == {"org-a": False}
 
     assert await pg_documents.drop_purged(*_HERE, [("kept.md", 2)]) == 0
-    assert await _owed(own_pg) == {"org-a": False}
+    assert await _owed(own_pg) == {"org-a": True}
+    new = await content_keys.stored_keys(own_pg, [ref])
+    assert new[ref] != old[ref]
+    got = await document_text.text_at(*_HERE, {"kept.md": (2, True)}, columns=("content",))
+    assert got == {"kept.md": {"content": "The text of kept.md at version 2."}}
     assert await _held(own_pg) == {
         "heads": {("kept.md", 2)},
         "deliveries": {("kept.md", 2)},

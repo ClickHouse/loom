@@ -9,9 +9,10 @@ meant for clients that want typed access, but Claude Code hands it to the
 model too.
 
 `lean(payload)` strips the diagnostic keys at every depth and drops empty
-values (None, "", [], {}), leaving hits, their content, counts, paging,
-abstain flags and confidence; a memory's `said_by` and `stage` stay only on an
-undecided one. A document hit leaves out each evidence value that says no more than its
+values (None, "", [], {}), outside the values a live source returned
+(`_source_values`), leaving hits, their content, counts, paging, abstain flags
+and confidence; a memory's `said_by` and `stage` stay only on an undecided one.
+A document hit leaves out each evidence value that says no more than its
 documented default (`lean_evidence`), and each value of its `discussion` at its default
 and a title the hit carries (`lean_discussion`); a decision hit, each value of its
 confirmation and its `quote` at its default and what its quote says again
@@ -30,22 +31,27 @@ from typing import Any, get_args
 
 from pydantic import BaseModel
 
+from server.code.api.models_grep import CodeGrepOutput
+from server.code.api.models_search import CodeSearchOutput
+from server.code.api.models_symbol import CodeCallersOutput
 from server.core import request_work
-from server.core.ifc import DEFAULT_LABEL, UNTRUSTED_CLASSES
+from server.core.fresh import FreshState
+from server.core.ifc import DEFAULT_LABEL
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
 from server.core.nesting import MAX_NESTING, nests_past
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import Coverage, current_budget, with_clamp
 from server.knowledge.api.models_discussion import DiscussionHit, Turn
 from server.knowledge.app.hit_evidence import is_default_next
 from server.knowledge.domain import mark_notes
 from server.memory.api.models_loom_search import TRACKER_ITEM_LISTS, DecisionQuoteHit
 from server.memory.domain import prompt_fence
 from server.memory.domain.lineage import citation_prefix
+from server.memory.domain.provenance import names_copied
 from server.memory.domain.review_state import Confirmation
 from server.observability.assistant_call import assistant_call
 from server.observability.degradations import on_response
-from server.observability.invocation import SDK_CALLER
+from server.observability.invocation import SDK_CALLER, declared
 
 # Ranking and accounting detail the model never acts on. `explanation` is
 # the per-hit provenance note the text block already folds into `why`.
@@ -113,6 +119,7 @@ KEEP_EMPTY: frozenset[str] = frozenset(
     {
         "results",
         "definitions",
+        "declarations",
         "candidates",
         "hits",
         "matches",
@@ -138,6 +145,63 @@ def _drops_stage(payload: dict[str, Any]) -> bool:
     return "said_by" in payload and payload.get("stage") != "undecided"
 
 
+# The values of a result set a call read from a live source (`LiveCallResult`): its rows,
+# and a table's columns that every row shares.
+_RESULT_VALUES = frozenset({"rows", "constants"})
+
+
+def _is_result_set(payload: dict[str, Any]) -> bool:
+    """Whether `payload` holds a result set as a `live.query` call writes it, in any of
+    its formats: `columns` names each column with its type. Its rows and constants are
+    the source's values, under the source's column names."""
+    columns = payload.get("columns")
+    return (
+        isinstance(columns, list)
+        and bool(columns)
+        and all(
+            isinstance(pair, list | tuple) and len(pair) == 2 and isinstance(pair[0], str)
+            for pair in columns
+        )
+    )
+
+
+# The rows of an entity's live read (`server.core.fresh.Fresh`): one object a row, keyed by
+# the source's column names.
+_LIVE_READ_VALUES = frozenset({"rows"})
+_LIVE_READ_STATES = frozenset(get_args(FreshState))
+
+
+def _is_live_read(payload: dict[str, Any]) -> bool:
+    """Whether `payload` holds an entity's live read as `Fresh` writes it: the time it
+    was read, one of the read's states, and one object a row. A map that only has those
+    keys (one keyed by its writer's names) holds other values under them."""
+    state, rows = payload.get("state"), payload.get("rows")
+    return (
+        isinstance(payload.get("read_at"), str | datetime)
+        and isinstance(state, str)
+        and state in _LIVE_READ_STATES
+        and isinstance(rows, list)
+        and all(isinstance(row, dict) for row in rows)
+    )
+
+
+def _source_values(payload: dict[str, Any]) -> frozenset[str]:
+    """The keys of `payload` whose values a live source returned: the rows and constants
+    of a result set (`_is_result_set`), and the rows of an entity's live read
+    (`_is_live_read`)."""
+    if _is_result_set(payload):
+        return _RESULT_VALUES
+    if _is_live_read(payload):
+        return _LIVE_READ_VALUES
+    return frozenset()
+
+
+def _rows_of_constants(payload: dict[str, Any], key: str, value: Any) -> bool:
+    """Whether `value` is the empty `rows` of a result set that holds constants: a table
+    cut to no row. Its `rows` is what says the constants are a table's, so it stays."""
+    return key == "rows" and value == [] and bool(payload.get("constants"))
+
+
 def _has_memory_address(row: dict[str, Any]) -> bool:
     """A projected memory.get can omit the ID. A miss or unchanged read has no writer."""
     if row.get("unchanged"):
@@ -152,7 +216,12 @@ def _has_memory_address(row: dict[str, Any]) -> bool:
 def lean(payload: Any, *, top: bool = False) -> Any:
     """The trimmed copy of `payload`: diagnostic keys removed at every depth, a
     KEEP_WHEN_SET flag kept only when true, empty values dropped (except the KEEP_EMPTY
-    collections), order kept.
+    collections), order kept. What a live source returned (`_source_values`: the rows
+    and constants of a result set, the rows of an entity's live read) is not trimmed,
+    and the copy holds the payload's own object there: a column the source names as a
+    diagnostic key is the source's, and a table's row is read by the columns that
+    `constants` does not hold, so a constant left out would shift every cell after it.
+    A result set's empty `rows` stays beside its constants (`_rows_of_constants`).
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
     "broken". A non-empty `degraded` is kept at the top only: a section's copy
@@ -160,6 +229,7 @@ def lean(payload: Any, *, top: bool = False) -> Any:
     if isinstance(payload, dict):
         out: dict[str, Any] = {}
         drop_stage = _drops_stage(payload)
+        whole = _source_values(payload)
         for k, v in payload.items():
             if (
                 k in DIAGNOSTIC_KEYS
@@ -171,8 +241,13 @@ def lean(payload: Any, *, top: bool = False) -> Any:
             if k == "agent" and v == "" and _has_memory_address(payload):
                 out[k] = v
                 continue
-            lv = lean(v)
-            if _empty(lv) and k not in KEEP_EMPTY and not (top and isinstance(v, list)):
+            lv = v if k in whole else lean(v)
+            if (
+                _empty(lv)
+                and k not in KEEP_EMPTY
+                and not (top and isinstance(v, list))
+                and not (k in whole and _rows_of_constants(payload, k, v))
+            ):
                 continue
             out[k] = lv
         return out
@@ -217,7 +292,9 @@ def tool_text(output_model: Any, leaned: Any) -> str:
     itself, as `structuredContent` carries it, except what renders as nothing or breaks a
     line (`json_literal`)."""
     fenced, count = prompt_fence.fence_untrusted(leaned, prompt_fence.new_nonce())
-    text = json_literal(fenced, default=str)
+    compact = output_model is CodeSearchOutput or output_model is CodeCallersOutput
+    separators = (",", ":") if compact else None
+    text = json_literal(fenced, default=str, separators=separators)
     name = coverage_field(output_model)
     block = leaned.get(name) if name and isinstance(leaned, dict) else None
     summary = block.get("summary") if isinstance(block, dict) else None
@@ -263,6 +340,21 @@ def _explained(arguments: dict[str, Any] | None) -> bool:
     assistant toolset, whose answers cite the identities, versions and attestations the
     trimmed shape drops."""
     return assistant_call() or bool(arguments and arguments.get("explain"))
+
+
+def structured_grep(
+    payload: dict[str, Any], answer: Any, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    """An SDK can use the name of a structured reader but pass only text to its model."""
+    if (
+        _explained(arguments)
+        or declared("caller_type") == SDK_CALLER
+        or not isinstance(answer, CodeGrepOutput)
+    ):
+        return payload
+    from server.transport.code_lean import grep_definition_lines
+
+    return grep_definition_lines(payload, answer)
 
 
 def search_reply_is_places(arguments: dict[str, Any] | None) -> bool:
@@ -425,8 +517,10 @@ def mcp_op_result(
     hint: tuple[str, str] | None,
     *,
     toolset: str | None = None,
+    schema_profile: str | None = None,
     trim: bool = True,
     reads_by_address: bool = True,
+    public_import: tuple[str, str] | None = None,
 ) -> Any:
     """The structured result an MCP `tools/call` returns for a registry op: the lean
     shape, a knowledge.search hit trimmed by `lean_document_hit` (`reads_by_address`
@@ -462,6 +556,12 @@ def mcp_op_result(
         drop_evidence_defaults(out)  # the lean copy's, as for a hit
     if op_name == "context.pack":
         out = lean_pack(out)
+    if op_name == "memory.get" and isinstance(out, dict) and out.get("found") is False:
+        from server.transport.mcp_tools import recall_connection
+
+        # End the case lookup at its supplied scope, even when another user holds the key.
+        if recall_connection(toolset) and "next" in out:
+            out = {k: v for k, v in out.items() if k != "next"}
     if op_name == "memory.for_file" and isinstance(out, dict):
         out = {k: v for k, v in out.items() if k not in _FOR_FILE_NOT_IN_MCP}
     if op_name == "namespace.list_mine":
@@ -474,13 +574,13 @@ def mcp_op_result(
 
         followups: frozenset[str] = frozenset()
         if op_name == "code.grep" and (arguments or {}).get("include_body") is False:
-            # Both are code tools, which the listing of code tools alone keeps:
-            # the toolset decides, whatever the URL's profile.
             candidates = {"loom_code_read", "loom_code_edit_context"}
-            followups = frozenset(candidates.intersection(listed_tool_names(toolset)))
+            followups = frozenset(
+                candidates.intersection(listed_tool_names(toolset, schema_profile))
+            )
         elif op_name == "code.search":
-            followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset))
-        out = lean_code(op_name, out, arguments, followups=followups)
+            followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset, schema_profile))
+        out = lean_code(op_name, out, arguments, followups=followups, public_import=public_import)
     # The request's fallbacks at the top, after the lean pass dropped the sections'
     # copies (`lean`).
     out = on_response(_with_ignored_args(op_name, out, arguments))
@@ -498,34 +598,59 @@ WORKLIST_KIND_TEXT: frozenset[str] = frozenset(
 )
 
 
-def other_kinds_as_counts(answer: dict[str, Any]) -> dict[str, Any]:
-    """A worklist answer that lists rows, with each kind it lists no row of as its counts:
-    that kind's entry leaves out its text (`WORKLIST_KIND_TEXT`) and each count that is null,
-    and keeps `kind`, `total`, `truncated`, `capped` and each of `groups_total`,
-    `open_conflicts` and `paused_reason` that is set. A kind's text is about 500 characters,
-    and for every kind together it takes the room the listed rows need under the tool
-    result bound. The entry of a kind the answer lists rows of is whole, and so is an
-    answer that lists no rows."""
+def _kind_counts(kind: dict[str, Any]) -> dict[str, Any]:
+    """A worklist kind's entry as its counts: `kind`, `total`, `truncated`, `capped` and
+    each of `groups_total`, `open_conflicts`, `open_total` and `paused_reason` that is
+    set, without the kind's text (`WORKLIST_KIND_TEXT`) and each count that is null."""
+    return {k: v for k, v in kind.items() if v is not None and k not in WORKLIST_KIND_TEXT}
+
+
+def lean_worklist_kinds(answer: dict[str, Any]) -> dict[str, Any]:
+    """A worklist answer with its kinds as an assistant connection carries them. An answer
+    that lists rows carries each kind it lists no row of as its counts (`_kind_counts`). A
+    kind's text is about 400 characters, and for every kind together it takes the room the
+    listed rows need under the tool result bound. The entry of a kind the answer lists
+    rows of is whole. An answer that lists no rows keeps the text of every kind and leaves
+    out each count that is null: a count is set under one or two kinds, and the nulls of
+    every kind together are about 3,000 characters of the bound."""
     listed = {row.get("kind") for key in ("items", "entries") for row in answer.get(key) or []}
-    if not listed:
-        return answer
-    kinds = [
-        kind
-        if kind.get("kind") in listed
-        else {k: v for k, v in kind.items() if k not in WORKLIST_KIND_TEXT and v is not None}
-        for kind in answer.get("kinds") or []
-    ]
+    held = answer.get("kinds") or []
+    if listed:
+        kinds = [k if k.get("kind") in listed else _kind_counts(k) for k in held]
+    else:
+        kinds = [{name: v for name, v in k.items() if v is not None} for k in held]
     return {**answer, "kinds": kinds}
 
 
-def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
+def _kinds_within(
+    answer: dict[str, Any], fits: Callable[[dict[str, Any]], bool]
+) -> list[dict[str, Any]]:
+    """The kinds of a worklist answer that lists no rows, cut until the answer fits
+    (`fits`): a kind at a time is carried as its counts (`_kind_counts`), the kinds with
+    nothing waiting from the last, then the others from the last. Nothing waits under a
+    `total` of 0 that no scan cap cut (`capped`). A kind's text says why its rows wait and
+    who settles them, which a reader needs of the kinds that wait before the others, and
+    the text of every kind together grows with the catalogue, where the bound does not."""
+    kinds = list(answer.get("kinds") or [])
+    waits = [bool(k.get("total") or k.get("capped")) for k in kinds]
+    for at in sorted(range(len(kinds)), key=lambda i: (waits[i], -i)):
+        if fits({**answer, "kinds": kinds}):
+            break
+        kinds[at] = _kind_counts(kinds[at])
+    return kinds
+
+
+def fit_worklist(
+    answer: dict[str, Any], bound: int, fits: Callable[[dict[str, Any]], bool]
+) -> dict[str, Any]:
     """A worklist answer an assistant connection returns, cut toward `bound` characters as
     `Tools._request` measures a result: its listed rows dropped from the end until it fits
     or none is left, and the kind of a dropped row marked truncated, so every kind's total
     still says how many wait. `limit` bounds the rows, not a row's own fields: an upstream
     change, or the open drafts of a stale section's document. A cut is noted as the span of
     the rows the reply carries, which the fit narrows and the ledger row counts
-    (`request_work.note_reply_carried`)."""
+    (`request_work.note_reply_carried`). An answer with no row left carries kinds as their
+    counts until `fits` says it fits (`_kinds_within`)."""
     rows_key = "entries" if answer.get("entries") else "items"
     rows = list(answer.get(rows_key) or [])
     held = len(rows)
@@ -539,20 +664,38 @@ def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
         ]
     if len(rows) < held:
         request_work.note_reply_carried("namespace.worklist", {rows_key: (0, len(rows), held)})
+    if not rows:
+        out["kinds"] = _kinds_within(out, fits)
     return out
 
 
-def fit_for_assistant(op_name: str, answer: Any) -> Any:
+def fit_for_assistant(op_name: str, answer: Any, sent_size: Callable[[Any], int]) -> Any:
     """`answer` as the connection returns it: on an assistant connection a
-    `namespace.worklist` answer with the kinds it lists no row of as counts
-    (`other_kinds_as_counts`), then cut to `assistant_max_tool_result_chars`
-    (`fit_worklist`); any other as given. A served answer and its idempotent replay both
-    pass through it."""
+    `namespace.worklist` answer with the kinds it lists no row of as counts, or with no
+    null count where it lists no rows (`lean_worklist_kinds`), then cut to
+    `assistant_max_tool_result_chars`, by its rows and, with none left, by its kinds' text
+    (`fit_worklist`); any other as given. With no row left the kinds' text is cut to the
+    request's reply budget too, as the reply fit measures a reply (`sent_size`, with the
+    clamp the fit names): the built-in assistant sends each call with a budget under the
+    bound, and the reply fit cuts an answer left over it in its `kinds`, to a page of them,
+    where one reply can carry every kind's total. It still cuts an answer that is over the
+    budget with every kind as its counts, and pages `kinds` in that shape."""
     if op_name != "namespace.worklist" or not assistant_call() or not isinstance(answer, dict):
         return answer
     from server.settings import settings
 
-    return fit_worklist(other_kinds_as_counts(answer), settings.assistant_max_tool_result_chars)
+    bound = settings.assistant_max_tool_result_chars
+    budget = current_budget()
+
+    def fits(out: dict[str, Any]) -> bool:
+        if len(json.dumps(out, ensure_ascii=False)) > bound:
+            return False
+        if budget.chars is None:
+            return True
+        sent = out if budget.clamped_from is None else with_clamp(out, budget)
+        return sent_size(sent) <= budget.chars
+
+    return fit_worklist(lean_worklist_kinds(answer), bound, fits)
 
 
 # What a duplicate check tells the model. About half of an untrimmed
@@ -601,11 +744,12 @@ def lean_dupcheck(payload: Any) -> Any:
 # `memory_type`, dates that say WHEN the fact holds, and the key and excerpt
 # (the answer).
 SEARCH_HIT_DROP: frozenset[str] = frozenset({"similarity", "status", "source_class", "version"})
-# The values of those a hit keeps: the class `fence_structured` fences a copied hit by, and
+# Whether a hit keeps its value of one of those: the class `fence_structured` fences a
+# copied hit by, one this build does not know included (`provenance.names_copied`), and
 # the status of a replaced fact, which stands when its successor could not be read.
-SEARCH_HIT_SAID: Mapping[str, frozenset[str]] = {
-    "source_class": UNTRUSTED_CLASSES,
-    "status": frozenset({"superseded"}),
+SEARCH_HIT_SAID: Mapping[str, Callable[[Any], bool]] = {
+    "source_class": names_copied,
+    "status": lambda status: status == "superseded",
 }
 # What a memory hit of a search at another time keeps beside the rest: the version
 # served, when it was recorded, what happened to the key since, how its similarity was
@@ -645,9 +789,8 @@ def _explained_search(payload: dict[str, Any], why: Callable[[dict[str, Any]], s
 # / `"unit"` keep the tags, `"none"` drops the chunk text too. The chunk text
 # itself stays whole by default: a 300-char window lost the answer in 30% of
 # relevant hits, and the best window policy saved less than the follow-up
-# knowledge.get it forced would cost. `_meta` repeats the hit's label, which the tool
-# result's own `_meta` carries outside the model's text (`result_labels`).
-KNOWLEDGE_HIT_DROP: tuple[str, ...] = ("score", "source", "_meta")
+# knowledge.get it forced would cost.
+KNOWLEDGE_HIT_DROP: tuple[str, ...] = ("score", "source")
 
 # The evidence values of a document hit that say no more than their documented default
 # (docs/reference/read-envelope.md#evidence-fields): a passage a search found, from a
@@ -881,8 +1024,10 @@ def lean_knowledge_hits(
     reads_by_address: bool = True,
 ) -> None:
     """Trim loom_search's knowledge hits in place. A hit is trimmed by `lean_document_hit`
-    unless the call is `explained` (`reads_by_address` false keeps its default `next`),
-    and keeps its namespace unless that is `home_ns` and the hit keeps a `next`. A label
+    (`reads_by_address` false keeps its default `next`), its `_meta` among what it leaves
+    out; an `explained` call's hit leaves out its `_meta` but none of its evidence or label
+    fields, and the tool result's `_meta` carries its label (`result_labels`). A hit
+    keeps its namespace unless that is `home_ns` and the hit keeps a `next`. A label
     every hit carries is stated once on the section (`factor_label`)."""
     if not isinstance(section, dict):
         return
@@ -890,7 +1035,9 @@ def lean_knowledge_hits(
     for h in section.get("results") or []:
         if not isinstance(h, dict):
             continue
-        if not explained:
+        if explained:
+            h.pop("_meta", None)
+        else:
             lean_document_hit(h, reads_by_address=reads_by_address)
         for k in KNOWLEDGE_HIT_DROP:
             h.pop(k, None)
@@ -1024,7 +1171,8 @@ def lean_search_result(
         if not isinstance(h, dict):
             continue
         for k in SEARCH_HIT_DROP:
-            if h.get(k) not in SEARCH_HIT_SAID.get(k, ()):
+            said = SEARCH_HIT_SAID.get(k)
+            if said is None or not said(h.get(k)):
                 h.pop(k, None)
         if not explain:
             lean_decision(h)

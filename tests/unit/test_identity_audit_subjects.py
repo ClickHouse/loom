@@ -37,6 +37,7 @@ from server.identity.api.models_org_issuers import (
     OrgIssuersOutput,
     OrgIssuersSetInput,
 )
+from server.identity.api.models_org_owner import OrgOwnerSet
 from server.identity.api.models_org_retention import OrgRetentionOutput
 from server.identity.api.models_org_scim import (
     OrgScimIssueOutput,
@@ -50,13 +51,13 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetInput,
     OrgSsoSetOutput,
 )
+from server.identity.api.models_person import PersonRemoveOutput
 from server.identity.app import attribution_settings, namespace, org_sso, person_aliases
 from server.knowledge.app.attribution_optout import Planned
 from server.live.api.models_sources import LiveSourceRemoveOutput
 from server.observability import audit
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.settings import settings
-from server.transport import post_rows
 from tests.unit.ch_fake import RecordingCH
 
 ISSUER = "https://tokens.acme.example/users"
@@ -84,13 +85,22 @@ OUTCOME = {"changed", "created", "deleted", "removed", "revoked"}
 # The audited ops of the `org` and `person` groups whose row records no outcome: their
 # answer holds no field named in `OUTCOME`. An op leaves the list when its row records one.
 NO_OUTCOME = {
+    # The three `org.*_ontology` rows say whether the call stored anything as `written`,
+    # beside the term before and after it or an apply's counts.
+    "org.apply_ontology",
     "org.create",
     "org.delete",
     # Its `verified_at` tells no first claim from a repeat: the router moves the time on each.
     "org.domain.verify",
+    "org.register_ontology",
     "org.scim.issue",
+    "org.set_embedding_endpoint",
+    "org.set_inherited_ontology",
     "org.set_model_calls",
+    "org.set_public_grants",
     "org.update",
+    # Its answer counts what each step ended, all zero on a repeat: no field says it changed.
+    "person.remove",
 }
 
 
@@ -105,7 +115,7 @@ def _subject(name: str, sent: Sent, answer: Any) -> dict[str, Any]:
     assert op.audit
     asked = sent if isinstance(sent, BaseModel) else op.input_model(**sent)
     body = answer.model_dump(mode="json") if isinstance(answer, BaseModel) else answer
-    subject = post_rows._audit_subject(op, asked, body)
+    subject = audit.op_subject(op, asked, body)
     stored: dict[str, Any] = json.loads(json.dumps(subject, sort_keys=True))
     return stored
 
@@ -264,6 +274,7 @@ _NOTHING = _REMOVED | {"removed": False, "operations": 0, "cards_retired": 0, "c
 _ALIAS = {"org": "acme", "person": PERSON, "address": ADDRESS}
 _ORG_ADMIN = {"org": "acme", "subject": ACCOUNT}
 _DAYS = {"org": "acme", "retention_days": 30}
+_OWNER = {"org": "acme", "owner_email": ADDRESS}
 # A key URL with a credential in its userinfo and in its query, and what the row names of it.
 KEYED_JWKS = f"https://reader:{SECRET}@keys.acme.example/jwks.json?subscription-key={SECRET}"
 _KEYED_ROW = {"jwks_url": _cut("https://keys.acme.example/jwks.json")}
@@ -443,6 +454,28 @@ CASES = [
         id="no alias to remove",
     ),
     pytest.param(
+        "person.remove",
+        {"org": "acme", "subject": "Sam@Acme.example", "erase_rows": True},
+        PersonRemoveOutput(
+            org="acme",
+            subject=ACCOUNT,
+            org_admin_revoked=True,
+            subjects=[ACCOUNT, "sam@acme.example"],
+            sessions=2,
+            tokens=1,
+            grants_revoked=3,
+            released=[ACCOUNT],
+            erased_namespaces=[ACCOUNT],
+            shared_owned=["team-docs"],
+            erasure_ids=["e-own", "e-rows"],
+        ),
+        {"org": "acme", "subject": ACCOUNT, "erase_rows": True, "dry_run": False}
+        | {"org_admin_revoked": True, "sessions": 2, "tokens": 1, "grants_revoked": 3}
+        | {"released": [ACCOUNT]}
+        | {"erasure_ids": ["e-own", "e-rows"]},
+        id="a person removed, named as the org stores them",
+    ),
+    pytest.param(
         "live.source.remove",
         _SOURCE | {"apply": True},
         _removal(**_REMOVED),
@@ -581,6 +614,20 @@ CASES = [
         _designation(),
         _designation_row(True, None, changed=False),
         id="a clear where no source was designated",
+    ),
+    pytest.param(
+        "org.owner.set",
+        _OWNER,
+        OrgOwnerSet(org="acme", owner_email=ADDRESS, changed=True),
+        {"org": "acme", "changed": True},
+        id="an org's owner address changed",
+    ),
+    pytest.param(
+        "org.owner.set",
+        _OWNER,
+        OrgOwnerSet(org="acme", owner_email=ADDRESS, changed=False),
+        {"org": "acme", "changed": False},
+        id="an org's owner address set to the one it held",
     ),
 ]
 

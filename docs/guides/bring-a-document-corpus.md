@@ -232,9 +232,9 @@ The copy is then read only by the readers its list admits, while `checked_at` is
 the source's `permission_lag_bound_s`. A group admits nobody (`groups_not_expanded`)
 unless the source is assigned with `identity_stream` and its worker reads users and
 groups ([identity stream](../architecture/access-lists.md#identity-stream)), so
-otherwise name each reader by email or domain. A put without `access` on a mirrored source answers `access_missing` and stores
-nothing, and a put with it on any other source is refused with 422
-([access lists on worker uploads](../architecture/access-lists.md)).
+otherwise name each reader by email or domain. A put without `access` on a mirrored
+source answers `access_missing` and stores nothing, and a put with it on any other source
+is refused with 422 ([access lists on worker uploads](../architecture/access-lists.md)).
 
 **List what Loom holds.** `knowledge.source.worker.stored` answers a page of the
 source's copies, each one's `document_id`, `revision`, `content_sha256`, whether it
@@ -245,8 +245,9 @@ revision Loom does not hold or whose copy is not searchable, and on a mirrored s
 also one whose `access_checked_at` is older than half the claim's
 `permission_lag_bound_s`: a list older than the bound admits nobody, so an unchanged
 document is put again with its list read anew. Without `document_ids` it pages every
-copy (send each answer's `next` back as `after` until it is empty), which a full turn
-does once to find the copies its listing no longer named.
+copy (send each answer's `next` back as `after` until it is empty, as a page may hold
+no item), which a full turn does once to find the copies its listing no longer named. An
+email thread written in parts is one item, its first part's.
 Skipping what Loom holds saves calls: `put` and `commit` share one bucket per namespace,
 40 calls refilled at one every two seconds by default.
 
@@ -479,8 +480,8 @@ word and an exact text, whole or not.
 
 On `assistant`, `loom_search` reads only the connection's default namespace
 ([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). On every toolset
-but `assistant`, an agent reaches the other fields through `loom_op`, which takes the
-operation and its arguments:
+except `assistant` and `recall`, an agent can pass other fields through `loom_op`
+with the operation and its arguments.
 
 ```json
 {
@@ -497,7 +498,8 @@ operation and its arguments:
 }
 ```
 
-**Counts by tag and month.** `insights.query` answers a count in SQL over the tables
+**Counts by tag and month.** This example requires `LOOM_CH_ANALYSIS_ENABLED=true`.
+`insights.query` counts rows in the tables
 `insights.catalog` lists, held to the token's org and namespace
 ([the analysis op](../architecture/assistant.md#the-analysis-op)). Its `documents` table
 has one row for each live document, with `tags` and `dated_at`:
@@ -536,7 +538,7 @@ out of the script's next batch: a reload touches only the addresses a batch name
 
 **A held retirement.** A listing that comes back short, as after a filter changed at
 the source, would retire every copy it no longer names. Loom holds that retirement when
-it is more than a tenth of a source of 20 copies or more: every copy is still served,
+it is more than a tenth of a source of 20 documents or more: every copy is still served,
 and `loom knowledge source list` prints the count on standard error, with the command
 that accepts the loss:
 

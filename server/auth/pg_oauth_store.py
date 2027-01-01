@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import mode_steps, pg
+from server.core import mode_steps, org_registry, pg
 from server.core.errors import ValidationError
 
 log = logging.getLogger(__name__)
@@ -37,7 +37,19 @@ _GRANT_COLUMNS = (
     "verified_email",
     "connection_id",
     "connection_issuer",
+    "consent_id",
 )
+# A sign-in session's refresh grants. Not `refresh`, the type a build without sign-in
+# sessions keeps its refresh tokens under: that build would find these and take a spent one
+# as live.
+SESSION_REFRESH = "session_refresh"
+# A public client's, which reads as the person under the consent it names. Not
+# `session_refresh`: a build that knows only sign-in sessions reads that type alone, so it
+# answers these invalid_grant instead of minting the person's own token from one.
+PUBLIC_DELEGATION_REFRESH = "public_delegation_refresh"
+REFRESH_TYPES = (SESSION_REFRESH, PUBLIC_DELEGATION_REFRESH)
+# The same as an SQL list, spelled out for the planner, on either store.
+REFRESH_TYPES_SQL = ", ".join(f"'{t}'" for t in REFRESH_TYPES)
 # Every column the copy writes.
 _COPY_COLUMNS = (
     "org",
@@ -57,6 +69,7 @@ _COPY_COLUMNS = (
     "verified_email",
     "connection_id",
     "connection_issuer",
+    "consent_id",
 )
 # A client used by a sign-in is kept this long after its registration, as ClickHouse's TTL
 # keeps every row.
@@ -106,30 +119,33 @@ async def mark_client_used(client_id: str) -> None:
 
 
 async def save_refresh_grant(rid: str, row: dict[str, Any]) -> None:
-    """Write the grant of the refresh token whose hash is `rid` in place: a new token's, or
-    one put back with the identity provider token it rotated, which replaces it."""
+    """Write the grant of the refresh token whose hash is `rid` in place, under the row's
+    `record_type`: a new token's, or one put back with the identity provider token it
+    rotated, which replaces it."""
     values = [row[c] for c in _GRANT_COLUMNS]
     _refuse_unstorable([row["org"], rid, values], "sign-in session")
     sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in _GRANT_COLUMNS)
     await pg.execute_in_transaction(
         "INSERT INTO loom.oauth_state (org, record_type, id, "
-        f"{', '.join(_GRANT_COLUMNS)}) VALUES ($1, 'session_refresh', $2, "
-        f"{', '.join(f'${i}' for i in range(3, len(_GRANT_COLUMNS) + 3))}) "
+        f"{', '.join(_GRANT_COLUMNS)}) VALUES ($1, $2, $3, "
+        f"{', '.join(f'${i}' for i in range(4, len(_GRANT_COLUMNS) + 4))}) "
         f"ON CONFLICT (org, record_type, id) DO UPDATE SET {sets}, "
         "created_at = clock_timestamp()",
         row["org"],
+        row["record_type"],
         rid,
         *values,
     )
 
 
 async def refresh_grant(rid: str) -> dict[str, Any] | None:
-    """The grant of the refresh token whose hash is `rid`, in whichever org it is."""
+    """The grant of the refresh token whose hash is `rid`, of either record type, in
+    whichever org it is."""
     if pg.unstorable(rid):
         return None
     row = await pg.fetchrow(
-        f"SELECT org, {', '.join(_GRANT_COLUMNS)} FROM loom.oauth_state "
-        f"WHERE record_type = 'session_refresh' AND id = $1 LIMIT 1",
+        f"SELECT org, record_type, {', '.join(_GRANT_COLUMNS)} FROM loom.oauth_state "
+        f"WHERE record_type IN ({REFRESH_TYPES_SQL}) AND id = $1 LIMIT 1",
         rid,
     )
     return None if row is None else dict(row)
@@ -154,8 +170,8 @@ async def owe_revocation(family: str, reason: str, until: int) -> None:
 
 
 async def session_families(subject: str, *, org: str = "") -> dict[str, int]:
-    """Each session of `subject` in `org` ('' for any org) that holds an unexpired refresh
-    token, and when its newest grant was written (epoch seconds)."""
+    """Each sign-in session of `subject` in `org` ('' for any org) that holds an unexpired
+    refresh token, and when its newest grant was written (epoch seconds)."""
     if pg.unstorable(subject) or pg.unstorable(org):
         return {}
     in_org = " AND org = $2" if org else ""
@@ -176,7 +192,7 @@ async def live_sessions(after: str | None, limit: int) -> list[dict[str, Any]]:
     (`loom cell scim`'s sessions)."""
     rows = await pg.fetch(
         "SELECT id, org, subject, verified_email, family, generation, created_at "
-        f"FROM loom.oauth_state WHERE record_type = 'session_refresh' AND id > $1 "
+        f"FROM loom.oauth_state WHERE record_type IN ({REFRESH_TYPES_SQL}) AND id > $1 "
         f"AND expires_at > {NOW_S} ORDER BY id LIMIT $2",
         after or "",
         int(limit),
@@ -190,7 +206,7 @@ async def live_sessions(after: str | None, limit: int) -> list[dict[str, Any]]:
 def _copied(r: dict[str, Any]) -> dict[str, Any]:
     """A ClickHouse row as the copy stores it: a client or an owed revocation under org ''."""
     out = {name: r.get(name) for name in _COPY_COLUMNS}
-    if r["record_type"] != "session_refresh":
+    if r["record_type"] not in REFRESH_TYPES:
         out["org"] = ""
     return out
 
@@ -260,7 +276,8 @@ async def sealed_grants(after: tuple[int, str], limit: int) -> list[dict[str, An
 # Rows past their expiry: refresh grants, owed revocations and clients no sign-in used.
 _EXPIRED = (
     f"expires_at <> 0 AND expires_at < {NOW_S} "
-    "AND expires_at >= coalesce(extract(epoch FROM $1::timestamptz)::bigint, 0)"
+    "AND expires_at >= coalesce(extract(epoch FROM $1::timestamptz)::bigint, 0) "
+    f"AND {org_registry.pg_unfenced_sql('oauth_state.org')}"
 )
 # Clients a sign-in used, 90 days after their registration.
 _OLD_CLIENTS = (

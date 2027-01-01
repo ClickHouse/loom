@@ -1,8 +1,8 @@
 """`loom sources held` over a scripted server: every page of the list followed by its
 cursor, as lines or one JSON array; an unconfirmed release or purge describes the item,
 asks at a terminal and sends `confirm` on a yes, and elsewhere prints the command that
-confirms and exits 1; with `--json` a refusal prints its detail for a script; the parser
-refuses `--release` with `--purge`."""
+confirms and exits 1; with `--json` a refusal prints its detail for a script, never a
+consent link; the parser refuses `--release` with `--purge`."""
 
 from __future__ import annotations
 
@@ -192,6 +192,25 @@ def test_with_json_a_refusal_prints_its_code_and_detail(
     code, out, err = _run(capsys, "--release", ID, "--confirm", ID, "--json")
     assert code == 1 and json.loads(out) == detail
     assert "VALIDATION_FAILED: Purged." in err
+
+
+def test_with_json_a_consent_refusal_prints_its_detail_without_the_link(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--json` writes the consent link, which goes to the person the call acts
+    for alone, to standard output, which logs and CI keep."""
+    link = "https://loom.example/consent/abc"
+    detail = {
+        "code": "AUTH_INVALID",
+        "message": "Consent needed.",
+        "reason": "delegation_required",
+        "consent_link": link,
+    }
+    wired(ScriptedServer(knowledge_source_held=[(401, {"detail": detail})]))
+    code, out, err = _run(capsys, "--release", ID, "--confirm", ID, "--json")
+    assert code == 1
+    assert json.loads(out) == {k: v for k, v in detail.items() if k != "consent_link"}
+    assert link not in out + err
 
 
 @pytest.mark.parametrize(

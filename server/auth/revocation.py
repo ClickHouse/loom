@@ -357,23 +357,29 @@ def in_org_parts(key: str) -> tuple[str, str]:
 
 
 def _fold(key: str) -> str:
-    """`key` with its subject lower-cased, as `revoked_outright_any_case` matches it: a
-    revocation in one org keeps its org as spelt, since org names are case-sensitive."""
+    """`key` with its subject lowered apart from its prefix, as a check lowers the bare
+    subject (`str.lower()` lowers a capital sigma that ends a word to `ς`, so lowering
+    SCIM's key of `Σ-team` whole would give `ς`); a revocation in one org keeps its org as
+    spelt, since org names are case-sensitive."""
     if key.startswith(IN_ORG_PREFIX):
         org, subject = in_org_parts(key)
         return in_org_key(org, subject.lower())
+    for prefix in (SCIM_PREFIX, ORG_SCIM_PREFIX):
+        if key.startswith(prefix):
+            return prefix + key.removeprefix(prefix).lower()
     return key.lower()
 
 
+def keeps_own_key(subject: str) -> bool:
+    """Whether a revocation of `subject` keeps its own key in any org: an `sa:` name is
+    unique in the deployment and an end user's key names its org."""
+    return subject.startswith(SERVICE_ACCOUNT) or bool(org_of_end_user_revocation(subject))
+
+
 def subject_key(org: str, subject: str) -> str:
-    """The key a revocation of `subject` in `org` is stored under. An `sa:` name is unique
-    in the deployment and an end user's key names its org, so both keep their own key, as
-    does a revocation for every org ('' or `*`)."""
-    if (
-        org in _EVERY_ORG
-        or subject.startswith(SERVICE_ACCOUNT)
-        or org_of_end_user_revocation(subject)
-    ):
+    """The key a revocation of `subject` in `org` is stored under: its own for a subject
+    that `keeps_own_key` and for a revocation for every org ('' or `*`)."""
+    if org in _EVERY_ORG or keeps_own_key(subject):
         return subject
     return in_org_key(org, subject)
 
@@ -447,8 +453,9 @@ def revoked_in(subject: str, org: str, *, issued_at: int | None) -> bool:
 
 async def revoked_outright(jti: str) -> bool:
     """`is_revoked` read from loom.revoked_tokens itself, for a check that
-    cannot wait for this process's copy to catch up with another's write."""
-    from server.core.ch import decision_reads, get_client, own_write_reads
+    cannot wait for this process's copy to catch up with another's write. Private work
+    inside a request under ClickHouse-only (see `_next_version`)."""
+    from server.core.ch import decision_reads, get_client, own_write_reads, uncounted_in_request
 
     if is_revoked(jti):
         return True
@@ -457,7 +464,7 @@ async def revoked_outright(jti: str) -> bool:
 
         return await pg_revocation.revoked_outright([jti, SCIM_PREFIX + jti], jti)
     # Written a moment ago, maybe through another replica; a short read admits a revoked token.
-    with own_write_reads(), decision_reads():
+    with own_write_reads(), decision_reads(), uncounted_in_request():
         row = await get_client().query_one(
             """
             SELECT 1 FROM loom.revoked_tokens FINAL
@@ -860,11 +867,19 @@ async def record_cutoff(
         return written, False
 
 
+# Under ClickHouse-only `loom.revoked_tokens` sorts by `jti` alone, so a read of the rows at
+# some keys takes in the rest of their granules: every org's revocations and tokens. Inside a
+# request those reads are private work (`ch.uncounted_in_request`): `_next_version`, `stored`,
+# `revoked_outright` and `_read_revocations`. The writes stay counted. Under Postgres each is
+# one statement whatever other orgs hold, so it stays counted.
+
+
 async def _next_version(jti: str) -> int:
-    from server.core.ch import get_client
+    from server.core.ch import get_client, uncounted_in_request
     from server.core.versions import next_version
 
-    return await next_version(get_client(), "loom.revoked_tokens", {"jti": jti})
+    with uncounted_in_request():
+        return await next_version(get_client(), "loom.revoked_tokens", {"jti": jti})
 
 
 def never_lapses(row: dict[str, Any]) -> bool:
@@ -879,14 +894,15 @@ def never_lapses(row: dict[str, Any]) -> bool:
 async def stored(key: str) -> dict[str, Any] | None:
     """The unexpired revocation row of `key` (a subject's own, its key in one org
     `subject_key` gives, or one prefixed `CUTOFF_PREFIX` or `SCIM_PREFIX`), read as of
-    every write that landed."""
-    from server.core.ch import get_client, own_write_reads
+    every write that landed. Private work inside a request under ClickHouse-only (see
+    `_next_version`)."""
+    from server.core.ch import get_client, own_write_reads, uncounted_in_request
 
     if pg.enabled():
         from server.auth import pg_revocation
 
         return await pg_revocation.stored(key)
-    with own_write_reads():
+    with own_write_reads(), uncounted_in_request():
         row = await get_client().query_one(
             """
             SELECT jti, revoked_at, expires_at, reason, revoked_by, issued_before, version
@@ -1046,8 +1062,9 @@ def _subject_of(key: str) -> str:
 async def _read_revocations(keys: list[str], anywhere: Sequence[str] = ()) -> list[dict[str, Any]]:
     """The unexpired revocation rows for `keys`, and those of the revocations of the
     subjects `anywhere` in every org, read as of every write that landed, on whichever
-    replica the read reaches (Postgres's primary under the Postgres authority)."""
-    from server.core.ch import decision_reads, get_client, own_write_reads
+    replica the read reaches (Postgres's primary under the Postgres authority). Private
+    work inside a request under ClickHouse-only (see `_next_version`)."""
+    from server.core.ch import decision_reads, get_client, own_write_reads, uncounted_in_request
 
     if pg.enabled():
         from server.auth import pg_revocation
@@ -1067,7 +1084,7 @@ async def _read_revocations(keys: list[str], anywhere: Sequence[str] = ()) -> li
             "in_org_cutoff": CUTOFF_PREFIX + IN_ORG_PREFIX,
             "anywhere": list(anywhere),
         }
-    with own_write_reads(), decision_reads():
+    with own_write_reads(), decision_reads(), uncounted_in_request():
         return await get_client().query_all(
             f"""
             SELECT jti, issued_before, revoked_by, revoked_at, expires_at
@@ -1122,8 +1139,8 @@ _NAMED_BOT_PARAMS = {
 # The bot a row's revoker is, over `revoked_by`: the bot of an `sa:` subject as `_NAMED_BOT`
 # reads one, else ''. The subject is stored bare by a token that ends itself (a bot's or an
 # agent's own, `/oauth/revoke`), after `admin:` by the platform-admin routes and after
-# `process:` or `human:` by an op (`trust.actor_for`). Such a row follows the org of the
-# revoker's registry row too, whatever its key names. `_revoker_bot` reads it in Python.
+# `process:` or `human:` by an op (`principals.actor_for`). Such a row follows the org of
+# the revoker's registry row too, whatever its key names. `_revoker_bot` reads it in Python.
 _REVOKER_BOT = "extract(lower(revoked_by), {by_re:String})"
 _REVOKER_PREFIXES = ("admin:", "process:", "human:")
 _REVOKER_BOT_PARAMS = {"by_re": f"^(?:{'|'.join(_REVOKER_PREFIXES)})?sa:([^:]+)"}

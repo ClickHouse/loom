@@ -4,8 +4,10 @@ every command, flag, operation, field and SDK method the page names exists, and 
 worklist sample is what `loom worklist` prints. Every page under `docs/features/`,
 `docs/guides/`, `docs/operations/` and `docs/architecture/` is read for its commands,
 flags, operations and fields too, and a feature page names the commands of the view or
-the operations it describes. Each check reads a page and returns its faults, so the last
-case can hand it a wrong line."""
+the operations it describes. The namespaces page's worklist section introduces every
+kind, names the kinds in the server's order in its sentence on their order, and names the
+kinds listed to a writer and to an admin. Each check reads a page and returns its faults,
+so the last case can hand it a wrong line."""
 
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ from tests.unit.cli_commands import command_words, console_faults, page_text
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs/guides/without-the-dashboard.md"
+NAMESPACES = ROOT / "docs/features/namespaces-and-sharing.md"
 SIDEBAR = ROOT / "frontend/src/layout/Sidebar.tsx"
 TREE = json.loads((ROOT / "tests/unit/snapshots/cli_tree.json").read_text(encoding="utf-8"))
 HEADING = "## Dashboard view → command and SDK call"
@@ -144,6 +147,63 @@ _KIND_HEAD = re.compile(
     r"(\w+): (at least )?(\d+) waiting"
     r"(?: (?:on (?:at least )?(\d+) (?:changed upstreams?|decisions?)|in (\d+) conflicts?))?"
     r", settled by .*"
+)
+
+# The kinds a page gives in the worklist's order, between the sentence's colon and the
+# reason for the order, in the page's text with each run of whitespace read as one space.
+_KIND_ORDER = re.compile(
+    r"The order of kinds is fixed and every answer keeps it: (.*?), so what is served"
+)
+# The words that sentence has for each kind.
+_KIND_WORDS = {
+    "conflict": "conflicts",
+    "definition_dispute": "disputed definitions",
+    "user_contradicted": "memories contradicted by users",
+    "misleading_memory": "misleading memories",
+    "evidence_changed": "changed evidence",
+    "upstream_changed": "changed upstreams",
+    "entity_suggestion": "entity suggestions",
+    "stale_section": "stale document sections",
+    "stale_term": "possibly stale terms",
+    "skill_evidence_changed": "published skills whose cited evidence changed",
+    "report": "reports",
+    "answer_report": "answer reports",
+    "stale_verification": "stale verifications",
+    "review": "reviews",
+    "discussion_decision": "decisions that wait for review",
+    "decision_owner_inactive": "decisions whose owner left",
+    "decision_orphaned": "orphaned decisions",
+    "decision_owner_unadmitted": "decisions whose owner lost access",
+    "proposal": "proposals",
+    "link_suggestion": "kinds and links Loom suggested",
+    "change_request": "changes agents ask for",
+    "duplicate": "duplicates",
+    "learning": "learnings",
+    "curator_draft": "drafted answers",
+    "live_operation": "proposed live operations",
+    "skill_draft": "skill drafts",
+    "document_draft": "document drafts",
+    "suite_draft": "suite drafts",
+    "extractor_audit_due": "extractor audits",
+    "channel_pending_notice": "channels waiting for their notice",
+    "channel_proposed": "channels a propose item offered",
+    "observed_waiting": "observed sources where people wait",
+    "accountable_person_needed": "bindings that need an accountable person",
+    "acknowledgement_due": "sources due an acknowledgement",
+    "declaration_due": "sources due a declaration",
+    "question": "questions",
+    "correction": "corrections",
+    "labelled_output": "labelled outputs",
+    "publication_requested": "publication requests",
+    "publication_declined": "declined publications",
+    "label_item_gone": "memories whose items left",
+    "kept_person_inactive": "memories kept for people who left",
+    "names_replaced": "memories that name something of a replaced decision",
+}
+# The kinds a page names as listed to a writer and to an admin, read the same way.
+_KIND_LISTING = re.compile(
+    r"Every kind above is listed to every viewer, except (.*?), which are listed to a "
+    r"writer, and (.*?), which are listed to an admin\."
 )
 
 # The command families with no dashboard view, each with the reason.
@@ -369,11 +429,68 @@ def sdk_faults(page: Path) -> list[str]:
     return faults
 
 
+def _unwrapped(text: str) -> str:
+    """`text` with each run of whitespace read as one space, so a sentence reads the same
+    however its page wraps it."""
+    return " ".join(text.split())
+
+
 def _worklist_sample(page: Path) -> str:
     """What the page's sample of `loom worklist` printed: the lines from its command to
     the next one, or to the end of its block."""
     printed = section(page, WORKLIST).split(f"\n{WORKLIST_COMMAND}\n", 1)[1]
     return re.split(r"\n(?:\$ |```)", printed, maxsplit=1)[0]
+
+
+def kind_order_faults(page: Path) -> list[str]:
+    """How the page's sentence on the order of worklist kinds differs from the kinds the
+    server declares: it holds one item a kind, in the kinds' order, each in the words
+    `_KIND_WORDS` has for the kind. A sentence with another count of items is one fault,
+    and so is the first item that is not its kind's words. A kind `_KIND_WORDS` has no
+    words for is a fault of that table, whatever the page says."""
+    if wordless := [kind.kind for kind in KINDS if kind.kind not in _KIND_WORDS]:
+        return [
+            f"`_KIND_WORDS` in {Path(__file__).name} has no words for {wordless}: add a row "
+            "for each, with the words the page's sentence on the order of kinds has for it"
+        ]
+    listed = _KIND_ORDER.search(_unwrapped(page.read_text(encoding="utf-8")))
+    if not listed:
+        return ["the page has no sentence on the order of kinds"]
+    items = re.split(r", (?:then )?", listed[1])
+    if len(items) != len(KINDS):
+        return [f"the order sentence holds {len(items)} items for {len(KINDS)} kinds: {items}"]
+    for at, (item, kind) in enumerate(zip(items, KINDS, strict=True), 1):
+        if item != _KIND_WORDS[kind.kind]:
+            return [f"item {at} of the order sentence is {item!r}, and kind {at} is {kind.kind}"]
+    return []
+
+
+def kind_intro_faults(page: Path) -> list[str]:
+    """The kinds the page's worklist section does not name before its sentence on their
+    order, where it says what each kind lists. A section with no such sentence is a fault:
+    a kind it names anywhere would read as introduced."""
+    worklist = _unwrapped(section(page, "### The worklist"))
+    intro, found, _ = worklist.partition("The order of kinds is fixed")
+    if not found:
+        return ["the worklist section has no sentence on the order of kinds"]
+    named = set(code_spans(intro))
+    missing = [kind.kind for kind in KINDS if kind.kind not in named]
+    return [f"the worklist section introduces no {missing}"] if missing else []
+
+
+def kind_listing_faults(page: Path) -> list[str]:
+    """How the page's sentence on who each kind is listed to differs from the kinds'
+    `listing_role`: it names the kinds listed to a writer and those listed to an admin,
+    and a kind it names for neither is listed to every viewer."""
+    found = _KIND_LISTING.search(_unwrapped(page.read_text(encoding="utf-8")))
+    if not found:
+        return ["the page has no sentence on who each kind is listed to"]
+    faults: list[str] = []
+    for role, named in (("writer", found[1]), ("admin", found[2])):
+        declared = {kind.kind for kind in KINDS if kind.listing_role == role}
+        if differ := sorted(declared ^ set(code_spans(named))):
+            faults.append(f"the kinds the page lists to a {role} differ in {differ}")
+    return faults
 
 
 def worklist_faults(page: Path) -> list[str]:
@@ -491,6 +608,18 @@ def test_the_worklist_sample_reads_as_the_command_prints_it() -> None:
     assert not worklist_faults(GUIDE)
 
 
+def test_the_namespaces_page_orders_the_kinds_as_the_worklist_does() -> None:
+    assert not kind_order_faults(NAMESPACES)
+
+
+def test_the_namespaces_page_introduces_every_worklist_kind() -> None:
+    assert not kind_intro_faults(NAMESPACES)
+
+
+def test_the_namespaces_page_names_the_role_each_kind_is_listed_to() -> None:
+    assert not kind_listing_faults(NAMESPACES)
+
+
 @pytest.mark.parametrize(("page", "commands"), VIEW_COMMANDS.items(), ids=VIEW_COMMANDS)
 def test_each_feature_page_names_the_commands_of_its_view(
     page: str, commands: tuple[str, ...]
@@ -574,6 +703,64 @@ def _idle_kinds_miscounted() -> str:
     )
 
 
+def _kind_order(items: list[str]) -> str:
+    """A sentence on the order of kinds that holds `items`, wrapped as a page wraps it."""
+    listed = ",\n".join(items[:-1]) + f", then {items[-1]}"
+    return (
+        "The order of kinds is fixed and\nevery answer keeps it: "
+        f"{listed}, so what\nis served wrong comes first.\n"
+    )
+
+
+def _kind_order_one_short() -> str:
+    """A sentence on the order of kinds with one item fewer than the kinds."""
+    return _kind_order([_KIND_WORDS[kind.kind] for kind in KINDS[:-1]])
+
+
+def _kind_order_two_swapped() -> str:
+    """A sentence on the order of kinds that holds every kind's words, the first two in
+    each other's place."""
+    first, second, *rest = (_KIND_WORDS[kind.kind] for kind in KINDS)
+    return _kind_order([second, first, *rest])
+
+
+def _kind_intro_one_short() -> str:
+    """A worklist section that names every kind but the last before its sentence on
+    their order, wrapped as a page wraps it, and the last kind after it."""
+    named = ", ".join(f"`{kind.kind}`" for kind in KINDS[:-1])
+    return (
+        f"\n### The worklist\n\nThe kinds are {named}. The order of kinds is\nfixed. "
+        f"The `{KINDS[-1].kind}` kind is the last.\n"
+    )
+
+
+def _kind_intro_with_no_order_sentence() -> str:
+    """A worklist section that names every kind and has no sentence on their order."""
+    named = ", ".join(f"`{kind.kind}`" for kind in KINDS)
+    return f"\n### The worklist\n\nThe kinds are {named}.\n"
+
+
+def _kind_intro_of_every_kind() -> str:
+    """A worklist section that names every kind before its sentence on their order,
+    wrapped as a page wraps it."""
+    named = ", ".join(f"`{kind.kind}`" for kind in KINDS)
+    return f"\n### The worklist\n\nThe kinds are {named}. The order of kinds is\nfixed.\n"
+
+
+def _kind_listing_one_short() -> str:
+    """The sentence on who each kind is listed to, with one of the kinds listed to an
+    admin left out."""
+    writer, admin = (
+        ", ".join(f"`{kind.kind}`" for kind in KINDS if kind.listing_role == role)
+        for role in ("writer", "admin")
+    )
+    return (
+        "Every kind above is listed to every viewer, except\n"
+        f"{writer}, which are listed to a writer, and\n"
+        f"{admin.split(', ', 1)[1]}, which are listed to\nan admin.\n"
+    )
+
+
 def test_a_kind_with_no_header_is_read_as_none_waiting(tmp_path: Path) -> None:
     page = tmp_path / "page.md"
     page.write_text(_worklist_sample_of(KINDS, idle=KINDS[-1].kind), encoding="utf-8")
@@ -593,6 +780,32 @@ def test_the_counts_beside_a_kinds_total_are_read_back(tmp_path: Path) -> None:
     assert "\nnames_replaced: 3 waiting on 1 decision, settled by " in printed
     assert "\nconflict: 3 waiting in 2 conflicts, settled by " in printed
     assert not worklist_faults(page)
+
+
+def test_an_order_sentence_wrapped_across_a_line_ends_the_introduction(tmp_path: Path) -> None:
+    """Fails when the worklist section is read as its page wraps it: the sentence on the
+    order of kinds, split by a line break, is not found, and the section reads as one
+    with no such sentence."""
+    page = tmp_path / "page.md"
+    page.write_text(_kind_intro_of_every_kind(), encoding="utf-8")
+    assert "The order of kinds is\nfixed" in page.read_text(encoding="utf-8")
+    assert not kind_intro_faults(page)
+
+
+def test_a_kind_with_no_words_is_a_fault_of_the_table_of_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a kind `_KIND_WORDS` has no row for is reported as a wrong item of the
+    page's sentence, which holds the kind's words: the fault names the table and the kind."""
+    page = tmp_path / "page.md"
+    page.write_text(_kind_order([_KIND_WORDS[kind.kind] for kind in KINDS]), encoding="utf-8")
+    assert not kind_order_faults(page)
+    last = KINDS[-1].kind
+    monkeypatch.delitem(_KIND_WORDS, last)
+    assert kind_order_faults(page) == [
+        f"`_KIND_WORDS` in test_without_dashboard_guide.py has no words for ['{last}']: add a "
+        "row for each, with the words the page's sentence on the order of kinds has for it"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -623,6 +836,11 @@ def test_the_counts_beside_a_kinds_total_are_read_back(tmp_path: Path) -> None:
         (worklist_faults, lambda: _worklist_sample_of(KINDS[:-1])),
         (worklist_faults, lambda: _worklist_sample_of(KINDS, {KINDS[0].kind: "It waits."})),
         (worklist_faults, _idle_kinds_miscounted),
+        (kind_order_faults, _kind_order_one_short),
+        (kind_order_faults, _kind_order_two_swapped),
+        (kind_intro_faults, _kind_intro_one_short),
+        (kind_intro_faults, _kind_intro_with_no_order_sentence),
+        (kind_listing_faults, _kind_listing_one_short),
         (functools.partial(view_command_faults, commands=("loom suites",)), "`loom suite list`"),
     ],
 )

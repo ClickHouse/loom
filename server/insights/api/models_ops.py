@@ -224,8 +224,9 @@ class OpsCapabilitiesOutput(BaseModel):
     # list (a worker's put on a mirrored source); `pending` before, or when that is unread.
     access_lists: Literal["pending", "enforced"] = "pending"
     # Additive: whether this deployment takes new mirrored sources
-    # (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`); false refuses a new mirrored assignment
-    # or a switch to one. None (absent: an older build): unknown.
+    # (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` on and mirror readiness green); false
+    # refuses a new mirrored assignment or a switch to one. None (absent: an older build):
+    # unknown.
     mirrored_sources: bool | None = None
     # Additive: whether every replica enforces bot flags; `pending` while one does not,
     # and no input sets a flag before then.
@@ -266,6 +267,10 @@ class OpsIncidentsInput(ReplyResume):
     org: str = ""
 
 
+# How bad an incident is: `OpsIncident.severity`.
+IncidentSeverity = Literal["warn", "error"]
+
+
 class OpsIncident(BaseModel):
     # `readiness` (a check this server must pass to take traffic, such as `clickhouse`,
     # also listed when this server's own `SELECT 1` fails),
@@ -278,26 +283,41 @@ class OpsIncident(BaseModel):
     # deletion bound, `card_probe_failing`, one whose card's examples last found
     # nothing or rely on a field its last complete listing lacked, or `requalify_failed`,
     # a worker source whose qualification run no longer proves a word an earlier run
-    # proved; listed to a caller that reads the org whole), or `admission` (this server's
+    # proved; listed to a caller that reads the org whole), `admission` (this server's
     # rate limiter failed, so calls were refused, or admitted unmetered under
-    # `ratelimit_on_error`).
+    # `ratelimit_on_error`), `vector_method_threshold` (a vector scope past its method's
+    # report share) or `vector_method_not_helping` (a vector scope whose graph is not
+    # helping its searches, its threshold clear), each of the last two listed to a caller
+    # that reads the org whole.
     kind: Literal[
-        "readiness", "provider", "worker", "requests", "quota", "source_contract", "admission"
+        "readiness",
+        "provider",
+        "worker",
+        "requests",
+        "quota",
+        "source_contract",
+        "admission",
+        "vector_method_threshold",
+        "vector_method_not_helping",
     ]
     # Which one: the readiness check, the provider, the worker, the SLO class (`code`,
     # `search`, `read`, `write`, `admin`), the limit's unit (`memories`, `documents`,
-    # `code_repos`), `<namespace>/<source>`, or the limiter's gate (`early`, `namespace`,
-    # `route`, `route_org`, `session_end`, `initialize`, `hint`).
+    # `code_repos`), `<namespace>/<source>`, the limiter's gate (`early`, `namespace`,
+    # `route`, `route_org`, `session_end`, `initialize`, `hint`), or a vector scope's
+    # `<namespace>/<class>/<scope>`.
     subject: str
     # `error` when calls fail or answer without the part that failed, the org is at its
-    # limit, or calls were admitted unmetered; `warn` when answers are thinner or staler
-    # than normal, the org nears its limit, or the limiter's errors refused calls.
-    severity: Literal["warn", "error"]
+    # limit, calls were admitted unmetered, or a vector scope is past its method's
+    # threshold; `warn` when answers are thinner or staler than normal, the org nears its
+    # limit, the limiter's errors refused calls, or a vector scope nears its threshold or
+    # its graph is not helping.
+    severity: IncidentSeverity
     # What is failing, in one line: the readiness check's reason, the provider's error
     # kind, the worker's streak and its last error's kind, the class's failed and total
-    # calls, the share of the limit the org holds, the source's reason and its bound, or
-    # the limiter's admitted and refused calls with its error's kind; never a provider's
-    # or a worker's error text, nor the org's count.
+    # calls, the share of the limit the org holds, the source's reason and its bound, the
+    # limiter's admitted and refused calls with its error's kind, or what a vector scope's
+    # share is a share of with the methods recommended; never a provider's or a worker's
+    # error text, nor the org's count.
     detail: str
     # Seconds since the failure was last seen; null when its source keeps no time.
     age_s: float | None = None
@@ -356,12 +376,29 @@ class OpsHeldCatalogue(BaseModel):
     status: Literal["catalogue_held"] = "catalogue_held"
 
 
+class OpsHeldPartition(BaseModel):
+    """A partition of a worker's source whose absent documents are over its share: they
+    are kept until a full listing names them again or the loss is accepted."""
+
+    # The namespace the source's documents live in.
+    namespace: str
+    # The source's name, as `knowledge.source.list` lists it.
+    name: str
+    # The partition's name, as the worker put its documents; '' for the pooled documents.
+    partition: str
+    # The partition's documents its last full listing no longer named, and the documents
+    # it held, an email thread once.
+    absent: int
+    copies: int
+
+
 class OpsIncidentSources(BaseModel):
     """The org's own document sources that need its attention.
 
-    Those whose last sync turn failed, and its Slack sources with a followed channel that
-    waits too long for its notice. Those every reader of their namespace sees, never a
-    mirrored one, in the namespaces and the collections the caller reads. A source's
+    Those whose last sync turn failed, its Slack sources with a followed channel that
+    waits too long for its notice, and the partitions of its worker sources whose absent
+    documents are held. Those every reader of their namespace sees, never a mirrored one,
+    in the namespaces and the collections the caller reads. A source's
     failure is its own (its `sync.status` in `knowledge.source.list`), so it never makes
     `status` `degraded` by itself: a revoked credential is its org's to fix, not a Loom
     outage. A channel waiting for its notice is its org's work too, and so is an entity
@@ -385,6 +422,13 @@ class OpsIncidentSources(BaseModel):
     catalogues_held: int = 0
     # At most 5 of them, the longest held first.
     catalogues_held_sample: list[OpsHeldCatalogue] = Field(default_factory=list)
+    # Partitions of sources assigned to a worker subject whose absent documents are over
+    # their share and are kept (`sync.held_partitions` in `knowledge.source.list`); 0
+    # unless `read` is `read`. A person who may remove the source accepts the loss with
+    # `knowledge.source.sync_now` and `accept_absent`.
+    partitions_held: int = 0
+    # At most 5 of them, the latest turn first.
+    partitions_held_sample: list[OpsHeldPartition] = Field(default_factory=list)
     # Whether they were read, as for `requests`: `read`; `not_permitted` when the call
     # names no single org or the caller does not read the org whole; `unread` when they,
     # the restricted set, a restricted namespace's grant, the repository registry or the
@@ -424,8 +468,8 @@ class OpsIncidentsOutput(BaseModel):
     client polls it, through `loom_op` over MCP, to tell a Loom outage from an empty
     answer. Nothing here names another org."""
 
-    # `degraded` when an incident is listed, else `ok`; `sources`, failing or waiting for a
-    # notice, are no incident.
+    # `degraded` when an incident is listed, else `ok`; `sources`, failing, waiting for a
+    # notice or holding a partition, are no incident.
     status: Literal["ok", "degraded"]
     # Errors first, at most 20.
     incidents: list[OpsIncident] = Field(default_factory=list)
@@ -438,10 +482,11 @@ class OpsIncidentsOutput(BaseModel):
     # restricted namespace's grant or the repository registry could not be read, or a
     # platform admin's tenancy check refused.
     requests: OrgRead
-    # The org's document sources whose last sync failed and its Slack sources with a
-    # channel waiting too long for its notice, for its admins to settle; by default none,
-    # unread (`{failing: 0, sample: [], notice_waiting: 0, notice_waiting_sample: [],
-    # read: "unread"}`).
+    # The org's document sources whose last sync failed, its Slack sources with a channel
+    # waiting too long for its notice and the partitions of its worker sources whose
+    # absent documents are held, for its admins to settle; by default none, unread
+    # (`{failing: 0, sample: [], notice_waiting: 0, notice_waiting_sample: [],
+    # partitions_held: 0, partitions_held_sample: [], read: "unread"}`).
     sources: OpsIncidentSources = Field(default_factory=OpsIncidentSources)
     # The org's request objectives when `requests` is `read` on a ClickHouse-only
     # deployment: `server_faults` once the org has calls in the last 6 hours, then `latency`

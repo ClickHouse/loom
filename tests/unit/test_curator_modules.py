@@ -1,5 +1,9 @@
-"""The curator writes review candidates and correction records, and changes no fact.
-Its modules reach the write path of facts only to ask what a write would do: they name
+"""The curator writes review candidates and correction records, and changes no fact but
+where a namespace's administrators set a maintenance rule: the module of that rule
+(`curator_maintenance.py`) expires a memory, rejects a proposal, pins a verified memory
+and unpins an automatic pin it rotates out, and names the functions of `MAINTENANCE` alone.
+
+The other modules reach the write path of facts only to ask what a write would do: they name
 no handler of an operation but those of two reports, and define those of the two
 operations they serve, `curator.status` and `curator.opinions_request`. Of the
 functions a handler named `<function>_op` hands its call to they name only
@@ -24,7 +28,7 @@ import inspect
 import re
 from collections.abc import Iterable
 from pathlib import Path
-from types import SimpleNamespace
+from types import FunctionType, ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -50,11 +54,22 @@ ALLOWED = "handle_memory_set"
 # imports `ALLOWED` from it under that name, nothing else of it, and never the module.
 WRITE_MODULE = "server.memory.app.write"
 _WRITE_MODULE_TEXT = re.compile(rf"{re.escape(WRITE_MODULE)}(?!\w)")
-# The functions the handlers of `memory.pin` and `knowledge.upsert` hand their writes to.
-OTHER_WRITES = {"handle_memory_pin", "handle_knowledge_upsert"}
+# The functions the handlers of `memory.pin`, `knowledge.upsert` and `memory.bulk_set` hand
+# their writes to; the last is in a module its handler's module imports whole.
+OTHER_WRITES = {"handle_memory_pin", "handle_knowledge_upsert", "handle_memory_bulk_set"}
 # The reports of a pass that run through their operation's handler, by the module that
 # runs them. Each is a read: its operation declares that it changes nothing.
 REPORTS = {"memory/app/finding_counts.py": {"handle_namespace_audit", "handle_namespace_validate"}}
+# The module that runs a namespace's own maintenance rule, and what it names: `memory.apply`,
+# which it calls to expire, `decide`, which it calls to reject a proposal, and three reads.
+RULES = "memory/app/curator_maintenance.py"
+MAINTENANCE = {
+    "handle_memory_apply",
+    "handle_memory_history",
+    "handle_memory_list",
+    "handle_run_list",
+    "decide",
+}
 # The operations whose handler a curator module defines: the two the curator serves.
 OWN = {"curator.status", "curator.opinions_request"}
 # The module of the correction functions as a curator module imports it, and the module
@@ -78,10 +93,20 @@ CORRECTION_CALLS = {
 VALUES = {"Caller", "CorrectionLink"}
 
 
+def _function(handler: Any, name: str) -> Any:
+    """What the handler's module holds under `name`, or the first callable of that name
+    in a module it imports whole; None when neither holds one."""
+    scope = inspect.unwrap(handler).__globals__
+    if name in scope:
+        return scope[name]
+    modules = (m for m in scope.values() if inspect.ismodule(m))
+    return next((f for m in modules if callable(f := getattr(m, name, None))), None)
+
+
 def _handlers(operations: Iterable[Any]) -> set[str]:
     """The name of every operation's handler function, and of the function a handler
     named `<function>_op` hands its call to: the function of that name in the
-    handler's module."""
+    handler's module, or in a module it imports."""
     names: set[str] = set()
     for op in operations:
         name = op.handler.__name__
@@ -89,8 +114,8 @@ def _handlers(operations: Iterable[Any]) -> set[str]:
         if name.endswith("_op"):
             behind = name.removesuffix("_op")
             # A renamed function would leave a name here that no module can import.
-            assert callable(inspect.unwrap(op.handler).__globals__.get(behind)), (
-                f"{name}: no function {behind} in its module"
+            assert callable(_function(op.handler, behind)), (
+                f"{name}: no function {behind} in its module or one it imports"
             )
             names.add(behind)
     return names
@@ -143,11 +168,13 @@ def _named(tree: ast.AST) -> dict[str, int]:
 
 def _refused(name: str, tree: ast.AST, handlers: set[str]) -> dict[str, int]:
     """The names the curator module at `name` may not hold, each with its line: the
-    handler of an operation, but for the reports `REPORTS` allows that module and for
-    `ALLOWED`, which `_write_uses` reads; the word `handler`, by which an operation
-    taken from the registry gives its handler, and so a module of that name, which
-    holds one; and the module that accepts a plan."""
-    refused = (handlers | {"handler", ACCEPTING}) - {ALLOWED} - REPORTS.get(name, set())
+    handler of an operation, but for the reports `REPORTS` allows that module, for what
+    `MAINTENANCE` allows the module of a namespace's rule and for `ALLOWED`, which
+    `_write_uses` reads; the word `handler`, by which an operation taken from the registry
+    gives its handler, and so a module of that name, which holds one; and the module that
+    accepts a plan."""
+    allowed = REPORTS.get(name, set()) | (MAINTENANCE if name == RULES else set())
+    refused = (handlers | {"handler", ACCEPTING}) - {ALLOWED} - allowed
     return {n: line for n, line in _named(tree).items() if n in refused}
 
 
@@ -284,7 +311,7 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
     assert set().union(*REPORTS.values()) <= reads
     assert ACCEPTING in {p.stem for p in SERVER.glob("knowledge/app/*.py")}
     names = {path.relative_to(SERVER).as_posix(): path for path in MODULES}
-    assert set(REPORTS) <= set(names)
+    assert {*REPORTS, RULES} <= set(names)
     modules = {f"server.{name.removesuffix('.py').replace('/', '.')}" for name in names}
     own = {op.name for op in ALL_OPERATIONS if inspect.unwrap(op.handler).__module__ in modules}
     assert own == OWN
@@ -311,6 +338,29 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
     assert calls == 1
     # The correction step's calls, so the check of them is over calls that exist.
     assert corrected == CORRECTION_CALLS
+
+
+def test_a_maintenance_rule_only_expires_rejects_and_pins() -> None:
+    """Fails when the module of a namespace's rule sends `memory.apply` another action than
+    `expire`, decides a proposal otherwise than by rejecting it, or writes a version that
+    changes more of a stored memory than its pin: only a person's review makes a proposal
+    a fact."""
+    tree = ast.parse((SERVER / RULES).read_text(encoding="utf-8"))
+    dicts = [n for n in ast.walk(tree) if isinstance(n, ast.Dict)]
+    actions = [
+        ast.unparse(value)
+        for node in dicts
+        for key, value in zip(node.keys, node.values, strict=True)
+        if isinstance(key, ast.Constant) and key.value == "action"
+    ]
+    assert actions and set(actions) == {"'expire'"}
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    decided = [ast.unparse(call.args[3]) for call in calls if _name_of(call.func) == "decide"]
+    assert decided == ["'reject'"]
+    built = [call for call in calls if _name_of(call.func) == "build_memory_version_row"]
+    assert [{k.arg for k in call.keywords} for call in built] == [
+        {"version", "updated_at", "pinned", "pinned_by"}
+    ]
 
 
 # What `_write_uses` answers for a call on a source's second line that is no dry run,
@@ -645,9 +695,32 @@ async def _paired_op() -> None:
     await _paired()
 
 
+async def parse_op() -> None:
+    """A handler whose function, `parse`, is in a module this one imports whole."""
+    ast.parse("")
+
+
+def _handler_among(scope: dict[str, Any]) -> Any:
+    """A handler whose module holds the names of `scope`."""
+    return FunctionType(_paired_op.__code__, scope, "far_op")
+
+
 def test_a_handler_whose_function_is_gone_fails_the_census() -> None:
     """Fails when a handler named `<function>_op` passes with no function of that name
-    in its module: the census would then guard a name no module can import."""
+    in its module or one it imports: the census would then guard a name no module can
+    import; or when a handler whose function is in a module its own imports whole is
+    refused; or when a value an imported module holds under the name counts as the
+    function, or hides the function a later module holds; or when a handler whose own
+    module holds a value that is no function under the name passes for a function a
+    module it imports holds."""
     with pytest.raises(AssertionError, match="_lonely_op: no function _lonely in its module"):
         _handlers([SimpleNamespace(handler=_lonely_op)])
     assert _handlers([SimpleNamespace(handler=_paired_op)]) == {"_paired_op", "_paired"}
+    assert _handlers([SimpleNamespace(handler=parse_op)]) == {"parse_op", "parse"}
+    value, function = ModuleType("value"), ModuleType("function")
+    vars(value)["far"], vars(function)["far"] = 1, _paired
+    assert _function(_handler_among({"a": value}), "far") is None
+    assert _function(_handler_among({"a": value, "b": function}), "far") is _paired
+    # The handler's own module decides first, whatever it holds under the name.
+    with pytest.raises(AssertionError, match="far_op: no function far in its module"):
+        _handlers([SimpleNamespace(handler=_handler_among({"far": 1, "b": function}))])

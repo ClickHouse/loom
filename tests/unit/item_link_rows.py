@@ -95,11 +95,13 @@ def link(
     version: int = 1,
     revision: int = 1,
     removed: bool = False,
+    label_set_id: int = 0,
 ) -> dict[str, Any]:
-    """A version of the link `owner` states to `to`, from the owner's canonical address."""
+    """A version of the link `owner` states to `to`, from the owner's canonical address;
+    `label_set_id` is the owner head's, which the link copies."""
     a = LinkAssertion(relation, canonical(owner), to, Basis.STATED, Authority.LEAD, asserter)
     return link_row(
-        ItemRef(ORG, ns, owner, revision),
+        ItemRef(ORG, ns, owner, revision, label_set_id=label_set_id),
         a,
         writer(user),
         asserted_at=AT,
@@ -250,6 +252,8 @@ def end_of(row: dict[str, Any]) -> link_checks.LinkEnd:
         session_id=row["session_id"],
         actor=row["actor"],
         source_class=row["source_class"],
+        label_set_id=int(row["label_set_id"]),
+        reach_removed=tuple(row["reach_removed"]),
     )
 
 
@@ -263,11 +267,13 @@ def check(
     state: link_checks.CheckState = "unresolved",
     link_version: int = 1,
     removed: bool = False,
+    reach_removed: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """A version of the check row of the link `owner` states to `to` (`link`), written by
-    `source` for the link's version `link_version`, at that version; a tombstone when
-    `removed`."""
-    end = end_of(link(owner, to, ns=ns, user=user, version=link_version, removed=removed))
+    `source` for the link's version `link_version`, at that version, carrying the link
+    row's `reach_removed`; a tombstone when `removed`."""
+    row = link(owner, to, ns=ns, user=user, version=link_version, removed=removed)
+    end = end_of(row | {"reach_removed": list(reach_removed)})
     if removed:
         return link_checks.tombstone_row(end, source_name=source, at=AT)
     return link_checks.check_row(

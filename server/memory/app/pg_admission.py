@@ -19,8 +19,9 @@ than the check reaches, measured on this process's copy of the vectors it commit
 near the reach is never ruled out on the local copy. Outside the transaction, a row another
 process committed is measured on the vectors its commit staged in Postgres while ClickHouse
 lacks its search document, and on ClickHouse's copy of its text once it is published
-(`_measure`, `embeddings.published_vectors`). A policy generation that moved (a blacklist or
-access change) always sends the write back to its check.
+(`_measure`, `embeddings.published_vectors`); a row whose vectors follow its answer, with
+none staged and no document yet, is out of reach. A policy generation that moved (a
+blacklist or access change) always sends the write back to its check.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ import asyncio
 import functools
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from server.core import label_scope, naming, unconfirmed
@@ -133,11 +134,12 @@ async def wait_searchable(
     owed: int = pg_memory.SEARCHED,
     seqs: Sequence[int] | None = None,
 ) -> None:
-    """Return once every revision at or below `through` (of `seqs` alone when given) has
-    the `owed` targets (by default both search tables) in ClickHouse; ProjectionBehindError
+    """Return once every revision at or below `through` (of `seqs` alone when given) has the
+    `owed` targets (by default both search tables) in ClickHouse; ProjectionBehindError
     after LOOM_PG_PROJECTION_WAIT_MS, or at `deadline` (monotonic) when the caller shares
     one budget over several. A writer's lease is LOOM_PG_PUBLISH_LEASE_SECONDS: past it,
-    what a writer that stopped left unpublished is published here."""
+    what a writer that stopped left unpublished is published here. A document whose vectors
+    follow its answer is not waited for (`pg_memory.search_backlog`)."""
     from server.memory.app.pg_delivery import deliver_namespace
 
     if deadline is None:
@@ -180,15 +182,51 @@ async def wait_confirmed(
     wait logs one warning: a listed replica that is down holds every search of a namespace
     with markers until it answers or leaves the cluster."""
     scope = (org, None if namespaces is None else tuple(sorted(namespaces)))
+
+    def shared(stored: list[unconfirmed.Stored]) -> Awaitable[list[unconfirmed.Stored]]:
+        confirm = functools.partial(visibility.settle, stored, listing)
+        return _confirms.run(scope, confirm, context=shared_context())
+
+    await _confirm_until(
+        functools.partial(
+            unconfirmed.captured, org, namespaces, marked, behind, visibility.SETTLE_ROWS
+        ),
+        shared,
+        deadline=deadline,
+    )
+
+
+async def wait_kept(
+    org: str, kept: unconfirmed.Kept, listing: unconfirmed.Listing, *, deadline: float
+) -> None:
+    """`wait_confirmed` over the delivery markers of `kept` alone (`unconfirmed.kept`), for
+    a wait over the revisions its caller reads: in a confirm of its own, which no search
+    shares, so no other marker holds it."""
+
+    def own(stored: list[unconfirmed.Stored]) -> Awaitable[list[unconfirmed.Stored]]:
+        return visibility.settle(stored, listing)
+
+    await _confirm_until(
+        functools.partial(unconfirmed.kept, org, kept, visibility.SETTLE_ROWS),
+        own,
+        deadline=deadline,
+    )
+
+
+async def _confirm_until(
+    read: Callable[[], Awaitable[list[unconfirmed.Stored]]],
+    confirm: Callable[[list[unconfirmed.Stored]], Awaitable[list[unconfirmed.Stored]]],
+    *,
+    deadline: float,
+) -> None:
+    """Confirm the markers `read` returns (`confirm`, which returns those a replica does not
+    show yet) until it returns none, as `wait_confirmed` says."""
     pause = 0.005
     failed: str | None = None
-    while stored := await unconfirmed.captured(
-        org, namespaces, marked, behind, visibility.SETTLE_ROWS
-    ):
-        confirm = functools.partial(visibility.settle, stored, listing)
+    while stored := await read():
         try:
             async with asyncio.timeout(max(0.0, deadline - time.monotonic())) as budget:
-                left = await _confirms.run(scope, confirm, context=shared_context())
+                left = await confirm(stored)
             failed = None
         except Exception as e:  # noqa: BLE001 — a failed or cut confirm keeps the markers
             left = stored
@@ -239,8 +277,9 @@ async def wait_key_published(
 
 async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
     """The generations a check in (org, namespace) runs at: everything through them is
-    in ClickHouse, and the commit checks what commits later. A watermark held far back
-    (a writer that stopped before publishing) is first brought up to date."""
+    in ClickHouse but documents whose vectors follow (`pg_memory.capture`), and the commit
+    checks what commits later. A watermark held far back (a writer that stopped before
+    publishing) is first brought up to date."""
     generations, current = await pg_memory.capture(org, namespace)
     return await catch_up(org, namespace, generations, current)
 
@@ -304,11 +343,14 @@ async def _measure(
     and deleted once ClickHouse holds the document) is measured on the stage, with no wait.
     For the other rows the write waits until ClickHouse holds every search document their
     keys' gap revisions owe, then reads ClickHouse's copy: a key published since owes none
-    and is read at once. Nothing else is waited for: not a copy's memory row, not a
-    retirement of older vectors (it tombstones only the versions below its own), not other
-    keys' revisions. A published row is measured on a vector of its own text alone: empty
-    when ClickHouse holds none, None when it cannot tell (`embeddings.published_vectors`).
-    ProjectionBehindError when the write's admission `deadline` passes first."""
+    and is read at once, and, once its memory row is published, one whose vectors follow its
+    answer is not waited for: it is measured on what ClickHouse holds, out of reach until
+    its document is in (`pg_memory.search_backlog`). Nothing else is waited for: not a
+    copy's memory row, not a retirement of older vectors (it tombstones only the versions
+    below its own), not other keys' revisions. A published row is measured on a vector of
+    its own text alone: empty when ClickHouse holds none, None when it cannot tell
+    (`embeddings.published_vectors`). ProjectionBehindError when the write's admission
+    `deadline` passes first."""
     from server.embedding import get_embedder
 
     model = get_embedder().model_name
@@ -392,16 +434,24 @@ async def absorb(
     user_id: str,
     write_scope: tuple[str, ...],
     deadline: float,
+    label_set_id: int = 0,
 ) -> tuple[dict[tuple[str, str], int], list[dict[str, Any]]] | None:
     """The generations and peer rows a `memory.set` verdict is reached again at: each key
     the gap committed replaces what `peers` held for it, and joins them when it is a peer
-    (same type, another key, not the key a move renames, one the request's label scope
-    admits, within `max_distance` on the stored copy). None when the write must read its
+    (same type, another key, not the key a move renames, admitted by the label scope its
+    peers are read under, `conflicts._peer_label` of the write's label set `label_set_id`,
+    and within `max_distance` on the stored copy). None when the write must read its
     peers anew: a policy change, a long gap, or a peer dropped from a full list (a farther
     row may take its place). A key to measure whose vectors are neither staged nor
     published at the write's admission `deadline` raises ProjectionBehindError
     (`_measure`)."""
-    from server.memory.app.conflicts import _own_keys, could_be_peer, peer_row, trim_peers
+    from server.memory.app.conflicts import (
+        _own_keys,
+        _peer_label,
+        could_be_peer,
+        peer_row,
+        trim_peers,
+    )
     from server.memory.store.conflict_candidates import PEER_LIMIT
 
     own = set(_own_keys(memory_key).values())
@@ -415,7 +465,7 @@ async def absorb(
     kept = [p for p in peers if key_in_namespace(p) not in newest]
     if len(peers) >= PEER_LIMIT and len(kept) < len(peers):
         return None
-    label = await label_scope.scope(org, [namespace])
+    label = await _peer_label({"org": org, "ns": namespace}, label_set_id)
     candidates = [
         r
         for r in newest.values()

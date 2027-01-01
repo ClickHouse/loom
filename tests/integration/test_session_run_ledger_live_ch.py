@@ -198,8 +198,10 @@ async def test_a_sweep_racing_a_run_complete_keeps_the_callers_close(
             await callers_complete()
         return [r for r in rows if r["org"] == org][:limit]
 
-    async def reread_then(ch: Any, *key: str, version: int | None = None) -> Any:
-        row = await reread(ch, *key, version=version)
+    async def reread_then(
+        ch: Any, *key: str, version: int | None = None, versioned: bool = False
+    ) -> Any:
+        row = await reread(ch, *key, version=version, versioned=versioned)
         if version is not None and complete_lands == "after_the_reread":
             await callers_complete()
         return row

@@ -3,8 +3,9 @@ documents may hold one person's turns (by the speaker keys of their turn maps), 
 cannot be checked, the labels people appear under, and the titles that name them
 (docs/architecture/speaker-erasure.md, Statements).
 
-Every bound key is a speaker key (`discussion.speaker_key`), but S10's person keys
-(`keyed_hash.person_key`); a key's kind is read with `startsWith`, never from its shape.
+Every bound key is a speaker key (`discussion.speaker_key`) but those S10 binds, which are
+person keys (`keyed_hash.person_key`); a key's kind is read with `startsWith`, never from
+its shape.
 Only `discussion_namespaces` runs without a namespace list, so it alone carries
 `not_reserved_sql`: the caller has cleared every other list of reserved names. `FINAL`
 only where a read needs a document's head; the turn-map reads that fold versions
@@ -25,7 +26,7 @@ from server.knowledge.domain.discussion import (
     DISCUSSION_DOC_SQL,
     SLACK_ITEM_TYPES,
     TURN_MAPPED_DOC_SQL,
-    UID_KINDS,
+    USER_ID_KINDS,
     speaker_key,
 )
 from server.knowledge.domain.sources import CHAT_KIND
@@ -34,9 +35,6 @@ _DISCUSSION = DISCUSSION_DOC_SQL
 _NOT_RESERVED = not_reserved_sql("namespace")
 # not a setting: 500 namespaces x 200 sources, the most S3m answers
 _COUNT_ROWS = 100_000
-# The kinds whose participants' store ids S10 answers as upstream ids, beside the chat
-# member ids of a Slack map's participants.
-_UPSTREAM_KINDS = sorted(k for k in UID_KINDS if k != CHAT_KIND)
 
 
 # S0: namespaces with a turn map, or with a discussion document live, deleted or not yet
@@ -443,12 +441,14 @@ async def top_labels(
     source_tags: Sequence[str],
     per_source: int,
     ch: _CHClient | None = None,
-) -> set[str]:
-    """S4t: the `per_source` most common `name:` keys of each of `source_tags`."""
+) -> list[tuple[str, str]]:
+    """S4t: (source tag, `name:` key) of the `per_source` most common keys of each of
+    `source_tags`."""
     if not source_tags:
-        return set()
+        return []
     params = {"org": org, "ns": ns, "tags": list(source_tags), "per_source": per_source}
-    return {str(r["label"]) for r in await _client(ch).query_all(TOP_LABELS, params)}
+    rows = await _client(ch).query_all(TOP_LABELS, params)
+    return [(str(r["source_tag"]), str(r["label"])) for r in rows]
 
 
 async def label_counts(
@@ -562,7 +562,7 @@ async def identified_ids(
         "nss": list(namespaces),
         "chat_items": sorted(SLACK_ITEM_TYPES),
         "chat_kind": CHAT_KIND,
-        "upstream_kinds": _UPSTREAM_KINDS,
+        "upstream_kinds": list(USER_ID_KINDS),
         "keys": list(keys),
         "limit_by": limit_by,
     }

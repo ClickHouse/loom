@@ -21,6 +21,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import eventually
+from tests.integration._parked import expire_page, parked_row
 from tests.integration._resources import auth_on, minted_identity, past_rate_limit, unique_org
 
 pytestmark = [pytest.mark.asyncio]
@@ -67,7 +68,8 @@ async def _page(http: httpx.AsyncClient, op: str, arguments: dict[str, Any]) -> 
 
 async def _documents(http: httpx.AsyncClient, org: str, ns: str, n: int) -> list[str]:
     """`n` documents that a lexical search for QUERY ranks in the order written: each holds
-    the query's words fewer times than the one before."""
+    the query's words fewer times than the one before. `labels: []`: the content is from
+    outside Loom, which a bot's token has to declare."""
     uris = []
     for i in range(n):
         uri = f"doc://ledgers/{i:02d}"
@@ -81,6 +83,7 @@ async def _documents(http: httpx.AsyncClient, org: str, ns: str, n: int) -> list
                 "source_uri": uri,
                 "title": f"Ledger {i}",
                 "content": content,
+                "labels": [],
             },
         )
         uris.append(uri)
@@ -350,15 +353,10 @@ async def test_a_page_past_its_lifetime_answers_page_expired(
         unknown = await _post(
             http, "knowledge.search", {**arguments, "page": "page/0123456789abcdef0123@1"}
         )
-        row = _parked_row(ch_client, org, ns, arguments["page"])
+        row = parked_row(ch_client, org, ns, arguments["page"])
         # The list holds the hits' addresses and the call's arguments, none of their text.
         assert "lantern" not in row["content"] and "Ledger " not in row["content"]
-        # The page's row expired: a row of the same key at a later version and a past expiry.
-        ch_client.insert(
-            "loom.context_blobs",
-            [[*{**row, "version": row["version"] + 1, "expires_at": row["created_at"]}.values()]],
-            column_names=list(row),
-        )
+        expire_page(ch_client, row)
         expired = await _post(http, "knowledge.search", arguments)
         assert expired == unknown
         assert expired["results"] == [] and expired["abstain_code"] == "page_expired"
@@ -370,16 +368,6 @@ async def test_a_page_past_its_lifetime_answers_page_expired(
         )
         assert loom["abstain_code"] == "page_expired" and loom["knowledge"] == {}
         assert loom["coverage"]["complete"] is False
-
-
-def _parked_row(ch_client: Any, org: str, ns: str, handle: str) -> dict[str, Any]:
-    """The row of the list a page handle names, as stored."""
-    [row] = ch_client.query(
-        "SELECT * FROM loom.context_blobs FINAL WHERE org = {org:String}"
-        " AND namespace = {ns:String} AND blob_key = {key:String}",
-        parameters={"org": org, "ns": ns, "key": handle.rpartition("@")[0]},
-    ).named_results()
-    return dict(row)
 
 
 async def test_a_sources_access_bound_leaves_a_page_its_own_lifetime(
@@ -417,7 +405,7 @@ async def test_a_sources_access_bound_leaves_a_page_its_own_lifetime(
         )
         arguments = cut["cut"]["next"]["arguments"]
         assert (await _page(http, "knowledge.search", arguments))["results"]
-    row = _parked_row(ch_client, org, HOME, arguments["page"])
+    row = parked_row(ch_client, org, HOME, arguments["page"])
     assert (row["expires_at"] - row["created_at"]).total_seconds() == ttl
 
 
@@ -586,8 +574,14 @@ async def test_a_person_erased_between_the_call_and_its_page_is_withheld_and_the
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
     ana = Participant("Ana Ruiz", _ANA_EMAIL, "zoom-ana")
     ben = Participant("Ben Ortiz", "ben@acme.test", "zoom-ben")
+    # A person writes the documents: `search.query` serves a bot's text after every other
+    # hit, which would rank the transcript first.
+    author = mint_test_token(
+        org=org, namespaces=[ns], subject="dee@acme.test", is_service_account=False
+    )
+    async with _client(control_plane_url, author) as writing:
+        uris = await _documents(writing, org, ns, 19)
     async with _client(control_plane_url, me["token"]) as http:
-        uris = await _documents(http, org, ns, 19)
         weekly = _speakers.source(org, ns, "Weekly planning", "recording")
         async with process_stores(control_plane_url):
             await sources_store.insert_source(weekly)

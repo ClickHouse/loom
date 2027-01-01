@@ -4,7 +4,7 @@ kept apart from what it can read there, with the settings that create its memori
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -58,6 +58,8 @@ class InspectCount(BaseModel):
 class InspectRow(DecisionTrustOptional):
     """One live row, with the identifiers a citation needs and a short excerpt."""
 
+    names_stored_class: ClassVar[bool] = True
+
     memory_key: str
     memory_id: str
     version: int
@@ -68,6 +70,11 @@ class InspectRow(DecisionTrustOptional):
     content_sha256: str = ""
     memory_type: str
     status: str
+    # The class the row is read by: the one it stores, '' for a row that stores none. A
+    # decision served with the people of a record that stores a class names the copied
+    # class the row and that record are read by, where there is one
+    # (`DecisionTrustOptional`). The view's `by_source_class` counts every row under the
+    # class it stores.
     source_class: str
     agent: str
     user_id: str

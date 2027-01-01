@@ -20,7 +20,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.auth.context import OrgScopeFilter
-from server.core import label_scope
+from server.core.naming import MEMORY_FINAL_SKIPS_RESERVED
 
 
 def _rows_sql(ns: str) -> str:
@@ -57,45 +57,35 @@ LIMIT {{lim:UInt32}}
 """
 
 
-def _usage_sql(ns: str) -> str:
-    """The usage of the owner's live rows per namespace, the rows under `ns`."""
+def _usage_sql(names: str, ns: str) -> str:
+    """The usage of the owner's live rows per namespace: the totals under `names`
+    (` AND <names alone>`), joined to the rows under `ns` by name and id together, since
+    one id can be live under a target and in its shadow under labels the reader does not
+    hold."""
     return f"""
 SELECT m.namespace AS namespace,
        sum(u.recall_count) AS recalls, sum(u.used_count) AS used,
        sum(u.harm_count) AS harm, max(u.last_recalled_at) AS last_recalled
-FROM loom.memory_usage_totals AS u
+FROM (
+    SELECT namespace, memory_id, recall_count, used_count, harm_count, last_recalled_at
+    FROM loom.memory_usage_totals
+    WHERE org = {{org:String}}{names}
+) AS u
 INNER JOIN (
     SELECT memory_id, namespace FROM loom.memory FINAL
     WHERE org = {{org:String}} AND user_id = {{uid:String}}
       AND status = 'active' AND tombstoned_at IS NULL{ns}
-) AS m ON u.memory_id = m.memory_id
+) AS m ON u.namespace = m.namespace AND u.memory_id = m.memory_id
 GROUP BY m.namespace
 ORDER BY m.namespace
 """
-
-
-async def namespace_scope(org: str, namespaces: list[str]) -> OrgScopeFilter:
-    """The labelled filter bounding the report to `namespaces` (`label_scope.scope`); an
-    empty list is an inaccessible scope, never an unbounded one."""
-    if not namespaces:
-        return OrgScopeFilter(accessible=False, where="", params={})
-    label = await label_scope.scope(org, namespaces)
-    params: dict[str, Any] = {}
-    return OrgScopeFilter(
-        accessible=True,
-        where=" AND " + label_scope.namespaces_sql(label, params),
-        params=params,
-        names=label.targets,
-        label=label,
-        key=" AND " + label_scope.key_sql(label, params),
-    )
 
 
 def build_queries(
     *, org: str, user_id: str, scope: OrgScopeFilter, since_hours: int, limit: int
 ) -> tuple[list[tuple[str, dict[str, Any]]], dict[str, Any]]:
     """The three statements and their shared parameters, around `scope`, a labelled
-    filter (`namespace_scope`, `every_namespace_scope(labelled=True)`). Pure."""
+    filter (`context.labelled_scope`, `every_namespace_scope(labelled=True)`). Pure."""
     params: dict[str, Any] = {
         "org": org,
         "uid": user_id,
@@ -108,7 +98,7 @@ def build_queries(
         [
             (_rows_sql(ns), params),
             (_reads_sql(scope.names_where, ns), params),
-            (_usage_sql(ns), params),
+            (_usage_sql(scope.names_where, ns), params),
         ],
         params,
     )
@@ -134,10 +124,12 @@ async def owner_report(
     (rows_q, reads_q, usage_q), _ = build_queries(
         org=org, user_id=user_id, scope=scope, since_hours=since_hours, limit=limit
     )
-    rows = [dict(r) for r in await ch.query_all(rows_q[0], rows_q[1])]
-    reads = [dict(r) for r in await ch.query_all(reads_q[0], reads_q[1])]
-    usage = [dict(r) for r in await ch.query_all(usage_q[0], usage_q[1])]
+    # Each reads `loom.memory` under FINAL; an org-wide scope skips the reserved names'
+    # granules by the table's index.
+    rows = [dict(r) for r in await ch.query_all(*rows_q, settings=MEMORY_FINAL_SKIPS_RESERVED)]
+    reads = [dict(r) for r in await ch.query_all(*reads_q, settings=MEMORY_FINAL_SKIPS_RESERVED)]
+    usage = [dict(r) for r in await ch.query_all(*usage_q, settings=MEMORY_FINAL_SKIPS_RESERVED)]
     return {"rows": rows, "reads": reads, "usage": usage}
 
 
-__all__ = ["build_queries", "namespace_scope", "owner_report"]
+__all__ = ["build_queries", "owner_report"]

@@ -16,12 +16,14 @@ from loom._not_applied import check_applied
 from pydantic import ValidationError as InvalidBody
 from pydantic import field_validator
 
+from server.core import audit_label, request_work
 from server.core.errors import (
     BackendUnavailableError,
     ChecksRequiredError,
     DerivationRequiredError,
     LabelTooWideError,
 )
+from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import (
     DocumentChecksHeld,
     KnowledgeBulkAddInput,
@@ -33,11 +35,19 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import writes
 from server.knowledge.domain.document_gate import HeldDocument
+from server.memory.api.models_labels import KeptIn
 from server.memory.app import labels as write_labels
-from server.memory.domain.labels import LabelSet, Pair
+from server.memory.domain.labels import LabelSet, Pair, Resolved
 
 PLAIN = LabelSet((), (), "bot", "service_account")
 R1 = LabelSet(("r1#0",), (), "bot", "service_account")
+KEPT = LabelSet(
+    ("r1#0",),
+    (),
+    "person",
+    "person",
+    resolved=Resolved("kept", person="ana", reason="derived_from_mirror", kept_in=("c", "ana")),
+)
 
 
 class Calls:
@@ -109,7 +119,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     monkeypatch.setattr(
         writes.write_labels.WriteContext,
         "current",
-        classmethod(lambda cls, *a: SimpleNamespace(op=SimpleNamespace(name="knowledge.bulk_add"))),
+        classmethod(
+            lambda cls, *a, **kw: SimpleNamespace(op=SimpleNamespace(name="knowledge.bulk_add"))
+        ),
     )
     monkeypatch.setattr(writes.source_claims, "served_documents", served)
     monkeypatch.setattr(writes.source_claims, "document_pair", no_pair)
@@ -166,6 +178,8 @@ async def test_each_entry_is_answered_in_its_place_with_its_label(calls: Calls) 
             "revisions": [1],
             "writer_rule": "bot",
             "writer_kind": "service_account",
+            # No row the request noted at its address carries a label: none is stored.
+            audit_label.FIELD: [],
         },
     )
     assert (alone["event_type"], alone["namespace"], alone["subject"]["source_uri"]) == (
@@ -178,6 +192,88 @@ async def test_each_entry_is_answered_in_its_place_with_its_label(calls: Calls) 
 
 def _entries(*uris: str, **fields: Any) -> list[dict[str, Any]]:
     return [{"source_uri": u, "content": "# Doc\n\nText.\n", **fields} for u in uris]
+
+
+async def test_the_batchs_audit_row_takes_the_labels_noted_at_every_address_it_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the batch's audit row takes the labels the request noted only at the
+    addresses it names: it names the first `labels.AUDITED_ENTRIES` stored documents and
+    counts them all, so a labelled row noted at an address past them would be counted to
+    every reader of the namespace, a reader its label hides included."""
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(**row: Any) -> None:
+        emitted.append(row["subject"])
+
+    monkeypatch.setattr(writes.audit, "emit", emit)
+    named = write_labels.AUDITED_ENTRIES
+    uris = [f"doc-{i}.md" for i in range(named + 50)]
+    removed = {"input_namespaces": [], "label_set_id": 0, "reach_removed": ["fin#0:default"]}
+    batch = KnowledgeBulkAddInput(org="acme", namespace="c", entries=_entries(*uris))
+    out = KnowledgeBulkAddOutput(
+        written=[],
+        outcomes=[
+            _KnowledgeBulkEntryOutcome(source_uri=u, outcome="published", revision=1, written=True)
+            for u in uris
+        ],
+        embedding_model="m",
+        embedding_dim=3,
+    )
+    with request_work.bind(request_work.RequestWork()):
+        for uri in uris[named:]:
+            audit_label.note({"org": "acme", "namespace": "c", "source_uri": uri, **removed})
+        await writes._audit_batch(batch, out, [PLAIN] * len(uris))
+        (subject,) = emitted
+        stored = audit_label.stored_subject("acme", "c", subject)
+    assert (stored["count"], len(stored["source_uris"])) == (named + 50, named)
+    assert stored.get(audit_label.FIELD) == [{"namespace": "c", **removed}]
+
+
+async def test_an_entry_held_as_a_draft_answers_how_it_is_kept(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry kept for its person that review holds as a draft answers no
+    `withheld`, as knowledge.upsert answers it for a draft: the draft has no `written` row,
+    so its outcome is the one row that can say so. A written entry answers it on its
+    `written` row alone."""
+
+    async def kept(*_: Any, **__: Any) -> LabelSet:
+        return KEPT
+
+    async def upsert(body: Any, **_: Any) -> KnowledgeUpsertOutput:
+        drafted = body.source_uri == "drafted.md"
+        return KnowledgeUpsertOutput(
+            doc_id="" if drafted else "d2",
+            chunks_created=0 if drafted else 2,
+            chunks_superseded=0,
+            embedding_model="m",
+            embedding_dim=3,
+            outcome="draft" if drafted else "published",
+            revision=0 if drafted else 1,
+            written=not drafted,
+            draft_id="dr1" if drafted else "",
+        )
+
+    monkeypatch.setattr(writes.write_labels, "label_for_write", kept)
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    out = await writes.handle_knowledge_bulk_add_op(
+        KnowledgeBulkAddInput(
+            org="acme", namespace="c", entries=_entries("drafted.md", "written.md", labels=["r1"])
+        )
+    )
+    assert out.outcomes is not None
+    drafted, written = out.outcomes
+    assert drafted.withheld is not None
+    assert (drafted.outcome, drafted.withheld.reason, drafted.withheld.kept_in) == (
+        "draft",
+        "derived_from_mirror",
+        KeptIn(namespace="c", user_id="ana"),
+    )
+    assert written.withheld is None
+    [row] = out.written
+    assert row.source_uri == "written.md"
+    assert row.withheld == drafted.withheld
 
 
 async def test_entries_written_alone_prove_their_links(calls: Calls) -> None:
@@ -258,6 +354,71 @@ async def test_a_4xx_of_a_write_alone_answers_its_entry(
                     org="acme", namespace="c", entries=_entries(uri, labels=["r1"])
                 )
             )
+
+
+def _call(*entries: list[dict[str, Any]]) -> KnowledgeBulkAddInput:
+    return KnowledgeBulkAddInput(
+        org="acme", namespace="c", entries=[e for es in entries for e in es]
+    )
+
+
+@pytest.mark.parametrize("pending", ["batch", "alone", "batch, result not known"])
+async def test_a_write_not_yet_published_stops_no_other_entry(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, pending: str
+) -> None:
+    """Fails when a batch, or an entry written alone, that is committed but not yet published
+    leaves the other entries unwritten or the batch without its audit row: the caller is told
+    not to repeat the call. The refusal names what was refused, by code alone."""
+    batch = writes.handle_knowledge_bulk_add
+
+    async def unpublished(input: KnowledgeBulkAddInput) -> KnowledgeBulkAddOutput:
+        refusal = PublicationPending()
+        answer = await batch(input)
+        refusal.answer = None if "not known" in pending else answer
+        raise refusal
+
+    if pending == "alone":
+        calls.raises["first.md"] = PublicationPending()
+    else:
+        monkeypatch.setattr(writes, "handle_knowledge_bulk_add", unpublished)
+    calls.raises["locked.md"] = HTTPException(
+        status_code=423,
+        detail={"code": "LOCKED", "message": "locked by ana", "reason": "ana"},
+    )
+    with pytest.raises(PublicationPending) as told:
+        await writes.handle_knowledge_bulk_add_op(
+            _call(
+                _entries("plain.md"),
+                _entries("wide.md", labels=["wide"]),
+                _entries("first.md", "locked.md", "last.md", labels=["r1"]),
+            )
+        )
+    assert calls.batched == [["plain.md"]]
+    assert sorted(u for _, u in calls.alone) == ["first.md", "last.md", "locked.md"]
+    audited = [r["subject"]["source_uris"] for r in calls.audited if "source_uris" in r["subject"]]
+    assert audited == ([] if "not known" in pending else [["plain.md"]])
+    detail = told.value.to_detail()
+    assert detail.get("refused_entries") == (
+        None
+        if "not known" in pending
+        else [
+            {"index": 1, "key": "wide.md", "reason": "label_too_wide"},
+            {"index": 3, "key": "locked.md", "reason": "LOCKED"},
+        ]
+    )
+    assert "ana" not in str(detail)
+
+
+async def test_an_entry_that_failed_is_raised_before_a_pending_one(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the call answers that it is committed while an entry of it is not stored:
+    the refusal forbids the retry that stores it."""
+    calls.raises = {"first.md": PublicationPending(), "down.md": BackendUnavailableError("down")}
+    with pytest.raises(BackendUnavailableError, match="down"):
+        await writes.handle_knowledge_bulk_add_op(
+            _call(_entries("first.md", "down.md", labels=["r1"]))
+        )
 
 
 @pytest.mark.parametrize(("transport", "said"), [("mcp", "send labels"), ("http", "no derivation")])
@@ -363,3 +524,50 @@ async def test_entries_are_written_alone_at_once_and_answered_in_place(
     assert out.outcomes is not None
     assert [o.source_uri for o in out.outcomes] == uris
     assert [w.source_uri for w in out.written] == uris
+
+
+async def test_the_entries_written_alone_read_the_target_holds_once_before_any_write(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the entries written alone read the target's holds each before their
+    claims, or only over a document at their address that the caller is not served: every
+    one decides over them before its claim (`writes._target_holds`), and they run at once,
+    so the call reads them once before any write. The writes are faked, so the read under
+    each entry's claim, which an entry that reaches its commit makes, is not among these.
+    Holds it cannot read refuse the whole call before the batch or any entry is written,
+    as every entry written alone would answer them."""
+    from server.core import request_work
+    from server.core.errors import HoldsUnreadableError
+    from server.knowledge.domain.legal_holds import EMPTY, HeldSet, HoldsUnreadable
+
+    read: list[str] = []
+    unreadable = False
+
+    async def held_set(org: str, namespace: str) -> HeldSet:
+        read.append(namespace)
+        if unreadable:
+            raise HoldsUnreadable("the holds store did not answer")
+        return EMPTY
+
+    monkeypatch.setattr(writes.legal_holds, "held_set", held_set)
+    uris = [f"d{i}.md" for i in range(3)]
+    call = KnowledgeBulkAddInput(
+        org="acme",
+        namespace="c",
+        entries=[*_entries("plain.md"), *_entries(*uris, labels=["r1"])],
+    )
+    with request_work.bind(request_work.RequestWork()):
+        await writes.handle_knowledge_bulk_add_op(call)
+    assert read == ["c"]
+    assert (calls.batched, sorted(calls.alone)) == (
+        [["plain.md"]],
+        [("c~derived", u) for u in uris],
+    )
+    read.clear()
+    calls.batched.clear()
+    calls.alone.clear()
+    unreadable = True
+    with request_work.bind(request_work.RequestWork()), pytest.raises(HoldsUnreadableError) as e:
+        await writes.handle_knowledge_bulk_add_op(call)
+    assert e.value.message == writes.unreadable_message("retag")
+    assert (read, calls.batched, calls.alone) == (["c"], [], [])

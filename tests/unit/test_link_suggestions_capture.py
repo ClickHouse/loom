@@ -104,9 +104,6 @@ def _wire(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> dict[str, Any]:
     async def no_neighbours(state: Any, facts: list[Any]) -> list[list[Any]]:
         return [[] for _ in facts]
 
-    async def no_undecided(state: Any, near: Any) -> frozenset[str]:
-        return frozenset()
-
     async def kept(ch: Any, scope: Any, entries: list[Any]) -> tuple[list[Any], list[Any]]:
         return entries, []
 
@@ -125,7 +122,6 @@ def _wire(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> dict[str, Any]:
     )
     monkeypatch.setattr(pipeline, "_verify_clients", lambda state: [seen["verify"]])
     monkeypatch.setattr(pipeline, "_stored_neighbours", no_neighbours)
-    monkeypatch.setattr(pipeline, "_undecided_ids", no_undecided)
     monkeypatch.setattr(pipeline, "_newest_wins", never)
     monkeypatch.setattr(pipeline, "drop_deleted_values", kept)
     monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", bulk)
@@ -167,6 +163,7 @@ def _capture_run(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> dict[str, Any]
     }
 
 
+@pytest.mark.usefixtures("no_key_versions")
 def test_fact_and_verifier_calls_are_byte_identical_on_and_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -179,6 +176,7 @@ def test_fact_and_verifier_calls_are_byte_identical_on_and_off(
     assert on["calls"] == json.loads(GOLDEN.read_text())["calls"]
 
 
+@pytest.mark.usefixtures("no_key_versions")
 def test_written_refused_proposed_equal_on_and_off(monkeypatch: pytest.MonkeyPatch) -> None:
     on = _capture_run(monkeypatch, on=True)
     off = _capture_run(monkeypatch, on=False)
@@ -186,6 +184,7 @@ def test_written_refused_proposed_equal_on_and_off(monkeypatch: pytest.MonkeyPat
     assert [r["memory_key"] for r in on["outcome"]["refused"]] == ["pinned_key"]
 
 
+@pytest.mark.usefixtures("no_key_versions")
 def test_one_job_when_on_none_when_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a capture with the pass on writes other than one job naming its written
     rows, or one with it off writes any."""
@@ -202,14 +201,18 @@ def test_adopted_only_capture_enqueues(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = _wire(monkeypatch, on=True)
 
     async def adopt(state: Any, pairs: list[Any]) -> list[Any]:
-        for fact, memory_id in pairs:
-            state.adopted_links.append(("dec:export-from-ledger", memory_id, fact))
+        for fact, target in pairs:
+            state.adopted_links.append(("dec:export-from-ledger", target.memory_id, fact))
         return []
 
     monkeypatch.setattr(pipeline, "_adopt", adopt)
     state = _capture()
     state.messages = [{"role": "user", "content": "Yes, go with the ledger."}]
-    state.adopting = [({"key": "dec:export-from-ledger", "value": "Use the ledger."}, "m-dec")]
+    key = "dec:export-from-ledger"
+    target = pipeline_state.AdoptionTarget(
+        "m-dec", state.namespace, (state.agent, "-", "-", key), 1
+    )
+    state.adopting = [({"key": key, "value": "Use the ledger."}, target)]
     asyncio.run(pipeline._REGISTRY["loom.bulk_write"](state, {}))
     assert state.written == []
     [job] = seen["jobs"]

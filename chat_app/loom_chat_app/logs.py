@@ -19,6 +19,8 @@ FIELDS = frozenset(
         "outcome",
         "run_id",
         "request_id",
+        # A caller's read shared with another caller: the request it went out with.
+        "read_request_id",
         "error",
         "turns",
         "feedback",
@@ -41,6 +43,17 @@ FIELDS = frozenset(
         # detail.
         "kind",
         "detail",
+        # History: the messages a question sent, how many the app cut and whether the
+        # thread read stopped before the question, and the counts Loom read and left out.
+        "items",
+        "cut",
+        "truncated",
+        "read",
+        "left_out",
+        # Feedback and delete: the label recorded and where the answer was, never who
+        # voted or clicked, or a note.
+        "value",
+        "conversation_type",
     }
 )
 

@@ -6,7 +6,8 @@ page with groups makes its namespace's mirror if it has none, as a document turn
 first upload with a list does. The last page counts the readers past the per-reader cap
 into the source's over-cap row, after a whole turn retired the groups it did not send,
 while the turn still holds the source's turn lease; the state write alone runs under the
-sources lease, with the turn proved again.
+sources lease, with the turn proved again and the page skipped there when a copy of it
+landed meanwhile, so its users and groups count once.
 
 A turn of the org's designated identity source writes its groups, people and directory
 aliases under the org's key instead (`org_identity`), each write under the sources lease
@@ -96,6 +97,10 @@ async def handle_knowledge_source_worker_put_identities(
     )
     async with source_ops.sources_lease(input.org, input.namespace):
         turn = await current(input.org, input.namespace, name, input.claim, kind=IDENTITIES)
+        landed = schedule.identity_state(turn.detail)
+        if landed.turn == turn_id and input.seq <= landed.seq:
+            # A copy of the page landed while this one was written.
+            return KnowledgeSourceWorkerPutIdentitiesOutput(budget=share)
         now = utc_now()
         after = schedule.identities_put(
             turn.detail,

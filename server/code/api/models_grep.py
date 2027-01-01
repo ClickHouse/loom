@@ -30,7 +30,7 @@ from server.code.api.models_common import (
     _trim_namespaces,
 )
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, PerItemEcho
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
@@ -260,7 +260,7 @@ class RelatedGrepEvidence(BaseModel):
         return data
 
 
-class CodeGrepOutput(_LessonsOut, AudienceEcho):
+class CodeGrepOutput(_LessonsOut, AudienceEcho, PerItemEcho):
     # File lessons omitted by symbol focus, a token budget, truncation or supersession.
     lessons_left_out: int = 0
     _match_commits: dict[tuple[str, int], str] = PrivateAttr(default_factory=dict)
@@ -401,7 +401,7 @@ class CodeFilesInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     (`tests/queries/0_stateless/05138_*`, `**/*Parquet*.cpp`), a basename stem
     (`05138_with_fill` matches the stem exactly or as its leading prefix:
     05138_with_fill_step_below_precision.sql), or a path prefix — from the file table,
-    no chunk read. grep matches CONTENT, not paths: "does test 05138 exist, and where"
+    no content read. grep matches CONTENT, not paths: "does test 05138 exist, and where"
     is this call. Returns path, lang, size, lines and the commit each file was indexed
     at."""
 
@@ -415,13 +415,25 @@ class CodeFilesInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     path_prefix: str = Field(default="", max_length=500)
     # At most this many files (1..500).
     limit: int = Field(default=50, ge=1, le=500)
+    # Include indexed callable and type declarations only for a complete, fresh listing.
+    include_declarations: bool = False
+    # Include observed calls and inheritance between files with include_declarations.
+    include_links: bool = False
 
 
 class CodeFilesOutput(AudienceEcho):
     # {path, lang, size_bytes, loc, indexed_commit}; exact stem matches first, then path
     # order. A stateless TEST row also carries `reference`: the path of its indexed
     # expectation file (`<stem>.reference` / `.reference.j2`) or null; the fixtures are
-    # listed as rows of their own (lang `reference`).
+    # listed as rows of their own (lang `reference`). With include_declarations, every
+    # row gets declarations (kind, qualified_name, name, start_line, end_line, tier)
+    # or none does if the listing is incomplete, too large or its revisions uncertain.
+    # Optional links [declaration, target file, target declaration, "calls" or "inherits"]
+    # use zero-based positions in this complete reply. They report parser evidence only.
+    # A missing link cannot rule out a dependency.
+    # With include_links, local_functions can name nested script functions.
+    # total counts them across the listing. spans holds [enclosing declaration,
+    # relative name, first line, last line] for this file, with no extra link positions.
     files: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     total: int = 0  # matching files before `limit`
     # True when `total` is larger than the files returned.

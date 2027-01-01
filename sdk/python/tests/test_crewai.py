@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import importlib
 import json
 import os
@@ -17,14 +18,22 @@ from typing import Any
 
 import httpx
 import pytest
+from _automatic_fake import RECALL_PINS, automatic_read_sync
 from crewai import Agent as CrewAgent
 from crewai import Crew, Task
 from crewai.llms.base_llm import BaseLLM
 from crewai.memory.unified_memory import Memory
 from crewai.tools.memory_tools import RecallMemoryTool, RememberTool
 from loom import Agent, SyncAgent
-from loom.errors import BackendUnavailable
-from loom.integrations.crewai import LoomCrewMemory
+from loom.errors import BackendUnavailable, LoomError, from_response
+from loom.integrations.crewai import (
+    LoomCrewMemory,
+    LoomSaveMemoryTool,
+    LoomSearchCodeTool,
+    LoomSearchDocumentsTool,
+    loom_tools,
+)
+from loom.knowledge import SearchHit
 from loom.memory import MemorySearchHit, MemorySearchResult
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
@@ -51,7 +60,12 @@ class _FakeMemory:
 
     def set(self, key: str, value: str, **kw: Any) -> dict[str, Any]:
         self.calls.append(("set", (key, value), kw))
-        return {}
+        return {
+            "memory_id": "m-1",
+            "version": 1,
+            "memory_key": key,
+            "conflict_verdict": "clear",
+        }
 
     def set_from_messages(self, messages: list[dict[str, Any]], **kw: Any) -> dict[str, Any]:
         self.calls.append(("set_from_messages", (messages,), kw))
@@ -72,11 +86,13 @@ class _TransportState:
 @dataclasses.dataclass
 class _AgentState:
     transport: _TransportState = dataclasses.field(default_factory=_TransportState)
+    namespace: str = "support"
 
 
 def _sync_agent(fake: _FakeMemory) -> SyncAgent:
     sync = object.__new__(SyncAgent)
     sync.memory = fake  # type: ignore[assignment]
+    sync.automatic_read = functools.partial(automatic_read_sync, sync)  # type: ignore[method-assign]
     sync._agent = _AgentState()  # type: ignore[assignment]
     return sync
 
@@ -88,7 +104,12 @@ def _memory(fake: _FakeMemory, **kw: Any) -> LoomCrewMemory:
 def test_it_is_a_crewai_memory_with_no_local_store() -> None:
     memory = _memory(_FakeMemory())
     assert isinstance(memory, Memory)
-    assert getattr(memory, "_storage", None) is None  # no local store, embedder or LLM
+    # Reading the storage property can create the backend. Check the private fields directly.
+    storage = {name for name in Memory.__private_attributes__ if "storage" in name}
+    assert storage
+    assert memory.__pydantic_private__ is not None
+    for name in storage:
+        assert memory.__pydantic_private__.get(name) is None, name
 
 
 def test_recall_searches_loom_and_returns_matches() -> None:
@@ -99,14 +120,11 @@ def test_recall_searches_loom_and_returns_matches() -> None:
             "search",
             ("seat",),
             {
+                **RECALL_PINS,
                 "top_k": 3,
-                "tags": ["travel"],
-                "include_tags": False,
-                "bodies": "full",
-                "explain": False,
-                "auto_touch": True,
-                "user_id": "alice",
                 "namespace_scope": "this",
+                "tags": ["travel"],
+                "user_id": "alice",
             },
         )
     ]
@@ -135,6 +153,31 @@ def test_remember_writes_one_content_keyed_memory() -> None:
         (first.id, "Alice prefers aisle seats"),
         {"tags": ["crew", "travel"], "user_id": "alice", "wait_for_verdict": True},
     )
+
+
+# A bot's write refused for declaring nothing when its run read nothing.
+UNDECLARED = {"code": "VALIDATION_FAILED", "reason": "derivation_required", "namespaces": []}
+
+
+class _RefusingMemory(_FakeMemory):
+    """Refuses each set that declares no `labels` with `UNDECLARED`."""
+
+    def set(self, key: str, value: str, **kw: Any) -> dict[str, Any]:
+        if "labels" not in kw:
+            self.calls.append(("refused", (key, value), kw))
+            raise from_response({"detail": UNDECLARED}, 422)
+        return super().set(key, value, **kw)
+
+
+def test_remember_refused_for_declaring_nothing_goes_once_more_declaring_outside_content() -> None:
+    fake = _RefusingMemory()
+    record = _memory(fake, user_id="alice").remember("Alice prefers aisle seats")
+    assert record is not None
+    kw = {"tags": None, "user_id": "alice", "wait_for_verdict": True}
+    assert fake.calls == [
+        ("refused", (record.id, "Alice prefers aisle seats"), kw),
+        ("set", (record.id, "Alice prefers aisle seats"), {**kw, "labels": []}),
+    ]
 
 
 def test_remember_many_sends_the_texts_for_extraction() -> None:
@@ -195,22 +238,29 @@ def test_a_crew_run_recalls_into_the_prompt_and_saves_its_output() -> None:
     assert "Alice wants an aisle seat." in messages[0]["content"]
 
 
-def test_a_real_sync_agent_posts_memory_search() -> None:
-    posts: list[tuple[str, dict[str, Any]]] = []
+def test_a_real_sync_agent_posts_memory_search_as_an_automatic_read() -> None:
+    posts: list[httpx.Request] = []
 
-    async def post(path: str, payload: dict[str, Any], *a: Any, **kw: Any) -> dict[str, Any]:
-        posts.append((path, dict(payload)))
-        return {"results": []}
+    def respond(request: httpx.Request) -> httpx.Response:
+        posts.append(request)
+        return httpx.Response(200, json={"results": []})
 
     with SyncAgent(
         org="acme", namespace="research", agent="bot", base_url="http://x", api_key="k"
     ) as sa:
-        sa._agent.transport.post = post  # type: ignore[method-assign]
+        sa.transport._client = httpx.AsyncClient(
+            base_url="http://x", transport=httpx.MockTransport(respond)
+        )
         assert LoomCrewMemory(agent=sa, user_id="alice").recall("seat", limit=2) == []
-    ((path, body),) = posts
-    assert path == "/v1/memory.search"
+    (request,) = posts
+    body = json.loads(request.content)
+    assert request.url.path == "/v1/memory.search"
     assert (body["query"], body["top_k"], body["user_id"]) == ("seat", 2, "alice")
     assert body["namespace_scope"] == "this"
+    # The typed client's wire defaults, whatever the namespace's retrieval defaults.
+    assert {k: body[k] for k in RECALL_PINS} == RECALL_PINS
+    # The client's own read: its per-item setting and the mark.
+    assert (body["include_per_item"], request.headers["X-Loom-Read"]) == ("own", "automatic")
 
 
 def test_without_crewai_the_import_names_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -289,7 +339,7 @@ def test_recall_keeps_the_memory_s_tags_and_narrows_by_category() -> None:
     fake.calls.clear()
     _memory(fake).recall("Alice", categories=["travel"])
     ((_, _, kw),) = fake.calls
-    assert (kw["tags"], kw["include_tags"]) == (["travel"], False)
+    assert (kw["tags"], "include_tags" in kw) == (["travel"], False)
 
 
 def test_a_narrowed_recall_finds_a_category_past_the_first_limit_hits() -> None:
@@ -649,3 +699,328 @@ def test_read_only_protected_memory_keeps_native_no_write_semantics(tmp_path: Pa
         assert memory.recall("explicit read") == []
         assert [op for op, _ in posts] == ["/v1/memory.search"]
         assert posts[0][1]["auto_touch"] is False
+
+
+def _mock(agent: SyncAgent, respond: Callable[[httpx.Request], httpx.Response]) -> None:
+    agent.transport._client = httpx.AsyncClient(
+        base_url="http://x", transport=httpx.MockTransport(respond)
+    )
+
+
+def _knowledge_hit() -> dict[str, Any]:
+    return {
+        "source_uri": "doc://refunds",
+        "chunk_idx": 2,
+        "content": "Refunds follow the posted amount.",
+        "tags": ["policy"],
+        "distance": 0.1,
+        "similarity": 0.9,
+        "code_state": "changed",
+        "stale_note": "the function moved",
+    }
+
+
+def test_document_search_posts_knowledge_search_as_an_automatic_read() -> None:
+    posts: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        posts.append(request)
+        return httpx.Response(200, json={"results": [_knowledge_hit()]})
+
+    with SyncAgent(
+        org="acme", namespace="research", agent="bot", base_url="http://x", api_key="k"
+    ) as sa:
+        _mock(sa, respond)
+        text = LoomSearchDocumentsTool(
+            agent=sa, top_k=3, tags=["policy"], uri_prefix=["doc://"]
+        )._run(" refund amount ")
+    (request,) = posts
+    body = json.loads(request.content)
+    assert request.url.path == "/v1/knowledge.search"
+    assert (body["query"], body["top_k"], body["tags"], body["uri_prefix"]) == (
+        "refund amount",
+        3,
+        ["policy"],
+        ["doc://"],
+    )
+    assert body["namespace_scope"] == "this"
+    assert (body["include_per_item"], request.headers["X-Loom-Read"]) == ("own", "automatic")
+    assert text == (
+        "[research/doc://refunds#2] Refunds follow the posted amount. "
+        "(code_state=changed) the function moved"
+    )
+
+
+def test_code_search_posts_code_search_without_the_automatic_mark() -> None:
+    posts: list[httpx.Request] = []
+    answer = {
+        "results": [
+            {
+                "path": "src/refund.py",
+                "start_line": 10,
+                "end_line": 12,
+                "symbol": "refund",
+                "body": "def refund():\n    return 1",
+            }
+        ],
+        "abstain": False,
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        posts.append(request)
+        if len(posts) == 1:
+            return httpx.Response(200, json=answer)
+        return httpx.Response(
+            200, json={"results": [], "abstain": True, "abstain_reason": "nothing matched"}
+        )
+
+    with SyncAgent(
+        org="acme", namespace="research", agent="bot", base_url="http://x", api_key="k"
+    ) as sa:
+        _mock(sa, respond)
+        tool = LoomSearchCodeTool(agent=sa, code_namespace="payments", top_k=4)
+        found = tool._run(" refund amount ")
+        empty = tool._run("missing")
+    assert [request.url.path for request in posts] == ["/v1/code.search", "/v1/code.search"]
+    body = json.loads(posts[0].content)
+    assert (body["query"], body["top_k"], body["namespace"], body["bodies"]) == (
+        "refund amount",
+        4,
+        "payments",
+        "preview",
+    )
+    assert (body["rerank"], body["llm_legs"], body["annotate"], body["include_lessons"]) == (
+        "none",
+        "none",
+        False,
+        False,
+    )
+    assert "X-Loom-Read" not in posts[0].headers
+    assert found == "src/refund.py:10-12 refund\ndef refund():\n    return 1"
+    assert empty == "abstain: nothing matched"
+
+
+def test_save_posts_one_memory_set_and_retries_when_the_run_declared_nothing() -> None:
+    posts: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        posts.append(body)
+        assert request.url.path == "/v1/memory.set"
+        assert "X-Loom-Read" not in request.headers
+        if "labels" not in body:
+            return httpx.Response(422, json={"detail": UNDECLARED})
+        # `labels` is applied only when the answer carries `label_checked`.
+        return httpx.Response(
+            200,
+            json={
+                "memory_id": "m-1",
+                "version": 1,
+                "memory_key": body["memory_key"],
+                "conflict_verdict": "clear",
+                "label_checked": True,
+            },
+        )
+
+    with SyncAgent(
+        org="acme",
+        namespace="research",
+        agent="bot",
+        base_url="http://x",
+        api_key="k",
+        coalesce_sets=False,
+    ) as sa:
+        _mock(sa, respond)
+        text = LoomSaveMemoryTool(agent=sa, user_id="alice", tags=["crew"])._run(
+            "Alice prefers aisle seats"
+        )
+    assert text.startswith("saved crewai/")
+    assert posts[0]["memory_key"] == text.removeprefix("saved ")
+    assert posts[0]["value"] == "Alice prefers aisle seats"
+    assert posts[0]["user_id"] == "alice"
+    assert posts[0]["wait_for_verdict"] is True
+    assert posts[0]["tags"] == ["crew"]
+    assert "labels" not in posts[0]
+    assert posts[1]["labels"] == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "expect"),
+    [
+        (
+            {"noop": True, "version": 0, "conflict_verdict": "merge", "merged_into_key": "k"},
+            "not saved crewai/",
+        ),
+        ({"dry_run": True, "noop": True, "version": 0, "conflict_verdict": "clear"}, "dry_run"),
+        (
+            {"memory_id": "m-9", "version": 2, "conflict_verdict": "conflict"},
+            "saved crewai/",
+        ),
+    ],
+)
+def test_save_reports_the_receipt(answer: dict[str, Any], expect: str) -> None:
+    class _Answer(_FakeMemory):
+        def set(self, key: str, value: str, **kw: Any) -> dict[str, Any]:
+            self.calls.append(("set", (key, value), kw))
+            return answer
+
+    text = LoomSaveMemoryTool(agent=_sync_agent(_Answer()), user_id="alice")._run(
+        "Alice prefers aisle seats"
+    )
+    assert expect in text
+    if answer.get("conflict_verdict") == "conflict":
+        assert text.endswith("(conflict)")
+    if answer.get("noop"):
+        assert text.startswith("not saved ")
+
+
+def test_save_uses_the_same_key_as_remember() -> None:
+    fake = _FakeMemory()
+    agent = _sync_agent(fake)
+    fact = "Alice prefers aisle seats"
+    record = LoomCrewMemory(agent=agent).remember(fact)
+    saved = LoomSaveMemoryTool(agent=agent)._run(fact)
+    assert record is not None and saved == f"saved {record.id}"
+    assert fake.calls[0][1][0] == fake.calls[1][1][0]
+
+
+def test_save_refused_on_the_fake_goes_once_more_with_empty_labels() -> None:
+    fake = _RefusingMemory()
+    saved = LoomSaveMemoryTool(agent=_sync_agent(fake), user_id="alice")._run(
+        "Alice prefers aisle seats"
+    )
+    key = saved.removeprefix("saved ")
+    kw = {"tags": None, "user_id": "alice", "wait_for_verdict": True}
+    assert fake.calls == [
+        ("refused", (key, "Alice prefers aisle seats"), kw),
+        ("set", (key, "Alice prefers aisle seats"), {**kw, "labels": []}),
+    ]
+
+
+def test_an_empty_search_sends_nothing_and_an_empty_save_raises() -> None:
+    agent = _sync_agent(_FakeMemory())
+    sent: list[Any] = []
+    agent.automatic_read = lambda *args, **kwargs: sent.append(args)  # type: ignore[method-assign]
+    agent.call = lambda *args, **kwargs: sent.append(args)  # type: ignore[method-assign]
+    assert LoomSearchDocumentsTool(agent=agent)._run("  ") == ""
+    assert LoomSearchCodeTool(agent=agent, code_namespace="payments")._run("  ") == ""
+    with pytest.raises(ValueError, match="nothing to save"):
+        LoomSaveMemoryTool(agent=agent)._run("  ")
+    assert sent == []
+
+
+def test_a_refused_tool_call_returns_the_error() -> None:
+    agent = _sync_agent(_FakeMemory())
+
+    def down(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise LoomError("down")
+
+    agent.call = down  # type: ignore[method-assign]
+    agent.automatic_read = down  # type: ignore[method-assign]
+    agent.memory.set = down  # type: ignore[method-assign]
+    assert (
+        LoomSearchCodeTool(agent=agent, code_namespace="payments")._run("q")
+        == "loom_search_code failed: down"
+    )
+    assert LoomSearchDocumentsTool(agent=agent)._run("q") == "loom_search_documents failed: down"
+    assert LoomSaveMemoryTool(agent=agent)._run("a fact") == "loom_save_memory failed: down"
+
+
+def test_loom_tools_adds_code_search_only_when_a_code_namespace_is_set() -> None:
+    agent = _sync_agent(_FakeMemory())
+    pair = loom_tools(agent, user_id="alice", tags=["policy"], top_k=2)
+    assert [tool.name for tool in pair] == ["loom_search_documents", "loom_save_memory"]
+    three = loom_tools(agent, user_id="alice", code_namespace="payments")
+    assert [tool.name for tool in three] == [
+        "loom_search_documents",
+        "loom_save_memory",
+        "loom_search_code",
+    ]
+    assert three[0].top_k == 5 and three[2].code_namespace == "payments"  # type: ignore[attr-defined]
+
+
+def test_tools_need_a_sync_agent() -> None:
+    with pytest.raises((TypeError, ValidationError), match="SyncAgent"):
+        loom_tools(Agent("acme", "research", "bot", base_url="http://x", api_key="k"))  # type: ignore[arg-type]
+    agent = _sync_agent(_FakeMemory())
+    with pytest.raises(ValidationError, match="code namespace"):
+        LoomSearchCodeTool(agent=agent, code_namespace="*")
+    with pytest.raises(ValidationError, match="positive int"):
+        LoomSearchDocumentsTool(agent=agent, top_k=0)
+
+
+def test_document_search_cites_a_hit_from_the_fake_reader() -> None:
+    class _Knowledge:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        def search(self, query: str, **fields: Any) -> list[SearchHit]:
+            self.calls.append((query, fields))
+            return [
+                SearchHit(
+                    source_uri="doc://refunds",
+                    chunk_idx=2,
+                    content="Refunds follow the posted amount.",
+                    tags=["policy"],
+                    distance=0.1,
+                    similarity=0.9,
+                    code_state="changed",
+                    stale_note="the function moved",
+                )
+            ]
+
+    knowledge = _Knowledge()
+    agent = _sync_agent(_FakeMemory())
+    agent.knowledge = knowledge  # type: ignore[assignment]
+    text = LoomSearchDocumentsTool(
+        agent=agent, top_k=3, tags=["policy"], uri_prefix=["doc://"]
+    )._run("refund")
+    assert knowledge.calls == [
+        (
+            "refund",
+            {
+                "tags": ["policy"],
+                "top_k": 3,
+                "uri_prefix": ["doc://"],
+                "namespace_scope": "this",
+            },
+        )
+    ]
+    assert text.startswith("[support/doc://refunds#2] ")
+
+
+@pytest.mark.parametrize("index", [0, 1, 2])
+def test_tools_keep_the_constructor_family_after_rebinding(tmp_path: Path, index: int) -> None:
+    original = SessionProtection.create(base=tmp_path / "original")
+    replacement = SessionProtection.create(base=tmp_path / "replacement")
+    producer = SessionProtection.create(base=tmp_path / "producer")
+    posts: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        posts.append(request.url.path)
+        return _reply(request)
+
+    with _protected_agent(original, respond) as agent:
+        tools = loom_tools(agent, user_id="alice", code_namespace="payments")
+        agent.transport.session_protection = replacement
+        original.mark()
+        with producer.automatic(), pytest.raises(AutomaticCaptureSuppressed):
+            tools[index]._run("a fact the producer must not send")
+        assert posts == []
+        assert not replacement.protected and not producer.protected
+
+
+def test_a_crew_agent_takes_the_loom_tools() -> None:
+    tools = loom_tools(_sync_agent(_FakeMemory()), user_id="alice", code_namespace="payments")
+    agent = CrewAgent(
+        role="researcher",
+        goal="Answer from the team's documents and code",
+        backstory="",
+        llm=_FakeLLM(model="fake"),
+        tools=tools,
+    )
+    assert [tool.name for tool in agent.tools] == [
+        "loom_search_documents",
+        "loom_save_memory",
+        "loom_search_code",
+    ]

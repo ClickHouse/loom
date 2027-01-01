@@ -555,8 +555,17 @@ async def test_set_spec_reads_the_entity_kinds_once_for_both_of_their_checks(
 ) -> None:
     """Fails when a spec with an audience and catalogues reads the namespace's entity kinds
     past the cache once for the bound audiences and again for the catalogues."""
+    from server.knowledge.app import entity_catalog as catalog_app
+    from server.knowledge.domain.entity_catalog import CatalogState
+
     store.seed(check_items=_PASSED)
     monkeypatch.setattr(handlers, "get_client", lambda: object())
+
+    # The catalogue check reads the namespace's catalogue states too: none was run.
+    async def no_states(org: str, ns: str) -> dict[str, CatalogState]:
+        return {}
+
+    monkeypatch.setattr(catalog_app, "namespace_states", no_states)
     raw = copy.deepcopy(RAW)
     raw["operations"][3]["audience"] = ["subject:sam@example.com"]
     raw["catalogues"] = [

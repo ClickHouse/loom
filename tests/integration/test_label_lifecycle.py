@@ -22,6 +22,7 @@ the seed does not reach.
 
 from __future__ import annotations
 
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -31,11 +32,17 @@ import yaml
 
 from server.core import set_ids
 from server.core.naming import shadow_of
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 from tests.integration.test_copy_rules_stored import ok, post
 from tests.integration.test_instance_consolidation import _cli
-from tests.integration.test_label_lapse_reads import _ADOPTED_S, _removals, _skip_under_postgres
+from tests.integration.test_label_lapse_reads import (
+    _ADOPTED_S,
+    _adopted_everywhere,
+    _removals,
+    _skip_under_postgres,
+)
 
 _SEQ = " SETTINGS select_sequential_consistency = 1"
 
@@ -69,10 +76,23 @@ def _thread_row(ch_client: Any, org: str, namespace: str) -> tuple[str, str, lis
     return str(title), str(metadata), list(removals)
 
 
+def _label_set(ch_client: Any, org: str, target: str, entry: str) -> int:
+    """The label set of `entry` alone in `target`'s shadow; returns its id. Written before
+    the first read or write of `target`, every process of the server reads it: each keeps a
+    shadow's sets for a time."""
+    set_id = set_ids.set_id((entry,))
+    ch_client.insert(
+        "loom.label_sets",
+        [[org, shadow_of(target), set_id, [entry], "test-suite", 0]],
+        column_names=["org", "namespace", "label_set_id", "input_namespaces", "actor", "removed"],
+    )
+    return set_id
+
+
 def _shadow_copy(ch_client: Any, org: str, source: str, key: str, target: str, entry: str) -> int:
     """The memory `key` of `source` stored again in `target`'s shadow labelled `entry`, with
     the label set it needs; returns the set id."""
-    set_id = set_ids.set_id((entry,))
+    set_id = _label_set(ch_client, org, target, entry)
     params = {
         "org": org,
         "src": source,
@@ -89,11 +109,6 @@ def _shadow_copy(ch_client: Any, org: str, source: str, key: str, target: str, e
         " {sid:UInt64} AS label_set_id) FROM (SELECT * FROM loom.memory FINAL"
         " WHERE org = {org:String} AND namespace = {src:String} AND memory_key = {key:String})",
         params,
-    )
-    ch_client.insert(
-        "loom.label_sets",
-        [[org, shadow_of(target), set_id, [entry], "test-suite", 0]],
-        column_names=["org", "namespace", "label_set_id", "input_namespaces", "actor", "removed"],
     )
     return set_id
 
@@ -149,10 +164,15 @@ def test_a_title_carrying_a_lapsed_removal_is_hidden_from_a_reader_who_does_not_
         read = {**at, "agent": "*", "thread_id": "t1"}
         return str(ok(control_plane_url, token, "conversation.get", read)["title"])
 
+    # Each process of the server adopts the removal in its own time.
     wait_until(
         lambda: titles(lacking) == {"t1": ""}, max_wait=_ADOPTED_S, description="title hidden"
     )
-    assert title(lacking) == ""
+    wait_until(
+        lambda: all(title(lacking) == "" for _ in range(12)),
+        max_wait=_ADOPTED_S,
+        description="title hidden alone",
+    )
     assert titles(holding) == {"t1": "Release plan"}
     assert title(holding) == "Release plan"
 
@@ -170,6 +190,9 @@ def test_a_restore_keeps_a_rows_label_and_one_current_version_of_its_key(
         ok(control_plane_url, admin, "memory.set", {**row, "value": f"the {ns} {key} note"})
     entry = f"{label}#0"
     set_id = _shadow_copy(ch_client, org, scratch, "plan", source, entry)
+    # The set was stored past the server, whose processes may hold the shadow's sets from
+    # before it.
+    _adopted_everywhere(time.monotonic())
 
     snapshot = ok(control_plane_url, admin, "namespace.snapshot", {"org": org, "namespace": source})
     labelled = {m["memory_key"]: m["input_namespaces"] for m in snapshot["memories"]}
@@ -228,8 +251,7 @@ def test_a_transfer_moves_a_label_to_its_landing_and_leaves_an_erased_one(
     # The whole org: `ops` lands, so the row names its landing; the row labelled with the
     # erased incarnation stays behind.
     mapping = tmp_path / "map.yaml"
-    drop = {f"{src_org}/test-suite": "drop"}  # the token that wrote the rows
-    mapping.write_text(yaml.safe_dump({"orgs": {src_org: dst_org}, "subjects": drop}))
+    mapping.write_text(yaml.safe_dump({"orgs": {src_org: dst_org}}))
     dry = _cli("import", "--bundle", str(whole), "--map", str(mapping))
     assert dry.returncode == 0, dry.stdout + dry.stderr
     digest = next(line.split()[1] for line in dry.stdout.splitlines() if line.startswith("plan "))
@@ -248,7 +270,7 @@ def test_a_transfer_moves_a_label_to_its_landing_and_leaves_an_erased_one(
     held_admin = mint_test_token(org=held_org, namespaces=["*"], roles=["writer", "admin"])
     row = {"org": held_org, "namespace": "ops", "agent": "a", "memory_key": "own"}
     ok(control_plane_url, held_admin, "memory.set", {**row, "value": "the target's own note"})
-    mapping.write_text(yaml.safe_dump({"orgs": {src_org: held_org}, "subjects": drop}))
+    mapping.write_text(yaml.safe_dump({"orgs": {src_org: held_org}}))
     refused = _cli("import", "--bundle", str(only_team), "--map", str(mapping))
     assert refused.returncode != 0
     assert "labelled with 'ops'" in refused.stdout + refused.stderr
@@ -283,6 +305,7 @@ def test_an_erasure_of_a_label_namespace_reaches_its_labelled_rows_within_its_pl
     org, tag = unique_org("label-erase"), uuid.uuid4().hex[:6]
     label, mine, other = (f"{n}-{tag}" for n in ("ops", "mine", "other"))
     admin = mint_test_token(org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"])
+    _label_set(ch_client, org, mine, f"{label}#0")
     for ns, key in ((label, "seed"), (mine, "plan"), (other, "plan")):
         row = {"org": org, "namespace": ns, "agent": "a", "memory_key": key}
         ok(control_plane_url, admin, "memory.set", {**row, "value": f"the {ns} {key} note"})
@@ -304,7 +327,8 @@ def test_an_erasure_of_a_label_namespace_reaches_its_labelled_rows_within_its_pl
     first = ok(control_plane_url, scoped, "erasure.request", erase)
     assert first["status"] == "completed", first
     status = ok(control_plane_url, scoped, "erasure.status", {"erasure_id": first["erasure_id"]})
-    assert status["derived_outside_scope"] == 2
+    erasure_counts.withheld(status)
+    assert erasure_counts.derived_outside(ch_client, first["erasure_id"]) == 2
     assert _stored(ch_client, org, shadow_of(mine), "plan") == 0
     assert _stored(ch_client, org, other, "plan") > 0
 
@@ -325,7 +349,8 @@ def test_an_erasure_of_a_label_namespace_reaches_its_labelled_rows_within_its_pl
     second = ok(control_plane_url, admin, "erasure.request", erase)
     assert second["status"] == "completed", second
     status = ok(control_plane_url, admin, "erasure.status", {"erasure_id": second["erasure_id"]})
-    assert status["derived_outside_scope"] == 0
+    erasure_counts.withheld(status)
+    assert erasure_counts.derived_outside(ch_client, second["erasure_id"]) == 0
     assert _stored(ch_client, org, other, "plan") == 0
     assert not _found(control_plane_url, admin, org, other, "plan")
     # The thread keeps its row and its metadata, and loses the title it derived.

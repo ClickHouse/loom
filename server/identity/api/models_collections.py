@@ -10,13 +10,19 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
+from server.core.per_item_scope import StoredLimit
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models import (
     AnswerDefaultsField,
     ArchivedOnField,
+    BulkPerItemField,
+    DecisionCategoriesField,
     DownRankFactorField,
+    EmbeddingRouteHostField,
     FacetPersonGroupingField,
+    MineUploadsField,
     PreferredNamespacesField,
+    RecallPerItemField,
 )
 from server.identity.api.models_attribution import (
     AttributionPreviewField,
@@ -182,15 +188,21 @@ class CollectionBudgetSetOutput(BaseModel):
 class CollectionSettingsSetInput(BaseModel):
     """Change only the settings sent of a collection: its archive (the date it is archived
     from, the namespaces that replace it and the factor a down-ranked search multiplies its
-    hits by), its default answer set, its attribution opt-out list, whether reads may group
-    by its person facets and its label settings, a change of the list, the default label or
-    the bots it works for previewed then confirmed."""
+    hits by), the categories its mined decisions take, whether decisions are mined from its
+    uploads, the host of the org's embedding route it consents to, its default answer set,
+    its attribution opt-out list, whether reads may group by its person facets and its label
+    settings, a change of the list, the default label or the bots it works for previewed
+    then confirmed, and its limits on the per-item content agents, bots, tokens and CLI
+    logins are served from it."""
 
     org: str
     namespace: str
     archived_on: ArchivedOnField = None
     preferred_namespaces: PreferredNamespacesField = None
     archived_down_rank_factor: DownRankFactorField = None
+    decision_categories: DecisionCategoriesField = None
+    mine_uploads: MineUploadsField = None
+    embedding_route_host: EmbeddingRouteHostField = None
     assistant_default_namespaces: AnswerDefaultsField = None
     attribution_opt_out_add: OptOutAddField = None
     attribution_opt_out_remove: OptOutRemoveField = None
@@ -201,6 +213,8 @@ class CollectionSettingsSetInput(BaseModel):
     working_for: WorkingForField = None
     declassify_role: DeclassifyRoleField = None
     label_person_writes: LabelPersonWritesField = None
+    recall_per_item: RecallPerItemField = None
+    bulk_per_item: BulkPerItemField = None
     declassify_review: DeclassifyReviewField = None
 
 
@@ -220,12 +234,36 @@ class CollectionSettingsSetOutput(BaseModel):
         default=None,
         description="The stored down-rank factor; null uses the server's setting.",
     )
+    decision_categories: list[str] = Field(
+        default_factory=list,
+        description="The stored decision categories; [] mines into the defaults.",
+    )
+    mine_uploads: bool = Field(
+        default=False, description="Whether decisions are mined from its uploads, as stored."
+    )
+    embedding_route_host: str = Field(
+        default="",
+        description="The host of the org's embedding route it consented to, as stored; '' "
+        "for none.",
+    )
     attribution_preview: AttributionPreviewField = None
     label_person_writes: bool | None = Field(
         default=None,
         description="Whether people's writes here are labelled from their runs' reads, as "
         "this call stores it (a dry run: would store it); null when the call did not name "
         "label_person_writes.",
+    )
+    recall_per_item: StoredLimit | None = Field(
+        default=None,
+        description="The collection's recall limit as this call stores it (a dry run: "
+        "would store it), '' for the deployment default; null when the call did not name "
+        "recall_per_item.",
+    )
+    bulk_per_item: StoredLimit | None = Field(
+        default=None,
+        description="The collection's bulk limit as this call stores it (a dry run: would "
+        "store it), '' for the deployment default; null when the call did not name "
+        "bulk_per_item.",
     )
     label_preview: LabelPreviewField = None
     label_settings: LabelSettingsWrittenField = None
@@ -270,7 +308,11 @@ class CollectionDocumentRulesSetOutput(BaseModel):
 
 
 class CollectionListInput(ReplyResume, PerItemInput, AudienceInput):
-    """List the collections the caller can read, by name."""
+    """Find document collections and their namespaces for knowledge.list.
+
+    Use the same namespace with knowledge.source.list to check connections.
+
+    Titles can repeat. Each row gives your role and its parent collection, if any."""
 
     org: str
     limit: int = Field(default=500, ge=1, le=10_000, description="Collections per page.")
@@ -311,6 +353,14 @@ class _CollectionEntry(BaseModel):
     # The factor a search's lifecycle down_rank multiplies its archived hits by; null
     # when the server's setting applies.
     archived_down_rank_factor: float | None = None
+    # The categories its mined decisions take; [] when it stores none, which mines into
+    # the defaults; null when its registry row was not read.
+    decision_categories: list[str] | None = None
+    # Whether decisions are mined from its uploads; null when its registry row was not read.
+    mine_uploads: bool | None = None
+    # The host of the org's embedding route it consented to, '' for none; null when its
+    # registry row was not read.
+    embedding_route_host: str | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
     # of the collection outside a narrowed audience, else only those the caller reaches.
     assistant_default_namespaces: list[str] = Field(default_factory=list)
@@ -321,6 +371,13 @@ class _CollectionEntry(BaseModel):
     # Whether people's writes here are labelled from their runs' reads
     # (`label_person_writes`); null when the label settings could not be read.
     label_person_writes: bool | None = None
+    # Its limit on the per-item content agents, bots, tokens and CLI logins are served
+    # from it in recall reads (`collection.settings_set`), '' for the deployment default;
+    # null when it could not be read.
+    recall_per_item: StoredLimit | None = None
+    # Its limit on the per-item content those callers are served from it in bulk reads,
+    # as `recall_per_item`; null when it could not be read.
+    bulk_per_item: StoredLimit | None = None
     label_settings: LabelSettingsReadField = None
 
 
@@ -348,12 +405,13 @@ class CollectionDeleteOutput(BaseModel):
     deleted: bool  # False when it was already deleted
     erasure_id: str = Field(
         default="",
-        description="The erasure of what the collection held; `erasure.status` follows it.",
+        description="The erasure of what the collection held; `erasure.status` follows it. An "
+        "error met after it was recorded names it in `detail.erasure_id`.",
     )
     erasure_status: str = Field(
         default="",
         description="That erasure's outcome: `completed`, `failed` while the recovery "
         "worker retries it, or `in_progress` while another run of it is still at work or "
-        "when the call stopped it a minute before its write deadline, for the recovery "
-        "worker to resume once its row is stale.",
+        "when the call stopped it a minute before its write deadline or could not write its "
+        "row, for the recovery worker to resume once its row is stale.",
     )

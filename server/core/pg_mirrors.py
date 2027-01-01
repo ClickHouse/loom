@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools
 import logging
 import operator
 import re
@@ -119,24 +118,17 @@ def mirrored(table: str) -> bool:
 # -- which statements name a mirror -----------------------------------------------------
 
 
-def _spellings(name: str) -> str:
-    e = re.escape(name)
-    return f'(?:{e}|`{e}`|"{e}")'
-
-
-@functools.lru_cache(maxsize=64)
-def _table_pattern(table: str, database: str) -> re.Pattern[str]:
+def _names_table(sql: str, table: str, database: str) -> bool:
     alias, name = table.split(".", 1)
-    databases = "|".join(_spellings(d) for d in dict.fromkeys((alias, database)))
-    return re.compile(rf'(?<![\w.`"])(?:{databases})\s*\.\s*{_spellings(name)}(?![\w`"])')
+    if name not in sql:
+        return False
+    return ch_names.table_pattern((alias, database), (name,)).search(sql) is not None
 
 
 def named(sql: str) -> list[str]:
     """The registered mirror tables `sql` names as a whole identifier."""
     database = ch_names.database()
-    return [
-        t for t in _mirrors if t.split(".", 1)[1] in sql and _table_pattern(t, database).search(sql)
-    ]
+    return [t for t in _mirrors if _names_table(sql, t, database)]
 
 
 # A statement's leading whitespace and comments. ClickHouse takes `#` as a comment only
@@ -639,21 +631,15 @@ async def _send_block(
         )
 
 
-_REPLICAS = (
-    "SELECT max(total_replicas) AS n FROM system.replicas "
-    "WHERE database = {db:String} AND table = {table:String}"
-)
-
-
 async def _quorum(table: str) -> int:
     """The insert quorum of a send into `table`: a majority of its replicas, or 1 (no
     quorum) for a table that is not Replicated or has one replica. A quorum of one is
     never asked for: on one replica, `insert_quorum = 'auto'` can leave its quorum
     status open for good, and every later quorum insert then answers 286."""
-    from server.core.ch import get_client
+    from server.core.ch import TOTAL_REPLICAS, get_client
 
     params = {"db": ch_names.database(), "table": table.split(".", 1)[1]}
-    row = await get_client().query_one(_REPLICAS, params)
+    row = await get_client().query_one(TOTAL_REPLICAS, params)
     replicas = int(row["n"]) if row else 0
     return replicas // 2 + 1 if replicas > 1 else 1
 

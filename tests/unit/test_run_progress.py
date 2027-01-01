@@ -17,7 +17,8 @@ from server.code.app.repo_scope import Repository
 from server.core.ch import sequential_reads_active
 from server.core.errors import NotFoundError, RunChecksLimitError
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
-from server.memory.app import blacklist_guard
+from server.memory.app import blacklist_guard, labels
+from server.memory.app.labels import NO_LINE, Line
 from server.settings import settings
 from server.tasks.api.models_run import CheckIn, RunBeginInput, RunGetInput, RunProgressInput
 from server.tasks.app import run_progress
@@ -178,6 +179,25 @@ async def test_the_servers_own_runs_get_no_live_state_row(
     await run_progress.write_begin_state(ch, begin, ledger, ledger)
     await run_progress.write_close_state(ch, ledger, "completed")
     assert ch.statements() == [] and ch.inserted("run_state") == []
+
+
+@pytest.mark.asyncio
+async def test_a_begin_carries_the_line_with_the_texts_it_covers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A re-begin by the run's person carries the reported texts, and their line with
+    them: a begin that dropped it would serve a kept text to every reader of the run. A
+    first begin writes no line."""
+    texts = {"doing": "reading the plan", "last_action": "ran tests"}
+    stored = _state(**texts, item_set_id=7, kept_person="ana@x.io")
+    ch = _install(monkeypatch, ledger=_ledger(), state=stored)
+    begin = RunBeginInput(org="o", namespace="n", agent="claude", run_id="r1", goal="x")
+    await run_progress.write_begin_state(ch, begin, _ledger(), _ledger())
+    await run_progress.write_begin_state(ch, begin, _ledger(), None)
+    again, first = ch.inserted("run_state")
+    assert {k: again[k] for k in texts} == texts and again["actor"] == ANA
+    assert (again["item_set_id"], again["kept_person"]) == (7, "ana@x.io")
+    assert (first["doing"], first["item_set_id"], first["kept_person"]) == ("", 0, "")
 
 
 @pytest.mark.asyncio
@@ -618,6 +638,36 @@ async def test_checks_are_stored_with_the_runs_identity_and_the_writer(
     assert len(second["check_id"]) == 32, "a check sent with no id gets one derived"
     (counted,) = ch.statements("FROM loom.run_checks")
     assert sorted(counted.params["ids"]) == sorted(["c1", second["check_id"]])
+
+
+@pytest.mark.asyncio
+async def test_a_checks_texts_are_stored_with_the_line_of_the_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A check's command and summary carry the line of the report that sent them, its own
+    (`labels.line_label` with no stored line), since a check replaces its id's row whole:
+    one settle for the report's checks, from one read of its reads shared with the board's
+    line. A check with neither text carries none, and a report whose checks carry no text
+    settles no line."""
+    settled: list[tuple[Any, Line, bool]] = []
+
+    def current(cls: Any, org: str, target: str, op: str, **kw: Any) -> Any:
+        return op
+
+    async def line_label(ctx: Any, *, stored: Line = NO_LINE, **refusals: str) -> Line:
+        settled.append((ctx, stored, labels._call_reads.get() is not None))
+        return Line(9, "ana@x.io", None)
+
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(current))
+    monkeypatch.setattr(labels, "line_label", line_label)
+    ch = _install(monkeypatch, ledger=_ledger(), state=_state())
+    await _report(checks=[_check("ruff"), _check(command="pytest -q", summary="1 failed")])
+    ruff, pytest_row = ch.inserted("run_checks")
+    assert (pytest_row["item_set_id"], pytest_row["kept_person"]) == (9, "ana@x.io")
+    assert (ruff["item_set_id"], ruff["kept_person"]) == (0, "")
+    assert settled == [("run.progress", NO_LINE, True)]
+    await _report(checks=[_check("ruff")])
+    assert ch.inserted("run_checks")[-1]["item_set_id"] == 0 and len(settled) == 1
 
 
 @pytest.mark.asyncio

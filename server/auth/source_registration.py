@@ -25,6 +25,7 @@ from server.auth.reader_identity import resolve_reader
 from server.core import cell, grant_cache
 from server.core.ch import own_write_reads
 from server.core.errors import ORG_REFUSED
+from server.core.principals import subject_in
 from server.core.secrets_at_rest import seal, unseal
 from server.operations.base import Role
 from server.settings import settings
@@ -32,14 +33,14 @@ from server.settings import settings
 PURPOSE = "knowledge_crawl.approval"
 _now = time.time
 _CLAIMS = TypeAdapter(AuthorizationClaims)
-# The claims a sealed approval holds: every claim but a bot's flags and `ceiling_bound`
-# (a strict bot's call for a person), which no flagged caller seals (`capture`). The frame
-# is the one a build without flags seals and reads, so either build loads the other's
-# approvals.
+# The claims a sealed approval holds: every claim but a bot's flags, the org_admin role a
+# `read_only` one holds at viewer, and `ceiling_bound` (a strict bot's call for a person),
+# which no flagged caller seals (`capture`). The frame is the one a build without flags
+# seals and reads, so either build loads the other's approvals.
 _CLAIM_FIELDS = frozenset(
     field.name
     for field in dataclasses.fields(AuthorizationClaims)
-    if field.name not in ("bot_flags", "ceiling_bound")
+    if field.name not in ("bot_flags", "org_admin_at_viewer", "ceiling_bound")
 )
 _SIGNING_FIELDS = frozenset(field.name for field in dataclasses.fields(SigningAuthority))
 
@@ -96,7 +97,7 @@ async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:
     auth = current_auth()
     if not isinstance(auth, AuthInfo) or not authz.org_admin_of(auth, scope.org):
         raise Refused()
-    registrant = await aliases.canonical_subject(scope.org, auth.subject)
+    registrant = await aliases.canonical_subject(scope.org, subject_in(auth, scope.org))
     metadata = _CLAIMS.validate_json(json.dumps(dataclasses.asdict(auth)), strict=True)
     permit = AdminPermit(auth, Approval(scope, registrant, metadata))
     await permit.validate(scope.org, fresh=fresh)
@@ -117,7 +118,7 @@ async def capture(auth: AuthInfo, scope: Scope) -> tuple[str, str]:
     await authz.check_authorized(auth, Role.ADMIN, scope.org, scope.namespace)
     if not authz.org_admin_of(auth, scope.org) or current_auth() is not auth:
         raise Refused()
-    registrant = await aliases.canonical_subject(scope.org, auth.subject)
+    registrant = await aliases.canonical_subject(scope.org, subject_in(auth, scope.org))
     frame = {
         "format": 1,
         "scope": dataclasses.asdict(scope),
@@ -234,11 +235,11 @@ class Approval:
             raise Refused()
 
     async def validate(self, *, fresh: bool = True) -> None:
-        """`fresh` re-reads the registrant's grants, groups and collections, as the worker and
-        registration need; an indexed read uses the cached reads every request uses. The
+        """`fresh` re-reads the registrant's grants, groups and collections, as the worker
+        and registration need; an indexed read uses the cached reads every request uses. The
         claims are the registrant's, so they are judged off any host, as the crawl worker
-        judges them: the host of a request that reads the source, which counts a platform
-        admin's role as `org_admin` (`AuthInfo.wielded_roles`), does not change them."""
+        judges them: the host of a request that reads the source, where a platform admin's
+        role counts as nothing (`AuthInfo.wielded_roles`), does not change them."""
         unbound = org_host.bind("")  # no host org, whatever the reading request's host
         try:
             await self._validate(fresh)
@@ -271,7 +272,7 @@ class Approval:
         except ORG_REFUSED:
             raise Refused() from None
         await self._revocations()
-        identity = await resolve_reader(scope.org, claims.subject)
+        identity = await resolve_reader(scope.org, subject_in(claims, scope.org))
         if identity is None or identity.subject != self.registrant:
             raise Refused()
         if await scim.any_deactivated(list(identity.emails), org=scope.org):
@@ -279,7 +280,7 @@ class Approval:
         # Same metadata and role law as a real request, with fresh target grants and lineage:
         # the registrant's own, never the audience of the request that reads the source.
         if fresh:
-            spellings = await aliases.verified_spellings(scope.org, claims.subject)
+            spellings = await aliases.verified_spellings(scope.org, subject_in(claims, scope.org))
             grant_cache.invalidate(scope.org, [*spellings, claims.creator, *claims.parent_subjects])
             grant_cache.invalidate(scope.org, kind=grant_cache.GROUPS)
             grant_cache.invalidate(scope.org, kind=grant_cache.COLLECTIONS)

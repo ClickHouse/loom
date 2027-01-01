@@ -197,19 +197,16 @@ async def load(
     include_hidden: bool = False,
 ) -> Corpus:
     """Assemble whole copies for synthesis while keeping generic readers ordinary-only.
-    `ordinary_chunks` answers a document's chunks and how many the original hid were
-    left out; a copy's hidden chunks are read only with `include_hidden`."""
+    Each address of `source_uris` is read where it stands, so a caller names an address
+    once. `ordinary_chunks` answers a document's chunks and how many the original hid
+    were left out; a copy's hidden chunks are read only with `include_hidden`."""
     # served: hidden_text.served
     from server.knowledge.store import documents
 
     set_query_tag("knowledge.mirror.synthesis_corpus")
     selected = []
-    by_uri: dict[str, _Document] = {}
     with private_work(), sequential_reads():
         for uri in source_uris:
-            if uri in by_uri:
-                selected.append(by_uri[uri])
-                continue
             ordinary, omitted = await ordinary_chunks(plan.org, namespace, uri)
             if ordinary:
                 document = _Document(ordinary, hidden_omitted=omitted)
@@ -229,7 +226,6 @@ async def load(
                 except Exception:  # noqa: BLE001 — a conditional mirror failure cannot publish a partial corpus
                     plan.failed = True
                     document = _Document([])
-            by_uri[uri] = document
             selected.append(document)
         proofs = Proofs(
             plan, tuple(item.mirrored for item in selected if item.mirrored is not None)

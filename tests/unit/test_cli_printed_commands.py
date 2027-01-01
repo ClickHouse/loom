@@ -81,16 +81,23 @@ def parsed(line: str) -> argparse.Namespace:
 _SENTENCE = "names a command in a sentence: what wrote a file, a refusal, where to run it"
 _HELP = "a parser's help, passed by name"
 _LABEL = "the label stored with a status row"
+_HOLDER = "the name a refresh lease is held under, which a waiter prints"
 _FILE = "the text of a file `loom install` writes"
 _OTHER_PROGRAM = "the words of another program's command"
 _PROG = "a parser's `prog`: the words its usage line opens with"
 _NO_OPTIONS = {
     "_client.<module>": _SENTENCE,
     "authority_switch.check_erasures_ended": _SENTENCE,
+    "code_backfill._backfill_run": _HOLDER,
     "code_backfill._record_manual_pass": _LABEL,
+    "code_maintenance._reconcile": _HOLDER,
     "code_run._repo_cfg": _SENTENCE,
+    "code_ship._build": _HOLDER,
     "compliance_chain.main": _PROG,
     "demo._cmd_demo": _SENTENCE,
+    "doctor._doctor_collection_wide_ack_check": "a worklist named in a sentence with its namespace left "
+    "open; the check reads the deployment's store, and the doctor's `--server-url` names the "
+    "client's server, not that store",
     "evaluate.<module>": "a walkthrough step's claim: what the command it ran is expected to do",
     "evaluate._erased": "the requester stored with an erasure",
     "init._cmd_init": _SENTENCE,
@@ -98,6 +105,7 @@ _NO_OPTIONS = {
     "install._cmd_remove": _SENTENCE,
     "install._install_claude_code_mcp": _SENTENCE,
     "install._install_one": _SENTENCE,
+    "install.main": _PROG,
     "install_hooks.<module>": _FILE,
     "install_hooks._load": _SENTENCE,
     "install_hooks._opencode_plugin": _FILE,
@@ -105,6 +113,8 @@ _NO_OPTIONS = {
     "instance_export._owed_refusal": _SENTENCE,
     "knowledge._record": _LABEL,
     "knowledge_source.<module>": _HELP,
+    "knowledge_source._card_update": _SENTENCE,
+    "knowledge_source._cmd_assign": _SENTENCE,
     "knowledge_source._register_exclude": _HELP,
     "login.<module>": _HELP,
     "restore._signed": _SENTENCE,
@@ -1737,7 +1747,8 @@ def test_a_printed_loom_code_command_names_the_org_and_namespace_given(
     namespace, or names one the run read from the settings."""
     init = server_parser().parse_args(["code", "init", *given])
     assert code_maintenance.next_line(init) == (
-        f"next: loom code backfill --embed{tail}   (or --phase index, then --phase embed)"
+        f"next: loom code backfill --embed{tail}   "
+        "(searchable when the index phase ends; embeddings follow in the same run)"
     )
     backfill = server_parser().parse_args(["code", "backfill", *given])
     assert code_backfill.embed_line(backfill) == f"run: loom code backfill --phase embed{tail}"

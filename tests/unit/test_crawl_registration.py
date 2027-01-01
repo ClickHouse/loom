@@ -82,10 +82,10 @@ async def test_an_org_admin_token_of_every_org_approves_no_source(
     key_view: list[str],
 ) -> None:
     """An org admin administers its own org: a token of `*` that holds org_admin is the
-    org admin of no org (`authz.org_admin_of`), though its claim admits it to the
-    namespace."""
+    org admin of no org (`authz.org_admin_of`), and its claim names no org's namespaces
+    (`AuthorizationClaims.claims_org`), so the gate refuses it too."""
     state, _http = world
-    with pytest.raises(registration.Refused):
+    with pytest.raises((registration.Refused, PermissionError)):
         await _approval(state, org="*")
 
 
@@ -109,27 +109,14 @@ async def test_a_stored_approval_an_org_admin_of_every_org_sealed_is_refused(
             await approval.validate(fresh=fresh)
 
 
-async def test_a_platform_admins_stored_approval_is_judged_off_the_readers_host(
-    world: Any,
-    key_view: list[str],
-) -> None:
-    """A stored approval holds the registrant's claims, so they are judged off any host,
-    as the crawl worker judges them: a read of the indexed copy on the org's own host
-    passes the approval a platform admin's token of `*` sealed on the deployment's host,
-    though that host counts the role as `org_admin` (`AuthInfo.wielded_roles`), of no
-    org on a token of `*`."""
-    from server.auth import org_host
-
+async def test_a_platform_admin_approves_no_source(world: Any, key_view: list[str]) -> None:
+    """Fails when a platform admin's token approves a crawl source: a registration needs
+    admin on the namespace, which no platform grant reaches (a grant to `platform:<subject>`
+    is capped at writer), so the gate refuses it with a grant in place too."""
     state, _http = world
-    _auth, registrant, encoded, _raw = await _approval(state, org="*", roles=["platform_admin"])
-    approval = registration.load(encoded, _SCOPE, registrant=registrant)
-    bound = org_host.bind(_SCOPE.org)
-    try:
-        for fresh in (True, False):
-            await approval.validate(fresh=fresh)
-        assert org_host.current() == _SCOPE.org
-    finally:
-        org_host.unbind(bound)
+    for org in ("*", _SCOPE.org, "other"):
+        with pytest.raises((registration.Refused, PermissionError)):
+            await _approval(state, org=org, roles=["platform_admin"])
 
 
 async def test_a_refused_stored_approval_restores_the_readers_host(
@@ -153,20 +140,14 @@ async def test_a_refused_stored_approval_restores_the_readers_host(
 async def test_a_platform_admins_live_token_is_judged_on_the_org_host(
     world: Any,
     key_view: list[str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A presenter's own token is judged on the host it calls. A platform admin's token of
-    the org counts the role as `org_admin` there, for which a registry row is a repository
-    with code self-service off too, so a writer grant does not administer it."""
+    """A presenter's own token is judged on the host it calls. A platform admin's token
+    counts the role as nothing on the org's host, so its writer grant does not administer
+    the source."""
     from server.auth import org_host
 
     state, _http = world
     state.grant = Role.WRITER
-
-    async def is_repository(_org: str, _namespace: str, *, self_service_off_too: bool) -> bool:
-        return self_service_off_too
-
-    monkeypatch.setattr(state, "is_repository", is_repository)
     bound = org_host.bind(_SCOPE.org)
     try:
         auth = verify_token(_token(roles=["platform_admin"]))
@@ -219,7 +200,7 @@ async def test_an_approval_holds_the_claims_a_build_without_bot_flags_seals_and_
     _auth, registrant, encoded, _raw = await _approval(state)
     frame = json.loads(unseal(registration.PURPOSE, encoded))
     every = {field.name for field in dataclasses.fields(AuthorizationClaims)}
-    assert set(frame["claims"]) == every - {"bot_flags", "ceiling_bound"}
+    assert set(frame["claims"]) == every - {"bot_flags", "org_admin_at_viewer", "ceiling_bound"}
     approval = registration.load(encoded, _SCOPE, registrant=registrant)
     assert approval.claims.bot_flags == NO_FLAGS
     await approval.validate()

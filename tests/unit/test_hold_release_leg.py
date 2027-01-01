@@ -9,10 +9,10 @@ import asyncio
 import contextlib
 import hashlib
 import importlib
+import itertools
 import json
 import logging
 import random
-import subprocess
 import sys
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import ch, pg
 from server.core.errors import LegalHoldError, OverloadedError
 from server.erasure.store import org_deletions
 from server.knowledge.app import (
@@ -31,6 +31,7 @@ from server.knowledge.app import (
     hold_release,
     legal_holds,
     legal_holds_boot,
+    removal_audit,
     slack_release,
 )
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_params
@@ -43,6 +44,7 @@ from server.workers import pass_context
 from server.workers.registry import worker_spec
 from server.workers.status import public_counts_of
 from server.workers.supervisor import next_interval_seconds
+from tests._inner_run import run_inner
 from tests.unit.test_privacy_remove_heads import Unread, _head_read, _unread_heads
 
 ORG, NS = "acme", "eng"
@@ -55,6 +57,11 @@ IN_THE_MS = (DEFERRED_AT.replace(microsecond=0) - datetime(1970, 1, 1, tzinfo=UT
 
 def _hash(uri: str) -> str:
     return hashlib.sha256(uri.encode()).hexdigest()
+
+
+def _keyed(uri: str) -> str:
+    """The hash the release's audit row names `uri` by."""
+    return removal_audit.address_hmac(ORG, NS, uri)
 
 
 def record(
@@ -110,6 +117,7 @@ class Leg:
     privacy: list[dict[str, Any]] = field(default_factory=list)
     reads: list[tuple[tuple[str, str], str, int]] = field(default_factory=list)
     facts_reads: list[list[str]] = field(default_factory=list)  # the addresses of each
+    handed: list[dict[str, Any]] = field(default_factory=list)  # the facts each write was handed
     param_reads: list[tuple[str, ...]] = field(default_factory=list)
     source_reads: list[str] = field(default_factory=list)
     versions: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -170,9 +178,12 @@ class Leg:
         *,
         hold_ids: Sequence[int] = (),
         pass_id: str = "",
+        heads: Mapping[str, Any] | None = None,
     ) -> list[Removal]:
         for r in removals:
             assert state in TRANSITIONS[r.state]
+        if heads is not None:
+            self.handed.append(dict(heads))
         keys = {(r.address_sha256, r.removal_id) for r in removals}
         stored = self.records.get((org, ns), [])
         self.records[(org, ns)] = [
@@ -273,12 +284,12 @@ def leg(monkeypatch: pytest.MonkeyPatch) -> Leg:
 
 def run_ns(
     w: Leg, *, ns: str = NS, start: str = "0" * 64, result: hold_release.LegResult | None = None
-) -> tuple[bool, hold_release.LegResult]:
+) -> tuple[bool | None, hold_release.LegResult]:
     """One page of `ns`. A caller that reads the counts of a page that raises hands its
     own `result`."""
     counts = hold_release.LegResult() if result is None else result
 
-    async def go() -> bool:
+    async def go() -> bool | None:
         held = await legal_holds.held_set(ORG, ns)
         return await hold_release.run_namespace(
             ORG, ns, held, start=start, pass_id="p_test", result=counts
@@ -294,7 +305,8 @@ def run_ns(
     "first", ["server.knowledge.app.legal_holds", "server.knowledge.app.hold_release"]
 )
 def test_either_module_of_the_cycle_imports_first(first: str) -> None:
-    subprocess.run([sys.executable, "-c", f"import {first}"], check=True, timeout=120)
+    done = run_inner([sys.executable, "-c", f"import {first}"])
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_the_three_causes_are_registered_after_importing_the_leg_alone() -> None:
@@ -305,7 +317,8 @@ def test_the_three_causes_are_registered_after_importing_the_leg_alone() -> None
         "assert h.evaluator_for(None, 'optout') is None\n"
         "assert not hasattr(h, 'EVALUATORS')\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+    done = run_inner([sys.executable, "-c", code])
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_register_refuses_a_duplicate_and_an_unknown_cause() -> None:
@@ -367,7 +380,8 @@ def test_the_sync_workers_unchanged_write_is_retired(leg: Leg) -> None:
     (row,) = leg.audits
     assert row["actor"] == SYNC_WORKER_ACTOR and row["subject"]["documents"] == 1
     assert row["subject"]["reason"] == "legal_hold_released"
-    assert row["subject"]["address_sha256s"] == [_hash("u1")]
+    assert row["subject"]["address_hmacs"] == [_keyed("u1")]
+    assert _hash("u1") not in str(row)
     # The record named no mechanism: the row names its cause's, as its rewrite does.
     assert row["subject"]["mechanism"] == "lookup"
 
@@ -424,7 +438,7 @@ def test_a_mixed_batch_deletes_only_the_sync_owned_heads(leg: Leg) -> None:
     assert [leg.state(u) for u in ("u1", "u2", "u3")] == ["removed", "cancelled", "removed"]
     (row,) = leg.audits
     assert row["subject"]["documents"] == 2
-    assert sorted(row["subject"]["address_sha256s"]) == sorted([_hash("u1"), _hash("u3")])
+    assert sorted(row["subject"]["address_hmacs"]) == sorted([_keyed("u1"), _keyed("u3")])
 
 
 def test_a_hold_placed_since_keeps_the_records_deferred(leg: Leg) -> None:
@@ -550,6 +564,328 @@ def test_a_privacy_removal_of_a_deleted_head_is_written_removed(
     assert leg.state("u1") == leg.state("u2") == "removed" and leg.privacy == []
 
 
+# ---- the second judgement of a group, right before its privacy removal ----
+
+ONE, TWO = "doc://made-up/one", "doc://made-up/two"
+THREE, FOUR = "doc://made-up/three", "doc://made-up/four"
+
+
+def _ordered(
+    leg: Leg,
+    monkeypatch: pytest.MonkeyPatch,
+    *answers: str,
+    scopes: list[tuple[bool, bool]] | None = None,
+) -> list[tuple[Any, ...]]:
+    """The reads and acts of a page in the order the leg makes them. Each name the `leg`
+    fixture bound for a registry read, a facts read, a write of records, a bulk delete and
+    a privacy removal is stood in for again by a wrapper of the `Leg` method that notes an
+    event and passes its arguments through; a write of no record is not noted. The
+    evaluator of `optout` is a stand-in that notes the addresses it is asked about and
+    answers each record its call's entry of `answers`, taken in turn and round again
+    (`remove` when none is given; `fail` raises). Every other cause keeps its registered
+    evaluator. A case that hands `scopes` finds there, for each call of the stand-in,
+    whether it ran inside `ch.sequential_reads()` and inside `ch.decision_reads()`."""
+    events: list[tuple[Any, ...]] = []
+    turn = itertools.cycle(answers or ("remove",))
+    registered = hold_release.evaluator_for
+
+    async def row(org: str, ns: str, name: str) -> Any:
+        events.append(("row", ns, name))
+        return await leg.latest_source(org, ns, name)
+
+    async def served(keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        events.append(("mirror",))
+        return await leg.owners_of(keys)
+
+    async def facts(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        events.append(("facts", sorted(uris)))
+        return await leg.head_facts(org, ns, uris)
+
+    async def write(
+        org: str, ns: str, removals: Sequence[Removal], state: str, **kw: Any
+    ) -> list[Removal]:
+        if removals:
+            events.append((state, sorted(r.source_uri for r in removals)))
+        return await leg.set_state(org, ns, removals, state, **kw)
+
+    async def delete(input: Any, **kw: Any) -> None:
+        events.append(("delete", sorted(input.source_uris)))
+        await leg.bulk_delete(input, **kw)
+
+    async def remove(org: str, ns: str, uris: Sequence[str], **kw: Any) -> Any:
+        events.append(("privacy", sorted(uris), kw["source"]))
+        return await leg.privacy_remove(org, ns, uris, **kw)
+
+    async def judge(src: Any, recs: Sequence[Removal]) -> dict[str, Any]:
+        events.append(("judge", sorted(r.source_uri for r in recs)))
+        if scopes is not None:
+            scopes.append((ch.sequential_reads_active(), ch.decision_reads_var.get()))
+        if (answer := next(turn)) == "fail":
+            raise RuntimeError("down")
+        return {r.removal_id: answer for r in recs}
+
+    monkeypatch.setattr(hold_release.sources_store, "latest_source", row)
+    monkeypatch.setattr(hold_release.mirrors_store, "owners_of", served)
+    monkeypatch.setattr(hold_release.document_state, "head_facts", facts)
+    monkeypatch.setattr(document_removals, "set_state", write)
+    monkeypatch.setattr(hold_release.writes, "handle_knowledge_bulk_delete", delete)
+    monkeypatch.setattr(document_removals, "privacy_remove", remove)
+    monkeypatch.setattr(
+        hold_release,
+        "evaluator_for",
+        lambda src, cause: judge if cause == "optout" else registered(src, cause),
+    )
+    return events
+
+
+def test_a_privacy_removal_follows_a_second_judgement_of_its_group_made_after_the_cancels_and_retirements_of_its_page(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the page's cancel and its bulk delete, the leg reads the row of `plans` again,
+    asks the group's evaluator again about the two records it answered remove, and only
+    then removes them: the facts read, the write of the record with no head and the
+    privacy removal, which is handed the row the second read answered. Both calls of the
+    evaluator run outside `sequential_reads()` and inside `decision_reads()`."""
+    scopes: list[tuple[bool, bool]] = []
+    events = _ordered(leg, monkeypatch, scopes=scopes)
+    leg.sources["plans"] = KnowledgeSource(ORG, NS, "plans", "slack", "s-1", active=False)
+    again = replace(leg.sources["plans"], source_id="s-2")  # what the second read answers
+    noted_delete = hold_release.writes.handle_knowledge_bulk_delete
+
+    async def delete(input: Any, **kw: Any) -> None:
+        await noted_delete(input, **kw)
+        leg.sources["plans"] = again
+
+    monkeypatch.setattr(hold_release.writes, "handle_knowledge_bulk_delete", delete)
+    leg.add(
+        record(THREE, "copy_expired", change_id=hold_release.QUEUE),
+        record(ONE),
+        record(TWO, "optout", source="plans"),
+        record(FOUR, "optout", source="plans"),
+    )
+    leg.head(ONE)
+    leg.head(TWO, "plans")
+    more, result = run_ns(leg)
+    both = sorted([TWO, FOUR])
+    assert events.index(("cancelled", [THREE])) < events.index(("delete", [ONE]))
+    assert events[events.index(("delete", [ONE])) :] == [
+        ("delete", [ONE]),
+        ("removed", [ONE]),
+        ("row", NS, "plans"),
+        ("judge", both),
+        ("facts", both),
+        ("removed", [FOUR]),
+        ("privacy", [TWO], again),
+    ]
+    assert events.count(("judge", both)) == 2 and scopes == [(False, True), (False, True)]
+    assert [leg.state(u) for u in (ONE, TWO, THREE, FOUR)] == [
+        "removed",
+        "removed",
+        "cancelled",
+        "removed",
+    ]
+    assert more is True and (result.released, result.cancelled, result.kept) == (3, 1, 0)
+
+
+def test_a_record_its_second_judgement_does_not_answer_remove_stays_deferred(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row of `plans` reads active with its opt-out reaction cleared once the page's
+    bulk delete ran: the registered evaluator answers the second judgement cancel, so the
+    record stays `deferred`, is counted `kept`, and nothing is removed for privacy."""
+    from server.knowledge.domain.source_controls import Controls
+
+    reaction = ["no_entry_sign"]
+
+    async def controls_of(src: KnowledgeSource) -> Controls:
+        return Controls(src.source_id, optout_reaction=reaction[0])
+
+    async def delete(input: Any, **kw: Any) -> None:
+        await leg.bulk_delete(input, **kw)
+        leg.sources["plans"] = replace(leg.sources["plans"], active=True)
+        reaction[0] = ""
+
+    monkeypatch.setattr(slack_release.source_controls, "controls_of", controls_of)
+    monkeypatch.setattr(hold_release.writes, "handle_knowledge_bulk_delete", delete)
+    leg.sources["plans"] = KnowledgeSource(ORG, NS, "plans", "slack", "s-1", active=False)
+    leg.add(record(ONE), record(TWO, "optout", source="plans"))
+    leg.head(ONE)
+    leg.head(TWO, "plans")
+    more, result = run_ns(leg)
+    assert (leg.state(ONE), leg.state(TWO)) == ("removed", "deferred") and leg.privacy == []
+    assert more is True and (result.released, result.cancelled, result.kept) == (1, 0, 1)
+    assert sorted(leg.source_reads) == ["drive", "plans", "plans"]
+
+
+def test_a_page_whose_second_judgement_alone_kept_a_record_leaves_its_namespace_unfinished(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page that closed no record and whose second judgement kept two answers None: no
+    facts read, no write and no removal follow, and a pass over the namespace keeps its
+    round dirty without being behind."""
+    events = _ordered(leg, monkeypatch, "remove", "cancel")
+    leg.add(record(ONE, "optout", source="plans"), record(TWO, "optout", source="plans"))
+    leg.head(ONE, "plans")
+    leg.head(TWO, "plans")
+    more, result = run_ns(leg)
+    assert more is None and result.kept == 2
+    assert leg.state(ONE) == leg.state(TWO) == "deferred"
+    assert events == [("row", NS, "plans"), ("judge", [ONE, TWO])] * 2
+    r = _run_pass(leg)
+    assert r.kept == 2 and not r.behind and hold_release.parse_cursor(r.cursor).since == 0
+    assert leg.state(ONE) == leg.state(TWO) == "deferred" and leg.privacy == []
+
+
+def test_a_second_read_of_a_source_row_that_fails_removes_nothing_of_its_group_and_is_noted(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second read of the row of `plans` raises: the cancel and the retirement the page
+    wrote stand, the record of `plans` stays `deferred` with nothing removed for privacy,
+    and the pass notes the namespace."""
+    noted = _noting(monkeypatch)
+    _removing(monkeypatch)
+    leg.add(
+        record(ONE, "copy_expired", change_id=hold_release.QUEUE),
+        record(TWO),
+        record(THREE, "optout", source="plans"),
+    )
+    leg.head(TWO)
+    leg.head(THREE, "plans")
+    read: list[str] = []
+
+    async def row(org: str, ns: str, name: str) -> Any:
+        read.append(name)
+        if read.count("plans") == 2:
+            raise ConnectionError("down")
+        return await leg.latest_source(org, ns, name)
+
+    monkeypatch.setattr(hold_release.sources_store, "latest_source", row)
+    r = _run_pass(leg)
+    assert [leg.state(u) for u in (ONE, TWO, THREE)] == ["cancelled", "removed", "deferred"]
+    assert noted == ["release leg namespace"] and leg.privacy == []
+    assert (r.released, r.cancelled) == (1, 1) and read.count("plans") == 2
+
+
+def test_a_second_read_that_fails_leaves_the_groups_removed_before_it_and_removes_none_after_it(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a page of three groups the second read of the middle group's row raises: the
+    first group's record stays `removed`, the records of the middle and the last group stay
+    `deferred`, the last group's row is not read again, and the pass notes the namespace."""
+    noted = _noting(monkeypatch)
+    _removing(monkeypatch)
+    # The page starts at the first key, so its groups are judged in the order of their hashes.
+    monkeypatch.setattr(hold_release.secrets, "token_hex", lambda n: "0" * 2 * n)
+    groups = sorted([("plans", ONE), ("drive", TWO), ("notes", THREE)], key=lambda g: _hash(g[1]))
+    for name, uri in groups:
+        leg.add(record(uri, "optout", source=name))
+        leg.head(uri, name)
+    (_, first), (middle, second), (last, third) = groups
+    read: list[str] = []
+
+    async def row(org: str, ns: str, name: str) -> Any:
+        read.append(name)
+        if name == middle and read.count(middle) == 2:
+            raise ConnectionError("down")
+        return await leg.latest_source(org, ns, name)
+
+    monkeypatch.setattr(hold_release.sources_store, "latest_source", row)
+    r = _run_pass(leg)
+    assert [leg.state(u) for u in (first, second, third)] == ["removed", "deferred", "deferred"]
+    assert [c["uris"] for c in leg.privacy] == [[first]] and r.released == 1
+    assert noted == ["release leg namespace"] and read.count(last) == 1
+
+
+def test_a_second_judgement_whose_evaluator_fails_keeps_its_records(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The group's evaluator raises when it is asked the second time: the record stays
+    `deferred` and is counted `kept`, the failure is noted under its cause, and the page
+    answers None."""
+    noted = _noting(monkeypatch)
+    _ordered(leg, monkeypatch, "remove", "fail")
+    leg.add(record(ONE, "optout", source="plans"))
+    leg.head(ONE, "plans")
+    more, result = run_ns(leg)
+    assert more is None and result.kept == 1 and leg.state(ONE) == "deferred"
+    assert noted == ["release evaluator optout"] and leg.privacy == []
+
+
+def test_a_mirrors_second_judgement_reads_the_row_in_the_namespace_it_serves(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mirror's record of `credential_revoked` is judged both times by the row read in
+    the namespace the mirror serves, which the page reads once."""
+    events = _ordered(leg, monkeypatch)
+    leg.owners[MIRROR] = NS
+    leg.add(record(ONE, "credential_revoked"), ns=MIRROR)
+    leg.head(ONE)
+    more, result = run_ns(leg, ns=MIRROR)
+    assert leg.state(ONE, ns=MIRROR) == "removed" and more is True and result.released == 1
+    assert leg.source_namespaces == [NS, NS] and events.count(("mirror",)) == 1
+    assert events[-2:] == [("facts", [ONE]), ("privacy", [ONE], None)]
+
+
+def test_each_group_of_a_page_is_judged_again_right_before_its_own_removal(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page of two groups judges both, then takes them in the order it judged them: for
+    each, the row of its source, its second judgement, its facts read and its removal,
+    before the next group's row is read again."""
+    events = _ordered(leg, monkeypatch)
+    leg.add(record(ONE, "optout", source="plans"), record(TWO, "optout"))
+    leg.head(ONE, "plans")
+    leg.head(TWO)
+    more, result = run_ns(leg)
+    groups = sorted([("plans", ONE), ("drive", TWO)], key=lambda g: _hash(g[1]))
+    judged = [[("row", NS, name), ("judge", [uri])] for name, uri in groups]
+    removed = [[("facts", [uri]), ("privacy", [uri], None)] for _, uri in groups]
+    assert events == [*judged[0], *judged[1], *judged[0], *removed[0], *judged[1], *removed[1]]
+    assert leg.facts_reads == [[uri] for _, uri in groups]
+    assert more is True and result.released == 2 and result.kept == 0
+
+
+def test_a_record_whose_address_an_earlier_group_of_its_page_removed_is_marked_removed_by_the_record_alone(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two groups of a page hold a record at one address. The first is judged again and
+    removed for privacy; the second, judged again after that removal, reads its head
+    deleted and its record is written `removed` with no second privacy removal."""
+    events = _ordered(leg, monkeypatch)
+    judge = hold_release.evaluator_for(None, "optout")  # the noting stand-in, for both causes
+    monkeypatch.setattr(hold_release, "evaluator_for", lambda src, cause: judge)
+    noted_removal = document_removals.privacy_remove
+
+    async def removal(org: str, ns: str, uris: Sequence[str], **kw: Any) -> Any:
+        # As the removal does: it closes the record of its cause alone and deletes the head.
+        others = {r.removal_id: r for r in leg.records[(org, ns)] if r.cause != kw["cause"]}
+        removed = await noted_removal(org, ns, uris, **kw)
+        leg.records[(org, ns)] = [others.get(r.removal_id, r) for r in leg.records[(org, ns)]]
+        leg.head(ONE, "plans", superseded_at=DEFERRED_AT)
+        return removed
+
+    monkeypatch.setattr(document_removals, "privacy_remove", removal)
+    leg.add(
+        record(ONE, "optout", source="plans", removal_id="r-1"),
+        record(ONE, "retention", source="plans", removal_id="r-2"),
+    )
+    leg.head(ONE, "plans")
+    more, result = run_ns(leg)
+    again = [("row", NS, "plans"), ("judge", [ONE]), ("facts", [ONE])]
+    assert events == [
+        ("row", NS, "plans"),
+        ("judge", [ONE]),
+        ("judge", [ONE]),
+        *again,
+        ("privacy", [ONE], None),
+        *again,
+        ("removed", [ONE]),
+    ]
+    assert [(c["uris"], c["cause"]) for c in leg.privacy] == [([ONE], "optout")]
+    assert [r.state for r in leg.records[(ORG, NS)]] == ["removed", "removed"]
+    assert more is True and result.released == 2 and result.kept == 0
+
+
 # ---- a head above the row the release read (the Postgres authority) ----
 
 
@@ -609,7 +945,7 @@ def test_a_release_refused_at_a_record_it_marks_removed_keeps_the_cancels_of_its
     assert refused.value.source_uri == "u2"
     assert (leg.state("u1"), leg.state("u2")) == ("cancelled", "deferred")
     assert leg.state("u3") == "removed" and leg.deletes == [["u3"]]
-    assert [row["subject"]["address_sha256s"] for row in leg.audits] == [[_hash("u3")]]
+    assert [row["subject"]["address_hmacs"] for row in leg.audits] == [[_keyed("u3")]]
     assert (result.cancelled, result.released) == (1, 1)
     assert read.reads == [{"u1": 0}, {"u2": 0}]
 
@@ -638,6 +974,39 @@ def test_under_the_clickhouse_authority_a_release_that_cancels_sends_no_facts_re
     _, result = run_ns(leg)
     assert leg.state("u1") == "cancelled" and result.cancelled == 1
     assert (leg.facts_reads, read.reads) == ([], [])
+
+
+# Fails when the release writes its records of a deleted or absent head without the facts
+# it read of them, or hands facts to a cancel or to the retirement of a page.
+def test_a_release_hands_the_write_of_its_removed_records_the_facts_it_read(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _removing(monkeypatch)
+    leg.add(
+        record("u1", "optout"),
+        record("u2", "optout"),
+        record("u3", "optout"),
+        record("u4", "copy_expired", change_id=hold_release.QUEUE),
+        record("u5"),
+    )
+    leg.head("u1", superseded_at=DEFERRED_AT)
+    leg.head("u3")
+    leg.head("u5")  # the sync worker's unchanged write: the page retires it
+    _, result = run_ns(leg)
+    assert [leg.state(u) for u in ("u1", "u2", "u3", "u4", "u5")] == [
+        "removed",
+        "removed",
+        "removed",
+        "cancelled",
+        "removed",
+    ]
+    assert [c["uris"] for c in leg.privacy] == [["u3"]] and leg.deletes == [["u5"]]
+    assert (result.released, result.cancelled) == (4, 1)
+    # One write was handed facts: the one of the records marked removed by the record alone.
+    (facts,) = leg.handed
+    assert sorted(facts) == ["u1", "u3"]
+    assert (facts["u1"].version, facts["u1"].deleted) == (OLDER, True)
+    assert (facts["u3"].version, facts["u3"].deleted) == (OLDER, False)
 
 
 def _unread_facts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1084,6 +1453,73 @@ def test_a_failing_namespace_is_noted_and_the_others_are_released(
     assert hold_release.parse_cursor(r.cursor).since == 0
 
 
+def test_a_page_reads_its_registry_rows_at_sequential_consistency_as_decision_statements_and_writes_outside_both_scopes(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of the namespace a mirror serves or of a group's source row
+    enters one of `ch.sequential_reads()` and `ch.decision_reads()` alone or neither, when
+    the group's evaluator runs outside `ch.decision_reads()` or inside the leg's
+    `ch.sequential_reads()`, or when a record is written inside either."""
+    scopes: dict[str, tuple[bool, bool]] = {}
+
+    def noting(what: str, fn: Any) -> Any:
+        async def call(*args: Any, **kw: Any) -> Any:
+            scopes[what] = (ch.sequential_reads_active(), ch.decision_reads_var.get())
+            return await fn(*args, **kw)
+
+        return call
+
+    async def cancels(src: Any, recs: Sequence[Removal]) -> dict[str, Any]:
+        return {r.removal_id: "cancel" for r in recs}
+
+    monkeypatch.setattr(
+        hold_release.mirrors_store, "owners_of", noting("mirror namespace", leg.owners_of)
+    )
+    monkeypatch.setattr(
+        hold_release.sources_store, "latest_source", noting("source row", leg.latest_source)
+    )
+    monkeypatch.setattr(document_removals, "set_state", noting("write", leg.set_state))
+    monkeypatch.setattr(
+        hold_release, "evaluator_for", lambda src, cause: noting("evaluator", cancels)
+    )
+    leg.owners[MIRROR] = NS
+    leg.add(record("u1#s-1", "credential_revoked"), ns=MIRROR)
+    _, result = run_ns(leg, ns=MIRROR)
+    assert scopes == {
+        "mirror namespace": (True, True),
+        "source row": (True, True),
+        "evaluator": (False, True),
+        "write": (False, False),
+    }
+    assert leg.state("u1#s-1", ns=MIRROR) == "cancelled" and result.cancelled == 1
+
+
+def test_a_page_whose_source_row_cannot_be_read_closes_no_record_and_is_noted(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source row that cannot be read when the page's groups are judged closes no record
+    of its page: the error leaves the page before any write, the pass notes it, and the
+    next namespace is released. Fails when the failed read is answered as no row."""
+    noted = _noting(monkeypatch)
+    a, b = sorted(["ns-a", "ns-b"], key=lambda ns: hold_release.digest((ORG, ns)))
+    leg.add(record(f"{a}-u"), record(f"{a}-r", "retention", source="plans"), ns=a)
+    leg.add(record(f"{b}-u"), ns=b)
+    for ns in (a, b):
+        leg.head(f"{ns}-u")
+
+    async def unread_plans(org: str, ns: str, name: str) -> Any:
+        if name == "plans":
+            raise ConnectionError("down")
+        return await leg.latest_source(org, ns, name)
+
+    monkeypatch.setattr(hold_release.sources_store, "latest_source", unread_plans)
+    r = _run_pass(leg)
+    assert leg.state(f"{a}-u", ns=a) == "deferred" and leg.state(f"{a}-r", ns=a) == "deferred"
+    assert leg.state(f"{b}-u", ns=b) == "removed"
+    assert noted == ["release leg namespace"] and (r.released, r.cancelled) == (1, 0)
+    assert leg.deletes == [[f"{b}-u"]] and leg.privacy == []
+
+
 # ---- the erasures waiting on released holds ----
 
 
@@ -1456,7 +1892,7 @@ def _sources_leg(
     optout: Any = None,
     rolling: Any = None,
     revoked: Any = None,
-    floor: int | Exception = 0,
+    floor: int | Exception | None = 0,
 ) -> None:
     """The revocation leg answers `revoked`, the sources leg `tally`, the rolling leg
     `rolling`, the catalogue leg `catalog`, the opt-out leg `optout` (empty tallies by
@@ -1503,7 +1939,7 @@ def _sources_leg(
 
     monkeypatch.setattr(source_governance.attribution_optout, "optout_leg", optout_leg)
 
-    async def below_floor_count(*, stop_at: float) -> int:
+    async def below_floor_count(*, stop_at: float) -> int | None:
         floor_stops.append(stop_at)
         if isinstance(floor, Exception):
             raise floor
@@ -1575,6 +2011,7 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "rolling_versions_purged": 0,
         "rolling_deferred": 0,
         "rolling_decisions_marked": 0,
+        "rolling_decisions_restated": 0,
         "rolling_decisions_held": 0,
         "rolling_overdue": 0,
         "released": 1000,
@@ -1593,6 +2030,83 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
     }
     spec = worker_spec(source_governance.WORKER)
     assert next_interval_seconds(spec, ctx, partial=True) == 30
+
+
+def _content_part_pass(
+    monkeypatch: pytest.MonkeyPatch, *, holds: Any = None, waits: Any = None
+) -> pass_context.PassContext:
+    """A pass under the Postgres authority whose other legs find nothing, with the content
+    shards' part's two steps as given (`holds`, `waits`; one not given does nothing): the
+    pass's context."""
+
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult()
+
+    async def nothing(result: Any, stop_at: float) -> None:
+        return None
+
+    monkeypatch.setattr(source_governance.content_holds, "release_holds", holds or nothing)
+    monkeypatch.setattr(source_governance.content_erasure, "finish_waits", waits or nothing)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally())
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    return ctx
+
+
+@pytest.mark.parametrize("step", ["holds", "waits"])
+def test_the_content_part_alone_marks_a_pass_behind_for_work_it_could_do_at_once(
+    monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Fails when a released hold, or a wait, the content shards' part left for its time
+    does not mark the pass behind: the next pass comes at the behind interval."""
+
+    async def out_of_time(result: Any, stop_at: float) -> None:
+        result.left = True
+
+    ctx = _content_part_pass(monkeypatch, **{step: out_of_time})
+    assert ctx.behind and ctx.behind_despite_failures and not ctx.idle and ctx.count == 0
+    assert next_interval_seconds(worker_spec(source_governance.WORKER), ctx) == 30
+
+
+def test_a_failure_that_stops_the_content_part_is_noted_and_does_not_mark_the_pass_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failure that stops a step of the content shards' part marks the pass
+    behind, which runs every leg of the worker at the behind interval for as long as the
+    failure lasts: it is noted on the pass, whose next one comes at a partial pass's wait."""
+
+    async def unread(result: Any, stop_at: float) -> None:
+        raise ConnectionError("postgres is gone")
+
+    ctx = _content_part_pass(monkeypatch, holds=unread)
+    assert not ctx.behind and [what for what, *_ in ctx.failures] == ["content legal holds"]
+    spec = worker_spec(source_governance.WORKER)
+    assert next_interval_seconds(spec, ctx, partial=True) == spec.interval_seconds == 900
+
+
+def test_a_waits_step_that_fails_after_a_full_page_of_holds_leaves_the_pass_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failure of the waits step clears the work the holds step left, or keeps
+    the pass at a partial pass's wait: a full page of holds marks the pass behind, the
+    failure is noted, and the next pass comes at the behind interval."""
+
+    async def full_page(result: Any, stop_at: float) -> None:
+        result.holds, result.left = 100, True
+
+    async def unread(result: Any, stop_at: float) -> None:
+        raise ConnectionError("the directory is gone")
+
+    ctx = _content_part_pass(monkeypatch, holds=full_page, waits=unread)
+    assert ctx.behind and ctx.behind_despite_failures and not ctx.idle
+    assert [what for what, *_ in ctx.failures] == ["content legal holds"]
+    assert next_interval_seconds(worker_spec(source_governance.WORKER), ctx, partial=True) == 30
 
 
 def test_the_sources_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1752,8 +2266,9 @@ def test_the_floor_leg_publishes_its_count_and_a_failed_count_is_noted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the floor leg leaves the gauge unset, runs past the pass's deadline,
-    or when a failed count fails the pass, takes the other legs' counts with it or
-    overwrites the last published count."""
+    or when a failed count, or one that has not reached every labelled org, fails the
+    pass, takes the other legs' counts with it, overwrites the last published count or,
+    as the pass's only failure, brings the next pass sooner than the worker's interval."""
 
     async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
         return hold_release.LegResult(released=2)
@@ -1765,8 +2280,8 @@ def test_the_floor_leg_publishes_its_count_and_a_failed_count_is_noted(
     monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
     monkeypatch.setattr(source_governance, "record_pass", _record)
     floor_stops.clear()
-    failures = []
-    for floor in (3, OverloadedError("the label counts read failed"), 0):
+    failures, sooner = [], []
+    for floor in (3, OverloadedError("the label counts read failed"), None, 0):
         _sources_leg(monkeypatch, source_governance.source_governance.Tally(), floor=floor)
         ctx = pass_context.begin(source_governance.WORKER)
         started = time.monotonic()
@@ -1778,8 +2293,10 @@ def test_the_floor_leg_publishes_its_count_and_a_failed_count_is_noted(
         bound = source_governance.MAX_PASS_SECONDS
         assert started + bound <= floor_stops[-1] <= time.monotonic() + bound
         failures.append([f[:2] for f in ctx.failures])
+        sooner.append(bool(ctx.failures) and not ctx.skip_partial_retry)
     assert published == [3, 0]
-    assert failures == [[], [("extractor floor", "OverloadedError")], []]
+    assert failures == [[], [("extractor floor", "OverloadedError")], [], []]
+    assert sooner == [False] * 4
 
 
 def test_the_catalogue_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPatch) -> None:

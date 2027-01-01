@@ -12,6 +12,9 @@ config:
     email_domains: [example.com]
   ui:
     help_pointer: "#help"
+# The welcome text, mounted beside the config file.
+homeMarkdown: |
+  Ask me about the **handbook** and the runbooks. I answer with dated citations.
 secrets:
   loomKey: { name: chat-app-loom-key, key: key.pem }
   platform: { name: chat-app-platform }

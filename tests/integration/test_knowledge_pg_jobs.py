@@ -12,6 +12,7 @@ not mean to run is due hours ahead.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -21,6 +22,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -445,10 +447,12 @@ async def test_a_namespace_erasure_counts_its_open_transcriptions_before_their_d
     out = await _erase(control_plane_url, token, org, "docs")
     assert out["status"] == "completed", out
     names = [s["step"] for s in out["steps"]]
-    cut = out["steps"][names.index("media_jobs.cut")]
-    assert cut["rows_affected"] == 1
     assert names.index("media_jobs.cut") < names.index("pg_knowledge.delete")
-    assert out["census"]["pg:loom.knowledge_jobs"] == 0
+    # The answer withholds its counts from its signed-in caller; the audit row keeps them.
+    erasure_counts.withheld(out)
+    steps, census = await asyncio.to_thread(erasure_counts.kept, None, out["erasure_id"])
+    assert steps["media_jobs.cut"]["rows_affected"] == 1
+    assert census["pg:loom.knowledge_jobs"] == 0
     for row in (call, read):
         assert await pg_jobs.get(*_key(row)) is None
 
@@ -457,7 +461,8 @@ async def test_a_mirrors_open_transcription_is_counted_and_erased(
     stores: None, control_plane_url: str, mint_test_token: Any
 ) -> None:
     """A job in the namespace's mirror is in the saga's scope: the step counts it and the
-    erasure deletes it; a platform admin reads the mirror-marked census at 0."""
+    erasure deletes it; its receipt tells no one the census, which would count the
+    mirror."""
     from server.core.naming import new_mirror_name
     from server.erasure.app import saga_steps
     from server.knowledge.store import mirrors, pg_jobs
@@ -473,12 +478,15 @@ async def test_a_mirrors_open_transcription_is_counted_and_erased(
     out = await _erase(control_plane_url, admin, org, "docs")
     assert out["status"] == "completed", out
     assert await pg_jobs.get(*_key(clip)) is None
-    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
         r = await c.post(
             "/v1/erasure.status",
             json={"org": org, "erasure_id": out["erasure_id"]},
-            headers={"Authorization": f"Bearer {platform}"},
+            headers={"Authorization": f"Bearer {admin}"},
         )
     assert r.status_code == 200, r.text
-    assert r.json()["census"]["pg:loom.knowledge_jobs"] == 0
+    # A mirror's receipt is codes only (`codes_only`): no verification time and no store
+    # reached, which a withheld receipt of another namespace keeps.
+    shown = r.json()
+    assert (shown["status"], shown["census"], shown["verified_at"]) == ("completed", None, None)
+    assert shown["copies_reached"] == [], shown

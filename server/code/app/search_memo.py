@@ -20,7 +20,7 @@ applied one level up.
            read-side TTL; fail-open to a computed search.
   put      fire-and-forget async insert after a computed search; a lost
            write costs one recomputation later.
-  replay   the stored JSON becomes a fresh CodeSearchOutput with the route
+  replay   the decoded page gets the route
            suffixed `+memo`, a new trace run id, the CURRENT `as_of`, and
            two disclosure fields inside it: `memo_commit` (the index commit
            the result was computed at) and `memo_age_s`.
@@ -43,7 +43,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from server.code.api.models_search import CodeSearchInput
+from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.core.background import TaskSet
 from server.core.datetimes import naive_utc_now
 from server.core.llm_free import no_llm_call
@@ -134,7 +134,13 @@ def key_for(
     while it was half applied, is not replayed for the index after it, whose head may
     be the same commit."""
     parts: dict[str, Any] = {f: getattr(inp, f, None) for f in _SHAPING_FIELDS}
-    parts["query"] = " ".join(str(parts["query"]).split())
+    # Source selection checks the raw length and rejects multiline reports.
+    if getattr(inp, "allow_source_pick", False):
+        parts["allow_source_pick"] = True
+    else:
+        parts["query"] = " ".join(str(parts["query"]).split())
+    if getattr(inp, "omit_pick_cause", False):
+        parts["omit_pick_cause"] = True
     # `llm_legs="none"` is another pool; auto / unset keep the key
     if getattr(inp, "llm_legs", None) == "none":
         parts["llm_legs"] = "none"
@@ -221,12 +227,11 @@ def put(org: str, ns: str, key: str, output: Any, *, indexed_commit: str) -> Non
 
 
 def replay(
-    row: dict[str, Any], output_cls: Any, *, as_of: dict[str, Any], trace_run_id: str
-) -> Any:
-    """Rebuild the served response from a memo row. The route is suffixed
+    row: dict[str, Any], out: CodeSearchOutput, *, as_of: dict[str, Any], trace_run_id: str
+) -> CodeSearchOutput:
+    """Stamp the decoded answer with this request. The route is suffixed
     `+memo` so traces count hits; `as_of` is the CURRENT freshness block
     with the memo's own commit and age added for disclosure."""
-    out = output_cls.model_validate_json(str(row["payload"]))
     out.route = f"{out.route}+memo" if not str(out.route).endswith("+memo") else out.route
     out.trace_run_id = trace_run_id
     stored = row.get("indexed_commit") or b""

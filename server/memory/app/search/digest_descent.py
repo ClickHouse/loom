@@ -6,11 +6,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.core import label_scope, tenant_slots
+from server.core import label_scope, request_work, tenant_slots
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.search.context import SearchContext
+from server.memory.app.search.context import SearchContext, entity_names_for
 from server.memory.app.search.filters import leg_input
 from server.memory.app.search.scoring import _anchor_rank_score
 from server.memory.app.search.sql import _digest_descent_where, digest_descent_sql
@@ -104,9 +104,11 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                 "model": ctx.embedder.model_name,
             }
             label = await label_scope.scope(input.org, [ns])
-            sql = digest_descent_sql(
-                " AND ".join(_digest_descent_where(leg_input(input, ns), params, label))
+            await request_work.withhold_store_parts_under(input.org, label)
+            where = _digest_descent_where(
+                leg_input(input, ns), params, label, entity_names_for(ctx, ns)
             )
+            sql = digest_descent_sql(" AND ".join(where))
             # A scan of a session's vectors, on the request's slot; a refusal drops the
             # session's rows, as any error does.
             try:
@@ -150,6 +152,7 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                     source_resource_id=str(row.get("source_resource_id") or ""),
                     source_class=fenced_class(str(row.get("source_class") or "")),
                     verified=bool(int(row.get("verified") or 0)),
+                    status=str(row.get("status") or ""),
                     namespace=ns,
                     session_id=sid,
                     score_components={

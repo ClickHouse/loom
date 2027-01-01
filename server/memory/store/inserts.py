@@ -3,7 +3,7 @@ and the full-row check the loom.memory one applies."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from server.core import request_work
@@ -43,10 +43,14 @@ async def insert_memory_versions(
     policy: Mapping[tuple[str, str], int] | None = None,
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
-    timer_sources: Mapping[IdentityKey, MemoryRow | None] | None = None,
+    read_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
+    starts_over: bool = False,
+    copies: bool = False,
     on_send: Callable[[], None] | None = None,
     on_inserted: Callable[[], None] | None = None,
     refuse_values: bool = False,
+    before_write: Callable[[], Awaitable[None]] | None = None,
+    heads_first: bool = False,
 ) -> int:
     """The one loom.memory write: every row is checked against
     MEMORY_PERSISTED_COLS before the insert (see `check_memory_rows`), and
@@ -57,20 +61,29 @@ async def insert_memory_versions(
     published insert is a publication lane's send (`pg_publish.publish_rows`): it runs
     under its delivery lease and takes no fence (`refusals.publication`). On ClickHouse all
     writers take the same per-key Keeper fences; `expected_heads` checks source rows inside
-    them before inserting. A ClickHouse revision passes `timer_sources` so a
-    concurrent change to a capture timer also checks the version it read.
+    them before inserting. A ClickHouse writer passes the heads it read in `read_heads`, so
+    a concurrent change to a capture timer also checks the version it read, and with
+    `starts_over` a key a blacklist sweep deleted since raises `HeadMoved`, on which the
+    caller starts over; with `copies` a live copy of a head deleted since is refused
+    (`write_fence.checked_write`).
     `on_send` marks a direct ClickHouse insert that passed admission and may land.
     `on_inserted` marks its successful answer before holder cleanup can be cancelled.
+    `before_write`, on ClickHouse alone: awaited inside the fences once their checks
+    passed, before anything is sent (`write_fence.checked_write`). `heads_first`, on
+    ClickHouse alone: `expected_heads` are compared before the admission
+    (`write_fence.checked_write`).
     Returns the row count; an empty batch writes nothing."""
     if not rows:
         return 0
     check_memory_rows(rows)
     from server.core import pg
 
+    if before_write is not None and pg.enabled():
+        raise ValueError("only a ClickHouse write runs a step inside its fences")
     if pg.enabled() and not published:
         from server.memory.store import pg_memory, pg_publish
 
-        if guard_heads or timer_sources:
+        if guard_heads or read_heads:
             raise RuntimeError("guard heads require insert_versions_over_heads")
 
         admission = pg_memory.Admission(generations=dict(policy)) if policy else None
@@ -98,9 +111,13 @@ async def insert_memory_versions(
         else checked_write(
             rows,
             expected_heads=checked_heads if expected_heads is not None or guard_heads else None,
-            timer_sources=timer_sources,
+            read_heads=read_heads,
+            starts_over=starts_over,
+            copies=copies,
             ch=ch,
             refuse_values=refuse_values,
+            before_write=before_write,
+            heads_first=heads_first,
         )
     )
     async with guard:
@@ -130,9 +147,10 @@ async def insert_embedding_rows(
 
     Committed because this is the row that makes a memory findable (`memory.search`,
     `memory.timeline` and `knowledge.search` read it), and a write that answers after it can
-    be found at once. An ordinary new memory under ClickHouse alone answers before it and is
-    found once the step after its answer sends it (`set_after_answer`). The vector index's
-    copies of the rows go in before them (`vector_index.write_index_rows`).
+    be found at once. An ordinary new memory, or under ClickHouse alone a key's next value,
+    answers before it and is found once the step after its answer sends it
+    (`set_after_answer`). The vector index's copies of the rows go in before them
+    (`vector_index.write_index_rows`).
 
     `delivered`: a delivery's send, which runs under its delivery lease and takes no
     fence under Postgres (`refusals.publication`). Any other send is a content send there:

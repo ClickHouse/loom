@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import itertools
+import logging
 import shlex
 from collections.abc import Iterator, Sequence
 from datetime import timedelta
@@ -21,10 +22,17 @@ import pytest
 from server.auth import authz, machines, namespace_labels
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
+from server.auth.namespace_labels import (
+    LabelSetsPastBound,
+    LabelStateUnavailable,
+    NamespaceLabelFacts,
+    ShadowSet,
+    ShadowSets,
+)
 from server.cli import evaluate
 from server.cli import okf as cli_okf
 from server.cli.access import _add_mint_token_parser
+from server.core import ch, label_scope, per_item_scope, request_work
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     DerivationPendingError,
@@ -35,17 +43,18 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.label_scope import ItemRef, TargetGrants
+from server.core.label_scope import ItemRef, LabelScope, TargetGrants
 from server.core.principals import personal_name
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerPutInput
-from server.knowledge.app import copy_freshness, document_reads
+from server.knowledge.app import copy_freshness, document_reads, source_access
+from server.knowledge.store import documents as documents_repo
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_working_memory import WorkingMemoryAppendInput
 from server.memory.app import labels, run_reads, write
 from server.memory.domain import okf_bundle as okf
-from server.memory.domain.labels import Claims, Pair, principal_of
+from server.memory.domain.labels import Claims, Pair, Refusal, principal_of
 from server.memory.domain.run_reads import (
     PARENT,
     PARENT_CHAIN_MAX,
@@ -67,17 +76,39 @@ USER_AUTH = AuthInfo(
     subject="user:u1", org=ORG, namespaces=("*",), roles=(), is_service_account=False
 )
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
-STABLE = SimpleNamespace(name="memory.set", maturity="stable", input_model=MemorySetInput)
+# The ops read as storing no content: the per-item step has its own cases
+# (`test_per_item_write.py`).
+STABLE = SimpleNamespace(
+    name="memory.set",
+    maturity="stable",
+    input_model=MemorySetInput,
+    stores_content=False,
+    per_item_only=False,
+    ingest=False,
+)
 EXPERIMENTAL = SimpleNamespace(
-    name="knowledge.upsert", maturity="experimental", input_model=KnowledgeUpsertInput
+    name="knowledge.upsert",
+    maturity="experimental",
+    input_model=KnowledgeUpsertInput,
+    stores_content=False,
+    per_item_only=False,
+    ingest=False,
 )
 WM_APPEND = SimpleNamespace(
-    name="working_memory.append", maturity="experimental", input_model=WorkingMemoryAppendInput
+    name="working_memory.append",
+    maturity="experimental",
+    input_model=WorkingMemoryAppendInput,
+    stores_content=False,
+    per_item_only=False,
+    ingest=False,
 )
 INGEST = SimpleNamespace(
     name="knowledge.source.worker.put",
     maturity="experimental",
     input_model=KnowledgeSourceWorkerPutInput,
+    stores_content=False,
+    per_item_only=False,
+    ingest=True,
 )
 MIRROR = "acl-0123456789abcdef01234567"
 # The real reads of the grant facts and of a cited document's head, kept before the fixture
@@ -109,6 +140,13 @@ class World:
         self.begins: dict[str, BeginRow] = {}
         self.reach: dict[str, bool | None] = {}
         self.memory: dict[tuple[str, str], Any] = {}
+        # Each derived shadow's live label sets, none by default.
+        self.shadow_sets: dict[str, tuple[ShadowSet, ...]] = {}
+        # The (shadow, keys) of each read of the label columns of cited memories' heads there.
+        self.set_reads: list[tuple[str, tuple[str, ...]]] = []
+        # The live label sets a read by id finds, by (shadow, id), which the loaded copy of
+        # the shadow's sets may lack.
+        self.by_id: dict[tuple[str, int], ShadowSet] = {}
         self.documents: dict[tuple[str, str], Any] = {}
         self.everyone: set[str] = set()
         self.org_readable: set[str] = set()
@@ -183,6 +221,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             w.memory[(identity.namespace, k)] for k in keys if (identity.namespace, k) in w.memory
         ]
 
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(w.shadow_sets.get(s, ())) for s in shadows}
+
+    async def live_sets_by_id(org: str, shadow: str, ids: Any) -> tuple[ShadowSet, ...]:
+        return tuple(w.by_id[(shadow, i)] for i in sorted(ids) if (shadow, i) in w.by_id)
+
+    async def label_rows_by_keys(org: str, shadow: str, keys: list[str], **_: Any) -> Any:
+        w.set_reads.append((shadow, tuple(keys)))
+        return _label_rows(w, shadow, keys)
+
     async def readable_heads(org: str, namespace: str, uris: list[str]) -> list[Any]:
         w.item_reads.append(("knowledge", namespace, tuple(uris)))
         return [w.documents[(namespace, u)] for u in uris if (namespace, u) in w.documents]
@@ -190,13 +238,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def companion_of(org: str, parent: str, child: str) -> bool:
         return (parent, child) in w.companions
 
+    async def incomplete_of(org: str, keys: Any, limit: int, since: Any) -> list[Any]:
+        return []
+
     async def gate() -> run_reads.Gate:
         return w.gate
 
     monkeypatch.setattr(run_reads, "gate", gate)
     monkeypatch.setattr(run_reads, "label_reads", label_reads)
     monkeypatch.setattr(run_reads, "companion_of", companion_of)
-    monkeypatch.setattr(run_reads, "_reads", lambda: SimpleNamespace(begin_of=begin_of))
+    monkeypatch.setattr(
+        run_reads,
+        "_reads",
+        lambda: SimpleNamespace(begin_of=begin_of, incomplete_of=incomplete_of),
+    )
     monkeypatch.setattr(labels.namespace_labels, "facts", facts)
     monkeypatch.setattr(labels.namespace_labels, "default_label", default_label)
     monkeypatch.setattr(labels.namespace_labels, "label_person_writes", label_person_writes)
@@ -212,6 +267,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(labels.namespace_labels, "label_writes_ready", labels_ready)
     monkeypatch.setattr(labels.namespace_labels, "removals_ready", removals_ready)
     monkeypatch.setattr(memory_repo, "label_heads_by_keys", label_heads_by_keys)
+    monkeypatch.setattr(memory_repo, "label_rows_by_keys", label_rows_by_keys)
+    monkeypatch.setattr(labels.namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(labels.namespace_labels, "live_sets_by_id", live_sets_by_id)
     monkeypatch.setattr(document_reads, "readable_heads", readable_heads)
     monkeypatch.setattr(run_context, "claimed_run", lambda: "")
     monkeypatch.setattr(run_context, "current_session_run", lambda: "")
@@ -228,9 +286,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 
 
 def _ctx(
-    p: Any = BOT, op: Any = STABLE, audience: str = "", auth: AuthInfo | None = None
+    p: Any = BOT,
+    op: Any = STABLE,
+    audience: str = "",
+    auth: AuthInfo | None = None,
+    *,
+    dry_run: bool = False,
 ) -> labels.WriteContext:
-    return labels.WriteContext(ORG, "c", op, auth, p, audience)
+    return labels.WriteContext(ORG, "c", op, auth, p, audience, dry_run)
 
 
 async def _label(
@@ -251,6 +314,23 @@ def _row(
     namespace: str, entries: tuple[str, ...] = (), removed: tuple[str, ...] = ()
 ) -> dict[str, Any]:
     return {"namespace": namespace, "input_namespaces": entries, "reach_removed": removed}
+
+
+def _label_rows(w: World, shadow: str, keys: list[str]) -> list[dict[str, Any]]:
+    """The key, version and label columns of the world's heads at `keys` in `shadow` that
+    carry a label set (`label_rows_by_keys`)."""
+    return [
+        {
+            "namespace": shadow,
+            "memory_key": k,
+            "version": int(r.get("version") or 1),
+            "label_set_id": int(r["label_set_id"]),
+            "input_namespaces": list(r.get("input_namespaces") or ()),
+            "reach_removed": list(r.get("reach_removed") or ()),
+        }
+        for k in keys
+        if (r := w.memory.get((shadow, k))) and r.get("label_set_id")
+    ]
 
 
 async def test_an_unreadable_run_record_is_derivation_pending(world: World) -> None:
@@ -291,7 +371,7 @@ async def test_an_unread_personal_collection_owner_is_derivation_pending(
         raise TimeoutError("down")
 
     monkeypatch.setattr(personal_namespace, "namespace_owner", down)
-    monkeypatch.setattr(own_namespace, "person_behind", lambda auth: "p1@example.com")
+    monkeypatch.setattr(own_namespace, "person_behind", lambda auth, org: "p1@example.com")
     personal = personal_name(ORG, "user:p1")
     world.memory[(personal, "k")] = _row(personal)
     with pytest.raises(DerivationPendingError) as e:
@@ -345,7 +425,7 @@ async def test_a_cited_document_whose_withholding_is_unread_is_derivation_pendin
     monkeypatch.setattr(copy_freshness.documents, "tags_of", tags_down)
     monkeypatch.setattr(write, "_handle_memory_set", write_once)
     monkeypatch.setattr(
-        labels.WriteContext, "current", classmethod(lambda cls, org, target, op: _ctx())
+        labels.WriteContext, "current", classmethod(lambda cls, org, target, op, **_: _ctx())
     )
     body = MemorySetInput(
         org=ORG,
@@ -375,21 +455,15 @@ async def test_the_label_state_is_read_once_for_declared_namespaces_and_items(
     assert world.state_reads == [["r1", "r2", "r9"], ["hr"]]
 
 
-async def test_a_stable_op_stores_an_undeclared_bot_write_unchecked(world: World) -> None:
-    got = await _label(op=STABLE)
-    assert (got.checked, got.unchecked_reason, got.entries) == (False, "derivation_required", ())
-    # Counted once the write is stored (`count_stored`), never when the label is computed.
-    assert world.counted == []
-    assert labels.reply_fields(got, stored=True) == {
-        "label_checked": False,
-        "label_unchecked_reason": "derivation_required",
-        "input_namespaces": [],
-    }
-
-
-async def test_an_experimental_op_refuses_an_undeclared_bot_write(world: World) -> None:
-    with pytest.raises(DerivationRequiredError) as e:
-        await _label(op=EXPERIMENTAL)
+@pytest.mark.parametrize("op", [STABLE, EXPERIMENTAL], ids=["stable", "experimental"])
+async def test_an_undeclared_bot_write_that_read_nothing_is_refused_on_every_op(
+    world: World, op: Any
+) -> None:
+    """Fails when a bot's write that declares nothing after reading nothing is stored, or
+    its refusal goes uncounted or leaves the writer off the call's ledger row."""
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), pytest.raises(DerivationRequiredError) as e:
+        await _label(op=op)
     assert e.value.to_detail() == {
         "code": "VALIDATION_FAILED",
         "message": labels.DERIVATION_REQUIRED_TEXT.format(fields="derived_from, derived_from_run"),
@@ -397,7 +471,18 @@ async def test_an_experimental_op_refuses_an_undeclared_bot_write(world: World) 
         "namespaces": [],
     }
     assert e.value.mcp_message == labels.DERIVATION_REQUIRED_MCP_TEXT
+    assert world.counted == [(op.name,)]
+    assert (bag.writer_rule, bag.writer_kind) == ("bot", "service_account")
+
+
+async def test_an_undeclared_dry_run_is_refused_uncounted(world: World) -> None:
+    """Fails when a dry run's refusal counts as a refused write: a dry run stores nothing,
+    and `loom memory import` sends one before each write."""
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), pytest.raises(DerivationRequiredError):
+        await labels.label_for_write(_ctx(dry_run=True), labels.Declared())
     assert world.counted == []
+    assert (bag.writer_rule, bag.writer_kind) == ("bot", "service_account")
 
 
 @pytest.mark.parametrize("op", [STABLE, EXPERIMENTAL], ids=["stable", "experimental"])
@@ -411,12 +496,14 @@ async def test_labels_empty_after_a_read_is_refused_on_every_op(world: World, op
 
 
 @pytest.mark.parametrize("gate", ["closed", "lost", "unknown"])
-async def test_an_undeclared_write_is_stored_unchecked_while_the_gate_is_not_open(
+async def test_an_undeclared_write_is_refused_whatever_the_run_reads_gate(
     world: World, gate: run_reads.Gate
 ) -> None:
+    """A replica that records no run's reads leaves nothing to prove a read either way, so
+    the write declares what it derives from."""
     world.gate = gate
-    got = await _label(op=EXPERIMENTAL)
-    assert (got.checked, got.unchecked_reason, got.entries) == (False, "derivation_required", ())
+    with pytest.raises(DerivationRequiredError):
+        await _label(op=EXPERIMENTAL)
 
 
 async def test_a_working_memory_refusal_names_only_the_fields_the_op_takes(
@@ -521,8 +608,9 @@ async def test_the_evaluation_reads_its_export_back_under_the_token_ci_mints(
 ) -> None:
     """Fails when the write `loom import` sends to read the walkthrough's export back is
     refused under the token CI runs `loom evaluate memory` with. That token has read the
-    exported namespace by then; a person's write reads no run record and is labelled from
-    what it declares, and the import declares nothing."""
+    exported namespace by then; a person's write reads no run's record, only the item reads
+    of its own writer identity, and is labelled from what it declares, and the import
+    declares nothing."""
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     world.records["tok:jti-evaluate::"] = _reads(EXPORTED, READ_BACK)
     body = _read_back()
@@ -534,7 +622,7 @@ async def test_the_evaluation_reads_its_export_back_under_the_token_ci_mints(
     )
     label = await _set_label(_evaluation_token(), body)
     assert (label.writer_rule, label.checked, label.entries) == ("person", True, ())
-    assert world.read_keys == []
+    assert world.read_keys == ["wid:tok:jti-evaluate"]
 
 
 async def test_a_standard_tokens_copy_of_a_namespace_it_read_carries_its_label(
@@ -576,6 +664,16 @@ async def test_a_label_holds_as_many_namespaces_as_the_setting_allows(
         await _label()
     assert (e.value.extra["cause"], e.value.extra["limit"]) == ("width", 3)
     assert e.value.extra["namespaces"] == ["r1", "r2", "r3", "r4"]
+
+
+@pytest.mark.parametrize("reason", ["derivation_required", "derivation_pending"])
+def test_a_derivation_refusal_is_never_answered_as_a_label_too_wide(reason: Any) -> None:
+    """Fails when a path that answers the rules' refusals by `_refused` alone (a copy's)
+    would answer a derivation refusal 422 `label_too_wide`, with a width message."""
+    with pytest.raises(AssertionError):
+        labels._refused(Refusal(reason, ("r1",)), 3)
+    wide = labels._refused(Refusal("label_too_wide", ("r1", "r2"), cause="width"), 1)
+    assert isinstance(wide, LabelTooWideError) and wide.extra["limit"] == 1
 
 
 async def test_a_refusal_names_at_most_as_many_namespaces_as_a_label_may(world: World) -> None:
@@ -686,6 +784,372 @@ async def test_a_readable_item_adds_its_namespace_label_and_removals(world: Worl
     assert got.entries == ("r1#0", "r2#0", "r3#4")
 
 
+def _cite_stored_documents(
+    monkeypatch: pytest.MonkeyPatch, heads: dict[tuple[str, str], Any], scope: LabelScope
+) -> list[tuple[str, tuple[str, ...]]]:
+    """The real read of a cited document's head (`readable_heads`) over the stored `heads`
+    of each name, under the request's label scope `scope`, with no mirror marked: the
+    names and addresses each head read asks for."""
+    asked: list[tuple[str, tuple[str, ...]]] = []
+
+    async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
+        return list(uris)
+
+    async def head_reach(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
+        asked.append((namespace, tuple(uris)))
+        return {u: heads[(namespace, u)] for u in uris if (namespace, u) in heads}
+
+    async def current(org: str, names: Any) -> LabelScope:
+        return scope
+
+    async def prepare(org: str, names: Any) -> Any:
+        return SimpleNamespace(marked=False)
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets((ShadowSet(7, ("hr#0",)),)) for s in shadows}
+
+    async def item_sets(org: str, ids: Any) -> dict[int, Any]:
+        return {}
+
+    monkeypatch.setattr(document_reads, "readable_heads", READABLE_HEADS)
+    monkeypatch.setattr(copy_freshness, "served", served)
+    monkeypatch.setattr(documents_repo, "head_reach", head_reach)
+    monkeypatch.setattr(label_scope, "scope", current)
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "item_sets", item_sets)
+    return asked
+
+
+_SHADOW_HEAD = {
+    "source_uri": "a.md",
+    "namespace": "r1~derived",
+    "version": 2,
+    "superseded_at": None,
+    "revision": 1,
+    "label_set_id": 7,
+    "input_namespaces": ["hr#0"],
+    "reach_removed": [],
+}
+
+
+async def test_a_cited_document_stored_under_a_label_labels_the_write(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write that cites a document stored under a label, which lives in its
+    namespace's derived shadow, takes none of that label: a reader without `hr` would read
+    a memory drawn from an `hr` document."""
+    _cite_stored_documents(
+        monkeypatch,
+        {("r1~derived", "a.md"): _SHADOW_HEAD},
+        LabelScope(targets=("r1",), shadows={"r1~derived": (7,)}),
+    )
+    got = await _label(refs=("knowledge:r1/a.md",))
+    assert got.entries == ("hr#0", "r1#0")
+    assert labels.store_namespace("c", got) == "c~derived"
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param(LabelScope(targets=("r1",)), id="no set of the shadow"),
+        pytest.param(LabelScope(targets=("r1",), shadows={"r1~derived": (8,)}), id="another set"),
+    ],
+)
+async def test_a_cited_document_whose_label_the_writer_lacks_adds_what_a_missing_one_does(
+    world: World, monkeypatch: pytest.MonkeyPatch, scope: LabelScope
+) -> None:
+    """Fails when a document stored under a label the writer's scope does not admit adds
+    to the label, or changes anything a missing document would not: the writer could tell
+    a document its labels hide exists."""
+    world.records["tok:jti-x::"] = _reads("c")
+    heads: dict[tuple[str, str], Any] = {}
+    asked = _cite_stored_documents(monkeypatch, heads, scope)
+    missing = await _label(refs=("knowledge:r1/a.md",))
+    reads = (list(asked), list(world.state_reads), list(world.reach_asked))
+    for log in (asked, world.state_reads, world.reach_asked):
+        log.clear()
+    heads[("r1~derived", "a.md")] = _SHADOW_HEAD
+    hidden = await _label(refs=("knowledge:r1/a.md",))
+    assert hidden == missing and hidden.entries == ()
+    assert (asked, world.state_reads, world.reach_asked) == reads
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param(LabelScope(targets=("r1",), shadows_unread=True), id="label sets unread"),
+        pytest.param(LabelScope(targets=("r1",), items_unchecked=True), id="items unchecked"),
+        pytest.param(
+            LabelScope(targets=("r1",), summary_unread=True, removals_unverified=True),
+            id="removals unread",
+        ),
+        pytest.param(
+            LabelScope(targets=("r1",), unheld={"r1": ("s#1",)}, removals_unverified=True),
+            id="lapsed removal unverified",
+        ),
+    ],
+)
+@pytest.mark.parametrize("ref", ["memory:r1/k", "knowledge:r1/a.md"])
+async def test_an_item_whose_label_sets_went_unread_is_derivation_pending(
+    world: World, monkeypatch: pytest.MonkeyPatch, scope: LabelScope, ref: str
+) -> None:
+    """Fails when a cited memory or document is read under a label scope that may leave
+    out a row another read of the writer serves (its label sets, a grant one names, its
+    removals or a lapsed removal's gate check unread; a cited set of items refused
+    unchecked): an item the writer may read would be answered as missing, and the write
+    stored with none of its label. Refused 503 `derivation_pending` before a memory's head
+    is read."""
+    _cite_stored_documents(monkeypatch, {("r1", "a.md"): _row("r1")}, scope)
+    world.memory[("r1", "k")] = _row("r1")
+    with pytest.raises(DerivationPendingError) as e:
+        await _label(refs=(ref,))
+    assert type(e.value.__cause__) is LabelStateUnavailable
+    assert world.item_reads == []
+
+
+@pytest.mark.parametrize("ref", ["memory:r1/k", "knowledge:r1/a.md"])
+async def test_an_item_of_cited_sets_past_a_bound_is_refused_for_good(
+    world: World, monkeypatch: pytest.MonkeyPatch, ref: str
+) -> None:
+    """Fails when the cited sets' items, past a bound of what one read checks, leave a
+    cited item out of the label, or refuse as a pending derivation a retry may pass: the
+    same write meets the bound again. Refused 503 `label_state_unavailable`."""
+    scope = LabelScope(targets=("r1",), items_past_bound=True)
+    _cite_stored_documents(monkeypatch, {("r1~derived", "a.md"): _SHADOW_HEAD}, scope)
+    world.memory[("r1~derived", "k")] = {**_row("r1~derived", ("hr#0",)), "label_set_id": 7}
+    with pytest.raises(LabelSetsPastBound) as e:
+        await _label(refs=(ref,))
+    assert (e.value.status_code, e.value.extra["reason"]) == (503, "label_state_unavailable")
+    assert world.item_reads == []
+
+
+async def test_a_cited_memory_the_writers_own_scope_leaves_out_past_a_bound_is_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The writer read memory `k` of set 7, which carries an item, in `r1`'s shadow: a read
+    of its own rows checked 7 alone. The write's own scope, over every set of the shadow,
+    leaves 7 out past a bound. Fails when the write reads `k` under that scope: it would be
+    stored without 7's label and item, which a reader without `hr` would then read drawn
+    from `k`. Read under a scope that checks the cited set alone, `k` passes its label and
+    its item on, which this op, storing no content, refuses to carry."""
+    shadow = "r1~derived"
+    world.shadow_sets[shadow] = (ShadowSet(7, ("hr#0",), 70, 1),)
+    world.memory[(shadow, "k")] = {**_row(shadow, ("hr#0",)), "label_set_id": 7}
+
+    async def scope(org: str, names: Any) -> LabelScope:
+        # A build that checks no set, the citation's first, checks no item and meets no bound.
+        cited = per_item_scope.current().checked_sets
+        if cited is not None and cited <= {(shadow, 7)}:
+            return LabelScope(targets=("r1",), shadows={shadow: (7,)} if cited else {})
+        return LabelScope(targets=("r1",), items_past_bound=True)
+
+    async def heads(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        under = await label_scope.scope(identity.org, [identity.namespace])
+        rows = (world.memory.get((n, k)) for k in keys for n in (identity.namespace, shadow))
+        return [r for r in rows if r and label_scope.admits(r, under)]
+
+    async def items_of_sets(org: str, wanted: Any) -> dict[Any, Any]:
+        return {(shadow, 7): (70, (ItemRef("acl-" + "a" * 24, "https://docs.example.com/a"),))}
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(memory_repo, "label_heads_by_keys", heads)
+    monkeypatch.setattr(labels, "items_of_sets", items_of_sets)
+    with pytest.raises(DerivedFromMirrorError):
+        await _label(refs=("memory:r1/k",))
+    assert world.set_reads == [(shadow, ("k",))] * 2
+    world.shadow_sets[shadow] = (ShadowSet(7, ("hr#0",)),)
+
+    async def no_items(org: str, wanted: Any) -> dict[Any, Any]:
+        return {(shadow, 7): (0, ())}
+
+    monkeypatch.setattr(labels, "items_of_sets", no_items)
+    got = await _label(refs=("memory:r1/k",))
+    assert got.entries == ("hr#0", "r1#0")
+    assert labels.store_namespace("c", got) == "c~derived"
+
+
+@pytest.fixture
+def scoped(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request's label scope built for real (`namespace_labels.request_scope`) over the
+    world's shadow sets, for a caller the gate admits wherever `world.reach` does not say
+    otherwise, an org that holds no removal, and a memory head read that takes it over the
+    namespace and its derived shadow."""
+    principal = SimpleNamespace(subject="")
+
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
+
+    async def state(org: str) -> Any:
+        return namespace_labels._OrgState(settings={}, labelled=frozenset())
+
+    async def requested(org: str) -> Any:
+        return namespace_labels.NONE_REQUESTED
+
+    async def heads(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        under = await label_scope.scope(identity.org, [identity.namespace])
+        names = (identity.namespace, f"{identity.namespace}~derived")
+        rows = (world.memory.get((n, k)) for k in keys for n in names)
+        return [r for r in rows if r and label_scope.admits(r, under)]
+
+    async def no_items(org: str, wanted: Any) -> dict[Any, Any]:
+        return dict.fromkeys(wanted, (0, ()))
+
+    monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+    monkeypatch.setattr(namespace_labels, "_state", state)
+    monkeypatch.setattr(namespace_labels, "requested", requested)
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: principal)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(memory_repo, "label_heads_by_keys", heads)
+    monkeypatch.setattr(labels, "items_of_sets", no_items)
+    namespace_labels.items_memo.set((principal, namespace_labels.ItemMemo()))
+
+
+@pytest.mark.parametrize("loaded", [(ShadowSet(7, ("fin#0",)),), ()], ids=["another", "none"])
+async def test_a_cited_set_stored_since_the_shadows_sets_were_loaded_labels_the_write(
+    world: World, scoped: None, loaded: tuple[ShadowSet, ...]
+) -> None:
+    """The loaded copy of `r1`'s shadow sets holds another set, or none, and was cached
+    before `k`'s set 8 was stored, a set the label set watermark has not dropped yet. Fails
+    when the write reads `k` as hidden, or leaves the shadow unread, and is stored in its
+    target without `hr`, which every reader of the target would then read drawn from `k`:
+    8 is read by its id and judged as a loaded set."""
+    shadow = "r1~derived"
+    world.shadow_sets[shadow] = loaded
+    world.by_id[(shadow, 8)] = ShadowSet(8, ("hr#0",))
+    world.memory[(shadow, "k")] = {**_row(shadow, ("hr#0",)), "label_set_id": 8}
+    got = await _label(refs=("memory:r1/k",))
+    assert got.entries == ("hr#0", "r1#0")
+    assert labels.store_namespace("c", got) == "c~derived"
+    world.reach["hr"] = False
+    lacking = await _label(refs=("memory:r1/k",))
+    del world.memory[(shadow, "k")]
+    assert lacking == await _label(refs=("memory:r1/k",))
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["another set", "another set and back"])
+async def test_a_cited_memory_stored_again_as_it_is_read_refuses_the_write(
+    world: World, scoped: None, monkeypatch: pytest.MonkeyPatch, back: bool
+) -> None:
+    """`k`'s head in `r1`'s shadow, of set 7 at version 2, is stored again under set 8,
+    which carries items, after the label columns of the cited heads were read and before
+    the heads are read under the scope they pick, which checks 7 alone; then, or not,
+    stored again under set 7 before the label columns are read once more. Fails when the
+    write is stored: the head of set 8 reads as missing under that scope, and the write
+    would go without the label of the head it cites. Refused 503 `derivation_pending`,
+    which a retry passes; with no head stored meanwhile the same write is labelled."""
+    shadow = "r1~derived"
+    world.shadow_sets[shadow] = (ShadowSet(7, ("hr#0",)), ShadowSet(8, ("fin#0",), 80, 1))
+    world.memory[(shadow, "k")] = {**_row(shadow, ("hr#0",)), "label_set_id": 7, "version": 2}
+    assert (await _label(refs=("memory:r1/k",))).entries == ("hr#0", "r1#0")
+    columns, heads = memory_repo.label_rows_by_keys, memory_repo.label_heads_by_keys
+
+    def store(**row: Any) -> None:
+        world.memory[(shadow, "k")] = {**world.memory[(shadow, "k")], **row}
+
+    async def columns_then_store(org: str, at: str, keys: list[str], **kw: Any) -> Any:
+        read = await columns(org, at, keys, **kw)
+        if read and read[0]["version"] == 2:
+            store(label_set_id=8, input_namespaces=("fin#0",), version=3)
+        return read
+
+    async def heads_then_store(identity: Any, keys: list[str], **kw: Any) -> list[Any]:
+        read = await heads(identity, keys, **kw)
+        if back:
+            store(label_set_id=7, input_namespaces=("hr#0",), version=4)
+        return read
+
+    monkeypatch.setattr(memory_repo, "label_rows_by_keys", columns_then_store)
+    monkeypatch.setattr(memory_repo, "label_heads_by_keys", heads_then_store)
+    with pytest.raises(DerivationPendingError) as e:
+        await _label(refs=("memory:r1/k",))
+    assert type(e.value.__cause__) is LabelStateUnavailable
+    assert e.value.extra["reason"] == "derivation_pending"
+
+
+async def test_cited_memories_past_the_bound_of_heads_refuse_the_write(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write whose cited keys hold more heads in the shadow than one read
+    takes is stored with the label of those read: a head left out could carry a label the
+    write must take. Refused 503 `derivation_pending` before the heads are read."""
+
+    async def past(org: str, shadow: str, keys: list[str], **_: Any) -> Any:
+        raise RuntimeError("the cited keys hold more than 20000 heads in a shadow")
+
+    monkeypatch.setattr(memory_repo, "label_rows_by_keys", past)
+    with pytest.raises(DerivationPendingError) as e:
+        await _label(refs=("memory:r1/k",))
+    assert type(e.value.__cause__) is LabelStateUnavailable
+    assert world.item_reads == []
+
+
+async def test_a_cited_memory_whose_label_the_writer_lacks_adds_what_a_missing_one_does(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a memory stored under a label the writer's scope does not admit adds to
+    the label, or changes a count of the request's work or anything a missing memory would
+    not: the writer could tell a memory its labels hide exists. The reads of the cited
+    heads' label columns, which find it, are private work."""
+    shadow = "r1~derived"
+    world.shadow_sets[shadow] = (ShadowSet(7, ("hr#0",)),)
+    world.records["tok:jti-x::"] = _reads("c")
+
+    async def heads(org: str, at: str, keys: list[str], **_: Any) -> Any:
+        world.set_reads.append((at, tuple(keys)))
+        found = _label_rows(world, at, keys)
+        # One statement, which reads more where it finds a head.
+        rows = len(found)
+        request_work.note_ch_summary({"read_rows": rows, "read_bytes": 100 * rows})
+        return found
+
+    monkeypatch.setattr(memory_repo, "label_rows_by_keys", heads)
+
+    async def label() -> tuple[Any, tuple[int, int, int]]:
+        bag = request_work.RequestWork()
+        with request_work.http_owner({}), request_work.bind(bag):
+            got = await _label(refs=("memory:r1/k",))
+        return got, (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+
+    missing = await label()
+    reads = (list(world.item_reads), list(world.set_reads), list(world.state_reads))
+    for log in (world.item_reads, world.set_reads, world.state_reads):
+        log.clear()
+    world.memory[(shadow, "k")] = {**_row(shadow, ("hr#0",)), "label_set_id": 7}
+    hidden = await label()
+    assert hidden == missing and hidden[0].entries == () and missing[1] == (0, 0, 0)
+    assert (world.item_reads, world.set_reads, world.state_reads) == reads
+
+
+async def test_a_cited_heads_read_logs_once_it_ends_and_names_the_op(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the read of the cited memories' heads in the shadow, uncounted in the
+    request (`labels._cited_rows`), drops a record it logs or sends an empty `log_comment`:
+    the request counts neither its statement nor its bytes, but an operator still finds its
+    records once it ends and its statements in `system.query_log` under the op."""
+    sent: list[str] = []
+
+    async def heads(org: str, at: str, keys: list[str], **_: Any) -> Any:
+        sent.append(ch.query_settings().get("log_comment", ""))
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100})
+        logging.getLogger("server.core.ch").warning("the cited heads read ran short")
+        return []
+
+    monkeypatch.setattr(memory_repo, "label_rows_by_keys", heads)
+    bag = request_work.RequestWork()
+    with (
+        caplog.at_level(logging.WARNING, logger="server.core.ch"),
+        request_work.http_owner({}),
+        request_work.bind(bag),
+        ch.query_tag("memory.set req-1"),
+    ):
+        assert await labels._cited_rows("acme", "r1", ["k"]) == []
+    assert sent == ["memory.set"]
+    assert (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes) == (0, 0, 0)
+    assert [r.getMessage() for r in caplog.records] == ["the cited heads read ran short"]
+
+
 async def test_an_unverifiable_item_reach_is_derivation_pending(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -700,7 +1164,7 @@ async def test_an_unverifiable_item_reach_is_derivation_pending(
     monkeypatch.setattr(write, "_handle_memory_set", write_once)
     monkeypatch.setattr(write, "count_write", outcomes.append)
     monkeypatch.setattr(
-        labels.WriteContext, "current", classmethod(lambda cls, org, target, op: _ctx())
+        labels.WriteContext, "current", classmethod(lambda cls, org, target, op, **_: _ctx())
     )
     body = MemorySetInput(
         org=ORG, namespace="c", agent="a", memory_key="k", value="v", derived_from=["memory:r1/k"]
@@ -717,10 +1181,10 @@ async def test_a_bots_own_session_run_without_begin_row_is_read(
 ) -> None:
     monkeypatch.setattr(run_context, "current_session_run", lambda: "s1")
     world.records["run:s1"] = _reads("c", key="run:s1")
-    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False, items=False)
     assert present and got.entries == frozenset({"c#0"}) and world.read_keys == ["run:s1"]
     monkeypatch.setattr(run_context, "claimed_run", lambda: "other")
-    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False, items=False)
     assert got.recorded is False and not present
 
 
@@ -730,10 +1194,12 @@ async def test_a_run_of_another_family_labels_nothing(
     monkeypatch.setattr(run_context, "claimed_run", lambda: "y0")
     world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
     world.records["run:y0"] = _reads("r1", key="run:y0")
-    assert (await labels._run_reads(_ctx(), BOT, person_reads=False))[0].recorded is False
+    assert (await labels._run_reads(_ctx(), BOT, person_reads=False, items=False))[
+        0
+    ].recorded is False
     world.begins["run:y0"] = BeginRow("sa:x", naive_utc_now())
     run_reads._families.clear()
-    got, _ = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    got, _ = await labels._run_reads(_ctx(), BOT, person_reads=False, items=False)
     assert got.entries == frozenset({"r1#0"})
 
 
@@ -871,7 +1337,8 @@ async def test_a_delegated_write_reads_the_token_run_of_its_delegator(world: Wor
     await _label(DELEGATED, audience="user:p2")
     assert world.read_keys == ["tok:jti-d:p1@example.com:user:p2"]
     world.read_keys.clear()
-    await _label(BOT)
+    with pytest.raises(DerivationRequiredError):
+        await _label(BOT)
     assert world.read_keys == ["tok:jti-x::"]
 
 
@@ -891,7 +1358,6 @@ def test_audit_fields_carry_the_label_and_the_sent_references() -> None:
         "writer_rule": "bot",
         "writer_kind": "service_account",
         "label_checked": True,
-        "label_unchecked_reason": "",
         "declaration": "external",
         "derived_from_run": "",
         "derived_from": ["memory:r1/k"],
@@ -951,20 +1417,14 @@ async def test_the_memory_set_receipt_carries_the_label(
         org=ORG, namespace="c", agent="a", memory_key="k", value="v", derived_from=sent or None
     )
     body._label = labels.LabelSet(
-        (),
-        (),
-        "bot",
-        "service_account",
-        checked=False,
-        unchecked_reason="derivation_required",
-        derived_from=tuple(sent),
+        (), (), "bot", "service_account", declaration="external", derived_from=tuple(sent)
     )
     row = await _receipt(monkeypatch, body)
     subject = row["subject"]
     assert row["event_type"] == "memory.set"
-    assert (subject["writer_rule"], subject["label_checked"]) == ("bot", False)
-    assert subject["label_unchecked_reason"] == "derivation_required"
-    assert subject.get("derived_from") == (sent or None)
+    assert (subject["writer_rule"], subject["label_checked"]) == ("bot", True)
+    assert (subject["declaration"], subject.get("derived_from")) == ("external", sent or None)
+    assert "label_unchecked_reason" not in subject
 
 
 @pytest.mark.parametrize("op", ["memory.bulk_set", "memory.import"])
@@ -981,41 +1441,30 @@ async def test_a_bulk_entry_written_alone_is_audited_as_its_call(
 
 
 def test_a_bulk_write_audits_its_writer_and_each_entry_not_labelled_from_reads() -> None:
-    """Fails when the batch's audit row leaves out a stored entry's declaration, unchecked
-    label, cited run or cited items, which the same set alone records on its receipt, or
-    repeats for each entry what a label computed from the writer's reads alone says."""
+    """Fails when the batch's audit row leaves out a stored entry's declaration, cited run
+    or cited items, which the same set alone records on its receipt, or repeats for each
+    entry what a label computed from the writer's reads alone says."""
     reads = labels.LabelSet((), (), "bot", "service_account")
     external = labels.LabelSet((), (), "bot", "service_account", declaration="external")
-    unchecked = labels.LabelSet(
-        (), (), "bot", "service_account", checked=False, unchecked_reason="derivation_required"
-    )
+    complete = labels.LabelSet((), (), "bot", "service_account", declaration="complete")
     cited = labels.LabelSet((), (), "bot", "service_account", derived_from_run="run-1")
     items = labels.LabelSet((), (), "bot", "service_account", derived_from=("memory:r1/k",))
     got = labels.bulk_audit_fields(
         [
             ("read", reads),
             ("outside", external),
-            ("bare", unchecked),
+            ("whole", complete),
             ("cited", cited),
             ("items", items),
         ]
     )
-    plain = {
-        "label_checked": True,
-        "label_unchecked_reason": "",
-        "declaration": "",
-        "derived_from_run": "",
-    }
+    plain = {"label_checked": True, "declaration": "", "derived_from_run": ""}
     assert got == {
         "writer_rule": "bot",
         "writer_kind": "service_account",
         "labels": {
             "outside": {**plain, "declaration": "external"},
-            "bare": {
-                **plain,
-                "label_checked": False,
-                "label_unchecked_reason": "derivation_required",
-            },
+            "whole": {**plain, "declaration": "complete"},
             "cited": {**plain, "derived_from_run": "run-1"},
             "items": {**plain, "derived_from": ["memory:r1/k"]},
         },
@@ -1038,22 +1487,15 @@ def test_a_bulk_write_audits_once_what_every_entry_has_alike() -> None:
 
     alike = labels.bulk_audit_fields([("a", label(("r1",))), ("b", label(("r1",)))])
     assert alike == {**bot, "token_run_excluded": ["r1"]}
-    # An unchecked label carries no `act`; the call's bot is still named once.
-    unchecked = labels.LabelSet(
-        (), (), "bot", "public_client", checked=False, unchecked_reason="derivation_required"
-    )
-    apart = labels.bulk_audit_fields([("a", label(("r1",))), ("b", label(())), ("c", unchecked)])
-    plain = {
-        "label_checked": True,
-        "label_unchecked_reason": "",
-        "declaration": "",
-        "derived_from_run": "",
-    }
+    # A label that carries no `act` leaves the call's bot named once.
+    external = labels.LabelSet((), (), "bot", "public_client", declaration="external")
+    apart = labels.bulk_audit_fields([("a", label(("r1",))), ("b", label(())), ("c", external)])
+    plain = {"label_checked": True, "declaration": "", "derived_from_run": ""}
     assert apart == {
         **bot,
         "labels": {
             "a": {**plain, "token_run_excluded": ["r1"]},
-            "c": {**plain, "label_checked": False, "label_unchecked_reason": "derivation_required"},
+            "c": {**plain, "declaration": "external"},
         },
     }
 
@@ -1095,7 +1537,7 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
     monkeypatch.setattr(
         labels.WriteContext,
         "current",
-        classmethod(lambda cls, org, target, op: _ctx(op=EXPERIMENTAL)),
+        classmethod(lambda cls, org, target, op, **kw: _ctx(op=EXPERIMENTAL)),
     )
     body = KnowledgeUpsertInput(
         org=ORG,
@@ -1110,7 +1552,7 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
     )
     world.reach["r1"] = False
     out = await writes.handle_knowledge_upsert_op(body)
-    assert (out.label_checked, out.label_unchecked_reason) == (True, "")
+    assert out.label_checked is True
     assert len(emitted) == rows
     # Counted only when stored.
     assert world.counted == [("knowledge.upsert", "external")] * rows
@@ -1122,7 +1564,6 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
             "writer_rule": "bot",
             "writer_kind": "service_account",
             "label_checked": True,
-            "label_unchecked_reason": "",
             "declaration": "external",
             "derived_from_run": "",
             "derived_from": ["knowledge:c/b.md", "knowledge:r1/d.md"],
@@ -1140,7 +1581,7 @@ async def test_an_upsert_past_the_derived_from_bound_is_refused_before_any_read(
 
     monkeypatch.setattr(settings, "knowledge_derived_from_max", 2)
     monkeypatch.setattr(
-        labels.WriteContext, "current", classmethod(lambda cls, org, target, op: _ctx())
+        labels.WriteContext, "current", classmethod(lambda cls, org, target, op, **kw: _ctx())
     )
     body = KnowledgeUpsertInput(
         org=ORG,
@@ -1171,38 +1612,50 @@ async def test_the_registered_memory_handlers_carry_the_label_to_the_write(
 
     monkeypatch.setattr(write, "_handle_memory_set", write_once)
     monkeypatch.setattr(
-        labels.WriteContext, "current", classmethod(lambda cls, org, target, name: _ctx())
+        labels.WriteContext, "current", classmethod(lambda cls, org, target, name, **_: _ctx())
     )
-    body = MemorySetInput(org=ORG, namespace="c", agent="a", memory_key="k", value="v")
+    body = MemorySetInput(org=ORG, namespace="c", agent="a", memory_key="k", value="v", labels=[])
     out = await OPERATIONS_BY_NAME[op].handler(body)
     assert isinstance(out, MemorySetOutput)
     label = stored[0]._label
-    assert (label.writer_rule, label.checked, label.unchecked_reason) == (
-        "bot",
-        False,
-        "derivation_required",
-    )
-    assert (out.label_checked, out.label_unchecked_reason) == (False, "derivation_required")
+    assert (label.writer_rule, label.checked, label.declaration) == ("bot", True, "external")
+    assert out.label_checked is True
     # A merge or a dry run stores nothing, so it counts nothing.
-    assert world.counted == ([] if noop else [(op,)])
+    assert world.counted == ([] if noop else [(op, "external")])
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["write", "dry run"])
+@pytest.mark.parametrize(
+    ("name", "op"), [("memory.set", STABLE), ("memory.pin", EXPERIMENTAL)], ids=["set", "pin"]
+)
 async def test_a_refused_label_is_counted_as_the_writes_refusal(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, name: str, op: Any, dry_run: bool
 ) -> None:
+    """Fails when the refusal of a write is not counted as its outcome and as a bot's
+    undeclared write, or when a dry run's is: a dry run counts no outcome."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
+    stored: list[Any] = []
     outcomes: list[str] = []
+
+    async def write_once(input: Any, **_: Any) -> Any:
+        stored.append(input)
+        return MemorySetOutput(version=1)
+
+    monkeypatch.setattr(write, "_handle_memory_set", write_once)
     monkeypatch.setattr(write, "count_write", outcomes.append)
     monkeypatch.setattr(
         labels.WriteContext,
         "current",
-        classmethod(lambda cls, org, target, name: _ctx(op=EXPERIMENTAL)),
+        classmethod(lambda cls, org, target, _, dry_run, **kw: _ctx(op=op, dry_run=dry_run)),
     )
-    body = MemorySetInput(org=ORG, namespace="c", agent="a", memory_key="k", value="v")
+    body = MemorySetInput(
+        org=ORG, namespace="c", agent="a", memory_key="k", value="v", dry_run=dry_run
+    )
     with pytest.raises(DerivationRequiredError):
-        await OPERATIONS_BY_NAME["memory.pin"].handler(body)
-    assert outcomes == ["rejected"] and world.counted == []
+        await OPERATIONS_BY_NAME[name].handler(body)
+    counted = [] if dry_run else [(op.name,)]
+    assert (outcomes, stored, world.counted) == ([] if dry_run else ["rejected"], [], counted)
 
 
 async def test_a_declared_namespace_the_writer_does_not_read_adds_only_itself(
@@ -1502,6 +1955,42 @@ async def test_a_writes_item_reads_ride_the_statements_of_its_run_records(
     )
     assert sorted(e.key for e in evidence.entries) == sorted(item_keys)
     assert all(e.item == ItemRef(MIRROR, _PLAN) for e in evidence.entries)
+
+
+_SESSION_KEYS = ("run:s1", "wid:tok:jti-p")
+
+
+@pytest.mark.parametrize(
+    ("session", "statements"),
+    [
+        pytest.param("", [("wid:tok:jti-p",)] * 2, id="no run and no session"),
+        # The session run's begin row, which names another family, then the chainless read.
+        pytest.param("s1", [("run:s1",), _SESSION_KEYS, _SESSION_KEYS], id="another's run"),
+    ],
+)
+async def test_a_content_write_in_no_run_of_its_own_reads_its_keys_without_a_chain(
+    world: World, monkeypatch: pytest.MonkeyPatch, session: str, statements: list[Any]
+) -> None:
+    """A person's write of an op that stores content, made in no run of its own, reads
+    the MCP session's run and its writer identity key in one chainless read: their rows,
+    then their markers, and no begin row, which no caller of such a read uses."""
+    monkeypatch.setattr(run_reads, "label_reads", LABEL_READS)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(run_context, "current_session_run", lambda: session)
+    store = _Record({"run:s1": BeginRow("sa:y", naive_utc_now())})
+    monkeypatch.setattr(run_reads, "_reads", lambda: store)
+    content = SimpleNamespace(
+        name="memory.set",
+        maturity="stable",
+        input_model=MemorySetInput,
+        stores_content=True,
+        per_item_only=False,
+        ingest=False,
+    )
+    auth = AuthInfo(PERSON.subject, ORG, ("c",), (Role.WRITER,), False, token_id=PERSON.token_id)
+    ctx = labels.WriteContext(ORG, "c", content, auth, PERSON, "")
+    await labels.label_for_write(ctx, labels.Declared(labels=()))
+    assert store.statements == statements
 
 
 def _read_row(key: str, namespace: str) -> dict[str, Any]:

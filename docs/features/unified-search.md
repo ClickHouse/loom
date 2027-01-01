@@ -5,6 +5,12 @@ caller's namespaces in one round trip. `context.pack` builds the bounded bundle 
 the per-plane searches. How each plane ranks is on its own page: [search and ask](./memory/search-and-ask.md),
 [knowledge](./knowledge.md), [conversations](./conversations-and-sessions.md).
 
+The MCP examples use the `core` toolset unless specified. The
+[recall toolset](../reference/mcp.md#the-recall-toolset) offers `loom_search`
+and `loom_memory_get` only. It defaults to three memory excerpts from the
+connection's namespace for the main search. A scoped repository can add
+decisions. Keep personal notes separate from shared findings.
+
 ## `loom_search`
 
 `loom_search` is the MCP tool for the registry op `search.query`. It is listed in every MCP toolset. Over HTTP and the
@@ -63,19 +69,19 @@ absent) and is not listed in `coverage`. `live` is asked for by its own argument
 
 `coverage` lists one leg per corpus searched, in that order ([read envelope](../reference/read-envelope.md#legs)):
 
-| State         | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `searched`    | The section answered; `hits` counts the hits it serves.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg. The live leg when some of its sources served hits and others did not; each source's own leg says why.                                                                                                                                                                                                                                         |
-| `cut_off`     | `deadline` when the search's deadline cancelled the section, or a live source's leg missed the live deadline; `timeout` when its own bound did, such as the tracker search's.                                                                                                                                                                                                                                                                                                                         |
-| `unavailable` | The section failed, or a live source failed or its hits failed their check before the answer; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`, or the live source's reason.                                                                                                                                                                                                                                                                                             |
-| `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only` or a literal filter the section cannot apply ([literal filters](#literal-filters)), `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `contains`, `not_permitted` for live sources the caller may not search, `not_configured` for live sources when the caller has none connected and reads no live source with a search operation. |
+| State         | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `searched`    | The section answered; `hits` counts the hits it serves.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg. On the memory leg, `tier_stop` when a scoped token's vector search of the question ended at a tier, before the namespaces it names ([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)). The live leg when some of its sources served hits and others did not; each source's own leg says why.                                     |
+| `cut_off`     | `deadline` when the search's deadline cancelled the section, or a live source's leg missed the live deadline; `timeout` when its own bound did, such as the tracker search's.                                                                                                                                                                                                                                                                                                                                        |
+| `unavailable` | The section failed, or a live source failed or its hits failed their check before the answer; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`, or the live source's reason.                                                                                                                                                                                                                                                                                                            |
+| `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only`, `entity_type` or a literal filter the section cannot apply ([literal filters](#literal-filters)), `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `contains`, `not_permitted` for live sources the caller may not search, `not_configured` for live sources when the caller has none connected and reads no live source with a search operation. |
 
 The answer is `complete` when every leg it lists was searched or skipped for a reason the request gave, every
 source it lists is current, no source is named in `connect_to_read` or `source_withheld` and no copy was withheld; a
 trim never makes it incomplete. The `tracker` leg is listed
-only to a caller who may read a tracker namespace, except under `reviewed_only`, a literal filter or a token scoped
-below the namespace: no tracker discovery runs then, and the leg is listed skipped either way.
+only to a caller who may read a tracker namespace, except under `reviewed_only`, `entity_type`, a literal filter or a
+token scoped below the namespace: no tracker discovery runs then, and the leg is listed skipped either way.
 
 The knowledge leg also says how its keyword ranking scored (`lexical`: `exhaustive`, `pruned` or `capped`, the last
 leaving it `partial` with `lexical_capped`). `coverage.sources` lists the active sources of the namespaces the
@@ -135,6 +141,7 @@ that answered, and their matches stay.
 | `live`               | Default false. Add ephemeral hits from the asker's connected sources and the namespaces' live sources on a first-page search without tags, excluded tags or a date window.                                                                                                                                               |
 | `live_deadline_ms`   | Milliseconds the live section may take, 1–600,000; unset uses `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` ([below](#live-connected-sources)).                                                                                                                                                                                 |
 | `reviewed_only`      | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                                                                                                                                                                  |
+| `entity_type`        | Keep only the memory rows naming an entity of this accepted type or a subtype; the other sections are not searched ([below](#memories-of-one-entity-type)).                                                                                                                                                              |
 | `include_superseded` | Default false. Also serve the facts a later write replaced, each labelled as replaced ([below](#replaced-facts)).                                                                                                                                                                                                        |
 | `snippet_chars`      | 40–4,000: cut each document hit's text to a window around the match ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                               |
 | `fields`             | Only these hit fields; each hit keeps what addresses it ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                                           |
@@ -209,6 +216,34 @@ and its result names `namespace` in `ignored_args`, beside any other argument th
   calls. No match, failure or timeout leaves the other sections as they were; a failure, timeout or unavailable
   tracker is also named in `degraded`. The result has `mode="search"` and `results` with `namespace`, `kind`,
   `number`, `title`, `state`, `url` and `score`; it carries no duplicate verdict.
+
+### Find a memory by key, alert or symptom
+
+Enter a complete path such as `accounts/invoices/review-plan` or the memory key that
+`decision.record` returned. Leave [`contains`](#literal-filters) empty because it skips
+memory. A match on the full key ranks above notes that mention it. The lookup uses the same
+namespace, author, tag and review filters as the rest of the search. The `fast` recipe
+and searches with key matching off skip this extra read. If the key is a duplicate,
+the original must also match the search filters. It gets no boost from the other key.
+
+To look up an alert, enter its exact name, such as `AccountSweep`. Among the candidates
+Loom found, a match on the whole symbol in the key or excerpt ranks above a longer name
+such as `AccountSweeper`. Case matters for both kinds of lookup.
+
+To find a verified fact by symptom, try a short phrase such as `spike in inbound logs`.
+Loom looks for three to eight words in the same order, ignoring case and treating spaces
+and hyphens alike. The phrase must contain at least two content words. You can start
+with the exact alert name, as in `AccountSweep spike in inbound logs`. The name and
+the phrase can appear in different parts of the same fact.
+
+With the default precision floor, a matching current fact can stay even when its similarity
+is low. Its score does not hide other evidence. A row with the exact key or a verified
+match can carry `below_threshold` even on a later page. A new version with different text
+invalidates the match. If Loom cannot confirm the current version, the match loses its
+place to other eligible evidence. The check uses the current tags and, for
+`reviewed_only`, the current review even on later pages.
+Check the content before relying on it. A configured floor still applies, as do the quality
+and visibility checks. For a particular writer's exact record, use `memory.get`.
 
 ### What it withholds
 
@@ -385,8 +420,9 @@ on the plain hit lines of a later page the text is on one line of at most 200 ch
 with `…`. A token narrowed to one user or session is served no dispute object and so no item, and a definition whose
 dispute was not read (`dispute: unknown`) has none. The structured result keeps the object on the hit.
 
-The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client that
-sends no session id). A reply whose [reply budget](../reference/read-envelope.md#reply-budget) left out or clipped a
+The `recall` toolset omits the reading rule and its pointer. On other MCP connections the
+rule precedes the first block in a session and a one-line pointer precedes later blocks.
+A client without a session id receives the rule each time. A reply whose [reply budget](../reference/read-envelope.md#reply-budget) left out or clipped a
 memory hit carries no reader block or instructions on any transport, so it holds no excerpt of a hit it left out; over
 MCP its text prints no rule or pointer, and the session is still due the rule. The text of a cut reply says so: each
 section's count names the hits the cut left out of it, and one line gives the hits left out and clipped, then the call
@@ -413,7 +449,13 @@ An answer names the call that reads more in a `next`, which a client makes as it
 - `cut.next`: the reply was cut to its [reply budget](../reference/read-envelope.md#reply-budget). The hits it left out
   are parked, a memory hit as a `memory.search` page parks it and any other by its address, and the page reads them
   again under the caller's access at that time, in the order of the first answer, without running a search. A hit that
-  changed or that the caller can no longer read is counted in `coverage.withheld.changed_since_page`
+  changed or that the caller can no longer read is counted in `coverage.withheld.changed_since_page`. A page reads
+  nothing the first answer left unread: every leg that answer did not search whole, such as a memory leg searched partly
+  past a namespace limit or a tier stop, is listed with the same state and reason on every page, with the namespaces it
+  names that the caller reads at that time, whichever section the page's hits are of, and a page that lists one is not
+  `complete`. A page is not `complete` either when a source that was not current, a source left to connect or withheld
+  by an admin, or a withheld count kept its first answer from `complete`: every page of that answer counts them, in
+  `coverage.sources_more`, `coverage.source_notes_more` and `coverage.withheld`, and names no such source
   ([parked continuation](../reference/read-envelope.md#parked-continuation)).
 - `cut.next_live`: the cut left out hits of the `live` section, which are served after every other section. They are
   never parked: one live handle holds them, each under the namespace of its source, and `cut.next_live` is the
@@ -424,7 +466,12 @@ An answer names the call that reads more in a `next`, which a client makes as it
   source names a namespace the handle can file it under, keeps its counts with no `cut.next_live`, and its `degraded`
   says so (`<op>: live_handle_unstored`) ([live queries](live-queries.md#handles-from-a-search)).
 - `memory.cut.next`: `memory.search` ranked more hits than the memory section served. Its page continues the home
-  search alone (`sections: ["memory"]`) and counts its matches only.
+  search alone (`sections: ["memory"]`) and counts its matches only. Follow the returned call to keep the page size,
+  requested tags, scope, review and type filters, and the same memory text and explanation options.
+  For example, a search with `bodies: "none"` still leaves out the text when an agent follows that call.
+  If a decision can explain an older result and the reply has no room for that decision, follow `cut.next`
+  first. The final page of that reply supplies `memory.cut.next`. A decision skipped on the way cannot
+  bring back an older result that scored too low on its own.
 - `knowledge.cut.next`: a search [ordered by date](#an-empty-query-and-the-order-by-date) found more documents than
   `top_k`. Its page lists the next ones, newest first, past `top_k` to the end. A reply cut to its budget names one
   `cut.next` instead, which reads the hits it left out and then the next documents; when that page cannot be stored,
@@ -433,7 +480,10 @@ An answer names the call that reads more in a `next`, which a client makes as it
   scope among them, or the sources and namespaces it reads changed, since the first page: the pages may then miss or
   repeat a document. Write times hold whole seconds, so a write in the second the first page was read counts. A source
   removed since the first page is no longer listed, and its name is not refused. A page whose search past the last document listed fails names no next page, and its
-  coverage names the documents unavailable: run the search again.
+  coverage names the documents unavailable: run the search again. The pages of a search ordered by date list what its
+  first answer did not search whole, and count what else kept it from `complete`, as a `cut.next` page does, the
+  `links_expand` leg of its [linked items](#linked-items) among the legs, with the namespaces that answer's coverage
+  view listed ([parked continuation](../reference/read-envelope.md#parked-continuation)).
 
 A page is readable for `LOOM_SEARCH_PAGE_TTL_S` seconds (1,800 by default), and only by the caller who made it. A page
 that is unknown, expired or made by another caller answers no hits with `abstain_code: "page_expired"` and runs no
@@ -448,16 +498,17 @@ answer holds or their order:
 - `snippet_chars` (40 to 4,000) cuts the content of each document hit of the knowledge
   section to a window around the `contains` match, else around the most query words. A
   cut hit carries `snippet_truncated: true` and a `next` that reads the whole passage.
-  Memory, conversation, tracker and catalogue hits are not cut.
+  Memory, conversation, tracker and catalogue hits are not cut, so an answer over its
+  reply budget offers `snippet_chars` to narrow the call only when it holds a document hit.
 - `fields` keeps only the named hit fields, in every section. Each hit also keeps what
   addresses it (a document's `source_uri`, a memory's `memory_key`, an issue's `kind`,
   `number` and `url`, a catalogue card's `type` and `name`, a connected source's result's
   `id` and `url`), its `namespace`, `ref`, `next` and `source_class` where it has them,
   a knowledge hit its label (`audience_label`, `machine_authored`, `_meta`) and, under
-  `expand`, its `linked` and `linked_cut` ([linked items](#linked-items)). A name that no section's hits carry answers 422
-  `VALIDATION_FAILED` with reason `unknown_field`, before any section runs. Profile hits
-  and the live section's `op_results` stay whole, and a field name only they carry is
-  refused.
+  `expand`, its `linked` and `linked_cut` ([linked items](#linked-items)). A name that
+  no section's hits carry answers 422 `VALIDATION_FAILED` with reason `unknown_field`,
+  before any section runs. Profile hits and the live section's `op_results` stay whole,
+  and a field name only they carry is refused.
 - `format: "table"` sends each section's hits as `columns`, `rows` and `constants` in
   place of `results`; a section with no hit keeps `results: []`. Each section's
   coverage, cut and reader block, and the live section's `op_results`, stay as they
@@ -468,7 +519,7 @@ answer as in a whole one ([provenance](provenance.md#copied-text-reaching-a-mode
 
 A section's next page, and a page of a reply cut to its budget, keep the call's
 `fields` and `format`. Over MCP, `loom_search` lists the three fields, except on the
-`coding` and `tasks` listings, which serve them unlisted, and shapes its structured
+`coding`, `tasks` and `recall` listings, which serve them unlisted, and shapes its structured
 content; its text summary is rendered from the whole hits, so a reply budget holds no
 more hits than it does without `fields` and `format`, and neither its cut line nor a
 refusal offers `fields` to narrow the call. Over HTTP the budget measures the answer as it
@@ -492,11 +543,20 @@ the SDKs cannot read a projected or table answer
 
 The text block starts with the coverage summary (`Searched memory, documents, the profile, conversations.`), then a
 count line (`loom_search 'when can we deploy?': 1 memory, 0 profile, 0 knowledge, 0 conversation hit.`), then the
-sections with hits, then a clause for anything held back. The count line counts only the sections that served a
-search: one the request left out, or one skipped, cut off or failed, gets no zero, and the summary names it. At another
-time it counts the sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the
-namespaces a limit left unread; when legs that left different names unread had some cut to a count, the count is
-`at least N more`.
+sections with hits, then a clause for anything held back. The count line counts only the sections that served a search:
+one the request left out, or one skipped, cut off or failed, gets no zero, and the summary names it. Nor does a section
+read partly of which a page ([paging](#paging)) serves no hit and its reply budget cut none: the page may only restate
+the first answer's leg, having searched nothing there, and a page that searched the section itself and found nothing
+answers the leg in the same state, so it prints no zero either. Its summary names the leg, except a leg read partly for
+the request's `audience`, which no summary names: such a page prints neither a count nor the leg. At another time it
+counts the sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the namespaces a
+limit left unread; when legs that left different names unread had some cut to a count, the count is `at least N more`. A
+`The vector search of the question ended before: <names>; name one to search it if this answer falls short.` line names,
+the same way, the namespaces that vector search ended before at a tier of a scoped token's order
+([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)): those of a memory leg whose reason is
+`tier_stop`, and, of a memory leg that holds both groups under a limit's reason, the names the memory section lists in
+`namespaces_searched`. The other names of that leg are on the `Not read` line. A page of a cut answer
+([paging](#paging)) lists no `namespaces_searched`, so every name of such a leg is on its `Not read` line.
 
 A knowledge hit's line names its document, so an answer can cite it:
 
@@ -585,12 +645,13 @@ was said, without the quoted words. It holds the quoted document's `source_title
 serve them ([a decision's origin](./tasks-and-decisions.md#where-a-decision-came-from)), and `next`, the
 `knowledge.get` that reads the quoted document whole. A hit has no `quote` key when the caller cannot read the quoted
 document, for a decision recorded through `decision.record`, when the document's details were not read within the
-search's guidance bound, on a later page, and in an answer for another time (`known_as_of`, `as_of`). Its absence
-counts nothing, and `memory.get` of the hit reads the decision with its quote on any page. Over MCP the block leaves
-out its default values and the `offset_start_ms` its `offset_text` says, and its `next` names the connection's tool
-for `knowledge.get` or `loom_op`. The hit leaves out its `source_resource_id` when that citation names the document
-the quote's `next` reads and its section heading is empty or the quote has an `offset_text`; a document's heading, or
-the time window of a meeting quote with no turn, stays. `memory.search` serves no `quote`.
+search's guidance bound, when the document's field classes could not be read, on a later page, and in an answer for
+another time (`known_as_of`, `as_of`). Its absence counts nothing, and `memory.get` of the hit reads the decision
+with its quote on any page. Over MCP the block leaves out its default values and the `offset_start_ms` its
+`offset_text` says, and its `next` names the connection's tool for `knowledge.get` or `loom_op`. The hit leaves out
+its `source_resource_id` when that citation names the document the quote's `next` reads and its section heading is
+empty or the quote has an `offset_text`; a document's heading, or the time window of a meeting quote with no turn,
+stays. `memory.search` serves no `quote`.
 
 When the fan-out namespaces cannot be resolved, `all_mine` narrows to `namespace`; it never widens. Which namespaces
 count as the caller's, and the cap on how many are read, are in
@@ -610,8 +671,9 @@ out = await bot.call("search.query", {"query": "when can we deploy?", "top_k": 5
 
 `namespaces` names the namespaces `search.query` reads, up to 100, instead of the
 fan-out: every section reads the names the caller may read, in the request's order, the
-addressed `namespace` only when it is listed, and `namespace_scope` is ignored. Each
-name is checked as a read of its own. A name the caller may not read and one that does
+addressed `namespace` only when it is listed, and `namespace_scope` is ignored.
+A strong match in the first namespace does not stop memory search from checking
+the other names within its limit. Each name is checked as a read of its own. A name the caller may not read and one that does
 not exist are left out alike and only counted, in `namespaces_unread_count`: the
 answer never names them, so it reads the same whichever of them a request listed. Each
 section still reads the first name and up to its own limit of the others:
@@ -665,12 +727,13 @@ read:
 `search.query` takes `knowledge.search`'s options for its knowledge section:
 `search_mode`, `lexical_weight`, `narrow_spans`, `collapse_sections`, `session_ids`,
 `source_classes`, `formats`, `block_types` and `brute_force`, with the same bounds and
-defaults. A `search_mode` of `lexical` or `semantic` that the request sends ranks the
-memory section the same way, and the conversation section takes it unless the request
-asks for exact text. `session_ids`, `source_classes`, `formats` and `block_types` filter
-documents alone, so the other sections are listed `skipped` with reason `filtered_out`
-under any of them. The options only one of the two ops takes, and the shared ones they
-read differently, are listed with the reason on each op's reference
+defaults, except that `lexical_weight` defaults to 1 on `search.query` and to 0.5 on
+`knowledge.search`. A `search_mode` of `lexical` or `semantic` that the request sends
+ranks the memory section the same way, and the conversation section takes it unless the
+request asks for exact text. `session_ids`, `source_classes`, `formats` and
+`block_types` filter documents alone, so the other sections are listed `skipped` with
+reason `filtered_out` under any of them. The options only one of the two ops takes, and
+the shared ones they read differently, are listed with the reason on each op's reference
 ([`search.query`](../reference/operations/search.md#searchquery),
 [`knowledge.search`](../reference/operations/knowledge.md#knowledgesearch)). The MCP
 tool's schema names none of them.
@@ -687,7 +750,8 @@ once; namespace-wide copies are never rechecked.
   the source's credential; only the `gdrive` reader reads that list, so a shared
   source's copy of any other kind is not asked about. A connected source's copy is
   re-read through its owner's account: the owner may read it unless that account is
-  refused the item, and anyone else gets no answer.
+  refused the item, and anyone else gets no answer. An observed source's copy gets no
+  answer: no credential of the source reads as its presenters.
 - A hit whose item's current access list leaves the caller out is left out of the
   answer, with every other hit of its item and every copy of the item that `dedupe`
   folded into a kept hit's `alternates`, and counted nowhere: not in `coverage`,
@@ -704,7 +768,8 @@ once; namespace-wide copies are never rechecked.
   cuts: an upstream rate limit, a source credential the upstream refused (for every
   item or for this one), the deadline, an item the source reports gone or moved, a list
   the source withheld, access evidence that could not be read, a shared source's copy
-  of a kind other than `gdrive` and a connected source's copy for anyone but its owner.
+  of a kind other than `gdrive`, a connected source's copy for anyone but its owner and
+  an observed source's copy.
   So does any other hit that holds one of the first `n` places unless a recheck of the
   request admitted its item: one that takes a place the second round freed, a copy
   served in a left-out hit's stead, a passage the glossary pass adds, or one a later step
@@ -755,8 +820,8 @@ and what is today's (the ranking, the vectors and the access check). The text of
 result starts with that block's sentence. `namespaces`, `page`, `live`, `bodies:
 "unit"`, `reviewed_only`, a date window, the literal filters (`contains`, `match:
 "all"`, `uri_prefix`), the source filters, an order by date, `recheck_permissions`,
-`expand` and a `sections` list that names no section answering then are refused beside a
-time field with `PAST_TIME_UNSUPPORTED`
+`expand`, `citation_prior` and a `sections` list that names no section answering then
+are refused beside a time field with `PAST_TIME_UNSUPPORTED`
 ([past-time reads](./memory/past-time-reads.md#search-and-ask)),
 and so are the document filters (`session_ids`, `source_classes`, `formats`,
 `block_types`) beside `as_of`, under which no section that answers reads documents.
@@ -803,9 +868,8 @@ links than the limit carries `linked_cut` with the `knowledge.get` that reads th
 and `coverage` holds a `links_expand` leg
 ([expanding hits with links](./knowledge.md#expanding-hits-with-links)). A reply budget
 takes the linked items out before it leaves out any hit of any section. `loom_search`
-lists `expand` on every toolset but `context` alone, which hides it, and those with a
-`coding` or `tasks` part, whose listings sit at their token ceilings; a call that sends
-it is served there too.
+leaves `expand` out of the `recall` and standalone `context` listings and those
+with a `coding` or `tasks` part. A call that sends it is served there too.
 
 ```bash
 loom call search.query query="rotate the signing key" expand.links.limit:=5
@@ -988,9 +1052,10 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 
 ### Link filters
 
-`linked_to` keeps the documents a link reaches from one item, and `not_linked` leaves out
-the documents that hold a link of the relations it names, as they filter
-`knowledge.search` ([link filters](./knowledge.md#link-filters)). The knowledge section
+`linked_to` keeps the documents a link reaches from one item or board, only by the links
+whose attributes hold the values its `attributes` names when it names any, and
+`not_linked` leaves out the documents that hold a link of the relations it names, as they
+filter `knowledge.search` ([link filters](./knowledge.md#link-filters)). The knowledge section
 applies them before it ranks; memory, profile, conversations, tracker, catalogue cards
 and live sources hold no links a filter reads, so each is `skipped` with `filtered_out`,
 which leaves the answer `complete`. The filters are compiled before any section runs:
@@ -1017,9 +1082,12 @@ alone filters nothing and skips no section. The counts are the answer's top-leve
 `facet_counts`, over every readable item that passes the filters and exact-text
 predicates, whatever the ranking; a count that left items out, could not be read or ran
 past the call's budget is the coverage leg `facet_counts`, beside the section's hits. A
-facet that `knowledge.search` would refuse fails the call with the same 422 and reason
-before any section runs, and a time field beside either is refused with 422
-`facet_past_time`. A count over a person field where a namespace the search reads turned
+facet condition, or a field to count, that `knowledge.search` would refuse fails the call
+with the same 422 and reason before any section runs, and a time field beside either is
+refused with 422 `facet_past_time`. With `facet_counts` alone, a read of the knowledge
+scope or of its declared fields that fails, or a scope past a read's bound, lists the
+knowledge section `unavailable` instead, and the other sections serve. A count over a
+person field where a namespace the search reads turned
 [person grouping](namespaces-and-sharing.md#person-grouping) off is such a refusal,
 `person_grouping_denied`, naming the field and the namespaces that deny it. `fields`
 naming `facets` serves each knowledge hit's facet values. The coding and tasks tiers'
@@ -1068,6 +1136,42 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -d '{"org": "acme", "namespace": "team-a", "query": "when can we deploy?", "reviewed_only": true}'
 ```
 
+### Memories of one entity type
+
+`entity_type` makes `loom_search` and `search.query` answer only the memory rows naming an
+entity of that accepted type or a subtype ([the rule](./memory/search-and-ask.md#memories-of-one-entity-type)).
+The memory leg runs with the field over the namespaces it reads, the scoped repository's
+decisions among them (a repository whose vocabulary has no such type adds none). The
+other corpora hold no typed entities, so their legs do not run, as under `reviewed_only`:
+`knowledge`, `profile` and `conversations` answer `{"results": [], "skipped":
+"entity_type"}` and the tracker, live and catalogue sections are not searched. With
+`reviewed_only` beside it, they name `reviewed_only`.
+
+The memory section carries `type_check`, the repository pass's included: a repository
+whose vocabulary has no such type is in `skipped`, and a pass whose check could not
+decide makes it `partial`, whether or not a decision joins. Over MCP the text names the corpora left
+unsearched, `Not searched (entity_type filters memories only): knowledge, profile,
+conversations, tracker`, and adds a line for each namespace the type was checked on
+ranked results in or not searched in, and one when hits could not be type-checked. The
+field is listed on the `core`, `tracker`, `tasks`, `readonly` and `all` listings and a
+union of one of them with `context`, and served but not listed on `coding`, `atomic`,
+`recall`, `context` alone and a union with `coding` or `atomic`.
+
+Every later page carries the `type_check` of the memory search's own pass: not of the
+taken-up or private-note reads beside it, nor of the repository pass, which runs on the
+first page alone, and less any namespace its reader no longer reads. The page the memory
+section's `cut.next` names, which repeats `entity_type`, serves the memory search's parked
+tail. A page of the hits a reply budget cut from the answer serves the typed rows its
+first call kept, with the check parked beside them, as a page a reply budget cuts from a
+`memory.search` answer does. Over MCP a page call that sends no type reads the check's
+lines as `The search's entity_type ...`.
+
+A refusal of the memory leg is the call's answer, a 422 or a 503 (the type resolves in
+no namespace read, `entity_type_scope`, `ontology_unread`, `entity_types_unread`); a time
+field is refused beside the field. A search under the field records no
+[knowledge gap](../architecture/knowledge-gaps.md). A server that does not know the
+field answers every section untyped and names it in `ignored_args`.
+
 ### Replaced facts
 
 `include_superseded: true` makes the memory section, the scoped repository's decisions included, also serve the facts a
@@ -1089,6 +1193,29 @@ A value its writer rewrote under the same key is read with `memory.history`. For
 `include_superseded: true` when the fact may have been replaced since; `known_as_of` answers what Loom served then
 ([the three reads](./memory/search-and-ask.md#replaced-facts)). The other sections do not read the field, and a later
 page keeps the replaced facts its first page found.
+
+When a replaced fact needs a stronger match to qualify, the current fact must have appeared in the results.
+A session note the reader left out or a result dropped by the similarity margin cannot bring an older fact onto
+a later page. A continuation after such a skip records which positions were omitted and refers back to the original
+ranking. If that ranking has expired, run the search again.
+
+### Citation prior
+
+`citation_prior` reorders the knowledge section's hits by how many distinct callers cited
+each document ([citation credits](../architecture/read-receipts.md#citation-credits)), as
+`knowledge.search` does ([citation prior](./knowledge.md#citation-prior)). It runs after
+every step that drops a knowledge hit, so it moves only the hits the section serves, and
+no other section. The MCP tool's schema does not list it, and a call that sends it is
+served.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "retention sweep", "citation_prior": 0.5}'
+```
+
+It is refused in date order (`order: "recent"`, or a query of no word, which lists by
+date) with 422 `VALIDATION_FAILED`, and beside a time field with `PAST_TIME_UNSUPPORTED`.
 
 ## `loom_search` or `memory.search`
 
@@ -1117,6 +1244,15 @@ documents, line by line, is `knowledge.grep`, which an agent also calls through 
 
 `context.pack` (viewer) builds the context an agent loads near the start of a task, within a token budget. The coding
 plugins' session primer and per-prompt recall call it.
+
+For a short recall, send `{"query": "retry_delay", "only_sections": ["memories"], "top_k": 5, "token_budget": 600, "snippet_chars": 320}`.
+With a query, `snippet_chars` (40–4,000) asks for [query snippets](./memory/search-and-ask.md#query-snippets).
+The memories share the section budget, including their citations. A short line leaves
+more room for longer ones. Omit the field to keep the usual prefixes.
+
+Set `overflow_pointers` to `true` to use the space left after full excerpts for short cited
+lines in the memories and knowledge sections. Read the cited memory or document with
+`memory.get` or `knowledge.get`. A section that already fits stays the same. The default is off.
 
 | Field                                                                          | Default     | Meaning                                                                                                                                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -1244,7 +1380,8 @@ working memory, profile, pins or a guide change.
   section alone. A line of the `decisions` section names its writer whoever wrote it, and a profile or knowledge
   entry of `memory_stack`, a `knowledge` passage and a `conversations` line name none. `code_state=`, `rev=` and the day are
   printed for a link that is not `fresh` ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
-  The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
+  `derived_from=` names the memories a session digest or a derived aggregate quotes: the first three keys, then `+N` for the
+  rest. The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
 - A session's hint note (`hint:<session>`) is a line of the `memories` section like a fact; of the hints the vector
   search finds, at most one is kept ([fact quality on the read side](./memory/extraction.md#fact-quality-on-the-read-side)).
   A hint line that does not fit is left out and the list goes on.
@@ -1311,10 +1448,16 @@ working memory, profile, pins or a guide change.
   sources of the namespaces the knowledge section searched and the copies it withheld, as `loom_search` does, in the
   summary view.
 - `mentor` and `namespace_health` render only when they have something to say (`LOOM_MENTOR_TTL_SECONDS=0` /
-  `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). Each server process reads the advice when a pack finds no fresh
-  answer and caches it for the packs that share it (the health per namespace, the mentor's profile per agent, window,
-  token and host). A pack that runs other sections waits for it only while those run; on a cold cache the read goes on
-  for later packs. `namespace_guide` renders only when the namespace has a
+  `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). The advice is stored for the whole deployment in
+  `loom.stored_advice` (the health per namespace, the mentor's read per agent and window under a plain label scope, the
+  one every reader of the namespace reads the same rows under) and `loom.scoped_advice` (the mentor's read under any
+  other label scope, keyed by a digest of the scope, so only a reader under that scope is served it): once it is older
+  than the TTL, one process at a time computes it again while the others serve the stored one, up to twice the TTL, and
+  a process that finds none it may serve computes its own. A mentor read with a step that failed, under a scope that
+  could not be worked out, or in an org past `LOOM_LABEL_REMOVALS_MAX`, is not stored and serves only the process that
+  made it. Every process caches what it read for the packs that share it, and builds the mentor's profile for each token
+  and host from that read. A pack that runs other sections waits for it only while those run; on a cold cache the read
+  goes on for later packs. `namespace_guide` renders only when the namespace has a
   [guide](./namespaces-and-sharing.md#a-namespaces-guide). Neither `mentor` nor `namespace_health` is rendered for a
   request narrowed to one user or session: the mentor's profile counts every user's calls under the agent
   ([the mentor](./namespaces-and-sharing.md#the-mentor)), and the health checks count every user's rows and calls in the

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type CodeRepoSummary, listCodeRepos } from "../api";
 import { listLegalHolds, placeLegalHold, updateLegalHold, type LegalHold } from "../api/legalHolds";
 import { listKnowledgeSources } from "../api/knowledgeSources";
+import { COUNTS_WITHHELD } from "../lib/legalHolds";
 import {
   coverageLine,
   NOT_IN_RELEASE,
@@ -180,7 +181,9 @@ describe("PlaceLegalHoldDialog", () => {
 
   it("words the limits and a table TTL by its kind, never the server's message", () => {
     expect(placeErrorCopy(refusal(400, "BAD_CONFIG", { reason: "hold_limit" })).text).toMatch(/200 active legal holds/);
-    expect(placeErrorCopy(refusal(400, "BAD_CONFIG", { reason: "target_limit" })).text).toMatch(/up to 500 targets/);
+    const targets = placeErrorCopy(refusal(400, "BAD_CONFIG", { reason: "target_limit" })).text;
+    expect(targets).toMatch(/up to 500 targets/);
+    expect(targets).toMatch(/when your labels may hide a document, each address a link is held at counts as one/);
     const ns = placeErrorCopy(
       refusal(400, "BAD_CONFIG", { reason: "table_ttl", ttl: "namespace", retention_days: 30 }),
     );
@@ -244,6 +247,7 @@ describe("PlaceLegalHoldDialog: mirrored sources and repository documents", () =
         source("drive", { access: "mirrored", kind: "gdrive" }),
         source("chat", { access: "mirrored", kind: "slack" }),
         source("tracker", { access: "mirrored", kind: "linear" }),
+        source("meetings", { access: "mirrored", kind: "recording" }),
         source("mirror", { access: "mirrored" }),
       ],
       enabled: true,
@@ -273,6 +277,7 @@ describe("PlaceLegalHoldDialog: mirrored sources and repository documents", () =
     await user.click(await within(dialog).findByLabelText("drive (copies in the mirror)"));
     expect(within(dialog).getByLabelText("chat (copies in the mirror)")).toBeEnabled();
     expect(within(dialog).getByLabelText("tracker (copies in the mirror)")).toBeEnabled();
+    expect(within(dialog).getByLabelText("meetings (copies in the mirror)")).toBeEnabled();
     expect(within(dialog).getByLabelText("mirror (its copies live elsewhere)")).toBeDisabled();
     await user.click(await within(dialog).findByLabelText("git.example/acme/handbook (12 documents)"));
     expect(within(dialog).queryByText(/0123456789|3 documents/)).toBeNull();
@@ -316,5 +321,10 @@ describe("PlaceLegalHoldDialog: mirrored sources and repository documents", () =
         documents: 2,
       }),
     ).toBe("Covers 2 documents: repository 9dc8f06881 2");
+  });
+
+  it("gives no count for a hold that withholds its counts", () => {
+    const withheld = { ...DRAFT, coverage: [{ target: "source:a", documents: null }], documents: null };
+    expect(coverageLine({ ...withheld, counts_withheld: true })).toBe(COUNTS_WITHHELD);
   });
 });

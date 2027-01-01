@@ -418,6 +418,7 @@ def _answer(
     checks: dict[Any, Any],
     served: list[Any] | None = None,
     items: list[tuple[Any, Any]] | None = None,
+    touched: bool = False,
 ) -> dict[str, Any]:
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     return {
@@ -435,6 +436,7 @@ def _answer(
         "handler_checks": checks,
         "served_namespaces": served or [],
         "served_items": items or [],
+        "touched_labelled": int(touched),
     }
 
 
@@ -453,7 +455,7 @@ async def test_the_idempotency_copy_carries_the_roles_a_replay_checks() -> None:
     assert await authority_switch._copy_idempotency(ch, conn) == 2
     [(sql, args)] = conn.sent
     assert sql == authority_switch._IDEMPOTENCY_INSERT
-    assert len(args) == 14
+    assert len(args) == 15
     assert args[1] == ["k-checked", "k-none"]
     assert [json.loads(a) if a else a for a in args[11]] == [
         {"ops": "reader", "notes": "writer"},
@@ -498,6 +500,20 @@ async def test_the_idempotency_copy_carries_the_documents_a_replay_served() -> N
         [["docs", "s3://a"], ["docs", "s3://b"]],
         None,
     ]
+
+
+async def test_the_idempotency_copy_carries_whether_a_replay_touched_a_labelled_row() -> None:
+    """A resend reads from the stored answer whether its call touched a labelled row
+    (`idempotency._done_hit`), and its ledger row keeps no payload when it did: an answer
+    copied without the flag would replay after the switch with the labelled call's key and
+    argument digest in its row. True for a labelled answer, null for none, as `_pg_store`
+    writes it."""
+    ch = _Answers([_answer("k-labelled", {}, touched=True), _answer("k-plain", {})])
+    conn = _Sent()
+    assert await authority_switch._copy_idempotency(ch, conn) == 2
+    [(_, args)] = conn.sent
+    assert args[1] == ["k-labelled", "k-plain"]
+    assert args[14] == [True, None]
 
 
 @pytest.mark.parametrize(

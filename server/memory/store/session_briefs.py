@@ -218,7 +218,8 @@ async def by_revision(
     snapshot: tuple[int, str] | None = None,
 ) -> dict[str, Any] | None:
     """Read a revision written after the last delete, when the request's label scope admits
-    it: a revision row is a version of its brief, so a hidden one reads as missing. Version
+    it: a revision row is a version of its brief, so a hidden one reads as missing. Its
+    label columns come with it, which the run's record of a served revision takes. Version
     orders writes even when concurrent saves reuse or move the revision number backwards.
     The last delete is found by the namespace names alone, so even a hidden delete ends
     the revisions before it.
@@ -237,7 +238,8 @@ async def by_revision(
     sql = f"""
         SELECT brief_key, revision, agent, user_id, session_id, head_sha, trigger,
                author, sections, rendered, events_total, source_chars, brief_chars,
-               actor, updated_at, tombstoned_at, version
+               actor, updated_at, tombstoned_at, version,
+               namespace, label_set_id, reach_removed
         FROM {REVISIONS}
         WHERE org = {{org:String}} AND /*label*/
           AND brief_key = {{key:String}} AND revision = {{rev:UInt32}}{snapshot_clause}

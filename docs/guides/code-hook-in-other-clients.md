@@ -30,7 +30,9 @@ Name one or more of `cursor`, `copilot`, `gemini` and `opencode`. The command:
    server attributes the client's MCP calls to it;
 2. copies the code hook bundle the `loom` package ships to `~/.loom/code-hook/<version>/`;
 3. writes the server URL and token to `~/.loom/config.json` (mode 0600), where the hook
-   reads them;
+   reads them. With no token, on a
+   [local server without sign-in](../features/integrations/mcp-clients.md#install-without-a-token),
+   it writes the URL alone, and the hook looks nothing up until a token is saved;
 4. adds the hook to the client's configuration, as the table below lists.
 
 | Client              | Hook configuration                                                                                    | MCP entry                          |
@@ -112,6 +114,19 @@ Code Mode, so an answer names them as `tools.loom.<tool>`, and a read, search or
 call a Code Mode program makes is only observed: a refusal would reach the program, not
 the model.
 
+The hook's index lookups are reads it makes on its own: each asks per-item content as
+`LOOM_AUTOMATIC_PER_ITEM` says, else `automatic_per_item` in `~/.loom/config.json`, else
+`own`, with the header `X-Loom-Read: automatic`. Once an answer serves per-item content,
+the hook sends nothing more from that session
+([per-item content in automatic reads](../features/integrations/claude-code.md#per-item-content-in-automatic-reads)).
+
+The default whole-file threshold is 800 lines. Set `--shunt-max-lines` on
+`loom install` to lower it for a smaller repository. Ranged reads stay local unless
+you set a positive `--shunt-read-cap`. The hook can answer longer ranges when the
+file is unchanged and the index covers the requested lines. The flags save
+`shunt_max_lines` and `shunt_read_cap` in `~/.loom/config.json`.
+`LOOM_SHUNT_MAX_LINES` and `LOOM_SHUNT_READ_CAP` override the saved values.
+
 ## What is recorded
 
 Code lookups, and the paths and line ranges of the local reads and searches the hook
@@ -140,6 +155,17 @@ none. Lines named `client:code-hook:checkout`, `base`, `local-files`,
 checkout, whether it can tell which files are unchanged since the indexed commit, who it
 records as, and the events waiting to be posted. [The agent got a wrong answer from the index](code-hook-wrong-answer.md) says
 what each line means and what to do about it.
+
+The `thresholds` line shows the active limits and their sources. The `local-runs`
+line counts reasons for this checkout among the last 1,000 decisions across
+checkouts. For example, `under_max_lines` means a short read ran locally and
+`hit` means the index answered. The private log under `~/.loom/state` stores a
+checkout identifier and the reason. `LOOM_SHUNT_REPORT=off` stops these writes
+and hides the counts.
+
+When the checkout has no matching remote or index, reads and searches run
+locally. Doctor explains how to add the repository. Claude Code and Codex
+also show this advice once per checkout in each session.
 
 ## Remove the hook
 

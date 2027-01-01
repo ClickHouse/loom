@@ -48,9 +48,9 @@ _SEP: Final = "  "
 _ADDED_UNLISTED: Final = "not listed: a receipt lists 500 at most, only rows you read"
 _DOT: Final = " · "
 _STALE: Final = (
-    "This person's words in a selected document or an added row changed since the preview, "
-    "the preview holds an added row you may not read, or Loom no longer holds the preview "
-    "(it is more than 89 days old)."
+    "This preview can no longer be confirmed: a selected document or an added row changed, "
+    "the preview holds an added row you may not read, or the preview expired or was made "
+    "before an upgrade."
 )
 
 
@@ -198,10 +198,17 @@ def _waits(row: Mapping[str, Any]) -> str | None:
     if not waiting:
         done = waiting is not None and row.get("status") == "completed"
         return f"Left behind: {nothing}{readable}" if done else None
+    # A receipt whose counts are withheld names the hold alone, unless it tells the held
+    # documents (`held_skipped` set), as it does to an org admin told its scope counts.
+    uncounted = bool(row.get("counts_withheld")) and row.get("held_skipped") is None
     parts = []
     for w in waiting:
         hold = _line(w.get("hold_id")) if w.get("hold_id") else "a released hold"
-        what = _plural(int(w.get("documents") or 0), "document waits", "documents wait")
+        what = (
+            "documents wait"
+            if uncounted
+            else _plural(int(w.get("documents") or 0), "document waits", "documents wait")
+        )
         turns = int(w.get("turns") or 0)
         parts.append(
             f"{what} on {hold}" + (f" ({_plural(turns, 'turn', 'turns')})" if turns else "")
@@ -256,6 +263,11 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
                 f"titles rewritten {n('titles_rewritten'):,}",
                 f"titles kept {n('titles_kept'):,}",
                 f"decisions deleted {n('decisions_purged'):,}",
+                *(
+                    [f"decisions kept with this person removed {removed:,}"]
+                    if (removed := n("decisions_person_removed"))
+                    else []
+                ),
             ]
         ),
         f"Found after the preview: {n('found_after_preview'):,}{_DOT}not erased (name only, "
@@ -390,6 +402,9 @@ def _derived_lines(s: Mapping[str, Any]) -> list[str]:
         where = ", ".join(
             f"{_line(h.get('namespace'))}/{_escaped(h.get('source_uri'))}" for h in held
         )
+        # An older server names every one and answers no total.
+        if (more := int(s.get("held_derived_total") or 0) - len(held)) > 0:
+            where += f", and {more:,} more"
         lines.append(f"Derived documents waiting on legal holds: {where}")
     if behind := [m for m in s.get("mirror_lines") or [] if m.get("derived")]:
         counted = ", ".join(f"{_escaped(m.get('code'))} {int(m['derived']):,}" for m in behind)
@@ -432,6 +447,9 @@ def status_lines(s: Mapping[str, Any]) -> list[str]:
     lines.append(f"Status: {state}{' ' + ended if ended else ''} ({requested})")
     if s.get("failure_reason"):
         lines.append(f"Failure: {_line(s.get('failure_reason'))}")
+    withheld = bool(s.get("counts_withheld"))
+    if withheld:
+        lines.append(f"Counts: {COUNTS_WITHHELD}")
     if s.get("scope_type") == "speaker":
         lines += _speaker_lines(s)
     copies = s.get("copies_reached")
@@ -447,12 +465,20 @@ def status_lines(s: Mapping[str, Any]) -> list[str]:
     lines += _written_left_lines(s)
     if copies:
         lines.append("Stores reached:")
-        lines += _reach_lines(copies)
-    # A person receipt ends with what a user erasure erases, which this erasure did not.
-    if s.get("scope_type") == "speaker" and s.get("user_erasure_sentence"):
+        lines += _reach_lines(copies, withheld=withheld)
+    # A person receipt, the one that carries it, ends with what a user erasure erases,
+    # which this erasure did not.
+    if s.get("user_erasure_sentence"):
         lines.append(str(s["user_erasure_sentence"]))
     return lines
 
+
+# What a receipt whose counts are withheld (`counts_withheld`) says of them: they take rows
+# not every reader is served, as a derived shadow's of every label set.
+COUNTS_WITHHELD: Final = (
+    "withheld, since they take rows not every reader is served; "
+    "a completed erasure's census found nothing left"
+)
 
 # A store's note in words: why it is counted as it is.
 _REACH_NOTES: Final = {
@@ -469,25 +495,32 @@ def _store(copy: Mapping[str, Any]) -> str:
     return str(copy.get("label") or copy.get("store") or "")
 
 
-def _reach_lines(copies: Sequence[Mapping[str, Any]]) -> list[str]:
+def _reach_lines(copies: Sequence[Mapping[str, Any]], *, withheld: bool = False) -> list[str]:
     """One indented line per store that left something, expires by itself or says why it
-    is counted as it is; the stores with nothing left are counted on one line after
-    them, as the dashboard folds them (`--json` lists each)."""
-    lines = [f"  {_reach_line(c)}" for c in copies if not _nothing_left(c)]
+    is counted as it is; the stores with nothing left, or of a receipt whose counts are
+    withheld (`withheld`) nothing more to say, are counted on one line after them, as the
+    dashboard folds them (`--json` lists each)."""
+    lines = [f"  {_reach_line(c, withheld)}" for c in copies if not _folded(c, withheld)]
     if folded := len(copies) - len(lines):
-        lines.append(f"  {_plural(folded, 'more store', 'more stores')} with nothing left")
+        more = _plural(folded, "more store", "more stores")
+        lines.append(f"  {more}{', counts withheld' if withheld else ' with nothing left'}")
     return lines
 
 
-def _nothing_left(copy: Mapping[str, Any]) -> bool:
-    return copy.get("residue") == 0 and not copy.get("gone_by") and not copy.get("note")
+def _folded(copy: Mapping[str, Any], withheld: bool) -> bool:
+    counted = copy.get("residue") is None if withheld else copy.get("residue") == 0
+    return counted and not copy.get("gone_by") and not copy.get("note")
 
 
-def _reach_line(copy: Mapping[str, Any]) -> str:
-    """One store an erasure reached: its label, what it left, when a copy that expires
-    by itself is gone, and why it is counted as it is."""
+def _reach_line(copy: Mapping[str, Any], withheld: bool = False) -> str:
+    """One store an erasure reached: its label, what it left ("withheld" from a receipt
+    whose counts are), when a copy that expires by itself is gone, and why it is counted
+    as it is."""
     residue = copy.get("residue")
-    parts = [f"{_line(_store(copy))} {'not counted' if residue is None else f'{int(residue):,}'}"]
+    count = (
+        f"{int(residue):,}" if residue is not None else "withheld" if withheld else "not counted"
+    )
+    parts = [f"{_line(_store(copy))} {count}"]
     if copy.get("gone_by"):
         parts.append(f"gone by {_when(copy['gone_by'])}")
     note = str(copy.get("note") or "")
@@ -524,6 +557,17 @@ def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
                         _plural(int(r.get("documents_rewritten") or 0), "document", "documents"),
                         _plural(int(r.get("turns_removed") or 0), "turn", "turns"),
                         _plural(int(r.get("decisions_purged") or 0), "decision", "decisions"),
+                        *(
+                            [
+                                _plural(
+                                    removed,
+                                    "decision kept with this person removed",
+                                    "decisions kept with this person removed",
+                                )
+                            ]
+                            if (removed := int(r.get("decisions_person_removed") or 0))
+                            else []
+                        ),
                     ]
                 )
             )

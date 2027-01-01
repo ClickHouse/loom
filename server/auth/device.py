@@ -23,6 +23,7 @@ from server.auth.jwt import new_jti
 from server.auth.oauth_store import CodeReplayed, Device, token_id
 from server.auth.org_connections import DEPLOYMENT_IDP, Via
 from server.core import pg
+from server.core.naming import sent_name_refusal
 from server.core.secrets_at_rest import SealingUnavailable
 from server.core.ttl_cache import TtlCache
 from server.observability import audit
@@ -157,7 +158,9 @@ async def device_authorization(request: Request) -> JSONResponse:
     )
 
 
-async def _code_form(user_code: str, error: str = "", status_code: int = 200) -> Response:
+async def _code_form(
+    user_code: str, error: str = "", status_code: int = 200, headers: dict[str, str] | None = None
+) -> Response:
     sign_in = (
         '<button type="submit">Continue with single sign-on</button>'
         if await oauth.sso_offered()
@@ -179,6 +182,7 @@ async def _code_form(user_code: str, error: str = "", status_code: int = 200) ->
 {sign_in}
 </form>""",
         status_code,
+        headers,
     )
 
 
@@ -216,7 +220,10 @@ async def device_sign_in(request: Request) -> Response:
             connection=connection,
             user_code=user_code,  # the cookie is sealed whole
         )
-    org = password_org(f.get("org", ""))
+    sent = f.get("org", "")
+    if refusal := sent_name_refusal("org", sent):
+        return await _code_form(typed, refusal, 400)  # before any account is read
+    org = password_org(sent)
     if refusal := await sso_only_refusal(org):
         return await _code_form(typed, refusal, 404)
     try:
@@ -227,6 +234,11 @@ async def device_sign_in(request: Request) -> Response:
         return await _code_form(typed, "Too many failed sign-ins. Try again later.", 429)
     if identity is None:
         return await _code_form(typed, "Invalid email or password.", 401)
+    try:
+        await oauth.admit_password_session(identity, address=address)
+    except oauth.OAuthError as e:  # 429 past a limit or busy, 503 the limits unread
+        said = e.description or "Sign-in is unavailable right now. Try again in a minute."
+        return await _code_form(typed, said, e.status_code, e.headers)
     return await signed_in(user_code, identity, "")
 
 

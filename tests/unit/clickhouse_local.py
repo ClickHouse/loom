@@ -11,7 +11,7 @@ import json
 import re
 import shutil
 import subprocess
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +24,7 @@ from clickhouse_connect.driver.binding import bind_query, format_bind_value
 from server.core.ch_params import FIELD_BYTES
 from server.core.label_scope import _PLACE as _LABEL_PLACE
 from server.core.naming import shadow_name_sql
+from tests.unit import schema_ddl
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -59,6 +60,27 @@ def view(name: str) -> str:
     return head + schema.split(head, 1)[1].split(";", 1)[0]
 
 
+def schema_view(name: str) -> str:
+    """The `CREATE VIEW` for `loom.<name>` as schema.sql has it, defined by the user running
+    the statement, as the migration runner defines it (`definer_rewrite`)."""
+    from server.core.schema.migrate import definer_rewrite
+
+    return definer_rewrite(schema_ddl.ddl(name).rstrip(";"))
+
+
+# The views every SQL surface view reads its scope from: the grant and the restricted
+# namespaces.
+SURFACE_SOURCES = ("sql_surface_scope", "sql_surface_restricted")
+
+# `loom.viewer`, the user that `currentUser()` names inside a definer view, for an access
+# row that grants the views' reader: '' on some clickhouse-local releases, the definer on
+# others.
+VIEWER = (
+    "CREATE VIEW loom.viewer DEFINER = CURRENT_USER SQL SECURITY DEFINER "
+    "AS SELECT currentUser() AS user_name"
+)
+
+
 def run(
     setup: list[str],
     sql: str,
@@ -77,6 +99,20 @@ def run(
     return _output(
         setup, sql, params, path=path, fmt="JSONEachRow", settings=settings, config=config
     )
+
+
+# A capital Python's `str.lower` keeps and the binary's `lowerUTF8` lowers, and what it
+# lowers it to.
+NEWER_CAPITAL, NEWER_CAPITAL_LOWERED = "\ua7dc", "\u019b"
+
+
+def assert_folds_apart() -> None:
+    """Fails once Python lowers `NEWER_CAPITAL` or `lowerUTF8` no longer lowers it to
+    `NEWER_CAPITAL_LOWERED`: a test that relies on the two folds differing on it would then
+    pass with either fold, and the pair has to name a capital the two still fold apart."""
+    assert NEWER_CAPITAL.lower() == NEWER_CAPITAL, NEWER_CAPITAL.lower()
+    low = run([], "SELECT lowerUTF8({c:String}) AS low", {"c": NEWER_CAPITAL})
+    assert low == [{"low": NEWER_CAPITAL_LOWERED}], low
 
 
 class KeptClient:
@@ -194,9 +230,9 @@ def _output(
 
 def bytes_read(setup: list[str], sql: str, params: dict[str, Any] | None = None) -> int:
     """The bytes ClickHouse read to answer `sql` after the `setup` statements, subqueries
-    and lazily read columns included."""
-    lines = _output(setup, sql, params, path=None, fmt="JSONEachRowWithProgress")
-    return int([line for line in lines if "progress" in line][-1]["progress"]["read_bytes"])
+    and lazily read columns included; 0 when it reports no progress, as for a statement
+    over empty tables."""
+    return summarized(setup, sql, params)[1]["read_bytes"]
 
 
 def rows_read(
@@ -205,14 +241,33 @@ def rows_read(
     *,
     path: Path,
     settings: dict[str, Any] | None = None,
+    setup: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], int]:
-    """The rows `sql` returns in the database kept under `path`, under `settings`, and the
-    rows ClickHouse read to answer it, those it read again for lazily read columns
-    included."""
-    lines = _output([], sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings)
+    """The rows `sql` returns in the database kept under `path`, after the `setup`
+    statements and under `settings`, and the rows ClickHouse read to answer it, those it
+    read again for lazily read columns included."""
+    rows, summary = summarized(setup, sql, params, path=path, settings=settings)
+    return rows, summary["read_rows"]
+
+
+def summarized(
+    setup: Sequence[str],
+    sql: str,
+    params: dict[str, Any] | None = None,
+    *,
+    path: Path | None = None,
+    settings: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """The rows `sql` returns after the `setup` statements, in a fresh database or the one
+    kept under `path` and under `settings`, and the `read_rows` and `read_bytes`
+    ClickHouse reports for it, as a server's response summary carries them."""
+    lines = _output(
+        list(setup), sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings
+    )
     progress = [line["progress"] for line in lines if "progress" in line]
-    read = int(progress[-1]["read_rows"]) if progress else 0
-    return [line["row"] for line in lines if "row" in line], read
+    last = progress[-1] if progress else {}
+    summary = {name: int(last.get(name, 0)) for name in ("read_rows", "read_bytes")}
+    return [line["row"] for line in lines if "row" in line], summary
 
 
 # The bytes of each chunk `KeptCH.raw_stream` hands over: a prime, so a row of any
@@ -222,9 +277,9 @@ STREAM_CHUNK_BYTES = 4093
 VECTOR = "[" + ",".join(["0.1"] * 3072) + "]"
 EMBEDDINGS = ("SET enable_quantized_codec = 1", ddl("memory_embeddings"))
 # The copy row of each chunk that holds a vector, but a derived shadow's, which has none:
-# where a search reads a namespace's vectors from. A fixture that stores its chunks with
-# their vectors runs `COPIED_CHUNKS` after them, or creates `COPYING_CHUNKS` before them,
-# which copies each later insert too; both on a `loom.chunk_ivf` it creates.
+# where a search's scans read a namespace's vectors from. A fixture that stores its
+# chunks with their vectors runs `COPIED_CHUNKS` after them, or creates `COPYING_CHUNKS`
+# before them, which copies each later insert too; both on a `loom.chunk_ivf` it creates.
 _CHUNK_COPIES = (
     "SELECT org, namespace, embedding_model, source_uri, chunk_idx, doc_version, hidden, "
     "agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, embedding, "
@@ -268,6 +323,11 @@ class RecordedCH(LocalCH):
         rows = await super().query_all(sql, params, **kw)
         self.answers.append((sql, dict(params or {}), rows))
         return rows
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        """The first row of `sql`, kept as `query_all` keeps each statement."""
+        rows = await self.query_all(sql, params, **kw)
+        return rows[0] if rows else None
 
 
 # The fact read's LIMIT. The gap leg binds it too, but only under an overlay.
@@ -424,7 +484,7 @@ class KeptCH:
 
     @asynccontextmanager
     async def raw_stream(
-        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
     ) -> AsyncIterator[AsyncIterator[bytes]]:
         """What `sql` prints in the FORMAT it names, in chunks cut at odd places, as the
         server's `raw_stream` hands a response over."""

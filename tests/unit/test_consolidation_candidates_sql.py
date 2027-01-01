@@ -46,12 +46,13 @@ def _row(
     `entities`; under `memory_id`, or an id the table draws. `columns`: other columns of
     the memory, each with its value as an SQL expression."""
     its_id = f"'{memory_id}'" if memory_id else "generateUUIDv4()"
+    status = columns.pop("status", "'active'")
     names = "".join(f", {name}" for name in columns)
     values = "".join(f", {value}" for value in columns.values())
     return [
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         f"memory_type, value, status, version, created_at, memory_id{names}) VALUES ('o', "
-        f"'n', 'a', '-', '-', '{key}', '{memory_type}', 'value of {key}', 'active', 1, "
+        f"'n', 'a', '-', '-', '{key}', '{memory_type}', 'value of {key}', {status}, 1, "
         f"now() - {age_s}, {its_id}{values})",
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, embedding_model, embedding_dim, embedding, memory_key_embedding, "
@@ -198,6 +199,7 @@ def test_a_read_that_names_ids_answers_those_rows_only() -> None:
 
 # What takes a row out of the candidates, as a column of `loom.memory` and its value.
 _HELD = {
+    "status": "'conflicted'",
     "requires_review": "1",  # put under review
     "pinned": "1",
     "lock_mode": "'no_delete'",
@@ -300,9 +302,9 @@ def _record(key: str, status: str = "active") -> list[str]:
 
 
 def test_consolidation_never_merges_kind_rows() -> None:
-    """A row of each type judged alone (a definition, requirement, hypothesis or
-    experiment) near a fact, under one identity. Fails when the read answers one: a merge
-    would take its text and leave it live, or retire it with its status and its record."""
+    """A row of each type judged alone (`JUDGED_ALONE_TYPES`) near a fact, under one
+    identity. Fails when the read answers one: a merge would take its text and leave it
+    live, or retire it with its status and its record."""
     kinds = [
         _row(f"k_{kind}", 100, _ONES, ["bowie"], memory_type=kind)
         for kind in sorted(JUDGED_ALONE_TYPES)
@@ -317,7 +319,7 @@ def test_a_private_note_is_never_merged() -> None:
     note = _row("note", 100, _ONES, ["pg"], tags=_tags(["private-to:payments"]))
     rows = _candidates(note, _row("fact", 200, _ONES, ["pg"]))
     assert [r["memory_key"] for r in rows] == ["fact"]
-    assert consolidate._held_since(_head(tags=["private-to:payments"]), "sha")
+    assert consolidate._held_since(_head(tags=["private-to:payments"]), {"content_sha256": "sha"})
 
 
 def test_a_captured_decision_without_kind_state_still_consolidates() -> None:
@@ -384,8 +386,10 @@ def _head(**changes: object) -> MemoryRow:
 def test_a_member_retyped_or_set_aside_since_the_read_is_held() -> None:
     """A type-only or tags-only rewrite keeps the hash. Fails when the merge takes a member
     that became a hypothesis, or a decision set aside, after its read."""
-    assert not consolidate._held_since(_head(), "sha")
-    assert consolidate._held_since(_head(memory_type="hypothesis"), "sha")
-    assert consolidate._held_since(_head(tags=["decision", "set-aside:scope"]), "sha")
+    member = {"content_sha256": "sha"}
+    assert not consolidate._held_since(_head(), member)
+    assert consolidate._held_since(_head(status="conflicted"), member)
+    assert consolidate._held_since(_head(memory_type="hypothesis"), member)
+    assert consolidate._held_since(_head(tags=["decision", "set-aside:scope"]), member)
     # A mixed-case tag is a caller's, inert: no kind state.
-    assert not consolidate._held_since(_head(tags=["decision", "Set-Aside:scope"]), "sha")
+    assert not consolidate._held_since(_head(tags=["decision", "Set-Aside:scope"]), member)

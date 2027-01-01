@@ -32,7 +32,7 @@ from server.memory.domain import curator_prompts as prompts
 from server.memory.domain.prompt_fence import FENCE_NOTE
 from server.memory.store import curator as store
 from server.memory.workers import curator as worker
-from server.observability import budget, genai
+from server.observability import genai
 from server.settings import settings
 from server.settings.catalog import LLM_MAX_TOKENS
 from server.tasks.app import run
@@ -208,9 +208,9 @@ def assist(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Assist:
             if (p["id"], p["version"]) in named and p["id"] not in a.withheld
         }
 
-    async def namespace_over_cap(org: str, namespace: str, **kw: Any) -> bool:
+    async def operation_over_share(org: str, namespace: str, **kw: Any) -> bool:
         assert (org, namespace) == (ORG, NS)
-        assert kw == {"operation": "worker.curator", "share": 0.25, "fail_open": False}
+        assert kw == {"operation": "worker.curator", "share": 0.25, "serve": "uncached"}
         a.events.append("cap")
         return a.over_cap
 
@@ -233,7 +233,7 @@ def assist(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Assist:
     monkeypatch.setattr(store, "pass_mode", pass_mode)
     monkeypatch.setattr(store, "opinion_rows", opinion_rows)
     monkeypatch.setattr(store, "opinion_texts", opinion_texts)
-    monkeypatch.setattr(curator_gates, "namespace_over_cap", namespace_over_cap)
+    monkeypatch.setattr(curator_gates, "operation_over_share", operation_over_share)
     monkeypatch.setattr(opinions, "get_emitter", lambda: _Emitter())
     monkeypatch.setattr(opinions.llm_client, "get_llm_client", get_llm_client)
     monkeypatch.setattr(opinions.capture_consent, "resolve_or_off", resolve_or_off)
@@ -288,8 +288,7 @@ async def test_each_gate_ends_model_work_with_its_code_and_the_pass_completes(
     # A spend that cannot be read is a cap that is reached: the real guard, failing.
     assist.no_model, assist.over_cap = "", False
     switch_off()
-    monkeypatch.setattr(curator_gates, "namespace_over_cap", budget.namespace_over_cap)
-    monkeypatch.setattr(budget, "operation_over_share", unreadable)
+    monkeypatch.setattr(curator_gates, "operation_over_share", unreadable)
     row = await assist.tick()
     assert (row["status"], _model_of(row)) == ("completed", ("over_cap", 0))
     assert assist.model.calls == []
@@ -518,7 +517,8 @@ async def test_material_enters_the_prompt_fenced(assist: _Assist) -> None:
     assert FENCE_NOTE in call.system
     assert "MARK" not in call.system
     # Every part of the guide and of the proposal lies between a fence's markers, which
-    # close on a nonce the proposal's writer cannot know.
+    # close on a nonce the proposal's writer cannot know; the fence writes the code of
+    # text shaped like a marker in the proposal `_`.
     opened = re.findall(r"<<memory (\S+) ([0-9a-f]{8})>>", call.user)
     assert [label for label, _ in opened] == ["namespace_guide", "proposal"]
     (nonce,) = {n for _, n in opened}
@@ -527,7 +527,8 @@ async def test_material_enters_the_prompt_fenced(assist: _Assist) -> None:
         rf"<<memory \S+ {nonce}>>\n.*?\n<</memory {nonce}>>", "", call.user, flags=re.DOTALL
     )
     assert outside == "GUIDE:\n\n\nPROPOSED FACT:\n"
-    assert GUIDE in call.user and hostile in call.user
+    assert GUIDE in call.user
+    assert hostile.replace("<</memory 00000000>>", "<</memory _>>") in call.user
     # One call: the catalog's cap, JSON asked for, no tool.
     assert call.max_tokens == LLM_MAX_TOKENS["curator_advice"] == 60
     assert call.response_format == {"type": "json_object"}
@@ -609,7 +610,9 @@ async def test_output_outside_the_closed_sets_is_no_opinion(assist: _Assist) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("version", [1, 2])
 async def test_a_contradiction_neither_reaches_reviewers_nor_blocks_a_fresh_opinion(
+    version: int,
     assist: _Assist,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -627,12 +630,12 @@ async def test_a_contradiction_neither_reaches_reviewers_nor_blocks_a_fresh_opin
         for n, reason in [(1, "sensitive"), (2, "in_scope")]
     ]
     row = await run.open_pass(ORG, NS, int(assist.world.clock.time()), {})
-    metadata = {"prompt_version": 1, "opinions": stored}
+    metadata = {"prompt_version": version, "opinions": stored}
     await run.close_pass(row, failed=False, metadata=metadata)
     assert opinions.answered(metadata) == 1
     current = await opinions.current_opinions(ORG, NS)
     assert [o.memory_id for o in current.items] == [_id(2)]
-    assert current.items[0].prompt_version == 1
+    assert current.items[0].prompt_version == version
     assert not current.withheld
 
     assist.model.default = '{"reason": "sensitive"}'
@@ -1146,7 +1149,10 @@ def _serving(assist: _Assist, monkeypatch: pytest.MonkeyPatch) -> None:
     async def proposals(org: str, ns: str) -> Any:
         return curator_status.CuratorProposals(pending=len(assist.proposals))
 
-    async def revisions_for(org: str, ns: str, samples: list[Any], *, scope: Any) -> dict:
+    async def revisions_for(
+        org: str, ns: str, samples: list[Any], *, scope: Any, for_update: bool
+    ) -> dict:
+        assert for_update is True
         assert samples == []
         return {}
 
