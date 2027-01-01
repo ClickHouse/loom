@@ -55,7 +55,7 @@ from server.core import (
     pg,
     pg_generations,
 )
-from server.core.errors import BackendUnavailableError, ErasureRunningError
+from server.core.errors import BackendUnavailableError, ErasureRunningError, NamespaceRestoring
 from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_scope
 from server.core.logging_config import log_value
 from server.core.read_envelope import LegCoverage
@@ -101,18 +101,6 @@ class ShardRefused(ValueError):
 class NamespaceNotPlaced(RuntimeError):
     """A created content namespace has no directory row, or its shard no placement row past
     its first generation: only a bug causes it."""
-
-
-class NamespaceRestoring(BackendUnavailableError):
-    """503 `namespace_restoring`: a writer's namespace is being restored. Retry once the
-    restore ends."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            "this namespace is being restored: retry once the restore ends",
-            reason="namespace_restoring",
-            retry_after_s=30,
-        )
 
 
 @dataclass(frozen=True)

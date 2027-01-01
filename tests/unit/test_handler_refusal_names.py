@@ -10,7 +10,8 @@ MCP writes the token's subject the same way. The code fan-out lists the namespac
 refused between brackets, or gives their count. A text that wrote a plain name between
 quotes reads the same. A text that names an org alone writes it as a quoted name, and the
 `loom_op` refusal of a key it does not read lists its keys as quoted names, or names none
-when they cannot be listed together.
+when they cannot be listed together. Each refusal of the router's org directory over an
+org's version or state names its reason, which the cell raises.
 
 `memory.copy_to`, `memory.cross_promote` and `procedure.fork` run behind the real router,
 the real MCP tool call and the real `/mcp` endpoint (`tests.unit.nesting_transports`),
@@ -53,6 +54,7 @@ from server.core.errors import (
     OrgNameRetiredError,
     OrgNotFoundError,
     OrgSuspendedError,
+    PreconditionFailedError,
     RateLimitedError,
     ValidationError,
     WrongCellError,
@@ -85,6 +87,7 @@ from server.operations.base import Operation, Role
 from server.router import directory as router_directory
 from server.router import identity as router_identity
 from server.router import orgs as router_orgs
+from server.router.org_routes import _refused
 from server.settings import settings
 from server.transport import access_refusal, mcp_op
 from server.transport import mcp as mcp_mod
@@ -1169,7 +1172,7 @@ def _router_updated(org: str, version: int, **change: Any) -> Any:
     return router_orgs.update(_CELL, "credential", name=org, version=version, actor="a", **change)
 
 
-def _router_deleted(org: str) -> Any:
+def _router_deleted(org: str, *, reissue: bool = False) -> Any:
     return router_orgs.delete(
         _CELL,
         "credential",
@@ -1180,8 +1183,12 @@ def _router_deleted(org: str) -> Any:
         reason="",
         receipt_sha256=None,
         due=False,
-        reissue=False,
+        reissue=reissue,
     )
+
+
+async def _first_cell(conn: Any, cell_name: str, presented: str, **kwargs: Any) -> Any:
+    return {"is_first": True}
 
 
 # Each refusal of the router's org directory that names its org: the row and the value
@@ -1223,10 +1230,27 @@ _ROUTER: dict[str, tuple[_RouterRows, Callable[[str], Any], str]] = {
         "org {org} is at claim version 1, so a reissue is claim version 2, not 5",
     ),
     "delete-of-no-row": (_NO_ROWS, _router_deleted, "the org directory has no org {org}"),
+    "reissue-of-no-deletion": (
+        _RouterRows({**_PLACED, "delete_after": None}),
+        lambda org: _router_deleted(org, reissue=True),
+        "org {org} has no deletion, so no receipt to reissue",
+    ),
     "close-of-an-active-org": (
         _RouterRows(_PLACED),
         lambda org: router_orgs.deleted(_CELL, "credential", org),
         "org {org} is active, not deleting",
+    ),
+    "owner-of-a-deleting-org": (
+        _RouterRows({**_PLACED, "state": "deleting"}),
+        lambda org: router_orgs.set_owner(
+            _CELL, "credential", name=org, owner_email="owner@example.com", actor="admin"
+        ),
+        "org {org} is deleting: only an active or suspended org changes",
+    ),
+    "carry-of-a-held-version": (
+        _RouterRows(_PLACED, value=_CELL),
+        lambda org: router_orgs.carry(_CELL, "credential", org, {"version": 1}),
+        "org {org} is at version 1 in the directory: nothing to carry",
     ),
     "claim-spent": (
         _RouterRows(_PLACED),
@@ -1253,9 +1277,6 @@ def test_the_routers_org_directory_names_the_org_through_the_rule(
     a plain org."""
     rows, change, words = _ROUTER[text]
 
-    async def _first_cell(conn: Any, cell_name: str, presented: str, **kwargs: Any) -> Any:
-        return {"is_first": True}
-
     async def _spelling(conn: Any, org: str) -> str:
         return org.swapcase()
 
@@ -1267,6 +1288,39 @@ def test_the_routers_org_directory_names_the_org_through_the_rule(
         asyncio.run(change(org))
     expected = words.format(org=quoted_name(org), spelling=quoted_name(org.swapcase()))
     _reads(refused.value.reason, expected, org)
+
+
+# The reason of each refusal of `_ROUTER` over an org's version or state.
+_ROUTER_REASONS = {
+    "update-at-another-version": "version",
+    "update-of-a-deleting-org": "state",
+    "reissue-at-another-claim-version": "version",
+    "reissue-of-no-deletion": "state",
+    "close-of-an-active-org": "state",
+    "owner-of-a-deleting-org": "state",
+    "carry-of-a-held-version": "version",
+}
+
+
+@pytest.mark.parametrize("text", sorted(_ROUTER_REASONS))
+def test_each_router_refusal_of_a_version_or_state_names_its_reason(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """Fails when the router's 409 `PRECONDITION_FAILED` over an org's version or state
+    names no reason, or the cell raises another one: the cell reads `version` for an answer
+    that names none."""
+    rows, change, _ = _ROUTER[text]
+    reason = _ROUTER_REASONS[text]
+    monkeypatch.setattr(router_directory, "session", rows.session)
+    monkeypatch.setattr(router_orgs, "calling_cell", _first_cell)
+    with pytest.raises(router_orgs.OrgRefused) as refused:
+        asyncio.run(change("acme"))
+    sent = refused.value
+    assert (sent.status, sent.code, sent.extra) == (409, "PRECONDITION_FAILED", {"reason": reason})
+    answer = json.loads(_refused(sent.status, sent.reason, code=sent.code, extra=sent.extra).body)
+    with pytest.raises(PreconditionFailedError) as raised:
+        tenancy._raise_router_refusal("acme", sent.status, answer, None)
+    assert raised.value.extra["reason"] == reason
 
 
 class _NothingPlaced(_RouterRows):

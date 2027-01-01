@@ -2650,14 +2650,22 @@ def scoped() -> bool:
     return _loader is not None or _judged.get() is not None
 
 
+def judging() -> bool:
+    """Whether a `judged_as` binding answers `scope` here: the block is a write that runs in
+    no request, judged as no principal, so a guard hides from it each row that scope leaves
+    out, as from a request that cannot read the row."""
+    return _judged.get() is not None
+
+
 @contextmanager
 def judged_as(loader: Loader | None) -> Iterator[None]:
     """Every `scope` of the block answers through `loader`, ahead of the installed loader
-    and in a process with none (the workers child), for a write that runs in no request: a
-    queued extraction's replay and the observe worker's distillation are judged in the
-    scope of no principal (`namespace_labels.unattended_loader`), which reads only the rows
-    every reader of the namespace reads. None binds nothing, so the block reads as any
-    other."""
+    and in a process with none (the workers child, the CLI), for a write that runs in no
+    request: a queued extraction's replay, the observe worker's distillation, the curator's
+    dry run of a drafted answer, `reflection_distill`'s contrast reflection and an instance
+    transfer's import are judged in the scope of no principal
+    (`namespace_labels.unattended_loader`), which reads only the rows every reader of the
+    namespace reads. None binds nothing, so the block reads as any other."""
     if loader is None:
         yield
         return
@@ -3001,6 +3009,13 @@ _CAPTURE_WAITING = (
     "whole; no search or fetch serves it, only its landing reads it"
 )
 
+_CHANGE_ASKS = (
+    "an agent's ask to change a memory, stored in the memory's namespace and served only "
+    "with that memory's head, under the label of what its asker read, kept in the label "
+    "columns, which a reader's label scope must admit for each ask of a change "
+    "(`change_requests._served`)"
+)
+
 _CONTENT_THROUGH_HEAD = (
     "a content shard's rows of a document, served only through a join with the document's "
     "head (`CONTENT_HEAD_TABLES`), which carries the label"
@@ -3202,7 +3217,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.entity_pairs",
                 "loom.knowledge_gaps",
                 "loom.memory_categories",
-                "loom.memory_change_requests",
                 "loom.memory_doc_stats",
                 "loom.memory_folds",
                 "loom.memory_record_conflicts",
@@ -3218,6 +3232,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             _PIPELINE,
         ),
         "loom.memory_user_corrections": _OWN_CORRECTIONS,
+        "loom.memory_change_requests": _CHANGE_ASKS,
         # Each document's newest row of `loom.documents`, its label columns among them, which
         # its view copies: only the held rows' label term reads it, to judge a held row by
         # the row it copies, and no read serves a row of it.

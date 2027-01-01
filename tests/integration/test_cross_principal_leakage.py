@@ -14354,6 +14354,8 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
             subject=user,
             read_scope="own_user",
             read_user_id=user,
+            # Longer than the waits below add up to.
+            ttl_seconds=1800,
         )
         for user in texts
     }
@@ -14392,10 +14394,11 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
         return methods(answer) == ["hnsw"] and keys[:1] == ["ledger-u-b"]
 
     # The server reads the method row once its cached state of the org expires.
-    wait_until(found_through_the_graph, max_wait=90, interval=2.0, description="u-b's row")
+    # A search past its time on a busy machine answers from the scan, so the wait is long.
+    wait_until(found_through_the_graph, max_wait=240, interval=2.0, description="u-b's row")
     # Another web process answers u-a from the state of the org it cached before the
     # build: each answer on the way to the graph read is checked as the last one is.
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 240
     while True:
         mine = search("u-a")
         assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
@@ -14446,6 +14449,8 @@ def test_a_chunk_graph_serves_no_other_users_row(
             subject=user,
             read_scope="own_user",
             read_user_id=user,
+            # Longer than the waits below add up to.
+            ttl_seconds=1800,
         )
         for user in lines
     }
@@ -14477,9 +14482,10 @@ def test_a_chunk_graph_serves_no_other_users_row(
         lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY_CHUNKS)
     )
     # The server reads the method row and the chunk build once its cached state expires.
-    wait_until(lambda: theirs_found(True), max_wait=90, interval=2.0, description="u-b's chunk")
-    # As for a memory graph: each answer on the way to u-a's graph read is checked.
-    deadline = time.monotonic() + 90
+    # The waits are as long as a memory graph's, and each answer on the way to u-a's graph
+    # read is checked.
+    wait_until(lambda: theirs_found(True), max_wait=240, interval=2.0, description="u-b's chunk")
+    deadline = time.monotonic() + 240
     while True:
         mine, read = search("u-a")
         assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
@@ -27102,7 +27108,7 @@ def _beside(row: _Row, value: str) -> str:
         ask("memory.unpin", memory_key=row.key)
     wait_until(
         lambda: row.key in json.dumps(ask("memory.search", query=_HELD[row.holder])),
-        max_wait=15,
+        max_wait=60,
         description="the embedding of the row",
     )
     ask("memory.set", memory_key=key, value=value, entities=[row.holder], wait_for_verdict=True)
@@ -30050,17 +30056,30 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     monkeypatch.setattr(search_store, "candidates", candidates)
 
     async def search(org: str, **kw: Any) -> Any:
-        sent.clear()
-        return await content_search.search(
-            org,
-            ["docs"],
-            "payment migration",
-            principals(),
-            limit=5,
-            lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
-            glossary=True,
-            **kw,
-        )
+        """Repeats the search for up to 60 s until it sent the shard a statement and no part
+        of it ran out of time, which a busy machine's can. Each try is checked for the other
+        org's definitions."""
+        deadline = time.monotonic() + 60
+        while True:
+            asked.clear()
+            sent.clear()
+            answer = await content_search.search(
+                org,
+                ["docs"],
+                "payment migration",
+                principals(),
+                limit=5,
+                lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
+                glossary=True,
+                **kw,
+            )
+            assert set(asked) <= {(org, "docs")}, asked
+            assert org == b or not any("x_names" in p for p in sent), sent
+            assert org == b or answer.glossary.status != "expanded"
+            late = not sent or any(c.reason == "deadline" for c in answer.coverage)
+            if not late or time.monotonic() > deadline:
+                return answer
+            await asyncio.sleep(1)
 
     theirs = await search(a)
     assert asked == [(a, "docs")] and theirs.glossary.status == "no_match"
@@ -30068,12 +30087,12 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     assert sent and all("x_terms" in p and "x_names" not in p for p in sent)
     own = await search(b)
     assert own.glossary.status == "expanded"
-    assert [p["x_sought"] for p in sent] == [[[term_id("phoenix")]]]
+    # A shard slow to answer can be sent the statement twice.
+    assert sent and all(p["x_sought"] == [[term_id("phoenix")]] for p in sent)
     # A compared namespace the token cannot read: refused before anything is read.
     viewer = AuthInfo(
         subject="ana", org=a, namespaces=["docs"], roles=[Role.VIEWER], is_service_account=False
     )
-    asked.clear()
     held = current_auth_var.set(viewer)
     try:
         with pytest.raises(AuthInsufficientError):

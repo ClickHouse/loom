@@ -13,7 +13,7 @@ from functools import partial
 from typing import Any, NamedTuple
 
 from server.core import label_scope, pg, request_work
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, decision_reads, get_client, sequential_reads
 from server.core.escaped_text import escaped_len
 from server.core.hashing import hash_text
 from server.core.naming import SENTINEL, target_of
@@ -954,7 +954,9 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     and, for a shadow, its target's (`named_memories.fill_terms`, `link_names`), the turns
     of every name in one read keyed by name and id. Both reads prune by the names and keys
     alone and judge the rows after, so before the first the request's store figures are
-    held back by the scope it reads under (`request_work.withhold_store_parts_under`)."""
+    held back by the scope it reads under (`request_work.withhold_store_parts_under`). The
+    links read is sequential with the decision settings (`apart_turns.retire_links`;
+    docs/architecture/labels.md)."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     # Each name a link is stored in, beside the name of a memory it may join.
@@ -976,7 +978,8 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     # takes 20.28 MiB under FINAL and 2.71 MiB without.
     links_sql = fill_terms(_source_links_sql([*by_key, *by_id], in_scope), labels, params)
     await request_work.withhold_store_parts_under(input.org, labels)
-    links = await ch.query_all(links_sql, params)
+    with sequential_reads(), decision_reads():
+        links = await ch.query_all(links_sql, params)
     if not links:
         return {}
     scope_sql = ""

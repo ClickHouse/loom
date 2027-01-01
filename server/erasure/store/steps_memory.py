@@ -1934,9 +1934,11 @@ async def _delete_suggestion_versions(
 async def delete_change_requests_by_user(
     org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Hard-delete the requests on the user's memories and those the user made, then write
-    `<erased>` for the user where they decided a request on another's memory: the decision
-    stays, so what they rejected is not filed again. Returns rows reached."""
+    """Hard-delete the requests on the user's memories, those the user made and those whose
+    asker's label holds the user's person entry, whose text may hold what a bot read for
+    them, then write `<erased>` for the user where they decided a request on another's
+    memory: the decision stays, so what they rejected is not filed again. Returns rows
+    reached."""
     params = {"uid": user_id, "spellings": list(spellings)}
     n = await delete_scoped(
         CHANGE_REQUESTS_TABLE, org=org, scope_where=CHANGE_REQUEST_PERSON, params=params, ch=ch

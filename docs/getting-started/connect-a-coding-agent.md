@@ -65,6 +65,10 @@ Connect all three to one ClickHouse Loom server and one namespace. Claude Code a
 }
 </script>
 
+Which clients add a file's memories on their own, and which leave that call to the agent,
+is in
+[Why not just inline comments or regression tests?](overview.md#why-not-just-inline-comments-or-regression-tests).
+
 Already connected both clients? [Verify that a fresh Codex session can read a memory
 saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
 
@@ -410,6 +414,9 @@ self-signup leaves the session without a token, and the primer says how to get o
 
 ## Next
 
+- [Why not just inline comments or regression tests?](overview.md#why-not-just-inline-comments-or-regression-tests):
+  which clients add a file's memories on their own, which leave that call to the agent,
+  and where a comment or a test still belongs.
 - [Switch coding agents with shared project memory](../use-cases/agent-memory.md#switch-coding-agents-with-shared-project-memory).
 - [Your first agent](first-agent.md): the same memory from your own code with the SDK.
 - [Agent integration](../guides/agent-integration.md): what to save, when to search, and
