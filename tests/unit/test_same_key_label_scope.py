@@ -28,6 +28,7 @@ import pytest
 from server.core import label_scope, request_work
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import auto_resolution as ar
 from server.memory.app import key_supersession
 from server.memory.domain.decision_scope import decision_key
@@ -288,11 +289,8 @@ async def test_the_same_key_mark_leaves_out_a_row_the_writer_is_not_served(
 async def test_the_rows_a_named_supersession_reads_are_those_the_caller_is_served(
     monkeypatch, store: str, reader: str, read: list[str]
 ) -> None:
-    """`decision.record` with `supersedes` takes the named keys' rows from the same read:
-    a row the caller is not served is not among them, so it stays live and a key that
-    holds no other answers `unknown`."""
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
-
+    """`live_rows` returns the key's live rows the caller's labels let it read, and no row
+    they hide."""
     _reader(monkeypatch, reader)
     ch = _client(monkeypatch, store, [_row(SHOWN), _row(HIDDEN)])
     rows = await key_supersession.live_rows("o", NS, [KEY], ch=ch, scope=WHOLE_NAMESPACE)
@@ -316,14 +314,8 @@ async def test_an_unlabelled_write_reads_no_row_of_the_derived_shadow(
     n, _ = await _supersede(ch, set())
     assert (n, wrote, flagged) == (1, [SHOWN], [])
     assert SHADOWED not in repr(emitted)
-    rows = await key_supersession.live_rows("o", NS, [KEY], ch=ch, scope=_whole())
+    rows = await key_supersession.live_rows("o", NS, [KEY], ch=ch, scope=WHOLE_NAMESPACE)
     assert sorted(r["memory_id"] for r in rows) == [NEW, SHOWN]
-
-
-def _whole() -> Any:
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
-
-    return WHOLE_NAMESPACE
 
 
 # A decision key named by `supersedes`, and the key of the decision the call records.

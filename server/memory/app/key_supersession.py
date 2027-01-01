@@ -161,10 +161,11 @@ async def same_key_scope(org: str, namespace: str) -> label_scope.LabelScope:
     hold and, while the removals could not be read, a row that carries any entry the
     writer does not hold. Such a row answers as missing: a write neither retires nor flags
     it and owes no judgement against it, and the write's answer, its audit rows and the
-    request's store figures are those of a key that never held it. A write with no caller
-    (the extraction queue's replay of a deferred `memory.set_from_messages`, the observe
-    worker's extraction) has no reader to hide a row from: it reads every row of the key,
-    as its conflict check does."""
+    request's store figures are those of a key that never held it. A write such as the
+    extraction queue's replay of a deferred `memory.set_from_messages` or the observe
+    worker's extraction runs with no caller bound, so it judges over every row of the key,
+    as its conflict check does: a deferred extraction can still retire or flag a row its
+    enqueuer's labels hide."""
     return label_scope.without_shadows(await label_scope.scope(org, [namespace]))
 
 
