@@ -397,7 +397,8 @@ def test_an_assigned_source_s_mining_goes_only_to_a_reader_every_copy_is_served(
         assert (asked, shown, figures) == ([], (0, 0, 0), (0, 0, 0.0, False))
     else:
         assert asked == [[source_id]] * 3
-        assert (shown, figures) == ((3, 2, 1), (3, 1, 1.5, True))
+        # The view's `pending` leaves out the queued rows the kept count includes.
+        assert (shown, figures) == ((3, 2, 1), (2, 1, 1.5, True))
 
 
 def _unread(registry: _Registry, too_large: int = 2) -> dict[str, Any]:

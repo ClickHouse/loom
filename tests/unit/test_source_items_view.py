@@ -164,7 +164,13 @@ async def _view(
         return admin
 
     seen = await source_items_view.read(
-        ORG, NS, [src], admin=is_admin, admin_role=_unasked_role, op="knowledge.source.list"
+        ORG,
+        NS,
+        [src],
+        admin=is_admin,
+        admin_role=_unasked_role,
+        counted=True,
+        op="knowledge.source.list",
     )
     return seen.view(src, channels)
 
@@ -313,7 +319,7 @@ async def test_each_source_of_private_channels_is_asked_for_its_own_admin(world)
 
     waiting = KnowledgeSourceChannel(id=WAITING, name="seeded-waiting", follow="pending_notice")
     seen = await source_items_view.read(
-        ORG, NS, [ATTESTED, members], admin=admin, admin_role=_unasked_role, op="op"
+        ORG, NS, [ATTESTED, members], admin=admin, admin_role=_unasked_role, counted=True, op="op"
     )
     assert asked == ["chat", "chat-two"]
     attested = seen.view(ATTESTED, [*CHANNELS, waiting])
@@ -462,7 +468,7 @@ async def test_channel_items_alone_are_judged_by_their_id(world) -> None:
 
 async def test_a_public_source_asks_no_admin_and_prepares_no_plan(world) -> None:
     seen = await source_items_view.read(
-        ORG, NS, [PUBLIC], admin=_unasked, admin_role=_unasked_role, op="op"
+        ORG, NS, [PUBLIC], admin=_unasked, admin_role=_unasked_role, counted=True, op="op"
     )
     view = seen.view(PUBLIC, CHANNELS)
     assert view.visibility == {SECRET: "full", QUIET: "full"}
@@ -473,7 +479,7 @@ async def test_a_public_source_asks_no_admin_and_prepares_no_plan(world) -> None
 async def test_a_namespace_with_no_chat_source_reads_nothing(world) -> None:
     folder = KnowledgeSource(ORG, NS, "drive", "gdrive", SID, access="mirrored")
     seen = await source_items_view.read(
-        ORG, NS, [folder], admin=_unasked, admin_role=_unasked_role, op="op"
+        ORG, NS, [folder], admin=_unasked, admin_role=_unasked_role, counted=True, op="op"
     )
     assert (seen.plan, seen.counts, world["prepared"], world["read"]) == (None, {}, 0, [])
 
@@ -481,7 +487,7 @@ async def test_a_namespace_with_no_chat_source_reads_nothing(world) -> None:
 async def test_a_count_read_for_the_list_is_one_per_namespace(world) -> None:
     other = _source("", name="chat-two", sid="33333333-3333-4333-8333-333333333333")
     seen = await source_items_view.read(
-        ORG, NS, [PUBLIC, other], admin=_unasked, admin_role=_unasked_role, op="op"
+        ORG, NS, [PUBLIC, other], admin=_unasked, admin_role=_unasked_role, counted=True, op="op"
     )
     assert world["read"] == [NS] and set(seen.counts) == {SID}
 
@@ -515,7 +521,13 @@ async def test_an_offer_of_a_propose_item_is_named_to_an_admin_and_hidden_from_o
 
     for answer, shown in ((True, "name_only"), (False, "hidden")):
         seen = await source_items_view.read(
-            ORG, NS, [proposing], admin=_unasked, admin_role=await role(answer), op="op"
+            ORG,
+            NS,
+            [proposing],
+            admin=_unasked,
+            admin_role=await role(answer),
+            counted=True,
+            op="op",
         )
         view = seen.view(proposing, channels)
         assert view.proposals is answer
@@ -646,7 +658,13 @@ async def _team_view(src: KnowledgeSource, *, admin: bool = False) -> ItemsView:
         return admin
 
     seen = await source_items_view.read(
-        ORG, NS, [src], admin=is_admin, admin_role=_unasked_role, op="knowledge.source.list"
+        ORG,
+        NS,
+        [src],
+        admin=is_admin,
+        admin_role=_unasked_role,
+        counted=True,
+        op="knowledge.source.list",
     )
     assert asked == [src.name]  # every tracker source of teams is judged
     return seen.team_view(src, TEAMS)
@@ -684,7 +702,13 @@ async def test_a_tracker_every_reader_reads_shows_its_turn_s_counts_and_reads_no
         return False
 
     seen = await source_items_view.read(
-        ORG, NS, [shared], admin=is_admin, admin_role=_unasked_role, op="knowledge.source.list"
+        ORG,
+        NS,
+        [shared],
+        admin=is_admin,
+        admin_role=_unasked_role,
+        counted=True,
+        op="knowledge.source.list",
     )
     view = seen.team_view(shared, teams)
     assert view.visibility == {"T-OPS": "full", "T-SEC": "hidden"}
@@ -813,7 +837,7 @@ async def test_the_mirrored_trackers_own_states_are_read_in_one_statement(world)
     other = dataclasses.replace(TRACKER, name="tracker-2", source_id="sid-2")
     world["states"] = {SID: {"detail": "{}"}}
     seen = await source_items_view.read(
-        ORG, NS, [TRACKER, other], admin=_no_admin, admin_role=_unasked_role, op="op"
+        ORG, NS, [TRACKER, other], admin=_no_admin, admin_role=_unasked_role, counted=True, op="op"
     )
     assert world["state_reads"] == [(MIRROR, {SID: SID, "sid-2": "sid-2"}, {})]
     assert seen.team_states == {SID: {"detail": "{}"}}
@@ -826,7 +850,13 @@ async def test_a_mirror_state_that_cannot_be_read_names_the_op_and_fails_no_answ
     noted: list[tuple[str, str]] = []
     monkeypatch.setattr(degradations, "partial", lambda op, code, *a: noted.append((op, code)))
     seen = await source_items_view.read(
-        ORG, NS, [TRACKER], admin=_no_admin, admin_role=_unasked_role, op="knowledge.source.list"
+        ORG,
+        NS,
+        [TRACKER],
+        admin=_no_admin,
+        admin_role=_unasked_role,
+        counted=True,
+        op="knowledge.source.list",
     )
     assert seen.team_states == {}
     assert noted == [("knowledge.source.list", "container_state_unread")]
