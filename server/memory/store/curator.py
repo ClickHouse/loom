@@ -933,9 +933,13 @@ async def pass_mode(org: str, namespace: str, *, ch: _CHClient | None = None) ->
 # that is not marked high. The status is not in the sort key, so the statement names no
 # value column: under FINAL it would be read for every row scanned. `created_at` holds
 # whole seconds, so the version, the nanosecond of the row's last write, orders the
-# proposals of one second, and the id those of one version.
+# proposals of one second, and the id those of one version. One id can name copies at
+# several keys, as a namespace restored into itself under another agent holds it, and
+# each copy is a row. The name each row is stored under is read with it: a caller's
+# label scope can read rows of the derived shadow, which the pass, under the plain
+# filter, never reads (`curator_opinions.current_opinions`).
 _OPINION_ROWS = """
-    SELECT toString(memory_id) AS id, memory_key, version, content_sha256
+    SELECT toString(memory_id) AS id, memory_key, version, content_sha256, namespace
     FROM loom.memory FINAL
     WHERE org = {org:String} AND /*label*/
       AND tombstoned_at IS NULL AND status = 'proposed'
@@ -945,16 +949,17 @@ _OPINION_ROWS = """
 _OPINION_ROWS_SORT = """
     ORDER BY created_at DESC, version DESC, memory_id"""
 _OPINION_ROWS_SQL = _OPINION_ROWS + _OPINION_ROWS_SORT + "\n    LIMIT {lim:UInt32}\n"
-# The same rows among the ids named, the newest row of each id: an id of a row that is
+# The same rows among the ids named, every copy of each id: an id of a row that is
 # decided, marked high, filed under a user or a session, or of another namespace answers
-# nothing. One id can name copies at several keys, as a namespace restored into itself
-# under another agent holds it, so the cut at as many rows as ids comes after one row an
-# id, or it could drop another id's row.
+# nothing. A request names the copy it asks about by the hash prefix of its content,
+# which the server alone can compute, so the copies are told apart after the read. No
+# `LIMIT 1 BY` cuts them in the statement: ClickHouse then reads every selected column
+# of each row before the cut, where a plain `LIMIT` reads the sort columns first.
 _OPINION_ROWS_BY_ID_SQL = (
     _OPINION_ROWS
     + "\n      AND memory_id IN {ids:Array(UUID)}"
     + _OPINION_ROWS_SORT
-    + "\n    LIMIT 1 BY memory_id\n    LIMIT {lim:UInt32}\n"
+    + "\n    LIMIT {lim:UInt32}\n"
 )
 
 # The text of the rows named, as the startup context prints a value, cut in the
@@ -963,7 +968,7 @@ _OPINION_ROWS_BY_ID_SQL = (
 # `_OPINION_ROWS_SQL` are repeated: a row named here that is marked high, redacted or
 # outside the shared scope answers nothing.
 _OPINION_TEXTS_SQL = """
-    SELECT toString(memory_id) AS id,
+    SELECT toString(memory_id) AS id, version,
            substringUTF8(
                if(JSONType(value) = 'String', JSONExtractString(value), value),
                1, {chars:UInt32}
@@ -1093,11 +1098,13 @@ async def opinion_rows(
     ids: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Up to `limit` of the namespace's pending proposals a model may be asked about,
-    the newest first and, of those created in one second, the last written first: each
-    with its `id`, `memory_key`, live `version` and the stored `content_sha256` as text.
-    With `ids`, only those among the ids named, the newest row of each id. No value is
-    read. The request's store figures are held back (`_held_scope`)."""
+    """Up to `limit` of the pending proposals a model may be asked about, the newest
+    first and, of those created in one second, the last written first: the rows of the
+    namespace and of its derived shadow that the read's label scope admits, each copy of
+    an id a row (`_OPINION_ROWS`). Each with its `id`, `memory_key`, live `version`, the
+    stored `content_sha256` as text and the `namespace` it is stored under. With `ids`,
+    only those among the ids named, every copy of each. No value is read. The request's
+    store figures are held back (`_held_scope`)."""
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     sql = _OPINION_ROWS_SQL
     if ids is not None:
@@ -1110,6 +1117,7 @@ async def opinion_rows(
             "memory_key": str(r["memory_key"]),
             "version": int(r["version"]),
             "content_sha256": hash_text(r["content_sha256"]),
+            "namespace": str(r["namespace"]),
         }
         for r in rows
     ]
@@ -1122,11 +1130,12 @@ async def opinion_texts(
     *,
     chars: int,
     ch: _CHClient | None = None,
-) -> dict[str, str]:
-    """The first `chars` characters of the value of each of `rows`, by id. `rows` name a
-    version each (`id`, `version`), as `opinion_rows` lists them; a version the table no
-    longer holds, or one no model may be sent, has no entry. The request's store figures
-    are held back (`_held_scope`) before an empty list too."""
+) -> dict[tuple[str, int], str]:
+    """The first `chars` characters of the value of each of `rows`, by its id and
+    version. `rows` name a version each (`id`, `version`), as `opinion_rows` lists them,
+    so each copy of an id is answered its own text; a version the table no longer holds,
+    or one no model may be sent, has no entry. The request's store figures are held back
+    (`_held_scope`) before an empty list too."""
     scope = await _held_scope(org, namespace)
     pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
     if not pairs:
@@ -1134,4 +1143,4 @@ async def opinion_texts(
     params: dict[str, Any] = {"org": org, "pairs": pairs, "chars": int(chars), "lim": len(pairs)}
     sql = label_scope.fill(_OPINION_TEXTS_SQL, scope, params, table="loom.memory")
     found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
-    return {str(r["id"]): str(r["text"]) for r in found}
+    return {(str(r["id"]), int(r["version"])): str(r["text"]) for r in found}

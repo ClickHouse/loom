@@ -41,7 +41,6 @@ from server.core.errors import (
     GrantBusyError,
     HoldsUnreadableError,
     LegalHoldError,
-    LoomServerError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -84,7 +83,6 @@ from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     MAX_TARGETS,
     TARGET_KINDS,
-    AuditCounts,
     HeldSet,
     Hold,
     HoldsUnreadable,
@@ -162,7 +160,7 @@ class _Recorded:
     sent the op: the row is the record of what a placement covered (`documents`) and of
     what a change let run (the deferred records, `documents`, and the erasures whose
     waiting documents it lets finish, `erasures`). Each reader is served the counts
-    `audit_counts_shown` allows."""
+    `served_counts.audit_counts_shown` allows."""
 
     documents: int
     erasures: int = 0
@@ -2233,43 +2231,6 @@ def release_audit_subject(input: KnowledgeLegalHoldReleaseInput, response: Any) 
         "would_run": _would_run_counts(),
         "dry_run": input.dry_run,
     }
-
-
-async def audit_counts_shown(
-    org: str, namespaces: Iterable[str], *, op: str
-) -> dict[str, AuditCounts]:
-    """Which counts of a hold op's audit row filed under each of `namespaces` the caller
-    is served (`failure_reason.caller_audit_subject`); a namespace left out is served
-    none. A row records its counts whole (`_Recorded`), so they go where a hold's own
-    answer would go whole: the counts over the namespace's documents to a caller whose
-    label scope keeps every row of the namespace and of its shadow
-    (`label_scope.keeps_every_row`), and the erasures count, which also counts the
-    shadow's waiting documents, to such a caller only in an org that may hold no
-    labelled row (`label_scope.may_hold_labelled_rows`): a label state cannot vouch for a
-    shadow document under a set it has not loaded or no longer stores, and the row names
-    no document to judge again. A request with no caller (auth off, a host command) has
-    no reader to hide a row from and is served every count. Decided from the label state
-    alone, never from a row; a label state that cannot be read serves no count and marks
-    the request."""
-    names = sorted(set(namespaces))
-    if not names:
-        return {}
-    if auth_context.current_auth() is None:
-        return dict.fromkeys(names, AuditCounts(documents=True, erasures=True))
-    try:
-        scope = await label_scope.scope(org, names)
-        labelled = await label_scope.may_hold_labelled_rows(org)
-    except LoomServerError as e:
-        note_answered_unverified()
-        log.warning(
-            "%s: the label scope of a legal hold's audit rows could not be read (%s); their"
-            " counts are withheld",
-            op,
-            type(e).__name__,
-        )
-        return {}
-    shown = AuditCounts(documents=True, erasures=not labelled)
-    return {n: shown for n in names if label_scope.keeps_every_row(scope, n)}
 
 
 # ============================================================

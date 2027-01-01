@@ -5,11 +5,13 @@ create no org row and send no org statement.
 
 An org's set under a model lives on the cell's ClickHouse (`loom.content_org_lists`), and
 each chunk's code row under its org list on its shard (`vector_codes_org`). A check of the
-org (`check`), under the org's lease and started by a writer's training check, does one
-step of what is due for each model its namespaces serve:
+org (`check`), under the org's lease and started by a writer's training check, deletes the
+set of a model no namespace serves any more, generation by generation, in step 1's order,
+then does one step of what is due for each model its namespaces serve:
 
 1. a generation neither complete nor being built, what a stopped training or an older
-   complete one left, is deleted;
+   complete one left, is deleted: its own and `COMPLETE` rows first, then its rows on every
+   shard of the org, then the rest;
 2. a generation being built re-lists each namespace serving the model on each of its shards
    (`relist`), records those serving it once none is left to re-list (`SWEPT`), and is
    complete once the masking pass covered each of those still serving it (each serving one,
@@ -271,15 +273,18 @@ async def check(org: str, org_id: int, *, held: Callable[[], bool] = lambda: Tru
     await _count(org, org_id, entries, state.counts)
     present = await store.present(org_id)
     models = sorted({e.models[0] for e in entries if e.models})
+    shards = {s for e in entries for s in e.shard_ids()}
     for model in sorted({m for (m, _) in present} - set(models)):
-        # No namespace serves the model any more: its set goes. A drop runs whole once it
-        # starts: one stopped between the cell and the shards leaves rows no check finds.
+        # No namespace serves the model any more: its set goes generation by generation, in
+        # step 1's order.
         stop()
-        await _drop_model(org, org_id, model, entries)
+        left = sorted(n for (m, n) in present if m == model)
+        await _drop_left(org, org_id, model, left, (), state, shards)
     for model in models:
         stop()
         left = sorted(n for (m, n) in present if m == model)
-        await _check_model(org, org_id, model, _slices(entries, model), state, left, stop)
+        slices = _slices(entries, model)
+        await _check_model(org, org_id, model, slices, shards, state, left, stop)
     _STATES.pop(org_id)
 
 
@@ -304,32 +309,26 @@ async def _count(
     )
 
 
-async def _drop_model(org: str, org_id: int, model: str, entries: Sequence[Entry]) -> None:
-    """Delete the org's set under `model` and its rows on every shard of the org."""
-    await store.drop_model(org, org_id, model)
-    await asyncio.sleep(_wait_s())
-    for shard in sorted({s for e in entries for s in e.shard_ids()}):
-        client = await content_directory.writer_client(shard)
-        await store.drop_other(client, org_id, model, ())
-
-
 async def _check_model(
     org: str,
     org_id: int,
     model: str,
     slices: Mapping[int, list[Entry]],
+    shards: Collection[int],
     state: OrgState,
     present: Sequence[int],
     stop: Callable[[], None],
 ) -> None:
     """One step for `model` (the module docstring); `present` are its generations with a
-    row on the cell, their own row or not."""
+    row on the cell, their own row or not. A generation is deleted on every shard of the
+    org (`shards`), not only those serving the model now: a deletion cut short may have left
+    rows on a shard whose namespaces have moved to another model since."""
     found = state.of(model)
     done, built = vector_lists.newest_complete(found, model), vector_lists.training(found, model)
     keep = {g.generation for g in (done, built) if g is not None}
     left = [n for n in present if n not in keep]
     if left:
-        await _drop_left(org, org_id, model, left, keep, state, slices)
+        await _drop_left(org, org_id, model, left, keep, state, shards)
         return
     if built is not None:
         await _advance(org, org_id, model, built, slices, stop)
@@ -364,17 +363,18 @@ async def _drop_left(
     left: Sequence[int],
     keep: Collection[int],
     state: OrgState,
-    slices: Mapping[int, list[Entry]],
+    shards: Collection[int],
 ) -> None:
-    """Delete generations no writer codes into and no search reads. Their own and complete
-    rows go first and the rest last, once every reader has read the state again and every
-    send that coded into them has landed; a deletion cut short between them leaves rows
-    with no generation row, which the next check finds (`store.present`)."""
+    """Delete generations no writer codes into and no search reads, with their rows on
+    `shards`. Their own and complete rows go first and the rest last, once every reader has
+    read the state again and every send that coded into them has landed; a deletion cut
+    short between them leaves rows with no generation row, which the next check finds
+    (`store.present`)."""
     for n in left:
         if (model, n) in state.generations:
             await store.drop_levels(org, org_id, model, n, [GENERATION, COMPLETE])
     await asyncio.sleep(_wait_s())
-    for shard in sorted(slices):
+    for shard in sorted(shards):
         client = await content_directory.writer_client(shard)
         await store.drop_other(client, org_id, model, keep)
     for n in left:

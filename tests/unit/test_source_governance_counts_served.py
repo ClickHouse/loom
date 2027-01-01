@@ -51,7 +51,7 @@ from server.knowledge.domain.source_controls import Change, decode_change
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_controls as controls_store
-from server.observability import degradations
+from server.observability import audit, degradations
 from server.workers import pass_context
 from tests.unit import test_source_set_retention as retention
 from tests.unit import test_source_set_rules as rules
@@ -273,6 +273,33 @@ def test_a_turn_mapped_source_with_no_governance_withholds_its_turn_times_alone(
     answer = seen[0]["inspect"]
     assert answer["time_precision_counts"] == {} and answer["counts_withheld"] is True
     assert seen[0]["reads"] == ["precisions"]
+
+
+def test_list_and_inspect_hash_no_removal_entry(
+    fake: _Store, governed: _Governed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when list or inspect computes a keyed hash for a caller whose namespace lists
+    a lapsed removal entry. Only a source op's audit row names those entries
+    (`served_counts.labels`), and a read writes none, so hashing up to a thousand of them
+    on each read is CPU spent for nothing."""
+    _install(monkeypatch, partial=True)
+    caller = types.SimpleNamespace(org=ORG, subject="")
+    monkeypatch.setattr(
+        served_counts, "auth_context", types.SimpleNamespace(current_auth=lambda: caller)
+    )
+    keyed: list[bytes] = []
+    real = audit.keyed
+
+    def counting(label: bytes, value: str) -> str:
+        keyed.append(label)
+        return real(label, value)
+
+    monkeypatch.setattr(audit, "keyed", counting)
+    src = _recording(fake, monkeypatch)
+    _counted_world(fake, governed, src, hidden=True)
+    got = _read(fake, governed, [])
+    assert got["list"]["counts_withheld"] is True  # the entry was in the decision
+    assert keyed == []
 
 
 @pytest.mark.parametrize("partial", [True, False])

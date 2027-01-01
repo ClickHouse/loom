@@ -47,7 +47,13 @@ from server.tasks.domain.reliance import (
 )
 from server.tasks.store import runs as runs_store
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
-from tests.unit.test_run_ledger import T0, _FakeCH, _run_row
+from tests.unit.test_run_ledger import (
+    T0,
+    _FakeCH,
+    _none_hidden,
+    _run_row,
+    _shadow_holds_no_label_set,  # noqa: F401 — autouse: the shadow's live sets, none
+)
 from tests.unit.test_run_reads_statement_sql import (
     SESSION_RUN,
     _opened,
@@ -958,9 +964,12 @@ async def test_a_reliance_read_through_another_party_masks_its_passages(
 
 
 @pytest.fixture
-def env():
+def env(monkeypatch: pytest.MonkeyPatch):
+    from server.memory import store as memory_repo
     from server.tasks.app import run as h
 
+    # The report's keys take run.get's judgment: the caller reads every row at each.
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
     fake = _FakeCH()
     with patch.object(h, "get_client", return_value=fake):
         yield fake, h
@@ -1666,13 +1675,19 @@ def _reporting_run(opened: datetime, keys: list[str], versions: list[int]) -> st
 
 
 @needs_clickhouse
-def test_the_pairs_of_a_reported_version_are_kept_through_the_cut(tmp_path: Path) -> None:
+def test_the_pairs_of_a_reported_version_are_kept_through_the_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A run served one key at more versions than an answer lists, whose report names
     the oldest, was served what it reports. A cut by version alone drops that pair, and
     the answer says the run was not served it. A report that names no version keeps no
     pair, and another namespace's item of a reported key is not reported: each lists its
     highest versions."""
+    from server.memory import store as memory_repo
     from server.tasks.app import run as h
+
+    # The report's keys take run.get's judgment: the caller reads every row at each.
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
 
     opened = _opened()
     past_the_cap = range(runs_store.RECEIPT_PAIRS + 1)

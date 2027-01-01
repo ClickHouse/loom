@@ -4,11 +4,12 @@ of team deployments into a central one, with the same data read back after each.
 1. The base build (default: the newest release tag) serves an empty ClickHouse of the
    release its chart pins, and `deployment_scenario.py seed` writes one of each kind of
    state through it, a volume of users, memories and documents, and an indexed repository.
-2. A move refuses the deployment until it runs this version. The strict dry run names the
-   table rebuild the code index needs and `scripts.ops.table_rebuild` moves it. On
-   ClickHouse alone the 1.4 upgrade migrates and imports stored credentials before
-   boot. The scenario reads every item back, writes once more and runs a report.
-   The moves' targets run LOOM_CLICKHOUSE_IMAGE.
+2. A move refuses the deployment until it runs this version, when this build carries a
+   migration the base lacks. The strict dry run names the table rebuild such a migration
+   declares for a table that holds rows, and `scripts.ops.table_rebuild` moves the table;
+   with no rebuild due it passes at once. On ClickHouse alone the 1.4 upgrade migrates
+   and imports stored credentials before boot. The scenario reads every item back,
+   writes once more and runs a report. The moves' targets run LOOM_CLICKHOUSE_IMAGE.
 3. With `--bulk N`, N agent events go straight into ClickHouse, spread over months, so
    each move copies many partitions, and up to 3000 memories through `memory.bulk_set`.
 4. `loom deployment move --to-clickhouse` onto a second ClickHouse.
@@ -21,8 +22,9 @@ of team deployments into a central one, with the same data read back after each.
 8. Two team deployments on ClickHouse are absorbed into a central one that serves an org
    of its own (`loom instance absorb`): one by a pass while it serves and a last one once
    it stopped; the other, whose first org the base build seeds, is refused until it is
-   upgraded in place, takes a second org from this build, and is stopped for each of its
-   two absorbs, serving the second org in between, which `instance.absorb` then takes.
+   upgraded in place (as a move is in step 2, when this build carries a migration the
+   base lacks), takes a second org from this build, and is stopped for each of its two
+   absorbs, serving the second org in between, which `instance.absorb` then takes.
    A third is merged in under another org name (`loom instance merge`). Both absorbed
    sources refuse to boot; the first, released, serves again and refuses its org, which
    its own directory holds suspended.
@@ -59,6 +61,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import httpx
@@ -80,6 +83,7 @@ from scripts.gates.testsupport.fault_gate.object_store import (  # noqa: E402
     S3_IMAGE,
 )
 from server.core.moved_away import lite_release  # noqa: E402
+from server.identity.domain.deployment_versions import Standing  # noqa: E402
 
 JWT_SECRET = "deployment-moves-gate-secret-" + "0" * 32
 ORG = "acme"
@@ -625,26 +629,101 @@ def verify_code(url: str, token: str, code: dict[str, Any]) -> None:
     print(f"✓ code: {n} files of {org}/{CODE_NS} listed, their symbols resolve")
 
 
+# What a move and an absorb answer for a deployment whose stores lack a migration this
+# build carries (`server.identity.domain.deployment_versions`).
+UPGRADE_FIRST = "upgrade the deployment in place first"
+SOURCE_OLDER = "the source is on an older Loom version than this deployment"
+
+
+class _Ledger:
+    """`ch_sql` on a deployment's ClickHouse as the client `server.cli.deployment_version`
+    reads the migration ledger through."""
+
+    def __init__(self, ch_port: int) -> None:
+        self.ch_port = ch_port
+
+    def query(self, sql: str) -> Any:
+        return SimpleNamespace(result_rows=[(n,) for n in ch_sql(self.ch_port, sql).splitlines()])
+
+
+def standings(d: Deployment) -> list[Standing]:
+    """`d`'s stores against this build's migrations, read as a move and an absorb read them
+    (`server.cli.deployment_version.standings`): its ClickHouse's ledger and, under the
+    Postgres authority, its Postgres's. A baseline that covers what a store applied is
+    not pending there."""
+    from server.cli import deployment_version
+
+    port = int(d.env["LOOM_CH_PORT"])
+    return deployment_version.standings(_Ledger(port), "loom", d.env.get("LOOM_PG_DSN", ""))
+
+
+def pending_files(d: Deployment) -> list[Path]:
+    """The ClickHouse migration files `d`'s store has yet to apply, in the order they run."""
+    from server.cli import deployment_version
+    from server.core.paths import MIGRATIONS_DIR
+    from server.core.schema.journal import sorted_migrations
+
+    ledger = deployment_version.clickhouse_ledger(_Ledger(int(d.env["LOOM_CH_PORT"])), "loom")
+    due = set(deployment_version.clickhouse_standing(ledger).pending)
+    return [f for f in sorted_migrations(MIGRATIONS_DIR.glob("*.sql")) if f.name in due]
+
+
+def refused_behind(d: Deployment, base: str, run: Callable[[], Any], says: str, what: str) -> None:
+    """`refused`, when `d`'s stores, which `base` migrated, lack a migration this build
+    carries (`standings`). Otherwise nothing refuses them."""
+    if any(not s.current for s in standings(d)):
+        refused(run, says, what)
+        return
+    stores = "ClickHouse or Postgres" if d.env.get("LOOM_PG_DSN") else "ClickHouse"
+    print(f"· {what}: no refusal expected, {base} lacks no {stores} migration of this build")
+
+
+def rows_in(ch_port: int, table: str) -> int:
+    """The rows of `loom.<table>` on the ClickHouse at `ch_port`, 0 when it has no such table."""
+    if ch_sql(ch_port, f"EXISTS TABLE loom.{table}") != "1":
+        return 0
+    return int(ch_sql(ch_port, f"SELECT count() FROM loom.{table}"))
+
+
+def rebuilds_due(d: Deployment) -> list[str]:
+    """The tables a ClickHouse migration `d`'s store has yet to apply declares with `-- loom:
+    rebuild-if-empty` that hold rows there, in the order the files run. The runner refuses
+    such a file until `scripts.ops.table_rebuild` has moved the table onto its key, and
+    rebuilds an empty or absent table itself."""
+    from server.core.schema.table_rebuild import declared_tables
+
+    files = pending_files(d)
+    declared = dict.fromkeys(t for f in files for t in declared_tables(f.read_text()))
+    return [t for t in declared if rows_in(int(d.env["LOOM_CH_PORT"]), t)]
+
+
 def upgrade_in_place(d: Deployment, base: str) -> None:
     """This build on stores the base release served, as an operator upgrades
-    (docs/operations/upgrades.md#upgrade-procedure, step 2): the strict dry run names the
-    table a migration moves onto another key while it holds rows, the base's code index in
-    `loom.code_chunks`. The 1.4 ClickHouse upgrade imports credentials before boot."""
+    (docs/operations/upgrades.md#upgrade-procedure, step 2): while a migration the base
+    lacks moves a table that holds rows onto another key (`rebuilds_due`), the strict dry
+    run refuses, naming the tool that moves it; once the tool has moved each, or when none
+    is due, the strict dry run passes. The 1.4 ClickHouse upgrade imports credentials
+    before boot."""
     import_secrets = base.startswith("v1.4.") and not d.env.get("LOOM_PG_DSN")
     if import_secrets:
         d.loom("secrets", "reseal", "--from-1-4", "--dry-run")
-    refused(
-        lambda: d.loom("migrate", "--dry-run", "--strict"),
-        "python -P -m scripts.ops.table_rebuild --table <t> --dry-run",
-        f"the strict dry run on {d.name}'s stores",
-    )
-    tool = ("--table", "code_chunks")
-    at = {"LOOM_REBUILD_DIR": str(d.work)}  # the tool's records, out of the checkout
-    d.loom(*tool, "--dry-run", extra=at, module="scripts.ops.table_rebuild")
-    d.loom(*tool, "--yes", extra=at, module="scripts.ops.table_rebuild")
-    print(f"✓ {d.name}: loom.code_chunks moved onto its key")
+    strict = ("migrate", "--dry-run", "--strict")
+    if tables := rebuilds_due(d):
+        refused(
+            lambda: d.loom(*strict),
+            "python -P -m scripts.ops.table_rebuild --table <t> --dry-run",
+            f"the strict dry run on {d.name}'s stores",
+        )
+        at = {"LOOM_REBUILD_DIR": str(d.work)}  # the tool's records, out of the checkout
+        for table in tables:
+            d.loom("--table", table, "--dry-run", extra=at, module="scripts.ops.table_rebuild")
+            d.loom("--table", table, "--yes", extra=at, module="scripts.ops.table_rebuild")
+            print(f"✓ {d.name}: loom.{table} moved onto its key")
+    else:
+        print(f"· {d.name}: no migration {base} lacks rebuilds a table that holds rows")
+    d.loom(*strict)
+    print(f"✓ the strict dry run on {d.name}'s stores passes")
     if import_secrets:
-        d.loom("migrate", "--dry-run", "--strict")
         d.loom("migrate")
         d.loom("secrets", "reseal", "--from-1-4")
         d.loom("secrets", "reseal", "--check-open")
@@ -786,9 +865,11 @@ def upgrade(stores: Stores, work: Path, base: str) -> tuple[Deployment, int, Pat
         a.stop()
     # A deployment changes its type only at this version: an upgrade comes first.
     nowhere = f"http://loom@127.0.0.1:{_free_port()}/loom"
-    refused(
+    refused_behind(
+        a,
+        base,
         lambda: a.loom("deployment", "move", "--to-clickhouse", nowhere),
-        "upgrade the deployment in place first",
+        UPGRADE_FIRST,
         f"a move of a deployment still on {base}",
     )
     upgrade_in_place(a, base)
@@ -1008,7 +1089,8 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
     """Two team deployments absorbed into a central one that serves an org of its own:
     one by a pass while it serves and a last one once it stopped, the other, which holds
     two orgs, one org at a time, serving its other org in between. On a release base,
-    the second team must upgrade before it can be absorbed. A third merges by its
+    the second team upgrades in place before it is absorbed, and is refused until then
+    when this build carries a migration the release lacks. A third merges by its
     address under another name. Every deployment keeps its originals in a bucket of its
     own or under a prefix of its own in the central one's: the absorbed ones are copied
     into the central deployment's, so they read back once the teams' objects are gone.
@@ -1085,9 +1167,11 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
             ]
             if on_base:
                 d.stop()
-                refused(
+                refused_behind(
+                    d,
+                    base,
                     functools.partial(central.loom, *absorb, extra=pw),
-                    "the source is on an older Loom version than this deployment",
+                    SOURCE_OLDER,
                     f"an absorb of a deployment on {base}",
                 )
                 upgrade_in_place(d, base)
@@ -1199,10 +1283,11 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
 
 def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     """A team deployment on ClickHouse and Postgres, started on the base release, absorbed
-    into a central one of that shape: refused until it is upgraded in place, then a pass
-    while it serves and, once its queues to its ClickHouse drained and it stopped, the last
-    one. Its originals, in a bucket of its own, are copied into the central deployment's.
-    The central deployment serves the org at once, unrestarted, code index included."""
+    into a central one of that shape: refused until it is upgraded in place when this build
+    carries a ClickHouse or Postgres migration the base lacks, then a pass while it serves
+    and, once its queues to its ClickHouse drained and it stopped, the last one. Its
+    originals, in a bucket of its own, are copied into the central deployment's. The
+    central deployment serves the org at once, unrestarted, code index included."""
     stage(f"A team on ClickHouse and Postgres, from {base}, into a central one of that shape")
     s3 = stores.s3()
     central_ch = stores.clickhouse("central-pg")
@@ -1236,9 +1321,10 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     token = mint(secret, org="umbrella")
     seed(team.url, lambda: mint(secret, org="umbrella"), "--org", "umbrella", "--tag", "u", out=exp)
     code = seed_code(team, "umbrella", work, tree)
-    # Parked by the base release in ClickHouse: this build's first boot heads it in
-    # Postgres, its bytes a ClickHouse row the absorb's ClickHouse passes copy.
-    _park(team.url, token, IN_CLICKHOUSE)
+    # Parked by the base release: a ClickHouse row from a release that kept offloads there
+    # alone, which this build's first boot heads in Postgres and the absorb's ClickHouse
+    # passes copy, or from one that heads them in Postgres, an object in the team's bucket.
+    _park(team.url, token, BY_BASE)
     team.stop()
     sli_history_seed(ch, "umbrella")
     # By the central deployment's servers (`instance.absorb`), as the dashboard runs it; the
@@ -1249,9 +1335,11 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
         "from_postgres": team_pg,
         "source_secret": sealing_root(secret),
     }
-    refused(
+    refused_behind(
+        team,
+        base,
         lambda: _absorb_api(central, body),
-        "the source is on an older Loom version than this deployment",
+        SOURCE_OLDER,
         f"an absorb of a deployment on {base}",
     )
     no_pg = {k: v for k, v in body.items() if k != "from_postgres"}
@@ -1267,9 +1355,11 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     verify_code(team.url, token, code)
     # The absorb into ClickHouse and Postgres carries a derived shadow.
     derive(team.url, mint(secret, org="umbrella"), exp)
-    # Parked by this build as an object in the team's bucket, beside its originals.
-    _park(team.url, token, AS_OBJECT)
-    if not objects_under(s3, "team-umbrella", OFFLOADS_OF_UMBRELLA):
+    # Parked by this build as an object in the team's bucket, beside its originals: one
+    # more object there, whatever the base parked.
+    held = len(objects_under(s3, "team-umbrella", OFFLOADS_OF_UMBRELLA))
+    _park(team.url, token, BY_THIS)
+    if len(objects_under(s3, "team-umbrella", OFFLOADS_OF_UMBRELLA)) != held + 1:
         raise GateFailed("the team parked its context offload somewhere other than its bucket")
     started = time.monotonic()
     _absorb_api(central, body, live=True, apply=True)
@@ -1296,7 +1386,7 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     removed += drop_objects(s3, "team-umbrella", OFFLOADS_OF_UMBRELLA)
     print(f"dropped {removed} objects of umbrella's deployment")
     try:
-        for key in (IN_CLICKHOUSE, AS_OBJECT):
+        for key in (BY_BASE, BY_THIS):
             got = _call(
                 central.url,
                 mint(CENTRAL_SECRET, org="umbrella"),
@@ -1322,7 +1412,7 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
 
 # The context offloads of the consolidate-pg stage, and where the team's objects of them sit.
 PARKED = {"org": "umbrella", "namespace": "team", "agent": "agent-u"}
-IN_CLICKHOUSE, AS_OBJECT = "parked-in-clickhouse", "parked-as-object"
+BY_BASE, BY_THIS = "parked-by-the-base", "parked-by-this-build"
 OFFLOADS_OF_UMBRELLA = "loom/originals-offloads/umbrella/"
 
 

@@ -2064,6 +2064,9 @@ _UNNOTED_CALLERS = {
     ("server/auth/namespace_labels.py", "reach"): (
         "the reach `declassifies` asks for `/v1/whoami`, a route that is no op and stores no answer"
     ),
+    ("server/auth/routes.py", "whoami"): (
+        "reports the token's org reach on a route that stores no answer"
+    ),
     ("server/auth/sharing.py", "holds_own_grant"): (
         "answers `/v1/whoami`, a route that is no op and stores no answer"
     ),

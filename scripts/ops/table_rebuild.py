@@ -142,10 +142,12 @@ delete or update is one statement to these checks and to the swap's, on
 both tables or sent to one of them more than once: a refusal or a stop
 counts it as one and its `next:` line names it once for a table, as the
 last listed of its mutations reads, and it is done once each of its
-mutations is. A later erasure of the same rows is another statement, and
-so is an update sent again that sets another time; a delete outside a
-saga, as an org deletion's, carries a tag of its own on each table and is
-named to run on the other. It reads every one on
+mutations is. The checks read a statement as listed, less the hex after the
+saga in its tag and nothing else: a value it binds counts as written, so a
+delete or update of the saga that binds another value is another statement, and
+so are a later erasure of the same rows and an update sent again that sets
+another time; a delete outside a saga, as an org deletion's, carries a tag of
+its own on each table and is named to run on the other. It reads every one on
 the new layout, and on the old table those since the new layout's metadata
 time: its creation, from which step 5 stops the swap for a mutation the twin
 did not see, or a later `ALTER` of it, which leaves a delete on the old table
@@ -336,9 +338,11 @@ def newer_sql(live: str, copy: str, key: list[str], version: str, count: bool = 
 
 _LIGHTWEIGHT_DELETE = "UPDATE _row_exists = 0 WHERE "
 # The tag an erasure step adds to its WHERE to find its own mutation again
-# (`server/erasure/store/mutations.py`): `erasure:<saga>:<hex>`, where the hex after the
-# saga can differ on each table and at each send, or `erasure:<uuid>` outside a saga.
-_ERASURE_DIGEST = re.compile(r"'erasure:([^':]+):[0-9a-f]+'")
+# (`server/erasure/store/mutations.py`), as `system.mutations` lists it: the pair
+# `('erasure:<saga>:<hex>' = 'erasure:<saga>:<hex>')`, where the hex after the saga can
+# differ on each table and at each send. Outside a saga the tag is `erasure:<uuid>`, which
+# this does not read. A value a statement binds is a literal of its own, never this pair.
+_ERASURE_TAG = re.compile(r"\('(erasure:[^':]+):([0-9a-f]+)' = '\1:\2'\)")
 _KEEP = re.compile(r"\bfinished_mutations_to_keep\s*=\s*(\d+)")
 # What a next step that names a delete says of running it again.
 _AGAIN = (
@@ -421,8 +425,9 @@ def mutation_key(body: str) -> str:
     """`body` as the two tables are compared by: an erasure saga's tag without the hex
     after the saga, which can differ on each table and at each send, so one saga's delete
     on both reads as one, and a later erasure of the same rows, under its own saga, as
-    another. Pure."""
-    return _ERASURE_DIGEST.sub(r"'erasure:\1'", body)
+    another. Only the tag's pair is read without its hex: every value the statement binds
+    stays as listed. Pure."""
+    return _ERASURE_TAG.sub(r"('\1' = '\1')", body)
 
 
 def copy_back(

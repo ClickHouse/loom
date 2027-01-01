@@ -217,8 +217,10 @@ async def test_the_erasure_of_a_label_namespace_deletes_the_checks_of_a_document
             org, NS, OWNER, "the ticket", title="t", reach_removed=(entry,)
         )
         await _mirrored_copy.document(org, NS, KEPT, "the plan", title="p")
-        taken, held = await label_reach._erase(
-            org, uuid.uuid4().hex, NS, Reached((), (entry,)), None, reference=""
+        reach = Reached((), (entry,))
+        rows = await label_reach._erase_rows(org, NS, reach, None, taken_rows=0)
+        taken, held = await label_reach._erase_documents_of(
+            org, uuid.uuid4().hex, NS, reach, None, ""
         )
-    assert (taken, held) == (1, {})
+    assert (rows + taken, held) == (1, {})
     assert set(_checks(ch_client, org)) == {"issue://example/app/2", "issue://example/app/3"}

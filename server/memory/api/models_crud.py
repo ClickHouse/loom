@@ -26,6 +26,7 @@ from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass, copied_class
 from server.core.label_scope import ItemRef
 from server.core.naming import SENTINEL, present
+from server.core.numbers import WireFloat
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import NoteKind, NoteReason
 from server.knowledge.api.models_citations import Citation
@@ -774,7 +775,7 @@ class MemorySetInput(
     # row's; [] clears.
     files: FileRefs | None = None
     # The writer's own confidence in the fact, 0..1 (1.0 = certain).
-    confidence: float = 1.0
+    confidence: WireFloat = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and
     # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`,

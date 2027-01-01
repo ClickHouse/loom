@@ -684,13 +684,15 @@ person who sent it reads it as removed.
 
 A namespace source's `document` rule is judged under the caller's label scope, its store
 figures held back first (`request_work.scope_and_withhold`): a copy whose newest row
-carries a removal entry the caller does not hold is no document of the namespace, so its
-rule is refused as `unknown_document`, as one on an address that holds nothing, before
-any copy is read, counted, sampled or deleted (`sources.document_addresses_in` with
-`scope`, through `documents.label_hidden`). A form of a Drive or Slack link that names
-such a copy is passed over for the next form, as a form with no copy is. The same holds
-when a stored rule is sent again to finish its removal: the governance pass, which reads
-every copy, still sweeps it ([labels](labels.md#reading-a-shadow)).
+carries a removal entry the caller does not hold is no document of the namespace, and
+neither is the tombstone a labelled write left when it moved the copy into the derived
+shadow under a set the caller does not read. Its rule is refused as `unknown_document`,
+as one on an address that holds nothing, before any copy is read, counted, sampled or
+deleted (`sources.document_addresses_in` with `scope`, through `documents.label_hidden`
+with `deleted_heads`). A form of a Drive or Slack link that names such a copy is passed
+over for the next form, as a form with no copy is. The same holds when a stored rule is
+sent again to finish its removal: the governance pass, which reads every copy, still
+sweeps it ([labels](labels.md#reading-a-shadow)).
 
 From the moment a rule is saved the sync never fetches what it matches, and never writes
 what a length rule matches:
@@ -1944,12 +1946,13 @@ same second. After the lease it removes copies
 through `document_removals.privacy_remove` for up to the request's bound and answers
 what is left, then emails the source's admins (a mirrored source's count withheld, and
 every count in an org that may hold labelled rows). It answers the counts null with
-`documents_withheld: true` to a caller whose labels may hide a copy of the namespace,
-and its audit row records them only in an org that may hold no labelled row
-([labels](labels.md#counts-over-every-document)). The
-sync worker's retirement of the removed source and the retirement queue's entry read the
-change first: with it, they remove the rest the same way, page by page, skip what is
-already deferred under the change, and clear the request once only held copies are left;
+`documents_withheld: true` to a caller whose labels may hide a copy of the namespace.
+Its audit row records them whole, whoever the caller, and each reader of the audit is
+served them only where its labels hide no copy they count
+([labels](labels.md#counts-over-every-document)). The sync worker's retirement of the
+removed source and the retirement queue's entry read the change first: with it, they
+remove the rest the same way, page by page, skip what is already deferred under the
+change, and clear the request once only held copies are left;
 a held copy waits under cause `source_removed`, and the `("*", "source_removed")`
 evaluator removes it at the release. Once the live copies are gone, each removal also
 records the source's copies deleted restorably inside the restore window (by a removal

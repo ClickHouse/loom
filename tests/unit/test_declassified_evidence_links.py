@@ -751,7 +751,7 @@ async def test_a_person_erasure_still_finds_the_turns_of_retired_links(
     _writer(monkeypatch, ch, [])
     await declassify_places.place("o", NS, _selected(), _label(), lambda: None)
     found = await apart_turns.linked("o", [((SHADOW, "a", "alice", "-", "fact"), 10**18)], ch=ch)
-    assert found[SHADOW].evidence_ids == _ALL_LINKS
+    assert sorted({eid for _session, eid in found[SHADOW].turns}) == _ALL_LINKS
 
 
 async def test_links_that_cannot_be_retired_leave_the_row_unwritten(
