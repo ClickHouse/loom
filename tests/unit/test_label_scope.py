@@ -508,7 +508,7 @@ def test_a_key_is_judged_by_its_live_rows_else_its_newest_deleted_one(
 async def test_without_a_loader_a_scope_is_the_plain_filter() -> None:
     """Fails when a process with no loader (the CLI, a unit test) reads anything but the
     plain namespace filter, or the readiness check passes without one."""
-    assert not label_scope.installed()
+    assert not label_scope.scoped()
     assert not label_scope.readiness_check().ok
     params: dict[str, Any] = {}
     sql = await label_scope.where(params, org="acme", targets=["b", "a", "a"])

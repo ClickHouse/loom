@@ -430,7 +430,8 @@ async def test_a_graphs_loaded_bytes_are_the_cache_growth_and_it_stays_cached(
         "ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 16"
     )
     try:
-        # This one insert builds the full graph on the runner as it writes the rows.
+        # This one insert writes the rows as one part and builds its full graph on the
+        # runner. No merge follows: a merge of that part would build the graph again.
         with monkeypatch.context() as build:
             build.setattr(settings, "ch_timeout_write_s", 600)
             await ch.execute(
@@ -441,7 +442,6 @@ async def test_a_graphs_loaded_bytes_are_the_cache_growth_and_it_stays_cached(
                     "min_insert_block_size_rows": 10_000_000,
                 },
             )
-        await ch.execute(f"OPTIMIZE TABLE {table} FINAL")
         parts = await ch.query_all(
             "SELECT rows FROM system.parts WHERE database = 'default' "
             "AND table = {t:String} AND active",

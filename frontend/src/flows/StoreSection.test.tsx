@@ -403,6 +403,17 @@ describe("store words", () => {
     expect(storeCheckRowLine(null, false)).toBeNull();
   });
 
+  it("says a done check finished with no count or date where they are withheld", () => {
+    const withheld = { checked: null, total: null, missing_at_store: null, usable_until: null };
+    expect(storeCheckRowLine(check("done", withheld), false)).toEqual({
+      text: "Zoom check finished.",
+      action: "review",
+    });
+    expect(storeCheckRowLine(check("done", { usable_until: null }), false)?.text).toBe(
+      "Zoom check finished: Zoom no longer has 412 of 1,030 transcripts.",
+    );
+  });
+
   it("draws no row line for a source that deletes what Zoom deleted already", () => {
     for (const state of ["running", "done", "failed", "stale"] as const)
       expect(storeCheckRowLine(check(state, { error: "Zoom refused the credential: rotate it." }), true)).toBeNull();

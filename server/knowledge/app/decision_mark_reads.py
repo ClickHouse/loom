@@ -162,9 +162,16 @@ async def page_decisions(
 ) -> DecisionPage:
     """What the reader may know of the decisions `page_marks`' decision parts name and of
     `extra` (a get's Rests on keys), one `decision_targets.reader_view`; beside it, the
-    state of each of `departed` (Rests on keys that left: how, and their successors,
-    whose views follow) over the rows the reader reads (`decision_targets.reader_states`).
-    A failed read is degraded (`decisions_unread`) and served as unread."""
+    state of each of `departed` (Rests on keys that left: how, and their successors) over
+    the rows the reader reads (`decision_targets.reader_states`). The view of a departed
+    key's successor follows unless the key is also in `extra` and its view, read in the
+    same round, is unreadable: a get's Rests on entry serves the successor of a key the
+    reader may read alone, so a decision the reader cannot read puts no successor on the
+    run's record. A departed key not in `extra`, as a write's `not_live` warning its writer
+    was resolved on, reads its successor even when a part names it too. A failed read is
+    degraded (`decisions_unread`) and served as unread."""
+    extra = list(extra)
+    rests_on_keys = set(extra)
     refs = _refs(page_marks, extra)
     gone = list(dict.fromkeys(departed))
     if not refs and not gone:
@@ -176,7 +183,12 @@ async def page_decisions(
                 decision_targets.reader_view(org, refs), decision_targets.reader_states(org, gone)
             ),
         )
-        later = {(ns, s.successor_key) for (ns, _), s in states.items() if s.successor_key}
+        readable = {r for r, v in views.items() if v.readable}
+        later = {
+            (ref[0], s.successor_key)
+            for ref, s in states.items()
+            if s.successor_key and (ref not in rests_on_keys or ref in readable)
+        }
         if later := later - views.keys():
             views |= await decision_targets.reader_view(org, sorted(later))
     except Exception as e:  # noqa: BLE001 — a failed decision read serves its parts unread, never fails the marks read

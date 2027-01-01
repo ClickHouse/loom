@@ -520,6 +520,73 @@ async def test_backlinks_list_a_link_only_beside_the_items_at_both_its_ends(
     assert ch.calls == [] and asked == [{"user_pref"}]
 
 
+@pytest.fixture
+def dependents_reads(monkeypatch: pytest.MonkeyPatch) -> tuple[_RoutedCH, list[str], set[str]]:
+    """A store that answers every part of the whole answer, the key check and the count
+    stubbed: the statements sent, the reads of the two stubs, and the keys not served."""
+    reads: list[str] = []
+    unserved: set[str] = set()
+
+    async def unserved_ends(org: str, namespace: str, keys: Any) -> set[str]:
+        reads.append(f"key check {sorted(keys)}")
+        return unserved & set(keys)
+
+    async def dependents_total(org: str, namespace: str, key: str, *, scope: Any) -> int:
+        reads.append(f"count {key}")
+        return 3
+
+    ch = _RoutedCH(
+        {
+            "memory_key IN {keys:Array(String)}": [{"memory_key": "plan", "classes": ["asserted"]}],
+            "AND to_key = {key:String}": [{"memory_key": "plan", "relation": "supports"}],
+            "loom.memory_versions": [{"version": 1, "status": "active"}],
+            "has(derived_from, {k:String})": [{"session_id": "s3", "d": "2025-09-03"}],
+            "loom.memory_belief_sources": [{"n": 2}],
+            "loom.entity_edge_memories": [{"memory_key": "plan", "shared": ["parish"]}],
+        }
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(cur, "unserved_ends", unserved_ends)
+    monkeypatch.setattr(cur, "dependents_total", dependents_total)
+    return ch, reads, unserved
+
+
+async def test_the_dependents_alone_are_read_with_no_other_part_of_the_answer(
+    dependents_reads: tuple[_RoutedCH, list[str], set[str]],
+) -> None:
+    """Fails when `dependents_only` still reads the whole answer: the versions, digests,
+    links, evidence and related memories a dashboard count never prints, a dozen
+    statements per key where the count needs the key check and its own reads."""
+    ch, reads, _ = dependents_reads
+    inp = MemoryBacklinksInput(
+        org="o", namespace="n", agent="-", memory_key="user_pref", dependents_only=True
+    )
+    out = await cur.handle_memory_backlinks(inp)
+    assert out == MemoryBacklinksOutput(memory_key="user_pref", dependents_total=3)
+    assert ch.calls == []
+    assert sorted(reads) == ["count user_pref", "key check ['user_pref']"]
+
+
+async def test_the_dependents_alone_of_a_key_not_served_are_0_after_the_same_reads(
+    dependents_reads: tuple[_RoutedCH, list[str], set[str]],
+) -> None:
+    """Fails when `dependents_only` stops at the key check for a key whose rows the caller
+    does not read, or counts its dependents: the reads it sends would tell a key held only
+    by hidden rows from a key nothing holds, and the count would tell of it. It answers 0
+    after the same reads as for a key the caller is served."""
+    ch, reads, unserved = dependents_reads
+    inp = MemoryBacklinksInput(
+        org="o", namespace="n", agent="-", memory_key="user_pref", dependents_only=True
+    )
+    await cur.handle_memory_backlinks(inp)
+    served = sorted(reads)
+    reads.clear()
+    unserved.add("user_pref")
+    out = await cur.handle_memory_backlinks(inp)
+    assert out == MemoryBacklinksOutput(memory_key="user_pref")
+    assert sorted(reads) == served and ch.calls == []
+
+
 async def test_backlinks_read_on_past_the_links_they_leave_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

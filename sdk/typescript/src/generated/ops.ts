@@ -11634,6 +11634,7 @@ export interface KnowledgeDeleteOutput {
   marks_open?: MarkRef[];
   deleted: boolean;
   chunks_tombstoned: number;
+  note?: string;
 }
 
 export interface KnowledgeDraftDecideInput {
@@ -16000,13 +16001,13 @@ export interface StoreCheck {
   total?: number | null;
   /** Transcripts Zoom answered it no longer has, while it still shows the meeting; null when withheld. */
   missing_at_store?: number | null;
-  /** When the check started, UTC. */
+  /** When the check started, UTC; null when withheld. */
   started_at?: string | null;
-  /** When it finished, UTC. */
+  /** When it finished, UTC; null when withheld. */
   finished_at?: string | null;
-  /** Until when a done check turns follow_store on, UTC. */
+  /** Until when a done check turns follow_store on, UTC; null when withheld. */
   usable_until?: string | null;
-  /** Why a failed check stopped; '' otherwise. */
+  /** Why a failed check stopped; '' otherwise, and when withheld. */
   error?: string;
 }
 
@@ -16032,7 +16033,7 @@ export interface RuleOut {
   created_by?: string;
   /** When it was added, UTC. */
   created_at?: string | null;
-  /** Stored items the rule deleted; null in a `knowledge.source.set_rules` answer to a caller whose labels may hide a document of the namespace. */
+  /** Stored items the rule deleted; null in an answer to a caller whose labels may hide a document of the namespace. */
   removed?: number | null;
   /** Items it kept out of the store's current listing window; null when removed is. */
   excluded?: number | null;
@@ -16286,17 +16287,17 @@ export interface KnowledgeSourceInspectOutput {
   retention_scope?: string;
   /** The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. */
   effective_retention?: EffectiveRetention | null;
-  /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. */
+  /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass; 0, not counted, where counts_withheld is true. */
   retention_unknown_time?: number;
   /** Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance… */
   retention_pending?: number;
-  /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. */
+  /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only, documents and… */
   pending_changes?: PendingChange[];
   /** True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source… */
   retention_unreadable?: boolean;
   /** Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false for every other kind, whose documents deleted at the store are always… */
   follow_store?: boolean;
-  /** Recording sources, namespace admins only: the Zoom check follow_store is turned on against; absent for everyone else and for another kind. */
+  /** Recording sources, namespace admins only: the Zoom check follow_store is turned on against, its counts and times null where counts_withheld is true; absent for… */
   store_check?: StoreCheck | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
@@ -16322,12 +16323,14 @@ export interface KnowledgeSourceInspectOutput {
   time_precision_counts?: Record<string, number>;
   /** Active exclusion rules by kind; served to every reader. */
   rule_counts?: Record<string, number>;
-  /** Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. */
+  /** Items exclusion rules kept out of the store's current listing window, by rule kind; {}, not counted, where counts_withheld is true. */
   excluded_items?: Record<string, number>;
-  /** The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. */
+  /** The source's active exclusion rules with their values and notes, their removed, excluded and unchecked null where counts_withheld is true; namespace admins… */
   rules?: RuleOut[] | null;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;
+  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's retention, store check, exclusion rules and turn… */
+  counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it… */
   card?: SourceCardSummary | null;
   /** The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its… */
@@ -16464,17 +16467,17 @@ export interface KnowledgeSourceEntry {
   retention_scope?: string;
   /** The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. */
   effective_retention?: EffectiveRetention | null;
-  /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. */
+  /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass; 0, not counted, where counts_withheld is true. */
   retention_unknown_time?: number;
   /** Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance… */
   retention_pending?: number;
-  /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. */
+  /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only, documents and… */
   pending_changes?: PendingChange[];
   /** True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source… */
   retention_unreadable?: boolean;
   /** Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false for every other kind, whose documents deleted at the store are always… */
   follow_store?: boolean;
-  /** Recording sources, namespace admins only: the Zoom check follow_store is turned on against; absent for everyone else and for another kind. */
+  /** Recording sources, namespace admins only: the Zoom check follow_store is turned on against, its counts and times null where counts_withheld is true; absent for… */
   store_check?: StoreCheck | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
@@ -16498,12 +16501,14 @@ export interface KnowledgeSourceEntry {
   missing_scopes?: KnowledgeSourceMissingScope[];
   /** Active exclusion rules by kind; served to every reader. */
   rule_counts?: Record<string, number>;
-  /** Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. */
+  /** Items exclusion rules kept out of the store's current listing window, by rule kind; {}, not counted, where counts_withheld is true. */
   excluded_items?: Record<string, number>;
-  /** The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. */
+  /** The source's active exclusion rules with their values and notes, their removed, excluded and unchecked null where counts_withheld is true; namespace admins… */
   rules?: RuleOut[] | null;
   /** Decisions mined from this source's documents that were retired, deleted for good or kept after their document was removed; null when the counts could not be… */
   cascade?: CascadeCounts | null;
+  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's retention, store check, exclusion rules and turn… */
+  counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin the lint findings on its description; null when it could not be read. */
   card?: SourceCardSummary | null;
   /** The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its… */
@@ -21093,6 +21098,7 @@ export interface MemoryBacklinksInput {
   run_id?: string;
   memory_key: string;
   limit?: number;
+  dependents_only?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
