@@ -1639,11 +1639,10 @@ async def test_a_cut_in_a_retired_close_leaves_no_driver_open(
 ) -> None:
     """A retired driver's close waits for the statement still running on it, so a cut
     can land there: every retired driver and the current one are force-closed."""
-    fake = _FakeAsync()
-    c = _client(monkeypatch, fake)
+    c = _client(monkeypatch, _FakeAsync())
     slow = []
-    for old in range(2):  # generations 0 and 1 are each retired under a slow statement
-        c.fakes[old].plan = {"SELECT slow": [0.5], "SELECT fail": [OperationalError(_NET)]}
+    for generation in range(2):  # each is retired under a slow statement
+        c.fakes[generation].plan = {"SELECT slow": [0.5], "SELECT fail": [OperationalError(_NET)]}
         slow.append(asyncio.create_task(c.query_all("SELECT slow")))
         await asyncio.sleep(0.02)
         await c.query_all("SELECT fail")
