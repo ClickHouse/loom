@@ -1006,8 +1006,6 @@ async def _redact_here(batch: Batch, memory_key: str, keeping: Collection[str]) 
     found = await decision_purge.stating_under_own_name(
         batch.org, key, keeping=keeping, written_by=EXTRACTOR_ACTORS
     )
-    if found:
-        batch.acted_there.add(memory_key)
     out = await decision_purge.redact_own_name(
         batch.org, key, found=found, keeping=keeping, written_by=EXTRACTOR_ACTORS
     )
@@ -1940,7 +1938,7 @@ async def settle_in_shadow(
     kept: Collection[str],
     taken: Mapping[str, str],
     counts: Counter[str],
-    here: Collection[str] = (),
+    here: Collection[str],
 ) -> Settled:
     """What the cascade does before the lineage worker's residue pass purges keys of
     `namespace` whose edges all read `deleted` and whose rows a purge of the namespace's

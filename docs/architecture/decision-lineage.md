@@ -1757,26 +1757,30 @@ the version of the row the turn judged (`held_at`): a key written since is left 
 group, which runs again without it, and is judged again at the next turn. Nothing is sent
 while `decision_purge.mutations_behind()`, and a stop of the pass is honoured before each
 group. Every other purge of this build that writes `deleted` edges takes both names, so no
-residue key calls for a retire, and nothing is written to the edges but by a purge of both
-names under an erasure cause, which deletes them. After each group, whether or not its
-purge returned, each key whose row the turn judged and no longer finds under the name that
-held it, or for a row living on under either name, is audited `deleted`
-(`decision.cascade`, `reason: source_removed:<cause>`, a provider's terms first among the
-causes its edges recorded), carrying the label of the row as the turn read it, so only a
-reader of the row is served the subject, and counted in the pass's `deleted`; the subject
-names no document, since a `deleted` edge keeps no address. A head the purge left is
-neither audited nor counted, and a key whose history alone is left takes no subject: its
-head was audited when it went.
+residue key calls for a retire, and nothing is written to the edges but under an erasure
+cause: once the key's rows are gone from both names, the pass deletes every edge of the
+key (`decision_purge.erase_edges` after a purge under the shadow's name, or the confirm of
+a purge of both names), as an erasure that took both names leaves none. After each group,
+whether or not its purge returned, each key whose row the turn judged and no longer finds
+under the name that held it, or for a row living on under either name, is audited
+`deleted` (`decision.cascade`, `reason: source_removed:<cause>`, a provider's terms first
+among the causes its edges recorded), carrying the label of the row as the turn read it,
+so only a reader of the row is served the subject, and counted in the pass's `deleted`;
+the subject names no document, since a `deleted` edge keeps no address. A head the purge
+left is neither audited nor counted, and a key whose history alone is left takes no
+subject: its head was audited when it went.
 
 A purge under an erasure cause that takes both names deletes every edge of its keys rather
 than writing them `deleted`, and leaves nothing under either name. One that keeps the row
 in the shadow a person or a process stands behind writes them `deleted`, with the label
-and the mark a purge under any other cause writes, so the pass judges that row. A copy
-that a purge under an erasure cause on an earlier build left there has no edge under the
-namespace ([rolling upgrades](rolling-upgrades.md), rule 1448), and the worker cannot tell
-it from the row of a decision whose edges the cascade dropped when its documents left with
-no privacy cause, which stays served. A speaker erasure counts the rows of the keys it
-purged under both names in its census, and its purge takes both.
+and the mark a purge under any other cause writes, so the pass judges that row; once it
+takes the row, under the shadow's name alone or with the row living on under the
+namespace's name, the pass deletes them too. A copy that a purge under an erasure cause on
+an earlier build left there has no edge under the namespace ([rolling
+upgrades](rolling-upgrades.md), rule 1448), and the worker cannot tell it from the row of
+a decision whose edges the cascade dropped when its documents left with no privacy cause,
+which stays served. A speaker erasure counts the rows of the keys it purged under both
+names in its census, and its purge takes both.
 
 ### Restore
 

@@ -38977,15 +38977,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       there loses the texts the extractor wrote, its own text kept as decided and as
       proposed. Under a provider's terms the rows derived from the decision go first.
       Where the head there is a move's tombstone, N reads the key's row under the
-      namespace's name, one statement a page: a row holding the tombstone's memory id
-      lives on there, with no edge that stands, and N judges that row by the same rules,
-      its author read from the shadow first, taking it with the decision under both names,
-      and where it keeps it under a privacy cause, redacting the extractor's texts from
-      its history under both names; with no such row, a purge took the name after the
-      move, and the tombstone is taken as a delete's. Each head it takes is audited
-      `deleted` under its row's label and counted in the pass's `deleted`. N's cascade and
-      expiry, where they keep the row a person stands behind there and purge the
-      namespace's name alone (rule 1437), write why the row stays to `kept_by` of the
+      namespace's name, one statement a page: a row holding the tombstone's memory id is
+      judged in place of the tombstone by the same rules. One that is not tombstoned lives
+      on there, with no edge that stands: its author is read from the shadow first, and N
+      takes it with the decision under both names or, where it keeps it under a privacy
+      cause, redacts the extractor's texts from its history under both names. A tombstoned
+      one goes with the key's rows under both names. With no such row, a purge took the
+      name after the move, and the tombstone is taken as a delete's. Each head it takes is
+      audited `deleted` under its row's label and counted in the pass's `deleted`. N's
+      cascade and expiry, where they keep the row a person stands behind there and purge
+      the namespace's name alone (rule 1437), write why the row stays to `kept_by` of the
       edges they write `deleted`: a restore the row's own `kept` edge records, whatever
       reason comes first, since the row cannot show it, else the reason the row shows; a
       row kept for a reason it shows is judged from the row at each turn and goes once
@@ -39002,15 +39003,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       edges that serve it, and a `deleted` edge keeps no address. N's purge under an
       erasure cause that keeps the row there writes the key's edges `deleted`, with the
       label and the mark a purge under any other cause writes, where it deletes every edge
-      of a key whose rows it took under both names. N-1 keeps no row, so each of its
-      erasure purges deletes every edge of its keys, and N does not find the rows such a
-      purge left there, nor those any erasure purge before the upgrade left: no edge names
-      them. N-1 reads N's `deleted` edge of an erasure as any other: no candidate arm
-      selects it, the counts take it under the label it records, and N-1 reads no shadow.
-      A turn an N-1 worker takes of a namespace reads no page, and N reads the namespace
-      at its own next turn. A rollback needs no step: N-1 leaves the rows its purges
-      leave, reads no `kept_by` of a `deleted` edge, and N purges those rows once it
-      serves again.
+      of a key whose rows it took under both names; once the pass takes that row, N
+      deletes the key's edges too. N-1 keeps no row, so each of its erasure purges deletes
+      every edge of its keys, and N does not find the rows such a purge left there, nor
+      those any erasure purge before the upgrade left: no edge names them. N-1 reads N's
+      `deleted` edge of an erasure as any other: no candidate arm selects it, the counts
+      take it under the label it records, and N-1 reads no shadow. A turn an N-1 worker
+      takes of a namespace reads no page, and N reads the namespace at its own next turn.
+      A rollback needs no step: N-1 leaves the rows its purges leave, reads no `kept_by`
+      of a `deleted` edge, and N purges those rows once it serves again.
       `tests/unit/test_decision_shadow_residue.py`,
       `tests/unit/test_decision_cascade_backfill.py`
       (`test_the_cascade_sweeps_when_its_documents_or_mark_move`),

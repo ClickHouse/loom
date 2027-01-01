@@ -537,6 +537,16 @@ async def redact_kept_history(
     )
 
 
+async def erase_edges(org: str, keys: Sequence[MemoryKey], *, pass_id: str) -> list[MemoryKey]:
+    """Every edge of the extractor's decisions `keys` deleted, as the confirm of a purge
+    under an erasure cause that took both names deletes them (`_confirm`), for keys whose
+    rows a purge took under their other name after one of the namespace's name had written
+    their edges `deleted` (the lineage worker's residue pass, `decision_residue`). Answers
+    the keys none of whose edges is left."""
+    done = set(await _confirm(org, list(keys), cause=ERASURE_CAUSE, pass_id=pass_id))
+    return [k for k in keys if k[4] in done]
+
+
 async def mutations_running() -> bool:
     """True while a table of `MUTATION_TABLES` runs a mutation, any writer's: a purge
     sends none of its own there until it ends."""
