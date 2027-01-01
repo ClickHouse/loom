@@ -1027,6 +1027,32 @@ def test_a_preview_the_rollout_holds_back_is_answered_retryable(registry: _Regis
     assert registry.written == [] and registry.leases == []
 
 
+def test_a_preview_beside_the_assignment_that_makes_the_source_describes_the_source(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a preview that read no source, and then finds the name taken by the
+    assignment that landed in between, is refused as if another source held the name."""
+    _assign()
+    (row,) = registry.written
+    del registry.rows[row.name]
+    checked = source_ops._require_free
+
+    async def landed(org: str, namespace: str, name: str, **kw: Any) -> None:
+        registry.rows[row.name] = row
+        await checked(org, namespace, name, **kw)
+
+    monkeypatch.setattr(source_ops, "_require_free", landed)
+
+    async def preview() -> Any:
+        body = KnowledgeSourceWorkerAssignPreviewInput(**_body().model_dump())
+        with _as(HOST):
+            return await assigned.handle_knowledge_source_worker_assign_preview(body)
+
+    out = asyncio.run(preview())
+    assert (out.source_id, out.created, out.changed) == (row.source_id, False, False)
+    assert registry.written == [row]
+
+
 def test_an_assignment_holds_no_more_documents_than_its_own_bound(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
