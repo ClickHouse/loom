@@ -20,6 +20,7 @@ from server.code.domain.units import CodeUnit, budget_units, estimate_unit_token
 from server.settings import settings
 
 _MARKER = "I use record.field with record.NO_VALUE. What happens when I omit the value?"
+_ASSIGNMENT = "What happens if I write size: record.NO_VALUE = record.field()?"
 _METHOD = "I use record.field(format=quote). What does format(item) return for an empty item?"
 _BUILDER = "src/record/build.py"
 _SOURCE = (
@@ -161,10 +162,35 @@ def _verified_repo(
     )
 
 
-@pytest.mark.parametrize("query", [_MARKER, _METHOD])
-async def test_a_tight_budget_keeps_the_source_of_the_decision_together(query: str) -> None:
-    rows = _pool() if query == _MARKER else _method_pool()
-    count = 1 if query == _MARKER else 2
+@pytest.mark.parametrize(
+    ("query", "prefer"),
+    [
+        (_MARKER, True),
+        (_METHOD, True),
+        (_ASSIGNMENT, True),
+        (
+            "Our record.define class declares a limit. How should a caller pass it? "
+            "What happens when I use `limit: record.NO_VALUE=record.field()`?",
+            True,
+        ),
+        (_ASSIGNMENT + " What does record.field() return?", False),
+        (_ASSIGNMENT.replace("What happens", "What does record.field() return"), False),
+        (_ASSIGNMENT + " Which caller sets the size?", False),
+        (_ASSIGNMENT + " How does the caller supply it?", False),
+        (_ASSIGNMENT + " Which module declares the default?", False),
+        (_ASSIGNMENT + " Which function assigns it?", False),
+        (
+            "I use record.field. What happens if I write size: record.NO_VALUE = other.field()?",
+            False,
+        ),
+        ("What happens if I call record.field() with record.NO_VALUE?", False),
+    ],
+)
+async def test_a_tight_budget_keeps_the_source_of_the_decision_together(
+    query: str, prefer: bool
+) -> None:
+    rows = _method_pool() if query == _METHOD else _pool()
+    count = 2 if query == _METHOD else 1
     for i in [0, *([5] if count == 1 else [6, 7])]:
         unit = rows[i]
         extra = "    observe(current_value)\n" * (10 if i == 0 else 16)
@@ -173,6 +199,7 @@ async def test_a_tight_budget_keeps_the_source_of_the_decision_together(query: s
     state = _state()
     pool = await _window(state, rows, query)
     head = pool[: 1 + count]
+    assert state.body_group == tuple(unit.unit_id for unit in head[1:])
     cards, _ = budget_units(head, 0, bodies="none")
     expected = [cards[0], *head[1:]]
     cap = sum(map(estimate_unit_tokens, expected))
@@ -191,7 +218,8 @@ async def test_a_tight_budget_keeps_the_source_of_the_decision_together(query: s
             embedder=None,
             question=query,
         )
-        assert state.result.units == (expected if budget == cap else budget_units(head, budget)[0])
+        chosen = expected if prefer and budget == cap else budget_units(head, budget)[0]
+        assert state.result.units == chosen
         assert state.result.tokens_returned <= budget
         assert state.result.pool == pool
 
@@ -426,7 +454,8 @@ async def test_ambiguous_or_overfull_sources_keep_their_order() -> None:
         )
 
 
-async def test_explicit_placements_and_incomplete_searches_keep_their_order() -> None:
+@pytest.mark.parametrize("query", [_MARKER, _ASSIGNMENT])
+async def test_explicit_placements_and_incomplete_searches_keep_their_order(query: str) -> None:
     from dataclasses import replace
 
     from server.code.app.search.python_behavior import place_python_behavior
@@ -445,9 +474,10 @@ async def test_explicit_placements_and_incomplete_searches_keep_their_order() ->
         replace(base, result=CodeSearchResult(abstain=True)),
     ):
         assert (
-            await place_python_behavior(cast(Any, object()), "o", "ns", state, rows, _MARKER, [])
+            await place_python_behavior(cast(Any, object()), "o", "ns", state, rows, query, [])
             is rows
         )
+        assert not state.marker_question
 
 
 @pytest.mark.parametrize("owner", ["Queue", "generated"])

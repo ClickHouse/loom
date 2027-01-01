@@ -203,6 +203,38 @@ def _sources(
     return []
 
 
+def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
+    """A factory used as a marker's default can be an input to a behavior question."""
+    query = " ".join(query.split())
+    package = re.escape(owner)
+    assignment = re.search(
+        rf"(?<![\w.])\w+ *: *{package}\.{re.escape(marker)}"
+        rf"( *= *{package}\.{re.escape(public)} *\( *\))(?=`? *\?)",
+        query,
+    )
+    if not assignment:
+        return ""
+    clause = re.split(r"(?<=[.?!]) ", query[: assignment.start()])[-1]
+    if not re.search(r"\b(?:if|when) (?:I|we|you)\b", clause, re.I):
+        return ""
+    # Keep every other mention of the factory, even in the same question.
+    query = query[: assignment.start(1)] + query[assignment.end(1) :]
+    # A class declaration in the setup and a caller supplying an argument
+    # describe the example. Leave explicit requests for definitions and callers intact.
+    query = re.sub(
+        rf"^(?i:my|our|the|a) @?{package}\.\w+ (?i:class (?:declares|defines))\b(?=[^?!]*\. )",
+        "class",
+        query,
+    )
+    return re.sub(
+        r"\b(how (?:can|must|should|does|will|would)) a caller"
+        r"(?= (?:pass|supply|specify|provide|set|give)\b)",
+        r"\1",
+        query,
+        flags=re.I,
+    )
+
+
 async def place_python_behavior(
     repo: CodeRepo,
     org: str,
@@ -284,6 +316,8 @@ async def place_python_behavior(
         reason = "generated_method"
     if not await binds_helper(repo, org, ns, st, owner, public, "" if method else name, helpers):
         return ranked
+    if not method:
+        st.marker_question = _marker_question(query, owner, name, bare_name(public.symbol))
     st.body_group = tuple(ranked[i].unit_id for i in selected)
     st.result.score_explanation_extra = reason
     return [
