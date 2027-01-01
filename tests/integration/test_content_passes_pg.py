@@ -18,8 +18,9 @@ found unreferenced goes with its members, under the writer leases, which go back
 retired-version purge takes an `imported` document's superseded version past the retirement
 window, and its deleted one past the restore window, from every table, and keeps another
 class's. The space pass takes a partition's masked segments out of its parts, once within
-its days, and the compaction bound reads each org's stored bytes at the shard's newest
-metered hour."""
+its days; a writer replica that does not answer holds the rewrite until one interval past
+the shard's bound; and the compaction bound reads each org's stored bytes at the shard's
+newest metered hour."""
 
 from __future__ import annotations
 
@@ -59,7 +60,7 @@ from server.knowledge.store import access_groups, shard_writes
 from server.knowledge.store import content_metering as metering
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
-from tests.integration._resources import unique_org
+from tests.integration._resources import REPLICA_DOWN, replica_down_since, unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -788,6 +789,60 @@ async def test_the_space_pass_takes_the_masked_segments_out_of_a_partition_past_
     again = content_compaction.Result()
     await content_compaction.compact_shard(shard_id, again, 24)
     assert again.partitions == 0
+
+
+async def _writer_replicas(shard_id: int, replicas: int) -> None:
+    """Record `replicas` for the writer service of shard `shard_id`'s warehouse, as `loom
+    content warehouse set` does, and drop this process's registry for the new count."""
+    warehouse = (await content_directory.get_shard(shard_id)).warehouse
+    async with content_directory.writing() as w:
+        await content_directory.set_writer_replicas(w, warehouse, replicas)
+    content_directory._registry.clear()
+
+
+async def test_a_writer_replica_that_does_not_answer_holds_the_rewrite_to_past_the_bound(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace("cp-replica")
+    shard_id, c = await _shard(entry)
+    await replica_down_since(c)
+    assert await cw.submit(entry, [_write(entry, MINE, "ann's notes", user_id="ann")]) == [None]
+    assert await content_erasure.erase_user(entry.org, "ann", ["ann"]) == 1
+    # No merge folds the heads' patch part into their part before the checks below.
+    await c.execute("SYSTEM STOP MERGES heads")
+    try:
+        await _mask(shard_id)
+        kept = await _heads(c, entry, MINE)
+        assert len(await _heads(c, entry, MINE, apply_patch_parts=0)) == len(kept) + 1
+        monkeypatch.setattr(settings, "ch_cluster", REPLICA_DOWN)
+        await _writer_replicas(shard_id, 2)
+        # The replica that does not answer is left out of the count, not a failed read.
+        assert await store.replicas_answering(c) == 1
+        now = await store.now(c)
+        due = store.shard_mark_row(store.REWRITE, now - timedelta(hours=30))
+        await store.write_marks(c, [due])
+        held = content_compaction.Result()
+        await content_compaction.compact_shard(shard_id, held, 24)
+        assert list(held.deferred) == [shard_id] and held.statements == 0
+        # A look that retries it runs its rewrite alone, and waits again.
+        retried = await content_compaction.retry([], held.deferred)
+        assert retried.deferred == held.deferred and retried.statements == 0
+        assert len(await _heads(c, entry, MINE, apply_patch_parts=0)) == len(kept) + 1
+    finally:
+        await c.execute("SYSTEM START MERGES heads")
+        await _writer_replicas(shard_id, 1)
+
+    # One interval past the bound the rewrite runs on the replica that answers.
+    await _writer_replicas(shard_id, 2)
+    try:
+        overdue = store.shard_mark_row(store.REWRITE, now - timedelta(hours=48))
+        await store.write_marks(c, [overdue])
+        done = content_compaction.Result()
+        await content_compaction.compact_shard(shard_id, done, 24)
+    finally:
+        await _writer_replicas(shard_id, 1)
+    assert done.deferred == {} and done.statements > 0
+    assert await _heads(c, entry, MINE, apply_patch_parts=0) == kept
 
 
 async def test_the_compaction_bound_reads_each_orgs_stored_bytes_at_the_newest_metered_hour(

@@ -440,14 +440,17 @@ async def heal_divergent_entities(*, limit: int = 200, ch: _CHClient | None = No
 async def held_entity_spellings(
     ch: _CHClient, *, org: str, namespaces: Sequence[str], spellings: Sequence[str]
 ) -> set[str]:
-    """Which of `spellings` a searchable row of the namespaces names in `entities`.
+    """Which of `spellings` a searchable row of the namespaces that the request reads
+    names in `entities`. A held spelling joins the names a search's legs bind, and its
+    `identity` entries list it, so a spelling only a row the request may not read holds
+    is not held.
 
-    Reads every version, not only the latest: a spelling only a replaced version holds
-    joins the entity filter and matches no row, which costs a share of the entity boost
-    and never a result, and the read stays on the `entities` skip index without a merge.
-    For the same reason it reads the namespaces by their names alone: a spelling only a
-    row the request may not read holds matches no row the search serves. So the rows and
-    bytes it reads grow with such a row, and a label scope that can leave one out holds the
+    Reads every version, not only the latest, each judged by its own label columns under
+    the request's label condition: a spelling only a replaced version holds joins the
+    entity filter and matches no row, which costs a share of the entity boost and never a
+    result, and the read stays on the `entities` skip index without a merge. It prunes by
+    the names and applies the condition after, so the rows and bytes it reads grow with a
+    row the condition leaves out, and a label scope that can leave one out holds the
     request's store figures back (`request_work.withhold_store_parts_under`)."""
     if not spellings:
         return set()
@@ -460,6 +463,7 @@ async def held_entity_spellings(
         FROM loom.memory_embeddings
         WHERE org = {org:String}
           AND /*key*/
+          AND /*label*/
           AND hasAny(entities, {spellings:Array(String)})
         LIMIT {n:UInt32}
         """,

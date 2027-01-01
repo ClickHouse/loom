@@ -58,7 +58,7 @@ def sha256_hmac(org: str, namespace: str, sha256: str) -> str:
     derives from the root secret and the label `document-audit`. Over the sha256, not the
     address, so a row an earlier build wrote, which holds the sha256, gives the keyed hash
     of its document with no other read."""
-    return _scoped_hmac(DOCUMENT_AUDIT_LABEL, org, namespace, sha256)
+    return scoped_hmac(DOCUMENT_AUDIT_LABEL, org, namespace, sha256)
 
 
 def requester_hmac(org: str, namespace: str, address: str) -> str:
@@ -73,10 +73,10 @@ def requester_hmac(org: str, namespace: str, address: str) -> str:
     and a namespace admin, by a `knowledge.source.set_rules` dry run, each writing a row
     that names them. A guess hashed in one namespace matches no row of another, so one
     requester's rows in two namespaces hold two values."""
-    return _scoped_hmac(REQUESTER_AUDIT_LABEL, org, namespace, address)
+    return scoped_hmac(REQUESTER_AUDIT_LABEL, org, namespace, address)
 
 
-def _scoped_hmac(label: bytes, org: str, namespace: str, value: str) -> str:
+def scoped_hmac(label: bytes, org: str, namespace: str, value: str) -> str:
     """The hex HMAC-SHA-256 of the compact JSON `[org, namespace, value]` under the key
     `audit.keyed` derives from the root secret and `label`."""
     scoped = json.dumps([org, namespace, value], separators=(",", ":"), ensure_ascii=False)

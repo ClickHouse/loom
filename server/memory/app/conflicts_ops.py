@@ -65,6 +65,9 @@ _CLAIM_STATUSES: Final = (*SERVED_STATUSES, PROPOSED_STATUS)
 # fence the row (`prompt_fence.UNCLASSED_PEOPLE_UNDER`); the key; the tier that explains
 # a null value; and a copied row's class, by which the fence reads its text.
 _ROW_ALWAYS: Final = frozenset({"memory_id", "memory_key", "sensitivity", "source_class"})
+# not a setting: the review queue answers within its budget, and a page's decision trust
+# reads get this long together
+_TRUST_BUDGET_S: Final = 0.04
 # The key pairs an allow records, each with its two content hashes, or None for an
 # exception by key.
 _Pairs = dict[tuple[str, str], tuple[str, str] | None]
@@ -331,15 +334,16 @@ async def handle_conflicts_list(
     ]
     with sequential_reads() if input.fresh else nullcontext():
         await _attach_claim_order(input, served, out_rows)
-    # The review queue answers within its budget: a decision's trust read gets 40 ms, and
-    # joins its record's class to the row's (`decision_trust.class_with_people`). A high
-    # row, listed without its value, takes no people, no check flag and no class of its
-    # record: the listing writes no audit row.
+    # Each row's trust fields, joined with its record's class
+    # (`decision_trust.class_with_people`), read under the name its row is stored in, a
+    # page that lists one id under two names in a call for each (`apply_page_trust`). A
+    # high row, listed without its value, takes no people, no check flag and no class of
+    # its record: the listing writes no audit row.
     await apply_page_trust(
         input.org,
-        [(o, {**r, "namespace": input.namespace}) for o, r in zip(out_rows, served, strict=True)],
+        list(zip(out_rows, served, strict=True)),
         want=wanted_trust_fields(input.fields),
-        timeout_s=0.04,
+        timeout_s=_TRUST_BUDGET_S,
     )
     project_rows(out_rows, _ConflictRow, input.fields, always=_ROW_ALWAYS)
     return ConflictsListOutput(

@@ -194,7 +194,7 @@ async def test_a_namespace_with_a_million_served_rows_sums_inside_the_bound(ch_c
     await client.connect()
     try:
         with query_tag(tag):
-            sums = [await served.served_sum(org, "ns-0", since, ch=client) for _ in range(20)]
+            sums = [await served.read_sum(org, "ns-0", since, ch=client) for _ in range(20)]
     finally:
         await client.disconnect()
     # Seven of the forty days hold the window's rows.
@@ -203,10 +203,13 @@ async def test_a_namespace_with_a_million_served_rows_sums_inside_the_bound(ch_c
     assert len(runs) == 20
     p95 = statistics.quantiles([ms for ms, _ in runs], n=20)[18]
     read = max(read for _, read in runs)
-    print(f"served_sum over {rows_each} rows: p95={p95:.0f} ms, read_rows={read}")
+    print(f"read_sum over {rows_each} rows: p95={p95:.0f} ms, read_rows={read}")
     assert p95 <= 150, runs
-    # The namespace's own rows and the granules at its two ends: not the neighbour's.
-    assert read <= int(own) + 2 * 8192, (read, own)
+    # The namespace's own rows and the granules at its two ends in each monthly partition
+    # the window's days reach, two on the first six days of a month: not the neighbour's.
+    window = {since + timedelta(days=n) for n in range(1, (today - since).days + 1)}
+    partitions = len({(day.year, day.month) for day in window})
+    assert read <= int(own) + 2 * 8192 * partitions, (read, own, partitions)
 
 
 @pytest.mark.slow
@@ -227,12 +230,12 @@ async def test_fifty_namespaces_sum_inside_the_bound(ch_client: Any) -> None:
     await client.connect()
     try:
         with query_tag(tag):
-            answers = [await served.served_sums(org, names, since, ch=client) for _ in range(20)]
+            answers = [await served.read_sums(org, names, since, ch=client) for _ in range(20)]
     finally:
         await client.disconnect()
     assert answers[0] == dict.fromkeys(names, rows_each * 7 // _DAYS)
     runs = _measured(ch_client, tag)
     assert len(runs) == 20
     p95 = statistics.quantiles([ms for ms, _ in runs], n=20)[18]
-    print(f"served_sums over {namespaces} namespaces of {rows_each} rows: p95={p95:.0f} ms")
+    print(f"read_sums over {namespaces} namespaces of {rows_each} rows: p95={p95:.0f} ms")
     assert p95 <= 500, runs

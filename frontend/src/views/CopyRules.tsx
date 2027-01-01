@@ -718,7 +718,13 @@ function PastRunsList({ toggle }: { toggle: () => HTMLElement | null }) {
               {
                 label: past ? <span className="tabular">{past.held === null ? WITHHELD : fmtInt(past.held)}</span> : "",
               },
-              { label: past ? <span className="tabular">{fmtInt(past.failed)}</span> : "" },
+              {
+                label: past ? (
+                  <span className="tabular">{past.failed === null ? WITHHELD : fmtInt(past.failed)}</span>
+                ) : (
+                  ""
+                ),
+              },
             ],
           };
         })}

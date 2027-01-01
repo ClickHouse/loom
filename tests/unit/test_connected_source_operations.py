@@ -1128,3 +1128,34 @@ async def test_a_list_of_100_sources_checks_the_administrator_grant_once(
         )
     assert [e.owner_subject for e in listing.sources] == [f"person-{n}" for n in range(100)]
     assert checked == [("team", "shared-space", Role.ADMIN)]
+
+
+@pytest.mark.parametrize("op", ["check", "update", "add"])
+async def test_a_grant_that_could_not_be_read_marks_a_connected_sources_refusal(
+    world, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when a connected source's check, update or add, which runs as private work,
+    refuses a caller whose grant on the source's namespace could not be read and drops the
+    mark that makes the refusal the server's (`authz.row_in_scope`): the ledger row counted
+    it as the caller's."""
+    from server.auth import authz
+
+    async def unread(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    _state, bag = world
+    monkeypatch.setattr(authz, "row_reach", unread)
+    with pytest.raises(ValidationError) as refused:
+        if op == "add":
+            await _admin_add(world, monkeypatch)
+        elif op == "check":
+            with request_work.bind(bag), acting_as(_auth()):
+                await sources.handle_knowledge_source_check(KnowledgeSourceCheckInput(**_SCOPE))
+        else:
+            update = KnowledgeSourceUpdateInput(
+                **_SCOPE, add_items=[{"type": "file", "id": _ADDED}]
+            )
+            with request_work.bind(bag), acting_as(_auth()):
+                await sources.handle_knowledge_source_update(update)
+    assert refused.value.to_detail()["code"] == "CONNECTION_UNAVAILABLE"
+    assert bag.answered_unverified

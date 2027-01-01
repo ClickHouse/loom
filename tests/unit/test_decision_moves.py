@@ -20,14 +20,19 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.auth.namespace_labels import LabelStateUnavailable
 from server.core.errors import OverloadedError
+from server.core.naming import shadow_of
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.app import decision, decision_lineage, decision_moves, decision_purge, records
+from server.memory.domain.change_requests import AskLabel
 from server.memory.domain.decision_lineage_links import ScopeLink, merged
 from server.memory.domain.lineage import EXTRACTOR_AGENT, SUPPORTING_STATES, LineageEdge
 from server.memory.store import decision_moves as move_store
 from server.memory.store.redaction import Version
+from server.observability import audit
+from tests.unit._audit_served import served_with_and_without
 
 ORG = "acme"
 MIRROR = "acl-0123456789abcdef01234567"
@@ -188,7 +193,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         if w.blacklisted:
             raise HTTPException(status_code=422, detail={"code": "BLACKLISTED"})
 
-    async def audit_version(org: str, namespace: str, subject: dict[str, Any]) -> None:
+    async def audit_version(
+        org: str, namespace: str, subject: dict[str, Any], *, row: Any = None
+    ) -> None:
         w.log.append(("audit", namespace, subject["action"], subject["memory_id"]))
 
     async def scope_links(org: str, namespace: str, memory_key: str) -> list[ScopeLink]:
@@ -261,6 +268,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.written.append(("edges", kw["to_key"]))
         w.target_edges = True
         return not w.edges_short
+
+    async def no_labelled_asks(*_a: Any, **_kw: Any) -> list[Any]:
+        return []  # no change request asks: `_carry_ask_labels` has no label to record
 
     async def ready() -> bool:
         return True
@@ -374,6 +384,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(m.store, "insert_proposals", insert_proposals)
     monkeypatch.setattr(m.store, "copy_rows", copy_rows)
     monkeypatch.setattr(m.store, "copy_edges", copy_edges)
+    monkeypatch.setattr(m.change_requests, "labelled_asks", no_labelled_asks)
     monkeypatch.setattr(m.decision_purge, "purge_keys", purge_keys)
     monkeypatch.setattr(m.purge_store, "incarnations", ids_of)
     monkeypatch.setattr(m.purge_store, "record_ids", record_ids)
@@ -463,7 +474,9 @@ def test_a_move_under_another_key_lands_there_and_the_links_to_it_follow(
     dropped; or when its audit row names another key than the one it moved to."""
     audits: list[dict[str, Any]] = []
 
-    async def audit_version(org: str, namespace: str, subject: dict[str, Any]) -> None:
+    async def audit_version(
+        org: str, namespace: str, subject: dict[str, Any], *, row: Any = None
+    ) -> None:
         audits.append(dict(subject))
 
     world.links = {
@@ -615,6 +628,38 @@ def test_a_copy_written_short_copies_no_edge_and_is_removed(world: _World) -> No
     assert _move() == decision_moves.Moved(KEY, "failed")
     assert not {"audit", "links", "purge"} & set(_names(world))
     assert world.log[-2:] == [("undo", [KEY]), ("released", ID)]
+
+
+@pytest.mark.parametrize("filed", ["before", "during"])
+def test_a_copy_whose_asks_label_no_shadow_holds_fails_and_is_removed(
+    world: _World, monkeypatch: pytest.MonkeyPatch, filed: str
+) -> None:
+    """Fails when a move goes on past a labelled ask, held by the source at the first read
+    (`before`) or found at the target after the copy (`during`), whose label set neither
+    the source's shadow nor the target's holds, so no label erasure would find its copy;
+    or when it leaves at the target what it copied before the label read failed. The move
+    ends `failed` with no edge, link or purge of the source, and its copy is removed under
+    the move's lease."""
+    ask = AskLabel(("r#5",), 7)
+    read: list[tuple[str, int]] = []
+
+    async def labelled_asks(org: str, namespace: str, ids: Any) -> list[AskLabel]:
+        at_source = filed == "before" and namespace == MIRROR
+        return [ask] if at_source or (namespace == COLLECTION and "rows" in _names(world)) else []
+
+    async def items_of_set(org: str, shadow: str, label_set: int) -> tuple[int, tuple[()]]:
+        read.append((shadow, label_set))
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(decision_moves.change_requests, "labelled_asks", labelled_asks)
+    monkeypatch.setattr(decision_moves.labels, "items_of_set", items_of_set)
+    assert _move() == decision_moves.Moved(KEY, "failed")
+    assert read == [(shadow_of(MIRROR), 7), (shadow_of(COLLECTION), 7)]
+    assert ("rows" in _names(world)) == (filed == "during")
+    assert not {"edges", "audit", "links", "purge"} & set(_names(world))
+    assert world.log[-2:] == [("undo", [KEY]), ("released", ID)]
+    assert _names(world).count("lease") == 1
+    assert (world.target_versions, world.records_there) == ([], False)
 
 
 @pytest.mark.parametrize(
@@ -1221,6 +1266,44 @@ def test_the_copy_of_a_decision_with_no_record_finishes_its_move(world: _World) 
     assert _move() == decision_moves.Moved(KEY, "")
     assert _names(world) == ["purge", "audit"]
     assert ("purge", [MIRROR], "moved", None) in world.log
+
+
+AUDIT_VERSION = decision_moves.decision_current.audit_version
+REMOVAL = "docs#2:default_label"
+
+
+@pytest.mark.parametrize("path", ["copied", "finished"])
+def test_the_audit_row_of_a_move_carries_the_label_of_the_decision_it_moved(
+    world: _World, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A narrowing moves a collection's decision into the mirror with its label columns,
+    and a widening moves it back: a move of a decision that carries its document's removal
+    entry, done whole (`copied`) or finished once the source's rows went (`finished`,
+    `_finish_gone`), which writes nothing a note reaches. Fails when its `moved` row,
+    filed under the collection, carries no label of the decision, so every reader of the
+    collection would be served the decision's key and memory id, a reader the removal
+    hides included. A reader that holds the entry is served it."""
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event_type: str, *, subject: Any = None, **kw: Any) -> str:
+        emitted.append(subject)
+        return "h"
+
+    monkeypatch.setattr(decision_moves.decision_current, "audit_version", AUDIT_VERSION)
+    monkeypatch.setattr(audit, "emit", emit)
+    if path == "copied":
+        world.head = _row(reach_removed=[REMOVAL])
+    else:
+        world.head, world.target_edges = None, True
+        world.there = _row(namespace=COLLECTION, reach_removed=[REMOVAL])
+        world.pinned, world.source_records = "", False
+    assert _move() == decision_moves.Moved(KEY, "")
+    (moved,) = emitted
+    assert (moved["action"], moved["memory_id"]) == ("moved", ID)
+    served = asyncio.run(
+        served_with_and_without(monkeypatch, "decision.version", ORG, COLLECTION, moved, REMOVAL)
+    )
+    assert served == [True, False]
 
 
 def test_edges_a_removed_copy_left_are_no_landed_copy(world: _World) -> None:
@@ -2148,8 +2231,8 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
         }
         values = {
             rid: {
-                "outcome": record_rewrites.StoredField("x", "value", None),
-                "scope": record_rewrites.StoredField("ch-1", "value", None),
+                "outcome": record_rewrites.StoredField("x", "value", None, "string", 0.0, False),
+                "scope": record_rewrites.StoredField("ch-1", "value", None, "string", 0.0, False),
             }
             for rid in out
         }

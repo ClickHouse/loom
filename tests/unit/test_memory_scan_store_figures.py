@@ -48,6 +48,7 @@ import pytest
 import server.core.ch as ch_mod
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import diagnostics, label_scope, pg, request_work
+from server.core.event_source import STORE_PARTS_WITHHELD
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.core.ttl_cache import clear_all
@@ -536,7 +537,7 @@ async def test_a_count_the_cache_answers_holds_its_figures_as_the_read_that_fill
     cached = await _held(call, call)
     assert counted, "the first call read no count"
     assert counts() == counted, "a call after the first read the counts"
-    assert read == cached == (True, "app;dur=1", {})
+    assert read == cached == (True, "app;dur=1", {STORE_PARTS_WITHHELD: "true"})
 
 
 async def test_a_count_in_the_cache_refuses_when_the_label_scope_cannot_be_loaded(

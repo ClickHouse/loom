@@ -44,7 +44,7 @@ export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>,
 
 /** Forget cached reads whose key starts with `prefix` (all when omitted). */
 export function invalidateShared(prefix = ""): void {
-  for (const k of Array.from(cache.keys())) if (k.startsWith(prefix)) cache.delete(k);
+  for (const k of cache.keys()) if (k.startsWith(prefix)) cache.delete(k);
 }
 
 /** Forgets the one answer held under `key`. */
@@ -76,23 +76,44 @@ export function pauseMemberships(whileChecking: () => boolean): void {
   checkingIdentity = whileChecking;
 }
 
+export const storageBlocked = new Error("Storage blocked.");
+// Another panel can lose access and evict a pending request before its reply.
+export let membershipStorageFailures = 0;
+
+// A proxy session has no stored token. A blocked session read cannot confirm
+// whose permissions are cached, even if storage works again before the reply.
+export function membershipToken(): string | null | undefined {
+  try {
+    return storedToken();
+  } catch {
+    membershipStorageFailures++;
+    invalidateShared("mine:");
+  }
+}
+
 /** One list_mine per org per 30 s shared by every asker. */
 export function sharedMine(org: string): Promise<MineRows> {
-  if (checkingIdentity?.()) return Promise.reject(new Error("Checking the new sign-in."));
+  if (checkingIdentity?.()) return Promise.reject(new Error("Signing in."));
   checkingIdentity = undefined;
   // A second token for the same person may carry narrower roles. Check both an
   // answer already held and one that all the page's panels are still waiting for.
-  const sent = storedToken();
-  const current = () => storedToken() === sent && ownsToken(sent);
+  const sent = membershipToken();
+  if (sent === undefined) return Promise.reject(storageBlocked);
+  const failures = membershipStorageFailures;
+  const current = () => membershipToken() === sent && ownsToken(sent);
   const request: Promise<MineRows> = shared(
     `mine:${org}`,
     30_000,
     async () => {
-      const rows = await listMine(org);
-      const hit = membershipEntry(org, request);
-      if (!hit) throw new Error("The membership check is out of date.");
-      hit.memberships = rows;
-      return rows;
+      try {
+        const rows = await listMine(org);
+        const hit = membershipEntry(org, request);
+        if (!hit) throw new Error("Stale list.");
+        hit.memberships = rows;
+        return rows;
+      } catch (error) {
+        throw failures === membershipStorageFailures && membershipToken() !== undefined ? error : storageBlocked;
+      }
     },
     current,
   );

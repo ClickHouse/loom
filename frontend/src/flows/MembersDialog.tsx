@@ -9,7 +9,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole, isAuthDisabled } from "../api";
 import { withdrawRequest } from "../lib/membership";
 import { useStore } from "../lib/state";
-import { administersAccess, claimGap, holdsAdminGrant, withdrawWords } from "../lib/namespaceUpdate";
+import { claimGap, holdsAdminGrant, orgWideAdmin, withdrawWords } from "../lib/namespaceUpdate";
 import { needsRole } from "../lib/namespaceRole";
 import { allows } from "../lib/canCall";
 import { useRoleRead } from "../lib/useGrantRows";
@@ -392,7 +392,7 @@ export function MembersDialog({
   const isCode = kind === "code";
   // The role the token holds here by its claim, which the grant list does not carry: a scoped
   // or delegated token's own, or a flat admin claim's where no grant row caps it. On a
-  // repository, never an org or platform admin's own reach, which covers none.
+  // repository, never an org admin's own reach, which covers none.
   const roleRead = useRoleRead(org, namespace, isCode);
   const held = roleRead.role;
   // A collection is also shared with a group, an agent or everyone (`grants.create`).
@@ -492,9 +492,9 @@ export function MembersDialog({
   const me = mySpellings(whoami?.subject || "", [...(rows ?? []), ...(inherited ?? []).flatMap((p) => p.rows ?? [])]);
   const myRow = rows?.find((r) => namesMe(r, me));
   // A repository's readers are also an org admin's own token's to change: the server admits
-  // it to the ops that administer access there (`administersAccess`).
+  // it to the ops that administer access there (`authz._administers_access`).
   const administers = holdsAdminGrant(whoami, myRow, held, namespace, isCode ? org : undefined);
-  const canManage = manage ?? (administers || (isCode && administersAccess(whoami, org)));
+  const canManage = manage ?? (administers || (isCode && orgWideAdmin(whoami, org)));
   // What a change of members does to the documents imported here, read at each open for
   // whoever can make one. Listing the sources administers no access, so the role read
   // decides: viewer or above, or a role not known under an admin grant or claim, where the
@@ -1074,7 +1074,7 @@ export function MembersDialog({
           <PublicGrant
             org={org}
             namespace={namespace}
-            allowed={publicGrantAllowed(whoami, canManage)}
+            allowed={publicGrantAllowed(whoami, org, canManage)}
             cut={cut}
             reread={() => {
               load();

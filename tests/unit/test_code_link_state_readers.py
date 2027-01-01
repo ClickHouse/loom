@@ -19,7 +19,7 @@ _AFTER_STANDING = {
     "code_link_reads": {"annotate_hits", "_hidden", "guidance_link_state", "served_link"},
     "code_plane_reads": {"_as_trunk_has_it", "_lesson_state"},
     "code_state": {"_states"},
-    "for_file": {"_read_own", "_rows_for"},
+    "for_file": {"_read_own", "_rows_for", "_shown_at"},
     "path_lessons": {"_source_lesson", "paths_with_matched_links"},
 }
 # Those that read the state as stored: the link pass, what plans a rename or lists the

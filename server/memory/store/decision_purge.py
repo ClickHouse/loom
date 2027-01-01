@@ -137,6 +137,7 @@ DECISION_PURGE_TABLES: Final = {
     ),
     "loom.memory_doc_stats": "lexical statistics, by identity and key",
     "loom.memory_reinforcement": "reinforcement rows, by agent, user and key",
+    "loom.memory_folds": "folded rows, one per memory, by agent, user and key",
     "loom.entity_type_rows": "entity type rows, by memory_id",
     "loom.entity_edge_rows": "ALTER TABLE ... DELETE by memory_id (projection by_fact)",
     "loom.entity_triple_rows": "ALTER TABLE ... DELETE by memory_id (projection by_fact)",
@@ -245,6 +246,9 @@ DERIVED_PURGE_TABLES: Final = {
     "loom.memory_reinforcement": (
         "reinforcement rows, by agent, user and key, at a key no kept row holds under them"
     ),
+    "loom.memory_folds": (
+        "folded rows, by agent, user and key, at a key no kept row holds under them"
+    ),
     "loom.entity_vectors": (
         "by the identity's agent and user and the key, at a key no kept row holds under them"
     ),
@@ -348,6 +352,7 @@ _DELETES: Final = (
     ),
     ("loom.memory_doc_stats", _MINE),
     ("loom.memory_reinforcement", _BY_USER),
+    ("loom.memory_folds", _BY_USER),
     ("loom.entity_type_rows", _IDS),
 )
 # The key-link tables, for the keys no other identity holds: a link names a key, no
@@ -1179,18 +1184,24 @@ _OF_KEY: Final = _DECISIONS + " AND memory_key = {key:String}"
 _OF_KEYS: Final = _DECISIONS + " AND memory_key IN {keys:Array(String)}"
 # The scrubbed records `rids` of the decision keys `keys`, and what a scrub left of them
 # (`scrub_left` counts it, `records_holding` rewrites the records again): a record row
-# not marked scrubbed or below its record's highest version, in either record table; a
-# field row of a scrubbed text holding a value (`texts`), or below its record's highest
-# version; a conflict row naming one, as `redaction.kind_record_scrubs` selects them.
+# not marked scrubbed, or below its record's highest version and not the copy of that
+# row at the record's first version, in either record table; a field row of a scrubbed
+# text holding a value (`texts`), or below its record's highest version; a conflict row
+# naming one, as `redaction.kind_record_scrubs` selects them.
 _OF_SCRUBBED: Final = _OF_KEYS + " AND record_id IN {rids:Array(UUID)}"
 _FIELDS_OF_SCRUBBED: Final = _DECISIONS + " AND record_id IN {rids:Array(UUID)}"
 
 
 def _unsettled_records(table: str) -> str:
+    """A row of a scrubbed record in `table` a scrub left: one not marked scrubbed, or one
+    that is neither the record's newest row nor a row at its first version holding the
+    newest row's text, the copy the erasure form keeps (`record_rewrites.delete_below`)."""
+    of = f"FROM {table} WHERE {_OF_SCRUBBED} GROUP BY record_id"
     return (
         f"{_OF_SCRUBBED} AND (NOT JSONExtractBool(record_json, 'scrubbed')"
-        f" OR (record_id, version) NOT IN (SELECT record_id, max(version) FROM {table}"
-        f" WHERE {_OF_SCRUBBED} GROUP BY record_id))"
+        f" OR ((record_id, version) NOT IN (SELECT record_id, max(version) {of})"
+        f" AND (record_id, version, record_json) NOT IN"
+        f" (SELECT record_id, min(version), argMax(record_json, version) {of})))"
     )
 
 
@@ -1480,9 +1491,10 @@ async def scrub_left(
     """What kept decisions of `namespace` still hold of their scrubbed versions
     (`record_ids`, of the decision keys `keys`; their texts held by the memory versions
     `memory_versions`, (key, version)) and of their deleted proposals ((key, proposal
-    id)), by table: a record row not marked scrubbed or below its record's highest
-    version, in both record tables; a field row of a scrubbed text holding a value, or
-    below its record's highest version; a conflict row naming one (as
+    id)), by table: a record row not marked scrubbed, or below its record's highest
+    version and not the copy of that row the erasure form keeps at the record's first
+    version (`_unsettled_records`), in both record tables; a field row of a scrubbed text
+    holding a value, or below its record's highest version; a conflict row naming one (as
     `redaction.kind_record_scrubs` selects them); an edge with a quote supporting only
     them or the deleted proposals; one of the memory versions not redacted; a proposal
     still stored. One count() each, however many decisions, sequential; a table with none

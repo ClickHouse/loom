@@ -16,6 +16,7 @@ from server.knowledge.domain.check_rules import (
     CursorError,
     PartCount,
     Place,
+    PrecisionFold,
     decode_cursor,
     encode_cursor,
     low_buckets,
@@ -178,6 +179,23 @@ def test_replaced_and_deleted_closes_stay_outside_the_ratio() -> None:
     )
     b = fold.bucket("channel", "frontmatter")
     assert (b.other, b.judged(), b.precision()) == (150, 10, 1.0)
+
+
+def test_a_replaced_close_counts_under_no_closer() -> None:
+    """Fails when the document check counts a `replaced` close under its closer, the kind
+    of the replacer's writer: a close event names no edge, so the check cannot tell
+    whether its caller reads the replacer, and a replacer written by a person and one
+    written by an agent would answer apart."""
+
+    def folded(closer: str) -> PrecisionFold:
+        return precision([_part("replaced", 12, closer=closer), _part("text_changed", 10)])
+
+    person = folded("person")
+    assert person == folded("agent")
+    assert [k for k in person.buckets if k[0] == "closer"] == [("closer", "person")]
+    b = person.bucket("closer", "person")
+    assert (b.by_text, b.other) == (10, 0)
+    assert person.bucket("channel", "frontmatter").other == 12
 
 
 def test_unattended_cli_confirms_count_with_agents() -> None:

@@ -756,7 +756,7 @@ async def test_the_kept_list_and_its_reads_check_the_items_of_the_persons_sets_a
 
     watched: list[tuple[tuple[int, ...], Any]] = []
 
-    async def kept_version(org: str, label: Any, *, kept_sets: Any = ()) -> int:
+    async def kept_version(org: str, label: Any, *, kept_sets: Any = (), **kw: Any) -> int:
         watched.append((tuple(kept_sets), per_item_scope.current().checked_sets))
         return 7
 
@@ -1002,7 +1002,7 @@ async def test_the_kept_list_holds_the_persons_kept_rows_of_the_shadow_alone(
     rows under a set the scope no longer reads, nor bo's, nor a labelled row she reads that
     is no one's kept row, nor a plain row, nor her kept row of another shadow, nor a deleted
     one."""
-    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_reinforcement"))
+    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_folds"))
     monkeypatch.setattr(ch, "get_client", lambda: kept)
     monkeypatch.setattr(query, "get_client", lambda: kept)
     monkeypatch.setattr(pg, "enabled", lambda: False)
