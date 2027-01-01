@@ -2335,8 +2335,8 @@ def _content_compaction_checks() -> list[tuple[str, str, str]]:
 
     async def waiting(client: Any) -> tuple[dict[int, tuple[float, str]], int]:
         late, left = await content_compaction.waiting_past_bound(client)
-        # A shard the registry no longer serves, a deleted org's or one a restore replaced,
-        # has nothing left to rewrite; the worker's next look drops it from the cursor.
+        # A shard the registry no longer serves has nothing left to rewrite; the worker's
+        # next look drops it from the cursor.
         shards = (await content_directory.registry()).shards
         serving = {
             s: (hours, shards[s].warehouse)
