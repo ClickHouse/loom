@@ -14,7 +14,7 @@ import pytest
 
 from server.core import audit_label, label_scope, request_work
 from server.core.cursors import decode_bound_key
-from server.core.errors import CursorOrderChangedError, ValidationError
+from server.core.errors import BackendUnavailableError, CursorOrderChangedError, ValidationError
 from server.core.naming import shadow_of
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import (
@@ -30,7 +30,7 @@ from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import deletions, documents, source_exclusions
 from server.knowledge.store import sources as source_store
-from server.memory.app import decision_lineage
+from server.memory.app import decision_lineage, filled_pages
 from server.memory.app.decision_lineage import RestorableCounts
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -375,9 +375,10 @@ async def test_a_page_reads_past_a_row_removed_for_privacy_to_a_full_page(world:
 async def test_a_cursor_stands_at_a_row_served_not_at_one_removed_for_privacy(
     world: _World,
 ) -> None:
-    """Fails when the cursor is cut at the last row read: that can be a document removed
-    for privacy, whose address and deletion time the cursor spells to every reader of the
-    namespace. The cursor stands at the last row the page serves."""
+    """Fails when the page reads `limit + 1` rows, leaves such a document out of the first
+    `limit`, and cuts the cursor at the last of those `limit`, which can be that document
+    removed for privacy, whose address and deletion time the cursor spells to every reader
+    of the namespace. The cursor stands at the last row the page serves."""
     _one_removed(world)
     cursor = (await world.page(limit=2)).next_cursor
     assert cursor
@@ -432,6 +433,25 @@ async def test_a_row_removed_for_privacy_in_a_later_part_of_the_records_read_is_
     page = await world.page(limit=3)
     assert [r["source_uri"] for r in page.rows] == ["a.md", "b.md", "d.md"]
     assert page.next_cursor is None
+
+
+async def test_a_page_that_finds_no_row_after_its_last_within_the_scan_bound_refuses(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page reads past documents removed for privacy without a bound, or
+    answers short past it: with the bound patched to 8 rows, a page of one over `a.md` and
+    20 such documents after it refuses with 503, although it found `a.md`, since no row
+    after it was found within the bound. With the bound as it stands, the same list
+    answers `a.md` alone and no cursor."""
+    hidden = [f"h{i:02}.md" for i in range(20)]
+    world.rows = [doc("a.md")]
+    world.rows += [doc(u, at=AT - timedelta(seconds=i + 1)) for i, u in enumerate(hidden)]
+    _hidden(world, *hidden)
+    page = await world.page(limit=1)
+    assert [r["source_uri"] for r in page.rows] == ["a.md"] and page.next_cursor is None
+    monkeypatch.setattr(filled_pages, "_PAGE_SCAN_MAX", 8)
+    with pytest.raises(BackendUnavailableError, match=r"knowledge\.list"):
+        await world.page(limit=1)
 
 
 @pytest.mark.parametrize("hidden", [True, False], ids=["a row hidden", "none hidden"])

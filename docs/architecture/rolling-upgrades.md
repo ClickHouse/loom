@@ -36093,9 +36093,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       documents until a page holds `limit` rows or the list ends (`filled_pages.filled`),
       reads their records in parts of at most 1,000 addresses a name, holds the request's
       store figures back on every page, and cuts the cursor at the last row it shows. N-1
-      leaves such a document out of a page of `limit + 1` rows already read: its page can
-      hold fewer than `limit` rows, or none, and still name a cursor, cut at the last row
-      it read, which can be that document and then holds its deletion time and address.
+      reads `limit + 1` rows, leaves such a document out of the first `limit`, and cuts the
+      cursor at the last of those `limit`, which can be that document: its page can hold
+      fewer than `limit` rows, or none, and still name a cursor, which then holds that
+      document's deletion time and address.
       Both builds write and read the same cursor form, a row's deletion time and address,
       so a client that pages the list across builds reads on past the row either cursor
       names and is served each row at most once. N's `Server-Timing` and ledger row leave

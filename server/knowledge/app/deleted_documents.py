@@ -161,20 +161,20 @@ def _stored_at(row: Mapping[str, Any]) -> tuple[str, str]:
 
 
 async def _records(
-    org: str, page: Sequence[Mapping[str, Any]]
+    org: str, rows: Sequence[Mapping[str, Any]]
 ) -> dict[tuple[str, str], list[Removal]]:
-    """The `removed` and `purged` records of each row of `page` (`_stored_at`), read under
-    the name it is stored under, the namespace or its derived shadow, where its removal
-    filed them beside its tombstone, its purge and its Postgres head: one read a name the
-    page holds for each `document_removals.MAX_ADDRESSES` of its addresses, the most one
-    read takes, as a read past documents removed for privacy can name more. Every row of
-    `page` is one its caller is served."""
+    """The `removed` and `purged` records of each of `rows` (`_stored_at`), one page read's
+    rows, every row of which the caller's label scope admits, read under the name it is
+    stored under, the namespace or its derived shadow, where its removal filed them beside
+    its tombstone, its purge and its Postgres head: one read a name the rows hold for each
+    `document_removals.MAX_ADDRESSES` of their addresses, the most one read takes, as a
+    read past documents removed for privacy can name more."""
     by_name: dict[str, list[str]] = defaultdict(list)
-    for r in page:
+    for r in rows:
         by_name[str(r["namespace"])].append(str(r["source_uri"]))
     out: dict[tuple[str, str], list[Removal]] = {}
     for name, uris in sorted(by_name.items()):
-        for part in itertools.batched(dict.fromkeys(uris), document_removals.MAX_ADDRESSES):
+        for part in itertools.batched(uris, document_removals.MAX_ADDRESSES):
             found = await document_removals.removed_records_of(org, name, part)
             out.update(((name, uri), rs) for uri, rs in found.items())
     return out
