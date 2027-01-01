@@ -6825,13 +6825,21 @@ _HEAD_FIELDS = {
 }
 
 
+def _folded_profile(f: Mapping[str, str]) -> str:
+    """A profile version a builder folded, whichever memories it was built from, told by
+    its columns as ClickHouse tells it (`redaction._FOLDED_PROFILE`)."""
+    return (
+        f"{f['agent']} = '-' AND {f['memory_type']} = 'profile' "
+        f"AND starts_with({f['source_trace']}, 'profile.fold:')"
+    )
+
+
 def _profile_built_from(f: Mapping[str, str]) -> str:
     """A profile row of the user ($3) built from the memory ($4): what a redaction of it
     reaches. The ids are read before a move's marker (`delete_marks.trace_body`)."""
     body = f"split_part({f['source_trace']}, E'\\nmoved:', 1)"
     return (
-        f"user_id = $3 AND {f['agent']} = '-' AND {f['memory_type']} = 'profile' "
-        f"AND starts_with({f['source_trace']}, 'profile.fold:') "
+        f"user_id = $3 AND {_folded_profile(f)} "
         f"AND $4::uuid::text = ANY (regexp_split_to_array({body}, '[:,]'))"
     )
 
@@ -7328,6 +7336,54 @@ async def redacted_since(after: datetime) -> list[dict[str, Any]]:
         to_naive_utc(after),
     )
     return [dict(r) for r in rows]
+
+
+# `_PAYLOAD_FIELDS` on the alias `j` a journal probe gives its row (`_journal_probe`), for
+# a statement that names another table beside it.
+_PROBED_FIELDS = {
+    f: f"j.{sql}" if sql == f else sql.replace(_PAYLOAD_ROW, "(j.payload->'row')")
+    for f, sql in _PAYLOAD_FIELDS.items()
+}
+# A journal row as a redaction leaves it: not a row one has yet to clear (`_unscrubbed`),
+# so a redacted row that stores no reason is one, and a row an `anonymize` expiry stamped
+# is not.
+_REDACTION_STAMPED = _unscrubbed(_PROBED_FIELDS) + " IS NOT TRUE"
+# The time `redacted_owed` counts up to: its argument in seconds before the store's now.
+_OWED_BY = "now() - make_interval(secs => $1)"
+
+
+async def redacted_owed(ago_s: float) -> tuple[str, str] | None:
+    """The org and namespace of one revision, of any org, that still owes ClickHouse a
+    memory row a redaction stamped at least `ago_s` seconds ago; None with none. Its
+    delivery owes MEMORY_ROW and points at a journal row that carries `redacted_at`, a
+    time that long before Postgres's now, with a reason that does not start with the
+    marker of an `anonymize` expiry (`_REDACTION_STAMPED`), so its send publishes the row
+    stamped. The row's version, a writer's clock at a write or just above a head that ran
+    ahead of it (`rows.version_over`), is no later than that time either: a row of a later
+    version is not counted, whatever stamp it stores. Nor is a folded profile version
+    (`_folded_profile`), which names no operand at its key.
+    What the redacted operand sweep asks before its walk starts, with the time since a
+    process that stores an operand with no content hash could last stamp a row: a
+    redaction stamped later deletes its operands itself. A parked delivery counts, since
+    an operator's retry sends it; one parked with PAYLOAD_CLEARED never sends and does
+    not. A delivery of an org no claim takes (`org_registry.work_refused`) counts too: a
+    claim takes it once a suspended org is active again, and an org's deletion removes it.
+    So does one stored under a namespace's derived shadow. One statement over the
+    deliveries of every org that still owe the memory row, each followed to the journal
+    row it points at (`_journal_probe`)."""
+    row = await pg.fetchrow(
+        "SELECT d.org, d.namespace FROM loom.memory_deliveries d "
+        f"{_journal_probe(_POINTED)} "
+        f"WHERE (({_OWED_DELIVERY}) OR ({_PARKED_DELIVERY} "
+        f"AND d.last_error <> '{PAYLOAD_CLEARED}')) AND d.targets & {MEMORY_ROW} <> 0 "
+        f"AND {_REDACTION_STAMPED} "
+        f"AND ({_folded_profile(_PROBED_FIELDS)}) IS NOT TRUE "
+        f"AND ({_PROBED_FIELDS['redacted_at']})::timestamp AT TIME ZONE 'UTC' <= {_OWED_BY} "
+        f"AND j.version <= (extract(epoch FROM {_OWED_BY}) * 1000000000)::bigint "
+        "LIMIT 1",
+        float(ago_s),
+    )
+    return None if row is None else (str(row["org"]), str(row["namespace"]))
 
 
 # A purge's rows of its (namespace, memory_id) pairs ($2, $3), the id arm first so it

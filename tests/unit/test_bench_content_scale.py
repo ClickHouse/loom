@@ -2270,7 +2270,7 @@ async def test_a_resumed_load_starts_once_the_masking_pass_took_the_ended_versio
     async def now(c: Any) -> str:
         return f"{c} now"
 
-    async def mask_postings(c: Any, now: Any) -> int:
+    async def mask_postings(c: Any, shard: int, now: Any) -> int:
         steps.append(("daily step", now, ch.current_query_tag()))
         return 1
 

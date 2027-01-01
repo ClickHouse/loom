@@ -26,6 +26,10 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  *   `workers.status`, `settings.*`; `/v1/admin/models`).
  * - `readsOrg`: the server admits the token past its claim and grants in its own org
  *   (whoami's `reads_org`); links and the picker reach those namespaces (`lib/ownReach.ts`).
+ *   `readsOrgOf`: the same in the org a page acts in, on a token of that org.
+ * - `readsEveryNamespace`: `readsOrg` on an org_admin claim, which the server reads its org
+ *   whole for (`context.reads_every_namespace`), so `namespace.list` lists that org's
+ *   namespaces to it. `readsEveryNamespaceOf`: the same in the org a page acts in.
  * - `canAdministerOrgs`: that, on a server with auth on, the gate on the org ops.
  * - `adminRoleLabel`: the role the account menu names, "Platform admin" or "Org admin".
  * - `adminEverywhere`: an admin claim read as admin on every namespace the dashboard shows —
@@ -216,6 +220,12 @@ export function readsOrg(whoami: WhoAmI | null): boolean {
   return !!whoami.reads_org;
 }
 
+/** `readsOrg` in `org`, the org a page acts in: a token of that org, never a platform admin
+ *  in an org it opened, whatever it reaches in its own. */
+export function readsOrgOf(whoami: WhoAmI | null, org: string): boolean {
+  return readsOrg(whoami) && whoami?.org === org;
+}
+
 /** An org admin of the token's own org (`authz.org_admin_of`): a token of `*` that holds
  *  org_admin administers no org. */
 export function administersOrg(whoami: WhoAmI | null): boolean {
@@ -229,11 +239,15 @@ export function administersOrgOf(whoami: WhoAmI | null, org: string): boolean {
   return administersOrg(whoami) && whoami?.org === org;
 }
 
-/** An org admin's own reach (`authz.org_reach`), not a `*` claim's: the org's namespaces
- *  are listed for it (`namespace.list`), and its reach decides no step of the server-side
- *  default (`savePick`). */
-export function hasOwnReach(whoami: WhoAmI | null): boolean {
+/** whoami's `reads_org` on an org_admin claim: `context.reads_every_namespace` for the token's
+ *  own org, so `namespace.list` lists that org and a pick waits for list_mine (`savePick`). */
+export function readsEveryNamespace(whoami: WhoAmI | null): boolean {
   return readsOrg(whoami) && hasOrgAdminClaim(whoami);
+}
+
+/** `readsEveryNamespace` in `org`, the org a page acts in (`readsOrgOf`). */
+export function readsEveryNamespaceOf(whoami: WhoAmI | null, org: string): boolean {
+  return readsEveryNamespace(whoami) && whoami?.org === org;
 }
 
 /** A platform admin on a server with auth on: the org ops (`org.*`) refuse every caller
