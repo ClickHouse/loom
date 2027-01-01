@@ -9949,7 +9949,7 @@ FROM
                 org,
                 namespace
             FROM restricted
-        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
+        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31))) AND (NOT has(args.keys, 'row_labels'))
         UNION ALL
         SELECT
             ts,
@@ -10008,7 +10008,7 @@ FROM
                 org,
                 namespace
             FROM restricted
-        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
+        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31))) AND (NOT has(args.keys, 'row_labels'))
     ) AS raw
     WHERE NOT match(raw.namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')
 )
@@ -10583,7 +10583,7 @@ FROM
                 org,
                 namespace
             FROM restricted
-        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
+        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31))) AND (NOT has(args.keys, 'row_labels'))
         UNION ALL
         SELECT
             ts,
@@ -10642,7 +10642,7 @@ FROM
                 org,
                 namespace
             FROM restricted
-        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31)))
+        )) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND (ts >= (toStartOfDay(now(), 'UTC') - toIntervalDay(31))) AND (NOT has(args.keys, 'row_labels'))
     ) AS raw
     WHERE (((org, namespace) IN (
         SELECT
