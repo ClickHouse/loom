@@ -542,6 +542,24 @@ async def test_a_restore_of_an_earlier_incarnations_document_restores_nothing(
     assert fake.restored == []
 
 
+async def test_a_restore_leaves_a_decision_a_person_restored_and_counts_it_in_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person restored the decision with memory.restore, which writes no edge, so its
+    edge at a.md is still `retired` while its row is served. Fails when the document's
+    restore restores it again and turns that edge live, so the own edges no longer mark
+    the restore the cascade's next pass keeps on them (R8), or when the preview counts
+    it among the decisions the restore brings back."""
+    now = datetime.now(UTC)
+    row = _row("decision:back", memory_id=M3)
+    fake = _Restore(monkeypatch, [_edge(row, state="retired", changed_at=now)], [row])
+    assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (0, 0, 0)
+    assert [ids for ids, _kw in fake.written if ids] == []
+    assert fake.restored == [] and fake.audited == []
+    deleted = {"a.md": now.replace(tzinfo=None) - timedelta(days=1)}
+    assert await decision_lineage.restorable_counts("o", "docs", deleted) == {}
+
+
 async def test_a_restore_leaves_a_decision_another_writer_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

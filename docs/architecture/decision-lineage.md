@@ -174,11 +174,17 @@ it keeps, and a version plan every edge it keeps for the active version,
 pass and the restore from any own edge kept for it (`lineage.restore_edge`), whichever
 edges come first, so an unpin leaves the row kept by the restore. A person's
 `memory.restore` of a row R10 retired writes no edge, so every own edge stays `retired`,
-which marks the restore too (`lineage.restore_marked`): R7 keeps the row while every own
-document is gone, and R8 while one is and the mark reaches it, even with no reason on the
-row. A `knowledge.restore` of one document turns that document's edges live, so a row it
-brought back marks no restore: with another document still gone the mark purges it (R9),
-and once that document is gone again R10 retires it.
+which marks the restore too (`lineage.restore_marked`). While an own document is gone, R8
+keeps such a row on the first pass after the restore, even with no reason on the row and
+with no mark: it writes the edges at gone documents `kept` with `kept_by = restored` and
+turns those at live documents `live`. Neither a mining nor a document's restore rewrites a
+`kept` edge, so the restore holds when a document that is back is mined again, or
+restored, and then deleted again. Before that pass, a `knowledge.restore` leaves a row
+that is served already as it is, its edge `retired` (`restore_for_document`), so it does
+not turn the edges of a person's restore live. A `knowledge.restore` of one document of a
+retired row turns that document's edges live, so a row it brought back marks no restore:
+with another document still gone the mark purges it (R9), and once that document is gone
+again R10 retires it.
 
 The extractor reports a frozen row the document contradicts: it tags it
 `source-changed`, counts it `flagged_pinned` and prints the body a maintainer may record,
@@ -570,24 +576,23 @@ frozen reason (the frozen rule above), and each edge with whether its document i
 and the cause of a gone one, and answers one verdict: `retire`, `delete`, `keep`,
 `revive`, `release`, `judge`, `drop` or `none`. Its rules, first match:
 
-| Rule     | When                                                                                                                                                                                                        | Verdict                                                                                                |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| R0o      | An edge, own or earlier, carries cause `orphaned` and is not `deleted`.                                                                                                                                     | `delete` of the whole key, whatever the head, under a privacy cause if any                             |
-| R0       | An own edge is `refused`, or the row is marked wrong (`rejected`).                                                                                                                                          | `delete` under a privacy removal, else `judge`                                                         |
-| R1, R2   | No row is left.                                                                                                                                                                                             | `delete` under a privacy removal, else `drop`                                                          |
-| R2p      | The row is tombstoned and the mark reaches it.                                                                                                                                                              | `delete`                                                                                               |
-| R3       | The cascade tombstoned it, every own document is live again, an own edge was retired within 14 days.                                                                                                        | `revive`; `none` while another writer holds the key (R3r)                                              |
-| R3p      | The row is tombstoned and every own document was removed, one for privacy.                                                                                                                                  | `delete`                                                                                               |
-| R4w      | Another hand tombstoned a row resting on a rolling copy (its window tag), an own edge `live`.                                                                                                               | `retire` with no memory write                                                                          |
-| R4       | Another hand tombstoned it.                                                                                                                                                                                 | `drop` (own `live` edges only; a PR edge stays)                                                        |
-| R5       | The cascade's tombstone is in, every own document is gone and an own edge is still `live`.                                                                                                                  | `retire` with no memory write                                                                          |
-| R6p, R6  | A standing row that is not served (superseded, duplicate).                                                                                                                                                  | `delete` under privacy; `release` once its documents are back; else `judge`                            |
-| R7       | Served, every own document gone, every own edge `retired` (as R10 left them; `memory.restore` writes no edge): a person restored the row. Not under a provider's terms.                                     | `keep` (`restored`)                                                                                    |
-| R8       | Served and frozen, or its own edges mark a restore (one `kept` for it, or every one `retired`) while an own document is gone; every own document gone or the mark reaches it. Not under a provider's terms. | `keep` with the frozen reason; while an own document is gone, a restore the own edges mark comes first |
-| R9       | Served, not frozen or under a provider's terms, every own document gone with one removed for privacy, or the mark reaches it.                                                                               | `delete`                                                                                               |
-| R10      | Served, every own document gone.                                                                                                                                                                            | `retire`                                                                                               |
-| R11      | Served, every own document live, an own edge `kept` or `retired`.                                                                                                                                           | `release`                                                                                              |
-| R12, R13 | Otherwise.                                                                                                                                                                                                  | `none`                                                                                                 |
+| Rule     | When                                                                                                                                                                                                            | Verdict                                                                     |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| R0o      | An edge, own or earlier, carries cause `orphaned` and is not `deleted`.                                                                                                                                         | `delete` of the whole key, whatever the head, under a privacy cause if any  |
+| R0       | An own edge is `refused`, or the row is marked wrong (`rejected`).                                                                                                                                              | `delete` under a privacy removal, else `judge`                              |
+| R1, R2   | No row is left.                                                                                                                                                                                                 | `delete` under a privacy removal, else `drop`                               |
+| R2p      | The row is tombstoned and the mark reaches it.                                                                                                                                                                  | `delete`                                                                    |
+| R3       | The cascade tombstoned it, every own document is live again, an own edge was retired within 14 days.                                                                                                            | `revive`; `none` while another writer holds the key (R3r)                   |
+| R3p      | The row is tombstoned and every own document was removed, one for privacy.                                                                                                                                      | `delete`                                                                    |
+| R4w      | Another hand tombstoned a row resting on a rolling copy (its window tag), an own edge `live`.                                                                                                                   | `retire` with no memory write                                               |
+| R4       | Another hand tombstoned it.                                                                                                                                                                                     | `drop` (own `live` edges only; a PR edge stays)                             |
+| R5       | The cascade's tombstone is in, every own document is gone and an own edge is still `live`.                                                                                                                      | `retire` with no memory write                                               |
+| R6p, R6  | A standing row that is not served (superseded, duplicate).                                                                                                                                                      | `delete` under privacy; `release` once its documents are back; else `judge` |
+| R8       | Served and frozen, every own document gone or the mark reaches it; or an own document gone and the own edges mark a person's restore (one `kept` for it, or every one `retired`). Not under a provider's terms. | `keep` with the frozen reason; a restore the own edges mark comes first     |
+| R9       | Served, not frozen or under a provider's terms, every own document gone with one removed for privacy, or the mark reaches it.                                                                                   | `delete`                                                                    |
+| R10      | Served, every own document gone.                                                                                                                                                                                | `retire`                                                                    |
+| R11      | Served, every own document live, an own edge `kept` or `retired`.                                                                                                                                               | `release`                                                                   |
+| R12, R13 | Otherwise.                                                                                                                                                                                                      | `none`                                                                      |
 
 R0o answers before the frozen read, so no author is read for it, and its delete takes the
 whole key through the decision purge, never the version-by-version plan, which runs for
@@ -820,7 +825,7 @@ the exceptions to the rule that Loom deletes only what its writer asked to delet
 keeping every decision a person stood behind; they hold for these causes alone.
 
 - **A confirmation keeps nothing.** A person's confirmation, pin or restore is not the
-  content owner's permission, so under a terms cause the keeps R7 and R8 do not apply
+  content owner's permission, so under a terms cause the keep R8 does not apply
   (`lineage.decide` passes `terms` to `_served`): a decision a person confirmed, pinned or
   restored is deleted like any other (R9). A terms cause on any of a key's edges decides
   it, whatever other privacy cause an edge before it names (`lineage.privacy_cause`), and
@@ -979,7 +984,12 @@ since). A restore that fails counts in neither and notes the degradation
 `decisions_deferred`; the worker's next pass revives the row only within the window and
 while `decision_cascade_enabled` is on (R3). An earlier incarnation's edge restores
 nothing, and a privacy-marked edge is never restored. A decision restored on its own
-(`memory.restore`) while its document is gone is kept with `kept_by = restored`.
+(`memory.restore`) while its document is gone is kept with `kept_by = restored`. A
+decision whose row is served already when the restore reads it (a person's
+`memory.restore`, or a restore of another of its documents) is left as it is, its edge
+`retired`, and counted in neither, nor in `knowledge.list`'s counts: the cascade's next
+pass keeps a person's restore on the edges (R8), and releases them once every document
+is back (R11).
 
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the decisions mined from it alone whose row the caller is served that a
@@ -3539,7 +3549,7 @@ Then:
    versions that go, which would name no record (that document's next mining places it
    again). An edge at a document gone with no privacy cause is deleted rather than
    written `retired` as the whole decision's retire writes it: a served row whose own
-   edges are all `retired` reads as a person's restore (R7). So `knowledge.restore` of that
+   edges are all `retired` reads as a person's restore (R8). So `knowledge.restore` of that
    document, which restores the decisions retired from it whole, does not bring back a
    version retired for it; that version comes back only when a mining of the document
    places it again. While the row's own edges mark a restore (one `kept` for it, or

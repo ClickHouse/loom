@@ -9,23 +9,24 @@ review names stays, the purge waits while the mutation tables are behind while t
 still moves off what goes, and the purge lag counts that wait from the removed document's
 removal, the writes run past the protection rule, a decision that goes whole notes the
 versions its remaining sources could have stated again purged once its delete took it out
-of every read, a plan under a pin after a person's restore keeps a newly kept edge for
-the restore, and one after a document's restore keeps none for a restore, a busy lease or a head moved since the read leaves the key, an edge the
-whole decision's release turns live unmarks its versions under the lease, or under the one
-a privacy keep holds through its act, before the version gate the whole decision is judged
-as before, a decision a person keeps by its row in the derived shadow takes the plan's
-steps that leave the row, under the decision's lease, a plan that takes the version the
-row beside the head states takes that row, in either stage form, and a privacy plan holds
-its purge and edges until nothing is left under the key's other name, whether or not a row
-there was read. Where that name holds a row no verdict judged, or a served row stating a
-text the plan keeps, only the texts the plan takes leave its history, in either stage
-form, from the versions it scrubs and after a strip that emptied a version on a pass
-behind; a row that states such a text is taken whether its versions state it now or only
-the scrubbed ones did, a live row no verdict judges is tombstoned before its redaction,
-a head the redaction refuses ends the wait with a failure noted, and a version not yet in
-ClickHouse's history holds it on every pass. A row a person keeps there keeps its own
-text in either form, and a delete under it takes the decision's other texts from its
-history before the purge of the namespace's name."""
+of every read, a plan under a pin after a person's restore keeps a newly kept edge for the
+restore, and one after a document's restore keeps none for a restore, a busy lease or a
+head moved since the read leaves the key, an edge the whole decision's release turns live
+unmarks its versions under the lease, or under the one a privacy keep holds through its
+act, before the version gate the whole decision is judged as before, a decision a person
+keeps by its row in the derived shadow takes the plan's steps that leave the row, under
+the decision's lease, a plan that takes the version the row beside the head states takes
+that row, in either stage form, and a privacy plan holds its purge and edges until nothing
+is left under the key's other name, whether or not a row there was read. Where that name
+holds a row no verdict judged, or a served row stating a text the plan keeps, only the
+texts the plan takes leave its history, in either stage form, from the versions it scrubs
+and after a strip that emptied a version on a pass behind; a row that states such a text
+is taken whether its versions state it now or only the scrubbed ones did, a live row no
+verdict judges is tombstoned before its redaction, a head the redaction refuses ends the
+wait with a failure noted, and a version not yet in ClickHouse's history holds it on every
+pass. A row a person keeps there keeps its own text in either form, and a delete under it
+takes the decision's other texts from its history before the purge of the namespace's
+name."""
 
 from __future__ import annotations
 

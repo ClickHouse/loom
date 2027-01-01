@@ -212,11 +212,23 @@ def test_the_window_cause_is_a_providers_terms() -> None:
             "",
             Verdict("none"),
         ),
-        # R7-R13: a served head.
+        # R8-R13: a served head. A person's restore writes no edge, so it leaves every own
+        # edge `retired` as R10 left them, and R8 keeps the row while an own document is
+        # gone, with no mark, so the first pass writes the restore on the edges.
         (
-            "R7",
+            "R8 keeps the restore its retired edges mark while every document is gone",
             head(),
             [edge(state="retired", cause="deleted", **GONE)],
+            "",
+            Verdict("keep", "deleted", "restored"),
+        ),
+        (
+            "R8 keeps the restore its retired edges mark with one document back and no mark",
+            head(),
+            [
+                edge(state="retired", cause="deleted", **GONE),
+                edge(state="retired", cause="deleted"),
+            ],
             "",
             Verdict("keep", "deleted", "restored"),
         ),
@@ -275,9 +287,8 @@ def test_the_window_cause_is_a_providers_terms() -> None:
             Verdict("keep", "retention", "pinned"),
         ),
         # A person's restore after a retire, one document back since with no document
-        # restore: every own edge stays `retired` (R7 needs every own document gone), and
-        # the restore they mark keeps the row under the mark, with or without a reason on
-        # the row.
+        # restore: every own edge stays `retired` until a pass, and the restore they mark
+        # keeps the row under the mark too, with or without a reason on the row.
         (
             "R8 keeps the restore its retired edges mark over a pin",
             head(),
@@ -301,7 +312,9 @@ def test_the_window_cause_is_a_providers_terms() -> None:
             Verdict("keep", "retention", "restored"),
         ),
         # A document's restore brings the row back and turns that document's edge live, so
-        # the own edges left `retired` mark no person's restore.
+        # the own edges left `retired` mark no person's restore. A person's restore leaves
+        # no such state: a document's restore leaves a row served already, and the first
+        # pass after a person's restore writes its edges `kept` for it.
         (
             "R9 once a document's restore brought the row back under the mark",
             head(),
@@ -331,7 +344,7 @@ def test_the_window_cause_is_a_providers_terms() -> None:
             "restored",
             Verdict("keep", "retention", "restored"),
         ),
-        # A provider's terms keep no row: neither R7 nor R8 applies, so R9 purges it.
+        # A provider's terms keep no row: R8 does not apply, so R9 purges it.
         (
             "R9 under the terms over a pin",
             head(),
@@ -363,7 +376,7 @@ def test_the_window_cause_is_a_providers_terms() -> None:
         ),
         ("R13", head(), [edge()], "", Verdict("none")),
         ("R13 unjudged", head(), [edge(judged_version=0)], "", Verdict("none")),
-        # A proposed head is served: R7-R10 decide it.
+        # A proposed head is served: R8-R10 decide it.
         ("proposed", head(), [edge(**GONE)], "", Verdict("retire", "deleted")),
     ],
 )

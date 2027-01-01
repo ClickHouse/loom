@@ -251,7 +251,7 @@ def decide_versions(
     )
 
 
-def marks_restore(edge: LineageEdge) -> bool:
+def _marks_restore(edge: LineageEdge) -> bool:
     """Whether the own `edge` of a served row carries a person's restore of the row, when
     the row's own edges mark one (`lineage.restore_marked`): `retired`, or `kept` for that
     restore."""
@@ -428,9 +428,9 @@ def _edge_fates(
     """Each edge at a removed or gone document is `kept` when it supports a version kept
     with no live source left, with that version's frozen reason (the latest such
     version's) and the document's cause, and dropped otherwise, never written `retired`:
-    a served row whose own edges are all `retired` reads as a person's restore (R7). So
+    a served row whose own edges are all `retired` reads as a person's restore (R8). So
     while the row's own `edges` mark a person's restore (`restored`, from
-    `lineage.restore_marked`), an own edge there that carries it (`marks_restore`) is kept
+    `lineage.restore_marked`), an own edge there that carries it (`_marks_restore`) is kept
     `restored` while a version it supports stays on a frozen reason, live or not: dropped,
     it would take the restore with it. A `retired` edge a document's restore left beside a
     live one carries none, and is kept or dropped as any other. An edge at a document left
@@ -453,7 +453,7 @@ def _edge_fates(
             if s.action in _STAYS and s.frozen and supports(e, s.record_id, active_id=active)
         ]
         keeper = [s.frozen for s in held if not s.live]
-        if held and restored and marks_restore(e):
+        if held and restored and _marks_restore(e):
             kept.append(KeptEdge(e, RESTORED, out[e.address]))
         elif keeper:
             kept.append(KeptEdge(e, keeper[-1], out[e.address]))
@@ -470,7 +470,6 @@ __all__ = [
     "VersionStep",
     "decide_versions",
     "expiry_plan",
-    "marks_restore",
     "moves_row",
     "narrowing_plan",
 ]

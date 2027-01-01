@@ -5,17 +5,18 @@ edges only; a contended edge write leaves the key, and a retire or drop that an 
 scrub overtook leaves the stamp for the purge; a keep under a privacy cause empties the
 quotes and marks the earlier edges; a keep under a pin after a person's restore leaves the
 restore on the edges, so the row stays once unpinned, and a restore one own edge records
-is read whichever edge comes first, while a row a document's restore brought back is
-purged under an earlier mark; a judge records the version judged; a drop names own edges
-only and leaves a PR's edge after another hand's delete; a PR's address reads live; a
-privacy delete's first phase stamps and tombstones with no audit row, its second purges
+is read whichever edge comes first, a person's restore holds once one of its documents is
+back, mined again or restored, and deleted again, while a row a document's restore brought
+back is purged under an earlier mark; a judge records the version judged; a drop names own
+edges only and leaves a PR's edge after another hand's delete; a PR's address reads live;
+a privacy delete's first phase stamps and tombstones with no audit row, its second purges
 by the record's deadline and leaves an unconfirmed key; a tombstoned head that holds a
 procedure loses its run ledger inside the cascade's journal path; a pass over a mirror
 purges a pinned decision the rolling leg stamped and hands none on; a decision a labelled
 write stored in the derived shadow is judged by its row there, whole, and a row there
 beside the namespace's is judged apart from it; a provider's terms purge the rows derived
-from a decision under the namespace's name and its derived shadow's, each name's in a
-call of its own; the public counts (the kill switch:
+from a decision under the namespace's name and its derived shadow's, each name's in a call
+of its own; the public counts (the kill switch:
 tests/unit/test_decision_cascade_backfill.py)."""
 
 from __future__ import annotations
@@ -823,6 +824,100 @@ async def test_a_restore_an_own_edge_records_is_read_whichever_edge_comes_first(
     causes = {uri: ("deleted", T0) for uri in ("m.md", "b.md")}
     batch = _batch(_frozen_head(pinned=False), edges, gone={"m.md", "b.md"}, causes=causes)
     assert (await _keep_by_rule(batch)).kept_by == "restored"
+    assert fake.named("tombstone") == []
+
+
+def _retired_twice() -> list[LineageEdge]:
+    """The own edges of a decision mined from a.md and b.md, both deleted, which the
+    cascade retired (R10)."""
+    return [
+        _edge("a.md", state="retired", cause="deleted", judged_version=8),
+        _edge("b.md", state="retired", cause="deleted", judged_version=8),
+    ]
+
+
+CAUSES_TWICE = {uri: ("deleted", T0) for uri in ("a.md", "b.md")}
+
+
+@pytest.mark.asyncio
+async def test_a_restore_with_a_document_back_holds_once_it_is_mined_again_and_deleted(
+    fake: _Store,
+) -> None:
+    """a.md is ingested again, and a person restores the decision with memory.restore,
+    which writes no edge. The next pass keeps the restore on b.md's edge and turns a.md's
+    live (R8); a.md is then mined again, which leaves a kept edge as it is, and deleted,
+    and the row stays. Fails when R8 waits for a privacy mark: the pass answers `none`,
+    the mining turns a.md's `retired` edge live, and once a.md is gone again R10 retires
+    the row a person restored."""
+    head = _frozen_head(pinned=False)
+    edges = _retired_twice()
+    back = _batch(head, edges, gone={"b.md"}, causes=CAUSES_TWICE)
+    assert await _keep_by_rule(back) == Verdict("keep", "deleted", "restored")
+    stored = _as_written(edges, fake.named("set_edge_state"))
+    assert [(e.source_uri, e.state, e.kept_by) for e in stored] == [
+        ("a.md", "live", ""),
+        ("b.md", "kept", "restored"),
+    ]
+    fake.calls.clear()
+    fresh = {e.source_uri: replace(e, state="live", cause="", doc_revision=2) for e in stored}
+    assert not acts.decision_lineage.edge_wanted(stored[1], head, fresh["b.md"])
+    stored = [
+        fresh[e.source_uri]
+        if acts.decision_lineage.edge_wanted(e, head, fresh[e.source_uri])
+        else e
+        for e in stored[:1]
+    ] + stored[1:]
+    gone_again = _batch(head, stored, gone={"a.md", "b.md"}, causes=CAUSES_TWICE)
+    assert await _keep_by_rule(gone_again) == Verdict("keep", "deleted", "restored")
+    assert fake.named("tombstone") == []
+
+
+@pytest.mark.asyncio
+async def test_a_restore_holds_when_a_document_restore_comes_before_the_next_pass(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person restores the decision with memory.restore, which writes no edge, and
+    before the cascade's next pass `knowledge.restore` brings a.md back. The document
+    restore finds the row served already and leaves it and its edges as they are, so the
+    pass keeps the restore on b.md's edge (R8), and once a.md is deleted again the row
+    stays. Fails when the document restore turns a.md's edge live: the edges then mark no
+    restore, and R10 retires the row a person restored."""
+    head = _frozen_head(pinned=False)
+    edges = _retired_twice()
+    restored: list[str] = []
+
+    async def edges_of_documents(org: str, dns: str, uris: Any, **kw: Any) -> Any:
+        return [e for e in edges if e.source_uri in uris]
+
+    async def readable(org: str, namespaces: Any) -> set[str]:
+        return set(namespaces)
+
+    async def admitted(org: str, keys: Any, *, include_tombstoned: bool) -> Any:
+        return dict.fromkeys(keys, head)
+
+    async def restore_one(org: str, e: LineageEdge, versions: dict[Any, int]) -> str:
+        restored.append(e.source_uri)
+        versions[e.key] = 10
+        return "restored"
+
+    async def audited(org: str, edges: Any) -> None:
+        return None
+
+    lineage_app = acts.decision_lineage
+    monkeypatch.setattr(lineage_app.store, "edges_of_documents", edges_of_documents)
+    monkeypatch.setattr(lineage_app, "_readable", readable)
+    monkeypatch.setattr(lineage_app, "_admitted_heads", admitted)
+    monkeypatch.setattr(lineage_app, "_restore_one", restore_one)
+    monkeypatch.setattr(lineage_app, "_audit_restored", audited)
+    assert await lineage_app.restore_for_document("acme", "docs", "a.md") == (0, 0, 0)
+    assert restored == []
+    assert [uris for uris, _kw in fake.named("set_edge_state") if uris] == []
+    back = _batch(head, edges, gone={"b.md"}, causes=CAUSES_TWICE)
+    assert await _keep_by_rule(back) == Verdict("keep", "deleted", "restored")
+    stored = _as_written(edges, fake.named("set_edge_state"))
+    fake.calls.clear()
+    gone_again = _batch(head, stored, gone={"a.md", "b.md"}, causes=CAUSES_TWICE)
+    assert await _keep_by_rule(gone_again) == Verdict("keep", "deleted", "restored")
     assert fake.named("tombstone") == []
 
 

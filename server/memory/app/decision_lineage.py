@@ -755,6 +755,15 @@ async def _readable(org: str, namespaces: Collection[str]) -> set[str]:
     }
 
 
+def _back(head: MemoryRow, e: LineageEdge) -> bool:
+    """Whether the `retired` edge's own row is served already: a person restored it
+    (`memory.restore` writes no edge), or a restore of another of its documents brought it
+    back. A document's restore leaves it and its edge as they are, and counts it in
+    none: the cascade's next pass keeps a person's restore on the edges (R8), and
+    releases them once every document is back (R11)."""
+    return served(head) and str(head.memory_id) == e.memory_id
+
+
 async def restorable_counts(
     org: str, doc_namespace: str, deleted: Mapping[str, datetime]
 ) -> dict[str, RestorableCounts]:
@@ -764,8 +773,8 @@ async def restorable_counts(
     `retired` edges (any age; those retired within MEMORY_RESTORE_WINDOW are restorable)
     and the `live` edges of the served unfrozen rows the cascade will retire for it
     (restorable until the deletion plus the window). An earlier incarnation's edge
-    restores nothing, a frozen row is kept rather than retired, and an edge marked for
-    privacy is purged: none of them counts. With a caller, the request's store figures
+    restores nothing, a frozen row is kept rather than retired, a row served already is
+    back (`_back`), and an edge marked for privacy is purged: none of them counts. With a caller, the request's store figures
     are held back before the first read (`_hold_figures`)."""
     if not deleted:
         return {}
@@ -790,6 +799,8 @@ async def restorable_counts(
     for e in own:
         # ClickHouse answers naive UTC times; every time here is compared aware.
         if e.state == "retired":
+            if _back(heads[e.key], e):
+                continue
             end = as_aware_utc(e.changed_at) + MEMORY_RESTORE_WINDOW if e.changed_at else None
             by_uri[e.source_uri].append((e, end if end is not None and end > now else None))
         elif frozen.get(e.key) is False:
@@ -823,7 +834,8 @@ async def restore_for_document(
     row its caller is not served, and the cascade's next pass revives it only while an own
     edge's retirement is within MEMORY_RESTORE_WINDOW and `decision_cascade_enabled` is on
     (R3). Reads only `retired` edges (never a refused one) and skips those with their own
-    privacy cause, which the cascade purges. An earlier incarnation's edge counts
+    privacy cause, which the cascade purges, and those whose row is served already
+    (`_back`). An earlier incarnation's edge counts
     `replaced`: memory.restore restores the key's head, a later row mined from another
     document. An edge whose row is gone counts in none, as in `restorable_counts`, and so
     does a restore that failed: its edge stays `retired`, and the cascade's next pass
@@ -842,8 +854,11 @@ async def restore_for_document(
         org, {e.key for e in edges if e.key[0] in readable}, include_tombstoned=True
     )
     # The cap is taken after the decisions the caller is not served are left out, so none
-    # of them takes the place of one it is served.
-    served = sorted((e for e in edges if e.key in heads), key=lambda e: (e.key, e.memory_id))
+    # of them takes the place of one it is served, and after those already back.
+    served = sorted(
+        (e for e in edges if e.key in heads and not _back(heads[e.key], e)),
+        key=lambda e: (e.key, e.memory_id),
+    )
     counted = served[:RESTORE_DECISIONS_MAX]
     sem = asyncio.Semaphore(RESTORE_CONCURRENCY)
     versions: dict[MemoryKey, int] = {}

@@ -378,7 +378,7 @@ def _marking(batch: Batch, memory_key: str, e: LineageEdge) -> str:
 
 
 async def _keep(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
-    """R7, R8: the row stays. An own edge whose document is gone, or that carries its
+    """R8: the row stays. An own edge whose document is gone, or that carries its
     own privacy mark, is written `kept` with the verdict's reason and cause, and each
     earlier edge the mark names with its own cause; under a privacy cause their quotes
     and check flags are emptied. An own edge whose document is live follows it: `kept`
@@ -1044,7 +1044,7 @@ def _active_frozen(batch: Batch, memory_key: str, frozen: str) -> str:
     is gone, a person's restore the own edges mark (`restore_marked`) over the row's reason,
     as R8 keeps it, so a newly kept edge carries the restore the others do and the row
     stays once that reason is undone; else the row's reason, a restore's included only
-    while an own document is gone (R7, R11)."""
+    while an own document is gone (R8, R11)."""
     own = batch.own(memory_key)
     if all(batch.live(e.address) for e in own):
         return "" if frozen == RESTORED else frozen
