@@ -36869,7 +36869,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1121. **`run.reliance` reads a run's receipts under no caller-shaped row or memory
+1387. **`run.reliance` reads a run's receipts under no caller-shaped row or memory
       ceiling** (no migration, no setting, no wire field). The read groups the receipts of
       keys whose items the caller is not served too, so N runs it under neither
       `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` nor `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`:
