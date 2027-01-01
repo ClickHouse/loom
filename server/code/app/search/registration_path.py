@@ -7,7 +7,7 @@ import re
 
 from server.code.app.search import called_helpers, script_bindings
 from server.code.app.search import connectivity as graph
-from server.code.app.search.related_methods import _order
+from server.code.app.search.related_methods import place_support
 from server.code.app.search.script_evidence import _method
 from server.code.app.search.state import _SearchState
 from server.code.domain.anchor import bare_name
@@ -140,25 +140,10 @@ async def place_registration(
         ids, helpers = await _helpers(
             repo, org, ns, st.model, root, matches[0][0], pin["git_head"]["value"]
         )
-        order = called_helpers._place(ranked, 2, helpers)
+        order = place_support(ranked, helpers, query, fixed=3)
         if order is ranked:
             return ranked, frozenset()
-        # Run the same named-slot check as the earlier ranking. An added
-        # definition has no retrieval rank and inherits its slot's score.
         known = {u.unit_id for u in ranked}
-        extra = [u for u in order[3 : 3 + len(ids)] if u.unit_id not in known]
-        pool = [*ranked, *extra]
-        position = {u.unit_id: i for i, u in enumerate(pool)}
-        selected = tuple(position[u.unit_id] for u in helpers)
-        slots = _order(pool, selected, query, fixed=3)
-        if tuple(slots[3 : 3 + len(ids)]) != selected:
-            return ranked, frozenset()
-        order = [
-            pool[j].model_copy(update={"score": ranked[min(i, len(ranked) - 1)].score})
-            if j != i
-            else pool[j]
-            for i, j in enumerate(slots)
-        ]
         await graph.annotate_added(
             repo,
             org,
