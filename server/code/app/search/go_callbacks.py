@@ -15,6 +15,7 @@ from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.deadline import Budget
 from server.code.domain.extract import bounded_parse, lang_go
 from server.code.domain.units import CodeUnit
+from server.observability import degradations
 
 CALLBACK_STAGE = "Go callback"
 
@@ -99,6 +100,7 @@ def _parse(unit: CodeUnit, index: int, deadline: Budget | None) -> _Function | N
         finally:
             bounded_parse.LOCK_WAIT.reset(token)
     except Exception:  # noqa: BLE001 — a missing or busy parser must not interrupt search
+        degradations.partial("code_index", "go_callback_unread")
         return None
     if root.has_error or not (node := _one(root)) or not _field(node, "body"):
         return None
@@ -419,16 +421,23 @@ async def extend_callback(
     if deadline and not deadline.left_ms():
         deadline.drop(CALLBACK_STAGE)
         return direct
+    timer = asyncio.timeout(deadline.left_ms() / 1000 if deadline else None)
     try:
-        async with asyncio.timeout(deadline.left_ms() / 1000 if deadline else None):
-            extra = await asyncio.to_thread(
-                select_callback, ranked, direct[0], direct[1], hidden, deadline
-            )
+        # A worker can finish after its caller stops waiting. Only take notes
+        # from a lookup that finishes within the request budget.
+        with degradations.scoped() as notes:
+            async with timer:
+                extra = await asyncio.to_thread(
+                    select_callback, ranked, direct[0], direct[1], hidden, deadline
+                )
     except TimeoutError:
-        if deadline:
+        if deadline and (timer.expired() or not deadline.left_ms()):
             deadline.drop(CALLBACK_STAGE)
+        else:
+            degradations.partial("code_index", "go_callback_unread")
         return direct
     if deadline and not deadline.left_ms():
         deadline.drop(CALLBACK_STAGE)
         return direct
+    degradations.restore(notes)
     return direct + extra
