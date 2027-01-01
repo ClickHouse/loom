@@ -242,8 +242,11 @@ def test_remove_retires_a_worker_row_in_place(
         )
     )
     # The copies are queued: the delete request is the queue's answer, and the count of
-    # the mirror's copies only chooses the answer's word.
-    assert (out.documents_pending, out.copies) == (0, "retiring")
+    # the mirror's copies only chooses the answer's word. A removal for good of a mirrored
+    # source counts no document: the mirror serves a copy only to the readers its access
+    # admits.
+    assert (out.documents_pending, out.documents_on_hold) == (None, None)
+    assert (out.copies, out.documents_withheld) == ("retiring", True)
     worker = fake.rows[worker_key]
     assert queued == [worker.source_id]
     assert not worker.active and worker.pending_delete
@@ -270,7 +273,9 @@ def test_removing_a_retired_worker_row_answers_the_queue(
             )
         )
     )
-    assert (out.documents_pending, out.copies) == (0, "retiring" if mirror else "none")
+    # Its counts are withheld by the source's mode alone, with or without a mirror.
+    assert (out.documents_pending, out.documents_on_hold) == (None, None)
+    assert (out.copies, out.documents_withheld) == ("retiring" if mirror else "none", True)
     assert fake.rows[worker_key].pending_delete is mirror and not fake.rows[worker_key].active
 
 
