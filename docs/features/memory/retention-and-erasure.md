@@ -2932,15 +2932,18 @@ namespace-list or user erasure's holds named without a count, unless the receipt
 org admin the erased namespaces' counts ([counts withheld](#counts-withheld)). In an
 organization that may hold a labelled document, a caller with a token is answered neither
 field, with `hold_counts_withheld: true`: the documents an erasure skipped can sit in a
-namespace its scope does not name, under labels the caller does not hold
-([counts and labels](../../architecture/legal-holds.md#counts-and-labels)). The dashboard
-and `loom erasure status` then say any held documents are not counted. A namespace
-erasure also keeps a document of another namespace, labelled with an erased name or
-carrying a removal of one, that a hold of that namespace covers, counted there only for a
-request with no caller, and takes it once the hold is released: the versions it would
-have taken, never a version written during the hold. A labelled document is kept by every
-hold of the namespace it is stored under a label for, and counts under that
-namespace ([labels](../../architecture/labels.md#erasure)). A hold's `waiting_erasures`
+namespace its scope does not name, under labels the caller does not hold ([counts and
+labels](../../architecture/legal-holds.md#counts-and-labels)). The dashboard and `loom
+erasure status` then say any held documents are not counted. A namespace erasure also
+keeps a document of another namespace, labelled with an erased name or carrying a removal
+of one, that a hold of that namespace covers, counted there only for a request with no
+caller, and takes it once the hold is released: the versions it would have taken, never a
+version written during the hold. A labelled document is kept by every hold of the
+namespace it is stored under a label for, and counts under that namespace
+([labels](../../architecture/labels.md#erasure)). An agent's draft of a document of
+another namespace with a version that carries a removal of an erased name goes whole,
+every version; one at an address a hold covers stays, served to no reader, counts there as
+a document the hold keeps, and the hold's release takes it. A hold's `waiting_erasures`
 names the erasures waiting on it, each by its id and the reference its waiting rows carry,
 and a document's `waiting_erasure` in `get` is that reference, or the erasure's id when
 the rows carry none; a release's `would_run.erasures` names those it lets finish.

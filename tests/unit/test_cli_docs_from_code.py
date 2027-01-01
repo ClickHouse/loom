@@ -423,6 +423,8 @@ def test_degraded_parts_print_a_line_each(wired: Wire, capsys: pytest.CaptureFix
         "called_by_unread",
         "files_truncated",
         "protected_skipped",
+        "row_key_held_skipped",
+        "labels_past_bound_skipped",
         "paths_refused_skipped",
         "new_part",
     ]
@@ -437,6 +439,10 @@ def test_degraded_parts_print_a_line_each(wired: Wire, capsys: pytest.CaptureFix
         "Called by: the code index did not answer; redraft to fill it.",
         "files: only the first 5,000 files under the path were read.",
         "protected: a person protected some of these documents against agents' writes; "
+        "they were passed over.",
+        "held: some of these documents are stored where a version you do not read is held; "
+        "they were passed over.",
+        "labels: some of these documents carry more labelled items than one request checks; "
         "they were passed over.",
         "paths: some modules' paths cannot be written as a document's paths entry; they were "
         "passed over.",

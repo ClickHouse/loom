@@ -957,7 +957,7 @@ Draft a cited document of a directory, a file or a tree of modules.
 | `remaining` | `int` | Modules of the tree not considered yet; a lower bound with `remaining_lower_bound`. |
 | `remaining_lower_bound` | `bool` | True when more than 2,000 modules lay past the call's cursor, where the count stops: `remaining` is then a lower bound. |
 | `stopped` | `Literal['', 'author_drafts_max', 'namespace_drafts_max']` | Why the call stopped before its bound: a drafts cap; '' none. |
-| `degraded` | `list[str]` | Parts left out: purpose_model_skipped, files_truncated, called_by_unread, calls_into_unread, tests_unread, decisions_truncated, protected_skipped and paths_refused_skipped. |
+| `degraded` | `list[str]` | Parts left out: purpose_model_skipped, files_truncated, called_by_unread, calls_into_unread, tests_unread, decisions_truncated, protected_skipped, row_key_held_skipped, labels_past_bound_skipped and paths_refused_skipped. |
 | `cost_usd` | `float` | Model spend of the call, USD. |
 
 ## `code.draft_targets`
