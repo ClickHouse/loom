@@ -343,10 +343,15 @@ def _group_lookup(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> boo
     if not _LOOKUP.search(query):
         return False
     for unit in page:
-        if unit.unit_id in ids and unit.kind == "function":
-            name = bare_name(unnumbered(unit.symbol))
-            if _LOOKUP.fullmatch(name):
-                query = re.sub(rf"\b\w+\.{re.escape(name)}\b", "it", query)
+        if unit.kind != "function":
+            continue
+        name = bare_name(unnumbered(unit.symbol))
+        if _LOOKUP.fullmatch(name):
+            # The setup can also identify a public API such as pkg.define.
+            target = rf"\b\w+\.{re.escape(name)}\b"
+            if unit.unit_id not in ids:
+                target += r"(?=[^?!]*[.]\s+)"
+            query = re.sub(target, "it", query)
     prose = re.sub(r'(?<=[(,\[]) *"(?:\\.|[^"\\])*" *(?=[,\])])', " ", query)
     # A question about emitted output can ask for its destination too.
     prose = re.sub(

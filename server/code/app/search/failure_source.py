@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from typing import NamedTuple
 
 from server.code.app.search.definitions import _MAX_NAMES
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
@@ -311,13 +312,19 @@ def _inputs(
     return selected
 
 
+class FailureSource(NamedTuple):
+    owner: str
+    entry: int
+    helpers: tuple[int, ...]
+
+
 def select_failure(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
-) -> tuple[int, ...]:
+) -> FailureSource | None:
     """Choose an explicit raise and up to two helpers already present in the ranking."""
     query = " ".join(query.split())
     if not ranked or not ranked[0].path.endswith(".py") or not (target := _subject(query)):
-        return ()
+        return None
     owner, api = target
     words = (
         set(code_tokens(query))
@@ -340,7 +347,7 @@ def select_failure(
         ):
             classes.append((i, unit))
     if len(public) != 1 or len(classes) != 1:
-        return ()
+        return None
     api_index, entry = public[0]
     error_index, cls = classes[0]
     package = entry.path.rpartition("/")[0]
@@ -360,12 +367,12 @@ def select_failure(
         or any(u.symbol == cls.symbol for u in duplicates)
         or not _function(entry, duplicates)
     ):
-        return ()
+        return None
     spelling = re.compile(rf"\b{re.escape(owner)}\.{re.escape(api)}\b")
     if owner not in module_scope(entry.path).split(".") and not any(
         u.path == entry.path and spelling.search("".join(_lines(u))) for u in ranked[:_FIRST_PAGE]
     ):
-        return ()
+        return None
     # A competing raise can be in a continuation omitted from the page.
     candidates = {
         (u.path, u.symbol)
@@ -377,19 +384,19 @@ def select_failure(
         and _production(u)
     }
     if not candidates or len(candidates) > _MAX_CANDIDATES:
-        return ()
+        return None
     found = []
     for path, symbol in candidates:
         if not (row := _one(ranked, path, symbol)):
-            return ()
+            return None
         i, unit = row
         fn = _function(unit, duplicates)
         if not fn:
-            return ()
+            return None
         if any(_raises(node, error) for node in ast.walk(fn)):
             found.append((i, unit, fn))
     if len(found) != 1:
-        return ()
+        return None
     i, unit, fn = found[0]
     if (
         is_generated_file(unit.path)
@@ -402,10 +409,10 @@ def select_failure(
         or unit.body.startswith(continuation_prefixes())
         or binding_counts(ast.walk(fn))[error]
     ):
-        return ()
+        return None
     # The attribute must add evidence beyond the words in the type name.
     terms = words.intersection(code_tokens(cls.body)).difference(code_tokens(error))
     match = _site(fn, error, terms, unit.end_line - unit.start_line + 1)
     if not match:
-        return ()
-    return i, *_inputs(ranked, duplicates, unit.path, fn, match)
+        return None
+    return FailureSource(owner, api_index, (i, *_inputs(ranked, duplicates, unit.path, fn, match)))
