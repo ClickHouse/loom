@@ -82,7 +82,13 @@ from server.memory.api.models_copy_rules import (
     MemoryCopyRuleSetOutput,
 )
 from server.memory.app.apply import _REFUSED_STATUS
-from server.memory.app.copy_ops import Proposed, copy_one, judged_as_served, waits_for_label
+from server.memory.app.copy_ops import (
+    Proposed,
+    copy_one,
+    judged_as_served,
+    refuse_blacklisted,
+    waits_for_label,
+)
 from server.memory.app.copy_rule_standing import standing
 from server.memory.app.provenance import acting_actor
 from server.memory.app.search import pg_validation
@@ -144,6 +150,10 @@ _BUSY = "another change to this namespace's copy rules is being saved; retry sho
 KIND_ROW_APART = "kind_row_apart"
 # The label rules' refusals of a copy, each reported as the row's reason.
 _LABEL_REFUSALS = frozenset({"label_too_wide", "derived_from_mirror", KIND_ROW_APART})
+# Refusals every run makes before any label's bound is judged, of the row and its copy's
+# label or of the destination's blacklist, which hand their place on whatever the copy's
+# label (`_hands_on`).
+_REFUSED_BEFORE_ANY_BOUND = frozenset({KIND_ROW_APART, "blacklisted"})
 
 # How many times a run hands the place of a refused write to the next deferred candidate
 # (`_proposals`), so it attempts at most twice `MAX_PENDING` writes.
@@ -1218,25 +1228,26 @@ async def _proposals(
     `would_apply` row proposed in `order`, the order the candidates take a place in the
     bound (`_plain_first`), by `_propose`. A write refused stores no proposal, so its place
     goes to the next row in `order` the bound deferred, at most `HANDED_ON_MAX` times a
-    run: rows every run refuses, such as a kind's rows whose label stores them apart, then
-    take no place a later candidate needs. A plain row is written, and handed a place,
-    ahead of any row that carries a removal, so what a run decides of one does not depend
-    on a row some reader of the source does not read. A failed write keeps its place, for
-    the next run to try again.
+    run (`_hands_on`): rows every run refuses, such as a kind's rows whose label stores
+    them apart or blacklisted ones, then take no place a later candidate needs. A plain
+    row is written, and handed a place, ahead of any row that carries a removal, so what a
+    run decides of one does not depend on a row some reader of the source does not read.
+    A failed write keeps its place, for the next run to try again.
 
     A row whose copy's label holds its bound (`LabelBound`) is `noop` with `deferred` and
     keeps its place too: the write that computes the label finds it full, and a later row
     whose copy the run knows carries that label waits with no write
-    (`copy_ops.waits_for_label`), keeping the copy the evaluation judged it beside. The
-    copies of the plain rows carry one label, so a rule whose plain rows' label is full
-    makes one write attempt a run, not one a row. A write of a copy some reader of the
-    destination does not read is attempted only while its label has room, so one refused
-    keeps its place as well, a kind's row apart aside (`_hands_on`): every place handed on
-    is the same whatever a label's bound holds, and which rows a run writes turns on no
-    label's bound but their own. The cost is that such a refused write holds its place
-    for the rest of the run. Whether a proposal every reader of the destination reads is
-    written turns on no label's bound: either each plain row's copy is such a proposal, or
-    none is. Nor does whether a write replaces one: it waits for no label's bound
+    (`copy_ops.waits_for_label`), keeping the copy the evaluation judged it beside, once
+    the destination's blacklist passed it. The copies of the plain rows carry one label,
+    so a rule whose plain rows' label is full makes one write attempt a run, not one a
+    row. A write of a copy some reader of the destination does not read is attempted only
+    while its label has room, so one refused past the blacklist and the kind's rows keeps
+    its place as well: every place handed on is the same whatever a label's bound holds,
+    and which rows a run writes turns on no label's bound but their own. The cost is that
+    such a refusal holds its place for the rest of the run, and in every run where it
+    repeats. Whether a proposal every reader of the destination reads is written turns on
+    no label's bound: either each plain row's copy is such a proposal, or none is. Nor
+    does whether a write replaces one: it waits for no label's bound
     (`LabelBound.waits`)."""
     bound: LabelBound = write["label_bound"]
     out = list(made)
@@ -1248,10 +1259,8 @@ async def _proposals(
                 continue
             free -= 1
             outcome = outcome._replace(status="would_apply", reason="")
-        if waits_for_label(row, bound, outcome.target_memory_id):
-            out[i] = Proposed(Outcome("noop", "deferred", outcome.target_memory_id))
-            continue
-        out[i] = await _propose(row, outcome, **write)
+        waits = waits_for_label(row, bound, outcome.target_memory_id)
+        out[i] = await _propose(row, outcome, waits=waits, **write)
         if _hands_on(row, out[i].outcome, bound) and handed < HANDED_ON_MAX:
             free, handed = free + 1, handed + 1
     return out
@@ -1261,24 +1270,36 @@ def _hands_on(row: Any, outcome: Outcome, bound: LabelBound) -> bool:
     """Whether the write of `row`, which ended as `outcome`, hands its place to the next
     row the bound deferred: it was refused, and either the run knows no label some reader
     of the destination does not read for a copy of a memory of `row`'s name and label
-    columns (`_labelled_apart`), or the copy's label stores `row` apart as a kind's or a
-    decision's row, which every run refuses before any bound is judged. A write of a copy
-    so labelled was attempted only because its label had room, so one refused keeps its
-    place: otherwise that label's bound would decide which later row is written, a copy
-    of another label among them."""
+    columns (`_labelled_apart`), or the refusal is one every run makes before any label's
+    bound is judged: the destination's blacklist, or a copy's label that stores `row`
+    apart as a kind's or a decision's row. Any other refusal of a write of a copy so
+    labelled keeps its place. That write was attempted only because its label had room,
+    so handing its place on would let that label's bound decide which later row is
+    written, a copy of another label among them. Such a refusal that repeats every run, a
+    collision at the write with a memory the caller does not read or a lock or a pin on
+    a copy it does not read, then holds its place in every run, and enough of them stop
+    the rule's later matches until its conditions are narrowed: handing their places on
+    would turn on those rows, which the caller does not read."""
     if outcome.status != "refused":
         return False
-    return outcome.reason == KIND_ROW_APART or not _labelled_apart(row, bound)
+    return outcome.reason in _REFUSED_BEFORE_ANY_BOUND or not _labelled_apart(row, bound)
 
 
-async def _propose(row: Any, judged: Outcome, **write: Any) -> Proposed:
+async def _propose(row: Any, judged: Outcome, *, waits: bool, **write: Any) -> Proposed:
     """`row`, judged new, proposed (`copy_ops.copy_one`), and the row that decided the
     outcome: the copy the write judged the key again beside, or the locked or pinned copy
-    it would replace or supersede. A source that changed, a refusal or a failure of the
-    write is decided by no copy. A refusal or a failure is the row's outcome and never
-    fails the run: a 403, 409, 422 or 423 is `refused` with a code, and anything else is
-    `failed` with the error's code, for the next run to try again."""
+    it would replace or supersede. With `waits`, the run knows the copy's label holds its
+    bound (`copy_ops.waits_for_label`): the destination's blacklist, which `copy_one`
+    judges before any label's bound too, refuses the row or it is `noop` with `deferred`,
+    keeping the copy the evaluation judged it beside, with nothing else read. A source
+    that changed, a refusal or a failure of the write is decided by no copy. A refusal or
+    a failure is the row's outcome and never fails the run: a 403, 409, 422 or 423 is
+    `refused` with a code, and anything else is `failed` with the error's code, for the
+    next run to try again."""
     try:
+        if waits:
+            await refuse_blacklisted(row, write["namespace"])
+            return Proposed(Outcome("noop", "deferred", judged.target_memory_id))
         done = await copy_one(row, replaces=judged.target_memory_id, **write)
         outcome = done.outcome
         target = outcome.target_memory_id or judged.target_memory_id

@@ -708,7 +708,7 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         """The run's outcome of the row (`copy_rules._propose`), a refusal included."""
         with acting_as(ALICE):
             judged = Outcome("would_apply", "", "")
-            return (await copy_rules._propose(_memory("a"), judged, **write)).outcome
+            return (await copy_rules._propose(_memory("a"), judged, waits=False, **write)).outcome
 
     state.copy, state.propose, state.write = copy, propose, write
     return state
@@ -804,10 +804,11 @@ async def test_a_new_match_is_written_as_the_owners_proposal(one: Any) -> None:
 )
 async def test_a_source_that_changed_since_the_evaluation_is_refused(one: Any, source: Any) -> None:
     """A row of the source's shadow the read picks over the evaluated row is another row:
-    fails when it is copied in place of the row the evaluation judged."""
+    fails when it is copied in place of the row the evaluation judged, or when the
+    destination's blacklist is not judged first, on the value the evaluation read."""
     one.source = source
     assert await one.copy() == Outcome("refused", "changed", "")
-    assert (one.inserts, one.audits, one.checked) == ([], [], [])
+    assert (one.inserts, one.audits, one.checked) == ([], [], [(TEAM, '"text"')])
 
 
 async def test_the_head_is_judged_again_before_the_write(one: Any) -> None:
@@ -1072,12 +1073,14 @@ async def test_a_kind_rows_copy_stored_apart_is_refused_with_its_reason(
     another kind's row whose label stores its copy in the destination's shadow, beside no
     typed record; when the refusal fails the run, or names another reason than
     `kind_row_apart`, which tells the owner that no change to the label lets it through;
-    when anything is written, audited or entered in the label state first; or when the
-    destination is read first, so the refusal could depend on what it holds."""
+    when anything is written, audited or entered in the label state first; when the
+    destination's rows are read first, so the refusal could depend on what they hold; or
+    when its blacklist, which reads no row, is not judged before the label."""
     state = _labels_from_source(monkeypatch)
     one.source = _memory("a", **kind)
     assert await one.propose() == Outcome("refused", "kind_row_apart", "")
-    assert (one.inserts, one.audits, one.checked, one.head_reads, state["recorded"]) == ([],) * 5
+    assert (one.inserts, one.audits, one.head_reads, state["recorded"]) == ([],) * 4
+    assert one.checked == [(TEAM, '"text"')]
     # The same row is written in the destination where its label is a removal there, and
     # a row of no kind is written in the shadow.
     state["team_default"], one.label = frozenset({"k"}), LabelSet((), (), "person", "person")

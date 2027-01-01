@@ -322,6 +322,18 @@ def waits_for_label(read: MemoryRow, label_bound: LabelBound, replaces: str) -> 
     return not labels.kind_row_apart(label, read.memory_type, read.tags)
 
 
+async def refuse_blacklisted(read: MemoryRow, namespace: str) -> None:
+    """Refuse a copy of the candidate `read` into `namespace` whose value the
+    destination's blacklist matches (422 `BLACKLISTED`). The blacklist reads only the
+    destination and the value, never a row some reader does not read or the copy's label,
+    so a run judges it before any label's bound: first in `copy_one`, and for a match
+    that would wait with no write (`waits_for_label`), alike. A source whose text changed
+    since the evaluation is refused as changed before it is written."""
+    from server.memory.app.blacklist_guard import enforce_on_insert
+
+    await enforce_on_insert(org=read.org, namespace=namespace, value=json.dumps(read.value))
+
+
 async def copy_one(
     read: MemoryRow,
     *,
@@ -349,8 +361,9 @@ async def copy_one(
     started it. The label scope of the destination the run's evaluation read
     (`caller_served`) says whether the caller is served a copy at the key.
 
-    The source is read again in that scope, under the request's label scope as every key
-    read is (`memory_repo.get_by_key`): one that is gone, is another row than the one
+    The destination's blacklist judges the candidate's value first (`refuse_blacklisted`).
+    The source is then read again in that scope, under the request's label scope as every
+    key read is (`memory_repo.get_by_key`): one that is gone, is another row than the one
     evaluated (another id, or the same id in another namespace), is a row `source_label`
     leaves out, holds another text or other label columns, is excluded or that `selects`
     no longer selects is `refused: changed`. The copy's label is computed from the source
@@ -386,10 +399,10 @@ async def copy_one(
     beside that row. The destination's blacklist, a retirement that fails before the
     insert and the fences of the insert funnel refuse by raising."""
     import server.memory.store as memory_repo
-    from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
     from server.observability import audit
 
+    await refuse_blacklisted(read, namespace)
     at = memory_repo.Identity(
         org=read.org,
         namespace=read.namespace,
@@ -435,7 +448,6 @@ async def copy_one(
     if outcome.status != "would_apply":
         return Proposed(outcome, copy)
     value = json.dumps(src.value)
-    await enforce_on_insert(org=src.org, namespace=namespace, value=value)
     # A proposal retires no fact and no other memory: a live accepted version under the
     # other name, or another memory there, which a judgement above leaves only when the
     # caller is not served it, stays beside the copy.
@@ -495,9 +507,11 @@ async def copy_one(
     async with labels.links_retired(wider, op="memory.copy_rule.run", ch=ch) as landing:
 
         def sending() -> None:
-            # Counted once the row passed every refusal before its insert and may land: a
-            # write that raises after this still holds a place of its label, and one the
-            # retirement or the fences refused holds none.
+            # Counted once the row may land: a write that raises after this still holds a
+            # place of its label. On ClickHouse this is past every refusal before the
+            # insert, so one the retirement or the fences refused holds none; under
+            # Postgres the commit's admission can still refuse it, which holds the label's
+            # bound one proposal early, never late.
             if bounded is not None:
                 label_bound.took(bounded)
             landing.send()

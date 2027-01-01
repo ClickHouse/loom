@@ -458,19 +458,14 @@ class LabelBound:
         memory of `source`'s name and label columns, or None when no write computed one."""
         return self._copies.get(source_key(source))
 
-    def replaces_shared(self, replaces: str) -> bool:
-        """Whether `replaces`, the copy the evaluation judged a write beside, is an
-        undecided proposal every reader of the destination reads, which the write would
-        replace or supersede."""
-        return replaces in self._shared
-
     def waits(self, key: LabelKey, replaces: str) -> bool:
         """Whether a proposal of the label `key`, judged beside the copy `replaces`, waits:
-        the rule holds `MAX_PENDING` undecided proposals of the label, and the proposal
-        replaces no undecided proposal every reader reads (`replaces_shared`). Such a
-        replacement is written whatever the label holds, so whether the run record counts
-        a proposal as replaced turns on no label's bound."""
-        return self._held[key] >= MAX_PENDING and not self.replaces_shared(replaces)
+        the rule holds `MAX_PENDING` undecided proposals of the label, and `replaces` is no
+        undecided proposal every reader of the destination reads (`shared`), which the
+        write would replace or supersede. Such a replacement is written whatever the label
+        holds, so whether the run record counts a proposal as replaced turns on no label's
+        bound."""
+        return self._held[key] >= MAX_PENDING and replaces not in self._shared
 
     def took(self, key: LabelKey) -> None:
         """Count a proposal written under the label `key`."""

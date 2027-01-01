@@ -6720,17 +6720,17 @@ carries the entry of each labelled row it counts, named or not, and `knowledge.b
 batch row carries the entries the request noted at the address of every document it
 counts: neither is served to a reader of only some of the rows its `count` counts. The
 `memory.copy_rule.run` row of a preview or run carries the entry of each labelled copy
-whose state it counts, and of each label a write of the run computed for a copy some reader
-of the destination does not read, whether its bound deferred the match or not, beside those
-the request noted of the proposals it wrote. It
-carries no candidate's entry: its counts over the source are answered only to a reader of
-the source who holds every removal entry of it ([copy
-rules](copy-rules.md#who-reads-a-runs-record)). The row of a preview, the owner's run or a
-requested run counts what its caller was answered. A scheduled run's row, which has no
-caller, counts what each copy at a candidate's key decided, a copy no request reads
-included. Its count of stopped copies covers those under the destination's own name.
-Either row's `pending` counts only the undecided proposals every reader of the destination
-reads, which carry no label ([copy rules](copy-rules.md#answer)). The
+whose state it counts, and of each label a write of the run computed for a copy some
+reader of the destination does not read, whether its bound deferred the match or not,
+beside those the request noted of the proposals it wrote. It carries no candidate's entry:
+its counts over the source are answered only to a reader of the source who holds every
+removal entry of it ([copy rules](copy-rules.md#who-reads-a-runs-record)). The row of a
+preview, the owner's run or a requested run counts what its caller was answered. A
+scheduled run's row, which has no caller, counts what each copy at a candidate's key
+decided, a copy no request reads included. Its count of stopped copies covers those under
+the destination's own name. Either row's `pending` counts only the undecided proposals
+every reader of the destination reads, which carry no label ([copy
+rules](copy-rules.md#answer)). The
 `curator.opinions_request` row of a filed request names no proposal, and its counts turn
 on the row the plan judged of each id, so it carries the entry of each judged row that
 carries a removal, whether its proposal is asked about or passed over: a newer copy of an
@@ -8954,20 +8954,25 @@ tombstoned one included.
     such as the owner where their copy's label names a removal or a namespace they are not
     served, or a requester who reads the source, can learn from a match deferred so that
     the rule holds 25 proposals of that label. A match deferred so keeps its place, and so
-    does a match whose write of such a copy is refused after its label had room, a kind's
-    row apart aside: a place handed on would let that label's bound decide which later
+    does a match whose write of such a copy is refused after its label had room, unless
+    the destination's blacklist or a kind's row refused it, which every run judges before
+    any label's bound: a place handed on would let that label's bound decide which later
     match is written, a copy of another label, whose readers need not read the first,
-    among them. The cost is that such a refused write holds its place for the rest of the
-    run. A write that replaces or supersedes a proposal every reader reads waits for no
-    label's bound. So whether a run writes a proposal turns on no label's bound but that
-    of the proposal's own label, and no count of its record turns on any. The run's audit row carries every label a write of the run
+    among them. The cost is that such a refusal holds its place for the rest of the run,
+    and in every run where it repeats: collisions at the write with memories the caller
+    does not read, or locks or pins on copies it does not read, can stop the rule's later
+    matches until its conditions are narrowed ([copy
+    rules](copy-rules.md#refusals-and-failures)). A write that replaces or supersedes a
+    proposal every reader reads waits for no label's bound. So whether a run writes a
+    proposal turns on no label's bound but that of the proposal's own label, and no count
+    of its record turns on any. The run's audit row carries every label a write of the run
     computed for a copy, and a write computes its copy's label before it judges that
     label's bound, so the row carries the label whether its bound deferred the match or
     not: only a reader of the label, who can count its proposals, is served the row. Under
-    the
-    ClickHouse authority a run on another replica within its watermark poll of a new label
-    set (`acl_watermark_poll_seconds`) may not read the proposal just written under that
-    set, and writes the source's proposal again over it, one more version and audit row.
+    the ClickHouse authority a run on another replica within its watermark poll of a new
+    label set (`acl_watermark_poll_seconds`) may not read the proposal just written under
+    that set, and writes the source's proposal again over it, one more version and audit
+    row.
   - **A move's `old_edges_kept`.** `memory.move` answers `old_edges_kept: false` when only
     a row its caller cannot read keeps the old key's edges, so a live link out of the old
     key beside that answer tells the caller that such a row rests there

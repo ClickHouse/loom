@@ -436,6 +436,38 @@ def _shared_proposal(key: str, memory_id: str) -> Any:
     )
 
 
+# A removal of the destination that holds for the caller of the tests below.
+HIDING = "r9#0:everyone"
+
+
+async def _hides_r9(org: str, targets: Any) -> label_scope.LabelScope:
+    """A caller who reads every row of its targets but those of the destination that
+    carry the removal `HIDING`."""
+    unheld = {TEAM: (HIDING,)} if TEAM in (targets or ()) else {}
+    return label_scope.LabelScope(targets=targets, unheld=unheld)
+
+
+def _collide(proposing: Any, monkeypatch: pytest.MonkeyPatch, *colliding: str) -> None:
+    """At the copy's identity of a source memory at one of the keys `colliding`, under the
+    name the copy is stored in, the destination holds another memory, which the caller
+    does not read: it carries the removal `HIDING`. The evaluation judges no row the
+    caller does not read, and a write replaces only its source's copy, so that memory
+    refuses the write as a collision."""
+    import server.memory.store as memory_repo
+
+    async def heads(keys: list[Any], **named: Any) -> dict[Any, Any]:
+        proposing.sent["heads"] += 1
+        name, key = keys[0][1], keys[0][-1]
+        if key not in colliding:
+            return {}
+        other = str(uuid.uuid5(uuid.NAMESPACE_URL, f"another-memory-at-{key}"))
+        row = _memory(key, namespace=name, agent="-", memory_id=other, reach_removed=[HIDING])
+        return {keys[0]: row}
+
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(label_scope, "_loader", _hides_r9)
+
+
 @pytest.mark.parametrize("held", [0, MAX_PENDING], ids=["room", "full"])
 async def test_a_refused_labelled_write_hands_no_place_to_a_write_that_replaces_a_shared_one(
     proposing: Any, monkeypatch: pytest.MonkeyPatch, held: int
@@ -570,22 +602,17 @@ async def test_the_audit_row_carries_a_label_whatever_its_bound_holds(
     proposing: Any, monkeypatch: pytest.MonkeyPatch, trigger: str
 ) -> None:
     """`m`'s copy carries the removal r1, whose label some reader of the destination does
-    not read, and the destination's blacklist refuses `m`'s text. With one place left
-    under r1's label the write is refused after the label was computed; with the label
-    at its bound `m` waits. The audit row of the owner's run, and of a scheduled run,
-    carries the label in both, so the viewers of the destination it is served to are the
-    same. Fails when the audit row carries a label only when its bound deferred a match,
-    so that whether a viewer who does not read the label is served the row tells them
-    that the label is full."""
-    from fastapi import HTTPException
-
+    not read, and a memory the caller does not read is at its copy's identity. With one
+    place left under r1's label the write is refused as a collision after the label was
+    computed; with the label at its bound `m` waits. The audit row of the owner's run,
+    and of a scheduled run, carries the label in both, so the viewers of the destination
+    it is served to are the same. Fails when the audit row carries a label only when its
+    bound deferred a match, so that whether a viewer who does not read the label is
+    served the row tells them that the label is full."""
     proposing.rules["runbooks"] = _scheduled()
     proposing.source(_memory("m", reach_removed=["r1#0:everyone"]))
     proposing.label_of = {("r1#0:everyone",): OF_R1}
     audits: list[dict[str, Any]] = []
-
-    async def blacklisted(**named: Any) -> None:
-        raise HTTPException(422, detail={"code": "BLACKLISTED", "message": "matched"})
 
     async def emit(*args: Any, **named: Any) -> str:
         if args and args[0] == copy_rule_unattended.RUN_EVENT:
@@ -601,7 +628,7 @@ async def test_the_audit_row_carries_a_label_whatever_its_bound_holds(
     async def owner_scope(org: str, source: str, claims: Any) -> Any:
         return label_scope.LabelScope(targets=(source,))
 
-    monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", blacklisted)
+    _collide(proposing, monkeypatch, "m")
     monkeypatch.setattr("server.observability.audit.emit", emit)
     monkeypatch.setattr(copy_rule_unattended.run_repo, "find", no_run)
     monkeypatch.setattr(copy_rule_unattended, "owner_standing", standing)
@@ -627,7 +654,7 @@ async def test_the_audit_row_carries_a_label_whatever_its_bound_holds(
         return out.rows[0].reason, subject.get(audit_label.FIELD)
 
     room, full = await world(MAX_PENDING - 1), await world(MAX_PENDING)
-    assert (room[0], full[0]) == ("blacklisted", "deferred")
+    assert (room[0], full[0]) == ("collision", "deferred")
     assert room[1] == full[1] == [_entry(_key(OF_R1))]
 
 
@@ -733,22 +760,16 @@ async def test_a_refused_write_of_a_labelled_copy_hands_no_place_to_a_copy_of_an
 ) -> None:
     """The rule has room for one proposal. `l0`'s copy carries the removal r1 and `l1`'s
     carries r3, and a reader of the destination can be admitted by one removal and not
-    the other. The destination's blacklist refuses `l0`'s text. With one place left under
-    r1's label `l0`'s write is refused after its label is judged; at its bound `l0` waits.
-    Either way `l0` keeps its place, so `l1`, deferred by the evaluation, is written in
-    neither, and a reader of r3's label who does not read r1's sees the same proposals,
-    audit rows and `pending`. Fails when a write refused after its label had room hands
-    its place to a copy of another label, so that r1's bound decides whether r3's proposal
-    is written."""
-    from fastapi import HTTPException
-
-    async def blacklisted(**named: Any) -> None:
-        if "blocked" in named["value"]:
-            raise HTTPException(422, detail={"code": "BLACKLISTED", "message": "matched"})
-
-    monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", blacklisted)
+    the other. A memory the caller does not read is at `l0`'s copy's identity. With one
+    place left under r1's label `l0`'s write is refused as a collision after its label is
+    judged; at its bound `l0` waits. Either way `l0` keeps its place, so `l1`, deferred by
+    the evaluation, is written in neither, and a reader of r3's label who does not read
+    r1's sees the same proposals, audit rows and `pending`. Fails when a write refused
+    after its label had room hands its place to a copy of another label, so that r1's
+    bound decides whether r3's proposal is written."""
+    _collide(proposing, monkeypatch, "l0")
     proposing.source(
-        _memory("l0", reach_removed=["r1#0:everyone"], value="blocked"),
+        _memory("l0", reach_removed=["r1#0:everyone"]),
         _memory("l1", reach_removed=["r3#0:everyone"]),
     )
     proposing.label_of = {("r1#0:everyone",): OF_R1, ("r3#0:everyone",): OF_R3}
@@ -765,8 +786,117 @@ async def test_a_refused_write_of_a_labelled_copy_hands_no_place_to_a_copy_of_an
         return rows.pop("l0"), rows, list(proposing.inserted), _recorded(row)
 
     room, full = await world(MAX_PENDING - 1), await world(MAX_PENDING)
-    assert (room[0], full[0]) == (("refused", "blacklisted"), ("noop", "deferred"))
+    assert (room[0], full[0]) == (("refused", "collision"), ("noop", "deferred"))
     assert room[1:] == full[1:] == ({"l1": ("noop", "deferred")}, [], ("ran", "", 0, 0, 24))
+
+
+@pytest.mark.parametrize("held", [MAX_PENDING - 1, MAX_PENDING], ids=["room", "full"])
+async def test_a_blacklisted_labelled_match_hands_its_place_on_whatever_its_label_holds(
+    proposing: Any, monkeypatch: pytest.MonkeyPatch, held: int
+) -> None:
+    """The rule has room for three proposals. `l0`, `l1` and `l2` carry the removal r1,
+    and the destination's blacklist refuses the text of `l0` and `l2`; `l3` and `l4` carry
+    r3 and are deferred by the evaluation. The blacklist reads no row and no label, so it
+    refuses `l0` before its source is read, and `l2` once the run knows r1's label, as
+    `l2` would otherwise wait with no write: each hands its place on, and `l3` and `l4`
+    are written, whether r1's label has one place left, which `l1` takes, or holds its
+    bound. Fails when a labelled match the blacklist refuses keeps its place, or is judged
+    by its label's bound before the blacklist."""
+    from fastapi import HTTPException
+
+    async def blacklisted(**named: Any) -> None:
+        if "blocked" in named["value"]:
+            raise HTTPException(422, detail={"code": "BLACKLISTED", "message": "matched"})
+
+    monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", blacklisted)
+    blocked = {"l0": "blocked", "l2": "blocked"}
+    r1 = [
+        _memory(k, reach_removed=["r1#0:everyone"], value=blocked.get(k, "text"))
+        for k in ("l0", "l1", "l2")
+    ]
+    r3 = [_memory(k, reach_removed=["r3#0:everyone"]) for k in ("l3", "l4")]
+    proposing.source(*r1, *r3)
+    proposing.label_of = {("r1#0:everyone",): OF_R1, ("r3#0:everyone",): OF_R3}
+    proposing.copies.update(
+        pending=MAX_PENDING - 3, shared=MAX_PENDING - 3, labelled={_key(OF_R1): held}
+    )
+    out = await run(ALICE, dry_run=False, revision=3)
+    first = ("applied", "") if held < MAX_PENDING else ("noop", "deferred")
+    assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
+        "l0": ("refused", "blacklisted"),
+        "l1": first,
+        "l2": ("refused", "blacklisted"),
+        "l3": ("applied", ""),
+        "l4": ("applied", ""),
+    }
+    assert proposing.inserted[-2:] == ["l3", "l4"]
+    # `l0` and `l2` are refused with nothing read: the source is read for `l1`, `l3`, `l4`.
+    assert proposing.sent["source"] == 3
+    (row,) = proposing.run_rows
+    assert _recorded(row) == ("ran", "", 0, 0, MAX_PENDING - 3)
+
+
+async def test_a_labelled_match_refused_by_a_hidden_collision_keeps_its_place_every_run(
+    proposing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule has room for one proposal. `l0`'s copy carries the removal r1, whose label
+    has room, and a memory the caller does not read is at its copy's identity. The
+    evaluation does not judge that memory, so `l0` takes the place in each of two runs and
+    its write is refused as a collision in each, keeping the place: `l1`, whose copy
+    carries r3, is deferred in both, and the rule proposes nothing until its conditions
+    are narrowed or the row at that key changes. Fails when a refusal that turns on a row
+    the caller does not read hands its place on, so that which later match is written
+    turns on that row."""
+    _collide(proposing, monkeypatch, "l0")
+    proposing.source(
+        _memory("l0", reach_removed=["r1#0:everyone"]),
+        _memory("l1", reach_removed=["r3#0:everyone"]),
+    )
+    proposing.label_of = {("r1#0:everyone",): OF_R1, ("r3#0:everyone",): OF_R3}
+    proposing.copies.update(pending=MAX_PENDING - 1, shared=MAX_PENDING - 1)
+    for _ in range(2):
+        proposing.run_rows.clear()
+        out = await run(ALICE, dry_run=False, revision=3)
+        assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
+            "l0": ("refused", "collision"),
+            "l1": ("noop", "deferred"),
+        }
+        (row,) = proposing.run_rows
+        assert _recorded(row) == ("ran", "", 0, 0, MAX_PENDING - 1)
+    assert proposing.inserted == []
+
+
+@pytest.mark.parametrize("held", [MAX_PENDING - 2, MAX_PENDING], ids=["room", "full"])
+async def test_a_match_refused_before_its_write_computes_a_label_keeps_a_known_labels_place(
+    proposing: Any, held: int
+) -> None:
+    """The rule has room for two proposals. `l0` and `l1` carry the removal r1; `l1`'s
+    source changed since the evaluation; `l2` carries r3 and is deferred. With room under
+    r1's label `l0` is written and labels the copy of r1's columns, and `l1`'s write is
+    refused as changed before it computes a label; at r1's bound `l0` waits and `l1` waits
+    with no write. Either way `l1` keeps its place, so `l2` is written in neither. Fails
+    when a refused write of a copy the run knows is labelled apart hands its place on
+    because that write computed no label itself, so that r1's bound decides whether r3's
+    proposal is written."""
+    proposing.source(
+        _memory("l0", reach_removed=["r1#0:everyone"]),
+        _memory("l1", reach_removed=["r1#0:everyone"]),
+        _memory("l2", reach_removed=["r3#0:everyone"]),
+    )
+    # The source read of `l1` answers a text the evaluation did not read.
+    proposing.rows["l1"] = _memory("l1", reach_removed=["r1#0:everyone"], content_sha256=H2)
+    proposing.label_of = {("r1#0:everyone",): OF_R1, ("r3#0:everyone",): OF_R3}
+    proposing.copies.update(
+        pending=MAX_PENDING - 2, shared=MAX_PENDING - 2, labelled={_key(OF_R1): held}
+    )
+    out = await run(ALICE, dry_run=False, revision=3)
+    rows = {r.memory_key: (r.status, r.reason) for r in out.rows}
+    if held < MAX_PENDING:
+        assert (rows["l0"], rows["l1"]) == (("applied", ""), ("refused", "changed"))
+    else:
+        assert (rows["l0"], rows["l1"]) == (("noop", "deferred"), ("noop", "deferred"))
+    assert rows["l2"] == ("noop", "deferred")
+    assert "l2" not in proposing.inserted
 
 
 async def test_a_source_of_other_label_columns_is_refused_as_changed(one: Any) -> None:
