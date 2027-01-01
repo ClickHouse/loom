@@ -2300,7 +2300,7 @@ def test_a_card_carries_its_progress_only_when_fields_names_it(
     async def coverage(org: str, namespace: str, srcs: Any, details: Any, **_: Any) -> Any:
         read.append(namespace)
         progress = KnowledgeSourceProgress.model_validate({"engine": "worker", "documents_done": 9})
-        return {s.name: Coverage(progress) for s in srcs}
+        return {s.name: Coverage(progress, counts_shown=True) for s in srcs}
 
     monkeypatch.setattr("server.knowledge.app.source_passes.coverage", coverage)
     assert [c.progress for c in _ask().sources] == [None, None] and read == []

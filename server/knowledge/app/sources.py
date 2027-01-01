@@ -2184,7 +2184,8 @@ async def _count_held(
 def _copy_counts(
     found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry], now: datetime
 ) -> KnowledgeSourceCopyCounts:
-    """The list's counts over its assigned sources, from the sync blocks it built."""
+    """The list's counts over its assigned sources, from the sync blocks it built. It runs
+    after `_withhold_unserved`, so it counts only the expiry times the list shows."""
     assigned = [e.sync for s, e in zip(found, entries, strict=True) if domain.is_assigned(s)]
     return KnowledgeSourceCopyCounts(
         expired_sources_week=sum(

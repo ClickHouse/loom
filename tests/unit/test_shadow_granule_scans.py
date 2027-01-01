@@ -205,7 +205,7 @@ SCOPED: dict[str, Read] = {
         ORG, NS, ["0" * 64], ch=ch
     ),
     "document_parses._scoped": lambda ch: _built(lambda p: document_parses._scoped(p, ORG, NS)),
-    "document_links.gone_sources": lambda ch: document_links.gone_sources(
+    "document_links.derived_sources": lambda ch: document_links.derived_sources(
         ORG, NS, after=None, limit=5, ch=ch
     ),
     "item_links.witness_candidates": lambda ch: item_links.witness_candidates(

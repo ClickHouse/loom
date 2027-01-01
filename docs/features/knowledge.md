@@ -4988,6 +4988,24 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   every lineage named, so a grant confirmed since, or an outcome that changed, asks for a
   new dry run (`preview_changed`).
 
+The counts go only to an admin whose labels hide no copy in a namespace the consolidation
+counts: one that holds every lapsed removal entry of the survivor's namespace, each
+retiring registration's and those of the upstream's other registrations kept without a
+reason. Any other admin's dry run answers `counts_withheld: true`, with each count null,
+no item named, an `outcome` that `extend` or `keep_reason` leaves to the counts null, and
+no `preview_sha256`; its confirm answers `VALIDATION_FAILED` (422,
+`reason: labels_leave_rows_out`), and the dialog says an admin whose labels hide no copy
+there confirms it. When your labels cannot be read, the dry run shows no counts and the
+dialog says to retry; a confirm then answers `BACKEND_UNAVAILABLE` (503), which a retry
+clears. When the org holds more label removal entries than `LOOM_LABEL_REMOVALS_MAX`, no
+admin is shown the counts: the dialog names the setting, and a confirm answers
+`BACKEND_UNAVAILABLE` (503) until the org holds fewer entries or an operator raises it.
+`labelled_rows` for a registration read per item is counted only where the org may
+hold no labelled row, since those rows sit in any namespace under labels each item's list
+decides; where it is null and the registration holds items only it holds, the dialog warns
+that rows labelled with them may be served to nobody and listed for deletion. An offered
+grant counts a source's items only where your labels hide no copy in its namespace.
+
 A registration that holds items the survivor does not is retired with them unless the
 call sends `extend: true`, which adds the entries of its item list the survivor's lacks
 and leaves it until a later consolidation finds the survivor holding them, or
@@ -6785,8 +6803,8 @@ turn's counts, no held file, no `profile_changed` and neither `copies_expired_at
 `last_full_at`, as for a mirrored assignment, and its entry says `counts_withheld`: a turn
 counts every copy once, for every reader, and the age pass writes those two times only
 where the source holds a copy ([labels](../architecture/labels.md#reading-labelled-rows)).
-The source's Content section then says its held files are not shown, as it does for a
-mirrored assignment.
+The source's Content section then says its held files are not shown, as it does for any
+mirrored source, whose held files the server shows no reader.
 
 From the command line, `loom knowledge source list --namespace <namespace>` prints the
 op's answer as JSON on stdout and, for each source that holds files, these lines on
@@ -13209,26 +13227,32 @@ included, whose privacy record is filed under the shadow's name. An address is l
 once, by its newest deleted document, and not at all while a live document stands there,
 labelled or not, or when the newest deleted document there is one whose
 [label](../architecture/labels.md#reading-labelled-rows) leaves the caller out: such an
-address lists as one that holds nothing. Another person's own kept version of a shared
-document, live or deleted, counts only for that person, so the shared document's deletion
-is listed to every other reader. `deleted_only` combines with no filter, order or
-delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). A page
-reads on past the documents removed for privacy until it holds `limit` rows or the list
-ends, and its `next_cursor` stands at the last row it shows, so neither a short page nor
-the cursor tells of one left out. The page holds its store figures back: neither
-`Server-Timing` nor the ledger row counts its statements or the bytes they read. Only its
-time grows with the reads past those documents, and with it `latency_ms` and
-`cost.summary`. A page that finds no row after its last one within 50,000 rows read
-refuses with 503. Each row carries `deleted_at`; `deleted_by`, the person whose delete,
-move, exclusion or source removal deleted it, answered to the namespace's writers ('' for
-other callers and for a sync's own delete); `deleted_source`; `moved_to`, for a moved
-document the namespace it went to when the caller reads it; `decisions_retired`, the
-decisions the cascade retired for it; of those and the ones it has not retired yet,
-`decisions_restorable`, the ones a restore now brings back, with
-`decisions_restorable_until` and `decisions_restorable_ids` (at most 50), each over the
-decisions the caller can read as `decisions_of` counts them, and none for a document
-deleted in its namespace's derived shadow, from which no decision is mined; and
-`deleted_reason`, the first that holds:
+address lists as one that holds nothing. So does the address of a document a labelled
+write moved out of the caller's reach while, under the Postgres memory authority, the
+moved copy waits on its publication to ClickHouse; in an org that may hold labelled rows
+the list answers 503 while Postgres does not answer, and 503 `BACKEND_UNAVAILABLE` with
+`reason: "shadow_owed_too_many"` while more than 1,000 of the shadow's documents wait on
+that publication, parked ones included
+([errors](../reference/errors.md#common-errors-and-what-to-do)). Another person's own
+kept version of a shared document, live or deleted, counts only for that person, so the
+shared document's deletion is listed to every other reader. `deleted_only` combines with
+no filter, order or delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason
+`filter_combination`). A page reads on past the documents removed for privacy until it
+holds `limit` rows or the list ends, and its `next_cursor` stands at the last row it
+shows, so neither a short page nor the cursor tells of one left out. The page holds its
+store figures back: neither `Server-Timing` nor the ledger row counts its statements or
+the bytes they read. Only its time grows with the reads past those documents, and with
+it `latency_ms` and `cost.summary`. A page that finds no row after its last one within
+50,000 rows read refuses with 503. Each row carries `deleted_at`; `deleted_by`, the
+person whose delete, move, exclusion or source removal deleted it, answered to the
+namespace's writers ('' for other callers and for a sync's own delete);
+`deleted_source`; `moved_to`, for a moved document the namespace it went to when the
+caller reads it; `decisions_retired`, the decisions the cascade retired for it; of those
+and the ones it has not retired yet, `decisions_restorable`, the ones a restore now
+brings back, with `decisions_restorable_until` and `decisions_restorable_ids` (at most
+50), each over the decisions the caller can read as `decisions_of` counts them, and none
+for a document deleted in its namespace's derived shadow, from which no decision is
+mined; and `deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
