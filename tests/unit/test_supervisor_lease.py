@@ -1931,8 +1931,6 @@ async def test_a_slow_shutdown_judges_the_pass_it_cuts_when_the_lease_loop_ended
     from server.workers.registry import WorkerSpec
 
     monkeypatch.setattr(settings, "workers_process", "inline")
-    monkeypatch.setattr(loop_hold, "_watch_started", False)  # as at boot
-    monkeypatch.setattr(loop_hold, "_held_at", None)
     lease, advance = await _held_lease(request, monkeypatch, mode)
     lock = lease._lock
     assert lease.held and lock is not None
