@@ -36585,7 +36585,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_unlinked.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1379. **A bare decision key's namespace hints walk past the holders they do not name** (no
+1380. **A bare decision key's namespace hints walk past the holders they do not name** (no
       migration, no setting, no stored form, no wire field;
       `decision_targets.namespace_hints`, `pg_records.namespaces_holding`). N walks the
       first 100 namespaces holding an active record at the key in name order, 4 at a time,
