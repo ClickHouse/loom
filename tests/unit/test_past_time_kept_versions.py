@@ -452,6 +452,7 @@ async def test_a_search_ranks_and_serves_the_shared_version(
             stated_dates_only=False,
             rule=ReadRule(SERVED, None, expiry_applies=True),
             matches=lambda _row: True,
+            horizon_s=None,
         )
         return read, ch.sent
 

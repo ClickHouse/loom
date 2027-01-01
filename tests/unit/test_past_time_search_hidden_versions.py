@@ -950,17 +950,68 @@ async def test_a_key_the_names_read_today_keep_carries_their_head(
     assert _hits(answer) == _SERVED
 
 
+# Another person's kept set in the shadow, which the reader does not read: each statement
+# leaves its versions out, as ones never written (`label_scope.unkept_and`), and the head
+# of a row key one of them is stored over is taken from its history below it.
+_KEPT_FOR_P = (4, ("user:p#kept",))
+_KEEPS_FOR_P = replace(READER, kept={SHADOW: frozenset({MINE[0], _KEPT_FOR_P[0]})})
+
+
+@pytest.mark.parametrize("stored", ["readable", "kept"])
+async def test_a_head_taken_below_a_kept_version_is_judged_as_the_guards_take_it(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """For a reader of the shadow, a key whose readable version in the shadow at the time
+    asked lies below a hidden version that decides then, and whose readable head today
+    there is one the retention window removes, is counted `retention_window` as in the
+    namespace without the hidden version, also where another person's kept version is
+    stored over that head: the guards take that name's head from its history below the
+    kept version (`store.past_time._heads_taken`), and the set takes it alike. Fails when
+    the set reads the stored heads alone, which leaves such a key no head under that name
+    and out of the set, where the namespace without the hidden version counts it."""
+    monkeypatch.setattr(reads.settings, "retention_memory_days", _WINDOW_DAYS)
+    way = "kept-for-another"
+    readable, hidden = _named(way, "B"), _hidden_in(way, at=_BETWEEN)
+    today = _named(way, "B", at=_TODAY, text="harbor crane mike, today", expires_at=_TODAY)
+    kept = _Version(
+        SHADOW, "m", _KEPT_FOR_P, "harbor crane mike, kept", 0.3, at=_TODAY + timedelta(hours=1)
+    )
+    above, head = ((today, kept), kept) if stored == "kept" else ((today,), today)
+    answer, counted = await _search(
+        clickhouse,
+        (readable, hidden, *above),
+        world_time=False,
+        reader=_KEEPS_FOR_P,
+        heads=(head,),
+    )
+    answer_without, counted_without = await _search(
+        clickhouse, (readable, *above), world_time=False, reader=_KEEPS_FOR_P, heads=(head,)
+    )
+    assert _hits(answer_without) == _WITHOUT_M
+    assert _gap(answer_without, "retention_window") == 1
+    assert answer == answer_without
+    assert counted == counted_without
+
+
 # When a head that falls due after a search starts at `_NOW` passes its own expiry, and the
-# horizon of the search's set under a leg deadline of 30 s: the second the set tests the
-# retention window at.
+# horizon of the search's set under a leg deadline of at most 30 s: the second the set
+# tests the retention window at, 30 s after the start at least (`_HORIZON_FLOOR_S`).
 _FALLS_DUE, _HORIZON = _NOW + timedelta(seconds=5), _NOW + timedelta(seconds=30)
 _PAST_HORIZON = _HORIZON + timedelta(seconds=1)
-# The read class's deadline and the caller-shaped ceiling: each sets the leg deadline of
-# 30 s alone or with the other.
+# The read class's deadline and the caller-shaped ceiling, with the margin past the start
+# at which the set tests the window: a leg deadline of 30 s from either or both, none, a
+# short one under the floor, and a long one above it.
 _DEADLINES = pytest.mark.parametrize(
-    ("read_s", "ceiling_s"),
-    [(30.0, 30.0), (30.0, 0.0), (0.0, 30.0)],
-    ids=["both", "read-class", "ceiling"],
+    ("read_s", "ceiling_s", "margin_s"),
+    [
+        (30.0, 30.0, 30),
+        (30.0, 0.0, 30),
+        (0.0, 30.0, 30),
+        (0.0, 0.0, 30),
+        (5.0, 0.0, 30),
+        (60.0, 60.0, 60),
+    ],
+    ids=["both", "read-class", "ceiling", "none", "short", "long"],
 )
 
 
@@ -984,19 +1035,26 @@ def _guards_read_at(
 @_DEADLINES
 @pytest.mark.parametrize("layout", _LAYOUTS)
 async def test_a_readable_head_due_before_the_guards_read_is_counted_as_without_the_hidden_one(
-    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, layout: str, read_s: float, ceiling_s: float
+    clickhouse: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    layout: str,
+    read_s: float,
+    ceiling_s: float,
+    margin_s: int,
 ) -> None:
     """A key whose head at the time asked is a hidden version above one the reader reads,
     and whose readable head today passes its own expiry after the search starts and
     before its guards read at the set's horizon, is counted `retention_window` as in the
     namespace without the hidden version, for a reader who reads no shadow and for one who
     reads it, whichever setting bounds a leg: the guards judge at their own instant, and
-    the set tests the window at the start plus the leg deadline. The answer and the
-    statements the request counts are that namespace's. Fails when the set tests the
-    window at the search's start, which leaves the key out, when the guards judge at that
-    start, which serves the readable version without the hidden one, or when they refuse
-    at the horizon itself."""
-    _guards_read_at(monkeypatch, _HORIZON, read_s=read_s, ceiling_s=ceiling_s)
+    the set tests the window at the start plus the leg deadline, 30 s at least. The answer
+    and the statements the request counts are that namespace's. Fails when the set tests
+    the window at the search's start, which leaves the key out, when the guards judge at
+    that start, which serves the readable version without the hidden one, or when they
+    refuse at the horizon itself, whose margin is neither the leg deadline alone (none or
+    5 s) nor the floor alone (under a 60 s deadline)."""
+    at = _NOW + timedelta(seconds=margin_s)
+    _guards_read_at(monkeypatch, at, read_s=read_s, ceiling_s=ceiling_s)
     text = "harbor crane mike, today"
     today = _readable_in(layout, at=_TODAY, text=text, expires_at=_FALLS_DUE)
     readable, hidden = _readable_in(layout), _hidden_as(layout, at=_BETWEEN)
@@ -1014,9 +1072,7 @@ async def test_a_readable_head_due_before_the_guards_read_is_counted_as_without_
 
 
 @pytest.mark.parametrize(
-    ("read_s", "ceiling_s", "at"),
-    [(30.0, 30.0, _PAST_HORIZON), (0.0, 0.0, _NOW + timedelta(seconds=1))],
-    ids=["deadline", "no-deadline"],
+    ("read_s", "ceiling_s"), [(30.0, 30.0), (0.0, 0.0)], ids=["deadline", "no-deadline"]
 )
 @pytest.mark.parametrize("hidden", [True, False], ids=["hidden", "readable"])
 @pytest.mark.parametrize("layout", _LAYOUTS)
@@ -1027,18 +1083,19 @@ async def test_a_search_whose_guards_read_past_its_horizon_is_refused(
     hidden: bool,
     read_s: float,
     ceiling_s: float,
-    at: datetime,
 ) -> None:
     """With the retention window in force, a search by a reader whose labels can leave a
-    version out, whose guards read a second past the set's horizon (the start plus the leg
-    deadline, or the start itself where no setting bounds a leg), serves nothing and is
-    refused with the retryable `search_outlived_horizon`, whether or not the namespace
-    holds a hidden version: the refusal depends on the time, the reader's labels and the
-    window alone. Fails when the guards answer past the horizon, where a head that falls
-    due after it counts by whether a hidden version left its key out."""
-    _guards_read_at(monkeypatch, at, read_s=read_s, ceiling_s=ceiling_s)
+    version out, whose guards read a second past the set's horizon (the start plus 30 s,
+    with a 30 s leg deadline or none), serves nothing and is refused with the retryable
+    `search_outlived_horizon`, whether or not the namespace holds a hidden version: the
+    refusal depends on the time, the reader's labels and the window alone. The readable
+    head today passes its own expiry at the guards' second, after the horizon, so without
+    the refusal the set with the hidden version leaves the key out and counts no gap for
+    it, where the namespace without it counts the key `retention_window`. Fails when the
+    guards answer past the horizon."""
+    _guards_read_at(monkeypatch, _PAST_HORIZON, read_s=read_s, ceiling_s=ceiling_s)
     text = "harbor crane mike, today"
-    today = _readable_in(layout, at=_TODAY, text=text, expires_at=_FALLS_DUE)
+    today = _readable_in(layout, at=_TODAY, text=text, expires_at=_PAST_HORIZON)
     held = (_readable_in(layout), *([_hidden_as(layout, at=_BETWEEN)] if hidden else []))
     with pytest.raises(BackendUnavailableError) as refused:
         await _search(

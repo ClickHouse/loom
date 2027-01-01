@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, pg
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
@@ -49,6 +49,7 @@ from server.memory.store.past_time import (
     _COUNTED,
     _DELETE,
     _EVER_HIGH,
+    _HEAD_COLS,
     _IN_SHADOW,
     _KEY_COLS,
     _NEVER_HIGH,
@@ -59,6 +60,7 @@ from server.memory.store.past_time import (
     KeyId,
     ScopeQuery,
     _admitted,
+    _heads_taken,
     _key_delete,
     _key_filters,
     _key_id,
@@ -226,10 +228,12 @@ def as_of_set(
     if search.exclude_keys:
         where += " AND memory_key NOT IN {exclude_keys:Array(String)}"
         params["exclude_keys"] = list(search.exclude_keys)
+    keys = where
     unkept = label_scope.unkept_and(
         label, search.query.namespace, params, table="loom.memory_versions"
     )
     where += unkept + _UNFENCED
+    heads_of = _HeadsOf(keys, unkept)
     tested = ["isNotNull(redacted_at)", "toString(memory_type)"]
     passes = ["tombstoned_at IS NULL", "redacted_at IS NULL"]
     if search.served is not None:
@@ -269,6 +273,7 @@ def as_of_set(
             world,
             today=today,
             namespace=search.query.namespace,
+            heads_of=heads_of,
         )
     # A delete the request may not read ended nothing, as a read by key's `since` judges.
     deleted = "tombstoned_at IS NOT NULL" + (f" AND {_READ}" if label.reads_labels else "")
@@ -324,7 +329,7 @@ def as_of_set(
         )
         """
         return AsOfSet(label_scope.fill(sql, label, params, table="loom.memory_versions"), params)
-    join, first = _heads_today(today, search.query.namespace, params, where, by_name=False)
+    join, first = _heads_today(today, search.query.namespace, params, heads_of, by_name=False)
     sql = f"""
         SELECT {_KEY_COLS}, head_version, head_sha
         FROM ({grouped}
@@ -348,44 +353,73 @@ def _due_by_s(today: HeadsToday) -> int | None:
     return None if today.window_fallback is None else int(today.now_s)
 
 
+@dataclass(frozen=True, slots=True)
+class _HeadsOf:
+    """What the heads today are read by: the statement's key filters, and the term that
+    leaves out the kept sets the request does not read (`label_scope.unkept_and`), ''
+    where it reads no set of the shadow."""
+
+    keys: str
+    unkept: str
+
+
 def _heads_today(
-    today: HeadsToday, namespace: str, params: dict[str, Any], where: str, *, by_name: bool
+    today: HeadsToday,
+    namespace: str,
+    params: dict[str, Any],
+    heads_of: _HeadsOf,
+    *,
+    by_name: bool,
 ) -> tuple[str, str]:
     """The scope's readable heads today, as the head check reads them
     (`app.past_time.head_verdict`), as a join onto the keys of a grouped statement, and the
     test that one of them answers for a key before the label check: a live head, one that
     is no delete, above the readable versions the statement reads under its name, or one
     the retention window removes by `today.now_s` (`due`), the second past which the guards
-    refuse the search (`search_outlived_horizon`). The statement names those
-    versions' newest `newest_read`, or where `by_name` the newest under the namespace and
-    under its shadow apart (`newest_ns`, `newest_shadow`), as the check judges each name's
-    head against that name's history. The heads are ClickHouse's under either authority,
-    as the list's gap statement reads them (`past_time.heads_behind`), and the label
-    condition is in their aggregates alone, so no filter of the statement tests a label
-    column."""
+    refuse the search (`search_outlived_horizon`). The statement names those versions'
+    newest `newest_read`, or where `by_name` the newest under the namespace and under its
+    shadow apart (`newest_ns`, `newest_shadow`), as the check judges each name's head
+    against that name's history. The heads are ClickHouse's under either authority, as
+    the list's gap statement reads them (`past_time.heads_behind`): on ClickHouse, for a
+    request that reads a set of the shadow, a row key whose stored head is another
+    person's kept version takes its head from its history, as the head check takes it
+    (`past_time._heads_taken`), which returns only heads the request may read; under the
+    Postgres authority such a row key gives no head, as the authority's head is the kept
+    version. The label condition is in the aggregates of the stored heads alone, so no
+    filter of the statement tests a label column."""
+    taken = bool(heads_of.unkept) and not pg.enabled()
+    # A head taken from the history is one the request may read; a stored head is judged
+    # under the whole condition.
+    readable = "1" if taken else "/*label*/"
     days, due = "", ""
     if today.window_fallback is not None:
         params["now_s"] = int(today.now_s)
         window = _registered_window_sql(params, namespace, today.window_fallback)
         days = f"\n            WITH {window} AS w_days"
         removed = _window_due_sql("created_at", "expires_at", "w_days")
-        due = f",\n                   max(w_days > 0 AND ({removed}) AND /*label*/) AS due"
+        due = f",\n                   max(w_days > 0 AND ({removed}) AND {readable}) AS due"
     if by_name:
-        live = "maxIf(version, tombstoned_at IS NULL AND {} AND /*label*/)"
+        live = "maxIf(version, tombstoned_at IS NULL AND {} AND " + readable + ")"
         heads = (
             f"{live.format(f'NOT {_IN_SHADOW}')} AS live_ns,\n"
             f"                   {live.format(_IN_SHADOW)} AS live_shadow"
         )
         first = "live_ns > newest_ns OR live_shadow > newest_shadow"
     else:
-        heads = "maxIf(version, tombstoned_at IS NULL AND /*label*/) AS live_head"
+        heads = f"maxIf(version, tombstoned_at IS NULL AND {readable}) AS live_head"
         first = "live_head > newest_read"
+    keyed = f"org = {{org:String}} AND /*key*/{heads_of.keys}"
+    if taken:
+        source = f"""({_heads_taken(keyed + _UNFENCED, keyed, heads_of.unkept, _HEAD_COLS)}
+            )"""
+    else:
+        source = f"""loom.memory FINAL
+            WHERE {keyed}{heads_of.unkept}{_UNFENCED}"""
     join = f"""
         LEFT ANY JOIN ({days}
             SELECT {_KEY_COLS},
                    {heads}{due}
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND /*key*/{where}
+            FROM {source}
             GROUP BY {_KEY_COLS}
         ) USING ({_KEY_COLS})"""
     return join, first + (" OR due" if due else "")
@@ -402,6 +436,7 @@ def _by_name(
     *,
     today: HeadsToday,
     namespace: str,
+    heads_of: _HeadsOf,
 ) -> AsOfSet:
     """`as_of_set`'s statement for a request that reads a shadow of the namespace, whose
     keys may hold versions under two names. Each name's versions are reduced apart, as a
@@ -476,7 +511,7 @@ def _by_name(
         else ""
     )
     read_ended = _key_delete(("ns_turns", "ns_held"), ("shadow_turns", "shadow_held"), _DELETE)
-    join, first = _heads_today(today, namespace, params, where, by_name=True)
+    join, first = _heads_today(today, namespace, params, heads_of, by_name=True)
     # Every head `n_rank` orders is one the request may read, so its `flag(3)` term, that
     # the request may read it, is the same for each.
     sql = f"""

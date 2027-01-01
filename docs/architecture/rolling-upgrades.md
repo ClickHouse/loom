@@ -38918,12 +38918,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       a request counts can then differ between builds. With a retention window in force, N
       refuses such a search with the retryable 503 `BACKEND_UNAVAILABLE`, reason
       `search_outlived_horizon`, when its guards judge after the second the set tested the
-      window at, which N-1 never answers; a client resends it to either build. A search
-      has no cursor, so each request answers whole on the build that serves it. For such a
-      caller N's as-of set also reads the scope's heads today from `loom.memory FINAL`,
-      with more rows, bytes, memory and time (measured in the change), and binds `now_s`,
-      `w_ns` and `w_fallback` outside the Postgres authority; for a caller with nothing to
-      leave out it is N-1's statement. A rollback needs no step.
+      window at, its build second plus a margin, a leg's deadline but 30 s at least, which
+      N-1 never answers; a client resends it to either build. A search has no cursor, so
+      each request answers whole on the build that serves it. For such a caller N's as-of
+      set also reads the scope's heads today from `loom.memory FINAL`, with more rows,
+      bytes, memory and time (measured in the change), taking a head from the history
+      below another person's kept version on ClickHouse as the guards take it, and binds
+      `now_s`, `w_ns` and `w_fallback` outside the Postgres authority; for a caller with
+      nothing to leave out it is N-1's statement. A rollback needs no step.
       `tests/unit/test_past_time_search_hidden_versions.py` and
       `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
       not check this rule.

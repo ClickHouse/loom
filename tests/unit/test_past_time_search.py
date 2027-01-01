@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.core import naming
+from server.core import naming, pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_search import MemorySearchInput
@@ -521,8 +521,10 @@ def test_the_as_of_set_of_a_labelled_scope_reads_the_readable_heads_today(
     before the label check, as in a namespace without the hidden version. The heads and
     the versions it reads are judged by label in their aggregates alone, so no filter of
     the statement tests a label column, and the window is tested only where one may
-    apply, at the second the search passes (`HeadsToday`). Fails when the set leaves such
-    a key out whatever its readable head today is, or judges a hidden head today."""
+    apply, at the second the search passes (`HeadsToday`), which the set reports
+    (`due_by_s`) for the guards' refusal. Fails when the set leaves such a key out whatever
+    its readable head today is, judges a hidden head today, or reports a second it did not
+    test at."""
     labelled = _as_of(_LABELLED, window_fallback=window_fallback)
     sql, params = labelled.sql, labelled.params
     heads = sql.split("LEFT ANY JOIN (", 1)[1]
@@ -539,25 +541,49 @@ def test_the_as_of_set_of_a_labelled_scope_reads_the_readable_heads_today(
     assert params.get("w_fallback") == window_fallback
     assert ("w_ns" in params) == (window_fallback is not None)
     assert params.get("now_s") == (None if window_fallback is None else 0)
+    assert labelled.due_by_s == params.get("now_s")
     plain = _as_of(window_fallback=window_fallback)
     assert "loom.memory FINAL" not in plain.sql and "now_s" not in plain.params
+    assert plain.due_by_s is None
+
+
+def _filters(sql: str) -> list[str]:
+    """The `PREWHERE` and `WHERE` clauses of `sql`, each up to the next clause or the end
+    of its subquery."""
+    ends = ("SELECT", "FROM", "GROUP BY", "UNION ALL", "HAVING", "ORDER BY", "LIMIT", ")")
+    clauses: list[list[str]] = []
+    for line in sql.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("PREWHERE ", "WHERE ")):
+            clauses.append([stripped])
+        elif clauses and clauses[-1] and not stripped.startswith(ends):
+            clauses[-1].append(stripped)
+        elif clauses and clauses[-1]:
+            clauses.append([])
+    return [" ".join(clause) for clause in clauses if clause]
 
 
 @pytest.mark.parametrize("window_fallback", [None, 0, 30])
 def test_the_as_of_set_of_a_shadow_reader_reads_each_names_readable_heads_today(
-    window_fallback: int | None,
+    monkeypatch: pytest.MonkeyPatch, window_fallback: int | None
 ) -> None:
     """For a request that reads a shadow the statement that judges each name apart keeps
     a key its tests leave out for a hidden version where the same tests over the versions
     the request may read pass and a readable head today under a name is above that name's
-    readable versions, or the window removes one, with the head those tests pick. The
-    heads are judged by label in their aggregates alone, and the window is tested only
-    where one may apply. Fails when that statement leaves such a key out whatever its
-    readable heads today are, or compares one name's head with the other's versions."""
+    readable versions, or the window removes one, with the head those tests pick. On
+    ClickHouse a row key whose stored head is another person's kept version takes its
+    head from its history (`past_time._heads_taken`), judged by label in a selected
+    column, and under the Postgres authority the stored heads are judged by label in
+    their aggregates; either way no filter tests a label column, and the window is tested
+    only where one may apply. Fails when that statement leaves such a key out whatever its
+    readable heads today are, compares one name's head with the other's versions, or
+    reads only the stored heads on ClickHouse, which gives a row key under a kept version
+    no head."""
     shadowed = _as_of(_SHADOWED, window_fallback=window_fallback)
     sql, params = shadowed.sql, shadowed.params
     heads = sql.split("LEFT ANY JOIN (", 1)[1]
-    assert "FROM loom.memory FINAL" in heads
+    assert "FROM loom.memory FINAL" in heads and "FROM loom.memory_versions FINAL" in heads
+    assert "AS readable" in heads
     assert "AS live_ns" in heads and "AS live_shadow" in heads
     assert "OR (readable AND (live_ns > newest_ns OR live_shadow > newest_shadow" in sql
     assert "HAVING named OR readable" in sql
@@ -568,11 +594,18 @@ def test_the_as_of_set_of_a_shadow_reader_reads_each_names_readable_heads_today(
     # namespace without the others; about a world time the condition is asked.
     assert "AS n_admitted_read" not in sql
     assert "AS n_admitted_read" in _as_of(_SHADOWED, served=None).sql
-    filters = heads.split("FROM loom.memory FINAL\n", 1)[1].split("GROUP BY", 1)[0]
-    assert "reach_removed" not in filters, filters
+    for clause in _filters(heads):
+        assert "reach_removed" not in clause, clause
     assert ("AS due" in heads) == (window_fallback is not None)
     assert params.get("w_fallback") == window_fallback
     assert params.get("now_s") == (None if window_fallback is None else 0)
+    assert shadowed.due_by_s == params.get("now_s")
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    stored = _as_of(_SHADOWED, window_fallback=window_fallback).sql.split("LEFT ANY JOIN (", 1)
+    assert "FROM loom.memory_versions FINAL" not in stored[1].split("USING", 1)[0]
+    assert "AS readable" not in stored[1]
+    for clause in _filters(stored[1]):
+        assert "reach_removed" not in clause, clause
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1242,6 +1275,7 @@ async def test_the_guards_serve_what_the_chooser_names_and_count_what_the_rule_k
         rule=reads.ReadRule(served, served, expiry_applies=True, ends_apply=True),
         matches=lambda _row: True,
         choose=choose,
+        horizon_s=None,
     )
     assert handed == kept
     assert list(ranked.served) == [kept[3][0], kept[2][0]]
@@ -1338,6 +1372,7 @@ async def _two_of(kept: Sequence[tuple[KeyId, MemoryRow]]) -> reads.RankedRead:
         stated_dates_only=False,
         rule=reads.ReadRule(served, served, expiry_applies=True, ends_apply=True),
         matches=lambda _row: True,
+        horizon_s=None,
     )
 
 

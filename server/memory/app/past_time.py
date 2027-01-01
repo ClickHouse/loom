@@ -2288,7 +2288,7 @@ async def read_ranked(
     rule: ReadRule,
     matches: Callable[[MemoryRow], bool],
     choose: Choose | None = None,
-    horizon_s: int | None = None,
+    horizon_s: int | None,
 ) -> RankedRead:
     """The first `limit` of `ranked`, a search's candidates in rank order, each a key
     with the content hash of the version a leg matched, that the guards of a read of
@@ -2318,7 +2318,8 @@ async def read_ranked(
     `retention_window` at or before that second. Read at a later second with a window in
     force, the search is refused with `search_outlived_horizon`, which depends on the time,
     the caller's labels and the namespace's window alone, so no gap count depends on a
-    version the caller may not read.
+    version the caller may not read. It takes no default, so no caller that ranks an as-of
+    set skips the refusal by leaving it out.
 
     The caller has waited at the Postgres authority's barrier. The statements run under
     the ceilings of a caller-shaped read. A store or a ledger that fails fails the
