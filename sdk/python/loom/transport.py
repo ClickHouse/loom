@@ -280,9 +280,8 @@ _CALL: contextvars.ContextVar[_Call | None] = contextvars.ContextVar("loom_call"
 
 # A Transport's timeout while its caller set none.
 _DEFAULT_TIMEOUT_S = 60.0
-# A server closes a connection idle for 5 seconds unless `LOOM_KEEP_ALIVE_S` says
-# otherwise. A call sent on one as it closes fails, and by default only an idempotent
-# write is sent again.
+# Below the 5 seconds a server keeps an idle connection unless `LOOM_KEEP_ALIVE_S` says
+# otherwise: a call sent on one as it closes fails.
 _POOL_IDLE_TIMEOUT_S = 4.0
 # The streamed body `Transport.stream` asks for unless told another.
 EVENT_STREAM = "text/event-stream"

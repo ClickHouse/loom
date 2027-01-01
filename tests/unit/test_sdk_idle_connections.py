@@ -1,5 +1,5 @@
-"""The Python SDK's client opens a new connection for a call made after the last one sat
-idle nearly as long as a server keeps it: the server may be closing that one."""
+"""The Python SDK's client reuses a connection that sat idle for a while, and opens a new
+one once it sat idle nearly as long as a server keeps it, which may be closing it."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from tests.unit.clock_fake import ManualClock
 
 
 @pytest.mark.parametrize(("idle_s", "connections"), [(3.5, 1), (4.5, 2)])
-async def test_a_call_after_an_idle_connection_ages_out_opens_another(
+async def test_an_idle_connection_is_reused_only_within_the_idle_limit(
     monkeypatch: pytest.MonkeyPatch, idle_s: float, connections: int
 ) -> None:
     opened = 0
