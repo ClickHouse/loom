@@ -318,6 +318,14 @@ def _source_lookup(text: str) -> bool:
         re.I,
     ):
         return True
+    # "Which package prints this?" asks for the producer. A package or
+    # line can itself be the result in "which lines does it print?"
+    if re.search(
+        _SOURCE_SUBJECT + r"(?:packages?|scripts?|lines?) (?:prints?|writes?|outputs?|produces?)\b",
+        target,
+        re.I,
+    ):
+        return True
     # Check the original wording too. Replacing "the call" with "it" hides
     # an explicit request for "the call sites".
     pronouns = _pronouns(target)

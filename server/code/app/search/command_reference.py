@@ -26,9 +26,13 @@ _INVOCATION = re.compile(
     r"(?P<input>(?P<switch>--[a-zA-Z][\w-]*)|[\w./-]+?(?P<suffix>\.[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)?))"
     r"(?(tick)`|(?(switch)(?=[,?!]|\.(?: |$)|$)|(?=[ ,?!]|\.(?: |$)|$)))"
 )
-_OUTPUT = re.compile(
-    r"\b(?:defaults?|outputs?|prints?|writes?|written|creates?|created|saves?|saved|"
-    r"produces?|produced|returns?|exits?)\b",
+# Require a question about the result. In "which script writes stdout?"
+# the requested subject is the writer, even though it names the output.
+_OUTPUT_QUESTION = re.compile(
+    r"\b(?:(?:what|which) (?:[\w-]+ ){0,4}(?:do|does|will|would) (?:it|the command) "
+    r"(?:print|output|write|create|save|produce|return|build)\b|"
+    r"(?:what|which|how) (?:[\w-]+ ){0,4}(?:is|are|will be|would be) "
+    r"(?:[\w-]+ ){0,3}(?:printed|written|created|saved|produced|returned|built)\b)",
     re.I,
 )
 _PREDICATE = re.compile(
@@ -88,7 +92,7 @@ def command_request(query: str) -> CommandRequest | None:
         or not _implementation_request(prose)
         or asks_for_tests(query)
         or _CODE_REQUEST.search(prose)
-        or not _OUTPUT.search(subject)
+        or not _OUTPUT_QUESTION.search(subject)
         or spelled_names(prose, 1)[0]
         or not group_subject(subject, [], ())
     ):
@@ -96,9 +100,7 @@ def command_request(query: str) -> CommandRequest | None:
     return CommandRequest(prose, call["command"], call["suffix"] or call["input"])
 
 
-def _matches(
-    unit: CodeUnit, command: re.Pattern[str], argument: re.Pattern[str], request: CommandRequest
-) -> bool:
+def _matches(unit: CodeUnit, argument: re.Pattern[str], request: CommandRequest) -> bool:
     if (
         unit.via != "both"
         or not 0 < unit.lexical_rank <= _FIRST_PAGE
@@ -140,14 +142,18 @@ def _matches(
             for line in unit.body.splitlines()
             if (m := example.search(line))
         )
+    # Bind a general input rule to a neighboring usage heading. A command
+    # line with additional options can have different output.
+    heading = re.compile(
+        rf"(?m)^[ \t]*(?i:usage|:prog|:title):[ \t]+{re.escape(request.command)}"
+        r"(?:[ \t]+(?:INPUT|FILE|ARCHIVE))?[ \t]*$"
+    )
     paragraphs = re.split(r"\n\s*\n", unit.body)
     for i, p in enumerate(paragraphs):
-        # A neighboring usage example cannot establish a rule about a
-        # different subcommand of the same executable.
-        if other.search(command.sub(" ", p)):
+        if other.search(p) or re.search(r"(?<![\w`-])--?\w", p):
             continue
-        if argument.search(p) and _PREDICATE.search(argument.sub(" ", command.sub(" ", p))):
-            if any(command.search(text) for text in paragraphs[max(0, i - 1) : i + 2]):
+        if argument.search(p) and _PREDICATE.search(argument.sub(" ", p)):
+            if any(heading.search(text) for text in paragraphs[max(0, i - 1) : i + 2]):
                 return True
     return False
 
@@ -160,15 +166,12 @@ def place_command_reference(st: _SearchState, ranked: list[CodeUnit], query: str
         or not _eligible(st, ranked, request.prose)
     ):
         return ranked
-    command = re.compile(rf"(?<![\w./-]){re.escape(request.command)}(?![\w./-])")
     # Other commands in the same guide can use the same switch.
     evidence = request.argument
     if evidence.startswith("--"):
         evidence = f"{request.command} {evidence}"
     argument = re.compile(rf"(?<![\w./-]){re.escape(evidence)}(?![\w=-]|\.\w)")
-    matches = [
-        i for i, u in enumerate(ranked[:_POOL_KEEP]) if _matches(u, command, argument, request)
-    ]
+    matches = [i for i, u in enumerate(ranked[:_POOL_KEEP]) if _matches(u, argument, request)]
     if len(matches) != 1 or (index := matches[0]) < 2:
         return ranked
     # The first two bodies get the first claim on the budget. Scores stay in

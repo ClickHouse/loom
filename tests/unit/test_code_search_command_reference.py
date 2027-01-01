@@ -107,6 +107,9 @@ async def test_the_first_page_includes_the_rule_and_keeps_the_leading_function(q
         "When I run ship export --compact, where is the output written in the codebase?",
         "Which class writes the output when I run ship export --compact?",
         "I run ship export --compact. Which line numbers control the output?",
+        "I run ship export --compact. Which script writes stdout?",
+        "I run ship export --compact. What line writes to stdout?",
+        "I run ship export --compact. Which package prints the output?",
         "Where is the output defined when I run ship export --compact?",
         "I run ship export --compact. What does convert(items) print?",
         "I run ship export --compact. What does src/parse.py return?",
@@ -178,8 +181,17 @@ async def test_a_bare_command_needs_an_example_with_the_input_type() -> None:
     assert "command_reference" in result.score_explanation
 
 
-async def test_a_neighboring_rule_cannot_describe_a_different_subcommand() -> None:
-    guide = "Usage: ship -p data INPUT\n\nship verify checks a .pack.zip archive and prints one summary line."
+@pytest.mark.parametrize(
+    "guide",
+    [
+        "Usage: ship -p data INPUT\n\nship verify checks a .pack.zip archive and prints one summary line.",
+        "ship -p data --dry-run prints a summary for .pack.zip archives.",
+        f"Usage: ship -p data --dry-run INPUT\n\n{_RULE}",
+        "Usage: ship -p data INPUT\n\nWith --dry-run a .pack.zip archive prints a summary.",
+        "Usage: ship -p data INPUT\n\nship -p data --dry-run prints a summary for .pack.zip archives.",
+    ],
+)
+async def test_a_neighboring_rule_cannot_describe_a_different_invocation(guide: str) -> None:
     result = await _find(_Commands(text=guide), _ARCHIVE)
     assert "command_reference" not in result.score_explanation
 
