@@ -953,9 +953,10 @@ async def _mutations_waited(tag: str, deadline: float) -> bool:
 
 async def _step_scrub_pg_principals_by_user(org: str, user_id: str) -> int:
     """Under the Postgres authority, the user as the verifier, the lock holder, the resolver
-    or the writer of a memory head or journal row of any writer (`MEMORY_PRINCIPALS`),
-    under each of their spellings, then the wait for the publishers that
-    may still send one as it was."""
+    or the writer of a memory head or journal row of any writer (`MEMORY_PRINCIPALS`), and
+    as the writer who committed a revision in its delivery and delivery marker, under each
+    of their spellings, then the wait for the publishers that may still send a head or
+    journal row as it was (`steps_pg.scrub_pg_principals`)."""
     return await pg_steps.scrub_pg_principals(org, await folded_spellings(org, user_id))
 
 

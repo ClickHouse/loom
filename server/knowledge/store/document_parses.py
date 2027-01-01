@@ -615,8 +615,10 @@ async def _scoped(
 ) -> tuple[str, str]:
     """The namespace's documents the request reads (`label_scope.namespaces_sql`), and the
     same namespaces by name for the parse records beside them, under `alias`
-    (`label_scope.key_sql`), each bound in `params`."""
-    scope = await label_scope.scope(org, [namespace])
+    (`label_scope.key_sql`), each bound in `params`. The reads that take them scan the
+    namespace by its names, so the request's store figures are held back by its scope
+    (`request_work.decided_scope`) before either is built."""
+    scope = await request_work.decided_scope(org, [namespace])
     names = label_scope.namespaces_sql(scope, params)
     return names, label_scope.key_sql(scope, params, alias=alias)
 
