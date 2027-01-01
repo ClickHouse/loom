@@ -242,9 +242,9 @@ def passing_results() -> dict[str, Any]:
 
 
 # The pooled shard's restore, run as the runbook says: its recount's ranges ran 38,400 s in
-# all, 4,800 s of its 8 slots' time, and its 3 h less that leave 8,400 s of the 4 h, in
-# which its 7.4e10 word postings need 8,809,524 a second, 36 vCPU at 250,000 a thread. Its
-# namespaces hold 7.4e6 word postings each, one range.
+# all, over its 8 slots a 4,800 s share of its 3 h, and its other steps' 6,000 s leave
+# 8,400 s of the 4 h, in which its 7.4e10 word postings need 8,809,524 a second, 36 vCPU at
+# 250,000 a thread. Its namespaces hold 7.4e6 word postings each, one range.
 POOLED = {
     "chunks": 1e9,
     "namespaces": 10_000,
@@ -1365,8 +1365,8 @@ def test_restore_records_the_whole_orgs_cold_answers_and_judges_the_others() -> 
 
 
 def _pooled(results: dict[str, Any], recount_s: float, **figures: float) -> None:
-    """The pooled shard's recount taking `recount_s` of its slots' time, its other steps kept
-    at 6,000 s."""
+    """The pooled shard's recount taking a `recount_s` share of its time (`recount_range_s`
+    over `concurrency`), its other steps kept at 6,000 s."""
     pooled = results["restore"]["pooled"]
     pooled |= figures
     pooled |= {
@@ -1561,13 +1561,18 @@ def test_a_pooled_shard_run_another_way_fails_and_is_asked_for_again(
     ones, a namespace one posting past one range, 1,000 namespaces of 8 lowered ranges each,
     one statement at a time, a recount short of the runbook's vCPU or half a shard: the
     layout or the compute, not the runbook's procedure, would decide the verdict. Late or in
-    time, its one remedy is the run done again as the runbook says."""
+    time, its one remedy is the run done again as the runbook says. Its recount's share is
+    still its ranges' seconds over its own concurrency."""
     results = passing_results()
     _pooled(results, recount_s, **change)
 
     found = _line("restore", results)
 
     checks = {c.name: c for c in found.checks}
+    assert checks[POOLED_SERVING].detail.startswith(
+        f"{6000.0 + recount_s:,.1f} s against 14,400.0 s; its recount "
+        f"{7.4e10 / recount_s:,.0f} postings a second"
+    )
     assert checks[POOLED_SETUP_CHECK] == gates.Check(
         POOLED_SETUP_CHECK,
         "fail",
