@@ -1623,7 +1623,8 @@ async def test_a_reissue_names_the_claim_version_it_is_not(first_cell: Any) -> N
     }
     with pytest.raises(PreconditionFailedError, match="claim version 1, so a reissue is claim"):
         await org_claims.ask_directory("acme", "org update", "POST", "/update", json=body)
-    # The router's answer names the reason, so the cell need not assume it.
+    # The ask above passes on tenancy's `version` default alone, so the refusal itself must
+    # carry the reason.
     credential = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
     with pytest.raises(orgs.OrgRefused) as refused:
         await orgs.update(
