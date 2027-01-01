@@ -373,12 +373,13 @@ _LINKS: Final = (
     "loom.derived_facts",
 )
 # The caches that cite a key, stored under the namespace that asked, never a shadow.
+_ANSWERS_CITING: Final = _NS + " AND hasAny(memory_keys, {keys:Array(String)})"
+_PRECEDENTS_CITING: Final = (
+    _NS + " AND hasAny(arrayConcat(window_keys, cited_keys), {keys:Array(String)})"
+)
 _CACHES: Final = (
-    ("loom.code_answers", _NS + " AND hasAny(memory_keys, {keys:Array(String)})"),
-    (
-        "loom.memory_ask_precedents",
-        _NS + " AND hasAny(arrayConcat(window_keys, cited_keys), {keys:Array(String)})",
-    ),
+    ("loom.code_answers", _ANSWERS_CITING),
+    ("loom.memory_ask_precedents", _PRECEDENTS_CITING),
 )
 # The deletes after the graph: the extractor's entity vectors, by-id refs, the caches
 # that cite a purged key, the keys' proposals, and their pending re-derivation rows,
@@ -391,7 +392,8 @@ _AFTER_GRAPH: Final = (
     ("loom.memory_change_requests", _IDS),
     ("loom.memory_instruction_refs", _IDS),
     ("loom.memory_belief_sources", _IDS),
-    *_CACHES,
+    ("loom.code_answers", _ANSWERS_CITING),
+    ("loom.memory_ask_precedents", _PRECEDENTS_CITING),
     ("loom.decision_proposals", _MINE),
     ("loom.decision_rederivations", _MINE + f" AND state = '{REDERIVE_PENDING}'"),
 )
