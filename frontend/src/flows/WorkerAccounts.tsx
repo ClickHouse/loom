@@ -29,6 +29,7 @@ import { ListPager } from "../components/ui/ListPager";
 import { ListState } from "../components/ui/ListState";
 import { Modal } from "../components/ui/Modal";
 import { humanizeError } from "../lib/errorWords";
+import { writeWarning } from "../lib/errors";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { goToConnectionConsent } from "../lib/navigation";
 import { isOpAbsent } from "../lib/opAbsent";
@@ -59,12 +60,16 @@ const NO_CONNECT = "Connecting is not available here";
 /** What the accounts list says on a server without the op. */
 export const ACCOUNTS_ABSENT = "Worker accounts are not available on this deployment yet.";
 
-// The shapes the server's input model takes of a connection's ID and generation. They
-// are checked so that a slip is said under its field; the server judges everything else.
+// The shapes the server's input model takes of a connection's ID and generation: a UUID,
+// and a whole number from 1 to the largest a store holds. They are checked so that a
+// slip is said under its field; the server judges everything else.
 const CONNECTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GENERATION = /^[1-9][0-9]{0,18}$/;
+const LARGEST_GENERATION = 9223372036854775807n;
+const isConnectionId = (text: string) => CONNECTION_ID.test(text);
+const isGeneration = (text: string) => GENERATION.test(text) && BigInt(text) <= LARGEST_GENERATION;
 const ID_SHAPE = "A connection ID looks like 6f1c9a52-3d0e-4c1b-9a7e-2b8f4d5e6a10.";
-const GENERATION_SHAPE = "A generation is a whole number from 1.";
+const GENERATION_SHAPE = "A generation is a whole number from 1 to 9223372036854775807.";
 
 /** What is typed into the one row being enrolled. `checked`: a press found a malformed
  *  value, so each field says its problem. */
@@ -182,7 +187,7 @@ export function WorkerAccountsDialog({
   const enroll = async (row: WorkerAccountChoice, values: Typed) => {
     const connectionId = values.id.trim();
     const connectionGeneration = values.generation.trim();
-    if (!CONNECTION_ID.test(connectionId) || !GENERATION.test(connectionGeneration)) {
+    if (!isConnectionId(connectionId) || !isGeneration(connectionGeneration)) {
       setTyped({ ...values, checked: true });
       return;
     }
@@ -203,8 +208,11 @@ export function WorkerAccountsDialog({
       setTyped(null);
       setNonce((n) => n + 1);
     } catch (e) {
-      if (mounted.current)
-        setSaid(isOpAbsent(e) ? "Enrolling is not available on this deployment yet." : humanizeError(e));
+      if (!mounted.current) return;
+      setSaid(isOpAbsent(e) ? "Enrolling is not available on this deployment yet." : humanizeError(e));
+      // The answer did not arrive, so the account may be connected: the page is read
+      // again and shows what it answers. A row still not connected keeps what was typed.
+      if (writeWarning(e)) setNonce((n) => n + 1);
     } finally {
       if (mounted.current) setBusy(null);
     }
@@ -301,96 +309,102 @@ export function WorkerAccountsDialog({
             const enrolls = !row.account_linked && !person && row.enrollment_configured !== false;
             const values = typed?.key === key ? typed : { key, id: "", generation: "", checked: false };
             return (
-              <li key={key} className="flex flex-wrap items-start gap-3 py-3 text-sm">
-                <div className="min-w-0 flex-1 basis-60 space-y-1">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span>
-                      Worker <ShortId id={row.worker_id} />, profile <ShortId id={row.profile_digest} />
-                    </span>
-                    <Badge
-                      text={row.account_linked ? "Connected" : "Not connected"}
-                      state={row.account_linked ? "success" : "neutral"}
-                      size="sm"
-                    />
+              <li key={key} className="py-3 text-sm">
+                {/* The row's controls are one group, named by its worker and profile. */}
+                <fieldset
+                  aria-labelledby={`${headingId}-${key}`}
+                  className="m-0 flex min-w-0 flex-wrap items-start gap-3 border-0 p-0"
+                >
+                  <div className="min-w-0 flex-1 basis-60 space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span id={`${headingId}-${key}`}>
+                        Worker <ShortId id={row.worker_id} />, profile <ShortId id={row.profile_digest} />
+                      </span>
+                      <Badge
+                        text={row.account_linked ? "Connected" : "Not connected"}
+                        state={row.account_linked ? "success" : "neutral"}
+                        size="sm"
+                      />
+                    </div>
+                    <p className="m-0 text-xs text-text-muted">
+                      Approved for{" "}
+                      {row.approved_modes.map((mode) => WORKER_MODE_WORDS.get(mode) ?? mode).join(", ") || "no mode"}
+                      {row.approved_team_access ? "; team reads approved" : "; team reads not approved"}
+                    </p>
+                    {!row.account_linked && !person && !enrolls && (
+                      <p className="m-0">This worker cannot enroll accounts now. Ask your operator.</p>
+                    )}
+                    {enrolls && <EnrollFields values={values} off={busy !== null} onChange={setTyped} />}
+                    <p aria-live="polite" className="m-0 text-text-muted">
+                      {noConnect.has(key) ? NO_CONNECT : ""}
+                    </p>
                   </div>
-                  <p className="m-0 text-xs text-text-muted">
-                    Approved for{" "}
-                    {row.approved_modes.map((mode) => WORKER_MODE_WORDS.get(mode) ?? mode).join(", ") || "no mode"}
-                    {row.approved_team_access ? "; team reads approved" : "; team reads not approved"}
-                  </p>
-                  {!row.account_linked && !person && !enrolls && (
-                    <p className="m-0">This worker cannot enroll accounts now. Ask your operator.</p>
+                  {!row.account_linked && person && !waiting && (
+                    <Button
+                      type="secondary"
+                      htmlType="button"
+                      loading={acting}
+                      disabled={busy !== null}
+                      onClick={() => void connect(row)}
+                    >
+                      Connect my account
+                    </Button>
                   )}
-                  {enrolls && <EnrollFields values={values} off={busy !== null} onChange={setTyped} />}
-                  <p aria-live="polite" className="m-0 text-text-muted">
-                    {noConnect.has(key) ? NO_CONNECT : ""}
-                  </p>
-                </div>
-                {!row.account_linked && person && !waiting && (
-                  <Button
-                    type="secondary"
-                    htmlType="button"
-                    loading={acting}
-                    disabled={busy !== null}
-                    onClick={() => void connect(row)}
-                  >
-                    Connect my account
-                  </Button>
-                )}
-                {enrolls && (
-                  <Button
-                    type="secondary"
-                    htmlType="button"
-                    loading={acting}
-                    disabled={busy !== null || !values.id.trim() || !values.generation.trim()}
-                    onClick={() => void enroll(row, values)}
-                  >
-                    Enroll connection
-                  </Button>
-                )}
-                {/* The account is never chosen in the dialog: it is this row's. */}
-                {canAdd &&
-                  !addUnserved &&
-                  !waiting &&
-                  row.account_linked &&
-                  connectionId &&
-                  row.approved_modes.some((mode) => WORKER_MODE_WORDS.has(mode)) && (
+                  {enrolls && (
+                    <Button
+                      type="secondary"
+                      htmlType="button"
+                      loading={acting}
+                      disabled={busy !== null || !values.id.trim() || !values.generation.trim()}
+                      onClick={() => void enroll(row, values)}
+                    >
+                      Enroll connection
+                    </Button>
+                  )}
+                  {/* The account is never chosen in the dialog: it is this row's. */}
+                  {canAdd &&
+                    !addUnserved &&
+                    !waiting &&
+                    row.account_linked &&
+                    connectionId &&
+                    row.approved_modes.some((mode) => WORKER_MODE_WORDS.has(mode)) && (
+                      <Button
+                        type="secondary"
+                        htmlType="button"
+                        onClick={() =>
+                          setAdding({
+                            account: { workerId: row.worker_id, profileDigest: row.profile_digest, connectionId },
+                            row,
+                          })
+                        }
+                      >
+                        Add a source
+                      </Button>
+                    )}
+                  {/* The server answers this for the caller's own connection alone. */}
+                  {row.account_linked && connectionId && (
                     <Button
                       type="secondary"
                       htmlType="button"
                       onClick={() =>
-                        setAdding({
-                          account: { workerId: row.worker_id, profileDigest: row.profile_digest, connectionId },
-                          row,
-                        })
+                        setSupports({ workerId: row.worker_id, profileDigest: row.profile_digest, connectionId })
                       }
                     >
-                      Add a source
+                      What this server supports
                     </Button>
                   )}
-                {/* The server answers this for the caller's own connection alone. */}
-                {row.account_linked && connectionId && (
-                  <Button
-                    type="secondary"
-                    htmlType="button"
-                    onClick={() =>
-                      setSupports({ workerId: row.worker_id, profileDigest: row.profile_digest, connectionId })
-                    }
-                  >
-                    What this server supports
-                  </Button>
-                )}
-                {(row.account_linked || waiting) && (
-                  <Button
-                    type={waiting ? "secondary" : "danger"}
-                    htmlType="button"
-                    loading={acting}
-                    disabled={busy !== null}
-                    onClick={() => void disconnect(row, waiting)}
-                  >
-                    {waiting ? "Try again" : "Disconnect"}
-                  </Button>
-                )}
+                  {(row.account_linked || waiting) && (
+                    <Button
+                      type={waiting ? "secondary" : "danger"}
+                      htmlType="button"
+                      loading={acting}
+                      disabled={busy !== null}
+                      onClick={() => void disconnect(row, waiting)}
+                    >
+                      {waiting ? "Try again" : "Disconnect"}
+                    </Button>
+                  )}
+                </fieldset>
               </li>
             );
           })}
@@ -439,7 +453,7 @@ export function WorkerAccountsDialog({
  *  a press found one. They are drawn as text and held by the dialog. */
 function EnrollFields({ values, off, onChange }: { values: Typed; off: boolean; onChange: (next: Typed) => void }) {
   const id = useId();
-  const bad = (shape: RegExp, text: string) => values.checked && !shape.test(text.trim());
+  const bad = (shape: (text: string) => boolean, text: string) => values.checked && !shape(text.trim());
   return (
     <div className="space-y-2">
       <p className="m-0">Your operator provisions this connection and gives you its ID and generation.</p>
@@ -451,7 +465,7 @@ function EnrollFields({ values, off, onChange }: { values: Typed; off: boolean; 
         value={values.id}
         disabled={off}
         onChange={(text) => onChange({ ...values, id: text })}
-        {...fieldError(`${id}-id`, bad(CONNECTION_ID, values.id) && ID_SHAPE)}
+        {...fieldError(`${id}-id`, bad(isConnectionId, values.id) && ID_SHAPE)}
       />
       <TextField
         label="Generation"
@@ -460,7 +474,7 @@ function EnrollFields({ values, off, onChange }: { values: Typed; off: boolean; 
         value={values.generation}
         disabled={off}
         onChange={(text) => onChange({ ...values, generation: text })}
-        {...fieldError(`${id}-generation`, bad(GENERATION, values.generation) && GENERATION_SHAPE)}
+        {...fieldError(`${id}-generation`, bad(isGeneration, values.generation) && GENERATION_SHAPE)}
       />
     </div>
   );

@@ -11,11 +11,11 @@ For a namespace it:
    inserts its `placement` row;
 2. copies its documents a page of `content_cutover_page_documents` at a time, each head at
    its own version and every version main keeps below the one it serves as heads at epoch
-   0 (`content_cutover.copied_versions`), with their segments, vectors, postings and access
-   groups, each version sealed under a new document key (`writer_keys`). A document whose
-   head's segments would not hold main's text is left out, and once every page is copied
-   `CutoverMismatch` names those documents. It counts, apart from those reads, what main
-   holds of the page (`Expected`);
+   0 (`content_cutover.copied_versions`), with their segments, vectors, postings, pairs and
+   access groups, each version sealed under a new document key (`writer_keys`). A document
+   whose head's segments would not hold main's text is left out, and once every page is
+   copied `CutoverMismatch` names those documents. It counts, apart from those reads, what
+   main holds of the page (`Expected`);
 3. copies the source sync consumer's members into `sync_entries`, the heads staying in
    `loom.cursors`;
 4. trains each slice above `content_exhaustive_rows` and codes every live vector
@@ -57,7 +57,7 @@ from server.erasure.app import content_masking
 from server.knowledge.app import content_recount, content_term_stats, vector_training
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
-from server.knowledge.domain import content_postings, content_seal, segments
+from server.knowledge.domain import content_seal, segments
 from server.knowledge.domain.access_groups import (
     Group,
     bitmap_rows,
@@ -69,7 +69,7 @@ from server.knowledge.domain.access_list import from_json
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.content_cutover import CHECKED_STATES
 from server.knowledge.domain.content_seal import DocumentKey, SourceKey
-from server.knowledge.domain.hidden_text import ChunkMark, spans_of
+from server.knowledge.domain.hidden_text import spans_of
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER
 from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import content_cutover as store
@@ -519,30 +519,19 @@ def _index(
     contexts: Sequence[str],
     index: int,
 ) -> None:
-    """A live version's postings and `chunk_terms` rows; `term_df` is recounted whole once
-    the namespace is copied."""
-    chunks = [
-        content_postings.Chunk(
-            s.chunk,
-            segments.window_text(found, i),
-            contexts[i],
-            ChunkMark(reason=s.hidden_reason, hidden=s.hidden),
-        )
-        for i, s in enumerate(found)
-    ]
-    passages = {s.chunk: s.hidden_passage for s in found}
-    postings = [
-        p._replace(hidden_passage=passages[p.chunk])
-        for p in content_postings.postings(
-            org_id=out.entry.org_id,
-            ns_id=out.entry.ns_id,
-            doc_key=doc_key,
-            content_version=cv,
-            group_index=index,
-            chunks=chunks,
-        )
-    ]
+    """A live version's postings, pairs and `chunk_terms` rows; `term_df` is recounted whole
+    once the namespace is copied."""
+    postings, pairs = cb.postings_and_pairs(
+        org_id=out.entry.org_id,
+        ns_id=out.entry.ns_id,
+        doc_key=doc_key,
+        content_version=cv,
+        group_index=index,
+        segments=found,
+        contexts=contexts,
+    )
     out.rows["postings"] += [p._asdict() for p in postings]
+    out.rows["pair_postings"] += [p._asdict() for p in pairs]
     out.rows["chunk_terms"] += cb.chunk_terms(doc_key, postings)
 
 

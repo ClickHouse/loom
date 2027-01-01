@@ -101,7 +101,6 @@ from server.knowledge.domain.content_metering import (
     entry_bytes,
     live_delta,
 )
-from server.knowledge.domain.hidden_text import ChunkMark
 from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     HeldSet,
@@ -1657,37 +1656,27 @@ def _index(
     index: int,
     operation: str,
 ) -> None:
-    """The postings, `chunk_terms` rows and `term_df` deltas of version `content_version`
-    of `e`'s document, from `e`'s segments and contexts, under its group's `index`."""
-    chunks = [
-        content_postings.Chunk(
-            s.chunk,
-            segments.window_text(e.segments, i),
-            e.contexts[i],
-            ChunkMark(reason=s.hidden_reason, hidden=s.hidden),
-        )
-        for i, s in enumerate(e.segments)
-    ]
-    passages = {s.chunk: s.hidden_passage for s in e.segments}
-    found = [
-        p._replace(hidden_passage=passages[p.chunk])
-        for p in content_postings.postings(
-            org_id=b.entry.org_id,
-            ns_id=b.entry.ns_id,
-            doc_key=e.doc_key,
-            content_version=content_version,
-            group_index=index,
-            chunks=chunks,
-        )
-    ]
-    built.rows["postings"] += [p._asdict() for p in found]
-    built.rows["chunk_terms"] += cb.chunk_terms(e.doc_key, found)
+    """The postings, pairs, `chunk_terms` rows and `term_df` deltas of version
+    `content_version` of `e`'s document, from `e`'s segments and contexts, under its group's
+    `index`. `chunk_terms` and `term_df` count words alone."""
+    postings, pairs = cb.postings_and_pairs(
+        org_id=b.entry.org_id,
+        ns_id=b.entry.ns_id,
+        doc_key=e.doc_key,
+        content_version=content_version,
+        group_index=index,
+        segments=e.segments,
+        contexts=e.contexts,
+    )
+    built.rows["postings"] += [p._asdict() for p in postings]
+    built.rows["pair_postings"] += [p._asdict() for p in pairs]
+    built.rows["chunk_terms"] += cb.chunk_terms(e.doc_key, postings)
     counted = group.namespace_wide and not e.head.get("label_set_id")
     token = content_postings.dedup_token(
         b.entry.org_id, b.entry.ns_id, e.doc_key, content_version, operation
     )
     built.counts[token] = content_postings.term_counts(
-        found, chunk_sign=int(counted), posting_sign=1
+        postings, chunk_sign=int(counted), posting_sign=1
     )
 
 
@@ -1701,9 +1690,9 @@ async def _new_version(
     version: int,
     models: Sequence[str],
 ) -> _Built:
-    """A write's rows: its version's segments, postings, `chunk_terms` rows and counts,
-    the vectors it reuses from the live version and the queue rows of the others, under
-    each of `models`, the rows it carries, its `live` head and the live version's
+    """A write's rows: its version's segments, postings, pairs, `chunk_terms` rows and
+    counts, the vectors it reuses from the live version and the queue rows of the others,
+    under each of `models`, the rows it carries, its `live` head and the live version's
     `superseded` one.
 
     Its content version is past every version of the document with a head row in `own`,
