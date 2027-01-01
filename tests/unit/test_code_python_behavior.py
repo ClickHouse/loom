@@ -168,6 +168,9 @@ def _verified_repo(
         (_MARKER, True),
         (_METHOD, True),
         (_ASSIGNMENT, True),
+        ("If I use size: record.NO_VALUE = record.field(), what happens to the constructor?", True),
+        ("With size: record.NO_VALUE = record.field() what happens?", True),
+        ("Given `size: record.NO_VALUE=record.field()`, how does the constructor behave?", True),
         (
             "Our record.define class declares a limit. How should a caller pass it? "
             "What happens when I use `limit: record.NO_VALUE=record.field()`?",
@@ -179,6 +182,12 @@ def _verified_repo(
         (_ASSIGNMENT + " How does the caller supply it?", False),
         (_ASSIGNMENT + " Which module declares the default?", False),
         (_ASSIGNMENT + " Which function assigns it?", False),
+        ("With size: record.NO_VALUE = record.field(), what does record.field() return?", False),
+        ("With size: record.NO_VALUE = record.field().copy(), what happens?", False),
+        ("With size: record.NO_VALUE = record.field()[0] what happens?", False),
+        ("If I use size: record.NO_VALUE = record.field() + extra, what happens?", False),
+        ("With size: record.NO_VALUE = record.field() if ready else None, what happens?", False),
+        ("With item.size: record.NO_VALUE = record.field() what happens?", False),
         (
             "I use record.field. What happens if I write size: record.NO_VALUE = other.field()?",
             False,

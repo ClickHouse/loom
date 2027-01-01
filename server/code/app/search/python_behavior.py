@@ -207,18 +207,18 @@ def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
     """A factory used as a marker's default can be an input to a behavior question."""
     query = " ".join(query.split())
     package = re.escape(owner)
+    # Require a complete declaration. An operator or a selector after the
+    # call makes the factory part of a larger expression.
     assignment = re.search(
-        rf"(?<![\w.])\w+ *: *{package}\.{re.escape(marker)}"
-        rf"( *= *{package}\.{re.escape(public)} *\( *\))(?=`? *\?)",
+        rf"(?<!\S)(?P<tick>`?)[^\W\d]\w* *: *{package}\.{re.escape(marker)}"
+        rf"(?P<default> *= *{package}\.{re.escape(public)} *\( *\))(?P=tick)"
+        r"(?= *\?|,? (?i:what|how|why|when|does|can|will|would)\b)",
         query,
     )
     if not assignment:
         return ""
-    clause = re.split(r"(?<=[.?!]) ", query[: assignment.start()])[-1]
-    if not re.search(r"\b(?:if|when) (?:I|we|you)\b", clause, re.I):
-        return ""
     # Keep every other mention of the factory, even in the same question.
-    query = query[: assignment.start(1)] + query[assignment.end(1) :]
+    query = query[: assignment.start("default")] + query[assignment.end("default") :]
     # A class declaration in the setup and a caller supplying an argument
     # describe the example. Leave explicit requests for definitions and callers intact.
     query = re.sub(
