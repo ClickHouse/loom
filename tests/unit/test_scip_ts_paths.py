@@ -433,6 +433,132 @@ def test_a_project_file_named_like_a_temporary_one_is_kept(
     assert sorted(tsconfig.parent.iterdir()) == entries
 
 
+@pytest.mark.parametrize("patched", [True, False], ids=["after-a-patch", "alone"])
+@pytest.mark.parametrize("config", ["with-nothing-to-add", "absent"])
+@pytest.mark.parametrize("kept", ["link-to-nothing", "file"])
+def test_a_restore_leaves_a_config_no_pass_wrote(
+    tmp_path: Path, kept: str, config: str, patched: bool
+) -> None:
+    """The project keeps its own `web/tsconfig.json.scip-bak`, a file or a link to
+    `missing.json`, and its config's catch-all alias leaves the patch nothing to write, or
+    there is no config. The harness restores on exit whether the patch ran or not: the
+    config and the project's file both stay as they are."""
+    _workspace(tmp_path)
+    tsconfig = tmp_path / "web" / "tsconfig.json"
+    named = tmp_path / "web" / "tsconfig.json.scip-bak"
+    original = json.dumps({"compilerOptions": {"paths": {"*": ["./src/*"]}}}).encode()
+    if config == "absent":
+        tsconfig.unlink()
+    else:
+        tsconfig.write_bytes(original)
+    if kept == "file":
+        named.write_text("the project's\n")
+    else:
+        named.symlink_to("missing.json")
+
+    if patched:
+        assert "patched 0 tsconfig(s)" in _run(tmp_path)
+    assert "restored 0 tsconfig(s)" in _run(tmp_path, "--restore")
+    if config == "absent":
+        assert not os.path.lexists(tsconfig)
+    else:
+        assert not tsconfig.is_symlink() and tsconfig.read_bytes() == original
+    if kept == "file":
+        assert named.read_text() == "the project's\n"
+    else:
+        assert os.readlink(named) == "missing.json"
+
+
+@pytest.mark.parametrize("passes", [1, 2], ids=["one-pass", "after-a-killed-pass"])
+@pytest.mark.parametrize("kind", ["file", "config", "link", "link-to-nothing", "directory"])
+def test_a_project_file_named_like_a_backup_is_kept(tmp_path: Path, kind: str, passes: int) -> None:
+    """`web/tsconfig.json.scip-bak` is the project's own: the patch reads the config itself,
+    for it and for the `app/tsconfig.json` that extends it, and keeps its backup under
+    another name. The restore gives the config back, with nothing beside it but the
+    project's file, a pass a kill stopped before its restore included."""
+    _workspace(tmp_path)
+    web = tmp_path / "web"
+    tsconfig, named = web / "tsconfig.json", web / "tsconfig.json.scip-bak"
+    tsconfig.write_text(json.dumps({"compilerOptions": {"paths": {"@l/*": ["./l/*"]}}}))
+    (web / "old.json").write_text(json.dumps({"compilerOptions": {"paths": {"*": ["./old/*"]}}}))
+    if kind == "file":
+        named.write_text("the project's\n")
+    elif kind == "config":
+        named.write_bytes((web / "old.json").read_bytes())
+    elif kind == "directory":
+        named.mkdir()
+    else:
+        named.symlink_to("old.json" if kind == "link" else "missing.json")
+    (tmp_path / "app").mkdir()
+    app = tmp_path / "app" / "tsconfig.json"
+    app.write_text(json.dumps({"extends": "../web/tsconfig.json"}))
+
+    def held() -> dict[Path, str | bytes | None]:
+        return {
+            p: os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None
+            for p in [*web.iterdir(), *app.parent.iterdir()]
+        }
+
+    before = held()
+    flags = ["--config", "web/tsconfig.json", "--config", "app/tsconfig.json"]
+    shared = {"@acme/shared": ["../packages/shared/src/index.ts"]}
+    for _ in range(passes):
+        assert "patched 2 tsconfig(s)" in _run(tmp_path, *flags)
+        assert _options(tsconfig)["paths"] == {**shared, "@l/*": ["./l/*"]}
+        assert _options(app)["paths"] == {**shared, "@l/*": ["../web/l/*"]}
+        assert before[named] == held()[named]
+    assert "restored 2 tsconfig(s)" in _run(tmp_path, *flags, "--restore")
+    assert held() == before
+
+
+@pytest.mark.parametrize("moved", ["text", "mode", "link"])
+def test_a_config_checked_out_after_a_killed_pass_is_the_one_restored(
+    tmp_path: Path, moved: str
+) -> None:
+    """A killed pass leaves its backup, and a later commit's checkout writes that commit's
+    config over the patched one, with another alias, as an executable, or as a link. The
+    next pass patches and restores the later config, not the one in the older backup, and
+    so does a restore with no patch before it."""
+    _workspace(tmp_path)
+    tsconfig = tmp_path / "web" / "tsconfig.json"
+    original = tsconfig.read_bytes()
+    _run(tmp_path)
+    tsconfig.unlink()
+    if moved == "link":
+        (tmp_path / "web" / "tsconfig.src.json").write_bytes(original)
+        tsconfig.symlink_to("tsconfig.src.json")
+    elif moved == "mode":
+        tsconfig.write_bytes(original)
+        tsconfig.chmod(0o755)
+    else:
+        original = json.dumps({"compilerOptions": {"paths": {"@l/*": ["./l/*"]}}}).encode()
+        tsconfig.write_bytes(original)
+    mode = tsconfig.lstat().st_mode
+
+    def unchanged() -> bool:
+        return tsconfig.lstat().st_mode == mode and tsconfig.read_bytes() == original
+
+    assert "restored 0 tsconfig(s)" in _run(tmp_path, "--restore")
+    assert unchanged()
+    assert "patched 1 tsconfig(s)" in _run(tmp_path)
+    assert ("@l/*" in _options(tsconfig)["paths"]) == (moved == "text")
+    assert "restored 1 tsconfig(s)" in _run(tmp_path, "--restore")
+    assert unchanged()
+
+
+def test_the_compiler_reads_a_patched_config_with_no_diagnostic(
+    tmp_path: Path, ts_compiler: str
+) -> None:
+    """scip-typescript indexes nothing of a project whose config holds a diagnostic, and the
+    patched config holds a key of this script's own beside the compiler's."""
+    _workspace(tmp_path)
+    (tmp_path / "web" / "a.ts").write_text("export const a = 1;\n")
+    _run(tmp_path)
+    (config,) = _load("scip_ts_projects").run_oracle(tmp_path, ["web/tsconfig.json"])["configs"]
+    assert config["parsed"] is True and config["errors"] == []
+    assert config["fileNames"] == ["web/a.ts"]
+
+
 def test_restore_puts_back_a_link_whose_target_is_gone(tmp_path: Path) -> None:
     _workspace(tmp_path)
     tsconfig, source = tmp_path / "web" / "tsconfig.json", tmp_path / "web" / "tsconfig.src.json"

@@ -14,16 +14,20 @@ SOURCE file the build target came from (`dist/` → `src/`, `.js` → `.ts` /
 `.tsx`, an existing file wins), and writes them into the consumer packages'
 `tsconfig.json`, or into the files `--config` names, which are the configs
 the indexer is given — a backup `<name>.scip-bak` sits beside each, and
-`--restore` with the same arguments puts the originals back. A file of that name
-the project keeps itself is taken for the backup. Each config is
-computed from the configs as the project wrote them, so one that extends a
-config rewritten in the same pass gets the same entries in either order, and
-never the entries added for that parent. A `paths` written into a tsconfig
-replaces the one its `extends` chain set, so the aliases in effect are
-carried over, and the added entries are written against the `baseUrl` in
-effect, which is left as it is. An entry is left out when an alias in effect
-already matches its specifier. Run it before `scip-typescript index`
-on a checkout that has no build output; skip it on a built checkout.
+`--restore` with the same arguments puts the originals back, those of an
+earlier run that was killed among them. A rewritten config records what its
+backup holds, so a restore replaces no other config. Where the project keeps a
+file of its own at that name, the backup takes another; one that holds just
+what the config does is taken for the backup of a run killed before the
+rewrite. Each config is computed from the configs as the project wrote them,
+so one that extends a config rewritten in the same pass gets the same entries
+in either order, and never the entries added for that parent. A `paths`
+written into a tsconfig replaces the one its `extends` chain set, so the
+aliases in effect are carried over, and the added entries are written against
+the `baseUrl` in effect, which is left as it is. An entry is left out when an
+alias in effect already matches its specifier. Run it before
+`scip-typescript index` on a checkout that has no build output; skip it on a
+built checkout.
 
     python scip_ts_paths.py <checkout> [--config <tsconfig>]... [--restore] [--dry-run]
 """
@@ -32,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import json
 import os
 import re
@@ -568,11 +573,10 @@ def paths_for(
 
 def _config_text(path: Path) -> str:
     """A tsconfig as the project wrote it: the backup of one this script has
-    patched, else the file itself, followed link by link, as the file a link or
-    a backed-up link leads to can be patched too."""
+    patched (`_original`), else the file itself, followed link by link, as the
+    file a link or a backed-up link leads to can be patched too."""
     for _ in range(_LINKS_FOLLOWED):
-        if os.path.lexists(backup := _backup(path)):
-            path = backup
+        path = _original(path) or path
         if not path.is_symlink():
             break
         path = Path(os.path.realpath(path.parent), os.readlink(path))
@@ -583,9 +587,58 @@ def _config_text(path: Path) -> str:
 _LINKS_FOLLOWED = 40
 
 
-def _backup(tsconfig: Path) -> Path:
-    """Where `_patch` keeps a tsconfig as the project wrote it."""
-    return tsconfig.with_name(tsconfig.name + ".scip-bak")
+# the key a patched config records what its backup holds under (`_digest`), which the
+# compiler reads past, as it does any key of a config it does not know
+_BACKED_UP = "scipBackup"
+
+
+def _digest(path: Path) -> str:
+    """A digest of what `path` holds as git records it: a link by its target, a file by its
+    bytes and whether it is executable. Raises `OSError` where neither lies there."""
+    if path.is_symlink():
+        held = b"120000 " + os.fsencode(os.readlink(path))
+    else:
+        mode = b"100755 " if path.stat().st_mode & 0o100 else b"100644 "
+        held = mode + path.read_bytes()
+    return hashlib.sha256(held).hexdigest()
+
+
+def _holds(path: Path, digest: str) -> bool:
+    """Whether a file or a link that holds `digest` (`_digest`) lies at `path`."""
+    try:
+        return _digest(path) == digest
+    except OSError:
+        return False
+
+
+def _backups(tsconfig: Path, digest: str) -> tuple[Path, Path]:
+    """The names a backup of `tsconfig` that holds `digest` can lie at: `<name>.scip-bak`,
+    and the one it takes where the project keeps a file of its own there."""
+    return (
+        tsconfig.with_name(f"{tsconfig.name}.scip-bak"),
+        tsconfig.with_name(f"{tsconfig.name}.{digest}.scip-bak"),
+    )
+
+
+def _backup(tsconfig: Path, digest: str) -> Path | None:
+    """The backup of `tsconfig` that holds `digest`, None where there is none."""
+    return next((b for b in _backups(tsconfig, digest) if _holds(b, digest)), None)
+
+
+def _original(tsconfig: Path) -> Path | None:
+    """The backup of the config `_patch` wrote the one at `tsconfig` over, whichever pass
+    did: the one that holds what the patched config records (`_BACKED_UP`). None where the
+    config at `tsconfig` is no patched one, such as a link, or its backup is gone."""
+    if tsconfig.is_symlink():
+        return None
+    try:
+        cfg = json.loads(tsconfig.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return None
+    digest = cfg.get(_BACKED_UP) if isinstance(cfg, dict) else None
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        return None
+    return _backup(tsconfig, digest)
 
 
 def _parse_tsconfig(text: str) -> dict[str, Any] | None:
@@ -853,12 +906,13 @@ def _patch(
     tsconfig: Path, root: Path, packages: list[tuple[str, Path, dict[str, Any]]], dry: bool
 ) -> bool:
     """Write the workspace entries into one tsconfig; whether it changed. The project's
-    own is copied to its backup, a link as the link it is, and the patched one is a new
-    file at its name: written through a link, it would change the file the link leads to,
-    which another config can read and no backup here holds. Each is written in a directory
-    of this call's own and then takes its name, so no other file of the project is written
-    or removed. The call removes the directory when it ends. One a signal kills leaves it,
-    with a whole file at each name, and no later call removes it."""
+    own is copied to its backup, a link as the link it is, and the patched one, which
+    records what the backup holds (`_original`), is a new file at its name: written
+    through a link, it would change the file the link leads to, which another config can
+    read and no backup here holds. Each is written in a directory of this call's own and
+    then takes its name, so no other file of the project is written or removed. The call
+    removes the directory when it ends. One a signal kills leaves it, with a whole file at
+    each name, and no later call removes it."""
     cfg_dir = tsconfig.parent
     try:
         cfg, options = _read(tsconfig)
@@ -886,12 +940,34 @@ def _patch(
         return False
     with tempfile.TemporaryDirectory(prefix=".scip-part.", dir=cfg_dir) as own:
         part = Path(own, tsconfig.name)
-        if not os.path.lexists(backup := _backup(tsconfig)):  # else a killed pass's
+        if (backup := _original(tsconfig)) is None:  # else a killed pass's
             shutil.copy2(tsconfig, part, follow_symlinks=False)
+            digest = _digest(part)
+            backup, other = _backups(tsconfig, digest)
+            if os.path.lexists(backup) and not _holds(backup, digest):
+                backup = other
             part.replace(backup)
+        cfg[_BACKED_UP] = _digest(backup)
         part.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
         part.replace(tsconfig)
     return True
+
+
+def _restore(tsconfig: Path) -> bool:
+    """Put the project's config back where the one at `tsconfig` is a patched one
+    (`_original`); whether it did. Any other stays as it is, whatever lies at a backup's
+    name. A backup that holds what the config itself does, as a pass killed before the
+    rewrite leaves it, is removed."""
+    if (backup := _original(tsconfig)) is not None:
+        backup.replace(tsconfig)
+        return True
+    try:
+        digest = _digest(tsconfig)
+    except OSError:  # no config there
+        return False
+    if (leftover := _backup(tsconfig, digest)) is not None:
+        leftover.unlink()
+    return False
 
 
 def main() -> int:
@@ -916,9 +992,7 @@ def main() -> int:
     changed = 0
     for tsconfig in configs:
         if args.restore:
-            if os.path.lexists(backup := _backup(tsconfig)):
-                backup.replace(tsconfig)
-                changed += 1
+            changed += _restore(tsconfig)
         elif tsconfig.exists():
             changed += _patch(tsconfig, root, packages, args.dry_run)
     print(f"{'restored' if args.restore else 'patched'} {changed} tsconfig(s)")
