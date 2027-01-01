@@ -1215,8 +1215,9 @@ export function Documents() {
     );
   }, [pendingDocSourceUri, rows, rowsScope, collection, shown, clearPendingDoc, readKey, identity.namespace]);
   // After a row's delete, the read that drops the row hands focus to the search field (a
-  // move's dialog hands it there itself as it closes).
-  useEffect(() => {
+  // move's dialog hands it there itself as it closes). A layout effect: it runs in the commit
+  // that takes the row out, before the row list looks for a row to hand the focus to.
+  useLayoutEffect(() => {
     if (!focusSearchOnRead.current) return;
     focusSearchOnRead.current = false;
     searchRef.current?.focus();
