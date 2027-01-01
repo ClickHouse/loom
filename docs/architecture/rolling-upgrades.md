@@ -37279,7 +37279,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_peer_judged_writes.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1393. **`profile.structured` counts only the facts a profile is built from, waits only for
+1398. **`profile.structured` counts only the facts a profile is built from, waits only for
       the revisions its caller reads, and names no store figures where the org may hold a
       labelled row** (no migration, no setting, no wire field; no stored row changes
       shape). N's profile sources leave out
