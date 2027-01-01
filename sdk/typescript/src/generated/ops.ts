@@ -5260,6 +5260,7 @@ export interface ConflictsListInput {
   namespace: string;
   limit?: number;
   before_version?: number | string | null;
+  row_cursor?: string | null;
   count_only?: boolean;
   fresh?: boolean;
   keys_only?: boolean;
@@ -5319,6 +5320,7 @@ export interface ConflictsListOutput {
   rows: ConflictRow[];
   next_before_version?: number | null;
   next_version_cursor?: string | null;
+  next_row_cursor?: string | null;
   total?: number | null;
   open_conflicts?: number | null;
   proposals?: number | null;
@@ -8060,6 +8062,7 @@ export interface ErasureListRow {
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
+  hold_counts_withheld?: boolean | null;
   reference?: string;
   documents_rewritten?: number | null;
   turns_removed?: number | null;
@@ -8144,6 +8147,7 @@ export interface ErasureRequestOutput {
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
+  hold_counts_withheld?: boolean | null;
   purge?: boolean;
   failure_reason?: string;
   steps_completed?: string[];
@@ -8482,6 +8486,7 @@ export interface ErasureStatusOutput {
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
+  hold_counts_withheld?: boolean | null;
   reference?: string;
   documents_rewritten?: number | null;
   turns_removed?: number | null;
@@ -15388,7 +15393,7 @@ export interface KnowledgeSourceSync {
   copies_withheld_at?: string;
   /** Only for a source assigned to a worker subject: when its copies are deleted unless its worker verifies the connection first, ISO UTC to the second; once it has… */
   copies_delete_at?: string;
-  /** How many live copies of an assigned source are withheld now, as a count of documents: present while `copies_withheld_at` has passed and `copies_delete_at` has… */
+  /** How many live copies of an assigned source are withheld now, as a count of the documents the caller's labels let it read: present while `copies_withheld_at`… */
   copies_withheld?: number | null;
   /** Seconds between the last two sync passes of an assigned source that ended without an error; until the first sync pass of its second listing of the source, the… */
   verified_gap_seconds?: number;
@@ -26313,6 +26318,8 @@ export interface NamespaceFindingsHistoryOutput {
   days: StoredFindingDay[];
   /** The stored keys of worklist kinds whose count the caller is not shown: named, and in no other list or map of the answer. */
   not_shown: string[];
+  /** True when your labels may hide a row of the namespace or of its shadow: the pass counted every row, so `codes`, `days` and `not_shown` are empty, not read. */
+  counts_withheld?: boolean;
 }
 
 export interface NamespaceGetInput {
@@ -35085,7 +35092,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "conflicts.bulk_accept", group: "conflicts", method: "bulkAccept", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
-  { name: "conflicts.list", group: "conflicts", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "conflicts.list", group: "conflicts", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"row_cursor": "", "reply_offset": "", "audience": "audience"} },
   { name: "conflicts.propose_revision", group: "conflicts", method: "proposeRevision", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.resolve", group: "conflicts", method: "resolve", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "connection.disconnect", group: "connection", method: "disconnect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },

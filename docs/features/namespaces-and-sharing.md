@@ -2330,7 +2330,13 @@ The `stale_section` kind lists the namespace's document sections with an open ma
 alarms: code the section is anchored to changed, moved or went, or a document it was
 built from changed ([living documents](./living-documents.md#the-stale-list)). A mark
 whose open parts are all back to the text the section was written against is not listed.
-Every viewer is listed the same sections, the oldest mark first. Each one is an entry:
+Only the marks of the namespace's own documents that your labels let you read are counted
+and listed: a document that carries a removal you do not hold is left out as if it held
+no mark, and when your removals could not be read, so is every document carrying a removal
+entry you do not hold.
+A labelled document's marks, stored in the namespace's derived shadow, are listed by the
+stale list of `knowledge.list`, not here. Viewers whose labels read the same documents are
+listed the same sections, the oldest mark first. Each one is an entry:
 its `target_key` is the document's address, `ref` the mark's id, `state` the mark's
 worst state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
 `knowledge.get`'s `stale_sections` names it (at most 120 characters), or
@@ -3011,15 +3017,16 @@ days, ending today (30 by default, 90 at most), newest first:
 loom call namespace.findings_history namespace=<ns> days:=30
 ```
 
-| Field            | Holds                                                                                                                                                                                                                                                                                                                                                                     |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate`, `worklist` or `knowledge`), its severity, its rule version and what the code means.                                                                                                                                                                               |
-| `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                                                                                                                                                                            |
-| `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                                                                                                                                                                         |
-| `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window.                                                                                                                                                          |
-| `rule_changed`   | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                                                                                                                                                                                                               |
-| `not_shown`      | The worklist kinds the caller is not shown, by key: those above the caller's role, `learning`, `question` and `correction` below admin, whose stored count is an admin's, and `decision_owner_inactive` below writer, which counts none of the namespace's own decisions there. Their counts are in no other field, and a day that skipped only such kinds is `complete`. |
-| `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                                                                                                                                                                                 |
+| Field             | Holds                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `codes`           | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate`, `worklist` or `knowledge`), its severity, its rule version and what the code means.                                                                                                                                                                               |
+| `days[].counts`   | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                                                                                                                                                                            |
+| `days[].not_run`  | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                                                                                                                                                                         |
+| `days[].rose`     | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window.                                                                                                                                                          |
+| `rule_changed`    | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                                                                                                                                                                                                               |
+| `not_shown`       | The worklist kinds the caller is not shown, by key: those above the caller's role, `learning`, `question` and `correction` below admin, whose stored count is an admin's, and `decision_owner_inactive` below writer, which counts none of the namespace's own decisions there. Their counts are in no other field, and a day that skipped only such kinds is `complete`. |
+| `scheduled`       | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                                                                                                                                                                                 |
+| `counts_withheld` | True when your labels may hide a memory of the namespace or of its derived shadow: `codes`, `days` and `not_shown` are empty, not read (below).                                                                                                                                                                                                                           |
 
 The dashboard's audit card shows the stored days of the last 30 days as a table,
 **Over time**, or of the last 90 when its **Over time** select says so
@@ -3030,6 +3037,20 @@ computed at its report's default inputs, so it equals what the report answers a 
 who sets none; a call with another window or scope answers other numbers. A token whose
 read scope is narrower than the namespace is refused (403 `AUTH_INSUFFICIENT`): a stored
 count has no user or session to narrow by.
+
+The pass has no caller and counts every memory of the namespace, one that carries a
+[removal](../architecture/labels.md#lapsed-removals) included, so a stored count can turn
+on a memory a reader's labels hide. The counts go only to a caller whose labels keep every
+memory of the namespace and of its derived shadow, the rule of the curator pass's other
+[figures](../architecture/curator.md#withheld-figures). Any other caller, one whose removal
+entries could not be read included, is answered `counts_withheld: true` with no day, code
+or kind, whatever the namespace stored, and the stored rows are not read. Grants that
+cannot be read fail the call. Under auth off every caller is served the counts. The rule
+is about the namespace's own memories: a `knowledge.<code>` count also turns on the
+documents at link targets in other namespaces and on the marks of every namespace, which
+a caller served the counts may not read. That is accepted because a stored count is a
+number that names no target, document or mark
+([counted by the curator](../architecture/living-documents.md#the-document-check)).
 
 A namespace that named a reminder inbox is also told once a week: the
 [weekly reminder](../architecture/stewardship.md#reminders) carries the critical audit
@@ -3447,6 +3468,13 @@ this namespace's, and its `apply` names how the setting is changed (`via`).
   restarts. A format no configured extractor declares drafts nothing and is named in
   `skipped` (`extractor.<format>`), as are failed sources whose service declares the
   format now, which are ingested again instead.
+
+Under the Postgres authority, in an org that may hold labelled rows, the reads of the
+population (`documents.population`) and of the failed sources (`extractor.jobs`) judge
+a moved document's tombstone by the committed heads: each is named in `skipped` as
+`ShadowOwedTooMany` when more than 1,000 heads of the namespace's derived shadow wait on
+their publication to ClickHouse, and with the Postgres error's class when Postgres does
+not answer ([storage authority](../architecture/storage-authority.md#knowledge-documents)).
 
 Decision extraction (`loom decisions extract` and the decision mining worker) builds its
 prompt from fixed text and takes no instructions from a request, a namespace or an org,

@@ -1090,6 +1090,96 @@ async def test_a_shadow_holding_more_parked_deliveries_than_a_read_takes_refuses
         await read(monkeypatch)
 
 
+def _backlog(past: int) -> Write:
+    """`past` reads of the revisions find a name holding more than they read."""
+
+    def write(world: _Publication) -> None:
+        world.past = past
+
+    return write
+
+
+async def _search_wait(monkeypatch: pytest.MonkeyPatch) -> Any:
+    scope = await pg_validation.caller_scope(_ORG, [_NS])
+    return await pg_validation.admit(_ORG, [_NS], parked="heads", scope=scope)
+
+
+async def _queue_wait(monkeypatch: pytest.MonkeyPatch) -> Any:
+    scope = await pg_validation.caller_scope(_ORG, [_NS])
+    return await pg_validation.admit_review_rows(_ORG, [_NS], scope=scope)
+
+
+_READ_ROW = _row(_NS)
+
+
+@pytest.mark.parametrize(
+    ("read", "writes", "outcomes"),
+    [
+        pytest.param(_search_wait, (), [], id="nothing-owed"),
+        pytest.param(_search_wait, (_owed(_NS, _REMOVED_ROW),), [], id="owed-it-does-not-read"),
+        pytest.param(_search_wait, (_marked(_NS, _REMOVED_ROW),), [], id="marked-it-does-not-read"),
+        pytest.param(_search_wait, (_parked(_NS, _REMOVED_ROW),), [], id="parked-it-does-not-read"),
+        pytest.param(
+            _search_wait, (_owed(_NS, _READ_ROW), _lands("publish")), ["passed"], id="published"
+        ),
+        pytest.param(_search_wait, (_owed(_NS, _READ_ROW),), ["deadline"], id="owed-past-it"),
+        pytest.param(_search_wait, (_marked(_NS, _READ_ROW),), ["deadline"], id="unconfirmed"),
+        pytest.param(
+            _search_wait,
+            (_owed(_NS, _READ_ROW), _lands("publish"), _backlog(2)),
+            ["passed"],
+            id="backlog-drains",
+        ),
+        pytest.param(
+            _search_wait,
+            (_owed(_NS, _READ_ROW), _backlog(10_000)),
+            ["deadline"],
+            id="backlog-stays",
+        ),
+        pytest.param(
+            _queue_wait, (_owed(_NS, _READ_ROW), _lands("park")), ["unpublished"], id="parks"
+        ),
+        pytest.param(_queue_wait, (_parked(_NS, _READ_ROW),), [], id="parked-before-it-waits"),
+        pytest.param(
+            _queue_wait,
+            (_parked(_NS, _READ_ROW), _backlog(2)),
+            [],
+            id="parked-after-a-backlog",
+        ),
+        # A read again past the bound is a wait, whoever's revisions the name holds.
+        pytest.param(
+            _search_wait,
+            (_owed(_NS, _REMOVED_ROW), _lands("publish"), _backlog(2)),
+            ["passed"],
+            id="backlog-of-others",
+        ),
+    ],
+)
+async def test_a_wait_for_the_revisions_the_caller_reads_records_its_sample(
+    monkeypatch: pytest.MonkeyPatch, read: Read, writes: tuple[Write, ...], outcomes: list[str]
+) -> None:
+    """A wait over a namespace a removal narrows records one `loom.pg.search_wait_ms`
+    sample once it waited for a revision the caller reads, or read again a name holding
+    more than one read takes, with the outcome a wait at the barrier records
+    (`admit_seen`), and none when it had nothing to wait for or refused a parked delivery.
+    Fails when such a wait records no sample, so `LoomSearchWaitDeadline` misses its 503;
+    records one inside its private work, which drops it; records one for a revision the
+    caller does not read below the bound; or records a refusal of a parked delivery as a
+    deadline."""
+    from server.core.diagnostics import codes_only
+    from server.observability import pg_pipeline
+
+    samples: list[tuple[str, bool]] = []
+
+    def record(outcome: str, wait_ms: float) -> None:
+        assert wait_ms >= 0
+        samples.append((outcome, codes_only()))
+
+    monkeypatch.setattr(pg_pipeline, "record_search_wait", record)
+    await _outcome(monkeypatch, read, _HIDES, *writes)
+    assert samples == [(outcome, False) for outcome in outcomes]
+
+
 async def test_the_scope_a_wait_loads_notes_nothing_the_reads_did_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -28,7 +28,7 @@ import random
 import shutil
 import time
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +75,9 @@ _JITTER_S = 30.0
 # (an entry added a moment ago).
 _SWEEP_MIN_AGE_S = 600.0
 _GC_MARK = "loom-gc-at"
+# The partial pack files a killed gc, repack or fetch leaves in `objects/pack`: git's own
+# temporary files, which only `git prune` deletes, and the packs a repack had not renamed.
+_PACK_TEMP_PREFIXES = ("tmp_", ".tmp-")
 _LOCK_SUFFIXES = (".clone-lock", ".fetch-lock", ".gc-lock")
 
 # git_dirs the warm-up will clone and has not started yet.
@@ -500,7 +503,7 @@ def _unkept_packs(git_dir: str) -> int:
     return sum(1 for n in names if n.endswith(".pack") and n.removesuffix(".pack") not in kept)
 
 
-async def gc_if_due(git_dir: str) -> None:
+async def gc_if_due(git_dir: str, *, hold: Sequence[int] = ()) -> None:
     """`git gc --no-prune` of a mirror or a compiler tier's checkout every
     `code_mirror_gc_interval_h`, or once its mark is gone, at low CPU and IO priority,
     only when the disk holds a second copy of what the gc rewrites plus the margin (the
@@ -508,7 +511,11 @@ async def gc_if_due(git_dir: str) -> None:
     interval. Nothing unreachable is pruned, and a kept pack (a checkout's packs shared
     with its mirror) is never rewritten. Between gcs, more than `code_mirror_gc_pack_limit`
     packs get a geometric repack, which merges the small ones and leaves the large one,
-    under the same room check."""
+    under the same room check. The git job inherits the descriptors in `hold` (the lock
+    of the checkout it runs in, `git_locks`). First, with the gc on or off, it deletes
+    the stale partial pack files a killed gc, repack or fetch left
+    (`_remove_stale_pack_temps`)."""
+    await asyncio.to_thread(_remove_stale_pack_temps, git_dir)
     hours = float(settings.code_mirror_gc_interval_h)
     if hours <= 0:
         return
@@ -529,20 +536,30 @@ async def gc_if_due(git_dir: str) -> None:
         )
         return
     if not due:
-        rc = await _low_priority_git(git_dir, "repack", "-d", "-l", "--geometric=2", "-q")
+        rc = await _low_priority_git(
+            git_dir, "repack", "-d", "-l", "--geometric=2", "-q", hold=hold
+        )
         logger.info("mirror %s: repack exit %s", git_dir, rc)
         return
-    rc = await _low_priority_git(git_dir, "-c", "gc.auto=0", "gc", "--quiet", "--no-prune")
+    rc = await _low_priority_git(
+        git_dir, "-c", "gc.auto=0", "gc", "--quiet", "--no-prune", hold=hold
+    )
     logger.info("mirror %s: gc exit %s", git_dir, rc)
 
 
-async def _low_priority_git(git_dir: str, *args: str) -> int:
+async def _low_priority_git(git_dir: str, *args: str, hold: Sequence[int] = ()) -> int:
     """A housekeeping git command at the lowest CPU priority and, like a repository
     job, OOM score 1000, bounded by `code_mirror_gc_timeout_s`; its exit code, -1 when
-    it timed out."""
+    it timed out. It runs in its own session, so a timeout or a cancelled pass kills the
+    repack a gc starts too. It inherits the descriptors in `hold`: only a command that
+    outlives its worker keeps them past that bound, until it finishes."""
     argv = [*sandbox.oom_argv(), "nice", "-n", "19", "git", "--git-dir", git_dir, *args]
     proc = await asyncio.create_subprocess_exec(
-        *argv, stdout=asyncio.subprocess.DEVNULL, env=gitrepo.auth_env()
+        *argv,
+        stdout=asyncio.subprocess.DEVNULL,
+        env=gitrepo.auth_env(),
+        pass_fds=tuple(hold),
+        start_new_session=True,
     )
     rc = -1
     try:
@@ -550,10 +567,24 @@ async def _low_priority_git(git_dir: str, *args: str) -> int:
     except TimeoutError:
         pass
     finally:
-        if proc.returncode is None:  # timed out, or a cancelled pass: no repack outlives its lock
-            proc.kill()
-            await proc.wait()
+        if proc.returncode is None:  # timed out, or a cancelled pass
+            # the whole group: a gc's repack and pack-objects inherited `hold` too
+            await gitrepo.kill_and_reap(proc, group=True)
     return rc
+
+
+def _remove_stale_pack_temps(git_dir: str) -> None:
+    """Delete the partial pack files in `git_dir` older than the longest a gc or fetch may
+    run: a live one made its files within that time. A gc runs with `--no-prune`, so
+    nothing else deletes what a killed one left."""
+    bound = max(settings.code_mirror_gc_timeout_s, settings.code_git_fetch_timeout_s)
+    cutoff = time.time() - float(bound)
+    with contextlib.suppress(OSError), os.scandir(os.path.join(git_dir, "objects", "pack")) as it:
+        for entry in it:
+            if entry.name.startswith(_PACK_TEMP_PREFIXES):
+                with contextlib.suppress(OSError):
+                    if entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                        os.unlink(entry.path)
 
 
 def _tree_bytes(path: str) -> int:

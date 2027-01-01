@@ -231,7 +231,8 @@ async def test_a_moves_tombstone_read_from_postgres_is_judged_by_its_trace_and_r
         (_mid(2), SUPERSEDED_TRACE, ["x#1:r"]),
         (_mid(3), "", []),
     ]
-    assert code_links._moved(read) == {("o", "n", _mid(1))}
+    # by the stored row: its name, writer and id
+    assert code_links._moved(read) == {("o", "n", "a", "-", "-", "k", _mid(1))}
 
 
 @pytest.mark.asyncio

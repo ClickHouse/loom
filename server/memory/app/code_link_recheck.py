@@ -251,7 +251,7 @@ async def _file_links_beside(org: str, cns: str, moves: list[Move[LinkRow]]) -> 
     at = {(store.stored_at(m.row), m.link.path) for m in moves if m.link and m.link.qualified_name}
     if not at:
         return []
-    rows = await store.for_memories(org, sorted({mid for (_, mid), _ in at}))
+    rows = await store.for_memories(org, sorted({stored.memory_id for stored, _ in at}))
     return [
         Move(a, None)
         for a in rows
@@ -370,7 +370,7 @@ async def _shown(
     stored = sorted({store.stored_at(r) for r, _ in back})
     existing = store.by_stored(
         a
-        for a in await store.for_memories(org, sorted({mid for _, mid in stored}))
+        for a in await store.for_memories(org, sorted({p.memory_id for p in stored}))
         if a["code_namespace"] == cns
     )
     before = {p for p in stored if links.change_shown(held[p], existing.get(p, []))}
@@ -409,7 +409,7 @@ async def _clause_files(
         return []
     of_row = {store.stored_at(m): m for m in memories}
     finer = {(store.stored_at(m.row), m.link.path) for m in moves if m.link}
-    ids = sorted({mid for _, mid in of_row})
+    ids = sorted({at.memory_id for at in of_row})
     cited = await links.cited(org, ids)
     out: list[Move[LinkRow]] = []
     for a in await store.for_memories(org, ids):
@@ -461,7 +461,7 @@ async def _relink(
     values; their markers go in the same insert. Every row follows its marker's version:
     a relink the queue wrote since the marker was read is newer and stays."""
     ids = sorted({m["memory_id"] for m in markers})
-    # the version of each marker by its name and id: a row of the id elsewhere has none
+    # the version of each marker by the row it was made from: another row of the id has none
     read = {store.stored_at(m): m["version"] for m in markers}
     served = [
         m
@@ -547,7 +547,7 @@ async def _write_moves(moves: Sequence[Move[LinkRow]], head: str) -> None:
         was = (a["path"], a["qualified_name"])
         relinked = link is None or (link.path, link.qualified_name) != was
         if relinked:
-            gone[(a["namespace"], a["memory_id"], *was)] = a
+            gone[store.key_of(a)] = a
         if link is None:
             continue
         # a file link leaves no former identity: a read matches one by its name

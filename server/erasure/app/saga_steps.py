@@ -22,7 +22,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import AbstractContextManager, AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, cast
 
@@ -99,9 +99,12 @@ from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store import steps_proven as proven_steps
 from server.erasure.store.mutations import (
     MutationsAhead,
+    WaitCut,
     completed,
     current_doc_filter,
     current_saga,
+    cut_at,
+    cut_left,
     doc_filter_scope,
     find_pending_mutation,
     mutation_poll_s,
@@ -110,6 +113,7 @@ from server.erasure.store.mutations import (
     recorded_at,
     step_scope,
     step_tag,
+    wait_for_saga_done,
     wait_for_saga_mutations,
 )
 from server.erasure.store.predicates import CONSENT_NS, CONSENT_PERSON
@@ -149,6 +153,7 @@ from server.memory.domain.run_reads import ERASED_KIND
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import budget
 from server.settings import settings
+from server.workers import pass_context
 from server.workers.registry import DEADLINE_CAP_SECONDS
 
 log = logging.getLogger(__name__)
@@ -208,6 +213,37 @@ def mirrors_reached(scope: _NS) -> int:
     return sum(1 for ns in namespaces_of(scope) if is_mirror_name(ns))
 
 
+# The longest one attempt waits, before its census, for every replica to finish the
+# saga's commands, past which the attempt counts: well inside the recovery worker's pass
+# (`recovery.MAX_PASS_SECONDS`, 900 s).
+CENSUS_WAIT_S: Final = 300.0  # not a setting: sized to fit the recovery pass deadline
+# What a wait for a mutation leaves of its worker pass, for the run's terminal rows and the
+# recovery pass's tail, within which `recovery.run_pass` starts no saga.
+PASS_MARGIN_S: Final = 60.0  # not a setting: the terminal rows' share of the pass
+
+
+def pass_cut(stop_at: float | None = None) -> AbstractContextManager[None]:
+    """End each wait for a mutation inside the block (`mutations.cut_at`)
+    `PASS_MARGIN_S` before the running worker pass's deadline, or at `stop_at`
+    (monotonic, a leg's share of the pass) when that comes first: a wait cut there raises
+    `WaitCut`, which gives the attempt back, so a replica that never lists a command (one
+    that lost its Keeper session) cannot hold the pass past its terminal rows. No end
+    outside a pass with no `stop_at`."""
+    end = time.monotonic() + pass_context.time_left() - PASS_MARGIN_S
+    return cut_at(end if stop_at is None else min(end, stop_at))
+
+
+async def every_replica_done() -> None:
+    """Wait until every replica has finished each command the running saga sent
+    (`wait_for_saga_done`), before a census that reads one replica: for up to
+    `CENSUS_WAIT_S`, or `erasure_mutation_wait_s` when shorter, past which
+    `MutationStillRunning` counts the attempt. Inside `pass_cut` the wait ends at the
+    block's end (`WaitCut`, given back). A replica that does not answer raises
+    `ReplicaUnreachable`, which gives the attempt back; one that refuses the read counts
+    it."""
+    await wait_for_saga_done(wait_s=min(float(settings.erasure_mutation_wait_s), CENSUS_WAIT_S))
+
+
 async def _step_verify_residue(
     org: str,
     scope_type: str,
@@ -223,9 +259,12 @@ async def _step_verify_residue(
     (`label_reach.residue`), and leaves what the bucket does with an erased original
     (`holder["bucket"]`) and how many mirrors it reached (`holder["mirrors"]`, the ones
     `erased_scope` added) for the receipt. A namespace scope without its `row` raises
-    before any count: a census that left those rows out could pass over them."""
+    before any count: a census that left those rows out could pass over them. The count
+    waits until every replica has finished each mutation the saga sent
+    (`every_replica_done`): it reads one replica."""
     if scope_type == "namespace" and row is None:
         raise ValueError("a namespace census needs its request row")
+    await every_replica_done()
     spellings = await census_spellings(org, scope_type, scope_value)
     per_table = await erasure_census.residue_census(
         org,
@@ -887,9 +926,13 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     in all. An own mutation that keeps failing fails the run with `MutationFailed`
     (`wait_for_mutation`), one still running when the wait runs out with
     `MutationStillRunning`, and a key the purge after the wait still leaves unconfirmed
-    with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
-    writer's that keeps failing, or other writers' that never leave the tables idle, end
-    the saga abandoned for a person to see. With none of them left, the step purges
+    with `MutationsAhead`. Each counts the attempt. Where the wait ends at its own limit,
+    as outside a worker pass, a mutation of the step's own or another writer's that keeps
+    failing, or other writers' that never leave the tables idle, end the saga abandoned
+    for a person to see. In the recovery worker the pass's cut ends the wait first at the
+    default limit (`WaitCut`, which gives the attempt back): an own mutation that keeps
+    failing still counts, and otherwise the saga stays `failed` under
+    `LoomErasureBehind` and runs again at each pass. With none of them left, the step purges
     `_PURGE_ROUNDS` times more, counted again from each purge that confirmed a key, then
     fails counting the records left, as a Loom error, whose text the ledger keeps, and the
     saga runs it again, which finds the key by its history."""
@@ -936,7 +979,8 @@ async def _mutations_waited(tag: str, deadline: float) -> bool:
     pace of a wait for a mutation (`mutation_poll_s`). Once its own end, the purge runs
     again at once: it sends nothing to a table another writer's mutation runs on, and its
     residue check confirms the keys whose rows are gone. Outside a saga a mutation carries
-    no tag, so none is the step's."""
+    no tag, so none is the step's. Inside `pass_cut` the wait for other writers' ends at
+    the cut too, with `WaitCut`, as a wait for the step's own does."""
     own = False
     for table in decision_purge.MUTATION_TABLES if tag else ():
         if await find_pending_mutation(table, tag) is not None:
@@ -946,7 +990,9 @@ async def _mutations_waited(tag: str, deadline: float) -> bool:
         return True
     started, waited = time.monotonic(), False
     while (wait := deadline - time.monotonic()) > 0 and await decision_purge.mutations_running():
-        await asyncio.sleep(min(mutation_poll_s(time.monotonic() - started), wait))
+        if (cut := cut_left()) <= 0:
+            raise WaitCut("a wait for other writers' mutations reached the end of its worker pass")
+        await asyncio.sleep(min(mutation_poll_s(time.monotonic() - started), wait, cut))
         waited = True
     return waited
 
@@ -2701,7 +2747,7 @@ async def drop_class_vectors_of_build(cls: VectorClass, org: str, namespace: str
     for the class's index build, as `drop_chunk_vectors_of_build` is for the document
     index: the rows are copies of vectors the class's base tables still hold."""
     return await index_vector_steps.drop_index_by_namespace(
-        org, namespace, table=CLASS_INDEXES[cls].index_table
+        org, namespace, table=CLASS_INDEXES[cls].index_table, every_replica=False
     )
 
 
@@ -2731,7 +2777,7 @@ async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
     return await memory_steps.prune_entity_names_by_user(org, user_id, ch=ch)
 
 
-async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
+async def drop_chunk_vectors_without_index(org: str, namespace: str) -> None:
     """The index rows of a namespace that has no index: what a write left that put its
     rows in after `_step_drop_chunk_vectors_by_ns`, or under a method that was turned off and whose
     index the build has dropped since. No search reads them and no build fills them,
@@ -2739,8 +2785,21 @@ async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     once the drop is done. The caller leaves an index the build has still to drop to
     the build (`vector_index.drop_to_come`): a search may still read that one. Every
     graph table of the index: the write put its rows in the one the namespace's state
-    named."""
-    return await index_vector_steps.drop_graph_partitions(org, namespace)
+    named. The rows are erased content, so the drop is an erasure's, on every replica
+    (`steps_index_vectors.EVERY_REPLICA`). A knowledge write an erasure refused runs it
+    before it answers (`chunk_writes.reset_after_erasure`): the drop waits for the active
+    replicas alone, so a replica that is inactive does not hold that answer. Every
+    partition then goes from the active replicas, and each drop it left unfinished waits
+    in the replication log for it (`DropUnfinished`): that is logged, not raised, so the
+    caller reads the state again, as after any drop."""
+    try:
+        await index_vector_steps.drop_graph_partitions(org, namespace)
+    except index_vector_steps.DropUnfinished:
+        log.warning(
+            "knowledge write: an inactive ClickHouse replica drops the index partitions of "
+            "%s once it is back",
+            quoted_name(namespace),
+        )
 
 
 async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
@@ -2750,7 +2809,7 @@ async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
     waits out its own fill statements before it calls this; the rows are copies of
     chunks `loom.chunks` still holds."""
     return await index_vector_steps.drop_index_by_namespace(
-        org, namespace, table=DOCUMENT_INDEX.index_table
+        org, namespace, table=DOCUMENT_INDEX.index_table, every_replica=False
     )
 
 
@@ -2761,9 +2820,10 @@ async def drop_vector_partitions_of_build(
     of its `scope` alone for an index built per scope, but those whose id `keep` names,
     for the index build: a staging table's rows it no longer needs, the graph table's
     partitions that the staging table's parts do not replace, and the rows a graph table
-    holds of a namespace whose index is in another."""
+    holds of a namespace whose index is in another. A drop answers once the replica it
+    reached has dropped the partition: the rows are copies the build no longer needs."""
     return await index_vector_steps.drop_partitions_by_namespace(
-        org, namespace, table=table, keep=keep, scope=scope
+        org, namespace, table=table, keep=keep, scope=scope, every_replica=False
     )
 
 
@@ -2788,7 +2848,7 @@ async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
     for the memory index build, as `drop_chunk_vectors_of_build` is for the document
     index: the rows are copies of vectors `loom.memory_embeddings` still holds."""
     return await index_vector_steps.drop_index_by_namespace(
-        org, namespace, table=MEMORY_INDEX.index_table
+        org, namespace, table=MEMORY_INDEX.index_table, every_replica=False
     )
 
 
@@ -2809,7 +2869,7 @@ async def drop_memory_chunk_vectors_of_build(org: str, namespace: str) -> int:
     table, for the memory chunk index build: the rows are copies of vectors
     `loom.memory_chunks` still holds."""
     return await index_vector_steps.drop_index_by_namespace(
-        org, namespace, table=MEMORY_CHUNK_INDEX.index_table
+        org, namespace, table=MEMORY_CHUNK_INDEX.index_table, every_replica=False
     )
 
 

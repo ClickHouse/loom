@@ -24,12 +24,12 @@ from server.core.hashing import sha256_value_json
 from server.core.principals import actor_for
 from server.identity.app import reviewers
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
-from server.memory.app import after_write
+from server.memory.app import after_write, code_link_reads
 from server.memory.app import verify as mv
 from server.memory.app.code_state import CodeStateOut
 from server.memory.domain import trust
 from server.memory.domain.code_change import STALE, STATE_RANK, DependencyChange
-from server.memory.store import MEMORY_PERSISTED_COLS, MemoryRow
+from server.memory.store import MEMORY_PERSISTED_COLS, MemoryRow, code_links
 from server.operations.base import Role
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 
@@ -560,7 +560,8 @@ async def test_the_answer_says_whether_a_code_mark_stood(
 
     async def page_states(org: str, rows: list[MemoryRow], **_: Any) -> dict[str, Any]:
         assert rows == [row]
-        return {row.memory_id: CodeStateOut(state, "", (), deps, 0)} if state else {}
+        at = code_links.stored_at(code_link_reads.head_of(row))  # where `row` is stored
+        return {at: CodeStateOut(state, "", (), deps, 0)} if state else {}
 
     monkeypatch.setattr(mv.code_state, "page_states", page_states)
     set_current_auth(_token("alice"))

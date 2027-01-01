@@ -744,7 +744,8 @@ async def _fold(
     org: str, repo: Repository, namespaces: marks_read.MarkNamespaces
 ) -> rules.PrecisionFold:
     """The repository's closed parts in the window, in the namespaces the caller reads that
-    hold an open mark in it or saw one open or close in the window."""
+    hold an open mark in it or saw one open or close in the window, of the marks and
+    events the caller's label scope serves (`document_marks.precision_counts`)."""
     now = utc_now()
     since = now - timedelta(days=rules.PRECISION_WINDOW_DAYS)
     holding, active = await namespaces.of(repo.repo_id, first=since.date(), last=now.date())

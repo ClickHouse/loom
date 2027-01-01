@@ -136,6 +136,7 @@ server/code/app/search/handler.py::_embedding_model_name::1                     
 server/code/app/search/preview_index.py::prepare::1                                    cache_fallback  # the embedded engine's kept postings of a repeated preview: a preparation that fails serves the request from the regular reads
 server/code/app/search/rerank.py::_cause_stage::timeout::1                             deadline  # cut at what the search's deadline left; partial_reason names the cause
 server/code/app/search/rerank.py::_rerank_stage::timeout::1                            deadline  # cut at what the search's deadline left; partial_reason names the rerank
+server/code/app/search/script_evidence.py::factory_page::timeout::1                    deadline  # the search keeps its page and partial_reason names the script excerpt
 server/code/app/search_cursor.py::get_pool::1                                          cache_fallback
 server/code/app/search_cursor.py::get_pool::2                                          cache_fallback
 server/code/app/search_cursor.py::put_pool._bg::1                                      write
