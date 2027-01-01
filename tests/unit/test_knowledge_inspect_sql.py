@@ -693,7 +693,9 @@ def test_under_clickhouse_the_reads_bind_no_moved_addresses(
     term = _go(documents_store.moved_and(params, "o", "ns"))
     assert "jd_moved" not in term and not any(p.startswith("jd_moved") for p in params)
     label = _go(label_scope.scope("o", ["ns"]))
-    listed = documents_store._judged_sql({}, ["ns"], "", label, deleted_term="1", moved=[])
+    bound: dict[str, Any] = {}
+    moved = documents_store._moved_sql(bound, {"ns": []})
+    listed = documents_store._judged_sql(bound, ["ns"], "", label, deleted_term="1", moved=moved)
     assert "jd_moved" in listed
 
 

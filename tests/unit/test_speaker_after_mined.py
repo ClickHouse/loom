@@ -196,15 +196,20 @@ def _placed_onto(world: Any) -> Any:
     return placed
 
 
+@pytest.mark.parametrize("stored", ["here", "shadow"])
 async def test_a_held_meetings_change_placed_as_an_earlier_version_or_a_proposal_is_scrubbed(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, stored: str
 ) -> None:
     """Fails when a held meeting's mining leaves the person's words in a version that is
     not current or in a proposal it placed onto another document's decision: the decision
     stays, that version scrubbed and that proposal deleted as `speaker.decisions` keeps
-    one, and nothing is purged or written on the wait row."""
+    one, and nothing is purged or written on the wait row. The shadow case fails when the
+    judgement reads the versions under the namespace's name alone, which leaves a decision
+    a labelled write stored in the derived shadow as it is."""
     world, _se = await _world(monkeypatch, held=True)
     placed = _placed_onto(world)
+    if stored == "shadow":
+        world.decision_stored[placed.key] = (f"{placed.key[0]}~derived", 7)
     assert await speaker_saga.after_mined("o", "eng", URI) == 0
     assert world.waits == [] and world.purged_keys == []
     assert world.kept_changes == [

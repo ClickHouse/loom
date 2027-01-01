@@ -30829,6 +30829,7 @@ class KnowledgeSourceConsolidateOutput(TypedDict, total=False):
     losing_reach_count: NotRequired[int]
     offers: NotRequired[list["ConsolidateGrantOffer"]]
     preview_sha256: NotRequired[str]
+    counts_withheld: NotRequired[bool]
 
 
 class ConsolidateRetiring(TypedDict, total=False):
@@ -30836,17 +30837,17 @@ class ConsolidateRetiring(TypedDict, total=False):
 
     namespace: Required[str]
     name: Required[str]
-    items: NotRequired[int]
-    shared: NotRequired[int]
-    only_here: NotRequired[int]
+    items: NotRequired[Optional[int]]
+    shared: NotRequired[Optional[int]]
+    only_here: NotRequired[Optional[int]]
     only_here_named: NotRequired[list[str]]
-    only_here_named_truncated: NotRequired[bool]
-    labelled_rows: NotRequired[int]
-    labelled_rows_truncated: NotRequired[bool]
+    only_here_named_truncated: NotRequired[Optional[bool]]
+    labelled_rows: NotRequired[Optional[int]]
+    labelled_rows_truncated: NotRequired[Optional[bool]]
     decisions: NotRequired[int]
     decisions_kept: NotRequired[int]
     extendable: NotRequired[bool]
-    outcome: NotRequired[Literal["retire", "extend", "keep"]]
+    outcome: NotRequired[Optional[Literal["retire", "extend", "keep"]]]
     done: NotRequired[bool]
 
 
@@ -30867,7 +30868,7 @@ class ConsolidateOpened(TypedDict, total=False):
 
     namespace: Required[str]
     name: Required[str]
-    items: NotRequired[int]
+    items: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):

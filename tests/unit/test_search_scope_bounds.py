@@ -2164,7 +2164,7 @@ async def test_the_ops_handlers_refuse_and_http_answers_422(
 _HIDING = {
     "unheld": {"unheld": {"ns": ("ns#1",)}},
     "summary_unread": {"summary_unread": True},
-    "shadows_only": {"shadows_only": True},
+    "shadows_only": {"shadows_only": frozenset({"ns"})},
 }
 # Scopes that read every row of the namespace itself: the plain filter, and one that reads
 # a single label set of its shadow, whose rows the count does not take.
