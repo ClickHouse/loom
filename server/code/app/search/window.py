@@ -4,6 +4,7 @@ seen-set, per-symbol diversity and per-file saturation."""
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable
 from itertools import chain
 
@@ -12,13 +13,22 @@ from server.code.app import fan_in as code_fan_in
 from server.code.app import history as code_history
 from server.code.app.search import constructors, delivery
 from server.code.app.search.called_helpers import place_called
+from server.code.app.search.command_reference import place_command_reference
 from server.code.app.search.factory_export import binds_factory
 from server.code.app.search.go_delegation import place_forwarded
+from server.code.app.search.go_effect import place_go_effect
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
+from server.code.app.search.python_callback import place_python_callback
+from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.registration_path import place_registration
-from server.code.app.search.related_methods import place_related
+from server.code.app.search.related_methods import (
+    place_java_context,
+    place_python_operations,
+    place_related,
+)
+from server.code.app.search.script_options import uses_options
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.focus import PathFocus
@@ -191,6 +201,15 @@ def _spread_files(
     decay = float(settings.code_search_file_saturation)
     saturation_explain = ""
     resolved: list[CodeUnit] = []
+    # Decide on the distinct pool. File decay can otherwise split the group.
+    if allow_forwarded and not path_prefix and not refillable:
+        grouped = place_java_context(st, ranked, query, duplicates)
+        if grouped is ranked:
+            grouped = place_python_operations(st, ranked, query, duplicates)
+        if grouped is ranked:
+            grouped = place_python_callback(st, ranked, query, duplicates)
+        if grouped is not ranked:
+            return grouped, "saturation=skipped(related_methods)" if 0.0 < decay < 1.0 else "", []
     if 0.0 < decay < 1.0:
         if allow_forwarded and not refillable:
             resolved = _resolved_units(st, distinct, query)
@@ -202,6 +221,8 @@ def _spread_files(
             query=query,
             head=distinct if refillable else ranked[:top_k] + resolved,
         )
+        if not skip and _calls_initialism(query, distinct):
+            skip = "named_symbol"
         # A reranked repeat fixes every distinct hit even before a later page includes it.
         fixed = _fixed_prefix(st.reranked, chain(distinct, duplicates) if refillable else ranked)
         if not skip and fixed and fixed >= len(ranked):
@@ -311,7 +332,10 @@ async def _focus_window(
             ),
         )
         if related is ranked:
-            return ranked
+            calls = await place_ranked_calls(repo, org, ns, st, ranked, query, duplicates)
+            return place_command_reference(st, calls, query) if calls is original else calls
+        if related[0].path.endswith(".go"):
+            return await place_go_effect(repo, org, ns, st, related, query, duplicates)
         return await place_registration(repo, org, ns, st, related, query)
     result, work = st.result, st.work
     # Explicit session context only breaks ties in a plain relevance ranking.
@@ -427,6 +451,20 @@ def _same_path_in_window(ranked: list[CodeUnit], top_k: int) -> int:
     return n
 
 
+# A leading initialism has no lower-to-upper transition. Require a call
+# and an exact match in code so words such as "URLs" stay ordinary prose.
+_INITIAL_CALL = re.compile(r"\b([A-Z]{2,}[a-z]{2}[a-zA-Z0-9]*)\((?!e?s\))")
+
+
+def _calls_initialism(query: str, distinct: list[CodeUnit]) -> bool:
+    # A retry can ask for more hits. Check the same distinct prefix at every depth.
+    calls = set(_INITIAL_CALL.findall(query))
+    return bool(calls) and any(
+        u.kind in {"function", "class_skeleton"} and not calls.isdisjoint(u.symbol.split("::"))
+        for u in distinct[:_FIRST_PAGE]
+    )
+
+
 def _saturation_skip_reason(
     *, route: str, path_prefix: str, query: str, head: list[CodeUnit] | None = None
 ) -> str:
@@ -443,10 +481,20 @@ def _saturation_skip_reason(
     if asks_for_tests(query):
         return "test_intent"
     named = embedded_idents(query)
-    if named and any(
-        named.intersection(c.lstrip("~").lower() for c in unit.symbol.split("::"))
-        for unit in head or []
-    ):
+    if not named or not head:
+        return ""
+    # A guide heading can repeat an option the first hit passes to a
+    # helper. Other named headings still identify the requested source.
+    headings: set[str] = set()
+    for unit in head:
+        parts = (c.lstrip("~") for c in unit.symbol.split("::"))
+        if matched := {part for part in parts if part.lower() in named}:
+            if unit.kind != "comment_block" or not unit.path.lower().endswith(
+                (".md", ".mdx", ".rst")
+            ):
+                return "named_symbol"
+            headings.update(matched)
+    if headings and not uses_options(head[0], query, headings):
         return "named_symbol"
     return ""
 

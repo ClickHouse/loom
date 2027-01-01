@@ -100,6 +100,10 @@ REMOVAL_CAUSES: Final = (
 )
 # The frozen reason of a row a person restored while one of its documents is gone (R7).
 RESTORED: Final = "restored"
+# The mark a purge writes to `kept_by` of a key's `deleted` edges where it kept the row
+# under the key's other name because the author of its content was not read: the frozen
+# rule is never guessed (`decision_purge.purge_keys`' `kept_there`).
+AUTHOR_UNREAD: Final = "author_unread"
 # The provider's terms cause a rolling copy's window stamps (`removals.TERMS_CAUSES`). The
 # rolling leg finds a decision resting on such a copy by its edges, so the extractor's
 # retire step stamps them `retired` with it rather than drop them, and the cascade purges

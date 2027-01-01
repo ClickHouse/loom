@@ -24,14 +24,14 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core import ch_params, governance_journal, label_scope, request_work
-from server.core.ch import own_write_reads
+from server.core.ch import decision_reads, own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import to_naive_utc
 from server.core.errors import PreconditionFailedError
-from server.core.naming import key_names
+from server.core.naming import key_names, shadow_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain.decision_filters import edge_rows_sql
@@ -1765,6 +1765,97 @@ async def unbacked_keys(
         params,
     )
     return [str(r["memory_key"]) for r in rows]
+
+
+@dataclass(frozen=True, slots=True)
+class ShadowKey:
+    """An extractor key's history under a namespace's derived shadow, as `shadow_keys`
+    reads it beside the key's edges under the namespace: its newest version's memory id
+    and version, how many of the edges are not `deleted`, and the memory id, cause and
+    `kept_by` of each `deleted` one, the address-less row a purge's confirm writes, whose
+    `kept_by` names a restore that kept the row the purge left under the key's other name
+    ('' for none)."""
+
+    memory_key: str
+    memory_id: str
+    version: int
+    standing_edges: int
+    purges: tuple[tuple[str, str, str], ...]
+
+
+class KeyEdges(NamedTuple):
+    """A key's edges under a namespace, as `shadow_edges` reads them: how many are not
+    `deleted`, and the memory id, cause and `kept_by` of each `deleted` one."""
+
+    standing: int
+    purges: tuple[tuple[str, str, str], ...]
+
+
+async def shadow_keys(
+    org: str, namespace: str, limit: int, *, after: str = "", ch: _CHClient | None = None
+) -> list[ShadowKey]:
+    """The extractor's keys after `after` that hold a version under `namespace`'s derived
+    shadow, at most `limit` in key order, each with its edges under `namespace`
+    (`shadow_edges`): where a purge that took the namespace's name alone left the rows a
+    labelled write stored there. The history names a key until the purge's history
+    mutation ends, so a key whose head went and whose versions wait is read again. The
+    history's read binds the sort key's prefix and aggregates in key order in blocks of
+    1024 rows, so the `LIMIT` stops it a few blocks into each part, wherever the cursor
+    stands and however large the shadow is. What it answers decides what the lineage
+    worker purges, so it is a decision read."""
+    client = ch or _default_client()
+    with decision_reads():
+        rows = await client.query_all(
+            f"""SELECT memory_key, toString(argMax(memory_id, version)) AS memory_id,
+                max(version) AS newest
+            FROM loom.memory_versions
+            WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND {EXTRACTOR_ROWS_SQL}
+              AND memory_key > {{after:String}}
+            GROUP BY memory_key
+            ORDER BY memory_key
+            LIMIT {{limit:UInt32}}
+            SETTINGS optimize_aggregation_in_order = 1, max_block_size = 1024""",
+            {"org": org, "shadow": shadow_of(namespace), "after": after, "limit": limit},
+        )
+    keys = [str(r["memory_key"]) for r in rows]
+    edges = await shadow_edges(org, namespace, keys, ch=client)
+    none = KeyEdges(0, ())
+    return [
+        ShadowKey(
+            memory_key=key,
+            memory_id=str(r["memory_id"]),
+            version=int(r["newest"]),
+            standing_edges=edges.get(key, none).standing,
+            purges=edges.get(key, none).purges,
+        )
+        for key, r in zip(keys, rows, strict=True)
+    ]
+
+
+async def shadow_edges(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, KeyEdges]:
+    """key → the extractor's edges of `keys` under `namespace`, a key with none absent:
+    a page of `shadow_keys`, read by the sort key's prefix and the page's keys alone. What
+    it answers decides what the lineage worker purges, so it is a decision read."""
+    with decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            f"""SELECT memory_key, countIf(state != 'deleted') AS standing,
+                groupArrayIf((toString(memory_id), toString(cause), toString(kept_by)),
+                    state = 'deleted') AS purges
+            FROM loom.decision_sources FINAL
+            WHERE {_PREFIX} AND memory_key IN {{keys:Array(String)}}
+            GROUP BY memory_key""",
+            {"org": org, "ns": namespace, "keys": list(keys)},
+            "keys",
+        )
+    return {
+        str(r["memory_key"]): KeyEdges(
+            int(r["standing"]), tuple((str(i), str(c), str(k)) for i, c, k in r["purges"])
+        )
+        for r in rows
+    }
 
 
 async def content_authors(

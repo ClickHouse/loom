@@ -52,6 +52,7 @@ from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from tests.analyzer.cases import legs, planes, search
 from tests.analyzer.cases._common import (
+    AGENT,
     KEPT_SETS,
     MODEL,
     NARROWING,
@@ -197,7 +198,9 @@ async def _search_side_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         hit = SimpleNamespace(memory_key="k", entities=None)
         ctx = SimpleNamespace(input=input, all_hits=[hit], namespaces=[NS], actual_work={})
         await ranking._apply_mention_boost(ctx)  # type: ignore[arg-type]
-        await payload._usage_rows(ch, ORG, [NS], ["k"], **payload._usage_scope(input))  # type: ignore[arg-type]
+        # The counters of a bounded read are also those of its agent and its run.
+        counted = input.model_copy(update={"agent": AGENT, "run_id": "run-1"} if bound else {})
+        await payload._usage_rows(ch, ORG, [NS], ["k"], **payload._usage_scope(counted))  # type: ignore[arg-type]
 
 
 async def _parent_classes(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -208,7 +211,13 @@ async def _parent_classes(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import lookups
 
     chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1", "agent": "a", "user_id": "-"}
-    every: dict[str, Any] = {"session_id": None, "session_ids": []}
+    every: dict[str, Any] = {
+        "agent": "*",
+        "user_id": None,
+        "session_id": None,
+        "session_ids": [],
+        "run_id": None,
+    }
     await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **every)
     with probation.holding_out(True):
         await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **every)

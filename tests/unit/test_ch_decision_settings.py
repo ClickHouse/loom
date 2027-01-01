@@ -330,6 +330,7 @@ from server.memory.app import (
     projection_failures,
     records,
     run_reads,
+    sensitivity_sweep,
     snapshot_rows,
     speaker_decisions,
 )
@@ -339,7 +340,7 @@ from server.memory.app.search import payload as search_payload
 from server.memory.domain import refusals as refusal_domain
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_split import Part, SplitPlan
-from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
+from server.memory.domain.lineage import AUTHOR_UNREAD, EXTRACTOR_WRITER, LineageEdge
 from server.memory.domain.rollback import RollbackAction
 from server.memory.domain.search_types import RowKey
 from server.memory.store import (
@@ -2792,8 +2793,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
     stops it there), what its mutations take, the ids it skips that a row at another key
     holds, its residue check, by id too, a move's check of the change requests the store it
-    moves the keys to lacks, the keys' rows under their other name, and the versions there
-    that state a text a version plan purges or scrubs."""
+    moves the keys to lacks, the keys' rows under their other name, the versions there that
+    state a text a version plan purges or scrubs, and the page of the shadow's keys whose
+    rows a purge of the namespace's name alone left there."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2837,7 +2839,8 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_purge.stated_by_key("acme", ("team", "agent-x", "u1", "s1", "k"))
     # The versions stating a text a version plan purges there, or that of a memory
     # version it scrubs under the namespace's name, which the redaction reads again to
-    # tell whether it landed.
+    # tell whether it landed; and those stating a text the extractor wrote there, which
+    # the lineage worker's residue pass redacts from the history of a row it keeps.
     await decision_purge_store.versions_stating(
         "acme",
         ("team~derived", "agent-x", "u1", "s1", "k"),
@@ -2847,6 +2850,18 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         keeping=["sha-b"],
         ch=c,
     )
+    await decision_purge_store.versions_stating(
+        "acme",
+        ("team~derived", "agent-x", "u1", "s1", "k"),
+        [],
+        keeping=["sha-b"],
+        written_by=["worker:knowledge-source-sync"],
+        ch=c,
+    )
+    # The page of the shadow's keys the lineage worker reads, and the page's edges, whose
+    # residue a purge of the namespace's name alone left there.
+    await decision_sources.shadow_keys("acme", "team", 10, after="k", ch=c)
+    await decision_sources.shadow_edges("acme", "team", ["k1"], ch=c)
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:
@@ -2856,8 +2871,9 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     with no row at the source and no copy at the target, the keys whose copy landed,
     the copies a stopped move left, by their rows and their edges, the key's memory
     versions, every keyed copy's count, the count of the change requests a move carries
-    once its purge found the target lacks them, and the records a copy reads at both
-    ends."""
+    once its purge found the target lacks them, the read of the source's redactions before
+    a removal carries one back, the records a copy reads at both ends, and what judges a
+    row the purge finds under the source's derived shadow."""
     m = decision_moves
     stores = {"from_store": "team-items", "to_store": "team"}
     record_id = "00000000-0000-4000-8000-00000000000b"
@@ -2895,7 +2911,40 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         await m._copy_keyed("acme", "k", [mid], **stores, to_key="k", scope="", stamp=1)
         stamps = m._Stamps.held("team-items", {mid: m._Stamp(1)}, {"k": mid})
         carried = await m._carry_asks("acme", {"k": [mid]}, **stores, renamed={}, stamps=stamps)
-    assert carried == {"k"}
+        back = await m._carry_asks(
+            "acme",
+            {"k": [mid]},
+            from_store="team",
+            to_store="team-items",
+            renamed={},
+            stamps=stamps,
+        )
+    assert carried == back == {"k"}
+    # The row a move's purge finds under the source's derived shadow, and for a served one
+    # the edges and the author of its content that tell whether a person stands behind it.
+    there: Any = SimpleNamespace(
+        memory_key="k",
+        memory_id=str(head.memory_id),
+        namespace="team-items~derived",
+        version=3,
+        tombstoned_at=None,
+        status="active",
+        pinned=False,
+        verified_by="",
+        verified_sha256="",
+        tags=[],
+        content_sha256="sha-a",
+    )
+
+    async def under_other_name(idents: list[Any]) -> dict[Any, Any]:
+        return {i: there for i in idents}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(decision_purge, "rows_under_other_name", under_other_name)
+        # No author read: the frozen rule is never guessed, so the row stays.
+        assert await m._apart("acme", "team-items", ["k"]) == m._Apart(
+            {"k": 3}, {"k": there}, {"k": AUTHOR_UNREAD}
+        )
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
@@ -4227,6 +4276,14 @@ async def _operand_sweep_reads(client: _SettingsRecorder) -> None:
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
+    # Which live `high` heads have a live embedding row, whose rows the sweep retires.
+    "high rows with an embedding row": lambda c: sensitivity_sweep.retire_under_high(
+        org="acme",
+        namespace="team",
+        page_size=10,
+        max_keys=None,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "duplicate preview": _duplicate_preview,
     "redacted operand sweep reads": _operand_sweep_reads,
     "decision purge reads": _decision_purge_reads,

@@ -1298,6 +1298,7 @@ async def test_an_answer_of_a_build_that_stores_an_ask_that_read_a_turn_is_keyed
     unmarked["label_scope"] = {"beside": []}
     unmarked["held_turns"] = True
     unmarked["side_reads_in_bounds"] = True
+    unmarked["side_reads_in_every_bound"] = True
     unmarked["ranked_rows_in_scope"] = True
     hashed = await ask_shape_sha256(asked, live, scopes, held_out=True)
     assert hashed == digest({**unmarked, "read_no_turn": True})

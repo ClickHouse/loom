@@ -38,6 +38,7 @@ from server.memory.domain.lineage import (
     MARKABLE_STATES,
     MEMORY_RESTORE_WINDOW,
     QUOTES_MAX,
+    RESTORED,
     CheckFlag,
     LineageEdge,
     MemoryKey,
@@ -242,6 +243,14 @@ def frozen_by(
         content_author=content_author,
         edge_kept_by=kept_by,
     )
+
+
+def restore_recorded(row: MemoryRow, edge: LineageEdge | None) -> bool:
+    """Whether the row's own `kept` edge `edge` records a person's restore, whatever
+    reason `frozen_by` gives first: the one reason the row itself cannot show, which a
+    purge that keeps the row writes to the key's `deleted` edges as its mark
+    (`decision_purge.purge_decisions`' `kept_there`)."""
+    return edge is not None and edge.memory_id == row.memory_id and edge.kept_by == RESTORED
 
 
 async def content_authors_of(org: str, namespace: str, rows: Sequence[MemoryRow]) -> dict[str, str]:

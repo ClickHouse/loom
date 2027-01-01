@@ -29,7 +29,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, NamedTuple
 
-from server.core import request_work
+from server.core import naming, request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_rederive import PENDING as REDERIVE_PENDING
 from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_ROWS_SQL, SUPPORTING_STATES
@@ -83,6 +83,17 @@ SELECT version, toStringCutToZero(content_sha256) AS sha, toString(memory_id) AS
 FROM loom.memory_versions FINAL
 WHERE {_OWN_KEY}
 ORDER BY version
+LIMIT {{lim:UInt32}}"""
+# The keys of `keys` that hold, under either name of the namespace ({names}), a version a
+# redaction stamped in or after the second of the key's stamp ({secs}, each key's), read
+# without FINAL: any row a mutation stamped shows the redaction ran.
+_REDACTED_SINCE: Final = f"""
+SELECT DISTINCT memory_key
+FROM loom.memory_versions
+WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}} AND {EXTRACTOR_ROWS_SQL}
+  AND memory_key IN {{keys:Array(String)}}
+  AND toUnixTimestamp(redacted_at)
+    >= {{secs:Array(UInt32)}}[indexOf({{keys:Array(String)}}, memory_key)]
 LIMIT {{lim:UInt32}}"""
 # The keys of `keys` whose target namespace ({to}) holds, at the key of `to_keys` in the
 # same place, a live or kept edge under a memory id the source namespace's edges of the key
@@ -295,6 +306,29 @@ async def memory_versions(
         _VERSIONS, _params(org, namespace, memory_key) | {"lim": KEY_VERSIONS_MAX}
     )
     return [int(r["version"]) for r in rows]
+
+
+async def redacted_since(
+    org: str, namespace: str, stamps: Mapping[str, int], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The keys of `stamps` (the extractor's key in `namespace` -> a version stamp, in
+    wall-clock nanoseconds) that hold, under either of the namespace's names, a version a
+    redaction stamped in or after the second the key's stamp falls in: `redacted_at` holds
+    whole seconds, so one stamped in that second may be older than the stamp. `memory.redact`
+    stamps every version it scrubs before it deletes the key's change requests
+    (`curation.redact_version`), so a request it deleted since the stamp shows here."""
+    if not stamps:
+        return set()
+    keys = sorted(stamps)
+    params = {
+        "org": org,
+        "names": naming.key_names(namespace),
+        "keys": keys,
+        "secs": [stamps[k] // 1_000_000_000 for k in keys],
+        "lim": len(keys),
+    }
+    rows = await (ch or _default_client()).query_all(_REDACTED_SINCE, params)
+    return {str(r["memory_key"]) for r in rows}
 
 
 class KeyHistory(NamedTuple):
