@@ -1295,29 +1295,59 @@ describe("a link's namespace", () => {
   });
 
   // A platform admin opens another org from Admin → Orgs, for this tab: every call the page
-  // makes names that org, where only its platform grants let it in, so no list of the org's
-  // namespaces is read. The same tab mark means nothing to any other token, and an org
-  // admin's own reach lists its org's namespaces.
+  // makes names that org, where only its platform grants let it in, so neither the org's
+  // namespaces nor a saved pick no claim reaches are read, whatever it administers in its own
+  // org. The same tab mark means nothing to any other token, and an org admin's own reach
+  // lists its org's namespaces and reads the saved pick.
   it.each([
-    ["a platform admin works in the org it opened", ["PLATFORM_ADMIN"], "adm", false],
-    ["an org admin stays in its token's org", ["ORG_ADMIN"], ORG, true],
-  ])("%s", async (_who, roles, org, reach) => {
+    ["a platform admin works in the org it opened", ["PLATFORM_ADMIN"], "adm", false, false],
+    [
+      "a platform admin who administers its own org works in the org it opened",
+      ["PLATFORM_ADMIN", "ORG_ADMIN"],
+      "adm",
+      true,
+      false,
+    ],
+    ["an org admin stays in its token's org", ["ORG_ADMIN"], ORG, true, true],
+  ])("%s", async (_who, roles, org, readsOrg, reaches) => {
     sessionStorage.setItem("loom_opened_org_v1", "adm");
+    localStorage.setItem("loom_namespace_v1", "home-team");
     window.history.replaceState(null, "", "/memories");
     serve([], roles, {}, [NS], {
-      whoami: { reads_org: reach },
+      whoami: { reads_org: readsOrg, org_reach: readsOrg },
       orgList: [
         { namespace: "adm-team", kind: "memory", owner_email: "", description: "", tags: [], visibility: "private" },
       ],
     });
     render(<App />);
     const named = (path: string) => calls.filter((c) => c.path === path).map((c) => c.body?.org);
-    await until(() => named("namespace.list_mine").includes(org) && (!reach || named("namespace.list").length > 0));
+    await until(() => named("namespace.list_mine").includes(org) && (!reaches || named("namespace.list").length > 0));
     await settle();
     expect(useStore.getState().identity?.org).toBe(org);
     // The read that starts before whoami names the token's org; the one the page keeps, this one.
     expect(named("namespace.list_mine").at(-1)).toBe(org);
-    expect(named("namespace.list")).toEqual(reach ? [org] : []);
+    expect(named("namespace.list")).toEqual(reaches ? [org] : []);
+    const got = calls.filter((c) => c.path === "namespace.get").map((c) => `${c.body?.org}/${c.body?.namespace}`);
+    expect(got).toEqual(reaches ? [`${ORG}/home-team`] : []);
+  });
+
+  // The same token's link in the org it opened, which no claim or grant opens there: denied
+  // as any platform admin's is, with no namespace.get on the reach it holds in its own org,
+  // which the server refuses there, and nothing marked refused by that reach.
+  it("denies a platform admin who administers its own org a link in an org it opened, reading nothing", async () => {
+    sessionStorage.setItem("loom_opened_org_v1", "adm");
+    window.history.replaceState(null, "", "/memories?namespace=home-team");
+    serve([], ["PLATFORM_ADMIN", "ORG_ADMIN"], { "home-team": 403 }, [NS], {
+      whoami: { reads_org: true, org_reach: true },
+    });
+    render(<App />);
+    await until(() => screen.queryByRole("heading", { level: 1, name: "No access to home-team" }) !== null);
+    expect(useStore.getState()).toMatchObject({
+      identity: { org: "adm" },
+      deniedNamespace: "home-team",
+      reachRefused: null,
+    });
+    expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
   });
 
   // An org admin's link to a namespace it holds nothing on, which namespace.get finds.

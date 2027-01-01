@@ -13,9 +13,12 @@ extractor rows, in key order from the cursor the worker supervisor stores, so a 
 by its deadline continues where it stopped. A namespace is backfilled only when its write
 mark moved, its last run stopped at its row bound, or six hours went by, and swept by the
 cascade only when its write mark or the fingerprint of the documents its edges cite
-moved, its last sweep left work, or six hours went by: a quiet namespace costs no
-statement. One namespace's turn runs under its lease. `decision_cascade_enabled` off
-stops the cascade at the next pass; the backfill goes on.
+moved, its last sweep left work, or six hours went by, and its derived shadow is read for
+what a purge of the namespace's name alone left there (`decision_residue`) at a process's
+first turn, while the last read cut its page or left a key, and every six hours: a
+quiet namespace costs no statement. One namespace's turn runs under its lease.
+`decision_cascade_enabled` off stops the cascade and the residue leg at the next pass; the
+backfill goes on.
 
 Before the ring, the review leg (`decision_review.review_records_leg`) brings each
 org's decision attestations in line with their review records and stores an upgrade
@@ -49,7 +52,7 @@ from server.core import label_scope, leases, namespace_write_marks, org_registry
 from server.core.background import bounded_gather
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, is_shadow
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.assigned_source import is_copy_address
@@ -64,6 +67,7 @@ from server.memory.app import (
     decision_lineage_links,
     decision_owners,
     decision_purge,
+    decision_residue,
     decision_review,
 )
 from server.memory.app.decision_cascade_acts import (
@@ -168,6 +172,9 @@ class _Seen:
     behind: bool = False  # the last sweep left work
     left_since: float | None = None  # the oldest gone document behind a left key
     purge_waiting_since: float | None = None  # the oldest privacy tombstone awaiting purge
+    residue_at: float = 0.0  # the last turn of the shadow's residue leg
+    residue_behind: bool = False  # that turn cut its page or left a key
+    residue_after: str = ""  # the last key that turn read, where the next one starts
 
 
 @dataclass(slots=True)
@@ -541,6 +548,19 @@ def _cascade_due(seen: _Seen | None, mark: datetime | None, docs: Docs | None) -
     )
 
 
+def _residue_due(namespace: str, seen: _Seen | None) -> bool:
+    """A namespace's derived shadow never read here, its last read cut its page or left a
+    key, or the forced interval went by; never for a shadow's own name, whose residue its
+    target's turn reads."""
+    if is_shadow(namespace):
+        return False
+    return (
+        seen is None
+        or seen.residue_behind
+        or time.time() - seen.residue_at >= _s(FORCED_SWEEP_EVERY)
+    )
+
+
 def _remember(key: tuple[str, str], entry: _Seen) -> None:
     _SEEN[key] = entry
     _SEEN.move_to_end(key)
@@ -559,15 +579,16 @@ async def sweep_namespace(
     docs: Docs | None = None,
     lags: list[float] | None = None,
 ) -> None:
-    """One namespace's turn: the backfill and the cascade, each when it is due, under the
-    namespace's lease. A namespace another holder keeps is left to it; a failure is
-    noted and retried at the next pass."""
+    """One namespace's turn: the backfill, the cascade and the residue leg, each when it
+    is due, under the namespace's lease. A namespace another holder keeps is left to it;
+    a failure is noted and retried at the next pass."""
     if not org_registry.takes_work(org, refused):
         return
     seen = _SEEN.get((org, namespace))
     backfill = _backfill_due(seen, mark)
     cascade = settings.decision_cascade_enabled and _cascade_due(seen, mark, docs)
-    if not backfill and not cascade:
+    residue = settings.decision_cascade_enabled and _residue_due(namespace, seen)
+    if not backfill and not cascade and not residue:
         if seen is not None:
             seen.checked_at = time.time()  # visited, nothing moved: the lag gauge's bound
         return  # no lease, no statement
@@ -587,6 +608,8 @@ async def sweep_namespace(
                 _swept(entry, res, mark, docs, counts)
                 if lags is not None:
                     lags.append(res.lag_s)
+            if residue:
+                await _residue_leg(org, namespace, entry, counts)
             _remember((org, namespace), entry)
             counts["namespaces"] += 1
     except leases.LeaseBusy:
@@ -594,6 +617,28 @@ async def sweep_namespace(
     except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
         log.warning("%s: %s/%s failed: %s", WORKER, org, namespace, e)
         pass_context.note_failure(e, "namespace")  # not remembered: retried next pass
+
+
+async def _residue_leg(org: str, namespace: str, entry: _Seen, counts: Counter[str]) -> None:
+    """One page of the residue a purge of the namespace's name alone left in its derived
+    shadow (`decision_residue.sweep`), from where the last turn stopped while it was
+    behind; a page cut or a key left is owed at the next pass, and a page cut marks the
+    pass behind, as the cascade's does (`counts["page_cut"]`), so the walk goes on at the
+    worker's behind interval."""
+    after = entry.residue_after if entry.residue_behind else ""
+    try:
+        swept = await decision_residue.sweep(
+            org, namespace, after=after, pass_id=_PASS_ID.get() or uuid.uuid4().hex, counts=counts
+        )
+    except Exception as e:  # noqa: BLE001 — the shadow's residue waits for the next pass; the cascade's sweep stands
+        log.warning("%s: residue of %s/%s failed: %s", WORKER, org, namespace, e)
+        pass_context.note_failure(e, "residue")
+        entry.residue_behind, entry.residue_after = True, after
+        return
+    entry.residue_at = time.time()
+    entry.residue_behind, entry.residue_after = swept.behind, swept.after
+    if swept.cut:
+        counts["page_cut"] += 1  # not public
 
 
 def _swept(

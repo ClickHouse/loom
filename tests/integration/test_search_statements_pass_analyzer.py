@@ -517,7 +517,7 @@ def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeyp
         def query(self, sql: str, parameters: dict[str, Any]) -> _Rows:
             captured.append((sql, dict(parameters)))
             if sql is integrity_census.STATE_SQL:
-                return _Rows([(self.state,)])
+                return _Rows([(self.state, 0)])  # the walk's text and the row's age
             if sql is integrity_census.NEXT_ORG_SQL:
                 return _Rows([("o",)] if parameters["after"] == "" else [])
             if "LIMIT 1 OFFSET {skip:UInt64}" in sql:
@@ -672,8 +672,9 @@ async def test_lexical_union_statement_passes_the_analyzer(ch_client) -> None:
 
 async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_client) -> None:
     """The sweep's scan (scoped and unscoped), the high-sensitivity invariant
-    count, the three row-level invariants as the probe embeds them, the dim-0
-    row fetch, the drift listing, the dangling links and the entity-vector tombstone read."""
+    count and its pages of keys, the three row-level invariants as the probe embeds them,
+    the dim-0 row fetch, the drift listing, the dangling links and the entity-vector
+    tombstone read."""
     from server.memory.app import sensitivity_sweep as sw
     from server.memory.store import integrity as ir
     from server.memory.store import sensitivity_sweep_sql as sweep_sql
@@ -689,6 +690,12 @@ async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_c
     ch.calls.append((scan, params | page))
     await sw.high_with_embedding_count(org="o", namespace="n", ch=ch)  # type: ignore[arg-type]
     await sw.high_with_embedding_count(ch=ch)  # type: ignore[arg-type]
+    # The invariant's keys: the stub returns none, so a later page's read is added by hand.
+    await sw.retire_under_high(org="o", namespace="n", page_size=10, max_keys=None, ch=ch)  # type: ignore[arg-type]
+    await sw.retire_under_high(page_size=10, max_keys=None, ch=ch)  # type: ignore[arg-type]
+    later = sweep_sql.high_with_embedding_keys_sql(org="o", namespace="n", after=sweep_sql.SORT_KEY)
+    after = {f"after_{col}": "x" for col in sweep_sql.SORT_KEY}
+    ch.calls.append((later, {"lim": 10, "org": "o", "ns": "n"} | after))
     await ir.integrity_counts(ch=ch)  # type: ignore[arg-type]
     await ir.dim0_with_vector_rows(limit=5, org="o", namespace="n", ch=ch)  # type: ignore[arg-type]
     await ir.dim0_with_vector_rows(limit=5, ch=ch)  # type: ignore[arg-type]
@@ -704,7 +711,7 @@ async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_c
     await scan(batch_size=5, embedding_model="m", since_seconds=600, ch=ch)  # type: ignore[arg-type]
     key_slice = KeySlice("o", ("n", "a", "-", "-", "k1"), None)
     await memory_repo.find_orphans_in_slice(batch_size=5, key_slice=key_slice, ch=ch)  # type: ignore[arg-type]
-    assert len(ch.calls) == 14
+    assert len(ch.calls) == 17
     assert all("sensitivity != 'high'" in sql for sql, _ in ch.calls[-2:])
     for i, (sql, params) in enumerate(ch.calls):
         assert "PREWHERE" not in sql
