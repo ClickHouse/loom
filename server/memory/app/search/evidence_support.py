@@ -66,15 +66,13 @@ def _served_sql(
                     ARRAY JOIN [name[1], {target_sql("name[1]")}] AS link_name{where}"""
 
 
-# How each link's memory is tested against `served`: a scan of the array, for a page of
-# hits, whose array holds a few entries per hit; or a set built once, for every identity of
-# a key, whose array grows with them, so a scan, one pass over the array per link, grows
-# with the square of the identities.
-_SCANNED = "has(served, (namespace, memory_key, link_memory))"
+# How memory.backlinks' count tests each link's memory against `served`, which holds every
+# identity of a key: a set built once, since a scan, one pass over the array per link,
+# would grow with the square of the identities.
 _SET = "(namespace, memory_key, link_memory) IN (SELECT arrayJoin(served))"
 
-# The columns of a link the count reads, and the links of the served memories' keys under
-# each name they can be stored in.
+# The columns of a link the counts read, and for memory.backlinks' count the links of the
+# served memories' keys under each name they can be stored in.
 _LINK_COLUMNS = (
     "namespace, memory_key, memory_id AS link_memory, evidence_id,"
     " tombstoned_at IS NOT NULL AS tombstoned"
@@ -85,48 +83,101 @@ _LINKS_OF_SERVED = (
 )
 
 
-def _count_sql(served: Sequence[str], member: str = _SCANNED, counted: str = "count()") -> str:
-    """The count (`counted`) of the live links of the memories `served` selects as
-    `(link_name, memory_key, mid)`, the statements of `served` joined, each link's memory
-    tested by `member`. A key repeats across writers and versions and the link table has no
-    identity or label column, so a link is followed by the memory's id, and a link of
-    another row of a key counts for no memory `served` does not select. The link table
-    keeps one row per key and turn, so each link is judged by its latest row, as a merge
-    keeps it (`named_memories.latest_links_sql`): the memory that row names, and whether
-    that row is a tombstone, which ends the link."""
+def _count_sql(served: str) -> str:
+    """The count of the distinct turns named by the live links of the memories `served`
+    selects as `(link_name, memory_key, mid)`. A key repeats across writers and versions
+    and the link table has no identity or label column, so a link is followed by the
+    memory's id, and a link of another row of a key counts for no memory `served` does not
+    select. The link table keeps one row per key and turn, so each link is judged by its
+    latest row, as a merge keeps it (`named_memories.latest_links_sql`): the memory that
+    row names, and whether that row is a tombstone, which ends the link."""
     return f"""
         WITH (
             SELECT groupUniqArray((link_name, memory_key, mid))
-            FROM ({" UNION ALL ".join(served)}
+            FROM ({served}
             )
         ) AS served
-        SELECT {counted} AS n
+        SELECT uniqExact(evidence_id) AS n
         FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_SERVED)}
         )
-        WHERE NOT tombstoned AND {member}
+        WHERE NOT tombstoned AND {_SET}
     """
 
 
-def _support_sql(named: Sequence[MemoryTerm], copied: Sequence[MemoryTerm], in_scope: str) -> str:
-    """The count of the live links of the memories the hits name (`_count_sql`), read the way
-    `memory.ask`'s deep pass reads them: a memory whose newest version the request's label
-    condition admits, inside a narrowed read's predicates (`in_scope`, `memories_sql`). A
-    memory a hit names (`named`) is the one under the name the hit's row is stored in
-    (`names`), its links read under that name and, for a derived shadow, the target
-    (`_served_sql`); the memory a shared copy was promoted from (`copied`) is named exactly
-    by its entry, in the copy's namespace, while its newest version there is live. The
-    statement is filled by `fill_terms`."""
-    served: list[str] = []
-    if named:
-        hit_names = """
+def _served_array(alias: str, served: str) -> str:
+    """The `(link_name, memory_key, mid)` of each memory `served` selects, as the scalar
+    `alias`."""
+    return f"""(
+            SELECT groupUniqArray((link_name, memory_key, mid))
+            FROM ({served}
+            )
+        ) AS {alias}"""
+
+
+def _support_sql(
+    by_key: Sequence[MemoryTerm],
+    cited: Sequence[MemoryTerm],
+    copied: Sequence[MemoryTerm],
+    in_scope: str,
+) -> str:
+    """The count of the live links of the memories the hits name, read the way `memory.ask`'s
+    deep pass reads them: a memory whose newest version the request's label condition
+    admits, inside a narrowed read's predicates (`in_scope`, `memories_sql`). A memory a hit
+    names by its key (`by_key`) or by the id it cites (`cited`) is the one under the name
+    the hit's row is stored in (`names`), its links read under that name and, for a derived
+    shadow, the target (`_served_sql`); the memory a shared copy was promoted from
+    (`copied`) is named exactly by its entry, in the copy's namespace, while its newest
+    version there is live. The statement is filled by `fill_terms`.
+
+    The live links are read first (`live`, one entry a memory with its count of links): at
+    the names and keys the hits name by key (`pairs`), and at those of the cited and copied
+    memories, which come of their rows. Each is judged by its latest row, as a merge keeps
+    it (`named_memories.latest_links_sql`). The memories named by key are then judged only
+    at a key that holds one. A key is part of every term's `GROUP BY`, so that drops whole
+    memories, each at a key no live link can count for, and leaves every other memory's
+    newest version and label test as they were: the count is the one a read of every
+    named memory gives."""
+    hit_names = """
                     WHERE name IN {names:Array(Array(String))}"""
-        served.append(_served_sql(named, in_scope, where=hit_names))
+    sources = [_served_sql(cited, in_scope, where=hit_names)] if cited else []
     if copied:
-        served.append(f"""
+        sources.append(f"""
                     SELECT name[1] AS link_name, memory_key, mid
                     FROM ({memories_sql(copied, in_scope, named=True, live=True)}
                     )""")
-    return _count_sql(served)
+    scalars: list[str] = []
+    pairs = "{pairs:Array(Tuple(String, String))}"
+    if sources:
+        scalars.append(_served_array("cited", " UNION ALL ".join(sources)))
+        cited_pairs = "arrayMap(link -> (link.1, link.2), cited)"
+        pairs = f"(SELECT arrayJoin(arrayConcat({pairs}, {cited_pairs})))"
+    links = (
+        "org = {org:String} AND namespace IN {linked:Array(String)}"
+        f" AND (namespace, memory_key) IN {pairs}"
+    )
+    scalars.append(f"""(
+            SELECT groupArray((namespace, memory_key, link_memory, n))
+            FROM (
+                SELECT namespace, memory_key, link_memory, count() AS n
+                FROM ({latest_links_sql(_LINK_COLUMNS, links)}
+                )
+                WHERE NOT tombstoned
+                GROUP BY namespace, memory_key, link_memory
+            )
+        ) AS live""")
+    if by_key:
+        at_links = " AND memory_key IN (SELECT arrayJoin(live).2)"
+        linked = [term._replace(where=term.where + at_links) for term in by_key]
+        scalars.append(_served_array("served", _served_sql(linked, in_scope, where=hit_names)))
+    counted = " OR ".join(
+        f"has({alias}, (link.1, link.2, link.3))"
+        for alias, used in (("cited", sources), ("served", by_key))
+        if used
+    )
+    return f"""
+        WITH {", ".join(scalars)}
+        SELECT arraySum(link -> if({counted}, link.4, 0), live) AS n
+    """
 
 
 def _key_support_sql(term: MemoryTerm, in_scope: str) -> str:
@@ -141,9 +192,7 @@ def _key_support_sql(term: MemoryTerm, in_scope: str) -> str:
     served, so the links' memories are tested against a set (`_SET`). It counts each turn
     once, however many of those names and memories link it; `memory.evidence` lists a
     memory's turn once across both names."""
-    return _count_sql(
-        [_served_sql([term], in_scope, live=True)], _SET, counted="uniqExact(evidence_id)"
-    )
+    return _count_sql(_served_sql([term], in_scope, live=True))
 
 
 async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any]) -> int:
@@ -155,12 +204,14 @@ async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any])
     none sends no statement. A label scope or read scope that cannot be read raises before
     any statement is sent, and a caller names the count it could not read.
 
-    The statement prunes by the names and keys alone and judges the rows after, so the rows
-    and bytes it reads grow with a row at a hit's key the caller is not served and with its
-    links. Before it is sent, the request's store figures are held back by the scope it
-    reads under (`request_work.withhold_store_parts_under`): always where its condition
-    reads a label column, else where the org may hold a labelled row. It reads as
-    `_counted_reads` says."""
+    The statement reads the live links at the hits' keys first and judges versions only at
+    a key that holds one, so a page whose keys hold no link reads no `loom.memory` row. Its
+    rows and bytes still grow with another row's links at a hit's key and with the versions
+    at a linked key the caller is not served. Before it is sent, the request's store
+    figures are held back by the scope it reads under
+    (`request_work.withhold_store_parts_under`): always where its condition reads a label
+    column, else where the org may hold a labelled row. It reads as `_counted_reads`
+    says."""
     named: list[Any] = []
     copies: set[tuple[str, str]] = set()
     for hit in hits:
@@ -180,9 +231,15 @@ async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any])
     by_key, by_id, _ = memory_terms(named, input, params)
     if named:
         params["names"] = [list(name) for name in names]
+    # Where the links of the memories named by key can be stored: under each name they can
+    # be stored in, at the key that ends the name. A cited memory, named (namespace, id),
+    # takes its key from its row.
+    params["pairs"] = sorted(
+        {(linked, name[-1]) for name in names if len(name) > 2 for linked in link_names(name[0])}
+    )
     copied = [copy_source_term(sorted(copies), input, params)] if copies else []
     labels = await label_scope.scope(input.org, sorted({target_of(name) for name in stored}))
-    sql = fill_terms(_support_sql([*by_key, *by_id], copied, in_scope), labels, params)
+    sql = fill_terms(_support_sql(by_key, by_id, copied, in_scope), labels, params)
     await request_work.withhold_store_parts_under(input.org, labels)
     from server.observability.otel import traced
 
