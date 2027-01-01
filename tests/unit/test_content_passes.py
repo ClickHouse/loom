@@ -1021,21 +1021,24 @@ async def test_a_step_stages_again_once_that_long_since_the_last_step_or_restage
         (24, timedelta(days=3, seconds=1), False),
         (24, timedelta(days=27), False),
         (24, timedelta(days=27, seconds=1), True),
-        # The longest interval: a step minutes past an interval does not restage, and one a
-        # day late does, so a try an interval away still comes two days before the TTL.
+        # The longest interval: a step minutes past an interval does not restage, nor does
+        # one exactly a day late, and one more than a day late does. A step that does not
+        # restage waited at most 15 days, so its next try, an interval away, still comes
+        # before the TTL.
         (336, timedelta(days=14, minutes=10), False),
         (336, timedelta(days=15), False),
         (336, timedelta(days=15, seconds=1), True),
     ],
 )
-async def test_a_step_restages_only_once_its_next_try_could_come_within_two_days_of_the_ttl(
+async def test_a_late_step_restages_once_its_next_try_could_come_within_two_days_of_the_ttl(
     shard: _Shard, monkeypatch: pytest.MonkeyPatch, hours: int, waited: timedelta, stages: bool
 ) -> None:
-    """Fails when a step restages while the next try, an interval away, would still come
-    more than two days before the TTL of `pass_sets` takes a key, as a lowered interval or a
-    worker down a few days would otherwise make every shard do, or waits past that; or when
-    a step that comes less than a day late restages, as every step an interval apart would
-    at the longest interval."""
+    """Fails when a step restages while its next try, an interval away, would still come at
+    least two days before the TTL of `pass_sets` takes a key, as a lowered interval or a
+    worker down a few days would otherwise make every shard do; when a step more than a day
+    late does not restage once its next try could come within two days of the TTL; or when a
+    step at most a day late restages, as every step an interval apart would at the longest
+    interval."""
     monkeypatch.setattr(settings, "content_compaction_interval_hours", hours)
     _handing_over(shard, monkeypatch)
     shard.handed = [17]
