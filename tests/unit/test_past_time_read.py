@@ -2383,7 +2383,7 @@ async def test_a_page_under_twenty_users_reads_their_refusal_scopes_in_one_state
         after=None,
         limit=users,
         stated_dates_only=False,
-        rule=_LIST_RULE,
+        served=_LISTED,
         lists=_found,
     )
     sent = [" ".join(s.sql.split()) for s in ch.calls]
@@ -2687,7 +2687,8 @@ def test_list_served_statuses_from_flags() -> None:
     assert "rejected" not in every and len(every) == 6
 
 
-_LIST_RULE = past_time.ReadRule(("active",), ("active",), expiry_applies=False)
+# The statuses the list pages of these cases serve.
+_LISTED = ("active",)
 
 
 def _found(answer: past_time.KeyAnswer) -> bool:
@@ -2706,7 +2707,7 @@ async def _page(
         after=after,
         limit=limit,
         stated_dates_only=False,
-        rule=_LIST_RULE,
+        served=_LISTED,
         lists=lists,
     )
 

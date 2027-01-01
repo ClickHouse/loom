@@ -464,7 +464,7 @@ async def test_a_page_names_its_keys_about_the_world_time_of_its_instants(
             after=None,
             limit=10,
             stated_dates_only=False,
-            rule=past_time.ReadRule(served, served, expiry_applies=False),
+            served=served,
             lists=lambda answer: answer.found and answer.row is not None,
         )
     assert [key[3] for key in page.listed] == ["a", "m", "z"]
