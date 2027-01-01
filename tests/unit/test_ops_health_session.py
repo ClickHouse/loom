@@ -372,19 +372,19 @@ async def test_where_a_saved_configuration_serves_its_embedder_decides_the_gap(
     from server.embedding.embedder import KeysMissing, LocalExtraMissing, SavedEmbedder
 
     code = cannot_embed(model)
-    embeds = SavedEmbedder("text-embedding-3-large", None)
+    embeds = SavedEmbedder("text-embedding-3-large", "openai", None)
     [ok] = await ops_mod.session_search_checks(_CH(), models_served=False, saved_embedder=embeds)
     assert (ok.status, ok.detail) == ("ok", _BY_MEANING)
     for saved, saved_code, saved_cause in (
         (
-            SavedEmbedder("text-embedding-3-large", KeysMissing(("OPENAI_API_KEY",))),
+            SavedEmbedder("text-embedding-3-large", "openai", KeysMissing(("OPENAI_API_KEY",))),
             "embedder_key_missing",
             "the configuration saved in Settings → Models & keys serves text-embedding-3-large, "
             "which needs OPENAI_API_KEY, and neither that configuration nor the environment "
             "holds one",
         ),
         (
-            SavedEmbedder("local:bge-base", LocalExtraMissing()),
+            SavedEmbedder("local:bge-base", "local", LocalExtraMissing()),
             "local_embedder_extra_missing",
             "the configuration saved in Settings → Models & keys serves local:bge-base, which "
             "runs on the local embedder's fastembed package, which this environment lacks",
@@ -428,7 +428,7 @@ async def test_the_fake_embedders_gap_follows_which_configuration_serves(
     [served] = await ops_mod.session_search_checks(_CH(), models_served=True)
     assert (served.status, served.detail) == ("warn", _fake_gap("fake-ngram-384"))
     assert served.repair == embedder.FAKE_EMBEDDER_FIX
-    embeds = SavedEmbedder("text-embedding-3-large", None)
+    embeds = SavedEmbedder("text-embedding-3-large", "openai", None)
     [saved] = await ops_mod.session_search_checks(_CH(), models_served=False, saved_embedder=embeds)
     assert (saved.status, saved.detail) == ("ok", _BY_MEANING)
     [unopened] = await ops_mod.session_search_checks(_CH(), models_served=False)

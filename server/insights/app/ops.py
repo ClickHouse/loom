@@ -9,7 +9,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from server.core import capacity_class
+from server.core import capacity_class, label_scope, request_work
 from server.core.errors import caller_text
 from server.core.paths import SCHEMA_SQL
 from server.core.read_envelope import NextCall
@@ -840,6 +840,35 @@ def _not_counted(name: str, read: OrgRead) -> OpsHealthCheck:
     )
 
 
+def _label_unread(name: str) -> OpsHealthCheck:
+    """A count left out because the caller's label scope could not be read, as one whose
+    reach could not be told is (`_not_counted`, `unread`)."""
+    return OpsHealthCheck(
+        name=name,
+        status="warn",
+        detail="not counted: the label scope could not be read",
+        data={"read": "unread"},
+        repair="retry",
+    )
+
+
+async def _label_scope(org: str, namespace: str | None) -> label_scope.LabelScope | None:
+    """The caller's label scope over `namespace`, or with None over the whole org, with no
+    version an open publication request lets in (`without_requested`), as a read that
+    reports on a namespace's rows takes it: what the embedding stubs and the procedures are
+    counted under. The org-wide scope reads no derived shadow, so those counts take none of
+    a shadow's rows. The request's store figures are decided by the scope first
+    (`request_work.decided_scope`): both reads apply the condition after the merge, so the
+    rows they read grow with rows the caller is not served. None where the scope cannot be
+    read, and then nothing is counted."""
+    try:
+        scope = await request_work.decided_scope(org, [namespace] if namespace else None)
+    except Exception as e:  # noqa: BLE001 — an unread label scope withholds the counts, not the answer
+        log.warning("ops.health: the label scope could not be read: %s", type(e).__name__)
+        return None
+    return label_scope.without_requested(scope)
+
+
 async def _schema_checks() -> list[OpsHealthCheck]:
     """The schema dump against the memory mirror's persisted columns and the high-risk
     tables' columns."""
@@ -899,7 +928,9 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     it reads. Any other caller gets each as not counted (`_not_counted`), which `overall`
     leaves out when the caller may not read the org (`not_permitted`), since its own reach
     is no health problem, and counts as a warning when its reach could not be told
-    (`unread`), a read that failed."""
+    (`unread`), a read that failed. The embedding stubs and the procedures count only the
+    rows the caller's label scope over the same admits (`_label_scope`), and a scope that
+    cannot be read leaves both out as `unread`."""
     from server.auth.authz import check_authorized, is_platform_admin
     from server.auth.context import current_auth
     from server.core.ch import get_client
@@ -915,12 +946,15 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     counted: OrgRead = "read" if input.namespace else (await org_whole_read(input.org))[0]
     ch = get_client()
     checks: list[OpsHealthCheck] = await _schema_checks()
+    labels = await _label_scope(input.org, input.namespace) if counted == "read" else None
 
     if counted != "read":
         checks.append(_not_counted("embedding_stubs", counted))
+    elif labels is None:
+        checks.append(_label_unread("embedding_stubs"))
     else:
         try:
-            n_stubs = await ops_store.embedding_stub_count(input.org, input.namespace, ch=ch)
+            n_stubs = await ops_store.embedding_stub_count(input.org, labels, ch=ch)
             checks.append(
                 OpsHealthCheck(
                     name="embedding_stubs",
@@ -987,6 +1021,8 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
 
     if counted != "read":
         checks.append(_not_counted("procedure_plane", counted))
+    elif labels is None:
+        checks.append(_label_unread("procedure_plane"))
     else:
         try:
             from server.memory.app import procedure_plane_health as _pp
@@ -995,6 +1031,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
             plane = await _pp.procedure_plane(
                 ch,
                 org=input.org,
+                scope=labels,
                 namespace=input.namespace,
                 window_days=_settings.ops_procedure_plane_window_days,
             )
