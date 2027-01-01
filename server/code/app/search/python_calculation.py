@@ -85,7 +85,22 @@ def _consumes(target: ast.expr, key: str, expr: ast.expr, nodes: list[ast.AST]) 
     if expr.lineno <= target.lineno:
         return False
     if isinstance(target, ast.Name):
-        return any(isinstance(n, ast.Name) and n.id == key for n in ast.walk(expr))
+        # A binding count misses mutations and escapes through an alias.
+        # Require the first use to be the result or a direct read from it.
+        read = expr.value if isinstance(expr, ast.Subscript | ast.Attribute) else expr
+        return (
+            isinstance(read, ast.Name)
+            and read.id == key
+            and isinstance(read.ctx, ast.Load)
+            and not any(
+                isinstance(n, ast.Name)
+                and n.id == key
+                and n is not target
+                and n is not read
+                and target.lineno <= n.lineno <= (expr.end_lineno or expr.lineno)
+                for n in nodes
+            )
+        )
     if not isinstance(target, ast.Subscript) or not _same_index(target, key, expr, nodes):
         return False
     for n in nodes:
@@ -97,7 +112,7 @@ def _consumes(target: ast.expr, key: str, expr: ast.expr, nodes: list[ast.AST]) 
         if not isinstance(n.value, ast.Name) or n.value.id != key:
             continue
         if isinstance(n, ast.Attribute):
-            if n.attr in {"clear", "pop", "popitem", "update", "remove", "insert"}:
+            if not isinstance(n.ctx, ast.Load) or n.attr not in {"keys", "items", "values", "get"}:
                 return False
             continue
         if n is target or isinstance(n.ctx, ast.Load):
