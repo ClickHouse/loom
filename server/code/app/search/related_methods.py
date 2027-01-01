@@ -10,6 +10,7 @@ from server.code.app.search.factory_member import VerifyFactory, select_decorato
 from server.code.app.search.failure_source import select_failure
 from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_evidence import select_go
+from server.code.app.search.java_members import select_java_members
 from server.code.app.search.priors import query_names_file
 from server.code.app.search.receiver_methods import select_receiver
 from server.code.app.search.script_evidence import select_script
@@ -19,7 +20,9 @@ from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.units import CodeUnit
 
 
-def _eligible(st: _SearchState, ranked: list[CodeUnit], query: str) -> bool:
+def _eligible(
+    st: _SearchState, ranked: list[CodeUnit], query: str, *, fixed: int | None = None
+) -> bool:
     from server.code.app.search_fanout import FANOUT_MEMBER
 
     result = st.result
@@ -50,13 +53,17 @@ def _eligible(st: _SearchState, ranked: list[CodeUnit], query: str) -> bool:
         or any(u.namespace for u in ranked)
     ):
         return False
-    # Preserve the slot of a second name the query resolved. A lower or
-    # ambiguous definition takes precedence over any proposed placement.
-    return not st.definition_rows or (
-        len(st.definition_rows) == 1
-        and st.work.get("named_definitions") == 1
-        and len(st.definition_rows[0].get("symbol_ids") or ()) == 1
-        and str(st.definition_rows[0].get("chunk_id")) in {u.unit_id for u in ranked[:2]}
+    # A caller can reserve a longer prefix, for example when a type and its
+    # constructor both resolved. Never move a resolved or ambiguous name.
+    rows = st.definition_rows
+    if not rows:
+        return True
+    ids = {str(row.get("chunk_id")) for row in rows}
+    return (
+        len(ids) == len(rows) == st.work.get("named_definitions")
+        and (fixed is not None or len(ids) == 1)
+        and all(len(row.get("symbol_ids") or ()) == 1 for row in rows)
+        and ids.issubset(u.unit_id for u in ranked[: fixed or 2])
     )
 
 
@@ -68,13 +75,16 @@ def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed:
     # every mentioned hit in place and fill the free slots around them.
     # A type alone cannot settle which competing method the caller means.
     mentioned = set(re.findall(r"\b\w+\b(?!\.\w)", query))
+    if ranked[0].path.endswith(".java"):
+        # In a qualified call the type before the dot can have its own slot.
+        mentioned.update(re.findall(r"\b\w+\b(?=\s*\.)", query))
     named = {
         i
         for i, unit in enumerate(ranked[:_POOL_KEEP])
         if bare_name(unnumbered(unit.symbol)) in mentioned
     }
     pinned = set(range(fixed))
-    if ranked[0].kind == "function":
+    if ranked[0].kind == "function" or ranked[0].path.endswith(".java"):
         pinned.update(named.difference(selected))
     moved = [i for i in selected if i not in pinned]
     free = iter(moved + [i for i in range(len(ranked)) if i not in pinned and i not in selected])
@@ -129,11 +139,12 @@ async def place_related(
     verify_factory: VerifyFactory | None = None,
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
-    if (
-        not ranked
-        or not ranked[0].path.endswith((".go", ".py", *_SCRIPT))
-        or not _eligible(st, ranked, query)
-    ):
+    if not ranked or not ranked[0].path.endswith((".go", ".py", ".java", *_SCRIPT)):
+        return ranked
+    # The outline and its constructor can have separate definition hits.
+    # Keep the leading slots and use at most two for the Java methods.
+    java = ranked[0].path.endswith(".java")
+    if not _eligible(st, ranked, query, fixed=3 if java else None):
         return ranked
     # Resolve the shared question parser here because it imports search.
     from server.code.app.search.function_question import _OTHER_SUBJECT
@@ -141,6 +152,9 @@ async def place_related(
     query = " ".join(query.split())
     if _OTHER_SUBJECT.search(query):
         return ranked
+    if java:
+        selected = select_java_members(ranked, query, duplicates)
+        return _place(st, ranked, query, duplicates, selected, fixed=3) if selected else ranked
     if ranked[0].path.endswith(".py") and (hook := select_emitted_hook(ranked, query, duplicates)):
         generator, documentation = hook
         return _place(st, ranked, query, duplicates, (generator,), entry=documentation)
@@ -183,6 +197,7 @@ def _place(
     *,
     priority: tuple[int, ...] = (),
     entry: int | None = None,
+    fixed: int = 1,
 ) -> list[CodeUnit]:
     from server.code.app.answer_excerpts import asks_for_named_callers
     from server.code.app.search.function_question import asks_for_wrapper
@@ -199,8 +214,11 @@ def _place(
         or any(not ranked[i].unit_id for i in selected)
     ):
         return ranked
-    fixed = 1
-    if st.definition_rows and str(st.definition_rows[0]["chunk_id"]) == ranked[1].unit_id:
+    if (
+        fixed == 1
+        and st.definition_rows
+        and str(st.definition_rows[0]["chunk_id"]) == ranked[1].unit_id
+    ):
         fixed = 2
     # Reserve the public card before larger helpers can exhaust a small page.
     placement = selected if entry is None or entry in selected else (entry, *selected)

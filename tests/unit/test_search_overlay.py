@@ -913,6 +913,7 @@ class _Search:
         marked: bool,
         scope: label_scope.LabelScope,
         parked: Any = None,
+        read: Any = None,
     ) -> pg_memory.Pending:
         kept = [
             (n, s, row, p, m)
