@@ -542,3 +542,37 @@ def test_postgres_mode_wiring_is_put_back_before_the_next_test(
     pytester.makepyfile(test_inner=_WIRING_TESTS)
     result = _inner_run(pytester)
     result.assert_outcomes(passed=2)
+
+
+_LOOP_HOLD_TESTS = """
+import asyncio
+import time
+
+from server.workers import loop_hold
+
+
+def test_a_watch_that_saw_a_hold_a_minute_ago():
+    loop = asyncio.new_event_loop()
+    # A bound far longer than the test, so the thread notes no hold before the stop.
+    stop = loop_hold.watch(loop, 60.0)
+    loop_hold._note_hold(None, 60.0, time.monotonic() - 60)
+    stop.set()
+    loop.close()
+    assert loop_hold.may_have_held(1.0) is False
+
+
+def test_the_next_test_finds_no_watch():
+    # As in a process where no watch ran: nothing rules a hold out.
+    assert loop_hold.may_have_held(1.0) is True
+    assert (loop_hold._watch_started, loop_hold._held_at) == (False, None)
+"""
+
+
+def test_a_loop_hold_watch_a_test_started_is_gone_for_the_next(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeconftest("from tests.unit.conftest import _no_loop_hold_watch  # noqa: F401\n")
+    pytester.makepyfile(test_inner=_LOOP_HOLD_TESTS)
+    result = _inner_run(pytester)
+    result.assert_outcomes(passed=2)
