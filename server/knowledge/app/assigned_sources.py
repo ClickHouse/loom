@@ -66,7 +66,6 @@ nothing.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import json
 import logging
@@ -81,6 +80,7 @@ import pydantic
 
 from server.auth import agents, claim_codes, machines
 from server.auth.context import caller_in
+from server.auth.fail_closed import private_answer
 from server.core import ch, governance_journal, instances, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -1602,7 +1602,7 @@ async def _switch_preview(
     # A mirror's copies are counted only on a request that is marked as reading one.
     if mirrored and not request_work.mark_mirrored():
         return {"switch": switch.way, **(await _switch_readers(switch, plan.row, readers))}
-    with sequential_reads(), private_work() if mirrored else contextlib.nullcontext():
+    with sequential_reads(), private_answer(mirrored):
         home = await mirrors.assigned_home(held)
         copies = await store.count_assigned_copies(held.org, home, held.source_id) if home else 0
         kept = decision_moves.MoveCounts()

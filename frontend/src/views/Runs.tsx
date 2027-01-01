@@ -66,6 +66,7 @@ import { displayAgent, hoursSince, listTime, relativeTime, truncate } from "../l
 import { isSessionId } from "../lib/sessionId";
 import { parseChTime } from "../lib/chTime";
 import { fmtDuration } from "../lib/duration";
+import { FIGURES_WITHHELD } from "../lib/curatorWords";
 import { usd } from "../lib/usd";
 import { errorLine } from "../lib/errorWords";
 import { useRowNav } from "../lib/useRowNav";
@@ -91,8 +92,10 @@ const ReviewBriefDrawer = lazy(() =>
   import("./code/ReviewBriefDrawer").then((m) => ({ default: m.ReviewBriefDrawer })),
 );
 
-// The eleven fields a run row reads of those a run carries; the replay reads the rest
-// (the request, the expected outcome, the response, the confidence) from run.get.
+// The eleven fields a run row asks for of those a run carries; the replay reads the rest
+// (the request, the expected outcome, the response, the confidence) from run.get. The row
+// also reads `counts_withheld`, which run.list sends whatever `fields` names, so it is not
+// named here: a build that does not know it refuses it as a name.
 export const RUNS_FIELDS = [
   "run_id",
   "agent",
@@ -198,6 +201,23 @@ function StatusBadge({ run }: { run: Pick<RunRow, "status" | "metadata" | "grade
   if (run.status === "completed" && run.grade === "pass") return <Badge text="Completed" state="success" size="sm" />;
   const meta = STATUS_META[run.status] || STATUS_META.active;
   return <Badge text={meta.label} state={meta.state} size="sm" />;
+}
+
+/** What a curator pass's row shows for a duration the server withholds. */
+const WITHHELD_DURATION = "withheld";
+
+/** A run's duration in the list, or for a curator pass whose figures the server withholds
+ *  that it is withheld, with the reason: its row's 0 is not counted. */
+function DurationCell({ run }: { run: Pick<RunRow, "duration_ms" | "counts_withheld"> }) {
+  return (
+    <span className={NUMERIC}>
+      {run.counts_withheld ? (
+        <TipTarget tip={FIGURES_WITHHELD}>{WITHHELD_DURATION}</TipTarget>
+      ) : (
+        fmtDuration(run.duration_ms)
+      )}
+    </span>
+  );
 }
 
 /** Who closed the run when Loom did (`metadata.closed_by`: `idle`, `mcp_idle`,
@@ -588,7 +608,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
         ),
       },
       { label: <WroteCell run={r} className={NUMERIC} /> },
-      { label: <span className={NUMERIC}>{fmtDuration(r.duration_ms)}</span> },
+      { label: <DurationCell run={r} /> },
       { label: <ListTime time={r.started_at} quiet className="text-text-muted" /> },
     ],
   };
@@ -676,8 +696,14 @@ function RunRows({ label, rows, onOpen, busy }: RunListProps) {
               <ListTime time={r.started_at} quiet />
               <span aria-hidden="true">·</span>
               <span className="tabular-nums whitespace-nowrap">
-                <span className="sr-only">took </span>
-                {fmtDuration(r.duration_ms)}
+                {r.counts_withheld ? (
+                  WITHHELD_DURATION
+                ) : (
+                  <>
+                    <span className="sr-only">took </span>
+                    {fmtDuration(r.duration_ms)}
+                  </>
+                )}
               </span>
             </div>
           </ListRow>
@@ -1759,6 +1785,8 @@ export function Runs() {
           </div>
         )}
         <div className="space-y-3">
+          {/* A curator pass whose close, duration and metadata the server withholds. */}
+          {replayed?.counts_withheld && <Alert state="neutral" size="small" text={FIGURES_WITHHELD} />}
           {/* Whether the run wrote anything is run.get's live read, where the list row holds
               what its close counted. */}
           {liveRow && !signalled && hasNoMemoryActivity(liveRow) && metaBool(liveRow.metadata, "implicit") && (

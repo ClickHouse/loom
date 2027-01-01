@@ -1595,9 +1595,12 @@ def _request_tokens(fn: ast.AST) -> set[str]:
 
 def _hand_spelled_callers(tree: ast.AST, rel: str) -> list[str]:
     """`file::function:line` of each `subject_in(<token>, org)` of the request's token
-    (`current_auth()`) that is `context.caller_in(org)` written out: as a branch of a
-    conditional expression (`x if <test> else y`) whose test reads the token only to check
-    it is there, or in a function that reads it for nothing else."""
+    (`current_auth()`) that is `context.caller_in(org)` written out: as the branch a
+    conditional expression (`x if <test> else y`) takes when the token is there, where the
+    test asks only whether it is (`_branch_on`), or in a function that reads the token for
+    nothing but that (`_asks_present`). The function-level path reads no polarity: a
+    function that spells the subject of a missing token raises whenever none is bound and
+    returns its fallback when one is, so no working site has that shape."""
     found = []
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name == "caller_in":
@@ -1628,28 +1631,70 @@ def _hand_spelled_callers(tree: ast.AST, rel: str) -> list[str]:
 
 
 def _branch_on(call: ast.Call, token: str, parent: dict[ast.AST, ast.AST]) -> bool:
-    """Whether `call` is a branch of `... if <test> else ...` whose test reads `token` only
-    to check it is there, and reads no other name."""
+    """Whether `call` is the branch of `... if <test> else ...` taken when `token` is there,
+    and `<test>` asks nothing but whether it is (`_present_when`)."""
     cond = parent[call]
     if not isinstance(cond, ast.IfExp) or call is cond.test:
         return False
-    names = [n for n in ast.walk(cond.test) if isinstance(n, ast.Name)]
-    return bool(names) and all(n.id == token and _asks_present(n, parent) for n in names)
+    present = _present_when(cond.test, token)
+    return present is not None and (call is cond.body) == present
+
+
+def _present_when(test: ast.AST, token: str) -> bool | None:
+    """True where `test` holds when `token` is there, False where it holds when it is not,
+    None where it asks anything else. Holding when it is there: a truth test of the token
+    (`_is_token`), `is not None` (`_none_test`) and an `and` of such; when it is not:
+    `is None` and an `or` of such. `not` turns either around."""
+    if isinstance(test, ast.BoolOp):
+        want = isinstance(test.op, ast.And)
+        sides = {_present_when(value, token) for value in test.values}
+        return want if sides == {want} else None
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        inner = _present_when(test.operand, token)
+        return None if inner is None else not inner
+    if isinstance(test, ast.Compare):
+        read = [side for side in (test.left, *test.comparators) if _is_token(side, token)]
+        return _none_test(test, read[0]) if len(read) == 1 else None
+    return True if _is_token(test, token) else None
+
+
+def _is_token(node: ast.AST, token: str) -> bool:
+    """Whether `node` reads `token`: its name, `(<token> := current_auth())`, or the
+    `.subject` of either."""
+    if isinstance(node, ast.Attribute) and node.attr == "subject":
+        node = node.value
+    if isinstance(node, ast.NamedExpr):
+        bound = node.value
+        return (
+            node.target.id == token
+            and isinstance(bound, ast.Call)
+            and _called(bound) == "current_auth"
+        )
+    return isinstance(node, ast.Name) and node.id == token
+
+
+def _none_test(cmp: ast.Compare, node: ast.AST) -> bool | None:
+    """True for `node is not None`, False for `node is None`, with None on either side;
+    None for any other comparison."""
+    if len(cmp.ops) != 1 or not isinstance(cmp.ops[0], (ast.Is, ast.IsNot)):
+        return None
+    other = cmp.comparators[0] if cmp.left is node else cmp.left
+    if not (isinstance(other, ast.Constant) and other.value is None):
+        return None
+    return isinstance(cmp.ops[0], ast.IsNot)
 
 
 def _asks_present(use: ast.Name, parent: dict[ast.AST, ast.AST]) -> bool:
     """Whether this read of the token, or of its `.subject`, asks only whether there is one:
-    compared `is None` or `is not None`, negated with `not`, an operand of `and` before its
-    last (its value passes on only when it is falsy), or tested for truth, alone or under
-    `and` and `or`."""
+    compared `is None` or `is not None` with None on either side (`_none_test`), negated
+    with `not`, an operand of `and` before its last (its value passes on only when it is
+    falsy), or tested for truth, alone or under `and` and `or`."""
     node: ast.AST = use
     up = parent[node]
     if isinstance(up, ast.Attribute) and up.attr == "subject":
         node, up = up, parent[up]
     if isinstance(up, ast.Compare):
-        return all(isinstance(op, (ast.Is, ast.IsNot)) for op in up.ops) and all(
-            isinstance(r, ast.Constant) and r.value is None for r in up.comparators
-        )
+        return _none_test(up, node) is not None
     while isinstance(up, ast.BoolOp):
         if isinstance(up.op, ast.And) and node is not up.values[-1]:
             return True
@@ -1732,6 +1777,39 @@ def _asks_present(use: ast.Name, parent: dict[ast.AST, ast.AST]) -> bool:
             "return subject_in(auth, org) if wants else name",
             False,
         ),
+        # the token bound in the test itself, and read for more after it
+        (
+            'name = subject_in(auth, org) if (auth := current_auth()) is not None else ""\n'
+            "return name, auth.roles",
+            True,
+        ),
+        # None on the left of the comparison
+        (
+            "auth = current_auth()\nif None is auth:\n    return ''\nreturn subject_in(auth, org)",
+            True,
+        ),
+        (
+            "auth = current_auth()\nx = auth.roles\n"
+            "return '' if None is auth else subject_in(auth, org)",
+            True,
+        ),
+        # the token's subject in the branch taken when there is no token, in a function that
+        # also reads the token for more (`auth.roles`)
+        (
+            "auth = current_auth()\nx = auth.roles\n"
+            "return subject_in(auth, org) if auth.subject is None else ''",
+            False,
+        ),
+        (
+            "auth = current_auth()\nx = auth.roles\n"
+            "return subject_in(auth, org) if auth is None else ''",
+            False,
+        ),
+        (
+            "auth = current_auth()\nx = auth.roles\n"
+            "return subject_in(auth, org) if not auth else ''",
+            False,
+        ),
     ],
 )
 def test_the_census_sees_the_request_caller_spelled_by_hand(body: str, by_hand: bool) -> None:
@@ -1744,10 +1822,10 @@ def test_the_request_caller_in_an_org_is_spelled_by_caller_in_alone() -> None:
     """Fails on `context.caller_in(org)` written out by hand (`_hand_spelled_callers`), so
     how an operator is named in another org is decided in one place. A conditional
     expression (`x if <test> else y`) whose test only checks that the request's token is
-    there, with `subject_in(<token>, org)` in a branch, is always
-    `caller_in(org) or <fallback>`, and the caller in a function that reads the token only
-    to check it is there is always `caller_in(org)`. Any other function spells the caller
-    from the token it holds."""
+    there, with `subject_in(<token>, org)` in the branch it takes when the token is there,
+    is always `caller_in(org) or <fallback>`, and the caller in a function that reads the
+    token only to check it is there is always `caller_in(org)`. Any other function spells
+    the caller from the token it holds."""
     found = [
         site
         for path in sorted((ROOT / "server").rglob("*.py"))
