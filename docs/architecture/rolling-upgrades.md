@@ -37506,7 +37506,82 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_key_holders.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1406. **A decision purge takes a decision's rows under the namespace's derived shadow, the
+1406. **The stale list's `stale_since` page leaves out a moved document's tombstone**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `document_marks.stale_page`, `documents.documents_term`, `documents.judged_and`,
+      `documents.outranked_and`). A labelled write that moved a document into the derived
+      shadow left a tombstone under the namespace, and the open marks the document held
+      there stay open until the delete's effects close them. In an org that may hold a
+      labelled row, N's page keeps such a tombstone out for every caller. With no document
+      filter, a scope that leaves rows out judges the documents at its marked addresses
+      across the namespace and the shadow, and the plain filter leaves out the marked
+      addresses whose deleted row that judgement would not keep. A document filter with
+      `include_superseded` judges them the same. N-1 lists the tombstone as a deleted
+      document with `include_superseded`, and without it, with no document filter, gives
+      the address a place on the page, so a page can end short with a cursor where N
+      serves the next document. A reader who does not read the moved row's set is
+      answered on N as at an address that never held a document; a reader of the set is
+      served the moved document where the shadow holds an open mark of it on both builds,
+      and on N-1 the tombstone beside it. N's page reads the rows of both names at the
+      shadow's addresses that hold a mark the page keeps, in the same one statement. An
+      org that holds no labelled row, and every address no labelled write moved, are
+      answered the same on both builds. Rows N-1 wrote stay as written, so a rollback
+      needs no step. `tests/unit/test_stale_list_moved_address.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1407. **The `loom.memory` scans of conflicts, pending proposals, duplicates and the
+      served-reads and credit pick, the `loom.working_memory` scratchpad reads, the
+      `loom.memory_embeddings` key reads and the keyed reads of `loom.memory_usage_events`
+      hold the request's store figures back as rule 1399's reads do** (no migration, no
+      setting, no stored form, no wire field; `request_work.decided_scope`,
+      `request_work.decided_terms`, `request_work.withhold_store_parts_under`,
+      `request_work.withhold_store_parts_in`). From N, these reads also hold back the
+      statement count, rows and bytes read of their request, under either memory
+      authority: the run report key read, the conflict, pending proposal and duplicate
+      reads and the served-reads and credit pick over `loom.memory`, the scratchpad block
+      reads over `loom.working_memory` and the key reads over `loom.memory_embeddings`,
+      each under a scope whose condition reads a label column, or under any scope in an
+      org that may hold a labelled row (the merged granule that holds a target's last rows
+      can hold a shadow's first rows), and a read of a row's usage events by its stored
+      name and id in such an org: `conflicts.list`, `conflicts.propose_revision`,
+      `memory.proposals`, `memory.dedup_list`, `memory.dedup_collapse`, `memory.health`,
+      `procedure.match`, `memory.outcome`, `session.receipt`, the pick of the served-reads
+      step of `memory.stack`, `context.pack`, `search.query` and `memory.for_file` when
+      the step ends before the figures are reported, and an import's `memory.set` and
+      `memory.bulk_set` among them; `memory.for_file`'s own scans hold by a rule of their
+      own. Such a request's `Server-Timing` carries no `ch` or `pg` part and its ledger
+      row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
+      holds the figures back for these reads only where another read of the same request
+      does, so while both builds serve, a request N-1 serves whose other reads hold
+      nothing keeps those figures, which grow with a row the caller is not served, and the
+      same request served by N reports none. Both builds answer the same body and write
+      the same rows. A rollback needs no step.
+      `tests/unit/test_memory_scan_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1408. **An erasure's hold counts go to a caller with a principal only in an org that may
+      hold no labelled row** (no migration, no setting, no stored form; wire field
+      `hold_counts_withheld` on `erasure.request`, `erasure.status` and each `erasure.list`
+      row; `hold_waits.hold_counts_withheld`). In an org that may hold a labelled row, or
+      whose label state cannot be read (`label_scope.may_hold_labelled_rows`), N answers a
+      caller with a principal no `held_skipped` and no `waiting_on_holds`, with
+      `hold_counts_withheld: true`, and reads no wait row for them. There N-1 answers both
+      over every namespace the erasure reached whose holds the caller reads, shadow
+      documents the caller cannot read included: with their counts for every scope, or,
+      in a build with the receipt rule (`counts_withheld`), as that rule leaves them, a
+      person erasure's counted. For a request with no caller
+      (auth off), and for every request in an org that may hold no labelled row, this rule
+      changes nothing: both builds answer `held_skipped` and `waiting_on_holds` without
+      `hold_counts_withheld`, N with the counts its receipt rule (`counts_withheld`) leaves.
+      Both builds keep and record the same held documents. N-1's dashboard, given N's
+      withheld answer, shows a completed erasure's "Left behind" as "Nothing" and no hold
+      badge; N's says "any held documents not counted". An older `loom erasure status`
+      prints no "Left behind" line for it; N's prints that any held documents are not
+      counted. SDK clients of N-1 read the fields as absent. A rollback needs no step.
+      `tests/unit/test_erasure_hold_counts_served.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1409. **A decision purge takes a decision's rows under the namespace's derived shadow, the
       cascade judges such a decision by its rows under both names, and the cascade's
       counts judge an edge with no row by the label its purge recorded** (no migration, no
       setting, no wire field; `decision_purge.purge_decisions`,
@@ -37516,54 +37591,58 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `decision_cascade_acts.judged_whole`, `decision_cascade_acts.act_versions`,
       `decision_purge.purge_other_name`, `decision_purge._drop_cited`,
       `decision_purge.stating_under_other_name`, `decision_purge.redact_other_name`,
-      `decision_cascade_acts.purge_derived_of`, `decision_sources.cascade_counts`,
-      `decision_sources.cascade_by_sources`, `speaker_decisions.residue`). A decision a
-      labelled write stored in the derived shadow keeps its identity, key and id there,
-      and the write left a plain tombstone under the namespace's name, where the
-      decision's edges stay; a supersede that failed leaves the row served under both
-      names. On N, the cascade's purge, a re-derivation's and a speaker erasure's then
-      take, for each key whose rows under the namespace's name read clean, the key's rows
-      under the shadow's name, and write its edges `deleted` only once neither name holds
-      a row. N's cascade reads every key under both names. It judges a key whose row under
-      the namespace's name is missing or a move's tombstone by its row under the shadow's
-      name, whole, with no version plan: a pin, an attestation, an edit or a recorded
-      outcome there keeps it (R8), unless a provider's terms took a source; otherwise,
-      under a privacy cause, the row is tombstoned there and purged; with no privacy cause
-      its own edges at the gone documents are dropped, or written `kept` for a row a
-      person stands behind, and the row stays served. A key with any other row under the
-      namespace's name, standing or tombstoned, keeps that row as its head, judged by its
-      own reason. A person behind the shadow's served row keeps that row alone, unless a
-      provider's terms took a source, and a privacy plan redacts from its history only the
-      memory versions that state a text the plan takes, the row's own text kept: a delete
-      then tombstones the head alone and purges the namespace's name alone, which writes
-      every edge of the key `deleted`; under a provider's terms, or with no one behind
-      that row, it tombstones both rows and purges both names. A version plan that takes
-      the text the shadow's served row states (a version's text in either stage form, or
-      that of a memory version the plan scrubs under the namespace's name), no one
-      standing behind it or a provider's terms taking a source, tombstones that row. A
-      privacy plan that purges, strips or scrubs then purges the key under the shadow's
-      name alone on every pass until nothing of it is left there, whether or not a row
-      there was read, its own purge and edges waiting meanwhile, unless a person stands
-      behind the served row there and no provider's terms took a source; a served row
-      there that states a version the plan keeps stays served, and its history loses only
-      the texts the plan takes. That purge first deletes the org's cached answers and
-      precedents that cite a key with rows there, as a redaction there does. Where the
-      shadow's newest row is one no verdict judges (the tombstone a move back left,
-      another hand's, a live row in a status the cascade does not judge, which it
-      tombstones first when that row states a text the plan takes, counted and audited as
-      a retire), such a plan redacts there only the memory versions that state a text it
-      takes, until a read finds none unredacted, and the row and the rest of its history
-      stay; a version the redaction refuses as a live head ends the wait, noted a failure
-      of the pass, and a version whose write has not reached ClickHouse's history, such as
-      the tombstone's under the Postgres authority before its commit's publication lands,
-      holds the wait. A provider's terms purge of the rows derived from a decision counts
-      a row a person keeps in the shadow at a key the same call purges as kept at that
-      key, so it takes no such key whole; N-1's takes it whole, its procedure runs,
-      learning candidates and suggestions with it. A decision whose row in the shadow a
-      person keeps under a privacy cause takes the plan's steps that leave the row: its
-      records under the namespace's name restamped and settled, the memory versions of its
-      history in the shadow that state a text the plan takes redacted, its own text kept,
-      and the versions a removed source supported purged once none of those is left. N's
+      `decision_cascade_acts.act_deletes`, `decision_cascade_acts.purge_derived_of`,
+      `decision_sources.cascade_counts`, `decision_sources.cascade_by_sources`,
+      `speaker_decisions.residue`). A decision a labelled write stored in the derived
+      shadow keeps its identity, key and id there, and the write left a plain tombstone
+      under the namespace's name, where the decision's edges stay; a supersede that failed
+      leaves the row served under both names. On N, the cascade's purge, a re-derivation's
+      and a speaker erasure's then take, for each key whose rows under the namespace's
+      name read clean, the key's rows under the shadow's name, and write its edges
+      `deleted` only once neither name holds a row. N's cascade reads every key under both
+      names. It judges a key whose row under the namespace's name is missing or a move's
+      tombstone by its row under the shadow's name, whole, with no version plan: a pin, an
+      attestation, an edit or a recorded outcome there keeps it (R8), unless a provider's
+      terms took a source; otherwise, under a privacy cause, the row is tombstoned there
+      and purged; with no privacy cause its own edges at the gone documents are dropped,
+      or written `kept` for a row a person stands behind, and the row stays served. A key
+      with any other row under the namespace's name, standing or tombstoned, keeps that
+      row as its head, judged by its own reason. A person behind the shadow's served row
+      keeps that row alone, unless a provider's terms took a source, and a privacy plan
+      redacts from its history only the memory versions that state a text the plan takes,
+      the row's own text kept in either stage form: a delete then tombstones the head
+      alone, redacts from that row's history the memory versions that state the text of
+      any version of the decision, the row's own kept, and once none is left purges the
+      namespace's name alone, which writes every edge of the key `deleted`; under a
+      provider's terms, or with no one behind that row, it tombstones both rows and purges
+      both names. A version plan that takes the text the shadow's served row states (a
+      version's text in either stage form, or that of a memory version the plan scrubs
+      under the namespace's name), no one standing behind it or a provider's terms taking
+      a source, tombstones that row. A privacy plan that purges, strips or scrubs then
+      purges the key under the shadow's name alone on every pass until nothing of it is
+      left there, whether or not a row there was read, its own purge and edges waiting
+      meanwhile, unless a person stands behind the served row there and no provider's
+      terms took a source; a served row there that states a version the plan keeps stays
+      served, and its history loses only the texts the plan takes. That purge first
+      deletes the org's cached answers and precedents that cite a key with rows there, as
+      a redaction there does. Where the shadow's newest row is one no verdict judges (the
+      tombstone a move back left, another hand's, a live row in a status the cascade does
+      not judge, which it tombstones first when that row states a text the plan takes,
+      counted and audited as a retire), such a plan redacts there only the memory versions
+      that state a text it takes, until a read finds none unredacted, and the row and the
+      rest of its history stay; a version the redaction refuses as a live head ends the
+      wait, noted a failure of the pass, and a version whose write has not reached
+      ClickHouse's history, such as the tombstone's under the Postgres authority before
+      its commit's publication lands, holds the wait on every pass until it lands and is
+      redacted, since the redaction names the version of the row there as read under the
+      shadow's name. A provider's terms purge of the rows derived from a decision counts a
+      row a person keeps in the shadow at a key the same call purges as kept at that key,
+      so it takes no such key whole; N-1's takes it whole, its procedure runs, learning
+      candidates and suggestions with it. A decision whose row in the shadow a person
+      keeps under a privacy cause takes the plan's steps that leave the row: its records
+      under the namespace's name restamped and settled, the memory versions of its history
+      in the shadow that state a text the plan takes redacted, its own text kept, and the
+      versions a removed source supported purged once none of those is left. N's
       re-derivation expiry, whose whole purge takes both names, leaves a served row under
       the shadow's name that a person stands behind, unless the cause is a provider's
       terms, so the rows N-1 queued from a plan that read the namespace's row alone take
@@ -37615,7 +37694,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `test_a_live_head_under_the_other_name_never_holds_the_plan_for_good`,
       `test_a_tombstone_not_yet_in_clickhouse_holds_the_plan_until_it_is_redacted`,
       `test_a_row_a_person_keeps_beside_loses_the_taken_text_from_its_history`,
-      `test_a_decision_kept_by_its_row_stored_apart_loses_the_taken_text_there`),
+      `test_a_row_a_person_keeps_beside_keeps_its_own_text_in_either_form`,
+      `test_a_decision_kept_by_its_row_stored_apart_loses_the_taken_text_there`,
+      `test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_texts_there`),
       `tests/unit/test_decision_purge_by_id_sql.py`
       (`test_the_versions_under_the_other_name_a_plan_redacts_are_read_by_text`),
       `tests/unit/test_decision_versions_read.py`
