@@ -593,7 +593,8 @@ async def test_the_limit_counts_only_the_changes_its_caller_is_shown(
     not read, or one asked by a reader of what it may not read (`_served`). Whether its
     request is refused would then tell it that changes it cannot list wait. A caller shown
     them is refused, and its refusal, answered from memory for a while, refuses no caller
-    of another label scope."""
+    of another label scope. A change with an ask the caller is not served costs no read of
+    its memory's heads."""
     theirs = "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a13"
     if hidden_by == "memory":  # a pin a labelled write stored in the derived shadow
         heads = {theirs: [_head(memory_id=theirs, namespace=shadow_of("n"), label_set_id=7)]}
@@ -613,7 +614,8 @@ async def test_the_limit_counts_only_the_changes_its_caller_is_shown(
     async def keep(rows: Any) -> None:
         put.extend(rows)
 
-    _queue(monkeypatch, waiting, heads)
+    heads_read: list[str] = []
+    _queue(monkeypatch, waiting, heads, heads_read=heads_read)
     monkeypatch.setattr(app, "require_fleet_cached", passes)
     monkeypatch.setattr(app.blacklist_guard, "enforce_on_insert", passes)
     monkeypatch.setattr(app, "_head", head)
@@ -628,7 +630,9 @@ async def test_the_limit_counts_only_the_changes_its_caller_is_shown(
         # The count serves no memory of the queue, so it notes none for the audit rows.
         assert (request_work.row_labels(), request_work.touched_labelled()) == ({}, False)
     _reads_set(monkeypatch, 8)
+    heads_read.clear()
     assert await app._cards("o", "n") == ([], False)
+    assert bool(heads_read) == (hidden_by == "memory")
     assert (await app.suggest(asks)).recorded
     assert [r["fingerprint"] for r in put] == [domain.fingerprint("text", _NEW)]
 
@@ -638,10 +642,12 @@ def _queue(
     waiting: list[domain.Group],
     heads: dict[str, list[MemoryRow]],
     counts: list[ReadFilters] | None = None,
+    heads_read: list[str] | None = None,
 ) -> None:
     """The open changes as `waiting`, the last asked first, whoever reads them, read as
     `store.open_changes` reads them, and the heads of their memories as `heads`; each read
-    of the queue notes the read scope it was sent in `counts`."""
+    of the queue notes the read scope it was sent in `counts`, and each read of heads the
+    memories it names in `heads_read`."""
 
     async def open_changes(
         *_: Any,
@@ -657,6 +663,8 @@ def _queue(
         return kept[: store.OPEN_READ_MAX]
 
     async def settling(_org: str, _ns: str, ids: Any, **__: Any) -> dict[str, list[MemoryRow]]:
+        if heads_read is not None:
+            heads_read.extend(ids)
         return {m: heads[m] for m in ids if m in heads}
 
     _opened(monkeypatch, open_changes)

@@ -632,15 +632,16 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
 - **What a read of the queue costs.** The list, the worklist and the limit read the open
   changes of the caller's slice of the queue, the last asked first, 5,000 a statement: a
   caller kept to a user or a session groups only the changes asked of its memories, with
-  every decision on them, and a caller of the whole namespace groups the namespace's.
-  Each statement reads the namespace's change rows whoever calls. The heads of their
-  memories are read 400 changes at a time, and while a statement comes back full the next
-  reads the 5,000 below its last: the limit stops once it has counted 200 shown changes,
-  and the list and the worklist once more than 1,000 memories have a card, then read the
-  older changes of the memories they hold. A caller shown fewer than 200 changes reads
-  its whole slice on each request. Changes the caller is not shown add to what a read
-  costs and to nothing it answers: the list, the limit and a decision find a change
-  below any number of newer ones, and the answer leaves out its store figures.
+  every decision on them, and a caller of the whole namespace groups the namespace's. Each
+  statement reads the namespace's change rows whoever calls. The heads of the memories of
+  the changes whose every ask the caller is served are read 400 changes at a time, and
+  while a statement comes back full the next reads the 5,000 below its last: the limit
+  stops once it has counted 200 shown changes, and the list and the worklist once more
+  than 1,000 memories have a card, then read the older changes of the memories they hold.
+  A caller shown fewer than 200 changes reads its whole slice on each request. Changes the
+  caller is not shown add to what a read costs and to nothing it answers: the list, the
+  limit and a decision find a change below any number of newer ones, and the answer leaves
+  out its store figures.
 - **What the agent read.** A request records the
   [label](../../architecture/labels.md#revisions) the agent's own `memory.update_by_id` of
   the memory would take from what its run read, and is refused as that write is: 422

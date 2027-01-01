@@ -382,19 +382,22 @@ async def _batches(
     org: str, namespace: str, *, memory_ids: Collection[str] = (), below: Group | None = None
 ) -> AsyncGenerator[list[Group]]:
     """The open changes asked of a memory in the caller's read scope, so a caller bound to
-    one user or session reads its own (`store.open_changes`), the last asked first,
-    `_BATCH` at a time: the changes whose memories one heads read takes. Settled ones are
-    still in: `_unsettled` judges them. A statement reads `OPEN_READ_MAX`, and while one
-    comes back full the next reads those below its last, so a change the caller is shown
-    is read whatever number of newer ones it is not. Only what the read costs grows with
-    those: each caller holds the store figures of its request back. A caller that has what
-    it needs stops reading."""
+    one user or session reads its own (`store.open_changes`), the last asked first, of
+    those the caller is served every ask of (`_served`), `_BATCH` at a time: the changes
+    whose memories one heads read takes. A change with an ask the caller is not served is
+    never shown to it, so its memory costs no heads read. Settled ones are still in:
+    `_unsettled` judges them. A statement reads `OPEN_READ_MAX`, and while one comes back
+    full the next reads those below its last, so a change the caller is shown is read
+    whatever number of newer ones it is not. Only what the read costs grows with those:
+    each caller holds the store figures of its request back. A caller that has what it
+    needs stops reading."""
     while True:
         window = await store.open_changes(
             org, namespace, memory_ids=memory_ids, read=request_scope(), below=below
         )
-        for start in range(0, len(window), _BATCH):
-            yield window[start : start + _BATCH]
+        served = [g for g in window if await _served(org, namespace, g.labels)]
+        for start in range(0, len(served), _BATCH):
+            yield served[start : start + _BATCH]
         if len(window) < store.OPEN_READ_MAX:
             return
         below = window[-1]
@@ -479,9 +482,7 @@ async def _shown_total(org: str, namespace: str) -> int:
             async for batch in batches:
                 waiting = await _unsettled(org, namespace, batch, heads)
                 shown = _newest_readable(_heads_of(waiting, heads), readable)
-                for g in waiting:
-                    if g.memory_id in shown and await _served(org, namespace, g.labels):
-                        total += 1
+                total += sum(1 for g in waiting if g.memory_id in shown)
                 if total >= MAX_OPEN:
                     _TOTALS.put(key, total, generation=generation, started=started)
                     break
@@ -498,12 +499,12 @@ def _heads_of(
 async def _cards(org: str, namespace: str) -> tuple[list[Card], bool]:
     """The first `LISTED_MAX` cards of the memories the caller may read, the one asked
     about last first, each shown by its newest shared head the caller reads
-    (`_newest_readable`), of the changes the caller is served every ask of (`_served`), and
-    whether more follow. The changes are judged a batch at a time, newest first, until more
-    than `LISTED_MAX` memories have a card: a memory first found after that sorts after
-    them. The older changes of the memories listed are read and judged then, below the
-    last change judged, with the heads already read, so a card holds every change of its
-    memory."""
+    (`_newest_readable`), of the changes the caller is served every ask of (`_batches`),
+    and whether more follow. The changes are judged a batch at a time, newest first, until
+    more than `LISTED_MAX` memories have a card: a memory first found after that sorts
+    after them. The older changes of the memories listed are read and judged then, below
+    the last change judged, with the heads already read, so a card holds every change of
+    its memory."""
     readable = await _readable(org, namespace)
     heads: dict[str, list[MemoryRow]] = {}
     shown: dict[str, MemoryRow] = {}
@@ -514,11 +515,7 @@ async def _cards(org: str, namespace: str) -> tuple[list[Card], bool]:
             waiting = await _unsettled(org, namespace, batch, heads)
             new = [g for g in waiting if g.memory_id not in shown]
             shown |= _newest_readable(_heads_of(new, heads), readable)
-            served += [
-                g
-                for g in waiting
-                if g.memory_id in shown and await _served(org, namespace, g.labels)
-            ]
+            served += [g for g in waiting if g.memory_id in shown]
             if len({g.memory_id for g in served}) > LISTED_MAX:
                 stopped = batch[-1]
                 break
@@ -527,8 +524,7 @@ async def _cards(org: str, namespace: str) -> tuple[list[Card], bool]:
         listed = {c.groups[0].memory_id for c in made[:LISTED_MAX]}
         async with aclosing(_batches(org, namespace, memory_ids=listed, below=stopped)) as rest:
             async for batch in rest:
-                waiting = await _unsettled(org, namespace, batch, heads)
-                served += [g for g in waiting if await _served(org, namespace, g.labels)]
+                served += await _unsettled(org, namespace, batch, heads)
         made = cards(served, shown)
     return made[:LISTED_MAX], len(made) > LISTED_MAX
 
