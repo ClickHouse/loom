@@ -337,6 +337,15 @@ def call(**kw: Any) -> Any:
     return asyncio.run(source_controls.handle_knowledge_source_set_retention(body))
 
 
+async def _subject(body: KnowledgeSourceSetRetentionInput, answer: Any) -> dict[str, Any]:
+    """The audit subject of `answer` as the transport builds it after the op, in an org
+    with no labelled row, where the row records its counts."""
+    from server.knowledge.app import served_counts
+
+    await served_counts.held_back(ORG)
+    return source_controls.set_retention_audit_subject(body, answer)
+
+
 def _confirmed(w: World, days: int = 30) -> Any:
     digest = call(retention_days=days, dry_run=True).would_delete.preview_sha256
     return call(retention_days=days, confirm=NAME, preview_sha256=digest)
@@ -587,7 +596,7 @@ def test_a_window_alone_is_in_force_at_once_while_a_retention_change_waits(
     assert world.newest(world.changes, "change_id")[change.id]["state"] == "pending"
     for asked in ({"backfill_days": 10}, {"backfill_days": 10, "retention_days": 0}):
         body = KnowledgeSourceSetRetentionInput(org=ORG, namespace=NS, name=NAME, **asked)
-        subject = source_controls.set_retention_audit_subject(body, out.model_dump(mode="json"))
+        subject = asyncio.run(_subject(body, out.model_dump(mode="json")))
         assert (subject["action"], subject["change_id"], subject["documents"]) == ("set", "", 0)
         assert (subject["after"]["retention_days"], subject["after"]["backfill_days"]) == (0, 10)
     out = call(backfill_days=20, retention_days=0)

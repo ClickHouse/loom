@@ -6078,19 +6078,20 @@ async def _store_bulk_under_claim(
     `carried`); once the row is in, that document's held rows go but those of the values
     the entry's own screen held (`_rows_in`). The head's whole-row read under the claims
     (`heads_under_claim`'s `unserved`), the removals, the end and that retirement run as
-    private work apart from the request, as a single write's (`labels.unserved_apart`), so
-    for an entry that stores its row the request counts the statements a call at addresses
-    that hold nothing counts, but for the confirm reads the Postgres authority sends for a
-    head in its state, and fills, notes and logs alike. A call whose scope may hide a head
-    and that holds a draft over no head it is served is refused while an unfinished erasure
-    holds a document write of the target back (`_refuse_draft_held`), as a single write's
-    draft is. An entry over such a head that the target's holds keep, read again under the
-    claims whatever the entries are over when the scope may hide a head
-    (`_Bulk.hides_heads`, `_holds_under_claim`), is refused 422 `row_key_held` and stores
-    nothing (`_unserved_held`); one whose head's removal is refused stores nothing and
-    answers as a single write does (`_head_stayed`); the other entries go on. No head here
-    is a kept version: the batch reads the target alone, and a kept version is stored
-    apart.
+    private work apart from the request, as a single write's (`labels.unserved_apart`); the
+    confirm reads the Postgres authority sends for a head in its state run as private work
+    inside the request, as in every read by address (`documents._confirm`, and the read
+    again of `document_heads`), so for an entry that stores its row the request counts the
+    statements a call at addresses that hold nothing counts, and fills, notes and logs
+    alike. A call whose scope may hide a head and that holds a draft over no head it is
+    served is refused while an unfinished erasure holds a document write of the target back
+    (`_refuse_draft_held`), as a single write's draft is. An entry over such a head that
+    the target's holds keep, read again under the claims whatever the entries are over when
+    the scope may hide a head (`_Bulk.hides_heads`, `_holds_under_claim`), is refused 422
+    `row_key_held` and stores nothing (`_unserved_held`); one whose head's removal is
+    refused stores nothing and answers as a single write does (`_head_stayed`); the other
+    entries go on. No head here is a kept version: the batch reads the target alone, and a
+    kept version is stored apart.
 
     A source worker's batch (`b.source`) writes none of `writing` after the first entry
     the review refuses here. The entries of a commit whose rows are in answer `published`

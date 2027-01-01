@@ -60,6 +60,7 @@ from server.memory.domain import labels
 from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
+from server.memory.domain.search_types import TraceHit
 from server.memory.domain.trust import subject_of
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -509,29 +510,30 @@ def _merge_recalled(existing: Any, incoming: Any, cap: int = 500) -> list[str]:
 async def _recalled(
     ch: Any, org: str, ns: str, run: RunLedgerRow, *, also: Collection[str] | None = None
 ) -> tuple[list[str] | None, set[str]]:
-    """The keys memory.search returned under `run` that the caller is served
-    (`_served_recalled`), at most `DERIVED_LIMIT`, None when the trace log is off (absence
+    """The keys memory.search returned under `run` of which the caller is served a hit
+    (`_served_hits`), at most `DERIVED_LIMIT`, None when the trace log is off (absence
     of telemetry is not zero recalls); and those of `also`, the recalled keys the run's row
-    stores (run.get's), served, judged with the first page of the trace's keys, or alone
-    when the log is off, empty or not, as an empty list and one of hidden keys must cost
-    the same. With no `also` (run.complete's) and the log off, nothing is judged. The log
-    is read a page at a time in key order, each page judged before the cut
-    (`key_holders.run_keys_served`), so a key left out takes no place in it, and from
-    `_TRACE_CLOCK_MARGIN` before the run's start: a search labelled with the run's id
-    earlier than that, before its `run.begin`, is not counted."""
+    stores (run.get's), served, each judged as a hit that names no row, with the first page
+    of the trace's hits, or alone when the log is off, empty or not, as an empty list and
+    one of hidden keys must cost the same. With no `also` (run.complete's) and the log
+    off, nothing is judged. The log is read a page at a time in key order, each page
+    judged before the cut (`key_holders.run_keys_served`), so a key left out takes no place
+    in it, and from `_TRACE_CLOCK_MARGIN` before the run's start: a search labelled with
+    the run's id earlier than that, before its `run.begin`, is not counted."""
     if not settings.search_trace_log_enabled:
         return None, set() if also is None else await _served_recalled(org, ns, also)
     started = run.get("started_at")
-    return await key_holders.run_keys_served(
+    served = await key_holders.run_keys_served(
         org,
         ns,
         str(run["run_id"]),
         runs_store.DERIVED_LIMIT,
         since=to_naive_utc(started) - _TRACE_CLOCK_MARGIN if started else None,
-        judge=partial(_served_recalled, org, ns),
+        judge=partial(_served_hits, org, ns),
         also=also or (),
         ch=ch,
     )
+    return served.keys, served.also
 
 
 def _recalled_count(recalled: list[str] | None) -> int:
@@ -541,17 +543,26 @@ def _recalled_count(recalled: list[str] | None) -> int:
 
 
 async def _served_recalled(org: str, namespace: str, keys: Collection[str]) -> set[str]:
-    """Of recalled `keys`, stripped, those the caller is served: a key whose rows, chunks,
-    digests or summaries the caller's label scope reads now (`key_holders.keys_read`), and
-    a per-item decision's key (`decision_schema.is_item_key`) only while the namespace
-    holds a live row at it the caller reads as well (its `live_only`), since such a
-    decision is in the namespace's mirror, served only to the people its item's list
-    admits. A trace row lists every key its search served, whoever searched, a client's
-    list what its session was served, and a label may have lapsed since. One judgment of
-    every key; no key: the label scope and the wait for Postgres alone."""
-    asked = {k.strip() for k in keys if k.strip()}
-    items = [k for k in asked if is_item_key(k)]
-    return await key_holders.keys_read(org, namespace, asked, live_only=items)
+    """Of recalled `keys`, stripped, those the caller is served, each judged as a hit
+    that names no row (`_served_hits`): none to a caller whose labels may hide a row of the
+    namespace or its shadow, whichever rows are stored at the key; to any other caller, a
+    key while it reads every row stored there (`key_holders.trace_hits_read`)."""
+    asked = {TraceHit(k.strip()) for k in keys if k.strip()}
+    return {h.memory_key for h in await _served_hits(org, namespace, asked)}
+
+
+async def _served_hits(org: str, namespace: str, hits: Collection[TraceHit]) -> set[TraceHit]:
+    """Of recalled `hits`, those the caller is served: a hit whose row the caller's label
+    scope reads now, or, for one the trace names no row for, only to a caller whose labels
+    hide no row of the namespace (`key_holders.trace_hits_read`), and a per-item decision's
+    key (`decision_schema.is_item_key`) only while the namespace holds a live row at it the
+    caller reads as well (its `live_only`), since such a decision is in the namespace's
+    mirror, served only to the people its item's list admits. A trace row lists every key
+    its search served, whoever searched, a client's list what its session was served, and
+    a label may have lapsed since. One judgment of every hit; no hit: the label scope and
+    the wait for Postgres alone."""
+    items = [h.memory_key for h in hits if is_item_key(h.memory_key)]
+    return await key_holders.trace_hits_read(org, namespace, hits, live_only=items)
 
 
 def _run_in_scope(run: RunLedgerRow) -> bool:

@@ -36,6 +36,7 @@ import {
   ruleAlreadySays,
   seriesBody,
   seriesRuleToast,
+  withheldDeletedToast,
   type RemovalAsk,
   type WouldDelete,
 } from "../lib/knowledgeSources";
@@ -139,7 +140,7 @@ export function ExcludeDialog({
   const held = heldCopy(counted);
   const documentRuleId = existingRuleId(counted);
   const meetingId = counted?.previews[0]?.meeting_id ?? "";
-  const transcript = !!meetingId || (counted?.would_delete?.by_type.meeting_transcript ?? 0) > 0;
+  const transcript = !!meetingId || (counted?.would_delete?.by_type?.meeting_transcript ?? 0) > 0;
   const seriesRule: RuleInput = { kind: "meeting", value: { meeting_id: meetingId } };
   const confirmed = typed.trim() === source;
 
@@ -247,7 +248,14 @@ export function ExcludeDialog({
         if (!mounted.current) return;
         // What the confirm deleted at once, a held copy counted apart.
         const kept = (out.would_delete?.documents_on_hold ?? 0) > 0;
-        toast(kept ? heldDeletedToast(doc.title) : deletedForGoodToast(doc.title, source), "ok");
+        toast(
+          out.would_delete?.counts_withheld
+            ? withheldDeletedToast(doc.title, source)
+            : kept
+              ? heldDeletedToast(doc.title)
+              : deletedForGoodToast(doc.title, source),
+          "ok",
+        );
         finish({ kind: "deleted_for_good", rule_id: out.previews[0]?.rule_id ?? "" });
       },
       isPreviewStale,
@@ -349,7 +357,7 @@ export function ExcludeDialog({
       />
     );
     if (ready && !seriesRuleId) {
-      const deletes = (seriesWould?.documents ?? 0) > 0;
+      const deletes = !!seriesWould?.counts_withheld || (seriesWould?.documents ?? 0) > 0;
       action = (
         <Button
           type={deletes ? "danger" : "primary"}
