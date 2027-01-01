@@ -6,7 +6,6 @@ import ast
 import asyncio
 import re
 import time
-from collections.abc import Iterable
 from contextlib import aclosing
 from dataclasses import dataclass
 from symtable import SymbolTable, symtable
@@ -45,11 +44,27 @@ _MAX_SECONDS = 0.15  # not a setting: limit the share an excerpt takes of the se
 _RANK_SECONDS = 0.35  # not a setting: one optional read within the same request budget
 
 
-def _changes_export(nodes: Iterable[ast.AST], owner: str, method: str) -> bool:
+def _changes_export(
+    tree: ast.Module, owner: str, method: str, *, bindings: list[ast.AST] | None = None
+) -> bool:
+    # Class bodies execute on import. Decline direct access to a live
+    # namespace here, since even a later write through an alias can replace
+    # the function. A helper using its own locals never runs by definition.
+    scope = bindings.copy() if bindings is not None else py_member_reads._binding_nodes(tree)
+    for node in scope:
+        if isinstance(node, ast.ClassDef):
+            scope.extend(
+                py_member_reads._binding_nodes(ast.Module(body=node.body, type_ignores=[]))
+            )
+        if isinstance(node, ast.Name) and node.id in {"globals", "locals", "vars", "exec", "eval"}:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+            return True
     # A qualified write can replace the export through an alias. Decline
-    # either name without guessing the receiver.
+    # either name without guessing the receiver. For free functions a
+    # setter in an unrelated function need not change the module.
     names = {owner, method}
-    for node in nodes:
+    for node in scope if bindings is not None else ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)
             and isinstance(node.ctx, (ast.Store, ast.Del))
@@ -73,7 +88,7 @@ def _explicit_module(path: str, source: str, name: str, method: str) -> str | No
     if member != name or spec.startswith(".."):
         return None
     tree = ast.parse(source)
-    if _changes_export(ast.walk(tree), name, method):
+    if _changes_export(tree, name, method):
         return None
     # The binding table includes conditional imports. Require a direct one.
     direct = [
@@ -107,7 +122,7 @@ def _class_body(tree: ast.Module, module: SymbolTable, owner: str, method: str) 
         any(isinstance(n, ast.Return) for n in statements)
         or method not in definitions
         or scope.lookup(method).is_declared_global()
-        or _changes_export(ast.walk(tree), owner, method)
+        or _changes_export(tree, owner, method)
     ):
         return []
     return cls.body
@@ -131,16 +146,8 @@ def _definition(row: CodeUnit, text: str, name: str, method: str = "") -> bool:
     children = py_member_reads._child_scopes(module)
     if name not in py_member_reads._definitions(statements, module, children):
         return False
-    if not method:
-        # Class bodies execute on import. Unrelated functions can set arbitrary
-        # attributes on their arguments without changing the module.
-        for statement in statements:
-            if isinstance(statement, ast.ClassDef):
-                statements.extend(
-                    py_member_reads._binding_nodes(ast.Module(body=statement.body, type_ignores=[]))
-                )
-        if _changes_export(statements, name, method):
-            return False
+    if not method and _changes_export(tree, name, method, bindings=statements):
+        return False
     body = _class_body(tree, module, name, method) if method else tree.body
     return any(
         isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))

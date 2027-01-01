@@ -60,6 +60,10 @@ def test_follow_only_explicit_package_bindings() -> None:
         "from ._queue import message\nfrom .other import message\n",
         "from ._queue import message\nfrom .other import *\n",
         "from ._queue import message\ndel message\n",
+        "from ._queue import message\nglobals()['message'] = len\n",
+        "from ._queue import message\nvars().update(message=len)\n",
+        "from ._queue import message\ndel locals()['message']\n",
+        "from ._queue import message\nmodule.__dict__['message'] = len\n",
         "def load():\n    from ._queue import message\n",
         "from ._queue import (\n    message,\n",
     ],
@@ -115,6 +119,11 @@ def test_the_imported_function_and_its_extent_use_one_syntax_tree() -> None:
         "import sys\nsetattr(sys.modules[__name__], 'message', replacement)",
         "import sys\ndel sys.modules[__name__].message",
         "class Hooks:\n    module.message = replacement",
+        "globals()['message'] = len",
+        "del globals()['message']",
+        "vars(module)[name] = replacement",
+        "module.__dict__.pop('message')",
+        "exec(source)",
         "def reset(x=(message := None)): pass",
         "match value:\n    case {'message': message}: pass",
         "def unfinished(",
@@ -498,6 +507,7 @@ async def test_require_a_live_import_and_definition_in_scope(
         "deleted_export",
         "skipped_initializer",
         "module_write",
+        "namespace_write",
         "bad_hash",
         "package_conflict",
         "reassigned",
@@ -518,6 +528,9 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     sources, files = _modules(case)
+    if case == "namespace_write":
+        sources[PUBLIC] += b"globals()['message'] = len\n"
+        files[PUBLIC].update(blob_sha=blob_sha(sources[PUBLIC]), loc=2)
     if case == "module_write":
         sources[MODULE] += b"import sys\nsys.modules[__name__].message = replacement\n"
         files[MODULE].update(blob_sha=blob_sha(sources[MODULE]), loc=6)
@@ -632,6 +645,7 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
         "deleted_export",
         "skipped_initializer",
         "module_write",
+        "namespace_write",
         "during_read",
     ):
         index.file_rows_for_paths.assert_not_awaited()
