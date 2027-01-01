@@ -38738,6 +38738,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       versions and judgement of a decision stored in the shadow only to a read with
       `apart`, as the erasure reads. The mixed-version gate does not check this rule.
 
+1441. **A search at a past time counts a key a hidden version leaves out as the caller's
+      readable head today answers** (no migration, no setting, no stored form, no wire
+      field). Under a label scope that can leave a version out, N's as-of set, in the
+      statement for a caller who reads no shadow of the namespace and in the one that
+      judges each name apart (`past_time_search._by_name`), still ranks a key it leaves
+      out for a hidden version, a deciding, `high` or anonymized one or a consolidation at
+      or before the record time, where the versions the caller may read pass the set's
+      tests alone and a readable head today is a live head above every version of its name
+      the caller may read, or one the retention window removes: the head check counts it
+      `pending` or `retention_window`, where N-1 leaves the key out and counts no gap for
+      it. The coverage gaps, the hits' `rank_score`, `candidates_total` and the statements
+      a request counts can then differ between builds. A search has no cursor, so each
+      request answers whole on the build that serves it. For such a caller N's as-of set
+      also reads the scope's heads today from `loom.memory FINAL`, with more rows, bytes,
+      memory and time (measured in the change), and binds `now_s`, `w_ns` and `w_fallback`
+      outside the Postgres authority; for a caller with nothing to leave out it is N-1's
+      statement. A rollback needs no step.
+      `tests/unit/test_past_time_search_hidden_versions.py` and
+      `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

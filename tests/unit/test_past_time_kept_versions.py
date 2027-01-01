@@ -398,7 +398,14 @@ def _search_set() -> past_time_search.SearchSet:
 
 async def _as_of(ch: _Local, label: LabelScope) -> list[tuple[Any, ...]]:
     as_of = past_time_search.as_of_set(
-        _search_set(), V4 + 1, world=None, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
+        _search_set(),
+        V4 + 1,
+        world=None,
+        scope=WHOLE_NAMESPACE,
+        label=label,
+        since_s=0,
+        margin_s=0,
+        today=past_time_search.HeadsToday(0, None),
     )
     rows = await ch.query_all(as_of.sql, as_of.params)
     return [

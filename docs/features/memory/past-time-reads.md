@@ -615,7 +615,10 @@ The search reads the version history of the addressed namespace and nothing else
    version. About a world time, a key whose newest version starts after that time is
    searched when the caller may read a live version of it, and when the version that
    decides is hidden the guards turn the key down, as they do in a namespace without that
-   version.
+   version. A key left out for a hidden version is still searched when the caller's newest
+   version of it today under a name is one that name's history lacks or one the retention
+   window removes: the guards count it in `pending` or `retention_window`, as a read of
+   that key answers and as a namespace without the hidden version counts it.
 2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
    whose text is unchanged since, by distance to the query: a vector is kept only for a
    key's current text, so a key edited since has none for its old text. The words leg
@@ -823,14 +826,16 @@ before the time asked: ClickHouse builds the set of an `IN` once for each statem
 the legs, which run at once, do not share it. For a caller whose labels read label
 columns, the set also reads those columns of every version, and about a world time their
 start columns, to pick each key's newest version from the versions the caller may read and
-to test whether one of them decides. On clickhouse-local with eight threads, over 500,000
-keys with four versions each, one key in ten under a removal the caller lacks and one in
-twenty with four versions in the shadow too, for a caller who reads no shadow it read
-303 MB, held 319 MB and took 215 ms about the record alone, where a caller with nothing to
-leave out read 281 MB, held 291 MB and took 191 ms; about a world time it read 303 MB,
-held 349 MB and took 210 ms, against 262 MB, 289 MB and 166 ms. For a caller who reads the
-shadow, whose statement reads the version rows twice, it read 389 MB, held 1,076 MB and
-took 1,020 ms about the record alone, and read 389 MB, held 1,112 MB and took 1,019 ms
+to test whether one of them decides, and it reads the scope's heads today, one row a key
+and name, to find the keys the head check answers for. On clickhouse-local with eight
+threads, over 500,000 keys with four versions each, one key in ten under a removal the
+caller lacks and one in twenty with four versions in the shadow too, for a caller who
+reads no shadow it read 2,500,096 rows and 329 MB, held 405 MB and took 231 ms about the
+record alone, where a caller with nothing to leave out read 2,000,000 rows and 281 MB,
+held 283 MB and took 145 ms; about a world time it read 329 MB, held 407 MB and took
+231 ms, against 262 MB, 281 MB and 121 ms. For a caller who reads the shadow, whose
+statement reads the version rows twice, it read 4,725,000 rows and 417 MB, held 1,445 MB
+and took 1,008 ms about the record alone, and read 417 MB, held 1,479 MB and took 1,017 ms
 about a world time. The statement that reads the rows the history holds no version of runs
 after the hits are judged and reads the rows and the version rows of the request's scope
 once: 1,650,896 rows, 48.7 MB and 40.1 MB of memory in 456 ms on a scope of 150,000 keys

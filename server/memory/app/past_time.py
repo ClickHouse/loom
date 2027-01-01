@@ -786,16 +786,22 @@ def _window(registration: Registration | None, now: datetime) -> Window | None:
     else none; none under the Postgres authority, where no memory window is applied.
     `registration` is the namespace's directory row, which the statement that reads the
     bounds and the heads carries."""
-    if pg.enabled():
+    fallback = window_fallback()
+    if fallback is None:
         return None
-    days = (registration.retention_days if registration else 0) or int(
-        settings.retention_memory_days
-    )
+    days = (registration.retention_days if registration else 0) or fallback
     if days <= 0:
         return None
     # A namespace with no directory row has no registration time: it is taken as older
     # than the window, so the answer says keys may have left.
     return Window(days, registration is None or _passed(registration.created_at, days, now))
+
+
+def window_fallback() -> int | None:
+    """The days of the retention window in force where neither the namespace nor its org
+    sets one (`_window`): `retention_memory_days`, 0 for none, as a value at or below 0
+    is; None under the Postgres authority, where no memory window applies."""
+    return None if pg.enabled() else max(0, int(settings.retention_memory_days))
 
 
 async def window_days(org: str, namespace: str) -> int | None:

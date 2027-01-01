@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import math
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -90,10 +91,11 @@ from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.trust import attests
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
-from server.memory.store.past_time_search import Candidate, SearchSet
+from server.memory.store.past_time_search import Candidate, HeadsToday, SearchSet
 from server.memory.store.pg_memory import MEMORY_ROW
 from server.memory.store.rows import MemoryRow, version_time
 from server.observability import degradations
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -274,6 +276,7 @@ async def _legs(
         label=label,
         since_s=started_s,
         margin_s=LEDGER_CLOCK_MARGIN_S,
+        today=_heads_today(),
     )
 
     async def by_vector() -> list[Candidate]:
@@ -300,6 +303,19 @@ async def _legs(
         # A refused vector leg stops the words leg too, so nothing reads on after the 429.
         vectors, words = await gather_or_cancel(by_vector(), by_words())
     return vectors, words
+
+
+def _heads_today() -> HeadsToday:
+    """What the as-of set judges the readable heads today by: the deployment's window
+    days, and the second it tests the window at. The guards judge at their own instant,
+    after the legs (`past_time.read_ranked`), and a head only falls due as time passes, so
+    the set tests at this second plus the caller-shaped read deadline
+    (`ch_caller_shaped_max_execution_s`), past which ClickHouse stops a leg that reads the
+    set. It keeps every key the guards count `retention_window` when they read within that
+    time, and may keep one whose head falls due after their read, which the label check
+    drops."""
+    deadline_s = math.ceil(settings.ch_caller_shaped_max_execution_s)
+    return HeadsToday(int(time.time()) + deadline_s, past_time.window_fallback())
 
 
 def _iso(at: Any) -> str:

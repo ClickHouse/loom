@@ -3186,13 +3186,30 @@ The other labelled tables follow the same placement:
   the key out when it is at or before the bound, hidden or not, as the list's gap
   statement judges it, where the guards judge the 256 newest versions
   (`app.past_time._by_meaning`), or when the condition admits it; a hidden one after the
-  bound changes nothing. A key the set leaves out for a hidden deciding version, whose
-  readable head today the history lacks or the retention window removes, counts in no gap
-  of the search, where a namespace without the hidden version ranks the key by its
-  readable version and counts it when it ranks: a search counts a key the head check
-  answers for only among its candidates, so that count still depends on the hidden
-  version. Under a scope that reads label columns the set reads them on every version of
-  the scope, and with `as_of` their start columns too, so the rows and bytes it reads grow
+  bound changes nothing. A key the set leaves out for a hidden version (one that decides,
+  one that is `high` or that an expiry anonymized, or a hidden consolidation at or before
+  the bound) is still ranked when the versions the condition admits pass the set's tests
+  alone and the head check answers for the key before the label check: one of its readable
+  heads today is not a delete and lies above every version of its name the condition
+  admits, or the retention window removes one. It tests the window at the second it is
+  built plus the caller-shaped read deadline (`ch_caller_shaped_max_execution_s`): a head
+  only falls due as time passes, and the guards judge at their own instant after the legs.
+  The set reads those heads from `loom.memory FINAL` and joins them to the keys after the
+  grouping, with the label condition in their aggregates alone. For a request that reads a
+  shadow, the statement that judges each name apart (`past_time_search._by_name`) judges
+  each name's readable head today against that name's versions, and the key carries the
+  head those tests pick over the versions the condition admits. The guards then count it
+  `pending` or `retention_window`, as a read by key answers it and as a namespace without
+  the hidden version ranks and counts it, so the gap counts, the candidates and the
+  statements are that namespace's. The set judges every readable head today against the
+  versions it reads, and the window at that later second, so it can rank a key whose head
+  the head check then passes, which the label check drops; and under a user erasure the
+  fence drops such a key for a hidden version a consolidation wrote, as it does on a list.
+  A key the tests over every version keep through its other name is ranked by that name's
+  head, as before, where a namespace without the hidden version may rank it by the hidden
+  version's name, so its place among the candidates can differ though the guards count it
+  alike. Under a scope that reads label columns the set reads them on every version of the
+  scope, and with `as_of` their start columns too, so the rows and bytes it reads grow
   with hidden versions, and the request holds its store figures back by its scope
   (`request_work.withhold_store_parts_under`). Where the namespace's history starts, which
   a read at a past time reports as `before_retained_history` and `retained_from`, is read
