@@ -1739,11 +1739,11 @@ async def test_each_service_is_read_and_must_be_the_runs_writer_or_search() -> N
     # Another service of the org, which a drop would delete while the run's runs on.
     assert await refusal("svc-prod", "svc-s") == (
         f"service svc-prod is not --writer {writer}'s: --service names the insert service "
-        "first, then the search service"
+        "(--writer's) first, then the search service (--search's)"
     )
     assert await refusal("svc-w", "svc-prod") == (
         f"service svc-prod is not --search {search}'s: --service names the insert service "
-        "first, then the search service"
+        "(--writer's) first, then the search service (--search's)"
     )
     # The search service first, which the delete order would take for the insert service.
     assert (await refusal("svc-s", "svc-w") or "").startswith("service svc-s is not --writer")
@@ -1781,8 +1781,8 @@ async def test_a_service_read_with_no_endpoints_or_an_unreadable_body_is_refused
         return await hosted.service_refusal("org-1", [service], writer, writer, transport) or ""
 
     assert await refusal("svc-bare") == (
-        f"service svc-bare is not --writer {writer}'s: --service names the insert service "
-        "first, then the search service"
+        f"service svc-bare is not --writer {writer}'s: --service names the one service "
+        "--writer and --search share"
     )
     assert (await refusal("svc-html")).startswith(
         "the Cloud API did not read service svc-html: JSONDecodeError"

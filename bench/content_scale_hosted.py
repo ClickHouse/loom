@@ -3346,11 +3346,11 @@ async def service_refusal(
     used = [("--writer", writer)]
     if _label(search) != _label(writer):
         used.append(("--search", search))
+    if len(used) == 1:
+        named = "the one service --writer and --search share"
+    else:
+        named = "the insert service (--writer's) first, then the search service (--search's)"
     if len(services) != len(used):
-        if len(used) == 1:
-            named = "the one service --writer and --search share"
-        else:
-            named = "the insert service (--writer's) first, then the search service (--search's)"
         return f"--service names each service the run uses, {len(used)} here: {named}"
     async with _cloud_api(org, transport) as http:
         for service, (flag, endpoint) in zip(services, used, strict=True):
@@ -3364,10 +3364,7 @@ async def service_refusal(
             except (httpx.HTTPError, KeyError, ValueError) as e:
                 return f"the Cloud API did not read service {service}: {type(e).__name__}: {e}"
             if _label(endpoint) not in hosts:
-                return (
-                    f"service {service} is not {flag} {endpoint}'s: --service names the "
-                    "insert service first, then the search service"
-                )
+                return f"service {service} is not {flag} {endpoint}'s: --service names {named}"
     return None
 
 
