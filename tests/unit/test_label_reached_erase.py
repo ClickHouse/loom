@@ -2556,8 +2556,8 @@ async def test_the_census_counts_by_the_plan_and_nothing_without_one(
     census: dict[str, Any],
 ) -> None:
     """A scoped plan's census counts the sets it admits and skips a namespace it admits
-    nothing of; a request row with no plan, as an older build registered, counts
-    nothing and reads nothing."""
+    nothing of, reading none of its drafts; a request row with no plan, as an older
+    build registered, counts nothing and reads nothing."""
     census["rows"] = {"c~derived": {"loom.memory": 1}}
     counts = await _residue({"c~derived": [7], "d": []})
     assert counts == {
@@ -2565,8 +2565,10 @@ async def test_the_census_counts_by_the_plan_and_nothing_without_one(
         f"{label_reach.REACHED_RESIDUE}loom.documents": 2,
     }
     assert census["counted"] == [("c~derived", [7])]
+    assert census["drafts_read"] == []
     census["counted"].clear()
     assert await _residue(None) == {} and census["counted"] == []
+    assert census["drafts_read"] == []
 
 
 async def test_the_census_counts_the_turns_a_shadows_reached_rows_still_name(
@@ -2574,7 +2576,9 @@ async def test_the_census_counts_the_turns_a_shadows_reached_rows_still_name(
 ) -> None:
     """A turn a capture stored apart beside a reached row stored after the step read is
     counted as the step would take it, beside the rows of its table; a target holds no
-    such turn and is not read for one."""
+    such turn and is not read for one. The target's drafts are read under the sets the
+    plan admits there, as the step reads them, so the census counts no draft the step
+    leaves outside the plan."""
     census["rows"] = {"c~derived": {"loom.memory": 1}}
     census["turns"] = {
         "e1": steps_labels.NamedTurn({("s1", "p1")}, set()),
@@ -2584,6 +2588,7 @@ async def test_the_census_counts_the_turns_a_shadows_reached_rows_still_name(
     prefix = label_reach.REACHED_RESIDUE
     assert (counts[f"{prefix}loom.memory"], counts[f"{prefix}loom.memory_evidence"]) == (1, 2)
     assert census["turns_read"] == [("c~derived", [7], None)]
+    assert census["drafts_read"] == [("d", [0])]
     # The reached chunks are counted with their table, not again with the turns.
     assert census["reached"] == [steps_labels.reached_where("c~derived", (7, 8), (), [7])]
 

@@ -1274,7 +1274,9 @@ namespace and for a user who wrote, decided or authorized it (`document_drafts.d
 predicate `DRAFT_PERSON`), and for a label namespace each draft in another namespace with
 a version that carries its removal, at an address a hold covers once the hold is released
 ([labels](labels.md#erasure)); `loom erasure-re-verify` deletes the versions written
-before a completed erasure's census. A user erasure's `document_people.scrub` rewrites the
+before a completed erasure's census, and with `--completed-since` a reached draft left
+beside a completed label erasure ([labels](labels.md#erasure)). A user erasure's
+`document_people.scrub` rewrites the
 documents other people wrote that name the user as `published_by`, `protected_by` or
 `hidden_visible_by` (`PERSON_COLUMNS`, predicate `DOCUMENT_PERSON`): `<erased>` stands
 in for the person on every version, in the Postgres authority's heads and owed rows
