@@ -90,6 +90,22 @@ def _direct_sequence(key: str, nodes: list[ast.AST]) -> bool:
     return False
 
 
+def _next_statement(target: ast.expr, parents: dict[ast.AST, ast.AST]) -> ast.stmt | None:
+    # Follow only adjacent statements. The final write in an if arm or
+    # loop can feed the statement after it, never one in the other arm.
+    statement = parents[target]
+    while isinstance(block := parents.get(statement), ast.FunctionDef | ast.If | ast.For):
+        if not isinstance(statement, ast.stmt) or statement not in block.body:
+            return None
+        pos = block.body.index(statement) + 1
+        if pos < len(block.body):
+            return block.body[pos]
+        if isinstance(block, ast.For) and block.orelse:
+            return None
+        statement = block
+    return None
+
+
 def _consumes(target: ast.expr, key: str, expr: ast.expr, nodes: list[ast.AST]) -> bool:
     """An assignment to one field cannot explain a read of a different field."""
     if expr.lineno <= target.lineno:
@@ -116,11 +132,14 @@ def _consumes(target: ast.expr, key: str, expr: ast.expr, nodes: list[ast.AST]) 
     # Passing the container to another call or storing a reference to it
     # can invalidate the write without a second assignment to this name.
     uses = {n.value for n in nodes if isinstance(n, ast.Subscript | ast.Attribute)}
+    uses.update(n.test for n in nodes if isinstance(n, ast.If))
     for n in nodes:
         if (
             isinstance(n, ast.Name)
             and n.id == key
-            and target.lineno < n.lineno <= expr.lineno
+            and isinstance(n.ctx, ast.Load)
+            and n.lineno != target.lineno
+            and n.lineno <= (expr.end_lineno or expr.lineno)
             and n not in uses
             and n is not expr
             and not (isinstance(expr, ast.Call) and n in expr.args)
@@ -206,7 +225,8 @@ def _result(fn: ast.FunctionDef) -> ast.Attribute | None:
             else:
                 assignments.append((target, node.value))
     # One intermediate value may be read through an expression or a container.
-    results = tuple(produced)
+    parents = {child: n for n in nodes for child in ast.iter_child_nodes(n)}
+    results = {parents[expr]: expr for expr in produced}
     for target, value in assignments:
         key = target.value if isinstance(target, ast.Subscript) else target
         if (
@@ -216,7 +236,9 @@ def _result(fn: ast.FunctionDef) -> ast.Attribute | None:
             and isinstance(key, ast.Name)
             and key.id != "self"
             and bindings[key.id] == 1
-            and any(_consumes(target, key.id, result, nodes) for result in results)
+            and (next_stmt := _next_statement(target, parents)) is not None
+            and (result := results.get(next_stmt)) is not None
+            and _consumes(target, key.id, result, nodes)
         ):
             produced.add(value)
     methods = [

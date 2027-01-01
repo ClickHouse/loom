@@ -153,6 +153,16 @@ async def test_unrelated_or_ambiguous_queries_skip_graph_reads(query: str) -> No
         "        public['id'] = 'redacted'\n        self.key = row['id']",
         "row = {}\n        row['id'] = self.encode(value)\n"
         "        rewrite(row)\n        self.key = row['id']",
+        "row = {}\n        public = row\n        row['id'] = self.encode(value)\n"
+        "        public['id'] = 'redacted'\n        self.key = row['id']",
+        "row = {}\n        public = row\n        row['id'] = self.encode(value)\n"
+        "        self.key = row['id']",
+        "row = {'id': 'public'}\n        if value < 0:\n            row['id'] = self.encode(value)\n"
+        "        else:\n            self.key = row['id']",
+        "row = {'id': 'public'}\n        if value < 0:\n            row['id'] = self.encode(value)\n"
+        "            return\n        self.key = row['id']",
+        "if value < 0:\n            row = self.encode(value)\n"
+        "            return\n        self.key = row",
         "value[0] = self.encode(value)\n        self.key = len(value)",
         "i = 0\n        value[i] = self.encode(value)\n        i += 1\n        return value[i]",
         "i = 0\n        value[i] = self.encode(value)\n        i = 1\n        self.key = value[i]",
