@@ -47,8 +47,16 @@ def test_a_group_name_the_wire_refuses(name: str) -> None:
 def test_the_member_list_is_bounded_on_the_wire() -> None:
     with pytest.raises(ValidationError):
         CodeRepoGroupSetInput(repo_group="g", members=["x"])
+    assert (
+        len(CodeRepoGroupSetInput(repo_group="g", members=[f"m{i}" for i in range(40)]).members)
+        == 40
+    )
+    assert (
+        len(CodeRepoGroupSetInput(repo_group="g", members=[f"m{i}" for i in range(64)]).members)
+        == 64
+    )
     with pytest.raises(ValidationError):
-        CodeRepoGroupSetInput(repo_group="g", members=[f"m{i}" for i in range(17)])
+        CodeRepoGroupSetInput(repo_group="g", members=[f"m{i}" for i in range(65)])
     with pytest.raises(ValidationError):
         CodeRepoGroupSetInput(repo_group="g", members=["x", "y"], description="d" * 281)
     with pytest.raises(ValidationError):

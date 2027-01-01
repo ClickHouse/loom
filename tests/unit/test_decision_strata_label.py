@@ -1719,7 +1719,7 @@ async def test_a_sampled_decisions_review_reads_from_its_standing_records(
             frozenset(),
         )
 
-    monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(decision_sample, "own_heads_by_ids", heads_by_ids)
     monkeypatch.setattr(decision_sample.decision_reviews, "records_of", records_of)
     refs = [(stored[m], m) for m in ids]
     out = await decision_sample.reviews(ORG, refs)

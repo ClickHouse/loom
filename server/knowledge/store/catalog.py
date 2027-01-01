@@ -1381,10 +1381,11 @@ async def read_index(
 ) -> tuple[dict[tuple[str, str], IndexEntry], bool]:
     """{(card_type, card_key): its newest row} of the namespace's index, tombstones
     included, at most INDEX_READ_MAX rows, and whether it holds the namespace's marker
-    row, which the map leaves out: no reader takes the marker as a card."""
+    row, which the map leaves out: no reader takes the marker as a card. A card's width
+    is read from the size subcolumn, not the vector."""
     rows = await (ch or _default_client()).query_all(
         "SELECT card_type, card_key, name, source_id, item_key, line_sha256, model,"
-        f" length(embedding) AS dim, removed, written_at FROM {TABLE_INDEX} FINAL"
+        f" embedding.size0 AS dim, removed, written_at FROM {TABLE_INDEX} FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String} LIMIT {n:UInt32}",
         params={"org": org, "ns": namespace, "n": INDEX_READ_MAX},
     )

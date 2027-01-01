@@ -101,6 +101,20 @@ def run(
     )
 
 
+# A capital Python's `str.lower` keeps and the binary's `lowerUTF8` lowers, and what it
+# lowers it to.
+NEWER_CAPITAL, NEWER_CAPITAL_LOWERED = "\ua7dc", "\u019b"
+
+
+def assert_folds_apart() -> None:
+    """Fails once Python lowers `NEWER_CAPITAL` or `lowerUTF8` no longer lowers it to
+    `NEWER_CAPITAL_LOWERED`: a test that relies on the two folds differing on it would then
+    pass with either fold, and the pair has to name a capital the two still fold apart."""
+    assert NEWER_CAPITAL.lower() == NEWER_CAPITAL, NEWER_CAPITAL.lower()
+    low = run([], "SELECT lowerUTF8({c:String}) AS low", {"c": NEWER_CAPITAL})
+    assert low == [{"low": NEWER_CAPITAL_LOWERED}], low
+
+
 class KeptClient:
     """The `query` and `command` of a clickhouse-connect client, over clickhouse-local kept
     under `path`, in the database `loom`, which the tools' client connects to."""
@@ -216,9 +230,9 @@ def _output(
 
 def bytes_read(setup: list[str], sql: str, params: dict[str, Any] | None = None) -> int:
     """The bytes ClickHouse read to answer `sql` after the `setup` statements, subqueries
-    and lazily read columns included."""
-    lines = _output(setup, sql, params, path=None, fmt="JSONEachRowWithProgress")
-    return int([line for line in lines if "progress" in line][-1]["progress"]["read_bytes"])
+    and lazily read columns included; 0 when it reports no progress, as for a statement
+    over empty tables."""
+    return summarized(setup, sql, params)[1]["read_bytes"]
 
 
 def rows_read(
@@ -232,12 +246,28 @@ def rows_read(
     """The rows `sql` returns in the database kept under `path`, after the `setup`
     statements and under `settings`, and the rows ClickHouse read to answer it, those it
     read again for lazily read columns included."""
+    rows, summary = summarized(setup, sql, params, path=path, settings=settings)
+    return rows, summary["read_rows"]
+
+
+def summarized(
+    setup: Sequence[str],
+    sql: str,
+    params: dict[str, Any] | None = None,
+    *,
+    path: Path | None = None,
+    settings: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """The rows `sql` returns after the `setup` statements, in a fresh database or the one
+    kept under `path` and under `settings`, and the `read_rows` and `read_bytes`
+    ClickHouse reports for it, as a server's response summary carries them."""
     lines = _output(
         list(setup), sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings
     )
     progress = [line["progress"] for line in lines if "progress" in line]
-    read = int(progress[-1]["read_rows"]) if progress else 0
-    return [line["row"] for line in lines if "row" in line], read
+    last = progress[-1] if progress else {}
+    summary = {name: int(last.get(name, 0)) for name in ("read_rows", "read_bytes")}
+    return [line["row"] for line in lines if "row" in line], summary
 
 
 # The bytes of each chunk `KeptCH.raw_stream` hands over: a prime, so a row of any
@@ -269,13 +299,23 @@ SHARED = (ddl("shared"), ddl("shared_versions"), view("shared_versions_mv"))
 class LocalCH:
     """A ClickHouse client over clickhouse-local that runs the `setup` statements before
     each read, so a test's rows are the whole database, with the server configuration file
-    `config`, if given."""
+    `config`, if given. A read takes the tables of its `external_data` as a query reads
+    them."""
 
     def __init__(self, *setup: str, config: Path | None = None) -> None:
         self.setup, self.config = list(setup), config
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        return run(self.setup, sql, params, config=self.config)
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        external_data: Any = None,
+        **_: Any,
+    ) -> Any:
+        with TemporaryDirectory(prefix="loom-external-") as files:
+            tables = _external_tables(external_data, Path(files))
+            return run([*self.setup, *tables], sql, params, config=self.config)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
         rows = run(self.setup, sql, params, config=self.config)
@@ -352,10 +392,11 @@ class KeptCH:
     the fixture did not create raises. A read runs under the `settings` it is sent, an
     insert's and a mutation's are ignored, and a row is
     inlined between `$$` quotes, so a value holding `$$` cannot be inserted.
-    Explicit asynchronous mutations finish before their local process closes."""
+    Explicit asynchronous mutations finish before their local process closes. A read
+    runs with the server configuration file `config`, if given."""
 
-    def __init__(self, path: Path, *setup: str) -> None:
-        self.path = path
+    def __init__(self, path: Path, *setup: str, config: Path | None = None) -> None:
+        self.path, self.config = path, config
         self.tables: set[str] = set()
         self.create(*setup)
 
@@ -428,6 +469,7 @@ class KeptCH:
             path=self.path,
             fmt="JSONCompactEachRowWithNamesAndTypes",
             settings=settings,
+            config=self.config,
         )
         names, types, *rows = lines
         # A DateTime column as the driver answers it: a datetime, not JSON text, also

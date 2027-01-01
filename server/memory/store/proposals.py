@@ -28,6 +28,7 @@ from server.memory.domain.capture_review import (
     NOT_DECIDED_REASONS,
     VISIBLE_PROPOSAL_SQL,
 )
+from server.memory.domain.decision_filters import names_people, not_high_sql
 
 
 async def _pending(
@@ -48,9 +49,11 @@ async def _pending(
     only captures (session memories waiting for review): '' every capture, an actor the
     captures that actor wrote; None (the default) every proposal. `visible_to` hides the
     captures another actor wrote, which wait for their own writer's review: None (the
-    default) hides none. The status is no part of the sort key, so each read that takes
-    the WHERE scans the namespace by its names: the request's store figures are held back
-    by its scope (`request_work.withhold_store_parts_under`) before it is built."""
+    default) hides none. `tags` that name a people tag keep no `high` proposal: the
+    listing serves it without its people tags. The status is no part of the sort key, so
+    each read that takes the WHERE scans the namespace by its names: the request's store
+    figures are held back by its scope (`request_work.withhold_store_parts_under`) before
+    it is built."""
     params: dict[str, Any] = {"org": org}
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
@@ -66,6 +69,8 @@ async def _pending(
     if tags:
         where.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = list(tags)
+        if names_people(tags):
+            where.append(not_high_sql())
     if keys:
         where.append("memory_key IN {keys:Array(String)}")
         params["keys"] = list(keys)
@@ -193,7 +198,12 @@ async def capture_queue(
     """The oldest-written `limit` captures `actor` keeps waiting in the namespace, oldest
     first, and how many it keeps waiting in all: each with its key, stored hash and `at`
     (`updated_at` in epoch seconds). The window count runs before the LIMIT, so the total
-    counts every one. Under FINAL: the expiry rule decides on each row's newest version."""
+    counts every one. Under FINAL: the expiry rule decides on each row's newest version.
+    The writer is no prefix of the sort key past the namespace, so the read scans the
+    namespace by its name, whose granule at the edge of its rows can hold its derived
+    shadow's: it holds the request's store figures back where the org may hold a labelled
+    row (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     rows = await ch.query_all(
         f"""
         SELECT memory_key, content_sha256, toUnixTimestamp(updated_at) AS at,
@@ -315,10 +325,11 @@ async def text_floors(
     are bound a slice at a time, each in one slice, which answers its whole history;
     none, no statement."""
     params: dict[str, Any] = {"org": org, "idents": identities}
-    # By name alone (`/*key*/`), at the names the listing located its rows by on
-    # `loom.memory`: the shadow of the caller's own kept rows among them.
+    # By name alone (`/*key*/`), at the names the listing located its rows by: the shadow
+    # of the caller's own kept rows among them. A history read names no shadow a
+    # publication request alone is read in (`label_scope.REQUESTED_TABLES`).
     sql = await label_scope.filled(
-        _TEXT_FLOORS_SQL, params, org=org, targets=[namespace], table="loom.memory"
+        _TEXT_FLOORS_SQL, params, org=org, targets=[namespace], table="loom.memory_versions"
     )
     rows = await query_all_sliced(ch, sql, params, "idents")
     return [(str(r["memory_key"]), int(r["floor"])) for r in rows]

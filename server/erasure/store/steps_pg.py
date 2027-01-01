@@ -2193,7 +2193,7 @@ async def _label_set_names(
 ) -> list[str]:
     """The names a user's label sets are matched by, read on `conn`: the user id and the
     user's spellings (`_person_spellings`), widened by the persons the org's label sets
-    name beyond ASCII, so a person entry matches as ClickHouse-only's lowerUTF8 matches it
+    name beyond ASCII, so a person entry matches as `str.lower()` lowers it
     (`pg_spellings`)."""
     persons = [str(r["v"]) for r in await conn.fetch(_LABEL_SET_WIDE, org)]
     return pg_spellings.widened(_person_spellings(user_id, spellings), persons)
@@ -5516,6 +5516,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "whether an org's data may go to a model, its lock, who set them and the admin's "
         "note, no memory content; copied once from the ClickHouse table at the first boot."
     ),
+    "loom.org_embedding_endpoints": (
+        "an org's embedding route: its endpoint URL, sealed key, verified models, host "
+        "admission and last error in Loom's own words, no memory content."
+    ),
     "loom.namespace_types": (
         "a namespace's memory types: each type's retention, dedup threshold, hot quota and "
         "conflict policy, no memory content; copied once from the ClickHouse table at the "
@@ -5646,9 +5650,9 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "metered totals, and for a dedicated shard its one org's name; no content."
     ),
     "loom.content_warehouses": (
-        "a content warehouse's writer and search service endpoints, its search "
-        "service's replica bounds and the ClickHouse Cloud service that backs it up; no "
-        "tenant data."
+        "a content warehouse's writer and search service endpoints, its writer "
+        "service's replicas, its search service's replica bounds and the ClickHouse Cloud "
+        "service that backs it up; no tenant data."
     ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
     "loom.content_restores": (
@@ -5658,9 +5662,14 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.permission_feeds": (
         "a mirrored source's permission feed: its namespace and source id, the cursor its "
-        "upstream resumes from, and the times of its last permissions listing, of how far "
-        "it is drained and of a gap; no content. A namespace erasure deletes the rows of "
-        "the content namespaces it drops (`content_shards.drop`)."
+        "upstream resumes from, the times of its last permissions listing, of how far it is "
+        "drained and of a gap, and the page size of its next drain; no content. A namespace "
+        "erasure deletes the rows of the content namespaces it drops (`content_shards.drop`)."
+    ),
+    "loom.content_moves": (
+        "a content namespace's moves between shards: each a move id, the namespace's name and "
+        "id, its source and target shards, its last finished step, its insert-time "
+        "watermarks, and when it started, flipped and ended; no content."
     ),
     "loom.pg_migrations": "the migration ledger; no tenant data.",
     "loom.idempotency_fences": (
@@ -5961,6 +5970,7 @@ PG_ORG_COPIES: dict[str, str] = {
     "loom.person_aliases": "loom.person_aliases",
     "loom.namespace_calibration_result": "loom.namespace_calibration",
     "loom.org_model_calls": "loom.org_model_calls",
+    "loom.org_embedding_endpoints": "loom.org_embedding_endpoints",
     "loom.namespace_types": "loom.namespace_types",
     "loom.org_retention": "loom.org_retention",
     "loom.sql_access": "loom.sql_access",
@@ -6836,6 +6846,40 @@ async def delete_pg_reached(org: str, namespace: str, reach: LabelReach) -> int:
         marks=False,
     )
     return n + await _untitle_reached(org, namespace, reach)
+
+
+# The census of `delete_pg_reached`: the heads of each table it erases or blanks that
+# `reach` still reaches and its plan admits, the memory heads by the label fields of their
+# jsonb row ($3 on), the blocks and the thread heads by their label columns ($6 on).
+_COUNT_REACHED = f"""
+SELECT
+  (SELECT count(*) FROM loom.memory_current
+   WHERE org = $1 AND namespace = $2 AND {reach_pred(3, row="row")}) AS memory,
+  (SELECT count(*) FROM loom.working_memory
+   WHERE org = $1 AND namespace = $2 AND {reach_pred(6)}) AS blocks,
+  (SELECT count(*) FROM loom.conversation_threads
+   WHERE org = $1 AND namespace = $2 AND {reach_pred(6)}) AS threads
+"""
+PG_REACHED: dict[str, str] = {
+    "memory": "pg:loom.memory_current",
+    "blocks": "pg:loom.working_memory",
+    "threads": "pg:loom.conversation_threads",
+}
+
+
+async def count_pg_reached(org: str, namespace: str, reach: LabelReach) -> dict[str, int]:
+    """The heads of `namespace` under the Postgres memory authority that `reach` reaches and
+    admits, by census key (`PG_REACHED`): none once `delete_pg_reached` ran, but a head
+    committed after its read. One statement; a table that holds none is left out."""
+    if pg.unstorable(org) or not _storable(namespace):
+        return {}
+    # Its own connection, with no statement timeout, as the step's: a large shadow's heads
+    # take as long to count as the step took to read them.
+    async with pg.dedicated(session_class="long") as conn:
+        row = await conn.fetchrow(
+            _COUNT_REACHED, org, namespace, *reach.args(jsonb=True), *reach.args()
+        )
+    return {key: int(row[column]) for column, key in PG_REACHED.items() if row and row[column]}
 
 
 # A page of a namespace's thread heads a label reach reaches ($4 on), each title blanked

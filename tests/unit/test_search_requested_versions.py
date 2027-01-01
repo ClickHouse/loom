@@ -107,7 +107,7 @@ KEPT_ROWS = (
     _memory_row(SHADOW, "pat", KEPT_ID, KEPT_SET, KEPT_SHA, "kept", pinned=1, evidence=7),
     *KEPT_CREDITS,
 )
-USAGE_TABLES = (ddl("memory"), ddl("memory_usage_events"), ddl("memory_reinforcement"))
+USAGE_TABLES = (ddl("memory"), ddl("memory_usage_events"), ddl("memory_folds"))
 
 
 def fact_hit(key: str, stored: str) -> SimpleNamespace:
@@ -164,7 +164,7 @@ def _admits(head: Head, args: tuple[Any, ...]) -> bool:
 def heads_read(monkeypatch: pytest.MonkeyPatch, *heads: Head) -> None:
     """Under the Postgres authority, `pg.fetch` answers the usage read
     (`pg_memory.usage_rows`) from `heads`: one row per (namespace, key) of the heads the
-    bound label term admits."""
+    bound label term admits, each head written by agent `bot` for no user."""
 
     async def fetch(_sql: str, *args: Any) -> list[dict[str, Any]]:
         groups: dict[tuple[str, str], list[Head]] = {}
@@ -176,6 +176,7 @@ def heads_read(monkeypatch: pytest.MonkeyPatch, *heads: Head) -> None:
                 "namespace": ns,
                 "memory_key": key,
                 "mids": [h.memory_id for h in rows],
+                "copies": [["bot", "-", h.memory_id] for h in rows],
                 "pinned": max(h.pinned for h in rows),
                 "evidence_count": max(h.evidence for h in rows),
                 "reinforcement_base": 1,

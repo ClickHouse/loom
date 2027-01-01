@@ -12,9 +12,11 @@ import pytest
 from pydantic import ValidationError
 
 from server.core.past_time import (
+    _GAP_PHRASES,
     CLOCK_MARGIN_S,
     KIND_LEVELS,
     Gap,
+    GapReason,
     Instants,
     KindCoverage,
     ValidBasis,
@@ -61,23 +63,24 @@ def _build(
 
 
 def test_complete_iff_no_gap() -> None:
-    """`complete` follows `gaps` and nothing else: fails when a listed gap leaves the
-    answer complete, or when today's ranking or an unsettled read makes it incomplete."""
+    """`complete` follows `gaps` and nothing else: fails when a gap of any reason leaves
+    the answer complete or its summary without the reason's phrase, or when today's
+    ranking or an unsettled read makes it incomplete."""
     whole = _build(_record(settled=False), [], todays=["ranking", "vectors", "access"])
     assert whole.complete and whole.gaps == []
     assert not whole.precision.settled
-    for reason in (
-        "before_retained_history",
-        "retention_window",
-        "not_recorded",
-        "pending",
-        "cut",
-        "date_not_stated",
-        "below_precision",
-        "todays",
-    ):
-        part = _build(_record(), [Gap(kind="memory", reason=reason)])  # type: ignore[arg-type]
+    for reason in typing.get_args(GapReason):
+        part = _build(_record(), [Gap(kind="memory", reason=reason)])
         assert not part.complete and "incomplete: " in part.summary, reason
+        if reason in _GAP_PHRASES:
+            assert _GAP_PHRASES[reason] in part.summary, reason
+
+
+def test_every_gap_reason_has_a_phrase() -> None:
+    """Fails when a gap reason has no phrase (`_GAP_PHRASES`): a coverage that names it
+    would fail its summary sentence, and the op with it. `date_not_stated` is worded from
+    its count instead."""
+    assert set(typing.get_args(GapReason)) - {"date_not_stated"} == set(_GAP_PHRASES)
 
 
 def test_the_block_carries_the_instants_and_the_precision_read_on() -> None:

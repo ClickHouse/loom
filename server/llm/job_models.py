@@ -62,6 +62,7 @@ _RESOLVER: Final = Job(
 
 JOBS: Final = (
     _RESOLVER,
+    Job("memory_extract_model", "Memory extraction", "No memories are extracted from messages."),
     Job(
         "memory_extract_verify_models",
         "The durability check on coding sessions",

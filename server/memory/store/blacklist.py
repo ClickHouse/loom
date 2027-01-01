@@ -8,6 +8,9 @@ predicates in one place.
 Soft-delete via tombstoned_at; an ALTER UPDATE flips it. The in-process
 cache and when it refreshes live in server.memory.app.blacklist_guard; the
 statements it runs (the active patterns, the version watermark) are here.
+Those, the lookup by id and a scope's regexes are decision statements
+(docs/architecture/clickhouse.md, "Decision statements"): a pattern one leaves
+out refuses nothing, or is one a remove cannot find.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import governance_journal
+from server.core.ch import decision_reads
 from server.core.repo_base import _CHClient, _default_client
 
 TABLE = "loom.blacklist"
@@ -97,15 +101,16 @@ async def find_active_pattern(
     if org is not None:
         where.append("org = {org:String}")
         params["org"] = org
-    return await ch.query_one(
-        f"""
-        SELECT pattern_id, org, namespace, scope, pattern, pattern_type
-        FROM loom.blacklist FINAL
-        WHERE {" AND ".join(where)}
-        LIMIT 1
-        """,
-        params=params,
-    )
+    with decision_reads():
+        return await ch.query_one(
+            f"""
+            SELECT pattern_id, org, namespace, scope, pattern, pattern_type
+            FROM loom.blacklist FINAL
+            WHERE {" AND ".join(where)}
+            LIMIT 1
+            """,
+            params=params,
+        )
 
 
 async def tombstone_pattern(
@@ -142,24 +147,25 @@ async def active_patterns(
     ones), oldest first, ties by id, so every replica reads them in one order (the cache
     orders them by scope precedence)."""
     ch = ch or _default_client()
-    if orgs is None:
+    with decision_reads():
+        if orgs is None:
+            return await ch.query_all(
+                """
+                SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason
+                FROM loom.blacklist FINAL
+                WHERE tombstoned_at IS NULL
+                ORDER BY created_at ASC, pattern_id ASC
+                """,
+            )
         return await ch.query_all(
             """
             SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason
             FROM loom.blacklist FINAL
-            WHERE tombstoned_at IS NULL
+            WHERE tombstoned_at IS NULL AND org IN {orgs:Array(String)}
             ORDER BY created_at ASC, pattern_id ASC
             """,
+            params={"orgs": list(orgs)},
         )
-    return await ch.query_all(
-        """
-        SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason
-        FROM loom.blacklist FINAL
-        WHERE tombstoned_at IS NULL AND org IN {orgs:Array(String)}
-        ORDER BY created_at ASC, pattern_id ASC
-        """,
-        params={"orgs": list(orgs)},
-    )
 
 
 async def scope_regexes(
@@ -167,14 +173,15 @@ async def scope_regexes(
 ) -> list[str]:
     """The live regex patterns stored at exactly this scope."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        """
-        SELECT pattern FROM loom.blacklist FINAL
-        WHERE tombstoned_at IS NULL AND pattern_type = 'regex'
-          AND scope = {scope:String} AND org = {org:String} AND namespace = {ns:String}
-        """,
-        params={"scope": scope, "org": org, "ns": namespace},
-    )
+    with decision_reads():
+        rows = await ch.query_all(
+            """
+            SELECT pattern FROM loom.blacklist FINAL
+            WHERE tombstoned_at IS NULL AND pattern_type = 'regex'
+              AND scope = {scope:String} AND org = {org:String} AND namespace = {ns:String}
+            """,
+            params={"scope": scope, "org": org, "ns": namespace},
+        )
     return [str(r["pattern"]) for r in rows]
 
 
@@ -184,7 +191,10 @@ async def version_watermark(*, ch: _CHClient | None = None) -> tuple[int, int]:
     change whichever writer's clock is ahead; a background merge collapsing
     rows moves it too, which only costs one extra refresh."""
     ch = ch or _default_client()
-    row = await ch.query_one("SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version")
+    with decision_reads():
+        row = await ch.query_one(
+            "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version"
+        )
     if not row:
         return (0, 0)
     return (int(row.get("n") or 0), int(row.get("s") or 0))

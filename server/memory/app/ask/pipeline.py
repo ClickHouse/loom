@@ -65,8 +65,6 @@ from server.memory.app.ask.source_context import (
     prepare_knowledge,
 )
 from server.memory.app.ask.state import (
-    _LAST_COUNT_RECOMPUTED,
-    _LAST_SYNTH_MODEL,
     _retain_task_result,
     _set_request_overrides,
     _synth_telemetry,
@@ -253,7 +251,6 @@ def _synthesized_result(
         memory_keys=ans.cited,
         results=run.results,
         embedding_model=run.model,
-        synth_model=_LAST_SYNTH_MODEL.get() or str(getattr(ans.client, "model", "") or ""),
         route_tier=ans.tier,
         route_reason=ans.reason,
         escalated=ans.escalated,
@@ -265,6 +262,7 @@ def _synthesized_result(
         premise_conflict=premise.memory_key if premise.conflict else "",
         premise_note=premise_text,
         premise_verdict=ans.premise_verdict,
+        count_recomputed=ans.count_recomputed,
         attribution_note=str(_attr.LAST_ATTRIBUTION.get() or ""),
         identifier_chase_hops=run.chase_hops_done,
         identifier_chase_added=len(run.chase_added),
@@ -278,7 +276,7 @@ def _synthesized_result(
         deep_reason=ans.deep_reason,
         deep_selector=ans.deep_selector_used,
         deep_first=ans.deep_first_state,
-        **_synth_telemetry(),
+        **_synth_telemetry(ans.client),
         deep_keys=ans.deep_keys,
         deep_chars=ans.deep_chars,
         code_hits=sum(
@@ -290,7 +288,6 @@ def _synthesized_result(
         summary_hits=run.summary_hits,
         knowledge_hits=block.hits,
         knowledge_passages=list(block.passages),
-        count_recomputed=bool(_LAST_COUNT_RECOMPUTED.get()),
         decomposed=list(run.decomposed),
         superseded_dropped=run.superseded_dropped,
         stale_sentences_masked=run.stale_sentences_masked,
@@ -551,13 +548,13 @@ async def ask(
     The pass is memory.app.deep_evidence; it escalates the evidence, the
     cascade above escalates the model, and both can run on one ask.
 
-    `precedent_key` is the handler's digest of the normalised
-    question and the request shape; non-empty = precedent reuse is on for
-    this ask. Right before synthesis the stored answer for that key is
-    served, without an LLM call, if the synthesis window is byte-identical
-    to the evidence it was written from; after a fresh answer that cites,
-    the answer is stored as the new precedent, unless its window holds a row that
-    `precedent_scopes`, the label scopes the key was hashed from, leave out.
+    `precedent_key` is the handler's digest of the normalised question and the
+    request shape; non-empty = precedent reuse is on for this ask. Right before
+    synthesis the stored answer for that key is served, without an LLM call, if
+    the synthesis window is byte-identical to the evidence it was written from;
+    after a fresh answer that cites, the answer is stored as the new precedent,
+    unless a row of its window, or a ranked row the window leaves out, is one
+    that `precedent_scopes`, the label scopes the key was hashed from, leave out.
 
     `held_out` is the probation hold the handler read once for the ask, the value that
     key was hashed with: every leg takes it (`_AskRun.held_out`) and none reads the

@@ -43,17 +43,25 @@ def _reads_the_mark(fn: Any) -> bool:
     return False
 
 
-def _calls_mark_mirrored(tree: ast.AST) -> bool:
-    return any(
-        isinstance(node, ast.Call)
-        and (
-            isinstance(node.func, ast.Name)
-            and node.func.id == "mark_mirrored"
-            or isinstance(node.func, ast.Attribute)
-            and node.func.attr == "mark_mirrored"
-        )
-        for node in ast.walk(tree)
+def _marks(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and (
+        isinstance(node.func, ast.Name)
+        and node.func.id == "mark_mirrored"
+        or isinstance(node.func, ast.Attribute)
+        and node.func.attr == "mark_mirrored"
     )
+
+
+def _calls_mark_mirrored(tree: ast.AST) -> bool:
+    return any(_marks(node) for node in ast.walk(tree))
+
+
+def _marking_calls(tree: ast.Module) -> list[str | None]:
+    """The top-level function or class each `mark_mirrored` call of `tree` stands in, None
+    for a call outside both."""
+    return [
+        getattr(top, "name", None) for top in tree.body for node in ast.walk(top) if _marks(node)
+    ]
 
 
 def _module_name(path: pathlib.Path) -> str:
@@ -121,12 +129,21 @@ def test_no_export_op_marks_its_request(op: str) -> None:
     that does: an export that read a mirror would store or hand on per-item content no
     one checked, so a new read of one fails here first. An audit row listed under a
     per-item item marks the request too, once the item's list admits the caller
-    (`audit_label.served`)."""
+    (`audit_label.served`). `request_work` reads no mirror itself
+    (`test_request_work_marks_a_request_only_with_a_mark_a_read_made`)."""
     module = importlib.import_module(OPERATIONS_BY_NAME[op].handler.__module__)
     tree = ast.parse(inspect.getsource(module))
     assert not _calls_mark_mirrored(tree), f"{op} marks its request"
-    marking = _marking_modules() - {"server.core.audit_label"}
+    marking = _marking_modules() - {"server.core.audit_label", "server.core.request_work"}
     assert not (_imported(tree) & marking), f"{op} reads through a mirror reader"
+
+
+def test_request_work_marks_a_request_only_with_a_mark_a_read_made() -> None:
+    """`request_work`, which every export op imports, calls `mark_mirrored` only in
+    `note_rows`, with the mark a read through a marking module made inside `rows_apart`:
+    what lets `test_no_export_op_marks_its_request` leave it out of the mirror readers.
+    Fails when another of its functions marks a request, which ends that exemption."""
+    assert _marking_calls(ast.parse(inspect.getsource(request_work))) == ["note_rows"]
 
 
 def test_the_marking_modules_are_found() -> None:

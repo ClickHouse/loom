@@ -299,6 +299,8 @@ def _compared(
     ]
 
     class _Embedder:
+        dim = 1
+
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
             return [[0.0] for _ in texts]
 

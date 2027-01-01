@@ -52,7 +52,8 @@ list leaves out under its label
 withhold while its [assigned source](../knowledge.md#a-source-assigned-to-a-worker-subject)
 goes unverified, is not drawn, and neither is a mined decision first said in such a
 document; each origin's share is taken from the rest. A mined decision whose record the
-caller cannot read is left out after its share is taken, and its origin reads short. The
+caller cannot read is left out after its share is taken, and its origin reads short. So
+is one whose mined row the caller cannot read, whoever's record now holds its key. The
 precision sample also draws the decisions mined from the namespace's per-item documents,
 which its one live mirror holds
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)): one is
@@ -162,20 +163,22 @@ stratum passed the gate, the ones Loom ships decision mining on for.
 An item is named by reference only: its address, revision and, for a decision, its memory
 id and key, never its text. An item of the namespace is listed to an admin of it whose
 reads keep its document, deleted or not, under the document's label, as a list of the
-namespace keeps it, and do not withhold its copy. A document the namespace reads through
-its own access list (a mirrored source's per-item copy) is listed only when the caller's
-access list admits that copy now, by the check a get of the copy runs at its exact
-address. It reads as the namespace with `access: per_item`, never as the mirror. A
-decision is listed only while the caller's reads also serve the decision it sampled, as a
-read of it by memory id does: the miner's live row at its key still holds the sampled
-memory id, the caller's label admits that row, and it is not a `high` row past its
-retention. Its item is hidden once that decision is purged or deleted, whichever writer's
-record holds the key, once the miner holds the key under a new memory id, whose review
-never counts for the item, while the row carries a removal the caller does not hold, and
-once a `high` row's retention has passed. A per-item decision is listed only while its
-mirror is still the namespace's live one and the current access list of the item it
-governs from admits the caller. The page's items the caller's read does not
-admit are counted in `hidden_items`.
+namespace keeps it, and do not withhold its copy. A document a labelled write moved into
+the namespace's derived shadow is judged by its row there, not by the tombstone the move
+left: its item is listed only to a caller who reads that row's label. A document the
+namespace reads through its own access list (a mirrored source's per-item copy) is listed
+only when the caller's access list admits that copy now, by the check a get of the copy
+runs at its exact address. It reads as the namespace with `access: per_item`, never as the
+mirror. A decision is listed only while the caller's reads also serve the decision it
+sampled, as a read of it by memory id does: the miner's live row at its key still holds
+the sampled memory id, the caller's label admits that row, and it is not a `high` row past
+its retention. Its item is hidden once that decision is purged or deleted, whichever
+writer's record holds the key, once the miner holds the key under a new memory id, whose
+review never counts for the item, while the row carries a removal the caller does not
+hold, and once a `high` row's retention has passed. A per-item decision is listed only
+while its mirror is still the namespace's live one and the current access list of the item
+it governs from admits the caller. The page's items the caller's read does not admit are
+counted in `hidden_items`.
 
 ## Labelling
 
@@ -362,7 +365,8 @@ row is stored with a label set or in the namespace's shadow, or carries a remova
 by its document's head at the head's revision, and one whose label columns that read did
 not return counts as carrying a label. A precision item is judged by the head of the
 decision it sampled. A mined decision is judged by one record of its key, read whatever
-the reporting admin reads: the extractor's, else the first by writer; under the Postgres
+the reporting admin reads: the extractor's, else the first by writer, judged by its own
+label and by its writer's memory row at the key, as the reads judge it; under the Postgres
 memory authority the key's one head, judged by its writer's memory row. A report counts a
 mined decision for its caller only while the caller reads that record: an admin who reads
 only another writer's record at the key, the extractor's carrying a removal they do not

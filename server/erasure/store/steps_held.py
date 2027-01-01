@@ -25,7 +25,7 @@ from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.ch import decision_reads, sequential_reads
-from server.core.ch_params import chunks, one_of
+from server.core.ch_params import chunks, one_of, spelled
 from server.core.naming import is_mirror_name, shadow_of, shadow_targets, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index.classes import graph_tables
@@ -71,6 +71,7 @@ from server.knowledge.domain.owed_originals import INGESTION_SHAS
 # rows (the cost: docs/architecture/legal-holds.md#erasures-and-legal-holds).
 ADDRESS_TABLES: tuple[str, ...] = (
     "loom.documents",
+    "loom.document_label_heads",
     "loom.chunks",
     "loom.chunk_terms",
     "loom.chunk_ivf",
@@ -94,8 +95,8 @@ ADDRESS_TABLES: tuple[str, ...] = (
 )
 _HELD_NS = "{held_ns:Array(String)}"
 _UNPUBLISHED = "held_unpublished"  # the parameter of `bind_held`'s list of originals
-_UIDS = "lowerUTF8(user_id) IN {uids:Array(String)}"
-_LINK_USER = f"({_UIDS} OR lowerUTF8(target_user_id) IN {{uids:Array(String)}})"
+_UIDS = spelled("user_id", "uids")
+_LINK_USER = f"({_UIDS} OR {spelled('target_user_id', 'uids')})"
 # The user's rows of a table beyond its writer column, as the user's steps reach them: a
 # link row naming them as its target's writer, a draft they acted on, decided or
 # authorized (`DRAFT_PERSON`), a document version naming them as its publisher,

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -37,7 +38,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import OperationalError
 from pydantic import ValidationError
 
-from server.core import request_ids, request_work
+from server.core import label_scope, request_ids, request_work
 from server.core.ch import current_query_tag, decision_reads_var, set_query_tag
 from server.core.ch_params import FIELD_BYTES, rendered_width
 from server.core.errors import BackendUnavailableError, NotFoundError
@@ -79,7 +80,8 @@ from server.settings import settings
 from tests.unit.test_source_conformance import DIGEST, NOW, _report
 
 ORG, NS, MIRROR = "acme", "docs", "docs-mirror"
-# The tag the transport binds for the call: the op and its request id.
+# The tag the transport binds for the call: the op and its request id, then the call tag
+# the server mints.
 CALL_TAG = "knowledge.source.locate req-1"
 WIKI_ID = "11111111-1111-4111-8111-111111111111"
 DRIVE_ID = "22222222-2222-4222-8222-222222222222"
@@ -234,6 +236,10 @@ class Stores:
     heads: dict[tuple[str, str], HeadFacts] = field(default_factory=dict)
     # The (namespace, address) of each document whose newest row the label condition hides.
     hidden: set[tuple[str, str]] = field(default_factory=set)
+    # The (namespace, address) of each tombstone a labelled write left when it moved the
+    # document into the derived shadow under a set the caller does not read: hidden only
+    # from a read that judges deleted heads (`documents.label_hidden`'s `deleted_heads`).
+    moved: set[tuple[str, str]] = field(default_factory=set)
     by_link: list[tuple[str, str]] = field(default_factory=list)
     mirror_rows: list[dict[str, Any]] = field(default_factory=list)
     # By (namespace, address): an erasure writes its entries in the namespaces it covers.
@@ -250,6 +256,8 @@ class Stores:
     tags: list[str] = field(default_factory=list)  # each read's query tag
     undecided: set[str] = field(default_factory=set)  # reads sent outside decision reads
     asked: dict[str, set[str]] = field(default_factory=dict)  # read: addresses
+    # read: whether the request held its store figures back as each call of it began
+    held: dict[str, list[bool]] = field(default_factory=dict)
     streamed: int = 0
     cut: Exception | None = None  # what the mirror stream raises on a row it cut or garbled
 
@@ -267,6 +275,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         if not decision_reads_var.get():
             s.undecided.add(name)
         s.asked.setdefault(name, set()).update(addresses)
+        s.held.setdefault(name, []).append(request_work.store_parts_withheld())
         if s.fail == name:
             raise s.failure(name)
 
@@ -319,10 +328,13 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         read("heads", uris)
         return {u: h for (ns, u), h in s.heads.items() if ns == namespace and u in uris}
 
-    async def label_hidden(org: str, namespace: str, uris: Any) -> set[str]:
+    async def label_hidden(
+        org: str, namespace: str, uris: Any, *, deleted_heads: bool = False, **_: Any
+    ) -> set[str]:
         if uris:  # with no address the store reads nothing
             read("label", uris)
-        return {u for ns, u in s.hidden if ns == namespace and u in uris}
+        hidden = s.hidden | s.moved if deleted_heads else s.hidden
+        return {u for ns, u in hidden if ns == namespace and u in uris}
 
     async def holding(org: str, namespace: str, addresses: Any) -> dict[str, Any]:
         read("holders", addresses)  # `holding` binds the hashes a fitting part at a time
@@ -592,6 +604,51 @@ def test_a_document_the_label_condition_hides_is_not_located(stores: Stores) -> 
         by_address,
         narrowed,
     ]
+
+
+def test_a_document_a_labelled_write_moved_into_the_shadow_is_not_located(
+    stores: Stores,
+) -> None:
+    """Fails when the tombstone a labelled write left under the namespace, once it moved the
+    document into the derived shadow under a set the caller does not read, is located as a
+    deleted document, or stands as a stored-link match: the heads are judged as a read of
+    deleted heads judges them (`documents.label_hidden` with `deleted_heads`), so found by
+    its stored link or named by its address it answers as an address Loom never held a
+    document at, with the same reads."""
+    stores.sources = [WIKI]
+    stores.by_link = [("notion:open", LINK)]
+    stores.heads = {(NS, "notion:open"): head(link=LINK, tags=("source:wiki",))}
+    never = locate(LINK, "notion:moved"), dict(stores.asked), list(stores.reads)
+    stores.asked.clear()
+    stores.reads.clear()
+    stores.by_link.append(("notion:moved", LINK))
+    stores.heads[(NS, "notion:moved")] = head(deleted=True, link=LINK, tags=("source:wiki",))
+    stores.moved = {(NS, "notion:moved")}
+    by_link, by_address = locate(LINK, "notion:moved")
+    assert states(by_link) == [("indexed", "wiki", "notion:open", "")]
+    assert states(by_address) == [("not_seen", "", "notion:moved", "not_listed")]
+    assert ([by_link, by_address], stores.reads) == (never[0], never[2])
+    assert stores.asked["label"] >= {"notion:moved", "notion:open"}
+
+
+def test_the_home_namespace_reads_come_after_the_hold(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the home namespace's link read or head read runs before the request
+    holds its store figures back: both take every row at an address whatever label columns
+    it carries, and the heads are judged by the label condition after them, so under a
+    scope whose condition reads a label column the hold comes first
+    (`documents.judged_scope`)."""
+
+    async def scope_of(org: str, names: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(names), unheld={NS: ("legal#0:r",)})
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    stores.by_link = [("notion:a", LINK)]
+    stores.heads = {(NS, "notion:a"): head(link=LINK, tags=("source:wiki",))}
+    [entry] = locate(LINK)
+    assert states(entry) == [("indexed", "wiki", "notion:a", "")]
+    assert (stores.held["by_link"], stores.held["heads"]) == ([True], [True])
 
 
 def test_a_namespace_admin_is_told_only_the_source_of_an_item_not_admitted(
@@ -1250,7 +1307,8 @@ def test_every_read_carries_the_tag_the_transport_bound(stores: Stores) -> None:
     assert states(by_link) == [("indexed", "drive", copy("doc"), "")]
     assert states(placed) == [("indexed", "drive", copy("placed"), "")]
     assert len(stores.plan.checked) == 2  # type: ignore[union-attr]
-    assert "holders" in stores.reads and set(stores.tags) == {CALL_TAG}
+    [tag] = set(stores.tags)
+    assert "holders" in stores.reads and re.fullmatch(f"{CALL_TAG} [0-9a-f]{{32}}", tag)
 
 
 @pytest.mark.parametrize(

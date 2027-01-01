@@ -46,9 +46,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from server.auth.context import org_quota_key
+from server.auth.context import set_org_keys
 from server.core.background import TaskSet
-from server.core.ch import set_query_tag, set_quota_key
+from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value, request_id_var
@@ -271,13 +271,13 @@ def _unread(error: BaseException) -> SourcesUnread:
 
 
 async def _shared_read(org: str, namespaces: list[str], tag: str) -> _Read:
-    """`_read` under `tag`, charged to the org, its failure logged: once a read, whether
-    a search waited for it or not. A set of namespaces kept over the bound is not read
-    again, and logs nothing more."""
+    """`_read` under `tag`, charged to the org and counted under its key in the pools'
+    tenant reserve, its failure logged: once a read, whether a search waited for it or not.
+    A set of namespaces kept over the bound is not read again, and logs nothing more."""
     if _over_bound.get((org, frozenset(namespaces))):
         raise SourcesOverBound()
     set_query_tag(tag)
-    set_quota_key(org_quota_key(org))
+    set_org_keys(org)
     try:
         return await _read(org, namespaces)
     except Exception as e:

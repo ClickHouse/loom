@@ -42,7 +42,8 @@ from server.core.label_scope import LabelScope
 from server.embedding.bound import fit_search_query
 from server.embedding.documents import fit_inputs
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.llm import endpoint_posture
+from server.llm import embedding_route, endpoint_posture
+from server.llm.embedding_route import Reads
 from server.memory.domain.excerpt import readable_json
 from server.memory.domain.temporal_sql import served_status_sql
 from server.observability import degradations
@@ -263,8 +264,10 @@ async def _similarities(
         from server.embedding import get_embedder
 
         embedder = get_embedder()
+    reads = Reads.of(org, (str(r["namespace"]) for r in rows))
     try:
-        qv = await embedder.embed(await fit_search_query(embedder, query))
+        with embedding_route.reading(reads):
+            qv = await embedder.embed(await fit_search_query(embedder, query))
     except Exception as e:  # noqa: BLE001 — the leg degrades to lexical, never fails the search
         degradations.partial("embedder", "profile_vector_dropped", e)
         log.debug("profile leg: query embed failed: %s", e)
@@ -360,7 +363,9 @@ def _queue_detached(org: str, rows: list[dict[str, Any]], embedder: Any) -> None
 
         register_deferred_task(
             detached_task(
-                queue_profile_reembed(org, rows, embedder=embedder), name="loom-profile-reembed"
+                queue_profile_reembed(org, rows, embedder=embedder),
+                name="loom-profile-reembed",
+                keep_keys=True,
             )
         )
     except Exception as e:  # noqa: BLE001 — a missed heal costs one more stale read
@@ -448,12 +453,15 @@ async def reembed_after_write(org: str, ident: Ident, *, ch: Any = None) -> int:
 
 
 def schedule_reembed_after_write(org: str, ident: Ident) -> None:
-    """`reembed_after_write`, detached: the profile write never waits on it."""
+    """`reembed_after_write`, detached with the write's keys: the profile write never
+    waits on it."""
     try:
         from server.core.background import detached_task, register_deferred_task
 
         register_deferred_task(
-            detached_task(reembed_after_write(org, ident), name="loom-profile-reembed-write")
+            detached_task(
+                reembed_after_write(org, ident), name="loom-profile-reembed-write", keep_keys=True
+            )
         )
     except Exception as e:  # noqa: BLE001 — a missed stub costs one stale read, then heals
         log.debug("profile re-embed not scheduled: %s", e)

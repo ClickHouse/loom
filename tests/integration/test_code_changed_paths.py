@@ -13,6 +13,7 @@ import contextlib
 import os
 import shutil
 import subprocess
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,9 @@ def indexed(tmp_path: Path, ch_client: Any) -> Iterator[tuple[str, str, str, str
     _git(work, "init", "-q")
     for name in ("a.py", "b.py"):
         (work / "src" / name).write_text(f"{name[0]} = 1\n")
+    # Two tests that commit the same tree in one second would make the same head, and
+    # ClickHouse drops the second's state row as a repeat of the first's, deleted since.
+    (work / "tag.txt").write_text(uuid.uuid4().hex)
     _git(work, "add", "-A")
     _git(work, "commit", "-qm", "base")
     base = _git(work, "rev-parse", "HEAD")

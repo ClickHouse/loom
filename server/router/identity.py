@@ -10,11 +10,11 @@ removes it from the setting.
 
 The cells write rows only for the orgs placed on them: `add` raises a row's role and
 verified flag and never lowers them, but with a reconcile pass's `t0` writes them as sent
-to a row last seen before it; `remove` deletes. The first cell reads them all (`lookup`)
-and creates personal orgs (`orgs.create_personal`); a later cell reads those of its own
-orgs; an org's own cell asks `check` whether an email is the owner of a personal org or at
-a domain the org verified. The reconcile begins with `t0` and finishes by deleting what its
-pass did not see.
+to a row last seen before it; `remove` deletes, but `settled` keeps a row seen within
+SETTLED_GRACE_S. The first cell reads them all (`lookup`) and creates personal orgs
+(`orgs.create_personal`); a later cell reads those of its own orgs; an org's own cell asks
+`check` whether an email is the owner of a personal org or at a domain the org verified.
+The reconcile begins with `t0` and finishes by deleting what its pass did not see.
 
 `loom_router.org_domains` (router migration 011) holds the mail domains orgs verified, one
 org a domain: an org's own cell claims, lists and releases them (`domain_claim`, `domains`,
@@ -45,6 +45,13 @@ EMAIL_MAX_BYTES = 320  # not a setting: the longest address SMTP carries
 # writer runs its add and its write within (`self_signup.CLAIM_TTL_S`), so a write that
 # lands after the pass read its page keeps the row its add made.
 RECONCILE_GRACE_S = 600  # not a setting: a correctness margin, not a capacity
+# How long a settled remove spares a row an add refreshed: twice `self_signup.CLAIM_TTL_S`,
+# the same add-to-write bound. Its caller read that no account names the address, another
+# writer's add may land after that read, and that writer's account write lands within the
+# bound; the caller's reads and post take seconds (statement timeouts,
+# `cell_router_timeout_s`). A reconcile's adds refresh every row they write, so for this
+# long after an org's pass a settled remove deletes nothing.
+SETTLED_GRACE_S = 120  # not a setting: a correctness margin, not a capacity
 # How long the owner row of a personal org that never got an account outlives the org's
 # creation: its owner's first sign-in finishes within minutes, or comes back later. Past
 # it, or once a newer lookup key is set, the reconcile deletes the row, which no cell can
@@ -216,18 +223,22 @@ async def add(
     return len(written)
 
 
-async def remove(cell_name: str, presented: str, email: str, org: str) -> int:
-    """Delete `email`'s row of `org`, under every key, for the org's cell. The rows
-    deleted."""
+async def remove(
+    cell_name: str, presented: str, email: str, org: str, *, settled: bool = False
+) -> int:
+    """Delete `email`'s row of `org`, under every key, for the org's cell; with `settled`
+    only one last seen before SETTLED_GRACE_S, so an add the caller's reads did not see
+    keeps its row. The rows deleted."""
     keys = _all(email)
+    sql = "DELETE FROM loom_router.identity_orgs WHERE email_key = ANY($1::bytea[]) AND org = $2"
+    args: list[Any] = [keys, org]
+    if settled:
+        sql += " AND seen_at < now() - make_interval(secs => $3)"
+        args.append(SETTLED_GRACE_S)
     async with directory.session() as conn:
         await orgs.calling_cell(conn, cell_name, presented)
         await _refuse_unplaced(conn, cell_name, {org}, lock=False)
-        status = await conn.execute(
-            "DELETE FROM loom_router.identity_orgs WHERE email_key = ANY($1::bytea[]) AND org = $2",
-            keys,
-            org,
-        )
+        status = await conn.execute(sql, *args)
     return int(status.split()[-1])
 
 

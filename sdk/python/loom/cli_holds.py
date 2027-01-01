@@ -17,8 +17,8 @@ apply at once. show --waiting lists the documents whose deletion or erasure wait
 hold, and with --if-removed-source, --if-removed-repository or --if-removed-document,
 those that removing these targets lets go. A repository is named by its repo:<id> tag,
 its id or its git remote.
-list --all-namespaces lists the holds of every namespace of the org, for an org admin or a
-platform admin. The server checks the admin role on --namespace, else on the token's
+list --all-namespaces lists the holds of every namespace of the org, for an org admin's
+own token of the org. The server checks the admin role on --namespace, else on the token's
 default namespace; for an org other than the default namespace's, pass --namespace with a
 namespace of that org.
 The sources a hold can name, and adding one, are the server CLI's `loom knowledge source`
@@ -114,6 +114,9 @@ _METAVARS: Final[Mapping[str, str]] = MappingProxyType(
 # A source target synced into the namespace's mirror: the hold keeps its copies there,
 # which no namespace read counts.
 _MIRROR_KEPT = "(copies in the mirror are kept, not counted)"
+# A hold answer or a preview with `counts_withheld` carries no count: the caller's labels
+# may hide a document of the namespace, and every count covers those too.
+_WITHHELD = "counts withheld: your labels may hide a document of this namespace"
 _PAIRED = "--confirm and --preview-sha256 go together; take both from --dry-run"
 _OFF_TERMINAL = "Nothing was changed. Preview with --dry-run, then run the command it prints."
 _STALE = (
@@ -310,7 +313,7 @@ def add_parser(sub: Any) -> None:
         listing,
         "--all-namespaces",
         switch=True,
-        help="every namespace of the org (org admins, platform admins)",
+        help="every namespace of the org (an org admin's own token)",
     )
     _flag(listing, "--include-released", switch=True, help="list released holds too")
     _flag(listing, "--limit", type=int, metavar="N", default=50, help="holds per page (1-200)")
@@ -391,6 +394,11 @@ def _key(target: Mapping[str, Any]) -> str:
     return f"{target.get('kind')}:{target.get('value')}"
 
 
+def _withheld(answer: Mapping[str, Any]) -> bool:
+    """Whether a hold or a preview withholds its counts (`counts_withheld`)."""
+    return answer.get("counts_withheld") is True
+
+
 def _covered(hold: Mapping[str, Any]) -> dict[str, int]:
     return {
         str(c.get("target")): int(c.get("documents") or 0)
@@ -421,7 +429,10 @@ def _target_text(target: Mapping[str, Any]) -> str:
 
 def _cover_line(hold: Mapping[str, Any]) -> str:
     """What a hold covers, per source and repository, and the documents it names
-    together."""
+    together; the targets alone, and why, when the hold withholds its counts."""
+    if _withheld(hold):
+        targets = "; ".join(_target_text(t) for t in hold.get("targets") or [])
+        return f"{targets} ({_WITHHELD})"
     covered, mirrored = _covered(hold), _mirrored(hold)
     parts = []
     named = 0
@@ -448,16 +459,17 @@ def render_hold(hold: Mapping[str, Any], namespace: str) -> list[str]:
         head += (
             f" · released by {_person(hold.get('released_by'))} on {_when(hold.get('released_at'))}"
         )
-    covered, mirrored = _covered(hold), _mirrored(hold)
+    covered, mirrored, withheld = _covered(hold), _mirrored(hold), _withheld(hold)
     targets = [
-        f"{_target_text(t)} · {_plural(covered.get(_key(t), 0), 'document')}"
+        _target_text(t)
+        + ("" if withheld else f" · {_plural(covered.get(_key(t), 0), 'document')}")
         + (f" {_MIRROR_KEPT}" if _key(t) in mirrored else "")
         for t in hold.get("targets") or []
     ]
     lines = [head]
     if targets:
         lines.append("Targets: " + "; ".join(targets))
-    covers = f"Covers {_plural(hold.get('documents', 0), 'document')}"
+    covers = _covers(hold)
     if waiting := _waiting(hold.get("deferred_deletions")):
         covers += f" · waiting deletions: {sum(waiting.values())} ({_counts(waiting)})"
     lines.append(covers)
@@ -542,7 +554,13 @@ def _kept_clause(would_run: Mapping[str, Any]) -> str:
 
 
 def _empty(would_run: Mapping[str, Any]) -> bool:
-    return not would_run.get("deferred_deletions") and not would_run.get("erasures")
+    """Whether a change lets nothing run; never so for a preview that withholds its
+    counts, which may let a deletion run."""
+    return (
+        not _withheld(would_run)
+        and not would_run.get("deferred_deletions")
+        and not would_run.get("erasures")
+    )
 
 
 def _counts(counts: Mapping[str, Any]) -> str:
@@ -553,6 +571,8 @@ def run_lines(would_run: Mapping[str, Any]) -> list[str]:
     """What a change lets run, one line each; [] when nothing waits."""
     if _empty(would_run):
         return []
+    if _withheld(would_run):
+        return [f"Deletions and erasures waiting on it may start within 15 minutes ({_WITHHELD})."]
     lines = ["It lets this start within 15 minutes:"]
     counts = would_run.get("deferred_deletions") or {}
     total = sum(int(n) for n in counts.values())
@@ -603,18 +623,12 @@ def preview_lines(
     run. A release names the hold's matter, '-' for a hold without one, and no matter
     for a hold that was not read (`hold` None)."""
     label, namespace = hold_label(args), _line(args.namespace)
-    let_go = int(would_run.get("documents_let_go") or 0)
+    let_go = _let_go(would_run)
     if args.holds_cmd == "release":
         matter = "" if hold is None else f", {_line(hold.get('reason') or '-')}"
-        first = (
-            f"Releasing {label} ({namespace}{matter}) stops "
-            f"preserving its {_plural(let_go, 'document')}"
-        )
+        first = f"Releasing {label} ({namespace}{matter}) stops preserving its {let_go}"
     else:
-        first = (
-            f"Removing {_removed_text(args)} from {label} stops preserving "
-            f"{_plural(let_go, 'document')}"
-        )
+        first = f"Removing {_removed_text(args)} from {label} stops preserving {let_go}"
     first += _kept_clause(would_run) + "."
     if _empty(would_run):
         first += " Nothing waits on it."
@@ -627,18 +641,34 @@ def applied_lines(
     """What a change that was applied did."""
     label, namespace = hold_label(args), _line(args.namespace)
     said = f"{'Released' if args.holds_cmd == 'release' else 'Changed'} {label} in {namespace}."
+    if _withheld(would_run):
+        return [f"{said} Deletions that waited on it start within 15 minutes ({_WITHHELD})."]
     if not _empty(would_run):
         return [f"{said} The deletions start within 15 minutes."]
-    let_go = int(would_run.get("documents_let_go") or 0)
     if args.holds_cmd == "release" or _removes(args):
         whose = "its " if args.holds_cmd == "release" else ""
         said += (
-            f" It no longer preserves {whose}{_plural(let_go, 'document')}"
+            f" It no longer preserves {whose}{_let_go(would_run)}"
             f"{_kept_clause(would_run)}. Nothing waited on it."
         )
     else:
-        said += f" Covers {_plural(hold.get('documents', 0), 'document')}."
+        said += f" {_covers(hold)}."
     return [said]
+
+
+def _let_go(would_run: Mapping[str, Any]) -> str:
+    """How many documents a change stops preserving; `documents` when the preview
+    withholds its counts."""
+    if _withheld(would_run):
+        return "documents"
+    return _plural(int(would_run.get("documents_let_go") or 0), "document")
+
+
+def _covers(hold: Mapping[str, Any]) -> str:
+    """`Covers N documents`, or why the hold gives no count."""
+    if _withheld(hold):
+        return f"Covers: {_WITHHELD}"
+    return f"Covers {_plural(hold.get('documents', 0), 'document')}"
 
 
 def list_line(hold: Mapping[str, Any]) -> str:
@@ -647,7 +677,7 @@ def list_line(hold: Mapping[str, Any]) -> str:
             _line(hold.get("hold_id")),
             _line(hold.get("namespace")),
             _line(hold.get("state")),
-            f"Covers {_plural(hold.get('documents', 0), 'document')}",
+            _covers(hold),
             _line(hold.get("reason") or "-"),
             f"placed {_when(hold.get('placed_at'))} by {_person(hold.get('placed_by'))}",
         ]
@@ -849,8 +879,7 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
             cover = [f"Would cover {_cover_line(hold)}", *conflicts_lines(hold)]
             return [*cover, *warning_lines(answer), *_dry_run_tail(args, None)]
         return [
-            f"Placed legal hold {_line(hold.get('hold_id'))} in {namespace}. Covers "
-            f"{_plural(hold.get('documents', 0), 'document')}.",
+            f"Placed legal hold {_line(hold.get('hold_id'))} in {namespace}. {_covers(hold)}.",
             *warning_lines(answer),
         ]
     would_run: Mapping[str, Any] = answer.get("would_run") or {}

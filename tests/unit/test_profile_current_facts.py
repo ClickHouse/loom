@@ -81,3 +81,32 @@ async def test_user_facts_value_has_no_hedge(tmp_path: Path) -> None:
         ch=ch,
     )
     assert [r["value"] for r in rows] == [json.dumps("Pin exact versions")]
+
+
+def _labelled(key: str, label_set_id: int, removed: str) -> str:
+    """One decided fact of user u1 in the namespace with these label columns; `removed`
+    is an SQL array literal."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, value, version, label_set_id, reach_removed) VALUES ('o', 'n', 'a', "
+        f"'u1', '-', '{key}', 'semantic', 'v', 1, {label_set_id}, {removed})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_current_facts_excludes_a_row_with_a_label_set_or_a_removal() -> None:
+    """No profile is built from a row that carries a label set or a removal entry
+    (`labels.derivable`): the profile is stored with neither, and read by every reader of
+    the namespace. So no such row is read, digested, counted, or takes a place under a
+    build's limit."""
+    rows = run(
+        [
+            ddl("memory"),
+            _labelled("plain", 0, "[]"),
+            _labelled("set", 7, "[]"),
+            _labelled("removed", 0, "['ops#5:public']"),
+        ],
+        f"SELECT memory_key FROM loom.memory FINAL WHERE {CURRENT_FACTS}",
+        {"types": STRUCTURED_TYPES},
+    )
+    assert [r["memory_key"] for r in rows] == ["plain"]

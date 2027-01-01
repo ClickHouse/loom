@@ -6,10 +6,13 @@ a receipt `erasure.status` reads for each erasure id, and released; what they wr
 shared namespace stays and is counted in `memories_written_left`. With `erase_rows` the
 rows an agent filed under them as an end user go too, under a second erasure id. A dry run
 lists what it would erase and changes nothing, a grant to their handle in other letters goes
-too, and a shared namespace they own stays, named in the answer."""
+too, and a shared namespace they own stays, named in the answer. A namespace the person
+registers with a token from after the first revocation, while the call runs, is found by
+its second read, run in this process with the release wrapped to make that call."""
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import time
 import uuid
@@ -20,7 +23,13 @@ import httpx
 import jwt as pyjwt
 import pytest
 
-from tests.integration._resources import unique_org
+from server.auth import account_lifecycle, revocation
+from server.auth.jwt import mint_token
+from server.identity.app import person_remove
+from server.knowledge.app.connected_accounts import stop_subjects
+from tests.integration import _erasure_counts as erasure_counts
+from tests.integration import _in_process
+from tests.integration._resources import mirror_sender, unique_org
 from tests.integration._spawn import loom_server
 
 _SECRET = secrets.token_urlsafe(48)
@@ -105,7 +114,10 @@ def _key(namespace: str, key: str) -> dict[str, str]:
 def _receipt(base: str, erasure_id: str) -> dict[str, Any]:
     status = _ok(base, "erasure.status", _boss(), erasure_id=erasure_id)
     assert status["found"] and status["status"] == "completed", status
-    assert status["verified_at"] and status["residue_count"] == 0, status
+    assert status["verified_at"], status
+    # The receipt withholds its counts from its signed-in reader; a completed erasure's
+    # census found nothing in its scope.
+    erasure_counts.withheld(status)
     return status
 
 
@@ -217,3 +229,56 @@ def test_a_member_cannot_remove_a_person(base: str) -> None:
     assert refused.status_code == 403, refused.text
     rows = _ok(base, "grants.list", _boss(), namespace=team)["rows"]
     assert any(r["subject"] == person for r in rows), rows
+
+
+async def test_a_namespace_registered_while_the_removal_runs_goes_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The person signs in after the first revocation and registers a shared namespace
+    before their account's release. The removal's second read, after its last revocation,
+    lists it in `shared_owned` and revokes the admin grant the register gave them. Fails
+    when the removal reads the person's namespaces and grants only before its first step,
+    which leaves the namespace unlisted and its grant live."""
+    org = unique_org("person-remove-window")
+
+    def token(sub: str, namespaces: list[str], role: str, **kw: Any) -> str:
+        return mint_token(sub, org, namespaces, [role], is_service_account=False, **kw)
+
+    async with _in_process.served(monkeypatch) as http, mirror_sender():
+
+        async def ok(op: str, bearer: str, **body: Any) -> dict[str, Any]:
+            headers = {"Authorization": f"Bearer {bearer}"}
+            out = await http.post(f"/v1/{op}", json={"org": org, **body}, headers=headers)
+            assert out.status_code == 200, (op, out.text)
+            answer: dict[str, Any] = out.json()
+            return answer
+
+        boss = token("boss", ["*"], "org_admin")
+        team = f"team-{uuid.uuid4().hex[:8]}"
+        await ok("namespace.register", boss, namespace=team, owner_email="boss")
+        person = f"kim-{uuid.uuid4().hex[:8]}"
+        await ok("grants.create", boss, namespace=team, subject=person, role="writer")
+        mine = token(person, [person, team], "writer")
+        await ok("namespace.register", mine, namespace=person, owner_email=person)
+        made = f"docs-{uuid.uuid4().hex[:8]}"
+        release = person_remove.release_claim
+
+        async def release_claim(**kw: Any) -> Any:
+            if kw["namespace"] == person:
+                # Issued past the first cutoff, as a sign-in a few seconds later would be.
+                at = int(revocation.from_now_on().timestamp())
+                later = token(person, [made], "writer", issued_at=at)
+                # A task of its own, so its request's context stays out of the removal's.
+                register = ok("namespace.register", later, namespace=made, owner_email=person)
+                await asyncio.create_task(register)
+            return await release(**kw)
+
+        monkeypatch.setattr(person_remove, "release_claim", release_claim)
+        # What the server's HTTP root binds at its start.
+        monkeypatch.setattr(account_lifecycle, "_stopper", stop_subjects)
+        out = await ok("person.remove", boss, subject=person)
+
+        assert out["erased_namespaces"] == out["released"] == [person]
+        assert out["shared_owned"] == [made]
+        rows = (await ok("grants.list", boss, namespace=made))["rows"]
+        assert all(r["subject"].lower() != person for r in rows), rows
