@@ -1294,13 +1294,16 @@ sealed it.
 
 **A user erasure** skips each version of a document an active hold names, with a
 `hold_waits` row per hold, naming the erasure's saga and the erased user, which the
-document's writer writes into the batch log as well as the shard. The erasure reports
-`completed` while such a row still waits: the hold fields of its status (`held_skipped`,
-`waiting_on_holds`) and the hold's waiting erasures (`legal_holds.waiting_by_hold`) count
-the cell's `erasure_hold_waits` alone, so a wait on a shard shows in none of them. **The
-masking and compaction passes** read no holds, and work on a held namespace, or one whose
-holds cannot be read, as on any other: a version whose newest head is `erased` or
-`withdrawn` is never held, and a superseded or deleted version keeps its segments.
+document's writer writes into the batch log as well as the shard. A content restore that
+writes what a user erasure may have missed over a batch of unknown outcome skips a held
+document the same way, with the same rows on the shard
+([restore](content-shards.md#restore)). The erasure reports `completed` while such a row
+still waits: the hold fields of its status (`held_skipped`, `waiting_on_holds`) and the
+hold's waiting erasures (`legal_holds.waiting_by_hold`) count the cell's
+`erasure_hold_waits` alone, so a wait on a shard shows in none of them. **The masking and
+compaction passes** read no holds, and work on a held namespace, or one whose holds cannot
+be read, as on any other: a version whose newest head is `erased` or `withdrawn` is never
+held, and a superseded or deleted version keeps its segments.
 
 **The release leg** (`content_holds.release_holds`, run by the source governance worker)
 takes, each pass, up to `content_hold_release_page` holds with a key and no active record,
