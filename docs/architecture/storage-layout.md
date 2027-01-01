@@ -2508,7 +2508,12 @@ still read the whole of a large one. So a read of one person's rows in one org p
 person index with the org and one spelling in its condition: one probe per index, joined by
 `UNION ALL`, where several indexes match, and one per spelling where it takes a list
 (`each_spelling` in `server/core/pg_registry.py`), each in a subquery the planner cannot
-join to the org's rows. The released spellings' index has no org, so the grant map reads
+join to the org's rows. Such a read of the grants that names only columns of the primary key
+also tests one the key lacks (`_GRANTED_NAMESPACES` and `_SUBJECT_CANDIDATES` in
+`server/core/pg_grants.py`), or a generic plan can answer it from the keys of the whole org.
+The second also reads the org's subjects wider than ASCII, by a partial index
+(`namespace_grants_wide_subjects`), for its caller to fold. The released spellings' index
+has no org, so the grant map reads
 those rows in every org, then keeps the org's; its check of who else holds a person's
 verified alias probes the org's handles and emails once for each alias. Each index keys an
 email by its first 128 characters (`loom.email_key`), which fit an index entry beside the

@@ -42,7 +42,7 @@ lineage and under the namespace's name alone: the shared proven-query records a 
 removes by their writer. `purge_other_name` runs them under the keys' other name alone, with
 no lineage: what a privacy removal's version plan takes there beside a decision that stays.
 Where that name holds a row the cascade does not judge, `redact_other_name` redacts there
-only the memory versions that state a text such a plan purges.
+only the memory versions that state a text such a plan purges or strips.
 
 `settle_versions` and `purge_versions` apply a removal's plan for one decision that keeps
 some of its versions (`decision_removal.decide_versions`): the first settles the versions
@@ -161,6 +161,15 @@ class HeadsMoved(Exception):
     def __init__(self, keys: Sequence[str]) -> None:
         super().__init__(f"decisions written since their read: {', '.join(keys)}")
         self.keys = tuple(keys)
+
+
+class Redaction(NamedTuple):
+    """What a redaction under a key's other name left (`redact_other_name`): whether a
+    version it was to redact is still unredacted there, and how many it refused as the
+    row's live head, which no later call redacts either."""
+
+    left: bool
+    refused: int
 
 
 class DerivedPurge(NamedTuple):
@@ -287,24 +296,38 @@ async def purge_other_name(
     return confirmed
 
 
-async def redact_other_name(org: str, key: MemoryKey, texts: Collection[str]) -> bool:
+async def redact_other_name(
+    org: str,
+    key: MemoryKey,
+    texts: Collection[str],
+    *,
+    held: Collection[int] = (),
+    keeping: Collection[str] = (),
+) -> Redaction:
     """The memory versions of the extractor's decision `key` under the key's other name
     (`proposal_review.other_name`: the derived shadow) whose text is one of `texts`
-    (content hashes) redacted as `purge_versions` redacts a version under the namespace's
-    name (`redact_decision_versions`), every other row and version there left: what a
-    privacy removal's version plan takes there while that name holds a row the cascade
-    does not judge (a move back's tombstone, another hand's). Answers whether the read
-    found such a version unredacted, so the caller holds the key until a later call finds
-    none: the redaction mutates `memory_versions`, which the read sees once it finishes."""
+    (content hashes) or that of one of the memory versions `held` of `key`, and none of
+    `keeping`, redacted as `purge_versions` redacts a version under the namespace's name
+    (`redact_decision_versions`), every other row and version there left: what a privacy
+    removal's version plan takes there while that name holds a row the cascade does not
+    judge (a move back's tombstone, another hand's, a row in a status it does not judge).
+    The read runs again after the redaction, whose mutations finish before it returns,
+    so a key whose redaction landed is clean in the same call."""
     other = other_name((org, *key))[1:]
-    versions = await store.versions_stating(org, other, texts)
+
+    async def stating() -> list[int]:
+        return await store.versions_stating(
+            org, other, texts, held=held, held_in=key[0], keeping=keeping
+        )
+
+    versions = await stating()
     if not versions:
-        return False
+        return Redaction(left=False, refused=0)
     with pipeline_actor(CASCADE_ACTOR):
-        await redact_decision_versions(
+        refused = await redact_decision_versions(
             org, other, versions, reason=SOURCE_REMOVAL_SCRUB_REASON, redacted_by=CASCADE_ACTOR
         )
-    return True
+    return Redaction(left=bool(await stating()), refused=refused)
 
 
 async def mutations_running() -> bool:

@@ -1111,11 +1111,13 @@ def unresolved(instants: Instants) -> PastRead:
 
 async def _admit(org: str, namespace: str) -> None:
     """Under the Postgres authority, wait until ClickHouse's history holds every revision
-    `namespace` has committed, or raise 503 PROJECTION_BEHIND; nothing otherwise."""
+    `namespace` has committed that the caller's label scope admits, or raise 503
+    PROJECTION_BEHIND (`pg_validation.admit`'s `scope`); nothing otherwise."""
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
-    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW)
+    scope = await pg_validation.caller_scope(org, [namespace])
+    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW, scope=scope)
 
 
 async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> KeyId | None:

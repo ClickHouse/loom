@@ -1,6 +1,7 @@
 """The version reader: every stored version of a decision key with its lineage edges, its
-texts and statement, its people fields and the memory versions that hold its text, over
-the shipped reads (docs/architecture/decision-lineage.md, Versions and their sources).
+texts, its statement and the content hashes a row stating it can carry, its people fields
+and the memory versions that hold its text, over the shipped reads
+(docs/architecture/decision-lineage.md, Versions and their sources).
 
 A decision is one writer's at a key, and its versions are that writer's active and
 superseded records: each writer whose record of a key is active is answered on its own,
@@ -28,7 +29,12 @@ from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.decision_versions import EdgeRead, VersionRead
 from server.memory.domain.lineage import LineageEdge, MemoryKey
-from server.memory.domain.redaction_lineage import RecordStamp, Version, versions_of_records
+from server.memory.domain.redaction_lineage import (
+    RecordStamp,
+    Version,
+    statement_hashes,
+    versions_of_records,
+)
 from server.memory.store import decision_proposals, decision_sources, records
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import KindRecord
@@ -127,6 +133,9 @@ def key_versions(
                 changed_by=by_version[stated[0]].actor if stated else "",
                 statement=stated_value(
                     record, [by_version[v].content_sha256 for v in stated], proposed=proposed
+                ),
+                statement_hashes=frozenset(
+                    () if states_nothing(record) else statement_hashes(r.record_json, SCHEMA_NAME)
                 ),
                 source_gone=bool(record.get("source_gone")),
                 scrubbed=bool(record.get("scrubbed")),

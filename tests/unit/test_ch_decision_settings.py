@@ -334,6 +334,7 @@ from server.memory.app import (
     speaker_decisions,
 )
 from server.memory.app import evidence as memory_evidence
+from server.memory.app.search import evidence_support
 from server.memory.app.search import payload as search_payload
 from server.memory.domain import refusals as refusal_domain
 from server.memory.domain.decision_scope import scope_of
@@ -2790,7 +2791,7 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
     stops it there), what its mutations take, the ids it skips that a row at another key
     holds, its residue check, by id too, the keys' rows under their other name, and the
-    versions there that state a text a version plan purges."""
+    versions there that state a text a version plan purges or scrubs."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2825,10 +2826,17 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # The rows of the keys' other name, where a labelled write stored a decision, which
     # the purge and the cascade read.
     await decision_purge.heads_under_other_name([("acme", "team", "agent-x", "u1", "s1", "k")])
-    # The versions stating a text a version plan purges there, which the redaction reads
-    # again to tell whether it landed.
+    # The versions stating a text a version plan purges there, or that of a memory
+    # version it scrubs under the namespace's name, which the redaction reads again to
+    # tell whether it landed.
     await decision_purge_store.versions_stating(
-        "acme", ("team", "agent-x", "u1", "s1", "k"), ["sha-a"], ch=c
+        "acme",
+        ("team~derived", "agent-x", "u1", "s1", "k"),
+        ["sha-a"],
+        held=[2],
+        held_in="team",
+        keeping=["sha-b"],
+        ch=c,
     )
 
 
@@ -4123,6 +4131,22 @@ async def _source_passage_links(client: _SettingsRecorder) -> None:
         assert await search_payload._source_passages([_apart_hit()], asked) == {}
 
 
+async def _evidence_support_links(client: _SettingsRecorder) -> None:
+    """Search's count of the links of the memories its hits name, which it weighs in its
+    confidence, with the head that judges them in the same statement."""
+    asked = MemorySearchInput(org="acme", namespace="team", query="q")
+    with _reads_apart_shadow(), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(evidence_support, "get_client", lambda: client)
+        assert await evidence_support._evidence_support_count(asked, [_apart_hit()]) == 0
+
+
+async def _backlinks_evidence_links(client: _SettingsRecorder) -> None:
+    """memory.backlinks' count of the turns the links of a key's memories name, with the
+    heads that judge them in the same statement."""
+    with _reads_apart_shadow():
+        assert await evidence_support.key_support_count("acme", "team", "k", ch=client) == 0  # type: ignore[arg-type]
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
@@ -4186,6 +4210,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "memory.evidence links": _sequential(_evidence_links),
     "deep pass links": _sequential(_deep_pass_links),
     "source passage links": _sequential(_source_passage_links),
+    # The counts that weigh those links, search's evidence support and memory.backlinks'
+    # evidence count: a replica that trails a retirement would count a retired link.
+    "evidence support links": _sequential(_evidence_support_links),
+    "backlinks evidence links": _sequential(_backlinks_evidence_links),
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
     "instance export erasures": lambda c: instance_export._erasures(c, ["acme"]),

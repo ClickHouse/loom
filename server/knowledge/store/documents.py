@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence, Set
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
-from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
+from typing import Any, Final, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
@@ -923,13 +923,47 @@ async def label_judged(
 async def judges_deleted_heads(org: str, *namespaces: str) -> bool:
     """Whether a read that answers from deleted heads of `namespaces` judges them under
     their derived shadows too (`label_hidden`'s `deleted_heads`, `known_uris`, the heads
-    `source_claims` serves with deleted ones, and the lists that keep deleted documents,
-    `_judged_sql`): a labelled write lands in the shadow of a namespace a caller writes,
-    never of a reserved name (a mirror, a code store, a shadow), and only in an org that
-    may hold a labelled row. Decided by the names and the org's label state, never by a
-    row."""
+    `source_claims` serves with deleted ones, the lists that keep deleted documents,
+    `_judged_sql`, and the writes, deletes and inspect reads of an address, `moved_away`
+    and `moved_and`): whether an address there may hold a tombstone a labelled write left
+    when it stored the document in the derived shadow. A labelled write lands in the
+    shadow of a namespace a caller writes, never of a reserved name (a mirror, a code
+    store, a shadow), and only in an org that may hold a labelled row. Decided by the
+    names and the org's label state, never by a row, so `knowledge.bulk_add` decides by it
+    whether it reads the target's holds whatever its addresses hold
+    (`writes._Bulk.hides_heads`)."""
     return any(not is_reserved_name(n) for n in namespaces) and (
         await label_scope.may_hold_labelled_rows(org)
+    )
+
+
+async def moved_away(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    scope: label_scope.LabelScope | None,
+    *,
+    own_write: bool = False,
+) -> set[str]:
+    """`label_hidden` with `deleted_heads` of `source_uris` under `scope`, for a write
+    or a delete that decides over the namespace's head at each address: a tombstone a
+    labelled write left there when it stored the document in the derived shadow reads as
+    no document to a request that does not read the row it moved, and the head itself is
+    judged by the write's own label checks. A write or a delete passes every address
+    where it is served no live document, whatever it holds; the legal hold check under a
+    request's scope (`legal_holds.assert_not_held`) passes every address it names
+    whenever the target's holds name a source (`legal_holds._stored_heads`): a delete's
+    check before its claim names every address of the call, and its check under the
+    claim only an address whose served document is stored in the shadow. Which addresses
+    are passed depends on no row the caller is not served, so the request sends the same
+    statements over such a tombstone as over an address that never held a document.
+    Empty, with no read, without a scope and where the target may hold no such tombstone
+    (`judges_deleted_heads`): under a reserved name, and in an org that holds no labelled
+    row."""
+    if scope is None or not source_uris or not await judges_deleted_heads(org, namespace):
+        return set()
+    return await label_hidden(
+        org, namespace, list(source_uris), own_write=own_write, scope=scope, deleted_heads=True
     )
 
 
@@ -3054,6 +3088,8 @@ def _judged_sql(
     namespaces: Sequence[str],
     prefixes: str,
     label: label_scope.LabelScope,
+    *,
+    deleted_term: str = "",
 ) -> str:
     """' AND …' keeping every live row, and a deleted row of one of `namespaces`' targets or
     of a target's derived shadow only when it is the row its address is judged by
@@ -3066,7 +3102,16 @@ def _judged_sql(
     target at any other one is its address's only row. The rows are read whatever label
     they carry: the read it is added to applies the request's label condition to the
     judged row. `prefixes` is the read's address filter (`prefixes_sql`), its values
-    already in `params`."""
+    already in `params`.
+
+    With `deleted_term`, a term that holds for a row of the read that answers from a
+    target's deleted document at its address (`moved_and`), it keeps every other row, and
+    such a row where the address's judged rows, so chosen, hold one the condition keeps,
+    as `label_judged` with `deleted_heads` judges the address: it leaves the row out where
+    the target's newest row is deleted and the shadow's newest row outranks it, live, or
+    deleted at its version or past it, and the condition leaves that row out. A labelled
+    write that stored the document in the shadow left such a tombstone under the target,
+    which carries no label."""
     targets = sorted({target_of(n) for n in namespaces})
     params["jd_names"] = every_key_name(targets)
     params["jd_shadows"] = [shadow_of(t) for t in targets]
@@ -3075,14 +3120,27 @@ def _judged_sql(
         "SELECT source_uri FROM loom.documents"
         f" WHERE org = {{org:String}} AND namespace IN {{jd_shadows:Array(String)}}{prefixes}"
     )
-    return f"""
-          AND (superseded_at IS NULL
+    columns = "superseded_at, label_set_id"
+    judged = "jd_target, source_uri, max((version, namespace))"
+    keep = f"""superseded_at IS NULL
                OR source_uri NOT IN ({in_shadow})
-               OR ({target_sql()}, source_uri, (version, namespace)) IN (
-                   SELECT jd_target, source_uri, max((version, namespace))
+               OR ({target_sql()}, source_uri, (version, namespace)) IN"""
+    having = "countIf(superseded_at IS NULL) = 0"
+    if deleted_term:
+        admitted = label_scope.namespaces_sql(label, params, prefix="jdl")
+        columns, judged = f"{columns}, {admitted} AS admitted", "jd_target, source_uri"
+        keep = f"NOT ({deleted_term}) OR (namespace, source_uri) NOT IN"
+        having = """countIf(namespace = jd_target AND superseded_at IS NOT NULL) = 1
+                     AND countIf(namespace != jd_target AND NOT admitted) = 1
+                     AND (countIf(namespace != jd_target AND superseded_at IS NULL) = 1
+                          OR maxIf(version, namespace != jd_target)
+                             >= maxIf(version, namespace = jd_target))"""
+    return f"""
+          AND ({keep} (
+                   SELECT {judged}
                    FROM (
                        SELECT {target_sql()} AS jd_target, source_uri, namespace, version,
-                              superseded_at, label_set_id
+                              {columns}
                        FROM loom.documents
                        WHERE org = {{org:String}} AND namespace IN {{jd_names:Array(String)}}
                          AND source_uri IN ({in_shadow})
@@ -3090,7 +3148,39 @@ def _judged_sql(
                        LIMIT 1 BY namespace, source_uri)
                    WHERE 1{unkept}
                    GROUP BY jd_target, source_uri
-                   HAVING countIf(superseded_at IS NULL) = 0))"""
+                   HAVING {having}))"""
+
+
+# The term a document row that answers from a deleted document holds (`moved_and`).
+DELETED_ROW: Final = "superseded_at IS NOT NULL"
+
+
+async def moved_and(
+    params: dict[str, Any],
+    org: str,
+    namespace: str,
+    *,
+    where: str = "",
+    deleted: str = DELETED_ROW,
+) -> str:
+    """' AND …' for a read of `namespace`'s rows under the request's label condition that
+    answers from the target's deleted documents, as a count of them or a report of one: it
+    leaves out, of the rows the term `deleted` holds for (a deleted document row, or any
+    chunk row of the address for `1`), those at an address where a labelled write left a
+    tombstone under the target when it stored the document in the derived shadow, and the
+    request does not read the row that outranks it there, as `label_hidden` with
+    `deleted_heads` leaves such an address out (`_judged_sql`); a person's kept version
+    the request does not read decides nothing there. `where` narrows the addresses it
+    judges, its values already in `params`. The term reads the shadow's rows whatever
+    label they carry, so the request's store figures are held back first
+    (`request_work.withhold_store_parts`). '' where a read judges no deleted head under both
+    names (`judges_deleted_heads`): under a reserved name, and in an org that holds no
+    labelled row, where no shadow row can outrank a tombstone and the figures are kept."""
+    if not await judges_deleted_heads(org, namespace):
+        return ""
+    request_work.withhold_store_parts()
+    label = await label_scope.scope(org, [target_of(namespace)])
+    return _judged_sql(params, [namespace], where, label, deleted_term=deleted)
 
 
 def _unkept_sql(
