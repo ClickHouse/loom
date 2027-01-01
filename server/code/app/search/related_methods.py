@@ -15,6 +15,7 @@ from server.code.app.search.go_context import select_go_context
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.go_method_path import select_go_path
 from server.code.app.search.go_observations import select_go_observations
+from server.code.app.search.go_result import select_go_result
 from server.code.app.search.java_companions import select_java_companions
 from server.code.app.search.java_context import select_java_context
 from server.code.app.search.java_documentation import select_documentation
@@ -385,6 +386,40 @@ def _place_local(
     return order
 
 
+async def _place_go(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: list[CodeUnit],
+    *,
+    allow_callback: bool,
+) -> list[CodeUnit]:
+    order = _place_path(st, ranked, query, duplicates)
+    if order is not ranked:
+        return order
+    if (
+        len(st.definition_rows) == 1
+        and _eligible(st, ranked, query, fixed=_FIRST_PAGE)
+        and (
+            steps := select_go_result(
+                ranked, query, duplicates, str(st.definition_rows[0]["chunk_id"])
+            )
+        )
+    ):
+        return _place(st, ranked, query, duplicates, steps)
+    if (
+        allow_callback
+        and "[]string" in query
+        and _eligible(st, ranked, query, fixed=_FIRST_PAGE - 1)
+        and (args := await select_go_arguments(ranked, query, duplicates, st.result.budget))
+    ):
+        selected, placement = args
+        order = _place(st, ranked, placement, duplicates, selected, fixed=_FIRST_PAGE - 1)
+        if order is not ranked:
+            return order
+    return ranked
+
+
 async def place_related(
     st: _SearchState,
     ranked: list[CodeUnit],
@@ -399,19 +434,9 @@ async def place_related(
         return ranked
     query = " ".join(query.split())
     if ranked[0].path.endswith(".go"):
-        order = _place_path(st, ranked, query, duplicates)
+        order = await _place_go(st, ranked, query, duplicates, allow_callback=allow_callback)
         if order is not ranked:
             return order
-        if (
-            allow_callback
-            and "[]string" in query
-            and _eligible(st, ranked, query, fixed=_FIRST_PAGE - 1)
-            and (args := await select_go_arguments(ranked, query, duplicates, st.result.budget))
-        ):
-            selected, placement = args
-            order = _place(st, ranked, placement, duplicates, selected, fixed=_FIRST_PAGE - 1)
-            if order is not ranked:
-                return order
     # Some selectors reserve enough leading slots for two resolved
     # definitions, such as an outline and its constructor.
     java = ranked[0].path.endswith(".java")
