@@ -19,6 +19,7 @@ from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
 from server.code.app.search.registration_path import place_registration
 from server.code.app.search.related_methods import place_related
+from server.code.app.search.script_options import uses_options
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.focus import PathFocus
@@ -443,10 +444,19 @@ def _saturation_skip_reason(
     if asks_for_tests(query):
         return "test_intent"
     named = embedded_idents(query)
-    if named and any(
-        named.intersection(c.lstrip("~").lower() for c in unit.symbol.split("::"))
-        for unit in head or []
-    ):
+    if not named or not head:
+        return ""
+    # A guide heading can repeat an option name. Only a code symbol can
+    # change locality when the leading implementation uses those options.
+    heading = False
+    for unit in head:
+        if named.intersection(c.lstrip("~").lower() for c in unit.symbol.split("::")):
+            if unit.kind != "comment_block" or not unit.path.lower().endswith(
+                (".md", ".mdx", ".rst")
+            ):
+                return "named_symbol"
+            heading = True
+    if heading and not uses_options(head[0], query):
         return "named_symbol"
     return ""
 
