@@ -7,7 +7,7 @@
 - `namespace.restore` refuses a snapshot that holds a deeper value, naming the memory,
   and writes nothing.
 
-`memory.set`'s refusal of a `confidence` that is not a finite number is here too: it
+`memory.set`'s refusal of a `confidence` that is no finite Float32 value is here too: it
 stores nothing, and a finite confidence is stored and read back.
 """
 
@@ -193,13 +193,13 @@ async def test_a_write_refuses_a_value_nested_past_the_bound_and_stores_one_at_i
     assert read["value"] == _arrays(100) and "degraded" not in read
 
 
-async def test_a_write_refuses_a_confidence_that_is_not_finite_and_stores_a_finite_one(
+async def test_a_write_refuses_a_confidence_that_is_no_finite_float32_and_stores_one_that_is(
     caller: _Caller,
 ) -> None:
     """Fails when `memory.set` stores a confidence sent as a literal past a float's
-    range, a bare `Infinity` or a bare `NaN`, or answers one with anything but the
-    validation refusal that names the field; or when a finite confidence is not stored
-    and read back."""
+    range, a bare `Infinity`, a bare `NaN` or a finite number past a Float32's range, or
+    answers one with anything but the validation refusal that names the field; or when a
+    finite confidence is not stored and read back."""
     key = {**caller.ident, "memory_key": "unsure"}
     rest = json.dumps({**key, "value": "v"})
     for confidence in ("1e999", "Infinity", "NaN"):
@@ -213,6 +213,19 @@ async def test_a_write_refuses_a_confidence_that_is_not_finite_and_stores_a_fini
                 "type": "finite_number",
                 "loc": ["confidence"],
                 "msg": "Input should be a finite number",
+            }
+        ], (confidence, detail)
+    for confidence in ("1e39", "-3.5e38"):
+        body = f'{rest[:-1]}, "confidence": {confidence}}}'.encode()
+        refused = await caller.sent("memory.set", body)
+        assert refused.status_code == 422, (confidence, refused.status_code, refused.text[:300])
+        detail = refused.json()["detail"]
+        assert detail["code"] == "VALIDATION_FAILED", (confidence, detail)
+        assert detail["errors"] == [
+            {
+                "type": "float32_number",
+                "loc": ["confidence"],
+                "msg": "Input should be a number a Float32 holds",
             }
         ], (confidence, detail)
     assert (await caller.ok("memory.get", key))["found"] is False

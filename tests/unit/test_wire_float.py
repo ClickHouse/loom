@@ -1,10 +1,10 @@
-"""A call sends a finite number in a field a handler stores as sent in a Float column
-(`server.core.numbers.WireFloat`): the confidence of `memory.set`, of `memory.pin` and of
-a `memory.bulk_set` entry, the weight of `memory.link`, and the confidence and temporal
-confidence of each row a `namespace.restore` takes. A transport refuses an infinity or a
-NaN there as it refuses any argument that fails its op's model, before authorization,
-the idempotency replay and the handler. A model the server builds itself takes the number
-it is given."""
+"""A call sends a finite Float32 value in a field a handler stores as sent in a Float32
+column (`server.core.numbers.WireFloat`): the confidence of `memory.set`, of `memory.pin`
+and of a `memory.bulk_set` entry, the weight of `memory.link`, and the confidence and
+temporal confidence of each row a `namespace.restore` takes. A transport refuses an
+infinity, a NaN or a finite number past a Float32's range there as it refuses any argument
+that fails its op's model, before authorization, the idempotency replay and the handler. A
+model the server builds itself takes the number it is given."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import httpx
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from server.core.numbers import FROM_THE_WIRE
+from server.core.numbers import FLOAT32_MAX, FROM_THE_WIRE
 from server.identity.api.models import _SnapshotLabelledRow, _SnapshotMemoryRow
 from server.memory.api.models_bulk import _BulkSetEntry
 from server.memory.api.models_crud import MemorySetInput
@@ -33,6 +33,9 @@ _NOT_FINITE = {"inf": math.inf, "-inf": -math.inf, "nan": math.nan}
 # Python's JSON parser reads as the number, and the text pydantic reads as a float.
 _SENT_NOT_FINITE = ["1e999", "-1e999", "Infinity", "-Infinity", "NaN", '"NaN"', '"Infinity"']
 _REFUSED = {"type": "finite_number", "msg": "Input should be a finite number"}
+# Finite numbers a Float32 column does not hold, as a caller sends them, and their refusal.
+_PAST_FLOAT32 = {"1e39": 1e39, "-3.5e38": -3.5e38, "1e300": 1e300}
+_REFUSED_RANGE = {"type": "float32_number", "msg": "Input should be a number a Float32 holds"}
 
 
 def _row(**fields: Any) -> dict[str, Any]:
@@ -163,23 +166,40 @@ def test_a_calls_body_with_a_number_that_is_not_finite_fails_its_ops_model(
     assert validation_errors(refused.value) == [{**_REFUSED, "loc": loc}]
 
 
-@pytest.mark.parametrize("number", [0, 1, 0.5, 7.5, -3.0])
+@pytest.mark.parametrize("number", sorted(_PAST_FLOAT32))
+@pytest.mark.parametrize("field", sorted(_FIELDS))
+def test_a_calls_body_with_a_number_past_a_float32s_range_fails_its_ops_model(
+    field: str, number: str
+) -> None:
+    """Fails when an op's input model, validated as a transport validates a call's body,
+    takes a finite number a Float32 column does not hold in the field, or refuses it with
+    another error than the one that names the field."""
+    name, body, loc = _FIELDS[field]
+    with pytest.raises(ValidationError) as refused:
+        OPERATIONS_BY_NAME[name].input_model.model_validate(
+            body(_PAST_FLOAT32[number]), context=FROM_THE_WIRE
+        )
+    assert validation_errors(refused.value) == [{**_REFUSED_RANGE, "loc": loc}]
+
+
+@pytest.mark.parametrize("number", [0, 1, 0.5, 7.5, -3.0, FLOAT32_MAX, -FLOAT32_MAX])
 @pytest.mark.parametrize("field", sorted(_FIELDS))
 def test_a_calls_body_with_a_finite_number_is_taken(field: str, number: float) -> None:
-    """Fails when the field refuses a finite number. One outside 0 to 1 is taken as one
-    inside it is: whether a write refuses such a number is not decided here."""
+    """Fails when the field refuses a finite number a Float32 holds, the largest one
+    included. One outside 0 to 1 is taken as one inside it is: whether a write refuses
+    such a number is not decided here."""
     name, body, loc = _FIELDS[field]
     sent = body(number)
     taken = OPERATIONS_BY_NAME[name].input_model.model_validate(sent, context=FROM_THE_WIRE)
     assert _read(taken, loc) == _sent(sent, loc) == number
 
 
-@pytest.mark.parametrize("number", sorted(_NOT_FINITE))
+@pytest.mark.parametrize("number", sorted({**_NOT_FINITE, **_PAST_FLOAT32}))
 def test_a_model_the_server_builds_takes_the_number_it_is_given(number: str) -> None:
     """Fails when the refusal is a constraint of the field, which every validation runs:
     a move, a revision and a snapshot build these models from a stored row, and carry
     the row's number as the row holds it."""
-    given = _NOT_FINITE[number]
+    given = {**_NOT_FINITE, **_PAST_FLOAT32}[number]
 
     def same(held: float) -> bool:
         return math.isnan(held) if math.isnan(given) else held == given
@@ -243,17 +263,12 @@ def _mcp_frame(wired: Transports, op: Operation, body: bytes) -> dict[str, Any]:
     return answered.json()["result"]  # type: ignore[no-any-return]
 
 
-@pytest.mark.parametrize("confidence", _SENT_NOT_FINITE)
-def test_both_transports_refuse_a_confidence_that_is_not_finite_before_the_handler(
-    env: dict[str, Any], confidence: str
-) -> None:
-    """Fails when `memory.set` over HTTP or MCP hands its handler a confidence sent as a
-    literal past a float's range, a bare `Infinity` or `NaN`, or the text of one, or
-    answers it with anything but the validation refusal that names the field: nothing
-    ran and no idempotency hash was taken."""
+def _refused_by_both(env: dict[str, Any], confidence: str, refused: dict[str, str]) -> None:
+    """`memory.set` over HTTP and over MCP answers `confidence` with the validation
+    refusal `refused` naming the field: nothing ran and no idempotency hash was taken."""
     op, wired = env["op"], env["wired"]
-    errors = [{**_REFUSED, "loc": ["confidence"]}]
-    over_http = wired.post(op, _body(confidence), "non-finite-http")
+    errors = [{**refused, "loc": ["confidence"]}]
+    over_http = wired.post(op, _body(confidence), "refused-http")
     assert over_http.status_code == 422, over_http.text
     detail = over_http.json()["detail"]
     assert detail["code"] == "VALIDATION_FAILED" and detail["errors"] == errors, detail
@@ -262,6 +277,26 @@ def test_both_transports_refuse_a_confidence_that_is_not_finite_before_the_handl
     told = over_mcp["structuredContent"]
     assert told["code"] == "VALIDATION_FAILED" and told["errors"] == errors, told
     assert env["handed"] == [] and wired.hashed == []
+
+
+@pytest.mark.parametrize("confidence", _SENT_NOT_FINITE)
+def test_both_transports_refuse_a_confidence_that_is_not_finite_before_the_handler(
+    env: dict[str, Any], confidence: str
+) -> None:
+    """Fails when `memory.set` over HTTP or MCP hands its handler a confidence sent as a
+    literal past a float's range, a bare `Infinity` or `NaN`, or the text of one, or
+    answers it with anything but the validation refusal that names the field."""
+    _refused_by_both(env, confidence, _REFUSED)
+
+
+@pytest.mark.parametrize("confidence", [*sorted(_PAST_FLOAT32), '"1e39"'])
+def test_both_transports_refuse_a_confidence_past_a_float32s_range_before_the_handler(
+    env: dict[str, Any], confidence: str
+) -> None:
+    """Fails when `memory.set` over HTTP or MCP hands its handler a finite confidence a
+    Float32 column does not hold, sent as a number or as the text of one, or answers it
+    with anything but the validation refusal that names the field."""
+    _refused_by_both(env, confidence, _REFUSED_RANGE)
 
 
 @pytest.mark.parametrize("confidence", ["0", "1", "0.5", "7.5"])
