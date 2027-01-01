@@ -452,6 +452,11 @@ async def test_only_the_checkouts_own_git_locks_go(world: _World, tmp_path: Path
     (world.git_dir / "modules").mkdir()
     os.symlink(store_link, world.git_dir / "modules" / "linked")
     os.symlink(outside, world.git_dir / "refs" / "heads" / "out")
+    graphs = tmp_path / "outside-graphs"
+    (world.git_dir / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    os.symlink(graphs, world.git_dir / "objects" / "info" / "commit-graphs")
+    reflogs = tmp_path / "outside-logs"
+    os.symlink(reflogs, world.git_dir / "logs" / "refs")
     sub = world.git_dir / "modules" / "sub"
     (sub / "objects").mkdir(parents=True)
     (sub / "HEAD").write_text("ref: refs/heads/main\n")
@@ -462,6 +467,8 @@ async def test_only_the_checkouts_own_git_locks_go(world: _World, tmp_path: Path
         _lock(world.bare / "shallow.lock"),
         _lock(outside / "x.lock"),  # through .git/refs/heads/out
         _lock(store_link / "index.lock"),  # through .git/modules/linked
+        _lock(graphs / "commit-graph-chain.lock"),  # through .git/objects/info/commit-graphs
+        _lock(reflogs / "heads" / "main.lock"),  # through .git/logs/refs
         _lock(world.checkout / "a.lock"),  # the work tree
     ]
     removed = [
@@ -470,6 +477,11 @@ async def test_only_the_checkouts_own_git_locks_go(world: _World, tmp_path: Path
         _lock(world.git_dir / "config.lock"),
         _lock(sub / "index.lock"),
         _lock(sub / "refs" / "heads" / "main.lock"),
+        _lock(world.git_dir / "objects" / "info" / "commit-graph.lock"),
+        _lock(sub / "objects" / "info" / "commit-graphs" / "commit-graph-chain.lock"),
+        _lock(world.git_dir / "gc.pid.lock"),
+        _lock(world.git_dir / "logs" / "HEAD.lock"),
+        _lock(sub / "logs" / "refs" / "heads" / "main.lock"),
     ]
     await _pass(world.cfg, _Store())
     assert [p for p in kept if not p.exists()] == []
@@ -629,3 +641,26 @@ async def test_the_partial_pack_a_killed_fetch_left_goes_with_the_gc_off(
     await mirrors.gc_if_due(str(git_dir))
     assert not left.exists()
     assert not (git_dir / mirrors._GC_MARK).exists()  # no gc was due
+
+
+@pytest.mark.asyncio
+async def test_a_reflog_lock_a_killed_gc_left_goes_and_the_next_gc_runs(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A checkout's gc expires its reflogs first: one killed there left logs/HEAD.lock,
+    and every later gc exited 128 ('failed to run reflog'). In a pass the stale lock goes
+    first, and the gc runs."""
+    monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 1)
+    monkeypatch.setattr(settings, "code_mirror_gc_margin_gb", 0)
+    low_priority_git = mirrors._low_priority_git
+    codes: list[int] = []
+
+    async def gc(git_dir: str, *args: str, hold: Any = ()) -> int:
+        codes.append(await low_priority_git(git_dir, *args, hold=hold))
+        return codes[-1]
+
+    monkeypatch.setattr(mirrors, "_low_priority_git", gc)
+    lock = _lock(world.git_dir / "logs" / "HEAD.lock")
+    async with git_locks.holding(world.checkout, WORKER):
+        await compiler_tier.gc_tier_checkout(world.cfg, PRODUCER)
+    assert codes == [0] and not lock.exists()
