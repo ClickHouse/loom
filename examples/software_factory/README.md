@@ -52,10 +52,10 @@ Every arm runs one solver: the factory's subclass of Harbor's Claude Code agent,
 loads the plugin with `--plugin-dir` when the attempt's task env holds the plugin's
 `--settings` text. A Loom attempt's env names the server, the attempt's token, its org
 and, for a memory arm, its memory namespace; the baseline's task holds none. The plugin
-runs at its defaults, as a user runs it, except that session memory is off
-([what the hooks do](../../docs/features/integrations/claude-code.md#what-the-hooks-do)).
-Reports record startup connection state, advertised Loom tools, the plugin, its Loom
-skills and its startup context separately from selected calls.
+runs at its defaults, as a user runs it, except that session memory is off ([what the
+hooks do](../../docs/features/integrations/claude-code.md#what-the-hooks-do)). Reports
+record startup connection state, advertised Loom tools, the plugin, its Loom skills and
+its startup context separately from selected calls.
 
 Setup checks, with a separate credential that has the same grants, that the plugin
 finds the attempt's code scope and that its MCP endpoint returns source from the
