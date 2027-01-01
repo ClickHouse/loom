@@ -1921,8 +1921,9 @@ same second. After the lease it removes copies
 through `document_removals.privacy_remove` for up to the request's bound and answers
 what is left, then emails the source's admins (a mirrored source's count withheld, and
 every count in an org that may hold labelled rows). It answers the counts null with
-`documents_withheld: true` to a caller whose labels may hide a copy of the namespace,
-and its audit row records them only in an org that may hold no labelled row
+`documents_withheld: true` to a caller whose labels may hide a copy of the namespace.
+Its audit row records them whole, whoever the caller, and each reader of the audit is
+served them only where its labels hide no copy they count
 ([labels](labels.md#counts-over-every-document)). The
 sync worker's retirement of the removed source and the retirement queue's entry read the
 change first: with it, they remove the rest the same way, page by page, skip what is

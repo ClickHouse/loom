@@ -75,7 +75,7 @@ from server.knowledge.api.models_legal_holds import (
     WouldRunErasure,
 )
 from server.knowledge.api.models_legal_holds import Hold as HoldOut
-from server.knowledge.app import field_masking
+from server.knowledge.app import field_masking, served_counts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import (
     HOLD_TARGETS_MIGRATION,
@@ -2238,24 +2238,28 @@ def release_audit_subject(input: KnowledgeLegalHoldReleaseInput, response: Any) 
 async def audit_counts_shown(
     org: str, namespaces: Iterable[str], *, op: str
 ) -> dict[str, AuditCounts]:
-    """Which counts of a hold op's audit row filed under each of `namespaces` the caller
-    is served (`failure_reason.caller_audit_subject`); a namespace left out is served
-    none. A row records its counts whole (`_Recorded`), so they go where a hold's own
-    answer would go whole: the counts over the namespace's documents to a caller whose
-    label scope keeps every row of the namespace and of its shadow
+    """Which counts of a hold op's or a source op's audit row filed under each of
+    `namespaces` the caller is served (`failure_reason.caller_audit_subject`); a namespace
+    left out is served none. A row records its counts whole (`_Recorded`), so they go
+    where a hold's own answer would go whole: the counts over the namespace's documents to
+    a caller whose label scope keeps every row of the namespace and of its shadow
     (`label_scope.keeps_every_row`), and the erasures count, which also counts the
     shadow's waiting documents, to such a caller only in an org that may hold no
     labelled row (`label_scope.may_hold_labelled_rows`): a label state cannot vouch for a
     shadow document under a set it has not loaded or no longer stores, and the row names
-    no document to judge again. A request with no caller (auth off, a host command) has
-    no reader to hide a row from and is served every count. Decided from the label state
-    alone, never from a row; a label state that cannot be read serves no count and marks
-    the request."""
+    no document to judge again. A source op's row names the label state its counts were
+    decided under, the shadow's label sets and the namespace's lapsed removal entries, so
+    such a caller is also given the sets it reads and the entries it holds
+    (`served_counts.read_labels`), and is served that row's counts where it reads and
+    holds every one the row names (`served_counts.audit_subject`). A request with no
+    caller (auth off, a host command) has no reader to hide a row from and is served every
+    count. Decided from the label state alone, never from a row; a label state that cannot
+    be read serves no count and marks the request."""
     names = sorted(set(namespaces))
     if not names:
         return {}
     if auth_context.current_auth() is None:
-        return dict.fromkeys(names, AuditCounts(documents=True, erasures=True))
+        return dict.fromkeys(names, AuditCounts(documents=True, erasures=True, labels=None))
     try:
         scope = await label_scope.scope(org, names)
         labelled = await label_scope.may_hold_labelled_rows(org)
@@ -2268,8 +2272,15 @@ async def audit_counts_shown(
             type(e).__name__,
         )
         return {}
-    shown = AuditCounts(documents=True, erasures=not labelled)
-    return {n: shown for n in names if label_scope.keeps_every_row(scope, n)}
+    return {
+        n: AuditCounts(
+            documents=True,
+            erasures=not labelled,
+            labels=served_counts.read_labels(org, n, scope),
+        )
+        for n in names
+        if label_scope.keeps_every_row(scope, n)
+    }
 
 
 # ============================================================

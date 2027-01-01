@@ -7,9 +7,11 @@ deletes every copy, and a retention change or a rule deletes every copy it reach
 what they count is the record of every copy, never of those the caller reads: a caller
 whose labels hide no row of the namespace is answered the counts whole, any other caller
 none of them, decided by its label state before anything is counted, and its answer is
-the same in both worlds. The audit row and the administrators' email record the counts
-only in an org that may hold no labelled row, where no reader is hidden a row. The
-change row a removal for good writes keeps every copy it found: no op serves it.
+the same in both worlds. The audit row records the counts whole, whoever the caller,
+and each reader is served them where its labels hide no copy they count
+(`test_source_audit_counts.py`); the administrators' email counts the copies only in an
+org that may hold no labelled row, where no reader is hidden a row. The change row a
+removal for good writes keeps every copy it found: no op serves it.
 """
 
 from __future__ import annotations
@@ -135,19 +137,15 @@ def test_the_change_row_records_every_copy_the_removal_found(
 
 
 @pytest.mark.parametrize(("partial", "labelled"), [(False, False), (False, True), (True, True)])
-def test_a_removals_audit_row_records_counts_only_where_no_reader_is_hidden_a_row(
+def test_a_removals_audit_row_records_every_copy_whoever_the_caller(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, partial: bool, labelled: bool
 ) -> None:
-    """Fails when the audit row of a removal for good, which every reader of the
-    namespace's audit lists, records its counts in an org that may hold a row some reader
-    is not served, whoever the caller, or records none in an org that holds no such row."""
+    """Fails when the audit row of a removal for good records less than every copy it
+    counted, in an org that may hold a labelled row or for a caller whose answer withheld
+    the counts: each reader is served them as its labels allow when the row is read."""
     _install(monkeypatch, partial=partial, labelled=labelled)
-    audit = _removed(fake, monkeypatch, hidden=False)["audit"]
-    if labelled:
-        assert _removed(fake, monkeypatch, hidden=True)["audit"] == audit
-        assert (audit["documents_pending"], audit["documents_on_hold"]) == (None, None)
-    else:
-        assert (audit["documents_pending"], audit["documents_on_hold"]) == (2, 1)
+    audit = _removed(fake, monkeypatch, hidden=True)["audit"]
+    assert (audit["documents_pending"], audit["documents_on_hold"]) == (3, 2)
 
 
 @pytest.mark.parametrize("partial", [False, True])
@@ -294,11 +292,12 @@ def test_a_whole_readers_retention_preview_counts_every_copy(
 
 
 @pytest.mark.parametrize(("partial", "labelled"), [(False, False), (False, True), (True, True)])
-def test_a_retention_audit_row_records_counts_only_where_no_reader_is_hidden_a_row(
+def test_a_retention_audit_row_records_what_the_preview_counted(
     world: World, monkeypatch: pytest.MonkeyPatch, partial: bool, labelled: bool
 ) -> None:
-    """Fails when a retention change's audit row records what it deletes in an org that
-    may hold a row some reader is not served, or none in an org that holds no such row."""
+    """Fails when a retention preview's audit row records less than what it counted, in an
+    org that may hold a labelled row, or a count for a caller whose preview counted
+    nothing."""
     _install(monkeypatch, partial=partial, labelled=labelled)
     _retention_world(world, hidden=False)
     body = KnowledgeSourceSetRetentionInput(
@@ -310,7 +309,7 @@ def test_a_retention_audit_row_records_counts_only_where_no_reader_is_hidden_a_r
         return source_controls.set_retention_audit_subject(body, out.model_dump())
 
     got = asyncio.run(subject())
-    assert (got["documents"] is None, got["by_type"] is None) == (labelled, labelled)
+    assert (got["documents"] is None, got["by_type"] is None) == (partial, partial)
 
 
 @pytest.mark.parametrize("partial", [False, True])
@@ -385,9 +384,11 @@ def test_a_partial_readers_rule_always_takes_its_confirm(
 
 
 @pytest.mark.parametrize(("partial", "labelled"), [(False, False), (False, True), (True, True)])
-def test_a_rules_audit_row_records_counts_only_where_no_reader_is_hidden_a_row(
+def test_a_rules_audit_row_records_what_the_preview_counted(
     w: GovWorld, monkeypatch: pytest.MonkeyPatch, partial: bool, labelled: bool
 ) -> None:
+    """Fails when a rule preview's audit row records less than what it counted, in an org
+    that may hold a labelled row, or a count for a caller whose preview counted nothing."""
     _install(monkeypatch, partial=partial, labelled=labelled)
     _rules_world(w, hidden=False)
     body = KnowledgeSourceSetRulesInput(
@@ -399,7 +400,7 @@ def test_a_rules_audit_row_records_counts_only_where_no_reader_is_hidden_a_row(
         return source_set_rules.set_rules_audit_subject(body, out.model_dump())
 
     got = asyncio.run(subject())
-    assert (got["matches"] is None, got["documents"] is None) == (labelled, labelled)
+    assert (got["matches"] is None, got["documents"] is None) == (partial, partial)
 
 
 @pytest.mark.parametrize("partial", [False, True])
@@ -719,8 +720,8 @@ def test_a_partial_readers_stale_rule_confirm_answers_the_same_in_both_worlds(
 def test_a_rules_audit_row_records_no_count_a_withheld_answer_left_out(
     w: GovWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the audit row of a rule change whose answer withheld its counts records
-    0 for them in an org where the row records counts."""
+    """Fails when the audit row of a rule change whose answer withheld its counts, and so
+    counted nothing, records 0 for them."""
     _install(monkeypatch, partial=True, labelled=False)
     _rules_world(w, hidden=False)
     body = KnowledgeSourceSetRulesInput(

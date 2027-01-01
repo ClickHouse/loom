@@ -26,6 +26,8 @@ from server.identity.domain.label_settings_audit import scoped_label_subject
 from server.knowledge.domain import removals
 from server.knowledge.domain.legal_holds import AUDIT_EVENTS as HOLD_EVENTS
 from server.knowledge.domain.legal_holds import NO_COUNTS, AuditCounts, audit_subject
+from server.knowledge.domain.served_counts import AUDIT_EVENTS as SOURCE_COUNT_EVENTS
+from server.knowledge.domain.served_counts import audit_subject as source_audit_subject
 from server.memory.domain.audit_naming import NAMING_EVENTS, scoped_naming_subject
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
@@ -122,9 +124,13 @@ CUT_EVENTS: Final = frozenset(
         LABEL_SETTINGS_EVENT,
         *NAMING_EVENTS,
         *HOLD_EVENTS,
+        *SOURCE_COUNT_EVENTS,
         *_COUNTED_EVENTS,
     }
 )
+# The audit events whose counts `caller_audit_subject` serves as `hold_counts` says, judged
+# for the namespace the row is filed under (`legal_holds.audit_counts_shown`).
+LABEL_COUNTED_EVENTS: Final = frozenset({*HOLD_EVENTS, *SOURCE_COUNT_EVENTS})
 
 
 def caller_audit_subject(
@@ -200,7 +206,13 @@ def caller_audit_subject(
     counts whole, over every document they cover, whoever sent the op. They keep the
     counts `hold_counts` serves the caller, judged for the namespace the row is filed under
     (`legal_holds.audit_counts_shown`), and say `counts_withheld` beside the others, which
-    read null (`legal_holds.audit_subject`). Each default withholds."""
+    read null (`legal_holds.audit_subject`). A source removal's, a retention change's and
+    an exclusion rule's subjects (`served_counts.AUDIT_EVENTS`) record their counts whole
+    too, with the label state they were decided under, and keep them where `hold_counts`
+    serves the counts over the namespace's documents and reads every label set and holds
+    every removal entry the row names; otherwise each reads null beside
+    `counts_withheld`, without that state (`served_counts.audit_subject`). Each default
+    withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
@@ -216,6 +228,8 @@ def caller_audit_subject(
         return scoped_naming_subject(event_type, subject, readable_names, org)
     if event_type in HOLD_EVENTS:
         return _hold_subject(event_type, subject, hold_counts)
+    if event_type in SOURCE_COUNT_EVENTS:
+        return _source_subject(event_type, subject, hold_counts)
     try:
         parsed = json.loads(subject)
     except ValueError:
@@ -257,6 +271,19 @@ def _hold_subject(event_type: str, subject: str, shown: AuditCounts) -> str:
     if not isinstance(parsed, dict):
         return json.dumps({"counts_withheld": True})
     cut = audit_subject(event_type, parsed, shown)
+    return subject if cut == parsed else json.dumps(cut, sort_keys=True)
+
+
+def _source_subject(event_type: str, subject: str, shown: AuditCounts) -> str:
+    """`caller_audit_subject` of a source op's row. One that is no JSON object, which no
+    builder writes, is withheld whole, as a hold op's is."""
+    try:
+        parsed = json.loads(subject)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        return json.dumps({"counts_withheld": True})
+    cut = source_audit_subject(event_type, parsed, shown)
     return subject if cut == parsed else json.dumps(cut, sort_keys=True)
 
 
