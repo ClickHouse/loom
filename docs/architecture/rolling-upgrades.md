@@ -10051,25 +10051,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 465. **`reads_org` on `/v1/whoami`, and `classification` on `namespace.list` rows** (no
      migration, no stored form): N's whoami answers
      whether the gate admits the token in its own org past its claim and grants
-     (`context.reads_past_claims`: an org or platform admin's own reach, or a flat `*`
-     claim in a tenant org). N's dashboard opens a link to a namespace no claim or active
-     grant names through `namespace.get` for such a token, and lists an org admin's org
-     namespaces from `namespace.list`, which both builds serve. N-1 answers whoami without
-     the field, and N's dashboard then takes the platform admin role for it, as N-1's
-     dashboard does: a tab on N's bundle whose whoami an N-1 replica answered gives an org
-     admin or a `*` claim the no-access page on such a link, and lists no org namespaces,
-     until a reload reaches an N replica. N-1's dashboard ignores the field. N's
-     `namespace.list` rows carry the registry row's `classification`, and N's dashboard
-     leaves a restricted one out of the org namespaces it lists; a row an N-1 replica
-     answers has none and is read as standard, so while both serve an org admin may see a
-     restricted namespace it holds a grant on among those it manages, whose admin controls
-     the server refuses. N-1's SDKs and dashboard ignore the field. The server
-     checks every read on both builds, so the window admits nothing more. A rollback
-     leaves nothing behind. `tests/unit/test_auth_routes.py`,
-     `tests/unit/test_org_admin_reach.py`, `tests/unit/test_namespace_list_restricted.py`,
-     `frontend/src/lib/role.test.ts`, `frontend/src/views/Browse.orgAdmin.test.tsx` and
-     `frontend/src/App.boot.test.tsx` check N's side;
-     the mixed-version gate does not check this rule.
+     (`context.reads_past_claims`: an org admin's own reach, or a flat `*` claim in a tenant
+     org). N's dashboard opens a link to a namespace no claim or active grant names through
+     `namespace.get` for such a token, and lists an org admin's org namespaces from
+     `namespace.list`, which both builds serve. N-1 answers whoami without the field, and
+     N's dashboard then takes the platform admin role for it, as N-1's dashboard does: a tab
+     on N's bundle whose whoami an N-1 replica answered gives an org admin or a `*` claim
+     the no-access page on such a link, and lists no org namespaces, until a reload reaches
+     an N replica. N-1's dashboard ignores the field. N's `namespace.list` rows carry the
+     registry row's `classification`, and N's dashboard leaves a restricted one out of the
+     org namespaces it lists; a row an N-1 replica answers has none and is read as standard,
+     so while both serve an org admin may see a restricted namespace it holds a grant on
+     among those it manages, whose admin controls the server refuses. N-1's SDKs and
+     dashboard ignore the field. The server checks every read on both builds, so the window
+     admits nothing more. A rollback leaves nothing behind.
+     `tests/unit/test_auth_routes.py`, `tests/unit/test_org_admin_reach.py`,
+     `tests/unit/test_namespace_list_restricted.py`, `frontend/src/lib/role.test.ts`,
+     `frontend/src/views/Browse.orgAdmin.test.tsx` and `frontend/src/App.boot.test.tsx`
+     check N's side; the mixed-version gate does not check this rule.
 
 466. **`memory.set` answers the status its row holds and names the key a merge folded it
      into** (no migration, no stored form): N answers a write whose conflict was flagged
@@ -35456,6 +35455,137 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       them. Nothing is stored: no fleet gate, and a rollback leaves nothing behind.
       `tests/unit/test_reads_by_id_version_tie_local_ch.py` and
       `tests/unit/test_memory_keyed_label_reads.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1343. **A subject revocation reaches each stored handle that is its subject in another
+      case as `lowerUTF8` reads a case** (no migration, setting, stored form or wire
+      field; `aliases.account_handles`, `ascii_case.lower_utf8`). N folds the subject and
+      each stored handle alike: under ClickHouse-only both with `lowerUTF8` in the
+      statement, and under the Postgres authority both as `lowerUTF8` folds them, in the
+      head's statement and in Python. Where a subject or handle holds a capital sigma and
+      a character Python's Unicode data reads otherwise than `lowerUTF8` does
+      (`ascii_case.sigma_settled`), Python may lower that sigma to its other form. N's
+      ClickHouse statement then also reaches each handle `lowerUTF8` lowers to the
+      subject's `str.lower()`, and reads a handle's own sigma as `lowerUTF8` lowers it;
+      the Postgres read keeps a handle in the subject's other sigma form where the subject
+      or the handle is not settled. So for the subject `ʕς` (U+0295), the stored handle
+      `ʕΣ`, which Python lowers to the subject and `lowerUTF8` to `ʕσ`, is reached under
+      the Postgres authority alone, by either build. N-1 folds a stored handle with
+      `lowerUTF8` and the subject with Python under ClickHouse-only, then keeps the
+      handles Python folds to the subject's fold, and folds both with Python under the
+      Postgres authority. So N reaches every handle N-1 reaches, and N-1 leaves out two
+      kinds of handle N reaches. Python keeps 55 capitals that `lowerUTF8` lowers, letters
+      of newer Unicode data: for a subject that a stored handle is in another case only by
+      one of them or the letter it lowers to, an N-1 revocation records the subject and
+      leaves out the handle, whose tokens stay valid, and for a subject holding such a
+      capital its ClickHouse-only read reaches no handle in another case at all. And
+      beside such a character the two pick a capital sigma's form apart: for the subject
+      `ʕσ` (U+0295, then the sigma within a word), N-1 leaves out the stored handle `ʕΣ`,
+      which `lowerUTF8` lowers to the subject and Python to `ʕς`. A subject N-1 left a
+      handle out for holds one of U+019B, U+0264, U+1C89–U+1C8A, U+A7CB–U+A7CF,
+      U+A7D2–U+A7D5, U+A7DA–U+A7DC, U+10D50–U+10D65, U+10D70–U+10D85, U+16EA0–U+16EB8 or
+      U+16EBB–U+16ED3, or a Greek sigma (U+03A3, U+03C2, U+03C3). An N revocation records
+      each such handle too. Both builds store one revocation row a spelling and the token
+      check of either build reads it by the exact subject, so the rows of one build hold
+      on the other. A revocation N-1 recorded for such a subject, during the upgrade or
+      earlier, holds under the spellings it read. The operator step: once every replica
+      runs N, a roll forward after a rollback included, list the unexpired revocations:
+      `loom revoke-token --list --json` on the host lists them all, and
+      `GET /v1/admin/revocations?limit=10000` up to 10,000, newest first. Take each row of
+      `kind` `revocation` or `cutoff` that carries an `org`, whose `revoked_by` starts
+      with `admin:` or `security-event:` and whose subject (`jti`) holds one of those
+      characters: only those revocations read the stored handles. An org admin's
+      revocation and the CLI's read none, and an `org_admin` row cuts off an org admin
+      role alone. For each, send `/v1/admin/revoke_subject` again with a platform admin's
+      token every org admits, with that subject and the row's `org`, and with the row's
+      `issued_before` when it has one: a request without it revokes outright, where the
+      first one only cut off the tokens issued before it. Pass the row's `reason` too. N
+      records the remaining handles and keeps an outright `revocation` row as it is. It
+      records a cutoff 6 seconds past the `issued_before` sent, as every cutoff
+      (`subject_revocation.cutoff`), so each `cutoff` row of the subject is written again
+      6 seconds later, refusing a token issued in those seconds too, and names the
+      resending admin and the request's `reason`; each request moves it again, so send
+      each subject once. A session-revoked event N-1 handled is not delivered again; its
+      revocation is a `cutoff` row by `security-event:<issuer>` 6 seconds past the event's
+      time, so the same listing finds it ([upgrade
+      procedure](../operations/upgrades.md#upgrade-procedure), step 29). The name's one
+      handle (`account_handle`) is, on both builds, the first whose `str.lower()` is the
+      name's among the handles the read reaches, so below the bound N answers wherever N-1
+      answers. Under ClickHouse-only N also answers for a name holding such a capital,
+      where N-1 answers none, as both builds do under the Postgres authority; and for a
+      name holding a capital sigma and such a character it may answer another handle,
+      first in sort order: for `ʕΣ`, with `ʕΣ` and `ʕς` stored, N answers `ʕΣ` and N-1
+      `ʕς`. A rollback restores N-1's read, and the rows N wrote stay in force, so it
+      needs no other step. `tests/unit/test_revocation_handle_fold.py` and
+      `tests/unit/test_auth_aliases.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1344. **Under the Postgres memory authority the code state of the hits a search annotates,
+      a session start lists and `memory.ask` grounds reads the memories served at the
+      hits' identities from the authority's heads** (no migration, no setting, no stored
+      form, no wire field; `code_links.live_links` takes their ids with
+      `pg_memory.served_ids_at` under the request's label scope, and
+      `code_links.served_heads` the heads of those that hold a link with
+      `pg_memory.served_heads_at` under that scope and the read scope, each in place of a
+      FINAL read of `loom.memory` in ClickHouse; the links are read through the
+      `memory_id` index as before). Both builds read N's schema and write the same rows.
+      N-1 reads the ids and the heads from ClickHouse's copy, which follows the
+      authority's, so the two builds can answer the link state of a memory differently
+      until ClickHouse has applied the memory's last write. The statements and bytes N
+      reports for ClickHouse in `Server-Timing`, and the ledger row's ClickHouse figures
+      (`out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`), no longer hold those
+      two reads, nor a link statement for a slice of identities the authority serves no
+      head at; its Postgres figures (`out_pg_statements`) hold one statement for each
+      slice of the identities and, when a hit holds a link, one for the heads. Under
+      ClickHouse alone both builds send the same statements. A rollback needs no step.
+      `tests/unit/test_code_link_reads_by_key.py`, `tests/unit/test_pg_memory_reads.py`
+      and `tests/unit/test_code_link_heads_store_figures.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1345. **A search trace row names the row each key came from, and a read judges each hit by
+      that row** (`552_search_trace_returned_rows.sql` adds
+      `loom.search_trace_log.returned_rows`, default `[]`; no setting, no wire field). N
+      writes, for each key of `returned_keys` and in its order, the namespace the hit's row
+      is stored in (a labelled row's derived shadow) and the memory id the search's head
+      read found, or for a current-state hit the id of the live head of the row it quotes
+      (the one key of its `derived_from`), read after the answer; the id '' where the hit
+      names no memory row, and the namespace '' where the search read none. N-1 writes no
+      value, so its rows hold `[]`.
+      `memory.search_trace_log`, `run.get`, `run.complete` and `memory.outcome_run` on N
+      judge a hit by the row its trace row names (`key_holders.trace_hits_read`), serve no
+      hit of a row stored in another namespace, and serve a hit with no row named, such as
+      each hit of a row N-1 or a build before 552 logged and each recalled key a run's row
+      stores, only to a reader whose labels hide no row of the namespace and its shadow
+      (`label_scope.keeps_every_row`, with the shadow's label sets read again past the
+      replica's copy, and no shadow row of a set no longer stored), and then, for a memory
+      key, a chunk or a summary, while its rows are still stored: a labelled reader is
+      served none, whichever rows are stored there. A row whose `returned_rows` does not
+      match its keys one for one is read as naming none. N-1 reads no `returned_rows` and
+      judges each key by its name, serving it while the reader reads any row at it, so
+      while both builds serve, a reader can be listed a key, or a key twice, on N-1 that N
+      leaves out, until N-1 stops serving. On N, `memory.outcome_run` credits only the
+      namespace's own rows the served hits came from, as their trace rows name them, and
+      counts in `keys_matched` only the keys of such hits, so a run whose hits N-1 logged
+      credits and counts none; N-1 credits every row of the namespace at each served key.
+      The column holds opaque ids and namespace names and is erased with its row. A
+      rollback leaves the column in place, N-1 ignores it, and no step is needed.
+      `tests/unit/test_search_trace_row_identity.py`,
+      `tests/unit/test_search_trace_log_read.py`, `tests/unit/test_hidden_keys_sql.py`,
+      `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1346. **`memory.backlinks` counts a turn linked under the namespace and its derived shadow
+      once** (no migration, no setting, no wire field; no stored row changes shape;
+      `evidence_support._key_support_sql`). N's `evidence_count` counts the distinct turns
+      named by the live links of the live memories at the key the request is served, read
+      as rule 1190 reads them, so a turn a memory revised under a label links under both
+      names, or two memories of the key link under one name each, counts once. Only an
+      unreleased build, one that reads the shadow's links and counts each link once per
+      name it is stored under, counts such a turn twice. A 1.5 build counts each turn of
+      the namespace once and none in the shadow, as rule 1190 states of its N-1, so
+      beside it N answers as rule 1190 says. The count writes nothing, so a rollback needs
+      no step.
+      `tests/unit/test_backlinks_evidence_count.py` checks N's side; the mixed-version gate
       does not check this rule.
 
 1343. **The curator's failed-run keys and breadth read count only keys the caller is served
