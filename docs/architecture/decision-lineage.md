@@ -133,6 +133,16 @@ The extractor's check for rows in another namespace (`_rows_elsewhere`) counts a
 row there that carries its own edge on the document, or that has no edge yet and would
 get one from the backfill; an edge alone, or an earlier one, is no row.
 
+The extractor (the decision mining and pull request workers, `loom decisions extract` and
+`loom decisions extract-pr`), the cascade, the re-derivation worker and the split of a
+narrowed source's decisions write in no request. Each judges the peers of a row it writes
+or revises in the label scope of no principal, only the rows every reader of the namespace
+reads, and reads its own rows as any read with no caller reads them ([reading labelled
+rows](labels.md#reading-labelled-rows)). So a decision that carries a removal entry whose
+rule lapsed flags none of their rows `conflicted` and keeps no candidate of the extractor
+unwritten as a frozen restatement of it, while a row of their own that carries one is
+still revised, moved or retired.
+
 ## The frozen rule
 
 A decision whose row a person or a process stands behind is frozen: the extractor does

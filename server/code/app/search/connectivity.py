@@ -33,6 +33,7 @@ from server.code.domain.connectivity import (
     support,
     unique_interior,
 )
+from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.tokenize import _subtokens, code_tokens
 from server.code.domain.index.compiler_tiers import TIERS, owns_path
 from server.code.domain.index.graph_stamp import STAMP_KEYS
@@ -57,6 +58,8 @@ _MAX_SITES = 1024  # not a setting: the same bound, in call sites read
 _MAX_NEIGHBORS = 32  # not a setting: the same bound, in calls of one definition
 _MAX_READS = 16  # not a setting: the same bound, in read attempts
 _MAX_SECONDS = 0.15  # not a setting: the same bound, in time
+# The named call verifies the source and revision of each definition after following it.
+_HELPER_SECONDS = 0.35  # not a setting: one short path, including source verification
 _PAGE_RESERVE_MS = 50  # not a setting: the time the page needs after the walk
 
 
@@ -75,6 +78,7 @@ _GapReason = Literal[
     "stale definition",
     "stale seed",
     "unknown index head",
+    "unavailable",
 ]
 
 
@@ -259,7 +263,9 @@ async def _definitions(
     return {r["symbol_id"]: r for r in rows if counts[r["symbol_id"]] == 1 and allowed(r["path"])}
 
 
-async def _verify_files(repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row]) -> None:
+async def _verify_files(
+    repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row]
+) -> dict[str, _Row]:
     # Both hops can land in the same file. Check every extent against one live
     # row for that path, including definitions that sampling removed from the graph.
     files = await repo.file_rows_for_paths(org, ns, sorted({r["path"] for r in nodes.values()}))
@@ -273,6 +279,7 @@ async def _verify_files(repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row
             or not 1 <= row["start_line"] <= row["end_line"] <= file["loc"]
         ):
             raise _Gap("stale definition")
+    return files
 
 
 @dataclass
@@ -522,6 +529,20 @@ def _helpers(
     return path
 
 
+async def annotate_added(repo: CodeRepo, org: str, ns: str, added: dict[str, CodeUnit]) -> None:
+    # Keep this read inside the walk so a failed or capped read drops the graph.
+    if added:
+        stats = await fan_in.stats_for(repo, org, ns, list(added))
+        await fan_in.annotate_units(
+            repo,
+            org,
+            ns,
+            list(added.values()),
+            {unit.unit_id: [sid] for sid, unit in added.items()},
+            stats=stats,
+        )
+
+
 async def _candidates(
     repo: CodeRepo,
     org: str,
@@ -564,17 +585,7 @@ async def _candidates(
         if not needed.intersection(known) or not set(path).issubset(known):
             known = {sid: unit for sid, unit in known.items() if sid in scores}
         added = {sid: known[sid] for sid in missing if sid in known}
-        if added:
-            # Keep this read inside the walk so a failed or capped read drops the graph.
-            stats = await fan_in.stats_for(repo, org, ns, list(added))
-            await fan_in.annotate_units(
-                repo,
-                org,
-                ns,
-                list(added.values()),
-                {unit.unit_id: [sid] for sid, unit in added.items()},
-                stats=stats,
-            )
+        await annotate_added(repo, org, ns, added)
     return known
 
 
@@ -721,40 +732,48 @@ async def _stable_walk(repo: CodeRepo, org: str, ns: str, build: _Build) -> _Ord
     return order
 
 
-def walk_budget_ms(remaining_ms: int | None) -> float:
+def walk_budget_ms(
+    remaining_ms: int | None, *, metric: Literal["connectivity", "called_helpers"]
+) -> float:
     """Time for graph ranking after leaving room to render the search page."""
-    limit = _MAX_SECONDS * 1000
+    limit = (_HELPER_SECONDS if metric == "called_helpers" else _MAX_SECONDS) * 1000
     if remaining_ms is None:
         return limit
     return min(limit, max(0.0, remaining_ms - _PAGE_RESERVE_MS))
 
 
-async def _bounded_ranking(
+async def bounded_walk(
     repo: CodeRepo,
     org: str,
     ns: str,
     st: _SearchState,
-    ranked: list[CodeUnit],
-    method: str,
     build: _Build,
     *,
-    seeds_clipped: bool,
-) -> list[CodeUnit]:
+    metric: Literal["connectivity", "called_helpers"],
+) -> _Order:
+    """Bound reads, elapsed time and index movement for either kind of call lookup."""
     result, work = st.result, st.work
+    read_key = f"{metric}_reads"
     remaining = result.budget.left_ms() if result.budget is not None else None
-    seconds = walk_budget_ms(remaining) / 1000
+    seconds = walk_budget_ms(remaining, metric=metric) / 1000
     started = time.monotonic()
+    # A source check in a worker thread must stop waiting when this walk expires.
+    parent = bounded_parse.LOCK_WAIT.get()
+    wait = bounded_parse.LockWait(seconds)
+    token = bounded_parse.LOCK_WAIT.set(
+        parent if parent and parent.deadline < wait.deadline else wait
+    )
 
     def check() -> None:
-        if work.get("connectivity_reads", 0) >= _MAX_READS:
+        if work.get(read_key, 0) >= _MAX_READS:
             raise _Gap("read limit")
-        work["connectivity_reads"] = work.get("connectivity_reads", 0) + 1
+        work[read_key] = work.get(read_key, 0) + 1
 
     try:
         if seconds <= 0:
             raise TimeoutError
         with (
-            code_span("search.connectivity"),
+            code_span(f"search.{metric}"),
             ch.stops_when_cut(),
             ch.sequential_reads(),
             ch.checked_read_attempts(check),
@@ -770,6 +789,38 @@ async def _bounded_ranking(
                 order, protected = await _stable_walk(repo, org, ns, build)
         if time.monotonic() - started >= seconds:
             raise _Gap("deadline")
+        return order, protected
+    except _Gap:
+        raise
+    except TimeoutError as exc:
+        raise _Gap("deadline") from exc
+    except Exception as exc:
+        # An unavailable optional graph keeps the baseline. A refusal must reach the caller.
+        if isinstance(exc, (PermissionError, HTTPException, LoomServerError)) and not isinstance(
+            exc, (BackendUnavailableError, OverloadedError)
+        ):
+            raise
+        degradations.partial("code_index", f"{metric}_unavailable", exc)
+        raise _Gap("unavailable") from exc
+    finally:
+        bounded_parse.LOCK_WAIT.reset(token)
+        work[f"{metric}_ms"] = int((time.monotonic() - started) * 1000)
+
+
+async def _bounded_ranking(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    method: str,
+    build: _Build,
+    *,
+    seeds_clipped: bool,
+) -> list[CodeUnit]:
+    result, work = st.result, st.work
+    try:
+        order, protected = await bounded_walk(repo, org, ns, st, build, metric="connectivity")
         # File saturation re-sorts by fusion score. A graph-only hit has no such score.
         st.reranked = protected
         work[f"connectivity_{method}"] = 1
@@ -782,18 +833,6 @@ async def _bounded_ranking(
         ranked = order
     except _Gap as exc:
         reason = exc.reason
-    except TimeoutError:
-        reason = "deadline"
-    except Exception as exc:
-        # An unavailable optional graph keeps the baseline. A refusal must reach the caller.
-        if isinstance(exc, (PermissionError, HTTPException, LoomServerError)) and not isinstance(
-            exc, (BackendUnavailableError, OverloadedError)
-        ):
-            raise
-        degradations.partial("code_index", "connectivity_unavailable", exc)
-        reason = "unavailable"
-    finally:
-        work["connectivity_ms"] = int((time.monotonic() - started) * 1000)
     result.epistemic = "partial"
     result.connectivity_gap = f"connectivity: {reason}"
     work["connectivity_partial"] = 1

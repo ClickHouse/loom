@@ -151,7 +151,7 @@ def passing_results() -> dict[str, Any]:
         "embedder": {"correct": True},
         "statements": {"content.search": 3, "content.write": 5},
         "clickhouse_only": {"shapes": "pass", "reads": {"memory.search": [4, 4]}},
-        "leakage": {"cross_org_reads": 0},
+        "leakage": {"cross_org_reads": 0, "ran": 38, "left_out": []},
         "faults": {"cases": {"replica restart": {"held": True, "warm_s": 12.0}}},
         "erasure_lookup": {
             "deletes": [
@@ -1661,7 +1661,8 @@ def test_erasure_passes_fail_each_check_past_its_line(key, value, check) -> None
     [
         ("statements", "statements", {"content.search": 4, "content.write": 5}),
         ("clickhouse_only", "clickhouse_only", {"shapes": "pass", "reads": {"m": [4, 5]}}),
-        ("leakage", "leakage", {"cross_org_reads": 1}),
+        ("leakage", "leakage", {"cross_org_reads": 1, "ran": 38, "left_out": []}),
+        ("leakage", "leakage", {"cross_org_reads": 0, "ran": 37, "left_out": ["test_x"]}),
         ("faults", "faults", {"cases": {"restart": {"held": False}}}),
         ("embedder", "embedder", {"correct": False}),
         (

@@ -165,8 +165,10 @@ async def same_key_scope(org: str, namespace: str) -> label_scope.LabelScope:
     replay of a deferred `memory.set_from_messages` and the observe worker's distillation
     of a session run in no request, in the scope of no principal
     (`namespace_labels.unattended_loader`): they leave out every row whose removal
-    lapsed, whoever asked for the write."""
-    return label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    lapsed, whoever asked for the write; so does a write with no caller that judges its
+    peers so (`label_scope.peers_judged_as`)."""
+    with label_scope.judging_peers():
+        return label_scope.without_shadows(await label_scope.scope(org, [namespace]))
 
 
 async def keys_held_elsewhere(

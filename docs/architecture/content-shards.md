@@ -2099,8 +2099,10 @@ worker) runs under the Postgres authority alone, with `erasure_reclaim_enabled`,
 `content_compaction_interval_hours` (24 by default; `erasure_compaction_interval_hours`
 keeps governing the cell's tables): the worker looks every 10 minutes and keeps the last
 pass's start in its cursor, with the shards whose run failed, which each look runs again
-until their run goes through. A pass runs within `content_compaction_pass_seconds`, and a
-run of a shard works on the namespaces the masking pass does:
+whole, and those whose rewrite waits for a writer replica, whose rewrite each look runs
+again alone, until it goes through ([with a writer replica
+down](#with-a-writer-replica-down)). A pass runs within `content_compaction_pass_seconds`,
+and a run of a shard works on the namespaces the masking pass does:
 
 1. Each slice with a version erased after its `compaction` watermark and up to the earliest
    head time a masking run can still stage from (its `masking` watermark, or a training's
@@ -2141,9 +2143,13 @@ run of a shard works on the namespaces the masking pass does:
    block, `content_compaction_part_batch` parts a statement: it applies the patches and
    drops the masked rows in one rewrite, and a rewrite of a whole table would run at the
    merge pool's pace. It rewrites every mask alike: an erasure's, a supersession's and the
-   [retired-version purge](#the-retired-version-purge)'s.
+   [retired-version purge](#the-retired-version-purge)'s. Where the content directory
+   records more than one replica for the warehouse's writer service, before each statement
+   the step reads how many of them answer, through `clusterAllReplicas` over `system.one`
+   on `ch_cluster` with `skip_unavailable_shards = 1`: fewer, or a read that fails, is a
+   replica down ([with a writer replica down](#with-a-writer-replica-down)).
 7. Once `content_space_pass_days` have passed since the last, [the space
-   pass](#the-space-pass).
+   pass](#the-space-pass), which waits for a writer replica down as step 6 does.
 8. The forced merge of `vector_codes` ([the vector leg](#the-vector-leg)).
 
 Each rewrite is waited for (`mutations_sync = 2`) before the next statement. A run cut short
@@ -2172,9 +2178,44 @@ hour the metering worker metered them ([metering](#metering)), over
 shortest bound of the orgs with an active namespace on it, and the interval when its
 metering read fails. Each run writes the shard's `rewrite` mark in `pass_marks` (org and
 namespace 0) when step 6 returns, and step 6 runs once the bound less one interval has
-passed since, so no masked row waits past the bound. The bound never delays an erasure's
-effect: the head check refuses an erased version's rows from the erasure's acknowledgement,
-and the masking pass deletes them within the hour.
+passed since, so no masked row waits past the bound while the writer service's replicas
+answer. The bound never delays an erasure's effect: the head check refuses an erased
+version's rows from the erasure's acknowledgement, and the masking pass deletes them within
+the hour.
+
+### With a writer replica down
+
+The content directory records how many replicas each warehouse's writer service runs
+(`writer_replicas`: 1 when the warehouse is registered, which waits for none, and `loom
+content warehouse set` changes it), so each warehouse, a single-service one too, is judged
+by its own count. While one of a warehouse's writer replicas is down, the one left carries
+the hourly masking pass and the inserts, and step 6 waits: once a replica read finds one
+down, the run starts no further statement on the shard, and a statement already sent
+finishes. The shard keeps its `rewrite` mark and counts as waiting, and the worker keeps it
+on its cursor with its bound's end, so each 10-minute look runs step 6 alone on it, with no
+other step and no bound read, and the rewrite starts within one look of every replica
+answering. Steps 1 to 5 and 8 ran at the pass; the space pass (step 7) waits for the replica
+too, with no deadline: a replica down keeps the shard's `space` mark, and the next pass runs
+it.
+
+The wait runs at most one interval past the bound: from the `rewrite` mark plus the bound
+plus `content_compaction_interval_hours` on, step 6 runs on the replicas that answer, with
+no replica read. At the defaults a shard of orgs under 12 PB has a bound of one interval,
+and its rewrite is due at every pass, so a wait that ended at the bound would hold nothing
+back; one interval covers an outage of about 5 hours at the load a cell is sized for.
+Masked rows stay unreadable throughout.
+
+The worker's cursor names at most 100 shards, the failed ones first, then the waiting ones
+nearest their bound's end, and counts the others (`left`): the status row keeps 4,096
+characters, and a longer cursor would be cut to text no look reads. A shard it has no room
+for runs at the next pass over every shard, whole, and may wait up to one interval more. The
+`content_compaction` line of `loom doctor` reads the cursor: it warns of each waiting shard
+past its bound, with the hours past it and the command that records its warehouse's writer
+replicas, and of the shards the cursor had no room for. It skips a shard the registry no
+longer serves, which has nothing left to rewrite. A waiting shard whose rewrite then fails
+moves to the failed shards, which the line does not check. The pass's worker status lists
+the waiting shards too (`deferred`), but the status row cuts that field at 200 characters,
+so it names only the first few.
 
 ### The space pass
 
@@ -2202,7 +2243,8 @@ tables, then `heads` last, through which a run cut short finds the versions agai
 deletes on `heads` and `vectors` write patch parts. Once every delete has returned, the
 run's partition is dropped and the watermarks advance. The deletes run under the
 housekeeping path `content.retired_purge` of the governance journal, and the compaction pass
-rewrites their masks within the bound. Versions of other classes stay, as in the cell.
+rewrites their masks within the bound, or up to one interval past it [with a writer replica
+down](#with-a-writer-replica-down). Versions of other classes stay, as in the cell.
 
 ## Deleting an org
 
@@ -2848,16 +2890,18 @@ A whole shard restores into a new shard:
    On ClickHouse Cloud the operator restores the service backup into a new service,
    which `--warehouse` names (`--writer`, `--search` and `--cloud-service` register it): a
    warehouse other than the lost one's, holding no registered shard, whose restore has
-   brought the database. The service keeps every database's old name, so a `--database`
-   other than the lost shard's is refused. `--backup` names the service backup, whose start
-   the Cloud API gives, and the run drops the databases of the lost warehouse's other shards
-   the service brought along, but any a shard of the new warehouse is registered in. The
-   content migrations bring the database to this build's schema. Of this cell's namespaces
-   the backup holds, those the directory no longer places on the shard (an erased
-   namespace's old id, a deleted org's, one moved away) have their rows deleted, and their
-   `placement` rows stay `dropped` with their names cleared; an id no directory row names
-   also loses its batch logs, term statistics, [org lists](#org-lists)' records and leases.
-   Each namespace that comes back is checked against its `placement` row
+   brought the database. It is registered with one writer replica: record the least replicas
+   the new service keeps with `loom content warehouse set` ([with a writer replica
+   down](#with-a-writer-replica-down)). The service keeps every database's old name, so a
+   `--database` other than the lost shard's is refused. `--backup` names the service backup,
+   whose start the Cloud API gives, and the run drops the databases of the lost warehouse's
+   other shards the service brought along, but any a shard of the new warehouse is
+   registered in. The content migrations bring the database to this build's schema. Of this
+   cell's namespaces the backup holds, those the directory no longer places on the shard (an
+   erased namespace's old id, a deleted org's, one moved away) have their rows deleted, and
+   their `placement` rows stay `dropped` with their names cleared; an id no directory row
+   names also loses its batch logs, term statistics, [org lists](#org-lists)' records and
+   leases. Each namespace that comes back is checked against its `placement` row
    (`content_placement.check_target`) and fenced `restoring` one generation up, as on the
    lost shard, so the passes that read the `active` row the backup brought leave it alone
    until it serves. Another cell's namespaces, which that cell's directory still places on

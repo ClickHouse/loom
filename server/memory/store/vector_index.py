@@ -103,13 +103,12 @@ SERVABLE = (
     + ", ".join(f"'{t}'" for t in excluded_from_unfiltered_search())
     + ") AND embedding_model = {model:String}"
 )
-_INDEXABLE = f"{SERVABLE} AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}"
+# The width test reads the size subcolumn, not the vector.
+_INDEXABLE = f"{SERVABLE} AND embedding_dim = {{dim:UInt16}} AND embedding.size0 = {{dim:UInt16}}"
 # Each leg's vector column, and the heads that take a row of it: a key row only beside a
 # value row, for a key vector of the build's width.
 _VECTOR: Final[Mapping[Leg, str]] = {"value": "embedding", "key": "memory_key_embedding"}
-_KEY_WIDTH = (
-    "memory_key_embedding_dim = {dim:UInt16} AND length(memory_key_embedding) = {dim:UInt16}"
-)
+_KEY_WIDTH = "memory_key_embedding_dim = {dim:UInt16} AND memory_key_embedding.size0 = {dim:UInt16}"
 _TAKES: Final[Mapping[Leg, str]] = {"value": _INDEXABLE, "key": f"{_INDEXABLE} AND {_KEY_WIDTH}"}
 _OF_SOURCE = "org = {org:String} AND namespace = {ns:String} AND scope = {scope:String}"
 _SOURCE = f"loom.memory_embeddings FINAL WHERE {_OF_SOURCE}"
