@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from fastapi import HTTPException
 
@@ -118,7 +118,7 @@ from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of, fenced_class
-from server.memory.domain.record_kinds import KINDS, SET_ASIDE_NOTE
+from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     is_content_hash,
@@ -126,10 +126,9 @@ from server.memory.domain.redaction_lineage import (
     same_text,
 )
 from server.memory.domain.sensitivity import (
-    ATTRIBUTE_TAG_PREFIX,
-    SENSITIVITY_TAG_PREFIX,
     listed_text,
     value_reads_high,
+    without_tags_about_the_text,
 )
 from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
@@ -639,18 +638,13 @@ def _served_sha256(r: HistoryVersion) -> str:
     return served_hash({"value": r.value, "value_json": r.value_json})
 
 
-# Tags that say what a version's text holds: the note a person wrote about the row, and
-# the labels a write sets from the text.
-_ABOUT_THE_TEXT: Final = (SET_ASIDE_NOTE, SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
-
-
 def _tags_without_text(r: HistoryVersion, guard: HistoryGuard) -> list[str]:
     """The tags of a revision memory.history lists without its text: every tag but its
     set-aside note, free text a person wrote about the row, its `sensitivity:` and
     `attribute:` labels, which a write sets from the text, and, of a key with a `high`
     version, its people tags, which name the owner and the decision maker as the text
     does."""
-    tags = [t for t in r.tags if not t.startswith(_ABOUT_THE_TEXT)]
+    tags = without_tags_about_the_text(r.tags)
     return without_people_tags(tags) if guard.high_key(r) else tags
 
 

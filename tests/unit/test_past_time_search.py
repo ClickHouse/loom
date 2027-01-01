@@ -18,8 +18,14 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time as reads
 from server.memory.app.search import past_time
+from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.search_sql import _build_where
 from server.memory.domain.search_types import SearchQuery
+from server.memory.domain.sensitivity import (
+    ATTRIBUTE_TAG_PREFIX,
+    SENSITIVITY_TAG_PREFIX,
+    TAGS_ABOUT_THE_TEXT,
+)
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
@@ -1088,6 +1094,40 @@ async def test_a_past_time_hit_sends_its_ranking_terms_only_under_explain(
         assert newest["score_components"]["newest_of_key"] == 1.0 and "explanation" in newest
     else:
         assert "score_components" not in newest and "explanation" not in newest
+
+
+@pytest.mark.parametrize("include_tags", [True, False])
+async def test_a_hit_served_without_its_text_lists_no_tag_about_the_text(
+    monkeypatch: pytest.MonkeyPatch, include_tags: bool
+) -> None:
+    """A hit whose text matches a deletion is served without it, and under `include_tags`
+    without its set-aside note and the labels a write set from the text; a hit served
+    with its text lists every tag, and no hit lists tags unasked. Fails when the hit
+    without its text lists a tag `TAGS_ABOUT_THE_TEXT` names."""
+    assert TAGS_ABOUT_THE_TEXT == (SET_ASIDE_NOTE, SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
+    others = ["team:support", "set-aside:priority"]
+    about = [f"{prefix}{word}" for prefix, word in zip(TAGS_ABOUT_THE_TEXT, "abc", strict=True)]
+    kept = [
+        (key, row.model_copy(update={"tags": [*others, *about]}))
+        for key, row in _session_rows(_days(2))
+    ]
+    _sessions_held(monkeypatch, kept)
+
+    async def _first_refused(_org: str, _ns: str, answers: dict[Any, Any], _sized: Any) -> set[Any]:
+        return set(list(answers)[:1])
+
+    monkeypatch.setattr(reads, "_refused", _first_refused)
+    asked = MemorySearchInput(
+        org="o", namespace="ns", agent="a", query="where is it", top_k=2, include_tags=include_tags
+    )
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    hits = {h.withheld: h for h in out.results}
+    assert set(hits) == {"refused", None} and hits["refused"].content_excerpt == ""
+    if include_tags:
+        assert (hits["refused"].tags, hits[None].tags) == (others, [*others, *about])
+    else:
+        assert (hits["refused"].tags, hits[None].tags) == (None, None)
 
 
 async def test_the_guards_serve_what_the_chooser_names_and_count_what_the_rule_kept(

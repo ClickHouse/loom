@@ -39599,6 +39599,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_history_fields_served_with_the_text.py` and
       `frontend/src/lib/historyChange.test.ts` check N's side; the mixed-version gate does
       not check this rule.
+1466. **A `memory.search` with a time field lists no set-aside note or label set from the
+      text on a hit it serves without its text** (no migration, no setting, no wire field;
+      no stored row changes; `_tags` in `server/memory/app/search/past_time.py`,
+      `sensitivity.without_tags_about_the_text`). On N a hit with `withheld: "refused"`
+      lists, under `include_tags`, its tags without any `set-aside-note:`, `sensitivity:`
+      or `attribute:` tag, as `memory.history` lists a version without its text (rule
+      1465); a hit served with its text lists every tag. N-1 lists such a hit's tags as
+      stored while it serves the call, so while both builds serve, the same hit can list
+      those tags in one answer and not in the next. A rollback needs no step.
+      `tests/unit/test_past_time_search.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

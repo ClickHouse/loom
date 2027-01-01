@@ -86,6 +86,7 @@ from server.memory.domain.query_intent import parse_query_intent
 from server.memory.domain.recall import query_tokens
 from server.memory.domain.search_sql import agent_filter_note, hard_tag_filter
 from server.memory.domain.search_types import SearchQuery
+from server.memory.domain.sensitivity import without_tags_about_the_text
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.trust import attests
 from server.memory.store import past_time_search as store
@@ -360,6 +361,12 @@ def seats(
     return {seat.key: seat for seat in cap_rows_per_key(ranked, cap)}
 
 
+def _tags(row: MemoryRow, answer: KeyAnswer) -> list[str]:
+    """The tags a hit lists: the version's, less those that say what its text holds when
+    the text is refused, as `memory.history` lists a version without its text."""
+    return without_tags_about_the_text(row.tags) if answer.refused else list(row.tags)
+
+
 def _hit(
     input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow, c: _Fused, seat: Seat
 ) -> _MemorySearchHit:
@@ -395,7 +402,7 @@ def _hit(
         # at that time reads for its probation
         verified=attests(row.verified_by, row.verified_sha256, row.content_sha256),
         source_resource_id=row.source_resource_id or "",
-        tags=list(row.tags) if input.include_tags else None,
+        tags=_tags(row, answer) if input.include_tags else None,
         superseded_at=_iso(answer.superseded_at) or None,
         matched_on="vector" if by_vector else "words",
         recorded_at=answer.recorded_at,

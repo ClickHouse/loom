@@ -968,7 +968,8 @@ class _MemorySearchHit(
     author: str | None = None
     # The row's tags, present only under `include_tags=true`:
     # a list (possibly empty for chunk / digest / derived hits) when asked,
-    # absent from the payload otherwise.
+    # absent from the payload otherwise. A hit whose text is `withheld` lists no
+    # `set-aside-note:`, `sensitivity:` or `attribute:` tag.
     tags: Annotated[list[str] | None, CONTENT] = None
     # Reliance counters, present only under `include_usage=true`; absent from the
     # payload otherwise. A chunk / digest / derived hit reads 0 / false.
