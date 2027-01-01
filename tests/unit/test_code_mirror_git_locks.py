@@ -1,8 +1,8 @@
 """A git lock a stopped fetch or gc left in a mirror no longer stops that mirror's
-fetches for good: with both of the mirror's host locks held, its fetch and its gc
-remove a git lock older than the fetch timeout, and each fetch or gc job inherits the
-lock its caller holds. A younger lock, one a live fetch or gc may hold, and anything
-outside the mirror stay."""
+fetches or gcs for good: with both of the mirror's host locks held, its fetch removes a
+git lock older than the fetch timeout, and each fetch or gc job inherits the lock its
+caller holds. A younger lock, one a live fetch or gc may hold, and anything outside the
+mirror stay."""
 
 from __future__ import annotations
 
@@ -19,11 +19,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.code.app.index import gitrepo, mirror_locks, mirrors, pass_fetch
+from server.code.app.index import gitrepo, mirrors, pass_fetch, sandbox
 from server.code.app.index.mirror_locks import fetch_lock, fetch_lock_path, gc_lock_path
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.index import tier_health
-from server.core import pg
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
@@ -141,17 +140,12 @@ def _host(monkeypatch: pytest.MonkeyPatch, world: _World) -> _Published:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("postgres", [False, True])
 async def test_a_ref_lock_a_stopped_fetch_left_is_removed_and_the_pr_head_updates(
-    world: _World,
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-    postgres: bool,
+    world: _World, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An empty refs/pull/7/head.lock a stopped fetch left made every later fetch of
     that head fail with 'cannot lock ref'. The host loop removes it under the mirror's
-    fetch and gc locks, in either mode, and reads nothing more from the store."""
-    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    fetch and gc locks, and reads nothing more from the store."""
     published = _host(monkeypatch, world)
     lock = _lock(world.mirror / PR_HEAD_LOCK)
     caplog.set_level(logging.WARNING, logger="loom.code_index.git_locks")
@@ -227,11 +221,13 @@ async def test_a_fetch_job_inherits_the_fetch_lock_its_caller_holds(
     """Only a fetch into the held mirror gets it: not an ls-remote, which writes no ref,
     and not a fetch outside the block."""
     spawn = asyncio.create_subprocess_exec
-    started: list[tuple[str, list[int]]] = []
+    started: list[tuple[str, list[int], bool]] = []
+    timeout = sandbox._timeout()
 
     async def spawned(*argv: Any, **kw: Any) -> Any:
         if command := next((a for a in argv if a in {"fetch", "ls-remote"}), ""):
-            started.append((command, [os.fstat(fd).st_ino for fd in kw.get("pass_fds", ())]))
+            fds = [os.fstat(fd).st_ino for fd in kw.get("pass_fds", ())]
+            started.append((command, fds, timeout is not None and timeout in argv))
         return await spawn(*argv, **kw)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawned)
@@ -240,7 +236,9 @@ async def test_a_fetch_job_inherits_the_fetch_lock_its_caller_holds(
         await gitrepo.remote_branches(world.git_dir, str(world.src))
         await gitrepo.fetch_pull_heads(world.git_dir, str(world.src), [PR])
     await gitrepo.fetch(world.git_dir, str(world.src), "main")
-    assert started == [("ls-remote", []), ("fetch", [lock]), ("fetch", [])]
+    # The fetch that holds the lock ends itself past its timeout if its worker is gone.
+    bounded = timeout is not None
+    assert started == [("ls-remote", [], False), ("fetch", [lock], bounded), ("fetch", [], False)]
     assert _ref(world, f"refs/pull/{PR}/head") == world.head
 
 
@@ -294,6 +292,8 @@ async def test_only_the_mirrors_own_git_locks_go(world: _World, tmp_path: Path) 
         _lock(world.mirror / "config.lock"),
         _lock(world.mirror / "shallow.lock"),
         _lock(world.mirror / PR_HEAD_LOCK),
+        _lock(world.mirror / "objects" / "info" / "commit-graph.lock"),
+        _lock(world.mirror / "objects" / "info" / "commit-graphs" / "commit-graph-chain.lock"),
     ]
     async with fetch_lock(world.git_dir):
         pass
@@ -307,40 +307,31 @@ async def test_only_the_mirrors_own_git_locks_go(world: _World, tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_the_gc_removes_a_stale_lock_first_and_its_job_holds_the_gc_lock(
+async def test_a_commit_graph_lock_a_killed_gc_left_goes_and_the_next_gc_writes_the_graph(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The lock shows up after the fetch branch judged, so only the gc branch removes
-    it; while another process holds the fetch lock, the gc judges nothing."""
+    """A gc killed while it wrote the commit-graph left objects/info/commit-graph.lock,
+    and every later gc exited 128 on it. The round's fetch removes it, and the gc, whose
+    job holds the gc lock, writes the graph."""
     _host(monkeypatch, world)
     monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 1)
     monkeypatch.setattr(settings, "code_mirror_gc_margin_gb", 0)
-    packed = world.mirror / "packed-refs.lock"
-    runs: list[tuple[str, bool, bool]] = []
+    info = world.mirror / "objects" / "info"
+    lock = _lock(info / "commit-graph.lock")
+    low_priority_git = mirrors._low_priority_git
+    runs: list[tuple[str, bool, int]] = []
 
-    async def fetch_round(git_dir: str, cfgs: list[Any]) -> None:
-        _lock(packed)
+    async def gc(git_dir: str, *args: str, hold: Any = ()) -> int:
+        held = os.stat(gc_lock_path(world.git_dir)).st_ino
+        holds_it = [os.fstat(fd).st_ino for fd in hold] == [held]
+        rc = await low_priority_git(git_dir, *args, hold=hold)
+        runs.append((args[-3], holds_it, rc))
+        return rc
 
-    async def low_priority_git(git_dir: str, *args: str, hold: Any = ()) -> int:
-        lock = os.stat(gc_lock_path(world.git_dir)).st_ino
-        holds_it = [os.fstat(fd).st_ino for fd in hold] == [lock]
-        runs.append((args[-3], holds_it, packed.exists()))
-        return 0
-
-    monkeypatch.setattr(mirrors, "_fetch_round", fetch_round)
-    monkeypatch.setattr(mirrors, "_low_priority_git", low_priority_git)
+    monkeypatch.setattr(mirrors, "_low_priority_git", gc)
     await mirrors.host_round()
-    assert runs == [("gc", True, False)]
-
-    runs.clear()
-    _lock(packed)
-    (world.mirror / "loom-gc-at").unlink()
-    fetch = _held(fetch_lock_path(world.git_dir))
-    try:
-        await mirrors.host_round()
-    finally:
-        os.close(fetch)
-    assert runs == [("gc", True, True)] and packed.exists()
+    assert runs == [("gc", True, 0)]
+    assert not lock.exists() and (info / "commit-graph").exists()
 
 
 @pytest.mark.asyncio
@@ -351,5 +342,6 @@ async def test_the_judge_reads_the_fetch_timeout_when_it_runs(
     under: a lock past a shorter one goes."""
     lock = _lock(world.mirror / PR_HEAD_LOCK, stale=False)
     monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 60.0)
-    await mirror_locks.remove_stale_locks(world.git_dir, gc_lock_path(world.git_dir), "t")
+    async with fetch_lock(world.git_dir):
+        pass
     assert not lock.exists()

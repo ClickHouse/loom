@@ -1,13 +1,15 @@
 """The lock files beside a bare mirror: whole-file `flock(2)`s that keep the
 processes of one host apart (`.clone-lock` for a clone, `.fetch-lock` for every
 fetch, `.gc-lock` for gc). The kernel drops a lock when the last process sharing it
-exits, and a fetch or gc job inherits its caller's, so one that outlived its worker
-keeps it. Also the name of a clone's temp tree, `<mirror>.partial-<pid>-<ns>`.
+exits, and a fetch or gc job outside the bwrap sandbox inherits its caller's, so one
+that outlived its worker keeps it. Also the name of a clone's temp tree,
+`<mirror>.partial-<pid>-<ns>`.
 
-With both the fetch and the gc lock held, no git Loom started on this host writes the
-mirror, so a git lock file there older than the timeout every fetch runs under is one
-a stopped fetch or gc left, and it is removed (`remove_stale_locks`). Whoever takes
-one of the two tries the other without waiting, so only one is ever waited for."""
+With both the fetch and the gc lock held, no fetch or gc the server runs on this host
+writes the mirror; a `loom code backfill` or `reconcile --heal` fetch takes no fetch
+lock, and its command ends it at the fetch timeout. So a git lock file there older than
+that timeout is one a stopped fetch or gc left, and a fetch removes it (`fetching`). The
+fetch tries the gc lock without waiting, so only one of the two is ever waited for."""
 
 from __future__ import annotations
 
@@ -100,10 +102,10 @@ async def fetch_lock(git_dir: str) -> AsyncIterator[None]:
 @contextlib.asynccontextmanager
 async def fetching(git_dir: str, fd: int) -> AsyncIterator[None]:
     """The block of a caller that holds `git_dir`'s fetch lock on `fd`: the stale git
-    locks in the mirror go first (`remove_stale_locks`, with the gc lock tried), and
-    each fetch into the mirror inside inherits `fd` (`fetch_fds`)."""
-    await remove_stale_locks(git_dir, gc_lock_path(git_dir), "mirror fetch")
-    token = _fetching.set((git_dir, inherited(fd)))
+    locks in the mirror go first (`_remove_stale_locks`), and each fetch into the mirror
+    inside inherits `fd` (`fetch_fds`)."""
+    await _remove_stale_locks(git_dir)
+    token = _fetching.set((git_dir, hold_fds(fd)))
     try:
         yield
     finally:
@@ -119,25 +121,24 @@ def fetch_fds(git_dir: str) -> tuple[int, ...]:
     return held[1]
 
 
-def inherited(fd: int) -> tuple[int, ...]:
-    """`fd` as the descriptors a job inherits: none on Windows, where a child inherits
-    no descriptor by number."""
+def hold_fds(fd: int) -> tuple[int, ...]:
+    """The descriptors a job holding the lock on `fd` inherits: none on Windows, where a
+    child inherits no descriptor by number."""
     return () if os.name == "nt" else (fd,)
 
 
-async def remove_stale_locks(git_dir: str, other: str, who: str) -> None:
-    """With the mirror's lock `other` also taken, without waiting, remove each git lock
-    file in `git_dir` at least `code_git_fetch_timeout_s` old (`git_locks.remove_stale`).
-    The caller holds the mirror's fetch or gc lock and `other` is the other one. When
-    another process holds `other` (a fetch or gc runs) nothing is removed, nor on
-    Windows, which has no directory descriptors to walk by."""
+async def _remove_stale_locks(git_dir: str) -> None:
+    """With the mirror's gc lock also taken, without waiting, remove each git lock file in
+    `git_dir` at least `code_git_fetch_timeout_s` old (`git_locks.remove_stale`). The
+    caller holds the fetch lock. While a gc runs nothing is removed, nor on Windows,
+    which has no directory descriptors to walk by."""
     if os.name == "nt":
         return
-    fd = await asyncio.to_thread(try_lock, other)
+    fd = await asyncio.to_thread(try_lock, gc_lock_path(git_dir))
     if fd is None:
         return
     try:
         bound = float(settings.code_git_fetch_timeout_s)
-        await asyncio.to_thread(remove_stale, Path(git_dir), bound, who=who)
+        await asyncio.to_thread(remove_stale, Path(git_dir), bound, who="mirror fetch")
     finally:
         os.close(fd)

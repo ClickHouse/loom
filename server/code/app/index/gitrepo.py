@@ -562,7 +562,16 @@ async def _git(
         # A fetch writes the mirror's refs: it holds its caller's fetch lock while it runs.
         hold = fetch_fds(git_dir) if args[0] == "fetch" else ()
         returncode, out, err = await _network_git(
-            argv, label, git_dir, remote, token, stdin, timeout_s, proxy_identity, by_path, hold
+            argv,
+            label,
+            git_dir,
+            remote,
+            token,
+            stdin,
+            timeout_s,
+            proxy_identity,
+            by_path,
+            hold=hold,
         )
     else:
         env = auth_env()
@@ -596,6 +605,7 @@ async def _network_git(
     timeout_s: float,
     proxy_identity: str,
     by_path: bool,
+    *,
     hold: tuple[int, ...],
 ) -> tuple[int, bytes, bytes]:
     from server.code.app.index.sandbox import run_job

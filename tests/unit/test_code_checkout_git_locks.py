@@ -452,6 +452,9 @@ async def test_only_the_checkouts_own_git_locks_go(world: _World, tmp_path: Path
     (world.git_dir / "modules").mkdir()
     os.symlink(store_link, world.git_dir / "modules" / "linked")
     os.symlink(outside, world.git_dir / "refs" / "heads" / "out")
+    graphs = tmp_path / "outside-graphs"
+    (world.git_dir / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    os.symlink(graphs, world.git_dir / "objects" / "info" / "commit-graphs")
     sub = world.git_dir / "modules" / "sub"
     (sub / "objects").mkdir(parents=True)
     (sub / "HEAD").write_text("ref: refs/heads/main\n")
@@ -462,6 +465,7 @@ async def test_only_the_checkouts_own_git_locks_go(world: _World, tmp_path: Path
         _lock(world.bare / "shallow.lock"),
         _lock(outside / "x.lock"),  # through .git/refs/heads/out
         _lock(store_link / "index.lock"),  # through .git/modules/linked
+        _lock(graphs / "commit-graph-chain.lock"),  # through .git/objects/info/commit-graphs
         _lock(world.checkout / "a.lock"),  # the work tree
     ]
     removed = [
@@ -470,6 +474,8 @@ async def test_only_the_checkouts_own_git_locks_go(world: _World, tmp_path: Path
         _lock(world.git_dir / "config.lock"),
         _lock(sub / "index.lock"),
         _lock(sub / "refs" / "heads" / "main.lock"),
+        _lock(world.git_dir / "objects" / "info" / "commit-graph.lock"),
+        _lock(sub / "objects" / "info" / "commit-graphs" / "commit-graph-chain.lock"),
     ]
     await _pass(world.cfg, _Store())
     assert [p for p in kept if not p.exists()] == []

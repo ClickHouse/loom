@@ -54,9 +54,8 @@ from server.code.app.index.mirror_locks import (
     fetch_lock_path,
     fetching,
     gc_lock_path,
-    inherited,
+    hold_fds,
     partial_mirror,
-    remove_stale_locks,
     try_lock,
 )
 from server.code.app.index.tier_health import ToolOutputError
@@ -371,8 +370,9 @@ async def host_round() -> None:
     """One round of the host loop: clone what was added (within the concurrency),
     fetch and gc each present mirror whose turn it is, then sweep the mirrors and
     checkouts, then the tiers' cache directories. A mirror another process of the host
-    fetches or gcs is skipped for that step, and each step first removes the git locks a
-    stopped fetch or gc left there (`mirror_locks`), its job holding the step's lock."""
+    fetches or gcs is skipped for that step, and each step's git job holds the step's
+    lock. The fetch step first removes the git locks a stopped fetch or gc left there
+    (`mirror_locks.fetching`)."""
     room = max(1, int(settings.code_mirror_warmup_concurrency))
     with repos.derived_once():  # each entry is asked whether it is restricted
         entries = repos.configured_repos()
@@ -392,8 +392,7 @@ async def host_round() -> None:
                         await _fetch_round(git_dir, cfgs)
             async with _host_lock(gc_lock_path(git_dir)) as fd:
                 if fd is not None:
-                    await remove_stale_locks(git_dir, fetch_lock_path(git_dir), "mirror gc")
-                    await gc_if_due(git_dir, hold=inherited(fd))
+                    await gc_if_due(git_dir, hold=hold_fds(fd))
     # Each sweep derives the entries itself: it reads the errors of that derivation.
     await sweep()
     await sweep_caches()

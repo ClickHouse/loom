@@ -826,8 +826,10 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             "names (often index.lock). Loom removes such a lock itself once it is older "
             "than LOOM_CODE_GIT_FETCH_TIMEOUT_S and no git Loom started on this host runs "
             "there, so a lock a stopped git left clears within that time; a younger one is "
-            "a running git's: let it finish. Start no shell or agent session inside a "
-            "checkout under the code repos root: a `git status` there takes the same lock."
+            "a running git's: let it finish. If it is still there after that time, delete "
+            "it once no git process runs there; the server log names a lock Loom could not "
+            "remove. Start no shell or agent session inside a checkout under the code repos "
+            "root: a `git status` there takes the same lock."
         )
     if kind == "harness" and PY_OUT_OF_MEMORY in text:
         return (
