@@ -1646,7 +1646,6 @@ async def evidence_turn_rows(
         # Not aliased `session_id`: a narrowed scope filters that column in WHERE.
         "argMax(session_id, created_at) AS ev_session, "
         "JSONExtractString(argMax(metadata, created_at), 'msg_id') AS turn_id, "
-        # The newest row decides, a tie to the tombstone (test_link_tombstone_reads.py).
         f"argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live "
         "FROM loom.memory_evidence "
         "WHERE org = {o:String} AND namespace IN {ns:Array(String)} "

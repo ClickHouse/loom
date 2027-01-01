@@ -12,7 +12,9 @@ as deleted, and a live row written last in its tombstone's second stays hidden u
 merge. A read for which a tie read as deleted would do what cannot be undone takes
 `TIE_TO_LIVE`. A retirement would leave a link unretired, which a merge that kept the live
 row would then serve. A label erasure would delete a turn that a link written again in its
-retirement's second still names, where a turn it keeps stays within reach of a later one.
+retirement's second still names. A turn it keeps that a merge then leaves with no live link
+is not found by its census or a rerun; an erasure that reaches the link's memory, by its
+writer or its label, or an erasure of the namespace takes it.
 """
 
 from __future__ import annotations

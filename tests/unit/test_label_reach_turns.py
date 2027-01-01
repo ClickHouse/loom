@@ -684,9 +684,8 @@ async def test_a_link_written_again_in_its_retirement_second_keeps_its_turn(
     """k2's link to turn 5, which a reached chunk copies, written again in the second its
     retirement's tombstone is dated (`apart_turns.retire_links_of` dates it a second above
     the link), reads as live before a merge (`link_rows.TIE_TO_LIVE`), whichever of the two
-    rows was written last, and so whichever the read meets first, and keeps turn 5: an
-    erased turn cannot come back, and a kept one stays within reach of a later erasure.
-    Retired alone, the link keeps none."""
+    rows was written last, and so whichever the read meets first, and keeps turn 5, since
+    an erased turn cannot come back. Retired alone, the link keeps none."""
     named = await steps_labels.reached_turns(
         "o", SHADOW, (REACHED,), (), None, target=None, ch=cast(Any, _Unmerged(ch.path, versions))
     )

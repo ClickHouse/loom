@@ -562,8 +562,10 @@ def _reached_turns(hit: str, target_hit: str | None, *, org_wide: bool) -> str:
     named_ids = f"SELECT evidence_id FROM ({named})"
     # Each link of a named turn whose newest version is live: `argMax` over the tombstone
     # itself would skip its NULL. A live row and a tombstone of one second read as live
-    # (`TIE_TO_LIVE`), so a link written again in its retirement's second keeps its turn:
-    # a turn erased cannot come back, and one kept is still within reach of a later erasure.
+    # (`TIE_TO_LIVE`), so a link written again in its retirement's second keeps its turn,
+    # since a turn erased cannot come back. If a merge then keeps the tombstone, neither the
+    # census nor a rerun finds the turn again; an erasure that reaches the link's memory, by
+    # its writer or its label, or an erasure of the namespace takes it.
     live = f"""
         SELECT namespace, memory_id, evidence_id FROM loom.memory_belief_sources
         WHERE org = {{org:String}} AND namespace IN ({{ns:String}}, {{{TARGET}ns:String}})

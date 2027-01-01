@@ -228,9 +228,9 @@ async def test_the_deep_pass_opens_a_turn_by_its_newest_row(
     assert opened == ([((KEY,), "the turn")] if LIVE[case] else [])
 
 
-# `argMax` or `argMaxIf` whose value is the bare nullable column, under a table qualifier
-# or none.
-_BARE = re.compile(r"\bargMax(?:If)?\(\s*(?:\w+\.)?tombstoned_at\s*,")
+# `argMax` with any combinator (`argMaxIf`, `argMaxOrNull`, ...) whose value is the bare
+# nullable column, under a table qualifier or none.
+_BARE = re.compile(r"\bargMax\w*\s*\(\s*(?:\w+\.)?tombstoned_at\s*,")
 _LINK_TABLES = re.compile(r"\bloom\.memory_(?:belief_sources|evidence)\b")
 _TOMBSTONE = re.compile(r"\btombstoned_at\b")
 # One of the two orders of `link_rows`, as the f-string field that names it.
@@ -243,13 +243,14 @@ _TOMBSTONE_PAIR = (
 )
 _TIE_ALIAS = re.compile(_TIE.pattern + r"\s+AS\s+(\w+)", re.IGNORECASE)
 _AS = re.compile(r"\s+AS\s+(\w+)$", re.IGNORECASE)
-_FLAG_AGG = re.compile(r"\bargMax(?:If)?\(")
+# `argMax` with any combinator.
+_FLAG_AGG = re.compile(r"\bargMax\w*\s*\(")
 # An aggregate or window function other than `argMax`, with any combinator: over a key's
 # rows it judges the tombstone by every row, or by whichever it meets first or last.
 _OTHER_AGG = re.compile(
     r"\b(?:min|max|any|anyLast|anyHeavy|argMin|first_value|last_value|nth_value|count|sum"
     r"|avg|groupArray|groupUniqArray|groupConcat|uniq\w*|singleValueOrNull|lagInFrame"
-    r"|leadInFrame)(?:If|Distinct|OrNull|OrDefault|Array|State|Merge)*\(",
+    r"|leadInFrame)(?:If|Distinct|OrNull|OrDefault|Array|State|Merge)*\s*\(",
     re.IGNORECASE,
 )
 _SELECT_LIST = re.compile(r"\bSELECT\b(?P<list>.*?)\bFROM\b", re.IGNORECASE | re.DOTALL)
@@ -430,9 +431,10 @@ def _untied(text: str, *, dedup: bool = False) -> list[str]:
     """What in `text` takes a link's or turn's newest row other than in one of `link_rows`'
     two orders with the tombstone tested after the pick:
 
-    - an `argMax` or `argMaxIf` of the tombstone flag by anything but `{TIE_TO_TOMBSTONE}`,
-      `{TIE_TO_LIVE}` or an alias of one; an `argMaxIf` whose condition tests the
-      tombstone; any `argMax` whose query filters the tombstone (`_filters`);
+    - an `argMax`, with any combinator, of the tombstone flag by anything but
+      `{TIE_TO_TOMBSTONE}`, `{TIE_TO_LIVE}` or an alias of one; one with the `If` combinator
+      whose condition tests the tombstone; any whose query filters the tombstone
+      (`_filters`);
     - any other aggregate with an argument that names the tombstone (`_OTHER_AGG`);
     - a `LIMIT 1` or `LIMIT 1 BY` whose `ORDER BY` holds anything but its keys and one of
       the two, descending (`TIE_TO_TOMBSTONE` as its field or its two terms,
@@ -452,7 +454,8 @@ def _untied(text: str, *, dedup: bool = False) -> list[str]:
     for call in _FLAG_AGG.finditer(text):
         args = _args(text, call.end() - 1)
         shown = f"{call.group(0)}{', '.join(args)})"
-        if call.group(0).startswith("argMaxIf") and any(_TOMBSTONE.search(a) for a in args[2:]):
+        conditioned = "If" in call.group(0)[len("argMax") :]
+        if conditioned and any(_TOMBSTONE.search(a) for a in args[2:]):
             found.append(f"{shown} filters the tombstone first")
         if _TOMBSTONE.search(_filters(_query_at(text, call.start()))):
             found.append(f"{shown} after a filter on the tombstone")
@@ -586,9 +589,9 @@ def _holders_of(name: str, source: str, where: str) -> list[str]:
 
 
 def test_no_statement_takes_the_newest_tombstone_for_the_newest_row() -> None:
-    """No statement under server/ aggregates `tombstoned_at` itself with `argMax`: it takes
-    the flag (`tombstoned_at IS NULL` or `IS NOT NULL`), whose value is never NULL. Fails on
-    a statement that names the bare column."""
+    """No statement under server/ aggregates `tombstoned_at` itself with `argMax`, under any
+    combinator: it takes the flag (`tombstoned_at IS NULL` or `IS NOT NULL`), whose value is
+    never NULL. Fails on a statement that names the bare column."""
     found = [
         where for path, source in _server_modules(_TOMBSTONE) for where in _bare_in(source, path)
     ]
@@ -692,6 +695,9 @@ def test_the_lints_read_each_form() -> None:
     assert _BARE.search("argMax(tombstoned_at, created_at) AS t")
     assert _BARE.search("argMaxIf( tombstoned_at , version, x)")
     assert _BARE.search("argMax(l.tombstoned_at, l.created_at)")
+    assert _BARE.search("argMax (tombstoned_at, created_at)")
+    assert _BARE.search("argMaxOrNull(tombstoned_at, created_at)")
+    assert _BARE.search("argMaxIfOrNull (l.tombstoned_at, created_at, x)")
     assert not _BARE.search("argMax(tombstoned_at IS NOT NULL, created_at)")
     assert not _BARE.search("argMax(tuple(tombstoned_at), version).1")
     for untied in (
@@ -702,6 +708,14 @@ def test_the_lints_read_each_form() -> None:
         "argMax(tombstoned_at IS NULL, {order})",
         "argMax(memory_id, created_at AS stamp), argMax(tombstoned_at IS NULL, stamp)",
         "argMaxIf(content, {TIE_TO_TOMBSTONE}, tombstoned_at IS NULL) AS body",
+        "argMax (tombstoned_at IS NULL, created_at) AS live",
+        "argMaxOrNull(tombstoned_at IS NULL, created_at) AS live",
+        "argMaxOrNull(tombstoned_at, created_at)",
+        "argMaxOrNullIf(content, {TIE_TO_TOMBSTONE}, tombstoned_at IS NULL) AS body",
+        "SELECT evidence_id, argMaxOrNull(content, {TIE_TO_TOMBSTONE}) AS body FROM t"
+        " WHERE tombstoned_at IS NULL GROUP BY evidence_id",
+        "SELECT evidence_id, max (tombstoned_at) AS gone FROM t GROUP BY evidence_id",
+        "SELECT evidence_id FROM t GROUP BY evidence_id HAVING countIf (tombstoned_at IS NULL)",
         "ORDER BY evidence_id, created_at DESC LIMIT 1 BY evidence_id",
         "ORDER BY created_at DESC, evidence_id LIMIT 1 BY evidence_id",
         "ORDER BY k, l.created_at DESC LIMIT 1 BY k",
@@ -750,6 +764,8 @@ def test_the_lints_read_each_form() -> None:
     for tied in (
         "argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live",
         "argMax(tombstoned_at IS NULL, {link_rows.TIE_TO_LIVE}) AS live",
+        "argMax (tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live",
+        "argMaxOrNull(tombstoned_at IS NULL, {TIE_TO_LIVE}) AS live",
         "argMax(memory_id, {TIE_TO_TOMBSTONE} as stamp), argMax(tombstoned_at IS NOT NULL, stamp)",
         "argMax(content, created_at) AS body",
         "argMaxIf(content, {TIE_TO_TOMBSTONE}, role = 'user') AS body",

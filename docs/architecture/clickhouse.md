@@ -407,23 +407,29 @@ row would then serve a link its writer meant to retire; retiring it again costs 
 tombstone. A label erasure keeps a turn that a live link of a memory it leaves still
 names. `apart_turns.retire_links_of` dates a tombstone a second above the link it retires,
 so a link written again in that second ties with it. Read as deleted, that link would let
-the erasure delete a turn it still names, which nothing brings back, while a turn kept
-stays within reach of a later erasure.
+the erasure delete a turn it still names, which nothing brings back. Read as live, it keeps
+the turn. If a merge then keeps the tombstone, the turn is left with no live link, and
+neither the erasure's census nor a rerun of it finds the turn again: an erasure that
+reaches it through the link's memory, by that memory's writer or its label, or an erasure
+of the namespace takes it.
 
 Either way the tombstone is tested after the pick: in `HAVING` after `argMax`, or in an
 outer query's `WHERE` after `LIMIT 1 BY`. A filter on `tombstoned_at` before the pick lets
 an older live row stand in for a deleted key.
 
 `tests/unit/test_link_tombstone_reads.py` fails on a statement under `server/` that takes
-`argMax` or `argMaxIf` of the bare column. It holds the statements that name either table
-to those rules: every statement of a function in which any statement names one, and each
-statement outside a function that names one. A chain of `+` reads as one statement, each
-operand that is not a string read as a field, so a filter in its first string and a pick
-in its last are read together. In those statements it fails on:
+`argMax` of the bare column under any combinator (`argMaxIf`, `argMaxOrNull` and the
+like). It holds the statements that name either table to those rules: every statement of a
+function in which any statement names one, and each statement outside a function that
+names one. A chain of `+` reads as one statement, each operand that is not a string read
+as a field, so a filter in its first string and a pick in its last are read together. A
+function matches with or without a space before its parenthesis. In those statements it
+fails on:
 
-- an `argMax` or `argMaxIf` of the tombstone flag by anything but `{TIE_TO_TOMBSTONE}`,
-  `{TIE_TO_LIVE}` or an alias the same statement defines as one of them;
-- an `argMaxIf` whose condition names `tombstoned_at`;
+- an `argMax` under any combinator of the tombstone flag by anything but
+  `{TIE_TO_TOMBSTONE}`, `{TIE_TO_LIVE}` or an alias the same statement defines as one of
+  them;
+- an `argMax` under the `If` combinator whose condition names `tombstoned_at`;
 - another aggregate or window function, such as `max`, `anyLast`, `argMin` or `countIf`,
   with any combinator, whose arguments name `tombstoned_at`;
 - an `ORDER BY … LIMIT 1` or `LIMIT 1 BY` whose `ORDER BY` holds anything but the `BY` keys

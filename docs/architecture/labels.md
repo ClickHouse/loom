@@ -10717,9 +10717,11 @@ under a label that reads its links wider than the label their turns were read un
 retires them (`apart_turns.retire_links_of`), and no reader follows a retired link, so it
 keeps no turn. A link written again in the second its retirement's tombstone is dated
 ties with the tombstone and reads as live (`link_rows.TIE_TO_LIVE`), so it keeps its turn,
-which stays within reach of a later erasure, where an erased one could not come back. A
-row the step leaves is a live link of the shadow or its target by a memory that is not a
-taken one: a fact of the same capture whose label settled otherwise,
+since an erased turn cannot come back. If a merge then keeps the tombstone, the turn is
+left with no live link, and neither the step's census nor a rerun finds it again: an
+erasure that reaches it through the link's memory, by that memory's writer or its label,
+or an erasure of the namespace takes it. A row the step leaves is a live link of the
+shadow or its target by a memory that is not a taken one: a fact of the same capture whose label settled otherwise,
 a key whose newest version the plan leaves, a memory of the target, or a memory whose copy
 has not reached ClickHouse, which under the Postgres authority is published after the
 commit. The taken ids count the keys of the target that the plan takes, since the step

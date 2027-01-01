@@ -976,8 +976,7 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     # fewer rows and 16% fewer bytes over keys whose links are spread across parts. An
     # evidence row's id is minted per insert, so GROUP BY over it collapses only a tombstone
     # re-insert, which hides the row; measured over the same 8 granules, the evidence read
-    # takes 20.28 MiB under FINAL and 2.71 MiB without. The newest row of a turn decides, by
-    # the flag, a tie to the tombstone.
+    # takes 20.28 MiB under FINAL and 2.71 MiB without.
     links_sql = fill_terms(_source_links_sql([*by_key, *by_id], in_scope), labels, params)
     await request_work.withhold_store_parts_under(input.org, labels)
     with sequential_reads(), decision_reads():
