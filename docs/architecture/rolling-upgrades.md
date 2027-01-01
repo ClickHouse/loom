@@ -35384,7 +35384,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_counts_served.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1337. **Same-key supersession in a request judges only the rows its caller's labels let it
+1340. **Same-key supersession in a request judges only the rows its caller's labels let it
       read** (no migration, setting, stored form or wire field;
       `key_supersession.same_key_scope`, `key_supersession.live_rows`,
       `key_supersession.keys_held_elsewhere`). For a write made in a request, N reads the
