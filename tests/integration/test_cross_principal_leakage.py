@@ -14349,6 +14349,8 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
             subject=user,
             read_scope="own_user",
             read_user_id=user,
+            # Longer than the waits below add up to.
+            ttl_seconds=1800,
         )
         for user in texts
     }
@@ -14442,6 +14444,8 @@ def test_a_chunk_graph_serves_no_other_users_row(
             subject=user,
             read_scope="own_user",
             read_user_id=user,
+            # Longer than the waits below add up to.
+            ttl_seconds=1800,
         )
         for user in lines
     }
@@ -30047,9 +30051,9 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     monkeypatch.setattr(search_store, "candidates", candidates)
 
     async def search(org: str, **kw: Any) -> Any:
-        """The first answer that ran out of time in no part, or the last one after 60 s: on
-        a busy machine a search can send the shard no statement, or one without its lexical
-        leg. What each try read and sent is checked as the last one's is."""
+        """Repeats the search for up to 60 s until it sent the shard a statement and no part
+        of it ran out of time, which a busy machine's can. Each try is checked for the other
+        org's definitions."""
         deadline = time.monotonic() + 60
         while True:
             asked.clear()
