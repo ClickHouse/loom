@@ -125,14 +125,41 @@ def _returned(unit: CodeUnit, owner: str, factory: str) -> str:
     return ""
 
 
-def _override(unit: CodeUnit, method: str, argument: bool) -> bool:
+def _override(
+    unit: CodeUnit, method: str, argument: bool, outer: CodeUnit, declarations: list[CodeUnit]
+) -> bool:
     declaration = _source(unit, method).partition("{")[0].strip()
-    param = r"(?:final )?[\w.<>[\]]+ \w+" if argument else ""
+    param = r"(?:final )?([\w.<>[\]]+) \w+" if argument else ""
+    throws = r"(?: throws [\w., ]+)?"
+    match = re.fullmatch(
+        rf"@Override public (?:final )?[\w.<>[\]]+ {re.escape(method)} *\( *{param} *\){throws}",
+        declaration,
+    )
+    if not match or len(declarations) > 1:
+        return False
+    if not declarations:
+        return True
+    # A subclass can inherit another overload. Keep the original order
+    # unless the base declares just the abstract method being overridden.
+    base = declarations[0]
+    if (
+        base.path != outer.path
+        or base.symbol != f"{outer.symbol}.{method}"
+        or base.kind != "function"
+        or base.elided
+        or base.granularity != "unit"
+        or len(base.body) > MAX_BODY_CHARS
+        or not outer.start_line < base.start_line <= base.end_line < outer.end_line
+    ):
+        return False
+    lines = retained_source_lines(
+        dict(content=base.body, start_line=base.start_line, end_line=base.end_line)
+    )
+    param = rf"(?:final )?{re.escape(match[1])} \w+" if argument else ""
     return bool(
         re.fullmatch(
-            rf"@Override public (?:final )?[\w.<>[\]]+ {re.escape(method)} *\( *{param} *\)"
-            r"(?: throws [\w., ]+)?",
-            declaration,
+            rf"public abstract [\w.<>[\]]+ {re.escape(method)} *\( *{param} *\){throws} *;",
+            " ".join("".join(lines or ()).split()),
         )
     )
 
@@ -211,10 +238,13 @@ def select_java_wrapper(
     wrapper = f"{base}.{nested}"
     expected = {base, wrapper, f"{wrapper}.{method}"}
     matches: dict[str, int] = {}
+    declarations: list[CodeUnit] = []
     for i, u in enumerate(rows):
         if u.namespace:
             return ()
         symbol = unnumbered(u.symbol)
+        if symbol == f"{base}.{method}":
+            declarations.append(u)
         if symbol not in expected:
             # A question can also name another implementation of the same method.
             if symbol.endswith(f".{method}") and subjects.intersection(
@@ -241,7 +271,7 @@ def select_java_wrapper(
             or (override.via == "vector" and 0 < override.vector_rank <= _FIRST_PAGE)
         )
         or not _inside(outer, inner, found, override, owner, nested)
-        or not _override(override, method, argument)
+        or not _override(override, method, argument, outer, declarations)
     ):
         return ()
     return index, target

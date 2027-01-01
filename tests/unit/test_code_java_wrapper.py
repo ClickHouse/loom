@@ -89,6 +89,50 @@ def test_repeated_factory_and_override_belong_to_the_assigned_value() -> None:
     assert rows == _rows()
 
 
+def _base_load(rows: list[CodeUnit], text: str) -> CodeUnit:
+    return rows[5].model_copy(
+        update=dict(
+            symbol=f"{_OWNER}.load",
+            unit_id="4",
+            start_line=16,
+            end_line=16,
+            body=text + "\n",
+            via="both",
+        )
+    )
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "public T load(int code) { return null; }",
+        "public abstract T load(int code);",
+        "public abstract T load(InputKey item, int code);",
+    ],
+)
+async def test_an_inherited_overload_keeps_its_rank(text: str, hidden: bool) -> None:
+    rows = _rows()
+    base = _base_load(rows, text)
+    query = _QUERY.replace("ready.load(item)", "ready.load(1)")
+    if not hidden:
+        rows[4] = base
+    st = _state(1, 2)
+    assert await place_related(st, rows, query, [base] if hidden else []) is rows
+    assert not st.body_group and not st.group_question
+    if not hidden:
+        assert (await _order(st, rows, query))[:5] == rows[:5]
+
+
+def test_matching_abstract_signature_is_not_an_overload() -> None:
+    rows = _rows()
+    base = _base_load(rows, "public abstract T load(InputKey item) throws IOException;")
+    rows.append(base)
+    assert select_java_wrapper(rows, _QUERY, []) == (7, 5)
+    extra = base.model_copy(update=dict(symbol=f"{base.symbol}#2", unit_id="10"))
+    assert not select_java_wrapper(rows, _QUERY, [extra])
+
+
 @pytest.mark.parametrize("query", [_QUERY, _QUERY.replace("I set", "I   set")])
 async def test_the_returned_type_identifies_the_right_namesake_on_every_page(query: str) -> None:
     rows = _rows()
