@@ -225,6 +225,17 @@ def test_incomplete_or_ambiguous_evidence_keeps_the_ranking(issue: str) -> None:
     assert not st.body_group
 
 
+@pytest.mark.parametrize(
+    "prefix", ["other.<Buffer>", "other.<Buffer> ", "other. ", "other. /* call */ "]
+)
+def test_an_explicit_receiver_does_not_use_a_private_local_overload(prefix: str) -> None:
+    rows, st = _rows(), _state(2)
+    duplicate = rows.pop(7)
+    rows[1].body = rows[1].body.replace("compact(out);", prefix + "compact(out);")
+    assert place_java_context(st, rows, _QUERY, [duplicate]) is rows
+    assert not st.body_group
+
+
 @pytest.mark.parametrize("outline", [False, True])
 def test_the_accessor_could_select_an_inherited_overload(outline: bool) -> None:
     rows, st = _rows(), _state(2)

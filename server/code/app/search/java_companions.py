@@ -21,7 +21,12 @@ def _companion(pool: list[CodeUnit], public: _Method) -> _Method | None:
     calls = [m for m in _LOCAL.finditer(public.body) if m[1] == public.name]
     if calls:
         name, argument = public.name, calls[0][2].strip()
-        if len(calls) != 1 or not re.fullmatch(r"[a-z]\w*", argument):
+        # A receiver can be separated from the call by explicit type arguments.
+        if (
+            len(calls) != 1
+            or public.body[: calls[0].start()].rstrip().endswith((".", ">"))
+            or not re.fullmatch(r"[a-z]\w*", argument)
+        ):
             return None
     else:
         direct = re.fullmatch(
