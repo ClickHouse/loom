@@ -10,6 +10,7 @@ import pytest
 from server.code.app.search.related_methods import place_related
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.domain.extract.chunker import continuation_prefix
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 
 _DEFAULT = "What exact string does packets.describe(value, path='row') return?"
@@ -266,3 +267,50 @@ async def test_receiver_calls_allow_optional_constructor_and_keyword_method_argu
     query = _METHOD.replace("render(row)", "render(value=row)")
     await place_related(state, rows, query, [])
     assert state.body_group == ("Writer::render", "Writer::_format", "Writer::__init__")
+
+
+@pytest.mark.parametrize("method", [False, True])
+@pytest.mark.parametrize("hidden", [False, True])
+async def test_a_package_shadows_a_sibling_file_in_a_relative_import(
+    method: bool, hidden: bool
+) -> None:
+    rows, state = _case(method), _state()
+    sibling = _unit("sibling", 1, "from .other import Writer, describe\n").model_copy(
+        update={"path": "src/packets/codec/__init__.py", "symbol": "", "kind": "file_header"}
+    )
+    if not hidden:
+        rows.append(sibling)
+    query = _METHOD if method else _DEFAULT
+    assert await place_related(state, rows, query, [sibling] if hidden else []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "signature,first,last,show_last,include_init",
+    [
+        ("precision=2", "self.mode = 1", "self.precision = precision + 5", False, False),
+        ("", "# self.precision = 2", "self.precision = 7", False, False),
+        ("", "self.mode = 'precision'", "self.precision = 7", False, False),
+        ("", "self.precision: int", "self.precision = 7", False, False),
+        ("", "def later(): self.precision = 2", "self.precision = 7", False, False),
+        ("", "self.precision = (", "    2 + 5)", False, False),
+        ("", "self.precision = 7", "self.mode = 'precision'", True, False),
+        ("", "self.mode = 1", "self.precision: int = 7", True, True),
+        ("", "self.precision = 7", "self.mode = 1", False, True),
+    ],
+)
+async def test_only_a_visible_field_assignment_adds_the_constructor(
+    signature: str, first: str, last: str, show_last: bool, include_init: bool
+) -> None:
+    rows, state = _case(True), _state()
+    header = "def __init__(self" + (f", {signature}" if signature else "") + "):"
+    lead = _unit("Writer::__init__", 21, f"    {header}\n        {first}\n")
+    tail = _unit("Writer::__init__", 23, f"        {last}\n")
+    tail.body = continuation_prefix("#") + header + "\n" + tail.body
+    tail.unit_id = "tail"
+    visible, hidden = (tail, lead) if show_last else (lead, tail)
+    rows[-2] = visible
+    result = await place_related(state, rows, _METHOD, [hidden])
+    expected = ("Writer::render", "Writer::_format")
+    assert state.body_group == ((*expected, visible.unit_id) if include_init else expected)
+    assert (visible.unit_id in {u.unit_id for u in result[:5]}) == include_init

@@ -27,6 +27,7 @@ from server.code.app.search.receiver_methods import (
 )
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
 from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.extract.py_member_reads import _binding_nodes
 from server.code.domain.units import CodeUnit
 
 
@@ -46,6 +47,9 @@ def _exported(
         )
     # When a package contains a namesake module, the initializer decides
     # which definition is visible through the package.
+    shadow = root.path.removesuffix(".py") + "/__init__.py"
+    if any(u.path == shadow for u in rows):
+        return False
     path = directory + "/__init__.py"
     parts = sorted((u for u in rows if u.path == path), key=lambda u: u.start_line)
     if not parts or parts[0].start_line != 1 or sum(len(u.body) for u in parts) > MAX_BODY_CHARS:
@@ -131,6 +135,36 @@ def _local_method(unit: CodeUnit, hidden: list[CodeUnit] | None = None) -> ast.F
     return method
 
 
+def _assignments(
+    setup: ast.FunctionDef, helper: ast.FunctionDef
+) -> list[ast.Assign | ast.AnnAssign]:
+    reads = {
+        n.attr
+        for n in _binding_nodes(ast.Module(body=helper.body, type_ignores=[]))
+        if isinstance(n, ast.Attribute)
+        and isinstance(n.ctx, ast.Load)
+        and isinstance(n.value, ast.Name)
+        and n.value.id == "self"
+    }
+    matches: list[ast.Assign | ast.AnnAssign] = []
+    for statement in _binding_nodes(ast.Module(body=setup.body, type_ignores=[])):
+        if isinstance(statement, ast.Assign):
+            targets = statement.targets
+        elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+            targets = [statement.target]
+        else:
+            continue
+        if any(
+            isinstance(target, ast.Attribute)
+            and target.attr in reads
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "self"
+            for target in targets
+        ):
+            matches.append(statement)
+    return matches
+
+
 def _receiver(
     ranked: list[CodeUnit],
     hidden: list[CodeUnit],
@@ -191,21 +225,26 @@ def _receiver(
     if not _unchanged(ranked, slots, [setup, fn, helper], hidden, read_method=_local_method):
         return ()
 
-    # Only include a constructor when the callee reads the state it sets.
-    def fields(method: ast.FunctionDef, context: type[ast.expr_context]) -> set[str]:
-        return {
-            n.attr
-            for n in ast.walk(method)
-            if isinstance(n, ast.Attribute)
-            and isinstance(n.value, ast.Name)
-            and n.value.id == "self"
-            and isinstance(n.ctx, context)
-        }
-
-    used = fields(setup, ast.Store) & fields(helper, ast.Load)
-    if not any(field in ranked[init].body for field in used):
+    if not (writes := _assignments(setup, helper)):
         return ()
-    return (0, target, init)
+    # The AST spans all pieces, but the page can show only one of them.
+    piece = ranked[init]
+    offset = (
+        min(
+            u.start_line
+            for u in (piece, *hidden)
+            if u.path == piece.path and u.symbol == piece.symbol
+        )
+        - 1
+    )
+    if any(
+        piece.start_line <= offset + stmt.lineno
+        and stmt.end_lineno is not None
+        and offset + stmt.end_lineno <= piece.end_line
+        for stmt in writes
+    ):
+        return (0, target, init)
+    return (0, target)
 
 
 def select_local_helpers(
@@ -274,6 +313,8 @@ def select_local_helpers(
         return None
     units = [ranked[i] for i in selected]
     related = frozenset(bare_name(u.symbol) for u in units)
+    if owner:
+        related |= {"__init__"}
     if match[2] and not _exported(root, rows, match[2], owner or name, related):
         return None
     for unit in units[:2]:
