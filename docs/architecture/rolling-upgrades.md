@@ -39452,7 +39452,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 writes the rows without an entry again. `tests/unit/test_per_item_access_rows.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1459. **A document's restore stamps a decision's `retired` edge before it restores the
+1461. **A document's restore stamps a decision's `retired` edge before it restores the
       row** (no migration, no setting, no wire field; a new value of an existing column:
       `kept_by = document` on a `retired` edge of `loom.decision_sources`,
       `lineage.DOCUMENT_RESTORE`). N's `knowledge.restore` and N's revive (R3) write it

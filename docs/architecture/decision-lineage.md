@@ -1046,7 +1046,7 @@ stamp already, and its retry finds the row live. The restores a document's resto
 itself (`restore_row`, marked by a context variable) clear none, and a restore of a row
 already served does nothing, so a restore cut short after the row was written still
 answers to its documents. While build N-1 serves, its `memory.restore` clears no stamp
-([rolling upgrades](rolling-upgrades.md#the-rules), rule 1459).
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 1461).
 
 A person's restore and a document's restore of the same row are ordered by the key's write
 lock: its process lock and, under ClickHouse, its lease across processes; under the
