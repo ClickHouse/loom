@@ -733,15 +733,21 @@ def test_judge_refuses_results_files_that_hold_one_section_twice(tmp_path, capsy
 
 
 @pytest.mark.parametrize("flag", ["--results", "--model", "--section"])
-def test_judge_refuses_a_file_that_holds_no_json_and_names_it(tmp_path, capsys, flag) -> None:
+@pytest.mark.parametrize("content", [None, b"{", b"\xff"])
+def test_judge_refuses_a_file_missing_or_malformed_and_names_it(
+    tmp_path, capsys, flag, content
+) -> None:
     broken = tmp_path / "broken.json"
-    broken.write_text("{")
+    if content is not None:
+        broken.write_bytes(content)
     a = _written(tmp_path, "a.json", {"cost": {"x": 1}})
     named = f"cost={broken}" if flag == "--section" else str(broken)
 
+    # Exit 2, not the 1 of a failing gate.
     assert cli.main(["judge", "--results", a, flag, named]) == 2
 
-    assert capsys.readouterr().err.startswith(f"refused: {broken}: Expecting property name")
+    err = capsys.readouterr().err
+    assert err.startswith("refused: ") and str(broken) in err
 
 
 async def test_judge_h3_reads_the_growth_files_generator_beside_rung_ls_results_either_way(
@@ -831,13 +837,13 @@ def test_h1_starts_only_on_rung_l_results_that_pass(tmp_path, monkeypatch) -> No
 
 
 @pytest.mark.parametrize("flag", ["--model", "--rung-l"])
-@pytest.mark.parametrize("text", [None, "{"])
+@pytest.mark.parametrize("content", [None, b"{", b"\xff"])
 def test_h1_is_refused_on_a_file_missing_or_malformed_and_names_it(
-    tmp_path, capsys, flag, text
+    tmp_path, capsys, flag, content
 ) -> None:
     path = tmp_path / "broken.json"
-    if text is not None:
-        path.write_text(text)
+    if content is not None:
+        path.write_bytes(content)
     files = {
         "--model": _written(tmp_path, "model.json", passing_model()),
         "--rung-l": _written(tmp_path, "l.json", _rung_l_as_run()),

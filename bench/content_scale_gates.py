@@ -235,11 +235,11 @@ COLD_ORG = "cold org"  # the whole org's cold answers: complete or marked incomp
 
 
 def read_json(path: str) -> Any:
-    """The JSON a file holds. ValueError naming the file when it holds none, since a parse
-    error's own message names no file."""
+    """The JSON a file holds. ValueError naming the file when it holds none, since a decode
+    or parse error's own message names no file."""
     try:
         return json.loads(Path(path).read_text())
-    except json.JSONDecodeError as e:
+    except ValueError as e:
         raise ValueError(f"{path}: {e}") from e
 
 

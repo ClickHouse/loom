@@ -55,9 +55,9 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   every gate of R on the recorded sections (merged from
                                   each file, and each NAME read whole from its F in place
                                   of the files'), exit 1 on a fail, and exit 2, refused, on
-                                  a file that holds no JSON or two files that hold one
-                                  section with different values, a list's rows aside; rung
-                                  L's answers section is
+                                  a file that is missing or holds no JSON, or two files
+                                  that hold one section with different values, a list's
+                                  rows aside; rung L's answers section is
                                   `content_scale_answers`'s results
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
@@ -524,7 +524,7 @@ def judge(args: argparse.Namespace) -> int:
     try:
         model = gates.Model.read(args.model)
         results = read_results(args.results, args.section or ())
-    except ValueError as e:
+    except (OSError, ValueError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
     found = gates.judge(rung, results, model)
