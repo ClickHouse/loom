@@ -4054,28 +4054,44 @@ person. Who reads such a decision is the current list of the item it governs fro
 - **Cascade counts.** The cascade's counts of a namespace's edges by state
   (`knowledge.inspect`'s `cascade`, `knowledge.source.inspect`'s and
   `knowledge.source.list`'s `cascade`, through `decision_sources.cascade_counts` and
-  `cascade_by_sources`) count an edge only while the caller's scope of the namespace,
-  with no requested version, admits its decision's row by key and id:
-  `loom.decision_sources` is served only with that row, so a count of its edges serves
-  them. A scope that leaves no row of the namespace out (`LabelScope.leaves_out`) counts
-  every edge from the edges alone, those of a decision with no row included. A scope that
-  leaves rows out keeps an edge only while its decision's row is one it admits, in a
-  statement that also reads the namespace's decision rows under the condition, applied
-  after the merge: an edge whose decision has no row (a purged decision's `deleted` edge,
-  an earlier incarnation's, one whose row the memory retention window removed) cannot be
-  judged, so no such caller counts it, and `deleted` reads 0. The scope alone decides the
-  form, so the statements, and what each asks, are the same with and without a hidden
-  decision. A source's live decisions (`knowledge.source.inspect`'s and a
-  consolidation's `decisions`, `decision_sources.source_decisions`) have one form for
-  every caller: a live edge counts only while its decision's live, decidable row is one
-  the scope admits, so no edge without such a row counts. A read of the decision rows
-  takes a row before it is judged, so the scope and the org decide before each of these
-  counts whether the request holds its store figures back
-  (`decision_lineage._counted_scope`, `request_work.withhold_store_parts_under`). Under
-  the Postgres memory authority the rows judged are ClickHouse's, which carry the label
-  each version was published with: the namespace report reads them inside its projection
-  wait, and a source's counts read what ClickHouse holds, where a revision or a delete
-  not yet published reads as before it for a hidden row and a missing one alike.
+  `cascade_by_sources`) count an edge only while the caller's scope of the namespace, with
+  no requested version, admits its decision's row by key and id: `loom.decision_sources`
+  is served only with that row, so a count of its edges serves them. The tombstone a move
+  into the shadow leaves under the namespace's name is plain whatever label the moved row
+  carries, so it never stands for the decision. A purged decision has no row: its
+  `deleted` edge counts while the caller's condition on the namespace's own rows admits
+  the label its purge recorded (`purged_label`), and a label that names another namespace
+  (the key's other name, which a move's tombstone records, as does a row the purge read
+  under that name) counts for no caller. Nor does a `deleted` edge a decision move's own
+  clean-up writes (cause `moved`): the decision lives on in another namespace, or held no
+  row here already. A scope that leaves no row of the namespace out
+  (`LabelScope.leaves_out`) counts every other edge, those of a decision with no row under
+  either name and a label not known included. In an org that may hold a labelled row its
+  statement also reads the decision rows of the namespace and of the shadow sets the scope
+  reads, under the condition, after the merge, and the key and id's rows under both names
+  without it, as `labels.key_pair` does. It leaves out a decision with a row it is not
+  served of, a move's tombstone aside: one a move stored in a set of the shadow the scope
+  does not read, whether that tombstone stays or the memory retention window removed it,
+  since the window takes each row by the window of its own name. In any other org it
+  counts from the edges alone. A scope that leaves rows out keeps an edge only while its
+  decision's row, a move's tombstone aside, is one it admits, in a statement that reads
+  the decision rows the same way: an edge whose decision has no row (an earlier
+  incarnation's, one whose row the memory retention window removed) and a label not known
+  (a purge before labels were recorded, by a build that records none, or one that found no
+  row of the key under either name) cannot be judged, so no such caller counts them. The
+  scope and the org alone decide the form, so the statements, and what each asks, are the
+  same with and without a hidden decision. A source's live decisions
+  (`knowledge.source.inspect`'s and a consolidation's `decisions`,
+  `decision_sources.source_decisions`) have one form for every caller: a live edge counts
+  only while its decision's live, decidable row is one the scope admits, so no edge
+  without such a row counts. A read of the decision rows takes a row before it is judged,
+  so the scope and the org decide before each of these counts whether the request holds
+  its store figures back (`decision_lineage._counted_scope`,
+  `request_work.withhold_store_parts_under`). Under the Postgres memory authority the rows
+  judged are ClickHouse's, which carry the label each version was published with: the
+  namespace report reads them inside its projection wait, and a source's counts read what
+  ClickHouse holds, where a revision or a delete not yet published reads as before it for
+  a hidden row and a missing one alike.
 
 ## Derived rows
 
@@ -4130,12 +4146,16 @@ carry its head's label:
   tables, `decision_sources`, the code and document link tables, `address_aliases`,
   `link_audit_labels`) holds no label column: a read serves its rows only to a reader of
   the source rows they came from. A session summary is served only while each source head
-  is admitted under the reader's scope. A worker that derives from summaries (the
-  reflection distiller, the period digest) takes only a summary whose every source is a
-  plain row with no removals. The entity graph of a namespace comes from rows of the
-  namespace itself, never of its shadow, so a reader whose scope leaves out none of those
-  rows reads every source of the graph, and the graph is withheld from any other reader,
-  as below.
+  is admitted under the reader's scope. The decision cascade's counts take an edge by its
+  decision's row (**Cascade counts** under [mined decisions](#mined-decisions)). A purged
+  decision has no row, so the purge records its label on the edge:
+  `decision_sources.purged_label`, a tuple of the head's name and removal entries, the one
+  label field a `resolves_source` table holds, which the counts read as a row's columns
+  under that name. A worker that derives from summaries (the reflection distiller, the
+  period digest) takes only a summary whose every source is a plain row with no removals.
+  The entity graph of a namespace comes from rows of the namespace itself, never of its
+  shadow, so a reader whose scope leaves out none of those rows reads every source of the
+  graph, and the graph is withheld from any other reader, as below.
 - The code link worker is an exception to the first rule above: it reads a labelled memory's
   text and sends it to the judge, and what it writes holds to the `resolves_source` rule
   above, but for a person's kept version (below). It rules a labelled memory by its target's

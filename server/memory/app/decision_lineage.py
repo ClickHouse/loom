@@ -527,6 +527,13 @@ async def source_decisions(org: str, namespace: str, source_name: str) -> Source
     return SourceTally(unfrozen=unfrozen, frozen=frozen)
 
 
+async def kept_edges(org: str, namespace: str, limit: int) -> list[LineageEdge]:
+    """The namespace's kept edges of decisions whose row the caller is served, newest
+    first (`store.kept_edges`)."""
+    scope = await _counted_scope(org, namespace)
+    return await store.kept_edges(org, namespace, limit, scope=scope)
+
+
 async def repoint_edges(
     org: str, mapping: Mapping[DocRef, DocRef], *, source_name: str, pass_id: str
 ) -> int:

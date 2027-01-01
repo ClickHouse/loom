@@ -1465,6 +1465,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "group's first key, carrying that row's label columns, and checks the others "
         "unchanged, and `run.grade` answers that key alone, one its graded runs used"
     ),
+    "server.memory.store.decision_sources:_stored_rows": (
+        "the key and id of each extractor decision with a row under either name of the "
+        "namespace, read as a key pair is: the cascade counts of a caller whose scope leaves "
+        "no row out tell a decision whose rows it is not served from one with no row left, "
+        "and leave the first one's edges out, the same statement for every such caller with "
+        "its store figures held; it serves no row"
+    ),
 }
 
 # The exempt functions that call the label condition only to order or flag the rows they

@@ -53,7 +53,7 @@ import hmac
 import time
 from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Any
 
 import server.memory.store as memory_repo
@@ -372,16 +372,16 @@ async def _reports(org: str, namespace: str, day: date) -> list[report_questions
         return []
 
 
-async def walk(org: str, namespace: str, began: float, day: date | None = None) -> Walk | None:
+async def walk(org: str, namespace: str, began: float, day: date) -> Walk | None:
     """The walk of the pass that began at `began` (monotonic): the namespace's open
     missing-knowledge reports of `day`'s window, oldest filed first, then its most
-    asked gaps, each decided in turn. `day` is the UTC date of the call unless given.
+    asked gaps, each decided in turn.
     None when no question can be decided: the org's model calls are off or the
     curator's share of the cap is spent, so none could be searched for. A walk that
     reaches the pass's time bound, or finds the namespace's mode no longer `assist`,
     keeps the questions it decided and says how it ended."""
     set_query_tag(gates.OPERATION)
-    reports = await _reports(org, namespace, day or datetime.now(UTC).date())
+    reports = await _reports(org, namespace, day)
     built_s, built = await gap_drafts.most_asked(
         org, namespace, codes.QUESTIONS_A_PASS - len(reports)
     )
