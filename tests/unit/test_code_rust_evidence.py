@@ -197,6 +197,38 @@ async def test_module_qualifiers_apply_to_the_type_declaration(impl: str) -> Non
     assert (await _order(_state(), rows, valid))[1].unit_id == rows[5].unit_id
 
 
+@pytest.mark.parametrize("receiver", ["Label", "legacy::Label"])
+async def test_the_enclosing_impl_identifies_the_forwarded_receiver(receiver: str) -> None:
+    rows = _forwarded()
+    rows[0].body = rows[0].body.replace("Label::decode", "Self::decode")
+    outline = _unit(
+        "Label::impl",
+        5,
+        f"impl {receiver} {{\n    fn decode() {{\n}}",
+        mod="reader",
+        kind="class_skeleton",
+    )
+    outline.end_line = 11
+    rows.append(outline)
+    ordered = await _order(_state(), rows, _READ)
+    if receiver == "Label":
+        assert ordered[1].unit_id == rows[5].unit_id
+    else:
+        assert ordered == rows
+
+
+@pytest.mark.parametrize("prefix", ["checked:: ", "checked ::\n  ", "other. ", "other .\n  "])
+async def test_a_qualified_call_cannot_promote_a_local_namesake(prefix: str) -> None:
+    rows = _forwarded()
+    for row in rows[6:8]:
+        row.body = row.body.replace("validate(", f"{prefix}validate(")
+        row.end_line += prefix.count("\n")
+    state = _state()
+    order = await _order(state, rows, _READ)
+    assert rows[8].unit_id not in state.body_group
+    assert rows[8].unit_id not in {u.unit_id for u in order[:5]}
+
+
 async def test_a_second_call_can_compare_the_fields_of_the_named_type() -> None:
     query = "Given a shop::Invoice, what does bill.same_id(&next) return? What does bill.eq(&next) return?"
     rows = [
@@ -329,6 +361,20 @@ def _displays() -> list[CodeUnit]:
 
 
 _PRINT = "Our release tool calls shop::Ticket::issue and to_string(). What text comes back? What does shop::Pass::issue followed by to_string() print?"
+
+
+async def test_an_inherent_conversion_can_be_visible_only_in_an_impl_outline() -> None:
+    rows = _displays()
+    rows[1] = _unit(
+        "Ticket::impl",
+        13,
+        "impl Ticket {\n    pub fn to_string(&self) -> String {\n    # … body elided …\n}",
+        kind="class_skeleton",
+    )
+    state = _state()
+    order = await _order(state, rows, "What does Ticket::issue().to_string() return?")
+    assert order[1].unit_id == rows[1].unit_id
+    assert not state.body_group
 
 
 @pytest.mark.parametrize(

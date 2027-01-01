@@ -149,6 +149,29 @@ class _Pool:
         hits = [u for u in self.by_name.get(name, ()) if not path or path == u.path]
         return hits[0] if len(hits) == 1 else None
 
+    def conflicts(self, owner: str, name: str, method: CodeUnit | None = None) -> bool:
+        # The extractor stores the last component of an impl receiver.
+        # Its outline can identify a different type, or a competing method
+        # that did not rank alongside the body.
+        prefix = f"{owner}::impl"
+        for key, blocks in self.by_name.items():
+            if key != prefix and not key.startswith(prefix + " "):
+                continue
+            for block in blocks:
+                if block.elided or len(block.body) > MAX_BODY_CHARS:
+                    return True
+                contains = (
+                    method is not None
+                    and block.path == method.path
+                    and block.start_line <= method.start_line <= method.end_line <= block.end_line
+                )
+                if contains:
+                    if not re.match(rf"\s*impl\s+(?:[\w:]+\s+for\s+)?{owner}\s*\{{", block.body):
+                        return True
+                elif re.search(rf"\bfn\s+{name}\b", block.body):
+                    return True
+        return False
+
     def trait(self, owner: str, trait: str, name: str) -> CodeUnit | None:
         # The method symbol alone cannot distinguish two traits defining fmt.
         block = self.one(f"{owner}::impl {trait}")
@@ -181,7 +204,7 @@ class _Pool:
         seen = set()
         for match in islice(_CALL.finditer(body), 12):
             name = match[1]
-            if name in seen:
+            if name in seen or body[: match.start()].rstrip().endswith(("::", ".")):
                 continue
             seen.add(name)
             u = self.one(name, caller.path)
@@ -205,6 +228,7 @@ def _forwarded(pool: _Pool, entry: CodeUnit, owner: str) -> list[CodeUnit]:
         or not (target := pool.one(f"{owner}::{call[1]}"))
         or target is entry
         or not _function(target)
+        or pool.conflicts(owner, call[1], target)
     ):
         return []
     # Two branches can wrap the same validator with different arguments.
@@ -267,7 +291,7 @@ def _fields(pool: _Pool, entry: CodeUnit, owner: str, name: str, prose: str) -> 
     trait = traits.pop()
     # The type can implement the trait by hand and ignore some fields,
     # even when only its impl block made the pool.
-    if f"{owner}::impl {trait}" in pool.by_name:
+    if f"{owner}::impl {trait}" in pool.by_name or pool.conflicts(owner, other):
         return []
     found = [m for field in dict.fromkeys(fields) if (m := pool.trait(field, trait, other))]
     return [entry, *sorted(found, key=lambda u: -u.score)] if 1 <= len(found) <= 2 else []
@@ -293,6 +317,7 @@ def _displays(
             not entry
             or (not selected and first is not entry and first is not pool.one(owner))
             or f"{owner}::to_string" in pool.by_name
+            or pool.conflicts(owner, "to_string")
             or not re.search(
                 rf"\)\s*->\s*{returned}\s*$",
                 _function(entry).partition("{")[0],
@@ -377,6 +402,9 @@ def select_rust(
     if not _unique_calls(prose, calls, hits):
         return None
     pool = _Pool(first, hits)
+    for typ, method_name in calls:
+        if pool.conflicts(typ, method_name, pool.one(f"{typ}::{method_name}")):
+            return None
     if formatting:
         # A conversion inside a factory's arguments describes the input.
         # Each formatter needs its own conversion on the result.
@@ -394,6 +422,7 @@ def select_rust(
         if (
             not re.fullmatch(r"[A-Z]\w*", owner)
             or first is not pool.one(f"{owner}::{name}")
+            or (not calls and pool.conflicts(owner, name, first))
             or not _function(first)
         ):
             return None
