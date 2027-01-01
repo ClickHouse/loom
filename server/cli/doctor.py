@@ -2136,13 +2136,15 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     if settings_ok and ch_ok:
         checks += _sql_surface_checks()
     # 4e. The content warehouses' backups, deleted orgs' warehouses, the orgs due for
-    # dedicated shards and the shards whose rewrite waits past its bound (Postgres only).
+    # dedicated shards, the shards whose rewrite waits past its bound and those whose daily
+    # step is late (Postgres only).
     if settings_ok:
         checks += (
             _content_backups_checks()
             + _deleted_org_warehouse_checks()
             + _content_capacity_checks()
             + _content_compaction_checks()
+            + _content_daily_step_checks()
         )
 
     # 5. LLM provider resolution: what extraction runs on and
@@ -2217,6 +2219,24 @@ def _deleted_org_warehouse_checks() -> list[tuple[str, str, str]]:
 
     passed = "no deleted org's warehouse is left to delete"
     return _findings_line("deleted_org_warehouses", org_delete_content.findings, passed)
+
+
+def _content_daily_step_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the `content_daily_step` line: a FAIL for each content
+    shard whose handed keys have waited for the masking pass's daily step past the
+    compaction interval plus a day, and a WARN for the shards that did not answer
+    (`content_masking.findings`); nothing under ClickHouse-only."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.erasure.app import content_masking
+
+    passed = (
+        "no content shard's handed keys have waited for the daily step past the compaction "
+        "interval plus a day"
+    )
+    return _findings_line("content_daily_step", content_masking.findings, passed)
 
 
 def _findings_line(

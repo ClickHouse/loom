@@ -3660,23 +3660,24 @@ shows the same namespace.
   namespace. Unless the server admits the token past its claim and grants (below),
   nothing of the link's namespace is read.
 - **The link of a token the server admits past its claim and grants** (whoami's `reads_org`:
-  an org admin's own reach in the token's org, or a `*` claim) to a namespace no claim or
-  active grant opens, a pending request included, first reads `namespace.get` for it. Found
-  live, the namespace opens, and its pages, the picker and the header search's Jump to
-  follow its kind. Not found (a repository before its first index pass has no namespace row
-  yet), deleted, or refused (a restricted namespace, or a repository, which an org admin's
-  reach does not cover), the page above opens. Where a request is waiting, it says so.
-  Otherwise it says Loom finds no namespace by that name that the role reaches, and that a
-  restricted namespace or a repository needs a grant, from one of its admins. A token of org
-  `*` reaches no org this way: whoami answers `reads_org: false`. The dashboard opens such a
-  token's own space `*`, so its denied link's page says the token is of no one org: it works
-  across orgs over the API, and the dashboard opens one org at a time. It names the next
-  step: sign in, or use a token, of the org that holds the namespace, or for a platform
-  admin, open that org from Admin → Orgs (Open in dashboard), where a platform grant of the
-  org lets it in. When `namespace.get` cannot answer, the link opens and the server answers
-  each read. A URL without `?namespace=`, or a link that stays denied, reads `namespace.get`
-  the same way for a saved pick that no `namespace.list_mine` row names, a claim the list
-  leaves out included, and opens it when found live.
+  an org admin's own reach, or a `*` claim, in the token's own org and never in an org a
+  platform admin opened) to a namespace no claim or active grant opens, a pending request
+  included, first reads `namespace.get` for it. Found live, the namespace opens, and its
+  pages, the picker and the header search's Jump to follow its kind. Not found (a repository
+  before its first index pass has no namespace row yet), deleted, or refused (a restricted
+  namespace, or a repository, which an org admin's reach does not cover), the page above
+  opens. Where a request is waiting, it says so. Otherwise it says Loom finds no namespace
+  by that name that the role reaches, and that a restricted namespace or a repository needs
+  a grant, from one of its admins. A token of org `*` reaches no org this way: whoami
+  answers `reads_org: false`. The dashboard opens such a token's own space `*`, so its
+  denied link's page says the token is of no one org: it works across orgs over the API, and
+  the dashboard opens one org at a time. It names the next step: sign in, or use a token, of
+  the org that holds the namespace, or for a platform admin, open that org from Admin → Orgs
+  (Open in dashboard), where a platform grant of the org lets it in. When `namespace.get`
+  cannot answer, the link opens and the server answers each read. A URL without
+  `?namespace=`, or a link that stays denied, reads `namespace.get` the same way for a saved
+  pick that no `namespace.list_mine` row names, a claim the list leaves out included, and
+  opens it when found live.
 - **A link whose `?namespace=` is a collection** opens that collection on the Documents page
   (`?collection=`), on the default namespace: the header never holds a collection.
 - **A URL without `?namespace=`** opens the default namespace: the saved pick while the
@@ -3728,13 +3729,15 @@ shows the same namespace.
 - **A single sign-on** started on a page returns to it, within ten minutes.
 - **The namespace picker** lists namespaces only, each with its description, and folds
   repositories, tracker records and every three or more memory namespaces whose names
-  share a prefix into groups of their own. An org admin's picker also lists its org's
+  share a prefix into groups of their own. An org admin's picker also lists the org's
   memory namespaces (`namespace.list`) in **Other namespaces in your org**, a group that
-  starts open, and so does a namespace a link opened through the reach described above.
-  Picking one opens it as such a link does. The org's namespaces you have not picked or
-  opened stay out of the questions bell and the Runs board; one you picked or opened joins
-  them. A uuid in a name counts as one part, so names
-  built as `<kind>-<owner uuid>-<id>` fold per owner. A namespace you reach and have
+  starts open, when the server reads its org whole for the token (its own reach, or a flat
+  `*` claim), and so does a namespace a link opened through the reach described above. In
+  an org a platform admin opened, the picker lists none of that org's namespaces, whatever
+  the token administers in its own org. Picking one opens it as such a link does. The org's
+  namespaces you have not picked or opened stay out of the questions bell and the Runs
+  board; one you picked or opened joins them. A uuid in a name counts as one part, so
+  names built as `<kind>-<owner uuid>-<id>` fold per owner. A namespace you reach and have
   not taken up is badged **Not in your sessions** until you pick it there
   (`namespace.mark_seen`): picking it takes it up, which is when
   [its guide and pinned memories reach your sessions](namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces).

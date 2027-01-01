@@ -25,42 +25,52 @@ and is left `later` for the next assignment.
 
 A move holds the decision's review lease from its first copy to the source's purge, so a
 review, an attestation, a placement, the cascade or mining waits for it; a widening's move
-judges the decision again under it, as a retire does. It writes the target first and
-deletes the source last, at the decision's key, or a narrowing's at the key it moves to
-(`_at`), every row the purge removes from the source that a move copies (`MOVE_TABLES`)
-written there under that key. It is refused while the target holds another decision at
-that key or the target's blacklist refuses the decision's active record, and left `busy`
-while ClickHouse lacks a version or a record the Postgres authority holds of the key, or the
-target still deletes the history of a copy removed there. It writes every memory version
-as stored through the authority's own insert, its search documents and chunks through
-their writers, its proposals, then the rows no other writer owns, each counted against the
-source's, its edges (`server/memory/store/decision_moves.py`) and, last, its records
+judges the decision again under it, as a retire does. It writes the target first and deletes
+the source last, at the decision's key, or a narrowing's at the key it moves to (`_at`),
+every row the purge removes from the source that a move copies (`MOVE_TABLES`) written there
+under that key. It is refused while the target holds another decision at that key or the
+target's blacklist refuses the decision's active record, and left `busy` while ClickHouse
+lacks a version or a record the Postgres authority holds of the key, or the target still
+deletes the history of a copy removed there. It writes every memory version as stored
+through the authority's own insert, its search documents and chunks through their writers,
+its proposals, then the rows no other writer owns, each counted against the source's, its
+edges (`server/memory/store/decision_moves.py`) and, last, its records
 (`records.copy_records`, whose checks run before anything is written), so a move stopped
 partway holds no record at the target. The label of a change request's labelled ask is
-recorded at the target before the ask is copied, or, for one filed while the copy ran,
-right after the copy wrote it (`_carry_ask_labels`), so an erasure that reaches the label
-there finds the copy as it finds the ask. The lineage link set is then sent under the
-decision's new owner, with the scope links it held, and the decision purge removes every
-row of the key in the source namespace; its deletes run only while the source's head
-stands at the newest version the copy read, checked inside the fence that holds the key's
-writes back (`decision_purge.purge_keys`'s `held_at`), so a pin or an outcome, which take
-no review lease, written since the copy leaves the key `busy`. A decision's address names
-the store that holds it and its key, so the purge sends each link another decision holds
-to the decision's source address with its target address (`purge_keys`'s `moved_to` and
-`renamed`), whichever store that decision is in and whenever it moves. A confirmed move
-leaves a hash-only `decision.version` audit row (action `moved`). `MOVE_TABLES` says what
-becomes of each table the purge deletes from.
+recorded at the target before the ask is copied, or, for one filed while the copy ran, right
+after the copy wrote it (`_carry_ask_labels`), so an erasure that reaches the label there
+finds the copy as it finds the ask. The lineage link set is then sent under the decision's
+new owner, with the scope links it held, and the decision purge removes every row of the key
+in the source namespace, under its derived shadow's name too (where a labelled write of an
+earlier build stored a decision), all but a served row there a person or a process stands
+behind, which stays, as the cascade's delete leaves one (`_apart`), once its history there
+lost the decision's texts but its own (`_redacted_there`); a row there written since the
+move read it stays too, the key `purging` with its edges standing until a later call judges
+it again (`_finish_gone`, which holds no review lease: the version check inside the fence
+guards it; it reads the texts a kept row's history loses from the copy at the target, which
+holds every record and memory version the move copied, since the source's are gone). Its
+deletes run only while the source's head stands at the newest version the copy read, checked
+inside the fence that holds the key's writes back (`decision_purge.purge_keys`'s `held_at`),
+so a pin or an outcome, which take no review lease, written since the copy leaves the key
+`busy`. A decision's address names the store that holds it and its key, so the purge sends
+each link another decision holds to the decision's source address with its target address
+(`purge_keys`'s `moved_to` and `renamed`), whichever store that decision is in and whenever
+it moves. A confirmed move leaves a hash-only `decision.version` audit row (action `moved`).
+`MOVE_TABLES` says what becomes of each table the purge deletes from.
 
 A move that stops after its copy began and before the source's deletes ran removes what it
-copied under the same leases (`_remove_held_strays`), a link to the copy naming the
-decision in the source again, and a widening removes, under the review leases, a copy
-such a removal left of a decision that stays in the mirror before that decision retires.
-Each removal is purged again while it is not confirmed, and one left unconfirmed is found
-again by its rows or its edges. A repeat runs every copy again, each landing on what the
-target holds (the versions and records copy only what it lacks or the source wrote
-since), so a move stopped between its copies and its purge completes with no duplicate;
-a widening also purges a move whose source rows are already gone. A widening starts new
-retires and moves for `SWITCH_BUDGET_S` and leaves the rest to the next assignment.
+copied under the same leases (`_remove_held_strays`), a link to the copy naming the decision
+in the source again, but for a key whose kept row under the derived shadow still states a
+text of the decision, or whose read or redaction of that row's history failed: that key is
+left `purging`, its copy beside its whole source, for a later call to redact and purge. A
+widening removes, under the review leases, a copy such a removal left of a decision that
+stays in the mirror before that decision retires. Each removal is purged again while it is
+not confirmed, and one left unconfirmed is found again by its rows or its edges. A repeat
+runs every copy again, each landing on what the target holds (the versions and records copy
+only what it lacks or the source wrote since), so a move stopped between its copies and its
+purge completes with no duplicate; a widening also purges a move whose source rows are
+already gone. A widening starts new retires and moves for `SWITCH_BUDGET_S` and leaves the
+rest to the next assignment.
 """
 
 from __future__ import annotations
@@ -92,7 +102,14 @@ from server.memory.app import (
     records,
 )
 from server.memory.app import decision_lineage_write as placing
-from server.memory.app.decision_lineage import decision_frozen_reason, memory_key_of, served
+from server.memory.app.decision_lineage import (
+    content_authors_of,
+    decision_frozen_reason,
+    frozen_by,
+    memory_key_of,
+    restore_recorded,
+    served,
+)
 from server.memory.app.decision_review import review_lease
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.provenance import acting_as, writer_actor
@@ -102,13 +119,16 @@ from server.memory.domain.decision_lineage_links import NONE_MOVED, ScopeLink
 from server.memory.domain.decision_removal import DocRef
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import (
+    AUTHOR_UNREAD,
     EXTRACTOR_AGENT,
     EXTRACTOR_WRITER,
     MOVED_CAUSE,
+    RESTORED,
     SUPPORTING_STATES,
     LineageEdge,
     MemoryKey,
     extractor_key,
+    orphan_marked,
     own_edges,
 )
 from server.memory.domain.record_kinds import KINDS
@@ -1295,6 +1315,101 @@ async def _link(
     return True
 
 
+class _Apart(NamedTuple):
+    """What the derived shadow of a move's source holds of its keys (`_apart`): the version
+    of each key's newest row there, and the row there that stays, by its key, with why
+    (`decision_purge.purge_keys`' `kept_there`)."""
+
+    held: dict[str, int]
+    kept: dict[str, MemoryRow]
+    marks: dict[str, str]
+
+
+async def _apart(org: str, namespace: str, memory_keys: Collection[str]) -> _Apart:
+    """The newest row of each of `memory_keys` under its other name
+    (`decision_purge.rows_under_other_name`: the derived shadow, where a labelled write of
+    an earlier build stored a decision with its identity and id), by its version, and the
+    keys whose row there is served with a person or a process behind it, judged as the
+    cascade judges the row beside a head (`frozen_by` over the row, its own kept edge and
+    the author of its content, the orphaned purge's mark keeping none), each with the mark
+    its `deleted` edges take: `RESTORED` for a restore, whatever reason comes first, read
+    from the row's own `kept` edge (`restore_recorded`) or from its own `deleted` edge's
+    `kept_by`, where a confirm that stopped partway wrote it; else the reason `frozen_by`
+    gives, which reads the author only for an edit; else `AUTHOR_UNREAD` for a row whose
+    author was not read, which stays. Read before
+    any of the purge's deletes: the author is read from the versions under `namespace`
+    first. A move's purge takes every other row there, as the cascade's delete of a
+    decision takes both names, and the history of a row it keeps loses the decision's
+    texts first (`_redacted_there`), so no text of the decision but the words a person
+    stands behind stays where no later erasure of it, which works on its key at the
+    target, reaches; the lineage worker's residue pass judges a kept row again by its
+    mark (`decision_residue`)."""
+    keys = {(org, *extractor_key(namespace, k)): k for k in memory_keys}
+    found = {
+        keys[i]: row for i, row in (await decision_purge.rows_under_other_name(list(keys))).items()
+    }
+    standing = {k: row for k, row in found.items() if served(row)}
+    kept: dict[str, MemoryRow] = {}
+    marks: dict[str, str] = {}
+    if standing:
+        with decision_reads(), own_write_reads():
+            edges = await decision_sources.edges_of_decisions(
+                org, [extractor_key(namespace, k) for k in standing]
+            )
+            authors = await content_authors_of(org, namespace, list(standing.values()))
+        for k, row in standing.items():
+            held = edges.get(extractor_key(namespace, k), [])
+            if orphan_marked(held):
+                continue
+            own = own_edges(str(row.memory_id), held)
+            edge = next((e for e in own if e.state == "kept"), None)
+            author = authors.get(k)
+            if restore_recorded(row, edge) or any(
+                e.state == "deleted" and e.kept_by == RESTORED for e in own
+            ):
+                mark = RESTORED
+            else:
+                # The reason the row shows, which needs no author but an edit; else the
+                # author not read keeps it.
+                mark = frozen_by(row, edge, content_author=author) or (
+                    AUTHOR_UNREAD if author is None else ""
+                )
+            if mark:
+                kept[k], marks[k] = row, mark
+    return _Apart({k: int(row.version) for k, row in found.items()}, kept, marks)
+
+
+async def _redacted_there(
+    org: str, namespace: str, memory_key: str, row: MemoryRow, *, copy: MemoryRow | None
+) -> bool:
+    """Whether a move's purge may take the source's name alone under `row`, the row a person
+    or a process keeps under the key's other name (`_apart`): the memory versions of that
+    row's history that state a text the move takes from the source redacted, none left
+    (`decision_purge.redact_kept_history`), the texts read from the source, or from the
+    move's `copy` at its target once the source's are gone (`_finish_gone`). So, as under
+    the cascade's delete, the decision's texts go with it to the target, where a later
+    erasure of it reaches them. A version the redaction refuses as the row's live head,
+    which only a head written there since the read can be, ends the wait, logged. A read
+    or a redaction that fails leaves the key waiting, logged, and the other keys go on."""
+    key = extractor_key(namespace, memory_key)
+    try:
+        out = await decision_purge.redact_kept_history(org, key, row, copy=copy)
+    except Exception as e:  # noqa: BLE001 — one key's redaction must not stop its group's purge
+        log.warning(
+            "decision %s/%s: redaction under the other name failed: %s", namespace, memory_key, e
+        )
+        return False
+    if out.refused:
+        log.warning(
+            "decision %s/%s: %d version(s) refused under the other name",
+            namespace,
+            memory_key,
+            out.refused,
+        )
+        return True
+    return not out.left
+
+
 async def _purge(
     org: str,
     namespace: str,
@@ -1305,20 +1420,42 @@ async def _purge(
     renamed: Mapping[str, str] = NONE_MOVED,
     held: Mapping[str, int] | None = None,
     leased: Collection[str] = (),
+    both_names: bool = False,
     with_ids: Mapping[str, Collection[str]] | None = None,
+    copies: Mapping[str, MemoryRow] | None = None,
 ) -> tuple[set[str], set[str]]:
     """The decision purge of each of `memory_keys` in `namespace`, a move's source side or a
     copy's removal at its target, called again while some are not yet confirmed (its
-    mutations are never awaited), until `until`. `moved_to`: the store that holds each
-    decision once its rows here are gone, at the key `renamed` names for it (its own for
-    none), where a link another decision holds to it names it again (None for none: the link
-    is dropped). `held`: the head version of each key the caller read under the review
-    leases it holds (`leased`, memory ids), at which the purge finds its head or deletes
-    nothing of it (`decision_purge.purge_keys`). `with_ids`: memory ids found at each key
-    beyond its versions' and head's, taken with it (`decision_purge.purge_keys`). The keys
-    confirmed, and those whose head moved before any of their deletes ran: a write since
-    the read."""
+    mutations are never awaited), until `until`. `both_names`, a move's source side: the
+    rows under each key's other name go too, but those a person or a process stands behind,
+    judged first (`_apart`) and passed with the version read there and their marks
+    (`decision_purge.purge_keys`' `both_names`), and a key whose kept row's history there
+    still states a text of the decision, or whose read or redaction failed
+    (`_redacted_there`), is left unconfirmed, nothing of it deleted; a copy is written under
+    the target's name alone, so its removal takes that name alone. `copies`: with
+    `both_names`, the head of each key's copy at the target, whose records and memory
+    versions the texts of a kept row's history are read from once the source's are gone
+    (`_finish_gone`). `moved_to`: the store that holds each decision once its rows here are
+    gone, at the key `renamed` names for it (its own for none), where a link another
+    decision holds to it names it again (None for none: the link is dropped). `held`: the
+    head version of each key the caller read under the review leases it holds (`leased`,
+    memory ids), at which the purge finds its head or deletes nothing of it
+    (`decision_purge.purge_keys`). `with_ids`: memory ids found at each key beyond its
+    versions' and head's, taken with it (`decision_purge.purge_keys`). The keys confirmed,
+    and those whose head moved before any of their deletes ran: a write since the read."""
     left = sorted(memory_keys)
+    apart = _Apart({}, {}, {})
+    if both_names and left:
+        apart = await _apart(org, namespace, left)
+        there = copies or {}
+        # A key whose kept row there still states a text the move takes, or whose read or
+        # redaction failed, waits for a later call, its source whole.
+        waiting = {
+            k
+            for k, row in apart.kept.items()
+            if not await _redacted_there(org, namespace, k, row, copy=there.get(k))
+        }
+        left = [k for k in left if k not in waiting]
     confirmed: set[str] = set()
     stale: set[str] = set()
     # A call returned, so its deletes may have run: a head found moved after it is no
@@ -1340,6 +1477,9 @@ async def _purge(
                 moved_to=moved_to,
                 renamed=renamed,
                 with_ids=with_ids,
+                both_names=both_names,
+                held_there=apart.held,
+                kept_there=apart.marks,
             )
         except decision_purge.HeadsMoved as e:
             if not deleting:
@@ -1488,6 +1628,7 @@ async def _move_held(
         until=until,
         moved_to=to_store,
         renamed=renamed,
+        both_names=True,
         held=versions,
         leased=leased,
     )
@@ -1530,7 +1671,13 @@ async def _finish_gone(
     the document it was mined from states, has edges that name none: its copy stopped
     before its records, whose source's records a purge took with its rows, reads as one
     of a decision with none and is kept, its move finished, by choice, since a copy is
-    deleted only where the stores show what it lacks."""
+    deleted only where the stores show what it lacks. The finished purge takes the rows
+    under the source's derived shadow too, judged again (`_apart`) with no review lease
+    held: every reason to keep a row there writes a version, so the version check inside
+    the fence there (`decision_purge.purge_keys`' `held_there`) is what guards the read.
+    The texts a row it keeps there loses from its history are read from the landed copy
+    (`_purge`'s `copies`), since the source's records and versions are gone: a row a
+    person pinned, edited or restored after the first call judged it one to take."""
     if not memory_keys:
         return {}
     at = {k: _at(renamed, k) for k in memory_keys}
@@ -1585,7 +1732,14 @@ async def _finish_gone(
         out |= dict.fromkeys((k for t, k in strays.items() if t not in removed), "purging")
     if landed:
         confirmed, _ = await _purge(
-            org, from_store, sorted(landed), until=until, moved_to=to_store, renamed=renamed
+            org,
+            from_store,
+            sorted(landed),
+            until=until,
+            moved_to=to_store,
+            renamed=renamed,
+            both_names=True,
+            copies=landed,
         )
         out |= {k: "" if k in confirmed else "purging" for k in landed}
         await _audit_moved(
@@ -1614,7 +1768,10 @@ async def _move_keys(
     each judged again under its lease with `docs`, the source's documents, and
     `before_copy` run there first (`_move_held`); a copy that began and whose source's
     deletes never ran is then removed under the same leases (`_remove_held_strays`), the
-    key keeping why its move stopped. Key -> '' for a move done, else why it stopped."""
+    key keeping why its move stopped, but for a key left `purging` because its kept row's
+    history under the source's derived shadow still states a text of the decision, or its
+    read or redaction failed (`_purge`), which keeps its copy beside its whole source for a
+    later call. Key -> '' for a move done, else why it stopped."""
     heads = await extractor_heads(org, from_store, memory_keys)
     out = await _finish_gone(
         org,
@@ -1775,9 +1932,10 @@ async def purge_moved(org: str, namespace: str, heads: Mapping[str, MemoryRow]) 
     """The decision purge of each decision of `heads` (key -> its head, read under its
     review lease, which the caller holds) in `namespace`, whose versions a narrowing
     copied into decisions of the mirror under other keys: its deletes run only while its
-    head stands at the version read, and a link another decision holds to it is dropped.
-    Called again while one is not confirmed, up to PURGE_WAIT_S. The keys confirmed, of
-    which none whose head moved since the read is."""
+    head stands at the version read, its rows under the derived shadow's name go too as a
+    move's source side's do (`_purge`'s `both_names`), and a link another decision holds to
+    it is dropped. Called again while one is not confirmed, up to PURGE_WAIT_S. The keys
+    confirmed, of which none whose head moved since the read is."""
     confirmed, _ = await _purge(
         org,
         namespace,
@@ -1786,6 +1944,7 @@ async def purge_moved(org: str, namespace: str, heads: Mapping[str, MemoryRow]) 
         moved_to=None,
         held={k: int(h.version) for k, h in heads.items()},
         leased=[str(h.memory_id) for h in heads.values()],
+        both_names=True,
     )
     return confirmed
 
