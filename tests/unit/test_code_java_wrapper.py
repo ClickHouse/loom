@@ -334,11 +334,13 @@ async def test_another_declared_type_can_own_the_missing_factory(declaration: st
         "I have `Library source` as input.",
         "I keep `final Library<T> ready` for later.",
         "I have Library source as input.",
+        "I have Library source and InputKey item.",
+        "My source variable is a Library.",
         "My ready is a Library.",
     ],
 )
 async def test_explicit_types_apply_on_both_sides_of_the_assignment(where: str, kind: str) -> None:
-    rows, state = _rows(), _state(0)
+    rows, state = _rows(), _state(1, 2)
     rows[0].body = "class Library extends ExternalFactory {}\n"
     state.java_methods["buffered"] = (rows[7].path, rows[7].symbol)
     setup = f"{kind} {_SETUP}" if where == "before" else f"{_SETUP} {kind}"
@@ -346,6 +348,21 @@ async def test_explicit_types_apply_on_both_sides_of_the_assignment(where: str, 
     assert not select_java_wrapper(rows, query, [], state.java_methods)
     order = await _order(state, rows, query)
     assert rows[4].unit_id in {u.unit_id for u in order[:5]}
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("parent", ["extends Parent", "implements Factory", ""])
+async def test_a_source_can_inherit_an_unindexed_factory(parent: str) -> None:
+    rows, state = _rows(), _state(1, 2)
+    state.java_methods["buffered"] = (rows[7].path, rows[7].symbol)
+    rows[0].body = f"class Library {parent} {{}}\n"
+    query = f"My input comes from Library. {_QUERY}"
+    if not parent:
+        assert select_java_wrapper(rows, query, [], state.java_methods) == (7, 5)
+        rows[0].symbol = "pkg.Other::Other"
+    assert not select_java_wrapper(rows, query, [], state.java_methods)
+    ordered = await _order(state, rows, query)
+    assert rows[4].unit_id in {u.unit_id for u in ordered[:5]}
     assert not state.body_group
 
 

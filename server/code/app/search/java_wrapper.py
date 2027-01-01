@@ -6,7 +6,14 @@ import re
 from itertools import chain
 
 from server.code.app.search.definitions import _MAX_NAMES
-from server.code.app.search.java_members import _INERT, _LITERAL, _POLAR, _body, _request
+from server.code.app.search.java_members import (
+    _INERT,
+    _LITERAL,
+    _POLAR,
+    _body,
+    _request,
+    _unresolved_type,
+)
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, asks_for_implementation, is_generated_file
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
@@ -53,8 +60,10 @@ def _assignment_types(text: str, before: str, wrapper: str, source: str) -> set[
     typed = rf"\b([A-Z]\w*)(?:<[\w, ]+>)? {variable}\b"
     names = set(re.findall(rf"{typed} *(?=`)", text))
     text = text.replace("`", "")
-    names.update(re.findall(rf"{typed} *(?=[;.,](?: |$)|as\b)", text))
-    description = r"(?: is (?:an? |of type |an instance of )?| has type | of type | *: *)"
+    names.update(re.findall(rf"{typed} *(?=[;.,](?: |$)|(?:and|as|or)\b)", text))
+    description = (
+        r"(?: variable)?(?: is (?:an? |of type |an instance of )?| has type | of type | *: *)"
+    )
     names.update(re.findall(rf"\b{variable}{description}([A-Z]\w*)\b", text))
     if not clause or re.fullmatch(r"(?:I|we) (?:set|assign|have)|(?:final )?var", clause, re.I):
         return names
@@ -264,6 +273,29 @@ def _anchored(ranked: list[CodeUnit], factory: CodeUnit, base: str) -> bool:
     )
 
 
+def _external_owner(rows: list[CodeUnit], query: str) -> bool:
+    # A type in the setup can inherit a factory from outside the index.
+    # A single indexed method cannot rule that out. Require each named
+    # type to have a visible declaration with no superclass or interfaces.
+    setup = " ".join(s for s in re.split(r"(?<=[.;?!])\s+", query) if not s.endswith("?"))
+    setup = re.sub(r"<[\w, ]+>", "", setup)
+    owners: dict[str, CodeUnit] = {}
+    for u in rows:
+        if u.kind != "class_skeleton" or not u.path.endswith(".java"):
+            continue
+        name = bare_name(unnumbered(u.symbol))
+        if not name or name not in setup:
+            continue
+        if name in owners and owners[name].path != u.path:
+            return True
+        if re.match(
+            rf"\s*(?:(?:public|final|abstract) )*class {re.escape(name)}(?:<[\w, ]+>)?\s*\{{",
+            u.body[:MAX_BODY_CHARS],
+        ):
+            owners[name] = u
+    return _unresolved_type(setup, owners)
+
+
 def _competing_factory(unit: CodeUnit, factory: str, named: set[str]) -> bool:
     # A factory in another class can have a matching signature in its
     # outline even if the method itself missed the pool.
@@ -308,6 +340,7 @@ def select_java_wrapper(
     base = f"{module_scope(path)}::{owner}"
     if (
         declared - {owner}
+        or _external_owner(rows, query)
         or found.symbol != f"{base}.{factory}"
         or found.via not in {"vector", "both", "lexical"}
         or _noise_path(path, prose=True)
