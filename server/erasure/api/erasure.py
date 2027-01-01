@@ -203,7 +203,7 @@ class _ErasureStepResult(BaseModel):
 
 # The legal-hold fields of an erasure, answered only to the admins of the namespaces
 # holding its skipped documents and dropped when None.
-ERASURE_HOLD_FIELDS = ("held_skipped", "waiting_on_holds", "holds_partial")
+ERASURE_HOLD_FIELDS = ("held_skipped", "waiting_on_holds", "holds_partial", "hold_counts_withheld")
 
 
 class WaitingOnHold(BaseModel):
@@ -328,14 +328,20 @@ class ErasureRequestOutput(BaseModel):
     copies_reached: list[CopyReachedOut] | None = None
     # Documents the erasure skipped because a legal hold covered them, as `erasure.status`
     # answers them; namespace admins of their namespaces and org admins, less the
-    # restricted namespaces and collections an org admin may not read. `None` where
-    # `counts_withheld` is true and tells no scope counts.
+    # restricted namespaces and collections an org admin may not read; `None` where
+    # `counts_withheld` is true and tells no scope counts, and absent where
+    # `hold_counts_withheld` is true.
     held_skipped: int | None = None
-    # Those not erased yet, by the hold that keeps them; the same readers.
+    # Those not erased yet, by the hold that keeps them; the same readers, and absent
+    # where `hold_counts_withheld` is true.
     waiting_on_holds: list[WaitingOnHold] | None = None
     # True when the erasure's scope reaches namespaces whose legal holds you may not read,
     # so the two fields above may leave some out; the same readers.
     holds_partial: bool | None = None
+    # True when the organization may hold a document some reader's labels hide, so
+    # `held_skipped` and `waiting_on_holds` are left out: they count documents in any
+    # namespace the erasure reached, read or not. Absent otherwise; the same readers.
+    hold_counts_withheld: bool | None = None
     # Always true: every erasure deletes its scope's rows and never tombstones them.
     purge: bool = True
     # Failure reason, or `""` on success; withheld mirror receipts use `ERASURE_FAILED`
@@ -545,14 +551,19 @@ class ErasureStatusOutput(BaseModel):
     memories_written_left_truncated: bool = False
     # Documents the erasure skipped because a legal hold covered them; namespace admins of
     # their namespaces and org admins, less the restricted namespaces and collections an
-    # org admin may not read. `None` where `counts_withheld` is true and tells no scope
-    # counts.
+    # org admin may not read; `None` where `counts_withheld` is true and tells no scope
+    # counts, and absent where `hold_counts_withheld` is true.
     held_skipped: int | None = None
-    # Those not erased yet, by the hold that keeps them; the same readers.
+    # Those not erased yet, by the hold that keeps them; the same readers, and absent
+    # where `hold_counts_withheld` is true.
     waiting_on_holds: list[WaitingOnHold] | None = None
     # True when the erasure's scope reaches namespaces whose legal holds you may not read,
     # so the two fields above may leave some out; the same readers.
     holds_partial: bool | None = None
+    # True when the organization may hold a document some reader's labels hide, so
+    # `held_skipped` and `waiting_on_holds` are left out: they count documents in any
+    # namespace the erasure reached, read or not. Absent otherwise; the same readers.
+    hold_counts_withheld: bool | None = None
     # The request's ticket id; '' when none was given.
     reference: str = ""
     # The counts of a `speaker` erasure, None for other scopes: documents rewritten, turns
@@ -890,13 +901,19 @@ class ErasureListRow(BaseModel):
     counts_withheld: bool = False
     # Documents the erasure skipped because a legal hold covered them; namespace admins of
     # their namespaces and org admins, less the restricted namespaces and collections an
-    # org admin may not read. `None` where `counts_withheld` is true.
+    # org admin may not read; `None` where `counts_withheld` is true, and absent where
+    # `hold_counts_withheld` is true.
     held_skipped: int | None = None
-    # Those not erased yet, by the hold that keeps them; the same readers.
+    # Those not erased yet, by the hold that keeps them; the same readers, and absent
+    # where `hold_counts_withheld` is true.
     waiting_on_holds: list[WaitingOnHold] | None = None
     # True when the erasure's scope reaches namespaces whose legal holds you may not read,
     # so the two fields above may leave some out; the same readers.
     holds_partial: bool | None = None
+    # True when the organization may hold a document some reader's labels hide, so
+    # `held_skipped` and `waiting_on_holds` are left out: they count documents in any
+    # namespace the erasure reached, read or not. Absent otherwise; the same readers.
+    hold_counts_withheld: bool | None = None
     # The request's ticket id; '' when none was given.
     reference: str = ""
     # A `speaker` erasure's counts (None for other scopes), as `erasure.status` answers them.

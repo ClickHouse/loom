@@ -3195,7 +3195,12 @@ The other labelled tables follow the same placement:
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a
 reason, for a converted read that keeps a namespace term of its own, and for a function
 that takes `label_scope.every_row` without its reason in `PLAIN_SCOPE` or builds a
-`LabelScope` by hand.
+`LabelScope` by hand. A function reads the tables of each module string it uses, and of
+each string of its module that one is built of: joined with `+`, changed by `replace`
+(made across the whole string, the strings it and its replacement are built of included)
+or another method, or handed to a call. It does not follow a string imported from another
+module past the tables that string names itself, the statement a called function builds,
+or the keys of a dict.
 
 ### Waiting for publication
 
@@ -4695,10 +4700,12 @@ carry its head's label:
   itself, the session's own reflection, whatever removal entries it carries, which its
   write would rewrite, or a reflection of another session of the same agent and user, or an
   accepted fact of any identity, with no removals. Before the model call for any other
-  session it picks, it asks the write's fact guard, judged as no principal, and skips the
-  session when the guard finds an accepted fact. Any other row there, such as a proposal
-  that carries a removal entry, an accepted fact whose removal lapsed, or a row in the
-  shadow, does not stop it
+  session it picks, it sends the reads of the write's fact guard and pin guard, judged as
+  no principal, and skips the session when the fact guard finds an accepted fact or the pin
+  guard a pinned row at the key, which refuses the write even where that scope leaves the
+  row out. Both skips are one count, `keys_holding_facts`. Any other row there, such as a
+  proposal that carries a removal entry, an unpinned accepted fact whose removal lapsed,
+  or a row in the shadow, does not stop it
   ([reflections](../features/memory/procedures-and-learnings.md#reflections)).
   The entity graph of a namespace comes from rows of the namespace itself, never of its
   shadow, so a reader whose scope leaves out none of those rows reads every source of the
@@ -6731,7 +6738,10 @@ document's records and is withheld from such a caller with `hold_counts_withheld
 hold op's audit row records its counts over every document, whoever sent the op, and
 `audit.list` and `erasure.export` serve each count only to a reader the hold's answer would
 serve it to, null with `counts_withheld: true` to any other
-([legal holds](legal-holds.md#counts-and-labels)).
+([legal holds](legal-holds.md#counts-and-labels)). An erasure's `held_skipped` and
+`waiting_on_holds` count the documents it skipped in any namespace it reached, so in an org
+that may hold a labelled row a caller with a principal is answered neither, with
+`hold_counts_withheld: true`, and no wait row is read for them.
 
 ### Counts over every document
 
@@ -10667,17 +10677,20 @@ is still in force, and reads that version's label from its row. An episode there
 label neither a stored version nor a taken one carries stays. Their vector copies go at
 the leg's index rebuild, which keeps the row waiting until they are gone, as for every
 other runner. Meanwhile the receipt counts the document in `held_skipped` and
-`waiting_on_holds` for a caller who reads the holds of its namespace, a shadow's document
-under its target. The memory index of each namespace that lost a row, and the document
-index of each that lost a document or version with vector copies, are built again at their
-next audit; the document index's rebuild is asked for once the documents are gone, also
-when the step stopped part way, since a rerun no longer finds them. A page of whole
-documents, in the step or at the release, reads the document index's two tables,
-`loom.chunk_vectors_staging` and `loom.chunk_vectors`, before its steps; a page whose
-documents had no vector copy in either reads both again after them, once
-`chunk_ivf.recentre` waited out the index build's fill statements that may have read their
-chunks, and asks for the rebuild when a copy is stored then; a page whose steps or second
-read failed asks for it unread ([legal holds](legal-holds.md#erasures-and-legal-holds)).
+`waiting_on_holds`, a shadow's document under its target, only for a request with no
+caller: such a document exists only in an org that may hold a labelled row, where a
+caller with a principal is answered neither
+([legal holds](legal-holds.md#counts-and-labels)). The memory index of each namespace
+that lost a row, and the document index of each that lost a document or version with
+vector copies, are built again at their next audit; the document index's rebuild is asked
+for once the documents are gone, also when the step stopped part way, since a rerun no
+longer finds them. A page of whole documents, in the step or at the release, reads the
+document index's two tables, `loom.chunk_vectors_staging` and `loom.chunk_vectors`, before
+its steps; a page whose documents had no vector copy in either reads both again after them,
+once `chunk_ivf.recentre` waited out the index build's fill statements that may have read
+their chunks, and asks for the rebuild when a copy is stored then; a page whose steps or
+second read failed asks for it unread
+([legal holds](legal-holds.md#erasures-and-legal-holds)).
 
 The reached rows a scoped plan does not admit stay, and are counted into `detail` as
 `label_outside`: each version its table keeps once merged (a key's versions in one

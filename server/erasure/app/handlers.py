@@ -1713,6 +1713,7 @@ def _set_hold_fields(
     waits = held["waiting_on_holds"]
     out.waiting_on_holds = None if waits is None else [WaitingOnHold(**w) for w in waits]
     out.holds_partial = fields.holds_partial
+    out.hold_counts_withheld = fields.hold_counts_withheld
 
 
 async def _keys_retired(org: str, erasure_id: str) -> bool | None:
