@@ -4,6 +4,7 @@ provisions only in the org it names, and only on an admission."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import contextlib
 import json
@@ -20,6 +21,7 @@ from server.core import (
     org_admins,
     org_names,
     org_registry,
+    pg,
     pg_grants,
     pg_registry,
     request_work,
@@ -802,7 +804,7 @@ async def test_a_reconcile_keeps_an_owner_row_only_while_the_registry_holds_no_r
     active account is read, yet the owner row goes."""
     from server.identity.app import identity_reindex
 
-    async def no_rows(read: Any, key: str) -> AsyncIterator[list[dict[str, Any]]]:
+    async def no_rows(*_: Any) -> AsyncIterator[list[dict[str, Any]]]:
         return
         yield
 
@@ -815,6 +817,68 @@ async def test_a_reconcile_keeps_an_owner_row_only_while_the_registry_holds_no_r
     await identity_reindex.reconcile_org("u-abcdefghijkl")
     assert finish.await_args is not None
     assert finish.await_args.kwargs["keep_owner"] is not held
+
+
+class _NoClickHouse:
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"the reconcile asked ClickHouse for {name}")
+
+
+async def test_a_reconcile_reads_the_registry_heads_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a cell reconciles, and a cell runs under the Postgres authority: with
+    `pg.enabled()` answering False, the pass still reads the heads and never ClickHouse."""
+    from server.identity.app import identity_reindex
+
+    ann = {"namespace": "ann", "owner_email": "ann@acme.com", "contact_email": "ann@acme.com"}
+    bob = {"namespace": "bob", "owner_email": "bob@acme.com", "contact_email": "bob@acme.com"}
+    pages: dict[str, list[dict[str, Any]]] = {
+        identity_reindex._PG_ACCOUNTS: [{**ann, "verified": True}, {**bob, "verified": False}],
+        identity_reindex._PG_INVITED: [{"email": "cy@acme.com"}],
+    }
+
+    async def fetch_rows(sql: str, org: str, after: str, page: int) -> list[dict[str, Any]]:
+        assert (org, after, page) == ("acme", "", identity_reindex.PAGE)
+        return pages[sql]
+
+    posted: list[list[dict[str, Any]]] = []
+
+    async def add_page(rows: list[dict[str, Any]], t0: str, org: str, client: Any) -> None:
+        posted.append(rows)
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    monkeypatch.setattr("server.core.ch._ch", _NoClickHouse())
+    monkeypatch.setattr(identity_index, "reconcile_begin", AsyncMock(return_value="t0"))
+    monkeypatch.setattr(identity_index, "add_page", add_page)
+    monkeypatch.setattr(identity_index, "reconcile_finish", AsyncMock(return_value=0))
+    monkeypatch.setattr(identity_index, "holds_registry_rows", AsyncMock(return_value=True))
+    monkeypatch.setattr(org_admins, "admins", AsyncMock(return_value={"ann@acme.com"}))
+    assert await identity_reindex.reconcile_org("acme") == 0
+    assert posted == [
+        [
+            {"email": "ann@acme.com", "org": "acme", "role": "owner", "verified": True},
+            {"email": "bob@acme.com", "org": "acme", "role": "member", "verified": False},
+        ],
+        [{"email": "cy@acme.com", "org": "acme", "role": "invited", "verified": False}],
+    ]
+
+
+async def test_off_a_cell_nothing_is_reconciled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ClickHouse-only and Loom Lite set no cell: the worker, `loom identity reindex` and an
+    import's reindex stop before the reconcile."""
+    from server.cli import identity as identity_cli
+    from server.cli import instance_import
+    from server.identity.app import identity_reindex
+
+    reconcile = AsyncMock()
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(identity_reindex, "reconcile_org", reconcile)
+    assert await identity_index_reconcile.run_pass() == 0
+    assert identity_cli._cmd_reindex(argparse.Namespace(org="acme")) == 2
+    await instance_import._reindex(["acme"])
+    reconcile.assert_not_awaited()
 
 
 async def test_a_router_with_no_lookup_key_leaves_a_reconcile_nothing_to_do(

@@ -1,10 +1,10 @@
 """The `loom.memory` reads behind `conflicts.list`, `conflicts.propose_revision`,
-`memory.proposals`, `memory.dedup_list` and `memory.dedup_collapse`, and a few reads of
-other tables that hold labelled rows or a shadow's events (`loom.working_memory`,
-`loom.memory_embeddings`, `loom.memory_usage_events`), locate their rows by the namespace's
-names, with no key or with a key or id that is no prefix of the sort key past the
-namespace. Once parts merge, the granule that holds a namespace's last rows can hold its
-derived shadow's first rows, so what such a read reads, and the `ch` part of
+`memory.proposals`, `memory.dedup_list`, `memory.dedup_collapse` and `memory.health`, and a
+few reads of other tables that hold labelled rows or a shadow's events
+(`loom.working_memory`, `loom.memory_embeddings`, `loom.memory_usage_events`), locate their
+rows by the namespace's names, with no key or with a key or id that is no prefix of the sort
+key past the namespace. Once parts merge, the granule that holds a namespace's last rows can
+hold its derived shadow's first rows, so what such a read reads, and the `ch` part of
 `Server-Timing` and the ledger's store figures with it, grows with a row the caller is not
 served. Each holds the request's store figures back before its first statement, or before
 it builds the condition a statement takes (`request_work.withhold_store_parts_under`): by
@@ -14,32 +14,57 @@ labelled row. A read that takes the rows whatever its caller reads holds by the 
 filter keeps them. Under the Postgres authority, the reads that come before a scan, or
 stand in for it, hold first too.
 
+`conflicts_ops._review_counts_cached` keeps the conflict counts per scope, caller and
+audience, and a decision anywhere in the namespace drops them, a decision on a row the
+caller cannot read among them, so whether a call reads the counts or is answered from the
+cache follows such rows. The hold is decided before the cache is looked in: a count the
+cache answers holds the figures back as the read that filled it did. `memory.health` decides
+once, before any of its parts starts, so no part reads before the hold is decided, and a
+label scope that cannot be loaded refuses the call before its first statement.
+
 A defect these fail on: a reader whose figures differ with a hidden row read beside the
 namespace's rows; a reader that sends a statement on such a table, or calls the Postgres
-read, before the request holds its figures where the org may hold a labelled row, or under
-a scope that reads a label set; and a reader that holds them in an org with no labelled
-row under the plain filter.
+read, before the request holds its figures where the org may hold a labelled row, or under a
+scope that reads a label set; a reader that holds them in an org with no labelled row under
+the plain filter; a `memory.health` one of whose statements returns and whose next step
+fails, leaving the statement's figures on the request, or whose label scope cannot be loaded
+and which still sends a statement or answers; a `conflicts.list` `count_only` call or
+`memory.health` call answered from the count cache whose figures differ from those of the
+call that read the counts; and a `count_only` call the cache answers although the label
+scope cannot be loaded.
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import server.core.ch as ch_mod
+from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import diagnostics, label_scope, pg, request_work
+from server.core.event_source import STORE_PARTS_WITHHELD
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.core.ttl_cache import clear_all
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.api.models_admin import MemoryHealthInput
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsProposeRevisionInput
 from server.memory.api.models_graph import MemoryDedupCollapseInput, MemoryDedupListInput
 from server.memory.api.models_proposals import MemoryProposalsInput
-from server.memory.app import conflicts_ops, procedure, proposals_ops, scratchpad
+from server.memory.app import (
+    capture_review,
+    conflicts_ops,
+    health,
+    procedure,
+    proposals_ops,
+    scratchpad,
+)
 from server.memory.app import dedup as dedup_ops
 from server.memory.app.search import pg_validation
 from server.memory.store import (
@@ -224,6 +249,11 @@ READERS: dict[str, Read] = {
     "entities.row_entities": lambda ch: entities.row_entities(
         ch, org=ORG, namespaces=[NS], keys=["k"], scope=WHOLE_NAMESPACE
     ),
+    # memory.health: the live rows, the event refs, the upstream edges and the conflicted
+    # count beside them
+    "memory.health": lambda ch: health.handle_memory_health(
+        MemoryHealthInput(org=ORG, namespace=NS)
+    ),
 }
 
 # The readers that take the rows whatever their caller reads: they hold by the org alone.
@@ -332,6 +362,198 @@ async def test_a_scope_that_reads_a_label_set_holds_the_figures_of_its_scan(
     ran = await _run(READERS[name], monkeypatch)
     assert ran.held
     assert ran.sent_held == [True] * len(ran.sent_held), ran.sent_held
+
+
+class _FailsAfter(Statements):
+    """A `Statements` whose every statement returns, folding its figures into the request,
+    and whose next step fails."""
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        self._sent(sql)
+        raise RuntimeError("the step after the statement failed")
+
+
+@pytest.mark.parametrize(
+    ("scope", "possible"), [(PLAIN, True), (READS_A_SET, False)], ids=["labels_may_be", "a_set"]
+)
+async def test_memory_health_that_fails_after_a_statement_leaves_no_figure(
+    scope: LabelScope,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`memory.health` decides its hold before any of its parts starts, not through the
+    conflicted count, here unread with no statement: the live rows' statement, which read a
+    hidden row, returns and the step after it fails, as does every other part's, and the
+    failed request's ledger row and `Server-Timing` carry the figures of none of the
+    statements it sent."""
+
+    async def unread(org: str, namespace: str) -> None:
+        return None
+
+    scope_of(scope)
+    _labels(monkeypatch, possible)
+    monkeypatch.setattr(health, "conflicted_count", unread)
+    clear_all()
+    client = _FailsAfter(WITH_HIDDEN)
+    monkeypatch.setattr(ch_mod, "_ch", client)
+    with _request() as work:
+        with pytest.raises(RuntimeError):
+            await health.handle_memory_health(MemoryHealthInput(org=ORG, namespace=NS))
+        header = server_timing_header(1, narrowed=False)
+        columns = request_work_columns(work)
+    assert client.held, "the live rows sent no statement"
+    assert "ch;dur=" not in header, header
+    assert "out_ch_statements" not in columns, columns
+
+
+async def _unreadable(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+    """A label scope loader whose org's label state cannot be read: like the store's, it
+    yields to the loop before the read fails, so a task scheduled before it runs first."""
+    await asyncio.sleep(0)
+    raise LabelStateUnavailable
+
+
+@pytest.mark.parametrize("events_only", [False, True], ids=["memory.health", "events_only"])
+async def test_memory_health_whose_label_scope_cannot_be_loaded_refuses_before_any_statement(
+    events_only: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label state that cannot be read leaves the hold undecided: `memory.health` refuses
+    before any of its parts starts, the identity pass among them, so the refusal carries no
+    figure. A part that read first would leave its figures on the refusal, or on an answer
+    where the parts that load the scope catch the failure."""
+    started: list[str] = []
+    identity = health._identity
+
+    async def noted(org: str, namespace: str) -> Any:
+        started.append(namespace)
+        return await identity(org, namespace)
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(label_scope, "_loader", _unreadable)
+    monkeypatch.setattr(health, "_identity", noted)
+    clear_all()
+    conflicts_ops.reset_conflicts_count_cache()
+    client = Statements(WITH_HIDDEN)
+    monkeypatch.setattr(ch_mod, "_ch", client)
+    with _request() as work:
+        with pytest.raises(LabelStateUnavailable):
+            await health.handle_memory_health(
+                MemoryHealthInput(org=ORG, namespace=NS, events_only=events_only)
+            )
+        header = server_timing_header(1, narrowed=False)
+        columns = request_work_columns(work)
+    assert started == [], "the identity pass started before the hold was decided"
+    assert client.sent == []
+    assert "ch;dur=" not in header, header
+    assert "out_ch_statements" not in columns, columns
+
+
+# The one statement `kept_counts` lets `memory.health`'s event fields send.
+EVENT_REFS = "SELECT count() FROM loom.memory_event_refs"
+
+
+@pytest.fixture
+def kept_counts(monkeypatch: pytest.MonkeyPatch) -> Statements:
+    """One client for every request, an empty count cache kept from here on, and a caller
+    whose namespace is its own. Of `memory.health`'s parts beside the conflicted count, the
+    event fields send one statement of their own on each call (`EVENT_REFS`), on a table
+    whose rows follow hidden memories too, which only the request's hold keeps out of its
+    figures; the others answer empty with no read."""
+    client = Statements(WITH_HIDDEN)
+
+    async def own(org: str, namespace: str) -> str | None:
+        return None
+
+    async def no_events(org: str, namespace: str) -> dict[str, Any]:
+        await client.query_all(EVENT_REFS)
+        return {}
+
+    async def no_upstream(*_: Any, **__: Any) -> Any:
+        return SimpleNamespace(flagged=0, lower_bound=False, edges=0)
+
+    async def no_identity(org: str, namespace: str) -> None:
+        return None
+
+    monkeypatch.setattr(ch_mod, "_ch", client)
+    monkeypatch.setattr(capture_review, "visible_to", own)
+    monkeypatch.setattr(health, "_event_fields", no_events)
+    monkeypatch.setattr(health, "count_upstream_flagged", no_upstream)
+    monkeypatch.setattr(health, "_identity", no_identity)
+    clear_all()
+    conflicts_ops.reset_conflicts_count_cache()
+    return client
+
+
+async def _badge() -> Any:
+    """A badge's `conflicts.list` with `count_only`."""
+    return await conflicts_ops.handle_conflicts_list(
+        ConflictsListInput(org=ORG, namespace=NS, count_only=True)
+    )
+
+
+async def _events_health() -> Any:
+    """`memory.health` with `events_only`, which reads no live row: the conflicted count,
+    and the event fields' statement on each call."""
+    return await health.handle_memory_health(
+        MemoryHealthInput(org=ORG, namespace=NS, events_only=True)
+    )
+
+
+async def _held(*calls: Callable[[], Awaitable[Any]]) -> tuple[bool, str, dict[str, str]]:
+    """Whether one request that makes `calls` in turn held its store figures back, its
+    `Server-Timing` and its ledger row's work columns."""
+    with _request() as work:
+        for call in calls:
+            await call()
+        header = server_timing_header(1, narrowed=False)
+    return work.store_parts_withheld, header, request_work_columns(work)
+
+
+@pytest.mark.parametrize("call", [_badge, _events_health], ids=["count_only", "memory.health"])
+@pytest.mark.parametrize(
+    ("scope", "possible"), [(PLAIN, True), (READS_A_SET, False)], ids=["labels_may_be", "a_set"]
+)
+async def test_a_count_the_cache_answers_holds_its_figures_as_the_read_that_filled_it(
+    call: Callable[[], Awaitable[Any]],
+    scope: LabelScope,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    kept_counts: Statements,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first request reads the counts and fills the cache; a second makes the same call
+    twice, each answered from the cache with no count statement. Both requests hold their
+    store figures back, so they answer the same `Server-Timing` and ledger row, with no
+    figure of the counts or of any other statement they sent."""
+    scope_of(scope)
+    _labels(monkeypatch, possible)
+
+    def counts() -> list[str]:
+        return [sql for sql, _ in kept_counts.sent if sql != EVENT_REFS]
+
+    read = await _held(call)
+    counted = counts()
+    cached = await _held(call, call)
+    assert counted, "the first call read no count"
+    assert counts() == counted, "a call after the first read the counts"
+    assert read == cached == (True, "app;dur=1", {STORE_PARTS_WITHHELD: "true"})
+
+
+async def test_a_count_in_the_cache_refuses_when_the_label_scope_cannot_be_loaded(
+    scope_of: Callable[[LabelScope], None],
+    kept_counts: Statements,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A badge's counts in the cache, then a label state that cannot be read: the next
+    `count_only` call refuses as a miss does, rather than answer from the cache with its
+    hold undecided."""
+    scope_of(PLAIN)
+    _labels(monkeypatch, True)
+    await _held(_badge)
+    monkeypatch.setattr(label_scope, "_loader", _unreadable)
+    with _request(), pytest.raises(LabelStateUnavailable):
+        await _badge()
 
 
 class _Refused(Exception):
