@@ -278,6 +278,11 @@ _SOURCE_SUBJECT = (
     r"(?:\b(?:which|what)|(?:^|,\s*|\b(?:and|or|also|please)\s+)(?:list|identify|name|show))"
     r"\s+(?:(?:other|class|public|private|the)\s+){0,2}"
 )
+_REQUESTED_LOCATIONS = re.compile(
+    r"\b(?:with|including|listing|showing|giving|citing)\s+(?:[\w-]+\s+){0,3}"
+    r"(?:references?|links?|citations?|locations?|line numbers?|call sites?|file ?paths?)\b",
+    re.I,
+)
 
 
 def _source_lookup(text: str) -> bool:
@@ -350,12 +355,13 @@ def asks_for_behavior_source(query: str) -> bool:
         ask = _REQUEST.search(part)
         if not ask and not re.search(r"(?:\?|\bplease[.!]?)$", part, re.I):
             continue
+        prefix = part[: ask.start()] if ask else ""
+        if _REQUESTED_LOCATIONS.search(prefix):
+            return False
         text = part[ask.start() :].lstrip(", ") if ask else part
         # A scenario can ask which handler wins at runtime. A standalone
         # request to identify the handler still gets locations.
-        if ask and re.match(
-            r"(?:if|when|once|after|before|given|with)\s", part[: ask.start()], re.I
-        ):
+        if re.match(r"(?:if|when|once|after|before|given|with)\s", prefix, re.I):
             text = re.sub(
                 r"^(?:which|what) handlers? responds?\b", "which handler runs", text, flags=re.I
             )
