@@ -1035,8 +1035,13 @@ export function MemoryInspector({
     (detail?.status ?? "active") === "active" &&
     detail?.sensitivity !== "medium";
   const governed = isDefinition || underDefinitionKey;
+  // The shared layer carries no expiry, so the server refuses a row whose expiry anonymizes it.
+  const anonymizes = Boolean(detail?.expires_at) && detail?.on_expire === "anonymize";
   const shareable =
-    detail?.memory_type !== "profile" && detail?.sensitivity !== "high" && (!governed || definitionShareable);
+    detail?.memory_type !== "profile" &&
+    detail?.sensitivity !== "high" &&
+    !anonymizes &&
+    (!governed || definitionShareable);
   const redactReason = why("memory.redact");
   // Shown only to a role that can send it: the form is a rare, deliberate write.
   const mayAmend = !repository && why("memory.amend") === null;

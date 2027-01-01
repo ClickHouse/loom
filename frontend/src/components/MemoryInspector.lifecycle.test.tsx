@@ -402,7 +402,7 @@ describe("MemoryInspector lifecycle actions", () => {
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
   });
 
-  it("lets an admin alone share, and offers no share of a profile or a high memory", async () => {
+  it("lets an admin alone share, and offers no share of a profile, a high memory or one whose expiry anonymizes it", async () => {
     await open("writer");
     const list = await menu();
     for (const name of ["Share with every agent here", "Stop sharing"])
@@ -416,6 +416,20 @@ describe("MemoryInspector lifecycle actions", () => {
       .map((i) => i.textContent);
     expect(items).not.toContain("Share with every agent here");
     expect(items).toContain("Stop sharing");
+    cleanup();
+
+    // The shared layer carries no expiry: a memory whose expiry anonymizes it is not shared,
+    // and one whose expiry tombstones it is.
+    const due = "2099-01-01T00:00:00Z";
+    await open("admin", { ...LIVE, expires_at: due, on_expire: "anonymize" });
+    const anonymized = within(await menu())
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent);
+    expect(anonymized).not.toContain("Share with every agent here");
+    cleanup();
+
+    await open("admin", { ...LIVE, expires_at: due, on_expire: "tombstone" });
+    expect(within(await menu()).getByRole("menuitem", { name: "Share with every agent here" })).toBeInTheDocument();
   });
 
   it("says an outcome was not recorded", async () => {
