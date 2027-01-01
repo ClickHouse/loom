@@ -731,11 +731,7 @@ async def _purge_group(
             derived=derived,
             kept=kept,
         )
-        deleted = {(*identity, k): ids.get(k, set()) for k in group}
-        if mutations is None:
-            await store.send_mutations(org, namespace, deleted, tag=tag)
-        else:
-            mutations.update(deleted)
+        await _group_mutations(org, namespace, identity, group, ids, mutations=mutations, tag=tag)
         uncertain(False)
 
     await _projections_landed(org, namespace)
@@ -772,6 +768,26 @@ async def _purge_group(
         schemas=schemas,
         by_id=with_ids is not None,
     )
+
+
+async def _group_mutations(
+    org: str,
+    namespace: str,
+    identity: store.Identity,
+    group: list[str],
+    ids: Mapping[str, set[str]],
+    *,
+    mutations: dict[KeyInNamespace, set[str]] | None,
+    tag: str,
+) -> None:
+    """The mutations of the group's rows once its deletes ran, each with every id it held:
+    sent inside the fence, each carrying `tag`, or with `mutations` joined to the call's
+    rows, for the call to send once (`_send_mutations`)."""
+    deleted = {(*identity, k): ids.get(k, set()) for k in group}
+    if mutations is None:
+        await store.send_mutations(org, namespace, deleted, tag=tag)
+    else:
+        mutations.update(deleted)
 
 
 async def _record_labels(org: str, identities: Sequence[IdentityKey], uncertain: Uncertain) -> None:
