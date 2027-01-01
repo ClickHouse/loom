@@ -329,11 +329,12 @@ async def test_a_key_is_residue_only_while_every_edge_is_the_purge_of_its_row() 
     """The page names each extractor key of the shadow, in key order from the cursor, with
     its newest version and its edges under the namespace. Fails when a key with an edge
     still standing (the cascade judges its row there), one a decision move wrote
-    `deleted` (the decision lives on where it moved), one whose `deleted` edges name
-    another incarnation, one with no edge, one whose purge kept its row there for a person
-    (`kept_by`: the cascade's keep beside a purge of the namespace's name), or one written
-    in the last hour (its edges may be on their way) reads as residue, or when rows of the
-    namespace's own name or of another org join the page."""
+    `deleted` with no restore marked (the decision lives on where it moved), one whose
+    `deleted` edges name another incarnation, one with no edge, or one written in the last
+    hour (its edges may be on their way) reads as residue, when a key whose purge kept its row there for a
+    person's restore (`kept_by`: the cascade's keep beside a purge of the namespace's
+    name) reads without that restore, or when rows of the namespace's own name or of
+    another org join the page."""
     recent = decision_residue.time.time_ns()
     local = LocalCH(
         ddl("memory_versions"),
@@ -373,14 +374,14 @@ async def test_a_key_is_residue_only_while_every_edge_is_the_purge_of_its_row() 
     settled = recent - decision_residue.SETTLE_NS
     causes = {k.memory_key: decision_residue.residue_cause(k, settled) for k in page}
     assert causes == {
-        "decision:k0": None,
-        "decision:k1": "retention",
+        "decision:k0": decision_residue.Residue("retention", restored=True),
+        "decision:k1": decision_residue.Residue("retention", restored=False),
         "decision:k2": None,
         "decision:k3": None,
         "decision:k4": None,
         "decision:k5": None,
         "decision:k6": None,
-        "decision:k7": "rolling_expired",
+        "decision:k7": decision_residue.Residue("rolling_expired", restored=False),
     }
     cut = await decision_sources.shadow_keys(ORG, NS, 2, ch=local)
     assert [k.memory_key for k in cut] == ["decision:k0", "decision:k1"]
@@ -435,6 +436,79 @@ async def test_a_row_a_person_stands_behind_stays_unless_the_terms_took_the_deci
     world.clock.wall += dc.FORCED_SWEEP_EVERY.total_seconds()
     await world.run()
     assert world.pages == ["", ""] and len(world.purged) == 1
+
+
+async def test_a_restored_row_stays_while_served_and_goes_once_deleted_or_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Four keys whose purge kept their row in the shadow for a person's restore and
+    marked their edges so. Since then the person deleted one row and rejected another, a
+    third is served still, and the fourth's head went, its history left. Fails when a
+    marked key is left whatever its row became: the tombstone, the rejected row and the
+    history keep the text of the removed document in the shadow, where no later pass
+    finds them (no candidate arm selects a key whose edges all read `deleted`), while the
+    cascade purges such a row under a privacy cause; or when the served row is purged, or
+    waits on an author read rather than stays, its history losing what the extractor
+    wrote there as any row kept under a privacy cause does."""
+    rows = [
+        st
+        for i, memory_id in ((1, M1), (2, M2), (4, M4))
+        for st in (
+            _version(f"decision:k{i}", memory_id),
+            _edge(f"decision:k{i}", memory_id, kept_by=RESTORED),
+        )
+    ]
+    world = _Pass(
+        monkeypatch,
+        *rows,
+        _version("decision:k3", M3, version=OLD - 1, actor=SYNC_WORKER_ACTOR, sha=MINED),
+        _version("decision:k3", M3, actor=SYNC_WORKER_ACTOR, sha=KEPT),
+        _edge("decision:k3", M3, kept_by=RESTORED),
+    )
+    deleted = world.head("decision:k1", M1, tombstoned_at=datetime(2026, 1, 1, tzinfo=UTC))
+    rejected = world.head("decision:k2", M2, status="rejected")
+    world.head("decision:k3", M3, content_sha256=KEPT, value="Decided pin.")
+    for key in ("decision:k1", "decision:k2", "decision:k3"):
+        world.authors.pop(key)
+    counts = await world.run()
+    assert world.purged == [["decision:k1", "decision:k2", "decision:k4"]]
+    assert world.author_reads == []
+    assert world.redacted == [((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k3"), [OLD - 1])]
+    assert [s["memory_id"] for s in world.audited] == [deleted.memory_id, rejected.memory_id]
+    assert [s["reason"] for s in world.audited] == ["source_removed:retention"] * 2
+    assert counts["deleted"] == 2 and "decision:k3" in world.heads
+
+
+async def test_of_the_keys_a_move_wrote_deleted_the_pass_judges_only_those_a_restore_marks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three keys a decision move wrote `deleted`, each with its row left in the source's
+    shadow. A move of an earlier build left k1's served row there unjudged and deleted the
+    `kept` edge that may have recorded a person's restore, so nothing on the row or its
+    edges says why it stays. A move of this build kept k2's and k3's rows for a restore and
+    marked their edges so; the person has since deleted k2's row, and k3's is served still.
+    Fails when the pass takes k1's row, which a restore no longer recorded may keep, when
+    it leaves k2's tombstone, whose history keeps the decision's text in the source's
+    shadow once its edges read `deleted`, or when it takes k3's served row, or reads an
+    author for either marked key."""
+    world = _Pass(
+        monkeypatch,
+        *_residue("decision:k1", M1, cause=MOVED_CAUSE),
+        _version("decision:k2", M2),
+        _edge("decision:k2", M2, cause=MOVED_CAUSE, kept_by=RESTORED),
+        _version("decision:k3", M3),
+        _edge("decision:k3", M3, cause=MOVED_CAUSE, kept_by=RESTORED),
+    )
+    world.head("decision:k1", M1)
+    deleted = world.head("decision:k2", M2, tombstoned_at=datetime(2026, 1, 1, tzinfo=UTC))
+    world.head("decision:k3", M3)
+    counts = await world.run()
+    assert world.purged == [["decision:k2"]] and world.author_reads == []
+    assert world.redacted == []  # a move's cause is no privacy cause
+    assert [s["memory_id"] for s in world.audited] == [deleted.memory_id]
+    assert [s["reason"] for s in world.audited] == [f"source_removed:{MOVED_CAUSE}"]
+    assert counts["deleted"] == 1
+    assert "decision:k1" in world.heads and "decision:k3" in world.heads
 
 
 async def test_each_head_the_purge_took_is_audited_under_its_row_s_label(

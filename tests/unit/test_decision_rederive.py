@@ -1459,7 +1459,7 @@ async def test_an_expiry_under_a_kept_row_redacts_its_history_before_the_purge(
         return decision_purge.Redaction(left=case == "left", refused=int(case == "refused"))
 
     async def purge_decisions(org: str, keys: Any, **kw: Any) -> int:
-        calls.append(("purge", list(kw["kept_there"])))
+        calls.append(("purge", list(kw["kept_there"]), list(kw["restored"])))
         written["stored"] = []
         return 1
 
@@ -1490,7 +1490,7 @@ async def test_an_expiry_under_a_kept_row_redacts_its_history_before_the_purge(
     if case == "left":
         assert got == 0 and calls[2:] == [] and written["rows"] == []
     else:
-        assert got == 1 and calls[2:] == [("purge", [KEY[4]])]
+        assert got == 1 and calls[2:] == [("purge", [KEY[4]], [])]
     assert failures == (["redact_other_name"] if case == "refused" else [])
 
 
