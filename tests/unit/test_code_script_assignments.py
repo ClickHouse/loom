@@ -132,6 +132,21 @@ async def test_expired_or_unavailable_parser_cannot_move_the_page(
     parser.assert_called_once()
 
 
+async def test_later_pages_do_not_spend_the_first_pages_parse_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows, state = _rows(), _state()
+    parser = Mock(side_effect=AssertionError("unexpected parse"))
+    monkeypatch.setattr(bounded_parse, "parse", parser)
+    state.script_parts = []
+    state.result.budget = Budget(0)
+    cards, cap = budget_units(rows[:2], 0, bodies="none")
+    assert await _serve(state, rows, cap, count=2) == cards
+    parser.assert_not_called()
+    assert not state.result.partial
+    assert not state.result.budget.cut
+
+
 async def test_a_compact_class_method_does_not_supply_a_module_getter() -> None:
     rows, state = _rows(), _state()
     rows[1].symbol = "lib.data::Widget::make"

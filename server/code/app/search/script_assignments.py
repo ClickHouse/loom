@@ -271,8 +271,10 @@ async def select_methods(
     if (index := _candidate(ranked, duplicates, names)) is None:
         return None
     unit = ranked[index]
+    page = st.result.units
     if (
-        unit.path != ranked[0].path
+        (page and (index >= len(page) or not page[index].elided))
+        or unit.path != ranked[0].path
         or unit.via != "both"
         or unit.symbol.count("::") != 1
         or unnumbered(unit.symbol) != unit.symbol
@@ -303,7 +305,7 @@ async def select_methods(
                 and not is_generated_file(other.path)
                 and _one_definition(other, duplicates, python_parts=False)
             ]
-            if len(candidates) != 1:
+            if len(candidates) != 1 or (page and candidates[0] not in ranked[: len(page)]):
                 return ()
             if not (getter := _getter(candidates[0], name, found, st.result.budget)):
                 return ()
@@ -330,8 +332,6 @@ async def fit_assignments(
     if not selected:
         return None
     index, getter = selected
-    if index >= len(page) or not page[index].elided:
-        return None
     units, cost = budget_units(ranked[: len(page)], budget, body_group=(index,))
     if len(units) != len(page) or not units[index].body:
         return None
