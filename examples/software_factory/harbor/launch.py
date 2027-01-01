@@ -596,7 +596,7 @@ def execute(
         )
     if action == "run":
         if max_spend_usd is None:
-            raise LaunchError("A run needs --max-spend-usd, the controller's stop between attempts")
+            raise LaunchError("A run needs --max-spend-usd, the controller's spend stop")
         if float(max_spend_usd) < PER_ATTEMPT_HIGH_USD:
             raise LaunchError(
                 f"--max-spend-usd {max_spend_usd} admits no attempt: the controller stops "
@@ -859,7 +859,8 @@ def main(argv=None):
             child.add_argument(
                 "--max-spend-usd",
                 type=budget,
-                help="Stop between attempts once one more could pass this amount",
+                help="Stop before an attempt or blind judgment that could pass this amount, "
+                "counting each at $3.60",
             )
             child.add_argument(
                 "--repeats", type=int, default=SERIES_REPEATS, help="Corrections: repeats to run"
