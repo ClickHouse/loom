@@ -55,10 +55,10 @@ decision is admitted. Its content need not be: a draw that takes an origin's sha
 the check leaves a refused decision out after it, so that origin reads short (the decision
 precision sample, `decision_strata`).
 
-The audit row of a read of a per-item decision names the item it governs from by a keyed
-hash of its address (`item_hmac`), never the address, and the audit readers serve the row
-only to a caller the decision's own check admits while the decision governs from that item
-(`admitted_item_hmacs`, installed by `server.wiring`).
+The audit row of a read or a review of a per-item decision names the item it governs from
+by a keyed hash of its address (`item_hmac`), never the address, and the audit readers
+serve the row only to a caller the decision's own check admits while the decision governs
+from that item (`admitted_item_hmacs`, installed by `server.wiring`).
 """
 
 from __future__ import annotations
@@ -472,13 +472,6 @@ def read_on_size(read: int) -> int:
     return min(max(3 * read, READ_ON_MIN), MIRROR_FETCH_MAX - read)
 
 
-async def admitted_keys(org: str, collection: str, mirror: str, keys: Sequence[str]) -> set[str]:
-    """Of `keys`, the per-item decisions of `mirror` whose active record the caller is
-    admitted to (`admit`), their records read in one statement."""
-    records = await _records(org, mirror, keys)
-    return await admit(org, collection, mirror, records)
-
-
 async def counting_plan(org: str, collection: str) -> ReadPlan | None:
     """The per-item read plan of `collection` for a read that counts the per-item content
     the caller is admitted to and serves none of it (`_plan`, with `counting`), prepared
@@ -799,7 +792,7 @@ async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
     holders are those the request's `namespace_for_id` of it read
     (`id_namespace.read_holders`). None for any other id, and for every refusal, so a
     caller answers as for an id no namespace holds. Its reads are private work, as the
-    caller's read of the row in the mirror is until it admits the row (`admitted_keys`):
+    caller's read of the row in the mirror is until it admits the row (`admitted_item`):
     an id no namespace holds reads none of them."""
     from server.memory.app.id_namespace import one_reached_holder, read_holders
 
@@ -913,7 +906,6 @@ __all__ = [
     "admitted_item",
     "admitted_item_hmacs",
     "admitted_items",
-    "admitted_keys",
     "by_key",
     "collection_of_id",
     "counted_copies",

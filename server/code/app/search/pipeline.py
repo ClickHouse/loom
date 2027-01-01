@@ -11,6 +11,7 @@ from server.code.app.search import delivery, preview_index
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
+from server.code.app.search.java_overloads import prefer_literal_overload
 from server.code.app.search.preview import _MAX_FILES, set_preview_intent
 from server.code.app.search.priors import _is_long, asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
@@ -254,6 +255,9 @@ async def search(
             min_fan_in=min_fan_in,
             exclude_unit_ids=exclude_unit_ids,
         )
+        question = asked if questions and query == as_sent else ""
+        if question and bodies in ("auto", "none"):
+            prefer_literal_overload(st, fused, question)
         ranked = await _rank_units(
             repo,
             org,
@@ -271,7 +275,6 @@ async def search(
             preview=preview and not track_path,
             allow_source_pick=allow_source_pick and unmodified,
         )
-        question = asked if questions and query == as_sent else ""
         ranked = await _order_window(
             repo,
             org,

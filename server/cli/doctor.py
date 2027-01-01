@@ -1619,28 +1619,20 @@ def _doctor_governance_journal_check() -> tuple[str, str, str]:
     misconfigured, WARN when the recovery target is not met, else PASS."""
     import asyncio
 
-    from server.core import governance_journal_store as journal_store
-    from server.core import pg
     from server.workers import governance_journal_health as journal_health
 
     async def read(client: Any) -> tuple[Any, list[tuple[str, str]]]:
         h = await journal_health.health(ch=client)
         return h, await _governance_journal_setup(h)
 
-    async def go() -> tuple[Any, list[tuple[str, str]]]:
-        try:
-            return await _doctor_client_read(
+    try:
+        h, setup = asyncio.run(
+            _doctor_client_read(
                 "loom doctor reads the governance journal",
                 read,
                 timeout_s=_GOVERNANCE_JOURNAL_READ_S,
             )
-        finally:
-            # No pool keyed by this loop stays behind once it closes.
-            if journal_store.configured() == "postgres":
-                await pg.close_pool()
-
-    try:
-        h, setup = asyncio.run(go())
+        )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return ("governance_journal", FAIL, f"not checked: {type(e).__name__}")
     grade = _DOCTOR_GRADE[h.status()]

@@ -713,7 +713,7 @@ def test_every_read_a_per_item_check_makes_is_private_work(
 
     monkeypatch.setattr(decision_mirror, "active_decision_records", active_decision_records)
     keys = list(REFUSED)
-    assert asyncio.run(decision_mirror.admitted_keys("acme", COLLECTION, MIRROR, keys)) == set()
+    assert asyncio.run(decision_mirror.admitted_items("acme", COLLECTION, MIRROR, keys)) == {}
     leg = asyncio.run(decision_mirror.read_leg("acme", COLLECTION, MIRROR, 2, read, str))
     assert leg.admitted == frozenset() and check_plan["marks"] == 0
     assert private == [True, True, True] and check_plan["private"] == [True, True]

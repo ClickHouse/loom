@@ -1416,7 +1416,9 @@ namespace, in groups of at most 500 keys:
    Postgres, the namespace's content delivery rows are read and waited for, within half
    the fence's time left (a content send holds no stripe either, and one admitted under a
    key's head lock before the purge's opened its row before that commit); then the
-   embeddings and the memory index's purge request, records, conflicts, chunks,
+   embeddings and the memory index's purge request, the records, the conflict rows of the
+   keys that name one of them as the prior or the incoming one, by the record ids read in
+   step 1, then the record history, the conflicts naming one of the memory ids, chunks,
    statistics, the entity rows, the graph rows no other key links, the key links, entity
    vectors, by-id references, cached answers and precedents, the history and the heads
    last. 3. Outside the fence: the consolidated summaries that cited a key are downgraded,
@@ -1509,7 +1511,15 @@ erasure's census of the decisions it purged counts their rows and heads under bo
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
 transaction, every pair in one statement (`jobs.scrub_memories`). The keys' proposals go
-with the by-id references, every version.
+with the by-id references, every version. A conflict row holds both records' values of its
+field, so one that pairs a purged record with another writer's record goes with the purged
+one, and one between two other writers' records at the key stays. The records go before
+their conflict rows: once `loom.memory_records` holds no row of a purged record, a later
+record write at the key finds no prior of it to pair with, so such a write does not undo
+the conflict delete that follows. The record history goes after both: the purge reads its
+record ids from it, so a call repeated after a failed statement reads the same ids. For
+the same reason the purge does not reach a conflict row whose record an older build's
+purge already deleted; such a row goes with its namespace's erasure.
 
 A decision's entities put its names in the alias map (`entity_canonical_map`), its
 blocking keys (`entity_name_keys`) and `entity_degree`. Before its fence, a group reads
@@ -2574,13 +2584,15 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   `memory.lineage` serve the row only to a caller the decision's own check admits now, on
   its own read under no audience, as the decision is read through the collection's live
   mirror, and only while the decision governs from that item
-  (`decision_mirror.admitted_item_hmacs`, which reads the records of a page's decisions
-  in a mirror together), so a viewer of the collection the item's list leaves out is
-  served neither the row nor the decision's key or id, and a decision purged or moved out
-  of the mirror serves it to nobody. A check that could not verify its answer serves the
-  row to nobody and marks the answer the server's. Such a row takes no place on a page of
-  `audit.list`: the page reads on past it, as the paging rule of
-  [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says, and the
+  (`decision_mirror.admitted_item_hmacs`, which reads the records of a page's decisions in
+  a mirror together), so a viewer of the collection the item's list leaves out is served
+  neither the row nor the decision's key or id, and a decision purged or moved out of the
+  mirror serves it to nobody. On a restricted collection the read also leaves the
+  collection's `namespace.restricted_access` row, which every viewer of the collection can
+  list: it names the op, the caller and the time, not the decision. A check that could not
+  verify its answer serves the row to nobody and marks the answer the server's. Such a row
+  takes no place on a page of `audit.list`: the page reads on past it, as the paging rule
+  of [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says, and the
   answer is marked as one that read a mirror only when a row it serves names an item.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
@@ -3391,6 +3403,25 @@ sees nothing rather than a refusal.
   the decision governs from (`participant`), with every action, reassignment included.
   The rule is on the review's audit row. Anyone else the list admits reads the decision
   with every action refused.
+- **The audit row.** A review's audit row is filed under the collection. It names the
+  decision's key, and its `row_labels` names the item the decision governs from by a keyed
+  hash of its address (`decision_review._note_per_item_audit`, `audit_label.item_entry`),
+  as the `memory.sensitive_read` row of a read of the decision does
+  ([per-item decisions](#per-item-decisions), Sensitive reads). So the audit readers serve
+  the row only to a caller the decision's own check admits now, and only while the
+  decision governs from that item. A viewer of the collection the item's list leaves out,
+  a writer among them, is served neither the row nor the decision's key or id. On a
+  restricted collection the call also leaves the collection's
+  `namespace.restricted_access` row, which every viewer of the collection can list: it
+  names the op, the caller and the time, not the decision. A decision purged or moved out
+  of the mirror serves the row to nobody. The entry rides every action's row, a
+  correction's `dry_run` included. A review row that names its `review_rule`, which only a
+  per-item decision's review row sets, and carries no item entry, as a build that wrote
+  none stored it, cannot be judged against the item's list: the audit readers serve it to
+  no caller, and no count that judges audit rows by their labels counts it
+  (`audit_label.PER_ITEM_REVIEW`). A row of a confirm by a person who took part only in an
+  item a later version quotes names no rule, so such a row stored with no entry is listed
+  as any review row.
 - **One item for the participant rule.** A decision keyed by its list origin gathers
   edges from several items of that origin, and a later item may state its current
   version. The participant rule is still judged on the governing item alone (the
