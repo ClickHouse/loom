@@ -6,7 +6,8 @@ trained document centroids, and its delete of the rows a namespace and model at 
 the census (the Substrate registry), the exports, the request ledger reads, the entry
 list's reads; under a legal hold, the reads of what it keeps, the document steps and
 counts under each filter mode, and the hold-wait rows; a person's entity rows, the plan's
-reads and the step's deletes and counts."""
+reads and the step's deletes and counts; a label erasure's reads of the turns a capture
+stored apart."""
 
 from __future__ import annotations
 
@@ -886,6 +887,24 @@ async def _outside_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.delete_user(ORG, "u", ch=ch)
 
 
+async def _label_reached_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A label erasure's reads of the turns a capture stored apart in a derived shadow: the
+    turns it takes under an org-wide or a scoped plan, without and with its target's
+    reach, the taken ids a key it leaves holds too, in the shadow and in the target, the
+    memories a held failure names that stay, and the held failures."""
+    from server.erasure.store import steps_labels as store
+    from server.memory.store import apart_turns
+
+    shadow, entries = "n~derived", ["r#5:everyone"]
+    admitted = None if c["plan"] == "org" else [7]
+    target = ([8], entries, admitted) if c["target"] else None
+    await store.reached_turns(ORG, shadow, [7], entries, admitted, target=target, ch=ch)
+    for namespace in (shadow, "n"):
+        await store.shared_ids(ORG, namespace, [7], entries, admitted, ch=ch)
+    await store.staying_ids(ORG, shadow, [7], entries, admitted, ids=[_ID], ch=ch)
+    await apart_turns.held_turns(ORG, [(shadow, "memory_belief_sources_apart")], ch=ch)
+
+
 async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A speaker saga's write-ahead lists, a page at a time from the first and after an
     item, in one namespace and in every one, the values of a page's addresses, the
@@ -1212,6 +1231,12 @@ def cases() -> list[Case]:
             rows=_entity_rows,
         ),
         Case("erasure.outside_rows", "server.erasure.store.outside_rows", _outside_rows, {}),
+        Case(
+            "erasure.label_reached_turns",
+            "server.erasure.store.steps_labels",
+            _label_reached_turns,
+            {"plan": ("org", "scoped"), "target": (False, True)},
+        ),
         Case(
             "erasure.entry_list",
             "server.auth.alias_rows",

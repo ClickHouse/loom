@@ -2607,7 +2607,8 @@ auditor's. The team's namespace never holds it (`server/memory/app/private_notes
   `377_private_notes_gate.sql` (`PRIVATE_NOTES_MIGRATION`), and until then the MCP listing
   leaves the field out. `GET /v1/whoami` says in `private_notes` whether the caller can keep
   a note private, and if not, why and what to do. It makes no namespace: the token of a
-  person who has none is judged on the one their first note would create.
+  person who has none is judged on the one their first note would create, and `absorb`
+  answers while an absorb that brings the org keeps that one from being made.
 - **Addressed before the gate.** `private_notes.address` runs in both transports before
   validation and authorization and rewrites the call: `namespace` becomes the person's own,
   `user_id` and `session_id` become `-`. Authorization, the read scope, policy, quotas,
@@ -6894,20 +6895,28 @@ round runs anywhere.
 The principal is the bot `sa:loom-canary` in `security_canary_org`, viewer on namespace A,
 with no key: nothing signs in as it. Its namespaces A and B (`security_canary_namespaces`)
 carry the tag `loom-security-canary`, name the principal as their owner and hold no grant.
-The first round makes them. A name that holds another principal's data or grants, a row
-without the tag or of another owner (anyone may tag a namespace), or a grant on a canary
-name to anyone but the principal, is never used, and the round's checks do not run. A
-grant to the principal is a widening `canary_reach` reports. When
-`security_canary_namespaces` names another pair, the next round makes it and moves the
-principal to its first namespace; any other change to the principal's roles is left for
-`canary_reach` to report. Bot names are the deployment's: the principal a round made in
-an earlier `security_canary_org`, which has no key and no CI trust, moves to the current
-org, while a bot of the canary's name that someone made, which always has one, is never
-taken from another org (`principal_in_other_org`) nor used while it is active in
-`security_canary_org` (`principal_taken`), and `--remove` never disables it. Disabled
-there, it becomes the principal, which drops its key and every flag it carried; one that
-read as people is disabled again first, which revokes any consent its disable left, so
-none carries over to the principal's name.
+The first round makes them. Under the ClickHouse authority with no router, no round starts
+while an absorb begun here brings `security_canary_org`, since each of its passes deletes
+the org's rows here: the worker skips it (`absorb_unlanded` on its Health → Workers row),
+`loom doctor --security` is refused with 409 `PRECONDITION_FAILED`, reason
+`canary_org_absorbing`, and Health warns `security_canary_stale` until a round after the
+absorb lands. A round already running when the absorb claims the org is not stopped: the
+absorb's checks refuse the org once the round has made its namespaces, and its next pass
+deletes what the round writes after the pass's second check
+([absorbing an installation](deployment-moves.md#absorbing-an-installation)). A name that
+holds another principal's data or grants, a row without the tag or of another owner (anyone
+may tag a namespace), or a grant on a canary name to anyone but the principal, is never
+used, and the round's checks do not run. A grant to the principal is a widening
+`canary_reach` reports. When `security_canary_namespaces` names another pair, the next round
+makes it and moves the principal to its first namespace; any other change to the principal's
+roles is left for `canary_reach` to report. Bot names are the deployment's: the principal a
+round made in an earlier `security_canary_org`, which has no key and no CI trust, moves to
+the current org, while a bot of the canary's name that someone made, which always has one,
+is never taken from another org (`principal_in_other_org`) nor used while it is active in
+`security_canary_org` (`principal_taken`), and `--remove` never disables it. Disabled there,
+it becomes the principal, which drops its key and every flag it carried; one that read as
+people is disabled again first, which revokes any consent its disable left, so none carries
+over to the principal's name.
 
 A round mints its own tokens, held in memory and revoked when it ends: the probe token,
 with the roles the principal's token endpoint would issue; a setup token, admin on B,

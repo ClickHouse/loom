@@ -16,7 +16,7 @@ from server.core import audit_label, request_work
 from server.core.ch import get_client, op_named, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError, ValidationError
-from server.erasure.domain.failure_reason import caller_audit_subject
+from server.erasure.domain.failure_reason import LABEL_COUNTED_EVENTS, caller_audit_subject
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.restricted_access import administered_namespaces, note_named_namespace
 from server.identity.domain.label_settings_audit import names_an_admin
@@ -28,10 +28,10 @@ from server.insights.api.models_audit import (
 )
 from server.insights.app import audit_pages
 from server.insights.store import audit as audit_repo
-from server.knowledge.app import legal_holds, mirrors, sources
+from server.knowledge.app import mirrors, served_counts, sources
 from server.knowledge.app.removal_audit import PURGED, address_sha256, sha256_hmac
-from server.knowledge.domain.legal_holds import AUDIT_EVENTS as HOLD_EVENTS
-from server.knowledge.domain.legal_holds import NO_COUNTS
+from server.knowledge.domain.served_counts import AUDIT_EVENTS as SOURCE_COUNT_EVENTS
+from server.knowledge.domain.served_counts import NO_COUNTS
 from server.knowledge.domain.source_links import (
     document_addresses,
     is_slack_message_link,
@@ -344,16 +344,16 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     """`page` as `audit.list` answers the caller: a row that names a labelled row only
     when the caller's label scope admits its label (`audit_label.served`), a copy's
     source name only to a caller who reads that source, a copy rule run's source name
-    and counts only to one who also holds every removal entry of it, a legal hold op's
-    counts only where the caller's labels hide no row they count
-    (`legal_holds.audit_counts_shown`), the namespaces of a changed default label, the
-    namespace at the other end of a document move, the namespaces a declassification
-    dropped, the namespace a restored snapshot was taken from and the namespace of a
-    forked procedure's original only to one who reads them, the namespaces an account's,
-    a token's or a consent's row lists as held only as the caller's read of the whole org
-    shows them, beside the namespace the row is filed under, and a repository group
-    edit's members, or a trunk access change's branches, only to one `code.repos` lists
-    them to.
+    and counts only to one who also holds every removal entry of it, a legal hold op's,
+    a source removal's, a retention change's and an exclusion rule's counts only where the
+    caller's labels hide no row they count (`served_counts.audit_counts_shown`), the
+    namespaces of a changed default label, the namespace at the other end of a document
+    move, the namespaces a declassification dropped, the namespace a restored snapshot
+    was taken from and the namespace of a forked procedure's original only to one who
+    reads them, the namespaces an account's, a token's or a consent's row lists as held
+    only as the caller's read of the whole org shows them, beside the namespace the row
+    is filed under, and a repository group edit's members, or a trunk access change's
+    branches, only to one `code.repos` lists them to.
 
     A page of `org_wide_pages` holds the rows of `limit` rows read, so which served rows
     share one depends on the rows left out: the label filter runs as a page's does
@@ -398,10 +398,13 @@ async def _answered(
     counted = await counted_sources(org, events, readable, op="audit.list")
     # An erasure's or a source purge's counts go only to a request that reads every copy.
     reads_counts = reads_every_copy()
-    # A hold op's counts, by the caller's label scope of the namespace the row is filed
-    # under.
-    holds = await legal_holds.audit_counts_shown(
-        org, (r.namespace for r in page if r.event_type in HOLD_EVENTS), op="audit.list"
+    # A hold op's and a source op's counts, by the caller's label scope of the namespace
+    # the row is filed under.
+    holds = await served_counts.audit_counts_shown(
+        org,
+        (r.namespace for r in page if r.event_type in LABEL_COUNTED_EVENTS),
+        op="audit.list",
+        labels_for={r.namespace for r in page if r.event_type in SOURCE_COUNT_EVENTS},
     )
     rows = [
         AuditListRow(

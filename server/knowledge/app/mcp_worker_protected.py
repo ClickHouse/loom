@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from server.auth import authz
 from server.auth.answer_tokens import is_answer_token
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.auth.jwt import AuthInfo
 from server.auth.session_protection import protected_for
 from server.core import request_tail, request_work
@@ -102,7 +103,11 @@ class _ProtectedRead:
     async def standing(self, target: RequestedResource) -> ReaderStanding | None:
         _require_context(target.org, self.auth)
         await session_admission.require(self.auth)
-        if not await authz.row_in_scope(target.org, target.namespace, Role.VIEWER):
+        # The op runs whole as private work: a grant that could not be read still makes the
+        # refusal the server's.
+        with keeping_unverified():
+            in_scope = await authz.row_in_scope(target.org, target.namespace, Role.VIEWER)
+        if not in_scope:
             return None
         try:
             _, subject = await connected_accounts.own_subject(self.auth)

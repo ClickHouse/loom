@@ -15176,6 +15176,7 @@ type KnowledgeSourceEntry struct {
 	ExcludedItems            *map[string]int64                      `json:"excluded_items,omitempty"`
 	Rules                    Optional[[]RuleOut]                    `json:"rules,omitempty"`
 	Cascade                  Optional[CascadeCounts]                `json:"cascade,omitempty"`
+	CountsWithheld           Optional[bool]                         `json:"counts_withheld,omitempty"`
 	Card                     Optional[SourceCardSummary]            `json:"card,omitempty"`
 	Contract                 Optional[ContractView]                 `json:"contract,omitempty"`
 	TableContract            Optional[KnowledgeSourceTableContract] `json:"table_contract,omitempty"`
@@ -15477,6 +15478,7 @@ type KnowledgeSourceInspectOutput struct {
 	Rules                    Optional[[]RuleOut]                                `json:"rules,omitempty"`
 	Cascade                  *CascadeCounts                                     `json:"cascade,omitempty"`
 	Decisions                *SourceDecisions                                   `json:"decisions,omitempty"`
+	CountsWithheld           Optional[bool]                                     `json:"counts_withheld,omitempty"`
 	Card                     Optional[SourceCardSummary]                        `json:"card,omitempty"`
 	Contract                 Optional[ContractView]                             `json:"contract,omitempty"`
 	TableContract            Optional[KnowledgeSourceTableContract]             `json:"table_contract,omitempty"`
@@ -19210,6 +19212,7 @@ type MemoryBacklinksInput struct {
 	RunID           *string          `json:"run_id,omitempty"`
 	MemoryKey       string           `json:"memory_key"`
 	Limit           *int64           `json:"limit,omitempty"`
+	DependentsOnly  *bool            `json:"dependents_only,omitempty"`
 	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 

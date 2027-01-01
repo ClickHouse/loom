@@ -18,17 +18,20 @@ from uuid import UUID
 
 import pytest
 
-from server.core import diagnostics
+from server.core import diagnostics, label_scope, naming
 from server.core.errors import ValidationError
+from server.core.label_scope import LabelScope
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
 from server.knowledge.app import source_narrowing, source_push, source_sync, sources
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app.removal_audit import address_hmac
 from server.knowledge.app.source_narrowing import SPLIT_OWED
-from server.knowledge.domain.assigned_source import assigned_prefix, default_bound_s
+from server.knowledge.domain import email_thread
+from server.knowledge.domain.assigned_source import assigned_prefix, copy_uri, default_bound_s
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.source_controls import Change, removal_change
+from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY, ITEM_TYPE_KEY
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -2643,3 +2646,67 @@ def test_a_released_deferral_of_a_removed_source_is_removed() -> None:
     record = SimpleNamespace(removal_id="r1")
     evaluator = hold_release._EVALUATORS[("*", "source_removed")]
     assert asyncio.run(evaluator(None, [record])) == {"r1": "remove"}
+
+
+@pytest.mark.parametrize("reads_set", [False, True], ids=["set unread", "set read"])
+async def test_a_thread_whose_first_part_a_labelled_write_moved_out_of_reach_retires_alone(
+    monkeypatch: pytest.MonkeyPatch, reads_set: bool
+) -> None:
+    """`copies_whole` under a caller's label scope, over the real label check
+    (`documents.label_hidden`) and faked keyed reads of the namespace and its derived
+    shadow: a labelled write moved the first part of an email thread into the shadow under
+    a set the caller does not read, leaving under the namespace a tombstone that carries no
+    label and still counts the thread's parts. Fails when the parts are read from that
+    tombstone and the later part's live copy is retired with the named address, where an
+    address that never held a document retires nothing, or when the reads differ between
+    the two. A caller who reads the set retires the thread whole."""
+    item = queue.Retirement(ORG, NS, "mail", str(UUID(int=7)), "mcp", NS)
+    src = dataclasses.replace(item.source(), access=NAMESPACE_ACCESS, mirror="")
+    first, later = (copy_uri(src, email_thread.part_id("t-1", n)) for n in (0, 1))
+    shadow = naming.shadow_of(NS)
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    sent: list[Any] = []
+
+    async def newest(org: str, ns: str, uris: list[str], *_a: Any, **_k: Any) -> Any:
+        sent.append(("labels", ns, sorted(uris)))
+        return {u: {"source_uri": u, **r} for u in uris if (r := rows.get((ns, u)))}
+
+    async def head_facts(org: str, ns: str, uris: list[str], **_: Any) -> Any:
+        sent.append(("heads", ns, sorted(uris)))
+        return {u: dict(r) for u in uris if (r := rows.get((ns, u)))}
+
+    async def copies_at(retired: queue.Retirement, uris: list[str]) -> list[str]:
+        sent.append(("copies", sorted(uris)))
+        return [u for u in uris if u == later]  # the later part's copy is live
+
+    async def possible(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(documents, "_newest", newest)
+    monkeypatch.setattr(documents, "head_facts", head_facts)
+    monkeypatch.setattr(cleanup, "copies_at", copies_at)
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    scope = LabelScope(targets=(NS,), shadows={shadow: (3, 7) if reads_set else (3,)})
+    never = await cleanup.copies_whole(src, item, [first], scope=scope), list(sent)
+    sent.clear()
+    plain = {"label_set_id": 0, "reach_removed": [], "input_namespaces": []}
+    metadata = {
+        DOCUMENT_ID_KEY: "t-1",
+        ITEM_TYPE_KEY: email_thread.FORMAT,
+        email_thread.PART_KEY: 0,
+        email_thread.PARTS_KEY: 2,
+    }
+    tombstone = {
+        **plain,
+        "version": 1,
+        "superseded_at": datetime(2026, 12, 1),
+        "metadata": metadata,
+    }
+    rows[(NS, first)] = tombstone
+    rows[(shadow, first)] = {**plain, "version": 2, "label_set_id": 7, "superseded_at": None}
+    moved = await cleanup.copies_whole(src, item, [first], scope=scope), list(sent)
+    assert never[0] == []
+    if reads_set:
+        assert moved[0] == [later]
+    else:
+        assert moved == never

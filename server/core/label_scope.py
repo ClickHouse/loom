@@ -135,12 +135,14 @@ CAPTURE_TURNS_MIGRATION: Final = 507
 # no user in the shadow, or in the target under a label that carries a removal, is refused
 # until every live build runs it.
 IMPORT_CHUNKS_MIGRATION: Final = 533
-# The migration that adds the label columns and `withheld` to the mark episodes
-# (schemas/migrations/539_document_mark_labels.sql). Its build stamps a derived shadow's
-# episodes with the label of the document version each describes and takes those a label
-# namespace's erasure reaches, so that erasure starts only once every live build runs it:
-# a saga an older build resumes would complete leaving them.
-EPISODE_LABEL_MIGRATION: Final = 539
+# The first build whose label namespace erasure takes the turns a capture stored apart
+# beside the facts it takes, which carry no label column, and whose census counts them
+# (schemas/migrations/555_label_reach_turns_gate.sql, no statement): an older build's step
+# leaves them, and no census finds them once the facts are gone. So that erasure starts
+# only once every live build runs it. It comes after the build that takes a derived
+# shadow's reached mark episodes (schemas/migrations/539_document_mark_labels.sql), which
+# the same wait covers.
+LABEL_REACH_TURNS_MIGRATION: Final = 555
 # A row's label columns: its label set id and its removals (`label_set_id`,
 # `reach_removed`).
 RowLabel = tuple[int, tuple[str, ...]]
@@ -2607,28 +2609,59 @@ def install(loader: Loader, labels_possible: LabelsPossible = _every_org) -> Non
     _loader, _labels_possible = loader, labels_possible
 
 
-def installed() -> bool:
-    return _loader is not None
+# The loader of a write no request carries, bound by `judged_as`; None elsewhere.
+_judged: ContextVar[Loader | None] = ContextVar("loom_label_judged", default=None)
+
+
+def scoped() -> bool:
+    """Whether `scope` answers through a loader here: the installed one, or the one
+    `judged_as` binds, in the workers child too. A read whose label scope was never
+    loaded is refused where it does, so it cannot take the plain filter by omission."""
+    return _loader is not None or _judged.get() is not None
+
+
+@contextmanager
+def judged_as(loader: Loader | None) -> Iterator[None]:
+    """Every `scope` of the block answers through `loader`, ahead of the installed loader
+    and in a process with none (the workers child), for a write that runs in no request: a
+    queued extraction's replay and the observe worker's distillation are judged in the
+    scope of no principal (`namespace_labels.unattended_loader`), which reads only the rows
+    every reader of the namespace reads. None binds nothing, so the block reads as any
+    other."""
+    if loader is None:
+        yield
+        return
+    bound = _judged.set(loader)
+    try:
+        yield
+    finally:
+        _judged.reset(bound)
 
 
 async def may_hold_labelled_rows(org: str) -> bool:
     """Whether a row of `org` may be one that not every reader of its namespace reads, as
-    the installed check answers it (True when it cannot read the org's label state).
-    False in a process with none installed, which has no loader either: every read there
-    takes the plain filter, so no row is hidden from any reader."""
-    return False if _labels_possible is None else await _labels_possible(org)
+    the installed check answers it (True when it cannot read the org's label state). In a
+    process with none installed, which has no loader either, False outside `judged_as`,
+    where every read takes the plain filter and no row is hidden from any reader, and True
+    inside it, where the bound loader may hide one, as `_every_org` answers."""
+    if _labels_possible is not None:
+        return await _labels_possible(org)
+    return _judged.get() is not None
 
 
 def readiness_check() -> readiness.CheckResult:
     """A process that serves requests has its loader: without one, every read would take
     the plain namespace filter and serve rows whose removal lapsed."""
-    return readiness.result(installed(), "the label scope loader is not installed")
+    return readiness.result(_loader is not None, "the label scope loader is not installed")
 
 
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
-    """The current request's scope over `targets` (None: every namespace of `org`); the
-    plain namespace filter when no loader is installed."""
+    """The current request's scope over `targets` (None: every namespace of `org`); inside
+    `judged_as`, the scope its loader answers; the plain namespace filter when no loader is
+    installed."""
     key = None if targets is None else tuple(sorted(set(targets)))
+    if (judged := _judged.get()) is not None:
+        return await judged(org, key)
     if _loader is None:
         return LabelScope(targets=key)
     return await _loader(org, key)
@@ -2854,7 +2887,9 @@ _CAPTURE_TURNS = (
     "there, under the user that fact is stored under, where a read serves them only through "
     "the links of a memory it serves; a read that serves a session's turns reads the "
     "namespace alone, the check of who may delete a session counts one only for its writer "
-    "and an admin, and an erasure or the chunk repair finds them by session or id"
+    "and an admin, and an erasure or the chunk repair finds them by session or id, and an "
+    "erasure of a name the label of those facts names through the links of the facts it "
+    "takes and the raw-turn chunks it reaches"
 )
 _DOCUMENT_PART = (
     "part of a document's stored form (bytes, parses, anchors, links, marks, held values, "
