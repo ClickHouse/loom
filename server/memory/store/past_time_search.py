@@ -110,7 +110,9 @@ class HeadsToday:
     the days of the window where neither the namespace nor its org sets one
     (`app.past_time._window`). The guards judge at their own instant, after the legs; a
     head only falls due as time passes, so a second no earlier than theirs keeps every key
-    they count `retention_window`, and may keep one whose head falls due after them."""
+    they count `retention_window`, and may keep one whose head falls due after them. With a
+    window in force they refuse a search they judge past that second
+    (`search_outlived_horizon`, `AsOfSet.due_by_s`)."""
 
     now_s: int
     # None where no window applies (the Postgres authority); 0 for none.
@@ -123,6 +125,10 @@ class AsOfSet:
 
     sql: str
     params: dict[str, Any]
+    # The second the statement tests the retention window of the readable heads today at
+    # (`HeadsToday.now_s`); None where it tests none: a scope with nothing to leave out, or
+    # no window can apply.
+    due_by_s: int | None = None
 
     def by_hash(self) -> str:
         """The key and content hash of each head: what a stored vector must match."""
@@ -343,7 +349,17 @@ def as_of_set(
         ){join}
         WHERE (newest_delete < head_version AND {every} AND admitted) OR {first}
         """
-    return AsOfSet(label_scope.fill(sql, label, params, table="loom.memory_versions"), params)
+    return AsOfSet(
+        label_scope.fill(sql, label, params, table="loom.memory_versions"),
+        params,
+        _due_by_s(today),
+    )
+
+
+def _due_by_s(today: HeadsToday) -> int | None:
+    """The second a statement that reads the heads today tests the window at, None where
+    no window can apply and it tests none (`_heads_today`)."""
+    return None if today.window_fallback is None else int(today.now_s)
 
 
 def _window_removed(today: HeadsToday, namespace: str, params: dict[str, Any]) -> tuple[str, str]:
@@ -367,7 +383,8 @@ def _heads_today(
     (`app.past_time.head_verdict`), as a join onto the keys of a grouped statement, and the
     test that one of them answers for a key before the label check: a live head, one that
     is no delete, above the readable versions the statement reads under its name, or one
-    the retention window removes by `today.now_s` (`due`). The statement names those
+    the retention window removes by `today.now_s` (`due`), the second past which the guards
+    refuse the search (`search_outlived_horizon`). The statement names those
     versions' newest `newest_read`, or where `by_name` the newest under the namespace and
     under its shadow apart (`newest_ns`, `newest_shadow`), as the check judges each name's
     head against that name's history. The heads are ClickHouse's under either authority,
@@ -601,7 +618,11 @@ def _by_name(
             HAVING named OR (readable AND ({first}))
         )
         """
-    return AsOfSet(label_scope.fill(sql, label, params, table="loom.memory_versions"), params)
+    return AsOfSet(
+        label_scope.fill(sql, label, params, table="loom.memory_versions"),
+        params,
+        _due_by_s(today),
+    )
 
 
 def vector_leg(

@@ -2285,6 +2285,7 @@ async def read_ranked(
     rule: ReadRule,
     matches: Callable[[MemoryRow], bool],
     choose: Choose | None = None,
+    horizon_s: int | None = None,
 ) -> RankedRead:
     """The first `limit` of `ranked`, a search's candidates in rank order, each a key
     with the content hash of the version a leg matched, that the guards of a read of
@@ -2308,6 +2309,14 @@ async def read_ranked(
     is not dropped: it is served with no text. A search whose chosen candidates all
     pass sends no further statement.
 
+    `horizon_s` is the second the search's set tested the retention window of the readable
+    heads today at, None where it tested none (`store.past_time_search.AsOfSet.due_by_s`).
+    A head only falls due as time passes, so the set left out no key the head check counts
+    `retention_window` at or before that second. Read at a later second with a window in
+    force, the search is refused with `search_outlived_horizon`, which depends on the time,
+    the caller's labels and the namespace's window alone, so no gap count depends on a
+    version the caller may not read.
+
     The caller has waited at the Postgres authority's barrier. The statements run under
     the ceilings of a caller-shaped read. A store or a ledger that fails fails the
     request."""
@@ -2325,6 +2334,14 @@ async def read_ranked(
             org, namespace, list(matched), record_ns, scope=scope
         )
         window = _window(registration, now)
+        if horizon_s is not None and window is not None and int(now.timestamp()) > horizon_s:
+            raise BackendUnavailableError(
+                "the search read its candidates after the second its set judged the "
+                "retention window at; nothing was served, so resend the search",
+                reason="search_outlived_horizon",
+                retry_after_s=1,
+                retryable=True,
+            )
         walked = [
             key
             for key in matched

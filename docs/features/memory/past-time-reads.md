@@ -623,9 +623,13 @@ The search reads the version history of the addressed namespace and nothing else
    today, or, for a caller whose labels read label columns, when the caller's newest
    version of it today under a name is one the window removes or that name's history
    lacks. For a caller who reads the shadow, a key held under both names is searched by
-   the version of a name whose newest version today the head check serves before one of a
-   name whose newest version the retention window removes or the history lacks, as a read
-   of the key serves that version.
+   the version a read of the key at that time serves: a name whose newest version today
+   the retention window removes or whose history lacks it serves none, so the key is
+   searched by the other name's version then, if that name held one. For a caller whose
+   labels can leave a version out, the set judges that window at a horizon, the second it
+   is built plus the deadline of one leg; where a window is in force and the guards judge
+   after that second, the search serves nothing and answers 503 `BACKEND_UNAVAILABLE` with
+   `reason: "search_outlived_horizon"`: send it again.
 2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
    whose text is unchanged since, by distance to the query: a vector is kept only for a
    key's current text, so a key edited since has none for its old text. The words leg
@@ -658,11 +662,11 @@ The search reads the version history of the addressed namespace and nothing else
    past `top_k` or the per-key cap: that one counts as a key the search never ranked.
    Under the Postgres memory authority the statement reads ClickHouse's copy of the rows,
    so a key whose first write is a parked delivery is not counted.
-   A key left out of the set because a version the caller may not read decides the time
-   asked is counted in no gap, even when its row today is one the caller reads and the
-   history lacks, where a read of that key answers `pending` and a search of a namespace
-   without that version counts the key when it ranks it. The same holds for a key whose
-   readable row today the retention window removed.
+   A key the set keeps only for the caller's row of it today, though a version the caller
+   may not read decides the time asked (step 1), is a candidate like any other: where the
+   guards judge it they count it `pending` when the history lacks that row and
+   `retention_window` when the window removed it, as a read of that key answers and as a
+   search of a namespace without that version counts it.
 
 Each hit carries, beside the fields of a hit of today's search:
 
@@ -1278,7 +1282,7 @@ Every code above is a 422. Three more refusals are not about the request's field
 | --------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `VALIDATION_FAILED`   | 422    | A read needs more rows, time or memory than the deployment allows one request ([limits](#limits)). The message says how to narrow it.                                                                                                                                                                                                                                                                                                                 |
 | `PROJECTION_BEHIND`   | 503    | Under the Postgres memory authority, ClickHouse does not yet hold every revision the namespace committed that the caller's label scope admits, and the wait at the barrier ran out. Retryable. A `memory.record.query` that waits there waits for every revision, one the scope does not admit included, and also answers it while a memory delivery of the namespace is parked, and a retry answers the same until an operator restores publication. |
-| `BACKEND_UNAVAILABLE` | 503    | The erasure ledger changed during each reading one request makes of it, as while erasures keep arriving in the org. Nothing is served on an erasure check that did not settle. Retryable.                                                                                                                                                                                                                                                             |
+| `BACKEND_UNAVAILABLE` | 503    | The erasure ledger changed during each reading one request makes of it, as while erasures keep arriving in the org. Nothing is served on an erasure check that did not settle. Retryable. A search at a past time answers it with `search_outlived_horizon` when its guards judge its candidates after its set's horizon ([search and ask](#search-and-ask)).                                                                                         |
 
 `memory.bulk_get` with a time field reads each key under the identity the request names,
 without the fallback to the user's other sessions that today's read applies.
