@@ -63,11 +63,13 @@ async def test_two_calls_on_the_same_value_resolve_the_shared_receiver() -> None
 
 
 @pytest.mark.parametrize("hidden", [False, True])
-async def test_a_receiver_can_belong_to_another_package(hidden: bool) -> None:
+@pytest.mark.parametrize("receiver", ["Bundle", "bundle", "BUNDLE"])
+async def test_a_receiver_can_belong_to_another_package(hidden: bool, receiver: str) -> None:
     others = [
         u.model_copy(
             update={
-                "symbol": u.symbol.replace("/.pack::", "other.alt::"),
+                "symbol": u.symbol.replace("/.pack::Bundle", f"other.alt::{receiver}"),
+                "body": u.body.replace("*Bundle", f"*{receiver}"),
                 "path": "other/bundle.go",
                 "unit_id": "alt." + u.unit_id,
             }
@@ -81,6 +83,27 @@ async def test_a_receiver_can_belong_to_another_package(hidden: bool) -> None:
     state = _state()
     assert await place_related(state, rows, query, others if hidden else []) is rows
     assert not state.body_group and not state.group_question
+    if hidden:
+        return
+    order = await _order(state, rows, query)
+    assert not state.body_group
+    cards, _ = budget_units(order[:5], 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [*order[:3], *cards[3:]]))
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        state,
+        order,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert others[1].unit_id in [u.unit_id for u in state.result.units if not u.elided]
+    assert state.result.tokens_returned <= cap
 
 
 @pytest.mark.parametrize(

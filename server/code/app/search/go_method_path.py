@@ -202,14 +202,20 @@ def select_go_path(
     candidates = [f"{owner}::{p[1]}" for p in selectors]
     # The written receiver carries no package path. Check the whole
     # candidate pool before restricting the call to the leading package.
-    methods = {symbol.partition("::")[2] for symbol in candidates}
     for u in (*ranked, *duplicates):
         package, member = package_selector(u)
+        typ, _, method = member.partition("::")
         # The same spelling can name a package function or an instance
-        # method. A definition pin is evidence even if it lost a body hit.
+        # method. Apply the same receiver rule to both competing types.
         if (
-            (member in methods and u.symbol not in candidates) or (package, member) in selectors
-        ) and go_source(u.path):
+            (
+                (package, member) in selectors
+                or (typ, method) in selectors
+                or (typ.lower(), method) in selectors
+            )
+            and u.symbol not in candidates
+            and go_source(u.path)
+        ):
             return None
     units = _members(first, ranked, duplicates)
     if any(s not in units for s in candidates):
