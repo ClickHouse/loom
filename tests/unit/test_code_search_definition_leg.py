@@ -2305,22 +2305,47 @@ def test_a_name_behind_an_unrecorded_owner_adds_no_definition() -> None:
 
 
 @pytest.mark.parametrize(
-    ("query", "expected"),
+    ("query", "suffix", "split", "expected"),
     [
-        ("What does the generated status_hook do on a second yield?", {"factory", "direct"}),
-        ("How does Builder.install.status_hook handle a second yield?", {"factory"}),
-        ("How does Client.status_hook handle a second yield?", {"direct"}),
-        ("How does Other.status_hook handle a second yield?", set()),
+        (
+            "What does the generated status_hook do on a second yield?",
+            "py",
+            False,
+            {"factory", "direct"},
+        ),
+        ("How does Builder.install.status_hook handle a second yield?", "pyw", False, {"factory"}),
+        ("How does Client.status_hook handle a second yield?", "py", False, {"direct"}),
+        ("How does Other.status_hook handle a second yield?", "py", False, set()),
+        ("What does status_hook do on a second yield?", "py", True, {"direct"}),
     ],
 )
-def test_the_enclosing_function_holds_a_nested_definition(query: str, expected: set[str]) -> None:
-    path, factory = "pkg/hooks.py", "pkg.hooks::Builder::install"
+def test_the_enclosing_function_holds_a_nested_definition(
+    query: str, suffix: str, split: bool, expected: set[str]
+) -> None:
+    path, factory = f"pkg/hooks.{suffix}", "pkg.hooks::Builder::install"
     direct = "pkg.hooks::Client::status_hook"
     body = (
         "    def install(self):\n"
         "        def status_hook(obj, value):\n"
         "            return self.run(obj, value)\n"
-        "        return status_hook\n"
+    )
+    first = body if split else body + "        return status_hook\n"
+    outer = dict(
+        _UNIT,
+        chunk_id="factory",
+        path=path,
+        scope=factory,
+        content=first,
+        end_line=first.count("\n"),
+    )
+    method = dict(
+        _UNIT,
+        chunk_id="direct",
+        path=path,
+        scope=direct,
+        content="    def status_hook(self): pass\n",
+        start_line=12,
+        end_line=12,
     )
 
     class Hooks(_Repo):
@@ -2330,15 +2355,25 @@ def test_the_enclosing_function_holds_a_nested_definition(query: str, expected: 
         async def definition_chunks(
             self, org: str, ns: str, model: str, definitions: list[tuple[str, str]], **kw: Any
         ) -> list[dict[str, Any]]:
-            return [
-                dict(_UNIT, chunk_id=key, path=path, scope=s, content=body, end_line=4)
-                for key, s in (("factory", factory), ("direct", direct))
-                if (path, s) in definitions
-            ]
+            return [r for r in (outer, method) if (path, r["scope"]) in definitions]
+
+        async def function_chunks_in_files(
+            self, org: str, ns: str, model: str, paths: list[str], names: list[str], **kw: Any
+        ) -> list[dict[str, Any]]:
+            if path not in paths or "install" not in names:
+                return []
+            if not split:
+                return [outer]
+            tail = "        def status_hook(obj, value): return value\n        return status_hook\n"
+            return [outer, dict(outer, chunk_id="tail", content=tail, start_line=4, end_line=5)]
 
     result = _search(Hooks(), query)
-    assert {u.unit_id for u in result.units if u.via == "definition"} == expected
-    assert all(u.symbol == factory for u in result.units if u.unit_id == "factory")
+    spans = {"factory": (factory, 1, 4), "direct": (direct, 12, 12)}
+    assert {
+        u.unit_id: (u.symbol, u.start_line, u.end_line)
+        for u in result.units
+        if u.via == "definition"
+    } == {key: spans[key] for key in expected}
 
 
 @pytest.mark.parametrize(

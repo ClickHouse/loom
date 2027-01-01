@@ -364,7 +364,11 @@ def _enclosing_functions(
     }
     parents = {}
     for path, name in wanted:
-        if path.endswith(".py") and name.count("::") >= 2 and (path, name) in functions:
+        if (
+            path.lower().endswith(LANGUAGE_EXTENSIONS["python"])
+            and name.count("::") >= 2
+            and (path, name) in functions
+        ):
             parents[path, name] = path, name.rpartition("::")[0]
             if len(parents) == _MAX_PLACES:
                 break
@@ -389,6 +393,38 @@ def _defines_inner(row: dict[str, Any], qualified: str) -> bool:
     )
 
 
+async def _nested_chunks(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    parents: dict[tuple[str, str], tuple[str, str]],
+    work: dict[str, int],
+) -> dict[tuple[str, str], dict[str, Any]]:
+    # A first chunk can parse even when a later one redefines the function.
+    limit = _MAX_PLACES + 1
+    pieces = await _or_nothing(
+        "nested",
+        repo.function_chunks_in_files(
+            org,
+            ns,
+            model,
+            sorted({path for path, _ in parents.values()}),
+            sorted({name.rpartition("::")[2] for _, name in parents.values()}),
+            limit=limit,
+        ),
+        work,
+    )
+    if len(pieces) >= limit:
+        return {}
+    found = {}
+    for key, parent in parents.items():
+        rows = [r for r in pieces if (r["path"], r["scope"]) == parent]
+        if len(rows) == 1 and _defines_inner(rows[0], key[1]):
+            found[key] = rows[0]
+    return found
+
+
 async def _name_leg(
     repo: CodeRepo,
     org: str,
@@ -397,6 +433,7 @@ async def _name_leg(
     names: list[tuple[str, ...]],
     pasted_calls: frozenset[tuple[str, ...]],
     *,
+    work: dict[str, int],
     asks_tests: bool,
     long_report: bool,
     path_prefix: str,
@@ -411,8 +448,9 @@ async def _name_leg(
     bare name (`_nouns`): the text names the type as a noun ("a `Dataset` with a
     variable of type ..."), and its skeleton does not say where the fault is. The name's
     other definitions were counted with them and stay. A name of `pasted_calls` is read
-    as `named_definitions` reads one. Two keyed reads; `scope` filters the chunks after
-    the names are counted."""
+    as `named_definitions` reads one. Two keyed reads, plus a bounded read for nested
+    functions. A constraint could hide a later piece, so only direct chunks qualify
+    under a constraint."""
     if not names:
         return []
     symbols = await repo.symbols_named(
@@ -438,12 +476,12 @@ async def _name_leg(
         nouns = _nouns(symbols)
         bare = [[d for d in name if d not in nouns] for name in bare]
     keys = [d for name in owned + bare for d in name]
-    parents = _enclosing_functions(keys, symbols)
-    found = await repo.definition_chunks(org, ns, model, keys + list(parents.values()), scope=scope)
+    found = await repo.definition_chunks(org, ns, model, keys, scope=scope)
     chunk = {(str(r["path"]), str(r["scope"])): r for r in found}
-    for key, parent in parents.items():
-        if key not in chunk and parent in chunk and _defines_inner(chunk[parent], key[1]):
-            chunk[key] = chunk[parent]
+    if scope is None and (
+        parents := _enclosing_functions([k for k in keys if k not in chunk], symbols)
+    ):
+        chunk.update(await _nested_chunks(repo, org, ns, model, parents, work))
 
     def hits(wanted_names: list[list[tuple[str, str]]]) -> list[list[dict[str, Any]]]:
         return [[chunk[d] for d in name if d in chunk] for name in wanted_names]
@@ -607,6 +645,7 @@ async def _definition_leg(
                     model,
                     names,
                     pasted_calls,
+                    work=work,
                     asks_tests=asks_tests,
                     long_report=long_report,
                     path_prefix=path_prefix,
