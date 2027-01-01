@@ -200,6 +200,14 @@ class LabelWithheld(reach.AudienceWithheld):
     reason = "labelled_namespace"
 
 
+class ShadowTarget(RuntimeError):
+    """A caller's request asked for a label scope over a derived shadow's own name. The
+    targets of a scope are namespaces: the loader reads no label set of a shadow's name and
+    keys no removal by it, so that scope would keep every row the shadow holds. A
+    programming error: the request fails, and no scope is served. Fix the caller: take the
+    scope of the shadow's target (`naming.target_of`)."""
+
+
 @dataclass(frozen=True, slots=True)
 class _OrgState:
     # Each namespace's stored settings, at incarnation 0.
@@ -850,7 +858,9 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     `org`): the entries of each target whose removal lapsed and which the caller does not
     hold, and the label sets of each target's shadow the request may read
     (`_with_shadows`). A request with no caller (a worker, auth off) has no reader to hide
-    a row from and reads the plain filter. A read of the removals that fails hides every
+    a row from and reads the plain filter. A target is a namespace: for a caller, a derived
+    shadow's own name among `targets` raises `ShadowTarget`, before any label state is
+    read. A read of the removals that fails hides every
     row that carries one (`_removals`); a grant that cannot be read raises, and the
     request fails, as when the org's public grants switch cannot be read (`primitives`).
     Each read that takes the scope notes the shadows it lets in on the running read
@@ -868,6 +878,8 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     auth = context.current_auth()
     if auth is None:
         return LabelScope(targets=targets)
+    if targets is not None and any(naming.is_shadow(t) for t in targets):
+        raise ShadowTarget("a label scope was asked over a derived shadow's own name")
     bound = scope_memo.get()
     if bound is None or bound[0] is not auth:
         bound = (auth, {})

@@ -2748,7 +2748,10 @@ def readiness_check() -> readiness.CheckResult:
 
 
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
-    """The current request's scope over `targets` (None: every namespace of `org`); inside
+    """The current request's scope over `targets` (None: every namespace of `org`), each a
+    namespace: the installed loader refuses a caller's scope over a derived shadow's own
+    name (`namespace_labels.ShadowTarget`), so a read of stored names takes their targets
+    (`naming.target_of`, `where_stored`); inside
     `judged_as`, and in a `judging_peers` block inside `peers_judged_as`, the scope its
     loader answers; the plain namespace filter when no loader is installed."""
     key = None if targets is None else tuple(sorted(set(targets)))
@@ -2859,9 +2862,10 @@ async def where_stored(
 ) -> str:
     """`where` for a read of rows at the names they are stored under (`stored`), such as a
     page's addresses: the scope of those names' targets (`naming.target_of`). A scope built
-    for a derived shadow's own name holds none of its label sets, since the loader reads
-    none for a reserved name, and admits every row of it. The stored names bind the read's
-    addresses alone."""
+    for a derived shadow's own name would hold none of its label sets, since the loader
+    reads none for a reserved name, and admit every row of it: a caller's request refuses
+    one (`namespace_labels.ShadowTarget`). The stored names bind the read's addresses
+    alone."""
     return await where(
         params,
         org=org,

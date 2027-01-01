@@ -18,7 +18,7 @@ import pytest
 from server.auth import authz, context, namespace_labels, reach
 from server.auth.context import current_auth_var, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache, label_scope, request_work
+from server.core import grant_cache, label_scope, naming, request_work
 from server.core.label_scope import LabelScope, Primitives, Removal, SummaryEntry
 from server.memory.app import run_reads
 from server.operations.base import Role
@@ -747,6 +747,31 @@ async def test_a_request_with_no_caller_reads_the_plain_filter(
     loads = _removals(monkeypatch, LAPSED)
     set_current_auth(None)
     assert await namespace_labels.request_scope(ORG, ("t",)) == LabelScope(targets=("t",))
+    assert loads == []
+
+
+async def test_a_callers_scope_refuses_a_derived_shadow_as_a_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a caller's scope over a derived shadow's own name is built: the loader
+    reads no label set of it and keys no removal by it, so that scope would keep every row
+    the shadow holds. The request fails before any label state is read."""
+    loads = _removals(monkeypatch, LAPSED)
+    with pytest.raises(RuntimeError, match="derived shadow") as refused:
+        await namespace_labels.request_scope(ORG, ("t", naming.shadow_of("t")))
+    assert isinstance(refused.value, namespace_labels.ShadowTarget)
+    assert loads == []
+
+
+async def test_a_request_with_no_caller_reads_a_shadow_target_plain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a worker or an auth-off request is refused a shadow target: it has no
+    reader to hide a row from and reads the plain filter."""
+    loads = _removals(monkeypatch, LAPSED)
+    set_current_auth(None)
+    shadow = naming.shadow_of("t")
+    assert await namespace_labels.request_scope(ORG, (shadow,)) == LabelScope(targets=(shadow,))
     assert loads == []
 
 
