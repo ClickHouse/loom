@@ -67,12 +67,18 @@ async def test_the_return_contract_gets_the_body_without_changing_the_cursor(
 
 @pytest.mark.parametrize(
     "header",
-    ["class Leaf extends Task", continuation_prefix("//") + "public class Leaf extends pkg.Task"],
+    [
+        "class Leaf extends Task",
+        "class Leaf extends Job",
+        "class Leaf",
+        continuation_prefix("//") + "public class Leaf extends pkg.Task",
+    ],
 )
 async def test_a_covariant_override_keeps_the_subclass_contract(header: str) -> None:
     rows, st = _page(), _state()
     override = "    /** @return this leaf */\n    public Leaf detach() { return this; }\n"
     rows[0].body = header + " {\n" + override + rows[0].body.partition("\n")[2]
+    rows[5].body = rows[5].body.replace("class Job", "class Job extends Task")
     rows[2].body = rows[2].body.replace("the first waiting task", "a task or null")
     query = _QUESTION.replace("picked == first", "picked == leaf")
     order = await _order(st, rows, query)
@@ -102,6 +108,15 @@ def test_a_type_bound_does_not_make_the_other_class_a_subclass() -> None:
     rows[1].body = rows[1].body.replace("class Batch", "class Batch<T extends Task>")
     place_java_context(st, rows, _QUESTION, [])
     assert st.body_group == ("3",)
+
+
+@pytest.mark.parametrize("parent", ["Task", "Detail"])
+def test_only_a_related_class_can_narrow_the_result(parent: str) -> None:
+    rows, st = _page(), _state()
+    rows[1].body = rows[1].body.replace("class Batch", "class Batch extends Job<Item>")
+    rows[5].body = rows[5].body.replace("class Job", f"class Job<T> extends {parent}")
+    place_java_context(st, rows, _QUESTION, [])
+    assert st.body_group == (() if parent == "Task" else ("3",))
 
 
 def test_an_unannotated_method_with_an_inline_return_tag() -> None:

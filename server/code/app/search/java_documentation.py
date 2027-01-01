@@ -537,13 +537,36 @@ def _receiver_pair(
     return tuple(selected)
 
 
+def _subclasses(pool: list[CodeUnit], owner: str) -> set[str]:
+    # An intermediate superclass can declare no methods of its own.
+    children: dict[str, set[str]] = {}
+    extends = re.compile(r"\bclass\s+(\w+)(?:\s*<[^{}]+>)?\s+extends\s+(?:\w+\s*\.\s*)*(\w+)\b")
+    for unit in pool:
+        if (
+            unit.kind == "class_skeleton"
+            and unit.path.endswith(".java")
+            and len(unit.body) <= MAX_BODY_CHARS
+            and "extends" in unit.body
+        ):
+            code = _INERT.sub(" ", unit.body.removeprefix(continuation_prefix("//")))
+            for name, parent in extends.findall(code):
+                children.setdefault(parent, set()).add(name)
+    seen: set[str] = set()
+    todo = [owner]
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo.extend(children.get(name, ()))
+    return seen
+
+
 def _return_contract(pool: list[CodeUnit], unit: CodeUnit, owner: str, method: str) -> bool:
     # A namesake can return the same type. Account for overloads in the
     # duplicate pool too, even if their outline missed the first page.
     opening = re.compile(rf"\b{method}\s*\(")
     returns = re.compile(rf"\b{owner}\s+{method}\s*\(")
-    # A subclass can override this call with a narrower return type.
-    subclass = re.compile(rf"\bclass\s+\w+(?:\s*<[^{{}}]+>)?\s+extends\s+(?:\w+\s*\.\s*)*{owner}\b")
+    subclasses = _subclasses(pool, owner)
     override = re.compile(rf"\bpublic\b[^;{{}}()=]*\b{method}\s*\(\s*\)")
     for u in pool:
         if (
@@ -568,7 +591,10 @@ def _return_contract(pool: list[CodeUnit], unit: CodeUnit, owner: str, method: s
             return False
         code = _INERT.sub(" ", u.body.removeprefix(continuation_prefix("//")))
         if u.path != unit.path:
-            if returns.search(code) or (subclass.search(code) and override.search(code)):
+            if returns.search(code) or (
+                (u.path == pool[0].path or unnumbered(u.symbol).rpartition("::")[2] in subclasses)
+                and override.search(code)
+            ):
                 return False
         elif len(opening.findall(code)) != int(u is unit) or re.search(
             r"""["']|/\*|\*/|\b(?:class|interface|enum|record)\s+\w+|\bnew\s+[^;{}]+\)\s*{""",
