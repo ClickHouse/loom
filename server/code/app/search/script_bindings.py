@@ -45,10 +45,33 @@ def _imported(node: Any, caller: str, target: str) -> bool:
     return dest == target or dest == re.sub(r"\.([mc]?)ts$", r".\1js", target)
 
 
+def _receiver_callback(node: Any) -> bool:
+    """An inline callback can supply the behavior of a method that registers it."""
+    args = node.parent
+    if args.type != "arguments" or args.named_children[0] != node:
+        return False
+    call = args.parent
+    if call.type != "call_expression" or call.parent.type != "expression_statement":
+        return False
+    block = call.parent.parent
+    member = call.child_by_field_name("function")
+    return bool(
+        block.type == "statement_block"
+        and block.parent.type == "method_definition"
+        and member
+        and member.type == "member_expression"
+        and (owner := member.child_by_field_name("object"))
+        and owner.type == "this"
+    )
+
+
 def _in_caller(call: Any, caller: CodeUnit) -> bool:
     """The graph can attribute a nested function's return to its enclosing method."""
     node = call.parent
     while node is not None:
+        if node.type == "arrow_function" and _receiver_callback(node):
+            node = node.parent
+            continue
         if node.type in _FUNCTION_LIKE or node.type in {
             "class_body",
             "generator_function_declaration",

@@ -432,6 +432,30 @@ async def test_a_return_inside_a_nested_function_is_not_the_callers_return(
     assert result.units[1].symbol != "lib.tasks::unwrap"
 
 
+@pytest.mark.parametrize(
+    "register, expected",
+    [
+        ("this.onJob", True),
+        ("other.onJob", False),
+        ("const unused = () => this.onJob", False),
+    ],
+)
+async def test_a_method_can_supply_its_callback_directly_to_the_receiver(
+    register: str, expected: bool
+) -> None:
+    repo = _callback()
+    repo.root["content"] = (
+        repo.root["content"]
+        .replace("this.prepare(job);", register + "((job: Job) => {")
+        .removesuffix("  }\n")
+        + "    }, false);\n    return this;\n  }\n"
+    )
+    repo.root["end_line"] += 2
+    repo.calls = [(0, 2, 23)]
+    result = await _find(repo, _CALLBACK)
+    assert (result.units[1].symbol == "lib.tasks::unwrap") is expected
+
+
 @pytest.mark.parametrize("count", [12, 13])
 async def test_two_index_tiers_count_each_site_once(count: int) -> None:
     repo = _callback()
