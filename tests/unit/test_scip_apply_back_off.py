@@ -40,7 +40,7 @@ def ended(monkeypatch: pytest.MonkeyPatch) -> _Ended:
         seen.leases.append(lease_s)
         return job
 
-    async def fail(job: jobs.Job, error: str, _digests: Any) -> bool:
+    async def fail(job: jobs.Job, error: str, *_: Any, **__: Any) -> bool:
         seen.failed.append(error)
         return True
 

@@ -1610,8 +1610,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   `loom code scip-retry` on it. A retry needs the batch's parts, kept 7 days: in
   `code_scip_parts`, or under the Postgres authority with `LOOM_DOCUMENT_OBJECT_STORE=s3` in
   the bucket, whose lifecycle rule
-  ([backups](backup-and-recovery.md#compiler-tier-upload-parts)) expires them; a batch whose
-  part is gone fails naming it, and its producer uploads it again.
+  ([backups](backup-and-recovery.md#compiler-tier-upload-parts)) expires them; once a
+  part is gone, the producer has to upload the batch again.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
   `run_jvm_delta.sh`, `scip_to_delta.py`; see its README). A build host without a Loom
@@ -3703,8 +3703,8 @@ again under a pending batch's ID make another batch to the apply: before it appl
 it marks stale the files an earlier attempt of the batch wrote. The batch stays pending,
 and no watermark moves, where the record, read again after its parts, names another
 commit, part count or a producer of another tier, or where an upload replaced a part the
-apply read, until the watermark moves. So does one that lost a part since the poll, until
-its uploader sends that part again. Parts that are no delta of the commit the record
+apply read, until the watermark moves. So does one that no longer holds a part, until its
+uploader sends that part again. Parts that are no delta of the commit the record
 names apply nothing: the rest of an upload may follow them, so the batch fails only two
 minutes after its newest part. A batch whose record names no commit fails at once. Once a
 batch is applied or failed, a part that replaces one stored, or one of another commit or
@@ -3712,8 +3712,10 @@ part count, makes it pending again, and the next pass applies what is stored the
 that repeats the one stored, or that finds none stored, leaves it as it is. A part
 replaces one stored while any copy of it kept (7 days) holds other bytes, so one whose
 insert got no answer, sent again, makes the batch pending too. Under the Postgres
-authority a run does not fail the batch for parts an upload has replaced since it read
-them: the batch stays pending, and the three runs it may take count from the replacement.
+authority a batch that no longer holds a part fails, naming it, and is pending again once
+every part it lacks is sent again. A run there does not fail the batch where an upload
+sent a part since the run took it: the batch stays pending, and the three runs it may take
+count from the last part that replaced one.
 There `code.scip_ingest` answers 503 to a part of another commit or part count than
 the batch a run is applying: send it again once that run has ended. Under either authority
 it refuses a part whose producer names another tier than the batch's: its parts name no

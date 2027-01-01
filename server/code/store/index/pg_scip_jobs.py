@@ -3,11 +3,13 @@
 the kind and the namespace (`scip_jobs.job_id`), with a hash row per recorded part
 (`loom.job_part_hashes`). Its payload is small: the batch's fields, where its parts are
 stored (`parts_in`, with the bucket prefix `parts_at`), how many it has recorded
-(`received`, its hash rows) and their bytes, and how often a run handed it back at a pass's
-end or held it for its tier's rows or fence (`handed_back`, runs the apply's cap does not
-count). The parts' bytes go where the upload placed the job when it created it: the job's
-own prefix in the document bucket (`scip_objects`), each hash row naming the put that
-landed, or ClickHouse `loom.code_scip_parts`, as under the ClickHouse authority.
+(`received`, its hash rows) and their bytes, how often an upload recorded one (`sent`), the
+parts a failed one's run found no longer stored (`gone`), and the runs the apply's cap does
+not count (`handed_back`): those handed back at a pass's end or held for its tier's rows or
+fence, and every one before an upload last replaced a part. The parts' bytes go where the
+upload placed the job when it created it: the job's own prefix in the document bucket
+(`scip_objects`), each hash row naming the put that landed, or ClickHouse
+`loom.code_scip_parts`, as under the ClickHouse authority.
 
 Every statement names the kind, so a row of another kind under the id is neither read nor
 written. A job is `ready` and not due (`lease_until` 'infinity') until it has recorded
@@ -19,7 +21,7 @@ it under its token; the upload records parts under a lease of its own, kept in
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
@@ -272,10 +274,11 @@ async def record_part(
     again for a part that replaces the one recorded, or is one of another commit or part
     count: its run applied, or failed on, another upload than the part's. Such a part of a
     job no run has ended starts its runs again: those the apply's cap counts read another
-    upload. One that repeats the part recorded does neither. Returns the parts received and
-    the batch's part count; None when the job is gone or cancelled. BatchRuns while a run
-    applies the job as another commit or part count, and OverCap when the part would take
-    the batch past `cap` bytes."""
+    upload. One that repeats the part recorded does neither, except that a job that failed
+    for parts no longer stored (`gone`) is ready again with the last of them. Returns the
+    parts received and the batch's part count; None when the job is gone or cancelled.
+    BatchRuns while a run applies the job as another commit or part count, and OverCap when
+    the part would take the batch past `cap` bytes."""
     job = _id(batch.batch_id, namespace)
     async with pg.transaction() as conn:
         found = await conn.fetchrow(_LOCK, org, job, KIND, namespace)
@@ -291,17 +294,22 @@ async def record_part(
             raise BatchRuns
         recorded = await conn.fetchrow(_RECORDED, org, job, seq)
         replaces = recorded is not None and str(recorded["payload_hash"]) != payload_hash
-        if replaces or other:
+        gone = payload.pop("gone", ())
+        if left := [s for s in gone if s != seq]:
+            payload["gone"] = left
+        restored = state == "failed" and bool(gone) and not left
+        if replaces or other or restored:
             if state in ("done", "failed"):
                 await conn.execute(_RETRY, org, job, KIND, namespace)
                 state, payload["handed_back"] = "ready", 0
             else:
                 payload["handed_back"] = int(found["attempts"])
+        payload["sent"] = int(payload.get("sent") or 0) + 1
         if state == "ready":
             if batch.total_parts < int(payload["total_parts"]):
-                gone = await conn.fetchrow(_DROP_FROM, org, job, batch.total_parts)
-                payload["received"] -= int(gone["parts"])
-                payload["bytes"] -= int(gone["bytes"])
+                dropped = await conn.fetchrow(_DROP_FROM, org, job, batch.total_parts)
+                payload["received"] -= int(dropped["parts"])
+                payload["bytes"] -= int(dropped["bytes"])
             payload |= batch.fields()
         total = int(payload["total_parts"])
         if seq < total:
@@ -355,23 +363,26 @@ async def complete(job: jobs.Job, digests: dict[int, str]) -> bool:
     return True
 
 
-async def fail(job: jobs.Job, error: str, digests: dict[int, str] | None) -> bool:
-    """End the job failed with `error` where its batch still holds the parts its run read,
-    whose hashes `digests` gives by seq, None for a run that read none; False, the job left
-    running, where an upload has replaced one since, or for None since the run's claim, as
-    the runs it started again tell (`record_part`). Read under the row lock, as `complete`
-    reads them. JobLost when the run no longer holds the job."""
+async def fail(
+    job: jobs.Job, error: str, digests: dict[int, str] | None = None, *, gone: Sequence[int] = ()
+) -> bool:
+    """End the job failed with `error`; False, the job left running, where an upload has
+    sent a part since the run's claim, the bytes recorded or others, or the batch holds
+    other parts than those the run read, whose hashes `digests` gives by seq (an upload
+    through a replica of a build that does not count them, `sent`). Read under the row lock,
+    as `complete` reads them. `gone` names the parts the run found no longer stored: the job
+    is ready again once each is sent (`record_part`). JobLost when the run no longer holds
+    the job."""
     async with pg.transaction() as conn:
         found = await conn.fetchrow(_LOCK, job.org, job.id, KIND, job.namespace)
-        if digests is not None:
-            replaced = await _hashes(conn, job) != digests
-        else:
-            replaced = found is not None and (
-                found["payload"].get("handed_back") != job.payload.get("handed_back")
-            )
-        if replaced:
+        payload = dict(found["payload"]) if found is not None else {}
+        if found is not None and payload.get("sent") != job.payload.get("sent"):
+            return False
+        if digests is not None and await _hashes(conn, job) != digests:
             return False
         await jobs.fail(job, error, conn=conn)
+        if gone or "gone" in payload:
+            await conn.execute(_SAVE, job.org, job.id, payload | {"gone": list(gone)}, False)
     return True
 
 

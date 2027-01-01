@@ -373,6 +373,7 @@ async def test_an_upload_is_a_job_due_once_its_last_part_is_recorded(ch: _ClickH
         "received": 1,
         "bytes": len(_parts(2)[0]),
         "handed_back": 0,
+        "sent": 1,
     }
     assert await _claim() == []  # an incomplete batch is not due
 
@@ -959,9 +960,9 @@ async def test_a_part_replaced_while_the_old_one_fails_its_batch_is_applied_by_t
         await _upload(batch, 0, total=1, payload=DELTA)
         return found
 
-    async def fails(*args: Any) -> bool:
+    async def fails(*args: Any, **kw: Any) -> bool:
         await _upload(batch, 0, total=1, payload=DELTA)
-        return await fail(*args)
+        return await fail(*args, **kw)
 
     with monkeypatch.context() as patch:
         if when == "read":
@@ -970,6 +971,7 @@ async def test_a_part_replaced_while_the_old_one_fails_its_batch_is_applied_by_t
             patch.setattr(pg_scip_jobs, "fail", fails)
         result = await _apply_pass()
     assert (result.batches_held, result.batches_applied, result.batches_failed) == (1, 0, 0)
+    assert result.errors == []  # the batch waits: nothing failed
     assert (await _status(batch)).status == "pending"
     await _upload(batch, 0, total=1, payload=DELTA)
     await _lease_passed(batch)
@@ -977,29 +979,43 @@ async def test_a_part_replaced_while_the_old_one_fails_its_batch_is_applied_by_t
     assert (await _status(batch)).status == "applied"
 
 
-@pytest.mark.parametrize("when", ["running", "failing"])
+@pytest.mark.parametrize("when", ["running", "failing", "before-the-read"])
 async def test_a_part_replaced_in_the_last_run_starts_the_batch_s_runs_again(
     ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
 ) -> None:
     """Every run the cap allows stopped before it ended, and an upload replaced the batch's
     part during the last one, or as the next claim fails the job for them: no run has read
-    the new part, so the job is not failed for the runs of the old one."""
+    the new part, so the job is not failed for the runs of the old one. Nor is it where the
+    last one claimed the job before the upload, read the new part's hash after it and then
+    got no answer from ClickHouse: that run was the new part's first."""
     batch, sent = _batch(), DELTA[:-1] + " }"
     await _upload(batch, 0, total=1, payload=DELTA)
-    fail = pg_scip_jobs.fail
+    fail, recorded_parts = pg_scip_jobs.fail, pg_scip_jobs.recorded_parts
 
-    async def fails(*args: Any) -> bool:
+    async def fails(*args: Any, **kw: Any) -> bool:
         await _upload(batch, 0, total=1, payload=sent)
-        return await fail(*args)
+        return await fail(*args, **kw)
 
-    for run in range(1, scip_apply._ATTEMPTS + 1):
+    async def records(job: jobs.Job) -> Any:
+        await _upload(batch, 0, total=1, payload=sent)
+        return await recorded_parts(job)
+
+    async def no_answer(*_: Any) -> Any:
+        raise BackendTimeoutError("read past its deadline", statement_class="read", timeout_s=30)
+
+    runs = scip_apply._ATTEMPTS - (when == "before-the-read")
+    for run in range(1, runs + 1):
         assert len(await _claim()) == 1
         if when == "running" and run == scip_apply._ATTEMPTS:
             await _upload(batch, 0, total=1, payload=sent)
         await _lease_passed(batch)
-    if when == "failing":
+    if when != "running":
         with monkeypatch.context() as patch:
-            patch.setattr(pg_scip_jobs, "fail", fails)
+            if when == "failing":
+                patch.setattr(pg_scip_jobs, "fail", fails)
+            else:
+                patch.setattr(pg_scip_jobs, "recorded_parts", records)
+                patch.setattr(ch, "scip_parts_named", no_answer)
             result = await _apply_pass()
         assert (result.batches_held, result.batches_failed) == (1, 0)
         await _lease_passed(batch)
@@ -1046,12 +1062,79 @@ async def test_a_batch_whose_order_cannot_be_read_runs_again_until_the_cap(
 
 
 async def test_a_missing_part_fails_the_batch_naming_it(ch: _ClickHouse) -> None:
-    batch = _batch()
-    await _upload(batch, 0, total=1, payload=DELTA)
-    ch.parts.clear()  # past code_scip_parts' TTL
+    """The batch is pending again once its uploader has sent each part that failed it, with
+    the bytes they had; one it still holds changes nothing. An operator's retry before then
+    runs the batch on what is stored, and it fails naming the part still missing."""
+    batch, parts = _batch(), _parts(3)
+    for seq, payload in enumerate(parts):
+        await _upload(batch, seq, total=3, payload=payload)
+    ch.parts = [p for p in ch.parts if p["seq"] == 1]  # past code_scip_parts' TTL
     assert (await _apply_pass()).batches_failed == 1
     status = await _status(batch)
     assert status.status == "failed" and "part 0" in status.error
+    for seq in (1, 0):
+        await _upload(batch, seq, total=3, payload=parts[seq])
+        assert (await _status(batch)).status == "failed"
+    await pg_scip_jobs.retry(ORG, NS, batch)
+    assert (await _apply_pass()).batches_failed == 1
+    assert "part 2" in (await _status(batch)).error
+    reply = await _upload(batch, 2, total=3, payload=parts[2])
+    assert (reply.parts_received, reply.complete) == (3, True)
+    assert (await _status(batch)).status == "pending"
+    assert (await _job(batch))["payload"]["bytes"] == len(DELTA)
+    assert (await _apply_pass()).batches_applied == 1
+
+
+async def test_a_part_sent_again_does_not_revive_a_batch_that_failed_for_another_reason(
+    ch: _ClickHouse,
+) -> None:
+    """A batch failed for a lost part, then, run again with every part, for its delta: the
+    part it lacked the first time, sent once more, repeats the one that run read."""
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload="{}")
+    kept, ch.parts = ch.parts, []
+    assert (await _apply_pass()).batches_failed == 1
+    ch.parts = kept  # stored again, past the upload
+    await pg_scip_jobs.retry(ORG, NS, batch)
+    for _ in range(scip_apply._ATTEMPTS):
+        await _apply_pass()
+        await _lease_passed(batch)
+    assert "part 0" not in (await _status(batch)).error
+    await _upload(batch, 0, total=1, payload="{}")
+    assert (await _status(batch)).status == "failed"
+
+
+@pytest.mark.parametrize("when", ["read", "failing"])
+async def test_a_missing_part_sent_again_during_the_run_is_applied_by_the_next(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """The run finds the batch's second part gone, and its uploader sends the same bytes
+    again once the run has read the parts, or as it ends the job: every part is stored, so
+    the batch does not fail for the one it lacked."""
+    batch, parts = _batch(), _parts(3)
+    for seq, payload in enumerate(parts):
+        await _upload(batch, seq, total=3, payload=payload)
+    ch.parts = [p for p in ch.parts if p["seq"] != 1]
+    stored_parts, fail = scip_apply._stored_parts, pg_scip_jobs.fail
+
+    async def reads(*args: Any) -> Any:
+        found = await stored_parts(*args)
+        await _upload(batch, 1, total=3, payload=parts[1])
+        return found
+
+    async def fails(*args: Any, **kw: Any) -> bool:
+        await _upload(batch, 1, total=3, payload=parts[1])
+        return await fail(*args, **kw)
+
+    with monkeypatch.context() as patch:
+        if when == "read":
+            patch.setattr(scip_apply, "_stored_parts", reads)
+        else:
+            patch.setattr(pg_scip_jobs, "fail", fails)
+        result = await _apply_pass()
+    assert (result.batches_held, result.batches_failed) == (1, 0)
+    await _lease_passed(batch)
+    assert (await _apply_pass()).batches_applied == 1
 
 
 async def _lease_s(batch: str) -> float:

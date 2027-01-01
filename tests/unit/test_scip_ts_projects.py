@@ -8061,8 +8061,8 @@ def test_a_manifest_link_of_a_name_that_is_no_utf_8_fails_no_window(
     `shared/p.json`, and the window moves only that file's `main`: the check reads the
     link's name by its bytes, as git holds it, through the link at the base, so it selects
     every member by the moved field rather than fail, and reads the base tree once for the
-    window. Only the index holds the link (`_commit_link`): the working tree's reads of it
-    are answered here with the file it leads to."""
+    window. Only the index holds the link (`_commit_link`): the working tree's walk and read
+    of it are answered here with the file it leads to."""
     _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
     options = {"module": "CommonJS", "moduleResolution": "Node10"}
     config = {"compilerOptions": options, "include": ["src"]}
@@ -8074,13 +8074,13 @@ def test_a_manifest_link_of_a_name_that_is_no_utf_8_fails_no_window(
     _write(tmp_path, "shared/p.json", json.dumps({"name": "odd", "main": "b.js"}))
     _git(tmp_path, "commit", "-qm", "head", "shared/p.json")
     raw = os.fsdecode(b"pk\xff/package.json")
-    read_bytes, links_of = Path.read_bytes, _MOD.manifest_links
+    read_bytes, reported_names = Path.read_bytes, _MOD._reported_names
 
     def read(path: Path) -> bytes:
         return read_bytes(tmp_path / "shared/p.json" if path == tmp_path / raw else path)
 
-    def links(*args: Any) -> dict[str, frozenset[str]]:
-        return {**links_of(*args), "shared/p.json": frozenset({raw})}
+    def names(path: Path, *args: Any) -> set[str]:
+        return {raw, "shared/p.json"} if path == tmp_path / raw else reported_names(path, *args)
 
     listings: list[str] = []
     git_out = _MOD._git_out
@@ -8092,7 +8092,7 @@ def test_a_manifest_link_of_a_name_that_is_no_utf_8_fails_no_window(
 
     monkeypatch.setattr(_MOD, "_git_out", counted)
     monkeypatch.setattr(Path, "read_bytes", read)
-    monkeypatch.setattr(_MOD, "manifest_links", links)
+    monkeypatch.setattr(_MOD, "_reported_names", names)
     listed = tmp_path / "changed.txt"
     listed.write_bytes(b"shared/p.json\0")
     argv = ["filter", "--checkout", str(tmp_path), "--changed-file-list", str(listed)]

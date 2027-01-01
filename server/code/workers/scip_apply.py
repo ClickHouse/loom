@@ -273,6 +273,17 @@ class PartsAtOdds(ValidationError):
     or those of two uploads under its ID, one of them still landing (`_landing`)."""
 
 
+class PartsGone(ValidationError):
+    """A batch whose parts `seqs` its job recorded and its store no longer holds."""
+
+    def __init__(self, seqs: Sequence[int]) -> None:
+        super().__init__(
+            f"part {seqs[0]} of the batch is no longer stored (parts are kept 7 days); "
+            "upload the batch again"
+        )
+        self.seqs = seqs
+
+
 async def _digest_now(repo: CodeRepo, batch: PendingScipBatch) -> str | None:
     """`_stored_digest`, or None where the read fails: the batch then waits with its rows
     written, and a later pass applies it again."""
@@ -460,7 +471,7 @@ async def _apply_job(
     try:
         if _runs(job) > _ATTEMPTS:
             stopped = ValidationError(_STOPPED)
-            if not await pg_scip_jobs.fail(job, caller_text(stopped), None):
+            if not await pg_scip_jobs.fail(job, caller_text(stopped)):
                 return await _hold(job, result)
             result.batches_failed += 1
             result.errors.append(f"{batch_id}: {_STOPPED}")
@@ -480,19 +491,23 @@ async def _apply_job(
             except Exception as e:
                 held.stop()
                 text = caller_text(e)
-                result.errors.append(f"{batch_id}: {text}")
-                pass_context.note_failure(e, job.namespace)
                 # one its tier's key still names began its apply, and its rows stand
                 # unmarked (`_named`): it runs again, as a store that did not answer does,
                 # and as one whose parts are at odds does, which an upload may be replacing
                 again = isinstance(e, (*_RUNS_AGAIN, PartsAtOdds))
                 again = again or await _named(repo, _batch_of(held.job))
-                if again and _runs(held.job) < _ATTEMPTS:
+                again = again and _runs(held.job) < _ATTEMPTS
+                gone = e.seqs if isinstance(e, PartsGone) else ()
+                if not again and not await pg_scip_jobs.fail(
+                    held.job, text[:500], read or None, gone=gone
+                ):
+                    return await _hold(held.job, result)
+                result.errors.append(f"{batch_id}: {text}")
+                pass_context.note_failure(e, job.namespace)
+                if again:
                     logger.warning("code_scip_apply: batch %s runs again later: %s", batch_id, text)
                     await _back_off(held.job)
                     return True
-                if not await pg_scip_jobs.fail(held.job, text[:500], read or None):
-                    return await _hold(held.job, result)
                 logger.exception("code_scip_apply: batch %s failed", batch_id)
                 result.batches_failed += 1
                 return True
@@ -515,6 +530,7 @@ async def _hold(job: jobs.Job, result: CodeScipApplyResult) -> bool:
     from server.code.store.index import pg_scip_jobs
 
     await pg_scip_jobs.hold(job, _HELD, _LEASE_S)
+    logger.info("code_scip_apply: batch %s %s", job.payload["batch_id"], _HELD)
     result.batches_held += 1
     return True
 
@@ -550,14 +566,10 @@ async def _apply_claimed(
     read.update({seq: part.payload_hash for seq, part in sorted(recorded.items())})
     await _require_under_cap(repo, job, recorded)
     named = await _stored_parts(repo, job, recorded)
-    parts = []
-    for seq in range(int(batch["total_parts"])):
-        if seq not in named:
-            raise ValidationError(
-                f"part {seq} of the batch is no longer stored (parts are kept 7 days); "
-                "upload the batch again"
-            )
-        parts.append(named[seq])
+    seqs = range(int(batch["total_parts"]))
+    if gone := [seq for seq in seqs if seq not in named]:
+        raise PartsGone(gone)
+    parts = [named[seq] for seq in seqs]
     delta = await asyncio.to_thread(_decode, parts, producer, sha_text(batch.get("commit_sha")))
     del parts, named
 
