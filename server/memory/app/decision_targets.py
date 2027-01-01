@@ -85,7 +85,7 @@ _HINT_HOLDERS_MAX: Final = 100
 # not a setting: the keys a hint checks concurrently, and the holders of each, 16 checks at
 # once in all, as `authz.REACH_CHECKS_AT_ONCE` bounds one request's reach checks
 _HINT_KEYS_AT_ONCE: Final = 4
-_HINT_HOLDERS_AT_ONCE: Final = 4
+_HINT_HOLDERS_AT_ONCE: Final = 4  # not a setting: the holders of each key, as above
 # The names the hint passes of a request keep their copies of its memos under: the lookups
 # and the namespaces named, and apart from them the walk of the holders.
 _HINTS: Final = "decision_targets.hints"
@@ -93,7 +93,7 @@ _HINT_WALK: Final = "decision_targets.hint_walk"
 # not a setting: how long a hint pass's walk of holders runs, and under a source's claim
 # how long before the claim's block ends it stops, for what its write does there after it
 _HINT_WALK_S: Final = 5.0
-_HINT_CLAIM_RESERVE_S: Final = 6.0
+_HINT_CLAIM_RESERVE_S: Final = 6.0  # not a setting: the reserve before a claim ends
 # not a setting: the holders one log line of a hint pass's failed checks and reads names
 _UNREAD_NAMED: Final = 5
 # Each (org, holder, error) of a failed check or read in a hint's walk that a line named:
