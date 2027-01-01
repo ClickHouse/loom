@@ -104,6 +104,11 @@ async def test_yielded_wrapper_survives_file_decay_and_cursor_retry() -> None:
         "Meter = Old. " + _QUERY,
         "Meter.observe = old. " + _QUERY,
         "After `from other import Meter`, " + _QUERY,
+        "After `from other import Pipe, Meter`, " + _QUERY,
+        "After `from other import (Pipe, Meter)`, " + _QUERY,
+        "After `from other import Pipe as P, Other as Meter`, " + _QUERY,
+        "After `from other import *`, " + _QUERY,
+        "After `import helper, Meter`, " + _QUERY,
         _QUERY + " Show the tests.",
         _QUERY.replace("What does the meter record?", "Which tests call the method?"),
     ],
@@ -112,6 +117,13 @@ def test_unclear_use_preserves_order(question: str) -> None:
     st, rows = _example()
     assert place_python_operations(st, rows, question, []) is rows
     assert not st.body_group
+
+
+def test_a_second_import_can_still_name_the_ranked_class() -> None:
+    st, rows = _example()
+    question = "After `from meter.core import Pipe, Meter`, " + _QUERY
+    place_python_operations(st, rows, question, [])
+    assert st.body_group == ("manager", "init")
 
 
 @pytest.mark.parametrize(

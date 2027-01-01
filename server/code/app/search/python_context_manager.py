@@ -242,6 +242,22 @@ def _available(manager: CodeUnit, rows: list[CodeUnit]) -> bool:
     return not outlines or _declares(manager, outlines)
 
 
+def _competing_import(query: str, module: str, owner: str) -> bool:
+    item = r"(?:[\w.]+|\*)(?:\s+as\s+\w+)?"
+    for path, names in re.findall(
+        rf"\b(?:from\s+([\w.]+)\s+)?import\b\s*\(?\s*({item}(?:\s*,\s*{item})*)", query
+    ):
+        for entry in names.split(","):
+            parts = entry.split()
+            name = parts[0].partition(".")[0]
+            if name == "*" or (
+                (parts[-1] if len(parts) > 1 else name) == owner
+                and (not path or path not in (module, module.rpartition(".")[0]))
+            ):
+                return True
+    return False
+
+
 def select_context_manager(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit], resolved: str
 ) -> tuple[tuple[int, ...], str] | None:
@@ -263,10 +279,7 @@ def select_context_manager(
             pos and (ranked[0].kind != "class_skeleton" or ranked[0].symbol != f"{module}::{owner}")
         )
         or re.search(rf"\b{owner}\b\s*(?:\.\s*\w+\s*)?=(?!=)|\bas\s+{owner}\b", query)
-        or any(
-            path not in (module, module.rpartition(".")[0])
-            for path in re.findall(rf"\bfrom\s+([\w.]+)\s+import\s+{owner}\b", query)
-        )
+        or _competing_import(query, module, owner)
         or not (parsed := decorator_call(query, match))
         or not (alias := re.match(r"\s+as\s+(\w+)\s*:", query[parsed[1] :]))
     ):
