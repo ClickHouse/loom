@@ -5,12 +5,15 @@ before it writes the row, so those edges mark that person's restore
 (`lineage.restore_marked`) whichever of the two restores writes first, and a failed read or
 clear refuses the restore with nothing written. The restores a document's restore makes
 itself keep the stamp for the live write after them, a restore of a row already served
-reads and writes no edge, and neither does a restore of another identity. Each test runs
+reads and writes no edge, and neither does a restore of another identity. A document's
+restore that finds the row served, read tombstoned with its edge unstamped, clears its
+stamp and counts the row in none. Each test runs
 the real memory.restore on clickhouse-local over edges that land as
 `decision_sources.set_edge_state` lands them: only on an edge still at the version read."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -18,12 +21,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.memory.api.models_crud import MemoryRestoreInput, MemoryRestoreOutput
-from server.memory.app import decision_lineage, decision_review, restore
+from server.memory.app import blacklist_guard, decision_lineage, decision_review, restore
 from server.memory.domain.lineage import DOCUMENT_RESTORE, EXTRACTOR_AGENT, LineageEdge
-from server.memory.store import decision_sources, records
+from server.memory.store import decision_sources, key_write_lock, records
 from server.observability import audit
 from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.test_decision_counts_served_rows import _request, _stored_decision
@@ -43,14 +47,15 @@ class _Edges:
     """The decision's edges as `decision_sources` stores them: a read answers each at its
     stored version, and a rewrite lands only on an edge still at the version its caller
     read, at the next one. `landed` lists each rewrite that landed as (address, state,
-    `kept_by`); `reads` counts the reads of a key's edges. `fail` makes every read
-    (`read`) or rewrite (`write`) raise, or (`moved`) has another writer rewrite each edge
-    just before a rewrite of it."""
+    `kept_by`); `reads` counts the reads of a key's edges, and `events` orders the reads and
+    rewrites. `fail` makes every read (`read`) or rewrite (`write`) raise, or (`moved`) has
+    another writer rewrite each edge just before a rewrite of it."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, edges: list[LineageEdge]) -> None:
         self.stored = {e.source_uri: e for e in edges}
         self.landed: list[tuple[str, str, str]] = []
         self.reads = 0
+        self.events: list[str] = []
         self.fail = ""
 
         async def edges_of_documents(org: str, dns: str, uris: Any, **kw: Any) -> Any:
@@ -58,6 +63,7 @@ class _Edges:
 
         async def edges_of_decisions(org: str, keys: Any, **kw: Any) -> Any:
             self.reads += 1
+            self.events.append("read")
             if self.fail == "read":
                 raise BackendUnavailableError("the edge read failed")
             return {k: [e for e in self.stored.values() if e.key == k] for k in keys}
@@ -71,6 +77,7 @@ class _Edges:
             pass_id: str = "",
             **kw: Any,
         ) -> int:
+            self.events.append("write")
             if self.fail == "write":
                 raise BackendUnavailableError("the edge write failed")
             written = 0
@@ -142,6 +149,20 @@ async def _marks_a_persons_restore(fake: _Edges) -> bool:
     return decision_lineage.restore_marked_by(head, list(fake.stored.values()))
 
 
+def _record_locks(monkeypatch: pytest.MonkeyPatch, fake: _Edges) -> None:
+    """The key's write lock, with each take and let-go recorded in `fake.events`."""
+
+    @asynccontextmanager
+    async def hold(*_key: str, **_kw: Any) -> AsyncIterator[None]:
+        fake.events.append("lock")
+        try:
+            yield
+        finally:
+            fake.events.append("unlock")
+
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", hold)
+
+
 def _document_restore(monkeypatch: pytest.MonkeyPatch) -> None:
     """A document restore's other reads and writes: a free review lease, the caller's
     namespaces, no other writer's record and its audit row."""
@@ -172,12 +193,15 @@ async def test_a_persons_restore_clears_the_stamp_a_document_restore_cut_short_l
     no pass ran since; a person then restores the row. Fails when the person's restore
     leaves the stamp: the row's own edges then mark no person's restore, so a privacy
     mark that reaches the key purges the row (R9), and R10 retires it once a.md is deleted
-    again, whether or not a pass ever selects the key to clear the stamp."""
+    again, whether or not a pass ever selects the key to clear the stamp; or when the edges
+    are read or cleared outside the key's write lock."""
     await restoring.insert("loom.memory", [_stored_decision(KEY, M1)])
     fake = _Edges(monkeypatch, _retired(stamped=True))
+    _record_locks(monkeypatch, fake)
     with _request():
         assert (await restore.handle_memory_restore(_person())).restored
     assert fake.landed == [("a.md", "retired", "")]
+    assert fake.events == ["lock", "read", "write", "unlock"]
     assert await _marks_a_persons_restore(fake)
 
 
@@ -186,9 +210,9 @@ async def test_a_persons_restore_between_a_document_restores_stamp_and_row_is_th
 ) -> None:
     """A restore of a.md stamped a.md's edge, and before it restored the row a person
     restored it in a request of their own; the document's restore then finds the row
-    served. Fails when the person's restore leaves the stamp: the document restore's live
-    write, over the version its stamp wrote, must miss the edge the person's clear moved,
-    so the row reads as the person's restore."""
+    served and counts it in none. Fails when the person's restore leaves the stamp: the
+    document restore's live write, over the version its stamp wrote, must miss the edge the
+    person's clear moved, so the row reads as the person's restore."""
     await restoring.insert("loom.memory", [_stored_decision(KEY, M1)])
     fake = _Edges(monkeypatch, _retired(stamped=False))
     _document_restore(monkeypatch)
@@ -205,7 +229,57 @@ async def test_a_persons_restore_between_a_document_restores_stamp_and_row_is_th
 
     monkeypatch.setattr(restore, "handle_memory_restore", person_first)
     with _request():
-        assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (1, 0, 0)
+        assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (0, 0, 0)
+    assert fake.landed == [("a.md", "retired", DOCUMENT_RESTORE), ("a.md", "retired", "")]
+    assert await _marks_a_persons_restore(fake)
+
+
+async def test_a_document_restore_that_stamps_after_a_persons_edge_read_counts_the_row_in_none(
+    restoring: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restore of a.md reads the row tombstoned; a person's restore of it reads the row's
+    edges, the document's stamp lands, and the person's restore then writes the row, so
+    the document's restore finds the row served. Fails when the document's restore counts
+    the row restored and turns a.md's edge live over its stamp: the row would answer to its
+    documents, and a removal of b.md would take a row the person was told is restored."""
+    await restoring.insert("loom.memory", [_stored_decision(KEY, M1)])
+    fake = _Edges(monkeypatch, _retired(stamped=False))
+    _document_restore(monkeypatch)
+    reads, writes = decision_sources.edges_of_decisions, decision_sources.set_edge_state
+    read, stamped, written = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def read_before_the_stamp(org: str, keys: Any, **kw: Any) -> Any:
+        got = await reads(org, keys, **kw)
+        read.set()
+        await stamped.wait()
+        return got
+
+    async def stamp_after_the_read(edges: Any, **kw: Any) -> int:
+        if kw.get("kept_by") != DOCUMENT_RESTORE:
+            return int(await writes(edges, **kw))
+        await read.wait()
+        landed = int(await writes(edges, **kw))
+        stamped.set()
+        await written.wait()
+        return landed
+
+    monkeypatch.setattr(decision_sources, "edges_of_decisions", read_before_the_stamp)
+    monkeypatch.setattr(decision_sources, "set_edge_state", stamp_after_the_read)
+
+    async def document() -> tuple[int, int, int]:
+        with _request():
+            return await decision_lineage.restore_for_document("o", "docs", "a.md")
+
+    async def person() -> MemoryRestoreOutput:
+        try:
+            with _request():
+                return await restore.handle_memory_restore(_person())
+        finally:
+            written.set()
+
+    async with asyncio.timeout(30):
+        counts, out = await asyncio.gather(document(), person())
+    assert out.restored and counts == (0, 0, 0)
     assert fake.landed == [("a.md", "retired", DOCUMENT_RESTORE), ("a.md", "retired", "")]
     assert await _marks_a_persons_restore(fake)
 
@@ -264,6 +338,28 @@ async def test_a_decisions_restore_whose_stamp_cannot_be_cleared_writes_nothing(
     with _request():
         assert (await restore.handle_memory_restore(_person())).restored
     assert await _marks_a_persons_restore(fake)
+
+
+async def test_a_persons_restore_refused_after_its_clear_leaves_the_row_tombstoned_unstamped(
+    restoring: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restore of a.md stamped a.md's edge and stopped before it restored the row; a
+    person's restore of the row clears the stamp, and the blacklist then refuses the row's
+    text. Fails when the refused restore writes the row, or when the stamp is cleared only
+    after the row's write, which the refusal skips: the row is left tombstoned with the
+    stamp cleared, as the cascade's pass leaves it (`decision_cascade_acts._nothing`)."""
+    await restoring.insert("loom.memory", [_stored_decision(KEY, M1)])
+    fake = _Edges(monkeypatch, _retired(stamped=True))
+
+    async def refuse(*_: Any, **__: Any) -> Any:
+        raise HTTPException(422, {"code": "BLACKLISTED", "message": "refused"})
+
+    monkeypatch.setattr(blacklist_guard, "enforce_rows", refuse)
+    with _request(), pytest.raises(HTTPException) as refused:
+        await restore.handle_memory_restore(_person())
+    assert refused.value.status_code == 422
+    assert fake.landed == [("a.md", "retired", "")]
+    assert (await _head()).tombstoned_at is not None
 
 
 async def test_a_persons_restore_whose_answer_was_lost_holds_on_its_retry(

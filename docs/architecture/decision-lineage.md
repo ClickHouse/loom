@@ -1035,18 +1035,34 @@ person's `memory.restore` that undeletes the row clears the stamp on the row's o
 `retired` edges first, whether a pass ran or not, under the key's write lock and before it
 writes the row (`decision_lineage.clear_person_restore`: one edge read with sequential
 consistency), so those edges mark that person's restore. No pass clears a stamp on a
-served row, so a failed read or write of the edges refuses the restore with nothing
-written, and an edge rewritten since the read answers 503 `OVERLOADED`: the retry clears
-the stamp, and a decision's restore is refused while its lineage cannot be read. A restore
-that fails after the row is written has cleared the stamp already, and its retry finds the
-row live. The restores a document's restore makes itself (`restore_row`, marked by a
-context variable) clear none, and a restore of a row already served does nothing, so a
-restore cut short after the row was written still answers to its documents. A person's
-restore that lands between a document restore's stamp and its row moves the edge's version
-first, under the key's lock the document restore's own `memory.restore` waits on: the live
-write misses, and the row reads as the person's restore. While build N-1 serves, its
-`memory.restore` clears no stamp ([rolling upgrades](rolling-upgrades.md#the-rules),
-rule 1451).
+served row while one of its documents is gone, so a failed read or write of the edges
+refuses the restore with nothing written, and an edge rewritten since the read answers 503
+`OVERLOADED`: the retry clears the stamp, and a decision's restore is refused while its
+lineage cannot be read. A restore that fails after the row is written has cleared the
+stamp already, and its retry finds the row live. The restores a document's restore makes
+itself (`restore_row`, marked by a context variable) clear none, and a restore of a row
+already served does nothing, so a restore cut short after the row was written still
+answers to its documents. While build N-1 serves, its `memory.restore` clears no stamp
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 1451).
+
+A person's restore and a document's restore of the same row are ordered by the key's write
+lock within one process; under the Postgres authority the lock takes no lease across
+processes, and the commit check, which lands each write only over the head it read, orders
+them. A person's clear that lands after a document restore's stamp moves the edge's
+version, so that restore's live write misses and the row reads as the person's restore. A
+document restore whose stamp lands after the person's edge read then finds the row served,
+which it read tombstoned with its edge unstamped: another call brought the row back, so it
+clears its stamp and counts the decision in none, as a row a person restored, and the
+revive clears its own the same way (`decision_lineage.clear_served_stamps`). That clear is
+strict, since no pass clears the stamp while a document is gone: one that fails is noted
+(`decisions_deferred`, or the pass's failures) and leaves the row answering to its
+documents. A person's restore whose clear landed and whose row write was then refused or
+failed (a blacklist refusal, a failed insert, a cancelled request) leaves the row
+tombstoned with the stamp cleared, as `_nothing` leaves it, unless a document restore is
+between its stamp and its row, which the person's restore does not wait for since it takes
+no review lease. That restore's row lands, or under Postgres commits first and sends the
+person's back, and its live write misses the version the clear moved: the row reads as the
+person's restore although the person's call failed, a restore the person did ask for.
 
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the decisions mined from it alone whose row the caller is served that a

@@ -926,9 +926,7 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
         _refuse_kind_row_in_shadow(restore_row)
         await pin_guard.refuse_beside_pin(restore_row, ch=ch)
         if (input.agent, input.user_id, input.session_id) == EXTRACTOR_WRITER:
-            # A decision's row: a document's restore cut short may have stamped its edges,
-            # which would read this restore as that document's. Cleared before the row is
-            # written, and a failure refuses the restore (`clear_person_restore`).
+            # A decision's row: `clear_person_restore` clears a document restore's stamp.
             from server.memory.app import decision_lineage
 
             await decision_lineage.clear_person_restore(

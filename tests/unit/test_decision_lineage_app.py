@@ -469,11 +469,12 @@ class _Restore:
     `restorable_counts` and `restore_for_document`. The edge writes land on what the reads
     answer after them (`stored`, by memory id and address), but with `lose_live` a write of
     `live` edges, and a stamp of an edge whose memory id is in `lose_stamp`, which lands
-    none; a restore serves its row
-    from then on, and an answer `("written", error)` raises once it has. A review lease of a
-    memory id in `busy` is held elsewhere and raises OverloadedError; `waits` lists each
-    lease's wait. `events` orders the review leases taken, the stamps, restores, clears and
-    live writes."""
+    none. A restore serves its row from then on, and answers restored only for a row it
+    found tombstoned; an answer `("written", error)` raises once it has served it, and
+    `live` serves it first, as another call's restore just before. A review
+    lease of a memory id in `busy` is held elsewhere and raises OverloadedError; `waits`
+    lists each lease's wait. `events` orders the review leases taken, the stamps, restores,
+    clears and live writes."""
 
     def __init__(
         self,
@@ -532,12 +533,13 @@ class _Restore:
                 raise answer
             key = (input.namespace, AGENT, "-", "-", input.memory_key)
             row = by_key[key]
-            if answer == "restored" or isinstance(answer, tuple):
+            found_live = row.tombstoned_at is None or answer == "live"
+            if answer in ("restored", "live") or isinstance(answer, tuple):
                 by_key[key] = SimpleNamespace(**{**vars(row), "tombstoned_at": None})
             if isinstance(answer, tuple):
                 raise answer[1]
             return MemoryRestoreOutput(
-                restored=answer == "restored",
+                restored=answer == "restored" and not found_live,
                 expired=answer == "expired",
                 memory_id=row.memory_id,
                 version=row.version + 1,
@@ -799,6 +801,31 @@ async def test_a_second_document_restore_finishes_a_stamped_edge(
     assert fake.stored == {(M2, "a.md"): ("live", ""), (M2, "b.md"): ("retired", "")}
 
 
+@pytest.mark.parametrize("stamped", [False, True], ids=["read unstamped", "read stamped"])
+async def test_a_restore_that_finds_the_row_served_since_its_read_counts_it_in_none(
+    monkeypatch: pytest.MonkeyPatch, stamped: bool
+) -> None:
+    """The restore of a.md read the row tombstoned, and another call restored it before
+    this restore's memory.restore, which finds it served. Fails when an edge read without
+    the stamp counts the row restored or turns live: a person's restore may have brought it
+    back, and its edges must mark that restore. An edge read stamped, which a document's
+    restore cut short left, is finished: it counts and turns live."""
+    gone = {"tombstoned_at": datetime.now(UTC), "source_trace": "decision_cascade:deleted"}
+    row = _row("decision:back", **gone)
+    edge = _edge(row, state="retired", changed_at=datetime.now(UTC))
+    fake = _Restore(
+        monkeypatch,
+        [replace(edge, kept_by="document") if stamped else edge],
+        [row],
+        restore={"decision:back": "live"},
+    )
+    counts = (1, 0, 0) if stamped else (0, 0, 0)
+    assert await decision_lineage.restore_for_document("o", "docs", "a.md") == counts
+    last = ("live", M2) if stamped else ("clear", M2)
+    assert fake.events == [("lease", M2), ("stamp", M2), ("restore", "decision:back"), last]
+    assert fake.stored == {(M2, "a.md"): ("live", "") if stamped else ("retired", "")}
+
+
 async def test_a_restore_leaves_a_decision_another_writer_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -889,7 +916,7 @@ async def test_a_row_whose_key_is_pinned_is_not_restored(monkeypatch: pytest.Mon
     answers: dict[str, Any] = {row.memory_key: pin_guard.pinned_refusal(row.memory_key, "")}
     _Restore(monkeypatch, [edge], [row], restore=answers)
     assert await decision_lineage.restore_row("o", "ns", row.memory_key) is None
-    assert await decision_lineage._restore_one("o", edge, {}) == "replaced"
+    assert await decision_lineage._restore_one("o", edge, {}, read_served=False) == "replaced"
     answers[row.memory_key] = HTTPException(409, {"code": "PRECONDITION_FAILED"})
     with pytest.raises(HTTPException):
         await decision_lineage.restore_row("o", "ns", row.memory_key)

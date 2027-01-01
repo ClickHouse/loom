@@ -879,7 +879,8 @@ async def restorable_counts(
     return out
 
 
-RestoreOutcome = Literal["restored", "replaced", "expired", "deferred"]
+# "back": the row was found served, brought back by another call after the read.
+RestoreOutcome = Literal["restored", "replaced", "expired", "deferred", "back"]
 
 
 async def restore_for_document(
@@ -903,8 +904,11 @@ async def restore_for_document(
     busy one defers the decision, as the revive does. Its edge here is stamped a document's
     restore first (`_restore_stamped`), and the edges of the rows back are turned live in
     one write over the stamped versions: a write that does not land leaves the row
-    answering to its documents, never as a person's restore. With a caller, the request's
-    store figures are held back before the first read (`_hold_figures`)."""
+    answering to its documents, never as a person's restore. A row read tombstoned with its
+    edge unstamped that its restore finds served was brought back by another call after
+    the read, a person's perhaps: its stamp is cleared and it counts in none, as a row a
+    person restored does (`_restore_one`). With a caller, the request's store figures are
+    held back before the first read (`_hold_figures`)."""
     _hold_figures()
     edges = [
         e
@@ -920,11 +924,11 @@ async def restore_for_document(
     # The cap is taken after the decisions the caller is not served are left out, so none
     # of them takes the place of one it is served, and after those a person restored.
     back = await _restored_rows(org, heads, edges)
-    served = sorted(
+    shown = sorted(
         (e for e in edges if e.key in heads and not (e.key in back and _own(heads[e.key], e))),
         key=lambda e: (e.key, e.memory_id),
     )
-    counted = served[:RESTORE_DECISIONS_MAX]
+    counted = shown[:RESTORE_DECISIONS_MAX]
     sem = asyncio.Semaphore(RESTORE_CONCURRENCY)
     versions: dict[MemoryKey, int] = {}
 
@@ -933,7 +937,7 @@ async def restore_for_document(
             return "replaced", None  # an earlier incarnation's edge
         async with sem:
             try:
-                return await _restore_stamped(org, e, versions)
+                return await _restore_stamped(org, e, versions, read_served=served(heads[e.key]))
             except Exception as err:  # noqa: BLE001 — one decision's failure must not fail the others
                 log.warning("restore of decision %s failed: %s", e.memory_id, err)
                 degradations.partial("knowledge.restore", "decisions_deferred", err)
@@ -955,7 +959,7 @@ async def restore_for_document(
 
 
 async def _restore_stamped(
-    org: str, e: LineageEdge, versions: dict[MemoryKey, int]
+    org: str, e: LineageEdge, versions: dict[MemoryKey, int], *, read_served: bool
 ) -> tuple[RestoreOutcome, LineageEdge | None]:
     """`_restore_one` of the edge's row under the decision's review lease, the edge stamped
     a document's restore first (`stamp_restore`), unless another writer holds a live
@@ -971,7 +975,7 @@ async def _restore_stamped(
     try:
         async with review_lease(org, e.memory_id, wait_s=0):
             held = True
-            answer = await _stamp_and_restore(org, e, versions)
+            answer = await _stamp_and_restore(org, e, versions, read_served=read_served)
     except OverloadedError:
         if held:
             raise
@@ -981,22 +985,26 @@ async def _restore_stamped(
 
 
 async def _stamp_and_restore(
-    org: str, e: LineageEdge, versions: dict[MemoryKey, int]
+    org: str, e: LineageEdge, versions: dict[MemoryKey, int], *, read_served: bool
 ) -> tuple[RestoreOutcome, LineageEdge | None]:
     """Under the decision's review lease: stamp the edge, then `_restore_one` of its row. A
     stamp that does not land (the edge moved since the read) restores nothing and defers
     it. Any other outcome clears the stamp, and so does a restore that raised while the row
     reads as not served after it (`_clear_unless_back`): a stamp left on a row no restore
-    brought back would read a person's later restore of it as a document's."""
+    brought back would read a person's later restore of it as a document's. On a row
+    another call brought back the clear is strict (`clear_served_stamps`)."""
     stamped = await stamp_restore([e])
     if stamped is None:
         degradations.partial("knowledge.restore", "decisions_deferred", "edge moved")
         return "deferred", None
     try:
-        outcome = await _restore_one(org, e, versions)
+        outcome = await _restore_one(org, e, versions, read_served=read_served)
     except Exception:
         await _clear_unless_back(org, stamped)
         raise
+    if outcome == "back":
+        await clear_served_stamps(stamped)
+        return outcome, None
     if outcome != "restored":
         await clear_restore_stamps(stamped)
         return outcome, None
@@ -1024,7 +1032,8 @@ async def clear_restore_stamps(stamped: Sequence[LineageEdge]) -> bool:
     restore brought back, still tombstoned or past its restore window: whether every one
     was written. Best effort: a stamp left on a tombstoned row is cleared by the cascade's
     next pass that leaves the key as it is, or by a person's `memory.restore` before it
-    writes the row (`clear_person_restore`)."""
+    writes the row (`clear_person_restore`). A row another call brought back is cleared
+    strictly (`clear_served_stamps`)."""
     try:
         return await _write_clears(stamped) == len(stamped)
     except Exception as err:  # noqa: BLE001 — best effort: the pass or a person's restore clears a stamp on a tombstoned row
@@ -1032,6 +1041,16 @@ async def clear_restore_stamps(stamped: Sequence[LineageEdge]) -> bool:
             "clearing the restore stamp of decision %s failed: %s", stamped[0].memory_id, err
         )
         return False
+
+
+async def clear_served_stamps(stamped: Sequence[LineageEdge]) -> None:
+    """Clear the document restore's stamp on the `retired` edges `stamped` of a row its
+    restore found served, brought back by another call after the read, a person's perhaps,
+    so the row's edges mark that restore. No pass clears a stamp on a served row while one
+    of its documents is gone, so a failed write raises. An edge rewritten since the stamp
+    is left as stored: a person's restore that lands after the stamp clears it first
+    (`clear_person_restore`)."""
+    await _write_clears(stamped)
 
 
 async def _write_clears(stamped: Sequence[LineageEdge]) -> int:
@@ -1065,18 +1084,25 @@ async def _clear_unless_back(org: str, stamped: Sequence[LineageEdge]) -> None:
     await clear_restore_stamps(stamped)
 
 
-async def _restore_one(org: str, e: LineageEdge, versions: dict[MemoryKey, int]) -> RestoreOutcome:
-    """memory.restore of the edge's row, unless its text was refused since."""
+async def _restore_one(
+    org: str, e: LineageEdge, versions: dict[MemoryKey, int], *, read_served: bool
+) -> RestoreOutcome:
+    """memory.restore of the edge's row, unless its text was refused since. A row found
+    live that read served (`read_served`), which a restore of another of its documents
+    brought back, or whose edge read stamped, which a document's restore cut short brought
+    back, is this restore's to finish. Any other row found live was brought back by another
+    call after the read, a person's perhaps: `back`, which counts in none."""
     out = await restore_row(org, e.key[0], e.key[4])
     if out is None:
         return "replaced"  # its text was deleted or blacklisted, or its key is pinned
     if out.expired:
         return "expired"
-    # Restored here, or found live under the same row (another restore got there first).
-    if out.restored or (out.memory_id == e.memory_id and not out.redacted):
-        versions[e.key] = int(out.version or 0)
-        return "restored"
-    return "replaced"
+    if not out.restored and (out.memory_id != e.memory_id or out.redacted):
+        return "replaced"
+    if not out.restored and not read_served and e.kept_by != DOCUMENT_RESTORE:
+        return "back"
+    versions[e.key] = int(out.version or 0)
+    return "restored"
 
 
 async def other_writer(org: str, namespace: str, memory_key: str) -> bool:
@@ -1124,11 +1150,13 @@ async def clear_person_restore(org: str, key: MemoryKey, memory_id: str) -> None
     `key`, under the key's write lock, outside a document's restore (`restore_row`): clear
     a document restore's stamp on the row's own `retired` edges, which a restore cut short
     between its stamp and the row left, so those edges mark this person's restore
-    (`lineage.restore_marked`). No pass clears a stamp on a served row, so a failed read or
-    write raises and the restore writes nothing, and an edge rewritten since the read
-    answers OverloadedError: a retry clears it. A document restore waiting on the key's lock
-    then finds the row served, and its live write misses the version this clear moved. One
-    edge read, with sequential consistency so a stamp written just before is seen."""
+    (`lineage.restore_marked`). No pass clears a stamp on a served row while one of its
+    documents is gone, so a failed read or write raises and the restore writes nothing, and
+    an edge rewritten since the read answers OverloadedError: a retry clears it. A document
+    restore that stamped before this read misses the version this clear moved with its live
+    write; one that stamps after it finds the row served and clears its stamp
+    (`_restore_one`). One edge read, with sequential consistency so a stamp written just
+    before is seen."""
     if _DOCUMENT_RESTORE_CALL.get():
         return
     with sequential_reads():

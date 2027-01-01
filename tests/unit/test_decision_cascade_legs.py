@@ -949,7 +949,7 @@ async def test_a_restore_holds_when_a_document_restore_comes_before_the_next_pas
     async def admitted(org: str, keys: Any, *, include_tombstoned: bool) -> Any:
         return dict.fromkeys(keys, head)
 
-    async def restore_one(org: str, e: LineageEdge, versions: dict[Any, int]) -> str:
+    async def restore_one(org: str, e: LineageEdge, versions: dict[Any, int], **kw: Any) -> str:
         restored.append(e.source_uri)
         versions[e.key] = 10
         return "restored"
@@ -1075,7 +1075,7 @@ async def _cut_short(path: str, fake: _Store, monkeypatch: pytest.MonkeyPatch) -
     async def no_other(org: str, ns: str, key: str) -> bool:
         return False
 
-    async def restore_one(org: str, e: LineageEdge, versions: dict[Any, int]) -> str:
+    async def restore_one(org: str, e: LineageEdge, versions: dict[Any, int], **kw: Any) -> str:
         versions[e.key] = 10
         return "restored"
 
@@ -1269,6 +1269,43 @@ async def test_a_revive_whose_restore_raised_clears_its_stamp_only_off_a_served_
     cleared = [] if back else [(["a.md", "b.md"], clear)]
     assert fake.named("set_edge_state") == [(["a.md", "b.md"], stamp), *cleared]
     assert failures == ["revive"] and batch.counts == Counter()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True], ids=["cleared", "clear failed"])
+async def test_a_revive_that_finds_the_row_served_clears_its_stamp_strictly(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """A person restored the row between the pass's read and the revive's stamp, so the
+    revive's memory.restore finds it served. Fails when the revive leaves its stamp, which
+    reads the person's restore as a document's, or answers the key done, or when a clear
+    that fails is dropped rather than noted as the pass's failure: no pass clears a stamp
+    on a served row while one of its documents is gone."""
+    failures: list[str] = []
+    monkeypatch.setattr(acts.pass_context, "note_failure", lambda e, what: failures.append(what))
+
+    async def restore_row(org: str, ns: str, key: str) -> MemoryRestoreOutput:
+        return MemoryRestoreOutput(restored=False, memory_id=M2, version=10)
+
+    monkeypatch.setattr(acts.decision_lineage, "restore_row", restore_row)
+    if fails:
+        writes = acts.store.set_edge_state
+
+        async def set_edge_state(edges: Any, **kw: Any) -> int:
+            if "kept_by" not in kw:
+                raise RuntimeError("the clear failed")
+            return int(await writes(edges, **kw))
+
+        monkeypatch.setattr(acts.store, "set_edge_state", set_edge_state)
+    head = _head(tombstoned_at=T0, source_trace="decision_cascade:deleted")
+    batch = _batch(head, _retired_twice(), gone=set())
+    assert not await acts.act(batch, KEY, Verdict("revive", "deleted"))
+    stamp = {"state": "retired", "cause": "deleted", "kept_by": "document", "pass_id": ""}
+    clear = {"state": "retired", "cause": "deleted", "pass_id": ""}
+    cleared = [] if fails else [(["a.md", "b.md"], clear)]
+    assert fake.named("set_edge_state") == [(["a.md", "b.md"], stamp), *cleared]
+    assert failures == (["revive"] if fails else [])
+    assert batch.counts == Counter()
 
 
 def test_only_a_key_r3_may_revive_is_checked_for_another_writer() -> None:

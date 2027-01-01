@@ -618,7 +618,9 @@ async def _revive(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
     `retired` edges are stamped a document's restore first
     (`decision_lineage.stamp_restore`), so a revive cut short between the row and the
     edges leaves a row that answers to its documents (`lineage.restore_marked`), and a
-    restore that did not bring the row back clears the stamp again."""
+    restore that did not bring the row back clears the stamp again: strictly on a row found
+    served, which a person's restore between the batch's read and the stamp brought back
+    (`decision_lineage.clear_served_stamps`)."""
     retired = [e for e in batch.own(memory_key) if e.state == "retired"]
     try:
         async with _leased(batch, memory_key):
@@ -630,9 +632,12 @@ async def _revive(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
             except Exception:
                 await _clear_stamps(batch, memory_key, stamped)
                 raise
-            if out is None or out.expired or out.redacted or not out.restored:
+            if out is None or out.expired or out.redacted:
                 await decision_lineage.clear_restore_stamps(stamped)  # this revive wrote no row
-                return out is None or out.expired or out.redacted
+                return True
+            if not out.restored:
+                await decision_lineage.clear_served_stamps(stamped)
+                return False
             turned = await _turn_live(batch, memory_key, stamped, int(out.version or 0))
     except OverloadedError:
         return False  # judged again next pass

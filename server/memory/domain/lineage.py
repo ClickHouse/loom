@@ -104,8 +104,9 @@ RESTORED: Final = "restored"
 # under the decision's review lease (`knowledge.restore`, the cascade's revive, R3), and
 # clears when it turns the edge live: a restore cut short between the row and its edges
 # leaves a row whose own edges mark no person's restore (`restore_marked`). A restore that
-# did not bring the row back clears it again, the cascade clears one it finds on a
-# tombstoned row's edges, and a person's `memory.restore` of the row clears it.
+# did not bring the row back clears it again, also when another call brought the row back
+# after its read, the cascade clears one it finds on a tombstoned row's edges, and a
+# person's `memory.restore` of the row clears it.
 DOCUMENT_RESTORE: Final = "document"
 # The mark a purge writes to `kept_by` of a key's `deleted` edges where it kept the row
 # under the key's other name because the author of its content was not read: the frozen
