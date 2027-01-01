@@ -1760,6 +1760,52 @@ for a slice judged only in part, and the candidates' scopes note nothing on the 
 run's record. Inspect's repository totals take every candidate the caller reads, with no such
 judgement.
 
+Each other table that stores a shadow's rows beside its target's sorts them the same way,
+under a key that starts with `(org, namespace)`: the documents with their chunks, copies,
+parses, marks and links, the conversation turns and their vectors, the records and their
+fields, and the evidence turns. So each scan of those tables by namespace name, with no key
+or id to find, decides the same way before its first statement, or before it builds the
+condition a statement takes: under the scope it loads (`request_work.decided_scope`,
+`decided_terms`), under a scope it narrows first (`request_work.withhold_store_parts_under`),
+or by the org where it binds the names with no scope (`request_work.withhold_store_parts_in`).
+A scope over the targets alone (`label_scope.without_shadows`) reads no label set, so it
+holds by the org check. The reads of threads and sessions
+([conversation turns](#a-conversation-turn-drawn-from-per-item-reads)), a record query and
+its history, the review queue's key pages, the curator's sections and the list, folder,
+stale-page and repository reads above decide as their own paragraphs of this page say. In
+knowledge: the condition the filtered reads share (`documents.documents_term`), the counts
+(`own_document_counts`, `shared_document_exists`, `shared_document_count`,
+`current_document_counts`, `_current_where`), the duplicate checks of `knowledge.add` and
+`knowledge.dedup_list` (`chunks.find_doc_by_content_sha256`, `count_matching_chunk_hashes`,
+`find_doc_duplicate_clusters`, `find_chunk_duplicate_clusters`), each leg of
+`knowledge.search` (`search._common_where`, `vector_copy.candidates`), `knowledge.inspect`
+(`inspect._docs`, `_live_chunks`, `_retired_chunks`), `knowledge.grep`
+(`document_grep.grep_keys`), the tuning and near-duplicate reads (`tune._live`,
+`near_duplicates._compared`, `section_counts`, `other_model_documents`), the past-time
+reads (`past_time.retired_in_second`, `holds_imported`), the link reads
+(`documents.live_uris_by_link`, `source_documents.uris_by_link`,
+`document_links.gone_sources`, `item_links.witness_candidates`, `link_checks._filled`),
+the parse, mark and stratum reads (`document_parses._scoped`, the other reads of
+`document_marks` by namespace, `decision_strata._names`), a source's copies
+(`sources.source_documents`, `count_documents`, `count_items`, `sample_source_uris`,
+`documents.shared_items`, `held_items`, `item_addresses`, `uris_at_address_sha256`,
+`discussion_turns.precision_counts`) and the protection reads (`documents.protected_in`,
+`holds_protected`). In conversations: the reads of an import's turns in
+`conversation.undo_import` and the evidence recall (`evidence_recall.recall_page`). In
+records: the counts and probes (`record_query.active_record_tally`, `shared_record_count`,
+`records.any_decision_record`, `decision_orphans`), the assessed fields
+(`records.assessed_fields`) and the precedents' record classes
+(`ask_precedents.record_classes`). These scans of `loom.memory` decide the same way: the
+namespace tuning reads (`namespace_tune._label`, `row_identities`), `namespace.taxonomy`'s
+counts, `namespace.summary`'s type counts, which it reads before its served sum decides
+(`served.read_sum`), a run's derivations (`runs.written_keys`, `observation_count`) and the
+precedents' evidence (`ask_precedents.evidence_for`).
+`loom.skills`, `loom.session_briefs` with its revisions and `loom.knowledge_reports` hold
+no labelled row and no shadow's row: no write path stores one there
+(`declassify.NOT_REWRITTEN`), each row is written under the namespace its request names,
+and a request cannot name a shadow (`naming.SHADOW_REFUSED`). No hidden row sorts beside a
+target's rows there, so their scans keep their figures.
+
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by
 type, digests and profile, and the rule scans of `namespace.audit` and `namespace.validate`
@@ -1767,11 +1813,12 @@ decide under the scope they load (`request_work.scope_and_withhold`), and their 
 count only the rows the condition admits. The audit's scan-ceiling check counts every vector
 row of the namespace, as the write's flag does, so under a scope that leaves rows of the
 namespace out it does not run and is named in `skipped` as `label_scoped`. In
-`curator.status`, the setup checks' read of the namespace's documents and the `stale`
-section's read of code links (`code_links.stale_of_served`) read labelled rows by the names
-and hold nothing on their own; the queue's counts and the rows `opinions` lists hold by the
-scope, as the curator store's reads do. The scope and the org decide the store figures
-once, before the first read, whichever sections a call asks for
+`curator.status`, the setup checks' read of the namespace's documents
+(`documents.shared_document_exists`) decides on its own, as the document scans above do; the
+`stale` section's read of code links (`code_links.stale_of_served`) reads labelled rows by
+the names and holds nothing on its own; the queue's counts and the rows `opinions` lists
+hold by the scope, as the curator store's reads do. The scope and the org decide the store
+figures once, before the first read, whichever sections a call asks for
 (`curator_status.handle_curator_status`).
 `curator.opinions_request` reads the chosen proposals under the scope with `FINAL` across
 the namespace and decides the same way before its first read
@@ -3217,9 +3264,8 @@ with its reason: a write that decides over every row (`memory.apply_everywhere`'
 groups); the reads of a namespace's records under a scope that leaves out a removal
 (`memory.record.query`, at present and at a past time, and `memory.record.conflicts`),
 which judge a record by its writer's row and so hide it only once ClickHouse holds that
-row; `profile.structured`, whose status compares a digest of the user's facts taken with
-no label condition; and a pass with no caller (the curator's worklist counts, a rollback's
-pass after its answer). A search reads its namespaces' gap from Postgres instead
+row; and a pass with no caller (the curator's worklist counts, a rollback's pass after its
+answer). A search reads its namespaces' gap from Postgres instead
 ([search](storage-authority.md#search)), and its overlay's cap and wait count every owed
 delivery of the gap.
 
@@ -4570,6 +4616,15 @@ carry its head's label:
   label field a `resolves_source` table holds, which the counts read as a row's columns
   under that name. A worker that derives from summaries (the reflection distiller, the
   period digest) takes only a summary whose every source is a plain row with no removals.
+  The reflection distiller passes over a failed session whose key holds, in the namespace
+  itself, the session's own reflection, whatever removal entries it carries, which its
+  write would rewrite, or a reflection of another session of the same agent and user, or an
+  accepted fact of any identity, with no removals. Before the model call for any other
+  session it picks, it asks the write's fact guard, judged as no principal, and skips the
+  session when the guard finds an accepted fact. Any other row there, such as a proposal
+  that carries a removal entry, an accepted fact whose removal lapsed, or a row in the
+  shadow, does not stop it
+  ([reflections](../features/memory/procedures-and-learnings.md#reflections)).
   The entity graph of a namespace comes from rows of the namespace itself, never of its
   shadow, so a reader whose scope leaves out none of those rows reads every source of the
   graph, and the graph is withheld from any other reader, as below.
@@ -4598,7 +4653,14 @@ carry its head's label:
   labelled write's embedding is, and it writes no audit or request ledger row.
 - A worker that writes `loom.memory` rows through a memory op (the profile fold, the
   structured profile) leaves out a row that carries removals, since the op stores none of
-  them.
+  them. Both read their sources without such a row or a labelled one
+  (`profile_sources.CURRENT_FACTS`), and the structured profile's digest and count, its
+  tags and the status `profile.structured` answers, take in the same facts. Every reader
+  of the namespace reads each of them, so the status is the same whatever its caller is
+  served, and the profile row's tags count no fact hidden from a reader of the row. The
+  digest's scan reads the namespace's facts by its name, those a removal hides too, so
+  `profile.structured` holds its store figures back in an org that may hold a labelled row
+  (`request_work.withhold_store_parts_in`).
 
 Reads of a `carries_removals` table take the label condition, as reads of a labelled table
 do. A thread title or an entity summary whose removals hide it from the reader is not

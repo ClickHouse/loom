@@ -479,14 +479,18 @@ instead of replacing:
   first single sign-on sign-in is asked to sign in again, and no personal namespace is
   made, so a private save answers 503 too and whoami's `private_notes` says `absorb`
   (`server/core/absorbs_here.py`). No [security canary](security.md#security-canary) round
-  starts there until then. With auth off here every call without a token writes in
-  `self_signup_org`, so every pass refuses that org until the absorb lands
-  (`instance_absorb._refuse_auth_off_org`): keep auth on from the first pass until it lands,
-  or let a begun absorb go with `--abandon`. An invitation is a row of its org, which the
-  checks refuse. A token of the org issued elsewhere, such as an upstream minter's, is
-  otherwise not refused: an account it registers (`namespace.register`) and its writes under
-  its namespace claims land, and the absorb's next pass deletes them, as it deletes what a
-  call that names the org writes with auth off, so point the org's clients here once it
+  starts there until then. Every call that names no org acts in the org
+  `LOOM_SELF_SIGNUP_ORG` names: with auth off each call without a token, with auth on a `*`
+  token's off an org host. So every pass refuses that org until the absorb lands or its
+  Postgres copy commits (`instance_absorb._refuse_default_org`, which reads the pass's own
+  settings, so run it with the servers'): set `LOOM_SELF_SIGNUP_ORG` to a name no org uses
+  on every process here, on ClickHouse alone land the org under another name with
+  `--as-org`, or let a begun absorb go with `--abandon`. An invitation is a row of its org,
+  which the checks refuse. A token of the org issued elsewhere, such as an upstream
+  minter's, is otherwise not refused: an account it registers (`namespace.register`) and its
+  writes under its namespace claims land, and the absorb's next pass deletes them, as it
+  deletes what a call that names the org writes with auth off, or a platform admin's write
+  under a platform grant an earlier pass copied, so point the org's clients here once it
   lands. Two cases are not covered: an import, a first account of these kinds or a security
   canary round that checked or started before the absorb's claim and writes after the pass's
   second check; and N-1, serving beside N while a rollout runs a `--live` pass, whose

@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Protocol, TypedDict, get_args
 
 from server.auth import namespace_labels
-from server.core import ch_params, label_scope, leg_work, naming, ttl_cache
+from server.core import ch_params, label_scope, leg_work, naming, request_work, ttl_cache
 from server.core.background import gather_or_cancel
 from server.core.ch import pool_has_room, query_step_tag, set_query_tag, stops_when_cut
 from server.core.datetimes import parse_iso_dt
@@ -1591,12 +1591,15 @@ async def _common_where(
     retirements beside the chunks, which carry no label column. With `copy`, the same
     scope over the chunks' copy rows in `loom.chunk_ivf` (`_copy_where`), each of which
     holds a vector, with the filters on the columns they carry alone
-    (`_carried_filters`)."""
+    (`_carried_filters`). Each leg scans the namespaces by their names, so the request's
+    store figures are held back by the scope it reads
+    (`request_work.withhold_store_parts_under`) before the condition is built."""
     scope = await label_scope.scope(q.org, q.namespaces)
     if withheld:
         scope = label_scope.withheld_scope(scope)
     if targets_only:
         scope = label_scope.without_shadows(scope)
+    await request_work.withhold_store_parts_under(q.org, scope)
     params: dict[str, Any] = {
         "org": q.org,
         "nss": label_scope.read_names(scope),

@@ -1736,10 +1736,10 @@ Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no l
 `memory.list`, `memory.history`, `memory.proposals` (including counts),
 `memory.definitions.disputes`, `profile.structured` (in a namespace with a schema), a
 `memory.get` or `memory.get_by_id` past-time read and `namespace.rollback`'s plan wait at
-the barrier for the lanes, at most a lane pass and an insert after the write. Each but
-`profile.structured` waits for the revisions the caller's label scope admits, and in a
-derived shadow it serves without listing it for the caller's own revisions alone, so the
-caller's labelled write is read back as an unlabelled one is
+the barrier for the lanes, at most a lane pass and an insert after the write. Each waits
+for the revisions the caller's label scope admits, and in a derived shadow it serves
+without listing it for the caller's own revisions alone, so the caller's labelled write is
+read back as an unlabelled one is
 ([waiting for publication](labels.md#waiting-for-publication)).
 A proposal list or count must also see a rejection or deletion that the lanes stopped
 trying to send. It answers 503 `PROJECTION_BEHIND` when a parked delivery of a revision
