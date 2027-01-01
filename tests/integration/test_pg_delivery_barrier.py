@@ -1320,27 +1320,41 @@ async def test_the_oldest_owed_row_is_of_a_delivery_that_can_still_send_it(
 async def test_a_redacted_revision_counts_while_its_delivery_can_still_send_its_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The redacted operand sweep starts its walk once this answers false. Fails when a
-    # settled delivery, one owing no memory row, one parked with its payload cleared, one
-    # whose row carries no stamp or the stamp of an `anonymize` expiry, or one stamped
-    # later than the seconds asked with holds the walk back, or when a stamped one that is
-    # leased, parked out of attempts (an operator's retry sends it), of another org, stored
-    # with no reason or of an org no claim takes does not.
+    # The redacted operand sweep starts its walk once this answers no revision. Fails when
+    # a settled delivery, one owing no memory row, one parked with its payload cleared, one
+    # whose row carries no stamp or the stamp of an `anonymize` expiry, a folded profile
+    # version, a row written later than the seconds asked with or one stamped later holds
+    # the walk back, or when a stamped one that is leased, parked out of attempts (an
+    # operator's retry sends it), of another org, stored with no reason or of an org no
+    # claim takes does not, when the answer names another org or namespace than the
+    # revision's, or when the read follows a delivery into a journal partition other than
+    # the one its commit time names.
     import asyncpg
 
+    from server.core import hourly_partitions
     from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+    from server.memory.store import pg_journal
 
     async with own_database() as dsn:
         conn = await asyncpg.connect(dsn)
         try:
-            monkeypatch.setattr(pg, "fetchval", conn.fetchval)
-            # A redaction's time as a row stores it, an hour before the database's now:
-            # at least half an hour ago, and less than two.
-            at: str = await conn.fetchval(
-                "SELECT to_char(now() AT TIME ZONE 'UTC' - interval '1 hour', "
-                "'YYYY-MM-DD\"T\"HH24:MI:SS')"
-            )
-            stamp = {"redacted_at": at}
+            sent: list[str] = []
+
+            async def fetchrow(sql: str, *args: Any) -> Any:
+                sent.append(sql)
+                return await conn.fetchrow(sql, *args)
+
+            monkeypatch.setattr(pg, "fetchrow", fetchrow)
+
+            async def text_at(when: str) -> str:
+                """A redaction's time as a row stores it, `when` on the database's clock."""
+                stored: str = await conn.fetchval(
+                    f"SELECT to_char(({when}) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS')"
+                )
+                return stored
+
+            # An hour before the database's now: at least half an hour ago, less than two.
+            stamp = {"redacted_at": await text_at("now() - interval '1 hour'")}
             half_hour, two_hours = 1800.0, 7200.0
 
             async def owe(
@@ -1349,19 +1363,24 @@ async def test_a_redacted_revision_counts_while_its_delivery_can_still_send_its_
                 lease: str,
                 error: str = "",
                 *,
-                row: dict[str, Any] | None = None,
+                stored: dict[str, Any] | None = None,
                 org: str = ORG,
+                agent: str = "a",
+                version: int | None = None,
             ) -> None:
-                """Revision `seq` of `org`, its journal row holding `row` (a redaction's
-                stamp when None), and its delivery owing `targets`."""
-                stored = {**stamp, "redaction_reason": "pii|admin"} if row is None else row
+                """Revision `seq` of `org`, its journal row holding `stored` (a redaction's
+                stamp when None) at `version` (its seq when None, a version written long
+                ago), and its delivery owing `targets`."""
+                held = {**stamp, "redaction_reason": "pii|admin"} if stored is None else stored
                 await conn.execute(
                     f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
-                    "VALUES ($1, 'a', $2, now(), '-', 'a', '-', 'k', gen_random_uuid(), $2, "
-                    "'x', 'a', 'derived', '', $3::jsonb)",
+                    "VALUES ($1, 'a', $2, now(), '-', $3, '-', 'k', gen_random_uuid(), $4, "
+                    "'x', 'a', 'derived', '', $5::jsonb)",
                     org,
                     seq,
-                    json.dumps({"row": stored, "audit": {}}),
+                    agent,
+                    seq if version is None else version,
+                    json.dumps({"row": held, "audit": {}}),
                 )
                 await conn.execute(
                     "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
@@ -1386,39 +1405,78 @@ async def test_a_redacted_revision_counts_while_its_delivery_can_still_send_its_
             row, doc = pg_memory.MEMORY_ROW, pg_memory.SEARCH_DOC
             refused = "ClickHouseError code 241"
             expired = {**stamp, "redaction_reason": f"{ANONYMIZED_REASON}:30d"}
-            assert not await pg_memory.redacted_owed(half_hour)
+            folded = {
+                **stamp,
+                "redaction_reason": "pii|admin",
+                "memory_type": "profile",
+                "source_trace": "profile.fold:6f1f8a52-0000-4000-8000-000000000001",
+            }
+            # A version drawn from the clock now, as every write draws its own.
+            written_now: int = await conn.fetchval(
+                "SELECT (extract(epoch FROM now()) * 1000000000)::bigint"
+            )
+            assert await pg_memory.redacted_owed(half_hour) is None
             await owe(1, 0, "now()")
             await owe(2, doc, leased)
             await owe(3, row, parked, pg_memory.PAYLOAD_CLEARED)
-            await owe(4, row, leased, row={})
-            await owe(5, row, leased, row=expired)
-            await owe(6, row, parked, refused, row=expired)
-            assert not await pg_memory.redacted_owed(half_hour)
+            await owe(4, row, leased, stored={})
+            await owe(5, row, leased, stored=expired)
+            await owe(6, row, parked, refused, stored=expired)
+            await owe(9, row, leased, stored=folded, agent="-")
+            # A row written now that stores a stamp an hour old.
+            await owe(10, row, leased, version=written_now)
+            assert await pg_memory.redacted_owed(half_hour) is None
 
             # Leased: stamped at least half an hour ago, and less than two hours ago.
             await owe(7, row | doc, leased)
-            assert await pg_memory.redacted_owed(half_hour)
-            assert not await pg_memory.redacted_owed(two_hours)
+            assert await pg_memory.redacted_owed(half_hour) == (ORG, "a")
+            assert await pg_memory.redacted_owed(two_hours) is None
+            # Each delivery the read follows is a probe of the journal partition its commit
+            # time names: no other partition is read.
+            explained = await conn.fetchval(f"EXPLAIN (ANALYZE, FORMAT JSON) {sent[-1]}", half_hour)
+            plan = (json.loads(explained) if isinstance(explained, str) else explained)[0]["Plan"]
+
+            def read(node: Any) -> set[str]:
+                name = node.get("Relation Name", "")
+                ran = name.removeprefix("memory_journal_").isdigit() and node["Actual Loops"]
+                found = {name} if ran else set()
+                for child in node.get("Plans", []):
+                    found |= read(child)
+                return found
+
+            committed = {
+                hourly_partitions.partition_name(pg_journal.TABLE, r["committed_at"])
+                for r in await conn.fetch("SELECT committed_at FROM loom.memory_deliveries")
+            }
+            assert read(plan) and read(plan) <= committed, explained
             await settle(7)
-            assert not await pg_memory.redacted_owed(half_hour)
+            assert await pg_memory.redacted_owed(half_hour) is None
 
             # Parked out of attempts, in another org.
             await owe(1, row, parked, refused, org=OTHER)
-            assert await pg_memory.redacted_owed(half_hour)
+            assert await pg_memory.redacted_owed(half_hour) == (OTHER, "a")
             await settle(1, OTHER)
 
             # A redacted row that stores no reason.
-            await owe(8, row, leased, row=stamp)
-            assert await pg_memory.redacted_owed(half_hour)
+            await owe(8, row, leased, stored=stamp)
+            assert await pg_memory.redacted_owed(half_hour) == (ORG, "a")
             await settle(8)
-            assert not await pg_memory.redacted_owed(half_hour)
+            assert await pg_memory.redacted_owed(half_hour) is None
+
+            # Stamped by a clock twenty seconds ahead of the database's: counted only by an
+            # ask that reaches that far ahead.
+            ahead = {"redacted_at": await text_at("now() + interval '20 seconds'")}
+            await owe(11, row, leased, stored={**ahead, "redaction_reason": "pii|admin"})
+            assert await pg_memory.redacted_owed(0.0) is None
+            assert await pg_memory.redacted_owed(-60.0) == (ORG, "a")
+            await settle(11)
 
             # Of an org no claim takes.
             await owe(1, row, leased, org="gone")
             await conn.execute(
                 "INSERT INTO loom.orgs (org, state, change_seq) VALUES ('gone', 'deleted', 1)"
             )
-            assert await pg_memory.redacted_owed(half_hour)
+            assert await pg_memory.redacted_owed(half_hour) == ("gone", "a")
         finally:
             await conn.close()
 

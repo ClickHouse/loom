@@ -17,18 +17,20 @@ a redaction scrubs the journal row of a version ClickHouse does not hold yet, an
 delivery's later send publishes the scrubbed row (`pg_memory.redact`). There a walk
 starts only once no revision still owes ClickHouse a memory row that a process below the
 migration could have stamped, a parked delivery's included (`pg_memory.redacted_owed`):
-until then the pass answers `waiting` and leaves no cursor, and the next pass asks again.
-Such a process stamps no row after the margin past its newest beat, and a redaction's
-time is read on its process's clock, which may run ahead of the store's by the tolerance
-between two servers (`past_time.CLOCK_MARGIN_S`): a row stamped by then counts, whichever
-process stamped it. A row stamped later is one of a process at or above the migration,
-which deletes the operands its redaction names before it stamps
+until then the pass answers `waiting`, logs the org and namespace of one such revision
+and leaves no cursor, and the next pass asks again. Such a process stamps no row after
+the margin past its newest beat, and a redaction's time is read on its process's clock,
+which may run ahead of the store's by the tolerance between two servers
+(`past_time.CLOCK_MARGIN_S`): a row written and stamped by then counts, whichever process
+stamped it. A row's version is its writer's clock at the write, so a row written later
+is not counted, whatever stamp it stores. A row stamped later is one of a process at or
+above the migration, which deletes the operands its redaction names before it stamps
 (`curation.purge_operands`), so a redaction made after that time holds no walk. The read
-counts a delivery until it is cleared, with or without an unconfirmed marker: ClickHouse
-has then acknowledged the stamped row, and the walk's pages read with sequential
-consistency, which sees every acknowledged insert on one server and on SharedMergeTree.
-On self-managed replicas a page reads what the replica that answers it holds. A walk
-dropped for a later beat asks again before it starts.
+counts a delivery until its memory row is cleared, with or without an unconfirmed
+marker: ClickHouse has then acknowledged the stamped row, and the walk's pages read with
+sequential consistency, which sees every acknowledged insert on one server and on
+SharedMergeTree. On self-managed replicas a page reads what the replica that answers it
+holds. A walk dropped for a later beat asks again before it starts.
 
 The walk reads the namespaces that hold operands in order, and in each, pages of
 `redaction.OPERAND_PAGE` keys that hold both a redacted version and an operand such a
@@ -216,13 +218,20 @@ async def _pass(cursor: Cursor | None) -> dict[str, Any]:
         # Before the beat is read: a beat between the two reads then counts as a later one.
         since = await _clock_ms()
         age_ms, live = await instances.read_below(get_client(), OPERAND_HASH_MIGRATION)
-        if live or age_ms / 1000 <= instances.older_build_margin_s():
+        margin_s = instances.older_build_margin_s()
+        if live or age_ms / 1000 <= margin_s:
             return {"waiting": _WAITING}
         # The walk reads the stamps ClickHouse holds: a row still owed that such a process
         # could have stamped holds it. It stamped none after its margin, on a clock up to
         # the tolerance ahead of the store's.
-        ago_s = age_ms / 1000 - instances.older_build_margin_s() - CLOCK_MARGIN_S
-        if pg.enabled() and await pg_memory.redacted_owed(ago_s):
+        if pg.enabled() and (
+            holder := await pg_memory.redacted_owed(age_ms / 1000 - margin_s - CLOCK_MARGIN_S)
+        ):
+            log.info(
+                "redacted operand sweep: the walk waits for a delivery of %s/%s to send its "
+                "redacted row",
+                *map(log_value, holder),
+            )
             return {"waiting": _OWED}
         cursor = _leave(Cursor(since))
     if cursor.passed:

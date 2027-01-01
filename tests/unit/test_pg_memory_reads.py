@@ -674,20 +674,23 @@ async def test_the_search_barrier_reads_the_namespaces_asked_for(fake: _PG) -> N
 async def test_the_redacted_versions_still_owed_are_one_read_of_every_orgs_deliveries(
     fake: _PG,
 ) -> None:
-    """Whether a version redacted at least so many seconds ago still owes ClickHouse its
-    row is one statement with the seconds as its only argument, over the deliveries of
-    every org: those still owed, and the parked ones but one parked with its payload
-    cleared, that owe the memory row, each joined to the journal row it points at. A
-    delivery counts when its row carries `redacted_at`, a time that long before Postgres's
-    now, with a reason that does not start with the marker of an `anonymize` expiry. The
-    answer is the statement's."""
-    fake.rows = [{"exists": True}]
-    assert await pg_memory.redacted_owed(90.5) is True
+    """Which revision, if any, still owes ClickHouse a memory row redacted at least so many
+    seconds ago is one statement with the seconds as its only argument, over the
+    deliveries of every org: those still owed, and the parked ones but one parked with its
+    payload cleared, that owe the memory row, each followed to the journal row it points
+    at by a probe. A delivery counts when its row carries `redacted_at`, a time that long
+    before Postgres's now, with a reason that does not start with the marker of an
+    `anonymize` expiry, is no folded profile version, and has a version drawn no later
+    than that time. The answer is the org and namespace of the statement's row, None with
+    no row."""
+    fake.rows = [{"org": "acme", "namespace": "n1"}]
+    assert await pg_memory.redacted_owed(90.5) == ("acme", "n1")
     sql, args = fake.only()
     assert args == (90.5,)
-    assert sql.startswith("SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries d ")
-    assert f"JOIN loom.memory_journal j ON {pg_memory._POINTED} " in sql
-    assert "d.org" not in sql.replace(pg_memory._POINTED, "")  # every org's
+    assert sql.startswith("SELECT d.org, d.namespace FROM loom.memory_deliveries d ")
+    assert f"d {pg_memory._journal_probe(pg_memory._POINTED)} WHERE " in sql
+    # Every org's: the statement names an org only to answer it and to follow its row.
+    assert "d.org" not in sql.removeprefix("SELECT d.org").replace(pg_memory._POINTED, "")
     cleared = f"d.last_error <> '{pg_memory.PAYLOAD_CLEARED}'"
     owed, parked = pg_memory._OWED_DELIVERY, pg_memory._PARKED_DELIVERY
     assert f"(({owed}) OR ({parked} AND {cleared}))" in sql
@@ -700,14 +703,20 @@ async def test_the_redacted_versions_still_owed_are_one_read_of_every_orgs_deliv
         f"AND ({row}'redacted_at' IS NULL "
         f"OR starts_with({row}'redaction_reason', '{ANONYMIZED_REASON}')) IS NOT TRUE "
     ) in sql
+    # A folded profile version names no operand; a row that stores no type is not one.
+    assert (
+        f"AND (agent = '-' AND {row}'memory_type' = 'profile' "
+        f"AND starts_with({row}'source_trace', 'profile.fold:')) IS NOT TRUE "
+    ) in sql
+    by = "now() - make_interval(secs => $1)"
     assert sql.endswith(
-        f"AND ({row}'redacted_at')::timestamp AT TIME ZONE 'UTC' "
-        "<= now() - make_interval(secs => $1))"
+        f"AND ({row}'redacted_at')::timestamp AT TIME ZONE 'UTC' <= {by} "
+        f"AND j.version <= (extract(epoch FROM {by}) * 1000000000)::bigint LIMIT 1"
     )
 
     fake.calls.clear()
-    fake.rows = [{"exists": False}]
-    assert await pg_memory.redacted_owed(90.5) is False
+    fake.rows = []
+    assert await pg_memory.redacted_owed(90.5) is None
     assert fake.only() == (sql, args)
 
 

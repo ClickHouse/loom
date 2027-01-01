@@ -266,16 +266,16 @@ def store(
 
 class _Authority:
     """The Postgres memory authority beside a `_Store`: whether a version redacted at
-    least as long ago as a pass asks with still owes ClickHouse its row, and the seconds
-    each pass asked with."""
+    least as long ago as a pass asks with still owes ClickHouse its row, answered as the
+    org and namespace of one, and the seconds each pass asked with."""
 
     def __init__(self) -> None:
         self.owed = False
         self.asked: list[float] = []
 
-    async def redacted_owed(self, ago_s: float) -> bool:
+    async def redacted_owed(self, ago_s: float) -> tuple[str, str] | None:
         self.asked.append(ago_s)
-        return self.owed
+        return ("acme", "held") if self.owed else None
 
 
 @pytest.fixture
@@ -524,15 +524,17 @@ async def test_a_beat_after_the_walk_began_starts_a_passed_walk_again(store: _St
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_under_postgres_the_walk_waits_while_a_redacted_version_owes_clickhouse_its_row(
-    store: _Store, authority: _Authority
+    store: _Store, authority: _Authority, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Under the Postgres memory authority no process below the migration can still
     write, and a version one could have redacted still owes ClickHouse its row. The pass
     answers `waiting`, with another text than the wait for such a process, reads no
     ClickHouse table, writes nothing and leaves no cursor: the table holds every operand.
-    Once no such version is owed, the next pass walks and the stamped key loses its
-    operand stored with no hash. Fails when the walk starts while such a version is
+    Its log names the org and namespace of the revision it waits for; the outcome names
+    neither. Once no such version is owed, the next pass walks and the stamped key loses
+    its operand stored with no hash. Fails when the walk starts while such a version is
     owed."""
+    caplog.set_level(logging.INFO, logger=redacted_operands.__name__)
     await _erased_key(store)
     everything = await store.operands()
     authority.owed = True
@@ -540,12 +542,46 @@ async def test_under_postgres_the_walk_waits_while_a_redacted_version_owes_click
     outcome = await store.run_pass()
 
     assert list(outcome) == ["waiting"] and outcome["waiting"] != redacted_operands._WAITING
+    assert "acme" not in outcome["waiting"] and "held" not in outcome["waiting"]
+    [logged] = [r.getMessage() for r in caplog.records if "waits for a delivery" in r.getMessage()]
+    assert "acme/held" in logged
     assert (store.cursor, store.written, store.read) == ("", [], [])
     assert await store.operands() == everything
 
     authority.owed = False
     assert (await store.run_pass())["passed"] == 1
     assert await store.operands() == _LEFT
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_under_postgres_a_walk_dropped_for_a_later_beat_asks_again_before_it_starts(
+    store: _Store, authority: _Authority
+) -> None:
+    """The walk passed under the Postgres memory authority; then a process below the
+    migration beats. The next pass drops the cursor, and the first pass past that beat's
+    margin asks the authority again, with the new beat's age, before it walks: while a
+    version is owed it waits and leaves no walk. Fails when a walk that starts again
+    starts unasked."""
+    margin_s = instances.older_build_margin_s()
+    margin_ms = int(margin_s * 1000)
+    await _erased_key(store)
+    assert (await store.run_pass())["passed"] == 1
+    first = list(authority.asked)
+    assert len(first) == 1
+
+    store.now_ms, store.below = 20_000_000, (5_000, False)
+    assert await store.run_pass() == {"restarted": 1}
+    assert authority.asked == first
+
+    store.now_ms, store.below = 20_000_000 + margin_ms, (5_000 + margin_ms + 1, False)
+    authority.owed = True
+    assert list(await store.run_pass()) == ["waiting"]
+    assert authority.asked == [*first, (5_000 + margin_ms + 1) / 1000 - margin_s - CLOCK_MARGIN_S]
+    assert Cursor.parse(store.cursor) is None
+
+    authority.owed = False
+    assert (await store.run_pass())["passed"] == 1
+    assert len(authority.asked) == 3
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
