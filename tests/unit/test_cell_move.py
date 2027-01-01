@@ -469,12 +469,14 @@ class _Killer:
 
     def __init__(self, servers: int, left: int = 0, refusal: str = "") -> None:
         self.servers, self.left, self.refusal, self.sent = servers, left, refusal, []
+        self.settings: list[Any] = []
 
     async def query_all(self, sql: str, params: Any) -> list[dict[str, Any]]:
         return [{"host_name": f"h{i}", "port": 9000, "shard_num": 1} for i in range(self.servers)]
 
     async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> int:
         self.sent.append(sql.split(" WHERE ")[0])
+        self.settings.append(settings)
         if self.refusal:
             raise RuntimeError(self.refusal)
         return 0
@@ -531,9 +533,13 @@ async def test_a_takeover_ends_a_replaced_runs_statements_on_every_server_of_the
         "KILL QUERY ON CLUSTER default",
         "SELECT count() AS n FROM clusterAllReplicas('default', system.processes)",
     ]
+    # No status rows before an error, which the client would take for a dropped connection
+    # and send the KILL again.
+    assert several.settings == [{"distributed_ddl_output_mode": "none"}]
     one = _Killer(servers=1)
     await cell_move.end_statements(one, "tag", "default")
     assert one.sent == ["KILL QUERY", "SELECT count() AS n FROM system.processes"]
+    assert one.settings == [None]
     with pytest.raises(RuntimeError, match="still run"):
         await cell_move.end_statements(_Killer(servers=1, left=1), "tag", "default")
 

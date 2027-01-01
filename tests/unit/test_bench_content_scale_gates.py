@@ -158,10 +158,21 @@ def passing_results() -> dict[str, Any]:
             ]
         },
         "filtered_rows": [
-            {"layout": layout, "share": share, "draws": [_draw(share)] * _draws(share)}
+            {
+                "layout": layout,
+                "share": share,
+                "draws": [_draw(share)] * _draws(share),
+                "granted": True,
+            }
             for layout in gates.GROUP_LAYOUTS
             for share in gates.FILTERED_SHARES
         ],
+        "directory_deal": {
+            "groups": 4096,
+            "documents_a_directory": 6.0,
+            "directories_a_group": 1.6,
+            "largest_directory_share": 0.8,
+        },
         "visibility": {
             "vector_p99_s": 300.0,
             "write_p99_ms": 400.0,
@@ -1328,6 +1339,85 @@ def test_filtered_rows_fail_a_cell_off_its_line(share, draws, check) -> None:
     assert failed == [f"proportional groups at f={share:g}: {check}"]
     assert "reprice the content search budgets" in found.then
     assert gates.NARROW_LAYOUT not in found.then
+
+
+@pytest.mark.parametrize(
+    ("factor", "verdict", "pessimistic"),
+    [(1.3, "fail", False), (0.7, "pass", True), (1.0, "pass", False)],
+)
+def test_filtered_rows_fail_a_mean_over_the_line_alone(factor, verdict, pessimistic) -> None:
+    # Rows feed upper limits: a mean well under the model's line passes and says the model
+    # is pessimistic there.
+    results = passing_results()
+    line = passing_model()["filtered_rows"]["0.3"]
+    [cell] = [r for r in results["filtered_rows"] if r["layout"] == "fixed" and r["share"] == 0.3]
+    cell["draws"] = [_draw(0.3, line * factor)] * 4
+
+    found = _line("filtered_rows", results)
+
+    check = {c.name: c for c in found.checks}["fixed groups at f=0.3: rows"]
+    assert check.verdict == verdict
+    assert ("pessimistic" in check.detail) is pessimistic
+    assert found.verdict == verdict
+
+
+@pytest.mark.parametrize("share", [0.3, gates.NARROWEST])
+def test_a_directory_cell_is_judged_as_the_others_and_its_miss_amends_the_design(share) -> None:
+    results = passing_results()
+    [cell] = [
+        r for r in results["filtered_rows"] if r["layout"] == "directory" and r["share"] == share
+    ]
+    cell["draws"] = [_draw(share, 2000.0)] * _draws(share)
+
+    found = _line("filtered_rows", results)
+
+    failed = [c.name for c in found.checks if c.verdict == "fail"]
+    assert failed == [f"directory groups at f={share:g}: rows"]
+    # Never a probe count chosen from the result, nor the narrow layout.
+    assert found.then == f"directory groups at f={share:g}: {gates.DIRECTORY_REMEDY}"
+    cell["draws"] = [_draw(share, None)] * _draws(share)
+    assert _line("filtered_rows", results).then == found.then
+    results["filtered_rows"].remove(cell)
+    checks = {c.name: c for c in _line("filtered_rows", results).checks}
+    assert checks[f"directory groups at f={share:g}"].detail == "not measured"
+
+
+@pytest.mark.parametrize(
+    ("layout", "then"),
+    [
+        ("directory", gates.DIRECTORY_REMEDY),
+        ("proportional", "load more documents, so whole groups can read f"),
+    ],
+)
+def test_a_cell_no_grant_reached_fails_on_the_grant_alone(layout, then) -> None:
+    results = passing_results()
+    [cell] = [r for r in results["filtered_rows"] if r["layout"] == layout and r["share"] == 0.01]
+    cell.update(draws=[], granted=False)
+
+    found = _line("filtered_rows", results)
+
+    assert [(c.name, c.detail) for c in found.checks if c.verdict == "fail"] == [
+        (f"{layout} groups at f=0.01: grant", "no grant of whole groups reads f")
+    ]
+    assert found.then == f"{layout} groups at f=0.01: {then}"
+
+
+def test_filtered_rows_record_how_far_the_directory_deal_followed_topic() -> None:
+    results = passing_results()
+
+    found = _line("filtered_rows", results)
+
+    deal = {c.name: c for c in found.checks}["directory deal"]
+    assert (deal.verdict, deal.detail) == (
+        "recorded",
+        "6.0 documents a directory, 1.6 directories a group, 80% of a group's documents in "
+        "its largest directory, over 4,096 groups",
+    )
+    assert found.verdict == "pass"
+    del results["directory_deal"]
+    found = _line("filtered_rows", results)
+    assert found.verdict == "fail"
+    assert {c.name: c for c in found.checks}["directory deal"].detail == "not measured"
 
 
 def test_filtered_rows_name_a_truth_past_the_ranking_apart_from_a_recall_never_reached() -> None:
