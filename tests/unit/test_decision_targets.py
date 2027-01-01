@@ -5,15 +5,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.core import request_work, rmt_carry
+from server.core import leases, request_work, rmt_carry
 from server.core.errors import AuthInsufficientError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.knowledge.app import source_claims
@@ -28,6 +28,8 @@ from server.observability.event_args import request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
 from server.transport.http import server_timing_header
+from tests.unit import source_claims_fake
+from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import acting_as, principal
 from tests.unit.source_claims_fake import FakeLeases
 
@@ -706,9 +708,17 @@ async def test_a_hint_stops_walking_once_it_has_named_three(store: Store) -> Non
     assert late == "n09" and late not in asked
 
 
+def _on_clock(monkeypatch: pytest.MonkeyPatch, clock: ManualClock, *modules: Any) -> None:
+    """The walk's deadline (`decision_targets`) and each of `modules` read `clock`, the
+    clock the test's loop runs on (`pg_clock`), which moves only while every task waits."""
+    for module in (dt, *modules):
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=clock.monotonic))
+
+
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("wait_s", [0.1, 1.2], ids=["shed", "slow"])
 async def test_a_hint_pass_under_a_source_claim_ends_inside_the_claims_block(
-    store: Store, monkeypatch: pytest.MonkeyPatch, wait_s: float
+    store: Store, monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock, wait_s: float
 ) -> None:
     """Five keys, each held by 100 namespaces: the first holds a live row the writer reads,
     the reads of the rest of the first batch fail at once, and those past it fail after
@@ -718,7 +728,9 @@ async def test_a_hint_pass_under_a_source_claim_ends_inside_the_claims_block(
     the reads under way: the pass ends inside the block, each of the four keys walked first
     names the holder it finished reading, and the fifth, whose walk would start past that
     point, names none: the time spent on the holders of the keys before it keeps it from
-    naming one."""
+    naming one. The claim, its block and the walk run on the loop's manual clock, so the
+    pass ends exactly at the walk's deadline, 1.5 s into the block."""
+    _on_clock(monkeypatch, pg_clock, leases, rmt_carry, source_claims_fake)
     claims = FakeLeases.install(monkeypatch)
     claims.real_ttl_s = 5.0  # a block of 2 s
     monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.0)
@@ -740,19 +752,22 @@ async def test_a_hint_pass_under_a_source_claim_ends_inside_the_claims_block(
         return True
 
     monkeypatch.setattr(records, "decision_rows_in_scope", shed)
-    began = time.monotonic()
+    began = pg_clock.t
     async with source_claims.holding_source("o", NS, "kb://doc.md"):
         found = await dt.namespace_hints("o", keys, home_ns=NS, may_read_ns=reads)
-    assert time.monotonic() - began < 2.0
+    assert pg_clock.t - began == pytest.approx(1.5)
     assert found == dict.fromkeys(keys[:4], (first,)) | {keys[4]: ()}
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_a_holder_cut_at_the_deadline_drops_none_its_batch_finished(
-    store: Store, monkeypatch: pytest.MonkeyPatch
+    store: Store, monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock
 ) -> None:
     """APART sorts before PEER in the walk's first batch, and its read runs past the walk's
     deadline, while PEER's finishes at once. The deadline cuts APART's read alone: the hint
-    names PEER, as it does with no record at APART."""
+    names PEER, as it does with no record at APART, and the pass ends at the deadline, on
+    the loop's manual clock."""
+    _on_clock(monkeypatch, pg_clock)
     monkeypatch.setattr(dt, "_HINT_WALK_S", 0.3)
     hidden, peer = "apart", "peer"
     store.rows = {peer: {D: [ScopedRow("-", "-", "human:ann", 1, True)]}}
@@ -767,13 +782,14 @@ async def test_a_holder_cut_at_the_deadline_drops_none_its_batch_finished(
         return True
 
     monkeypatch.setattr(records, "decision_rows_in_scope", slow)
-    got = {}
+    got, took = {}, {}
     for case, holders in {"alone": [peer], "beside": [hidden, peer]}.items():
         store.holders[D] = holders
-        began = time.monotonic()
+        began = pg_clock.t
         got[case] = await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads)
-    assert time.monotonic() - began < 2.0
+        took[case] = pg_clock.t - began
     assert got["beside"] == got["alone"] == {D: (peer,)}
+    assert took == {"alone": 0.0, "beside": pytest.approx(0.3)}
 
 
 @pytest.mark.parametrize("hidden_by", ["reach", "read scope"])

@@ -43,7 +43,6 @@ from server.auth.fail_closed import keeping_unverified, noting_unverified_privat
 from server.core import request_work, rmt_carry
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
-from server.core.diagnostics import public_diagnostics
 from server.core.error_summary import error_summary
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.logging_config import log_value
@@ -722,13 +721,11 @@ def _walk_deadline() -> float:
 def _log_unread(org: str, unread: list[tuple[str, str]]) -> None:
     """Log in one line how many holders a hint pass's walk left out for a failed check or
     read, naming up to `_UNREAD_NAMED` of them that no line named today (`LogOnce`, per
-    `org`, holder and error); only the named are kept, so a later pass names the next. It
-    logs only where diagnostics are public: under private work, or in a request a mirror
-    marked, `public_log` drops every other line of the request, so none is written and no
-    key kept. The line is written in an empty context, so no request id or trace context
-    rides it."""
-    if not public_diagnostics():
-        return
+    `org`, holder and error); only the named are kept, so a later pass names the next.
+    `LogOnce` names none where diagnostics are not public (under private work, or in a
+    request a mirror marked, where `public_log` drops every other line of the request), so
+    no line is written and no key kept there. The line is written in an empty context, so
+    no request id or trace context rides it."""
     day = utc_now().date()
     failed = sorted(set(unread))
     named: list[tuple[str, str]] = []
@@ -744,7 +741,7 @@ def _log_unread(org: str, unread: list[tuple[str, str]]) -> None:
         "namespace hints of org %s left out the holders whose check or read failed (%d), "
         "among them %s",
         log_value(org),
-        len(failed),
+        len({ns for ns, _ in unread}),
         ", ".join(f"{log_value(ns)} ({error})" for ns, error in named),
     )
 
