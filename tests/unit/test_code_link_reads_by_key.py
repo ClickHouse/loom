@@ -403,7 +403,7 @@ def _memory_ch(*rows: str) -> clickhouse_local.LocalCH:
 
 
 def _named(key: str, mid: str) -> code_links.StoredAt:
-    return ("n", "a", "-", "-", key, mid)
+    return code_links.StoredAt("n", "a", "-", "-", key, mid)
 
 
 async def test_a_linked_memory_is_read_by_its_identity_while_it_holds_the_linked_id() -> None:
@@ -437,10 +437,10 @@ async def test_the_heads_read_stays_inside_the_read_scope() -> None:
         _memory("k3", ID["c"], 1, user="u2", session="s1"),
     )
     ch = _memory_ch(*rows)
-    linked: list[code_links.StoredAt] = [
-        ("n", "a", "u1", "s1", "k1", ID["a"]),
-        ("n", "a", "u1", "s2", "k2", ID["b"]),
-        ("n", "a", "u2", "s1", "k3", ID["c"]),
+    linked = [
+        code_links.StoredAt("n", "a", "u1", "s1", "k1", ID["a"]),
+        code_links.StoredAt("n", "a", "u1", "s2", "k2", ID["b"]),
+        code_links.StoredAt("n", "a", "u2", "s1", "k3", ID["c"]),
     ]
     own_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     own_session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
