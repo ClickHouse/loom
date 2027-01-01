@@ -1426,12 +1426,16 @@ identity's than the row the reader holds, and no older text is served in its pla
 Each decision a caller may read goes to the run's record beside the reply's own rows
 (`request_work.note_served_aside`): the rows in its read scope that make the key readable
 and name its last writer, and the record whose text is served, each under the name it is
-stored in and with its label columns. An active record is judged by its writer's memory
-row at the key too, whatever that row's type (`record_writers.writer_hidden`), so the read
-of the active records takes that row's label columns in the same statement
-(`active_decision_records` with `writer_labels`) and the view notes that row beside the
-record: a `memory.set` can rewrite the row under another type, and the decision rows the
-view reads then do not hold it. Under the Postgres authority an active record's label
+stored in and with its label columns. The read of the active records also takes the label
+columns of each record's writer's memory row at the key, whatever that row's type, when
+the caller's label scope admits the row (`active_decision_records` with `writer_labels`),
+and the view notes that row beside the record: a `memory.set` can rewrite the row under
+another type, and the decision rows the view reads then do not hold it. On ClickHouse a
+scope that leaves rows out by a removal, by a summary it cannot read or by reading shadows
+alone (`LabelScope.narrows`) judges the record by that row too
+(`record_writers.writer_hidden`), so the row noted is the row judged; under any other scope
+the record is judged by its own label, and a writer's row the caller cannot read, such as
+one in a shadow set it does not read, is not noted. Under the Postgres authority an active record's label
 columns are those of its writer's memory row at the key, which the head is judged by
 (`pg_records.kind_heads`). So a `knowledge.get` whose Rests on list or decision marks name
 a decision of another namespace records that namespace, and a decision stored in a derived

@@ -230,12 +230,16 @@ ORDER BY memory_key, identity_agent, user_id, session_id, version DESC, toString
 LIMIT 1 BY memory_key, identity_agent, user_id, session_id"""
 
 # The same records (`/*records*/`), each with the label columns of its writer's memory row
-# at the key, which `/*writer_hidden*/` judges it by: the newest version, of any type and
-# deleted or not, under the record's own name, of the names the request reads
-# (`/*writer_names*/`). A decision row or not, the run's record takes that row of a record
-# a reader is served (`decision_targets.reader_view`). `writer_found` is 0 for a writer
-# with no row there, whose record is judged by its own label alone. The row's columns take
-# names of their own, so none is ambiguous beside the record's.
+# at the key: the newest version, of any type and deleted or not, under the record's own
+# name, when the request's label condition admits it (`/*writer_label*/`, after FINAL). A
+# decision row or not, the run's record takes that row of a record a reader is served
+# (`decision_targets.reader_view`). Under a scope that narrows, `/*writer_hidden*/` judges
+# the record by that same row and keeps it only while the condition admits the row, so
+# the row joined is the row judged; under one that does not, the record is judged by its
+# own label alone, and a writer's row the condition leaves out, such as one in a shadow
+# set the caller does not read, joins as no row and is never noted. `writer_found` is 0
+# for no row joined. The row's columns take names of their own, so none is ambiguous
+# beside the record's.
 _WRITER_LABELLED_DECISION_RECORDS = """
 SELECT r.*, w.found AS writer_found, w.w_set AS writer_label_set_id,
   w.w_removed AS writer_reach_removed
@@ -245,7 +249,7 @@ LEFT JOIN (
     session_id AS w_session, label_set_id AS w_set, reach_removed AS w_removed, 1 AS found
   FROM loom.memory FINAL
   WHERE org = {org:String}
-    AND /*writer_names*/
+    AND /*writer_label*/
     AND memory_key IN {keys:Array(String)}
 ) AS w
   ON w.w_ns = r.namespace AND w.w_key = r.memory_key AND w.w_agent = r.identity_agent
@@ -582,10 +586,11 @@ class DecisionRecord(NamedTuple):
     namespace: str = ""
     label_set_id: int | None = None
     reach_removed: tuple[str, ...] | None = None
-    # The label set and removals of its writer's memory row at the key, of any type, which
-    # a ClickHouse read judges it by beside its own (`writer_hidden`), from a read
-    # `writer_labels`; None when the writer holds no row there, under Postgres, where the
-    # record's own are that row's, and from any other read.
+    # The label set and removals of its writer's memory row at the key, of any type, from a
+    # read `writer_labels`, when the request's label condition admits that row: the row a
+    # ClickHouse read judges it by beside its own under a scope that narrows
+    # (`writer_hidden`). None when the writer holds no such row there, under Postgres,
+    # where the record's own are that row's, and from any other read.
     writer_label: tuple[int, tuple[str, ...]] | None = None
 
     @property
@@ -1161,10 +1166,12 @@ async def active_decision_records(
     (`request_work.withhold_store_parts_under`).
 
     A record is judged by its writer's memory row at the key too, on ClickHouse
-    (`writer_hidden`) as a Postgres head is (`pg_records._served`). With `writer_labels`,
-    a ClickHouse record also carries that row's label columns (`writer_label`), for a
-    caller that notes the row on the run's record beside the record; the join costs one
-    more read of the rows at the keys, which no other caller pays."""
+    (`writer_hidden`, under a scope that narrows) as a Postgres head is
+    (`pg_records._served`). With `writer_labels`, a ClickHouse record also carries that
+    row's label columns when the request's label condition admits the row
+    (`writer_label`), for a caller that notes the row on the run's record beside the
+    record; the join costs one more read of the rows at the keys, which no other caller
+    pays."""
     scope = await label_scope.scope(org, [namespace])
     if own_rows:
         scope = label_scope.without_shadows(scope)
@@ -1184,9 +1191,9 @@ async def active_decision_records(
             "/*rows_label*/", rows_label
         )
         if writer_labels:
-            names = label_scope.key_sql(scope, params, prefix="lj", table="loom.memory")
+            label = label_scope.namespaces_sql(scope, params, prefix="lj", table="loom.memory")
             sql = _WRITER_LABELLED_DECISION_RECORDS.replace("/*records*/", sql).replace(
-                "/*writer_names*/", names
+                "/*writer_label*/", label
             )
         sql = label_scope.fill(sql, scope, params, table="loom.memory_records")
         rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")

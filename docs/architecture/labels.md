@@ -6092,9 +6092,9 @@ row a shared read serves beside the reply's own rows, as the citation check's do
 rows (`request_work.note_served_aside`), adds its label and its namespace as a noted row
 does but is not a row the handler noted, so a reply that noted none still takes the
 fallback above. A decision a reader is served (`decision_targets.reader_view`) notes so
-the rows that make it readable, the record whose text it serves and the writer's row of
-any type that an active record was judged by, a decision of another namespace or of a
-derived shadow included
+the rows that make it readable, the record whose text it serves and an active record's
+writer's row of any type when the reader's label scope admits that row, a decision of
+another namespace or of a derived shadow included
 ([decision lineage](decision-lineage.md#a-decisions-version-and-digests)). A stored answer
 keeps the namespaces its handler noted as its own alone: its replay records such a row's
 namespace through the check that admitted the handler there, which the citation check's

@@ -36123,9 +36123,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       both names it may serve and note an older record's text in place of a hidden newest
       one, and the ordinal, digests and fingerprint `key_states` reads may follow either
       name: a link N-1 wrote at such a key may store a revision N reads as moved. N's view
-      of an active record also notes its writer's memory row at the key, of any type, which
-      N's read of the active records joins (`writer_labels`), so a run N recorded carries
-      the label of a writer's row rewritten under another type, which N-1 leaves off. While
+      of an active record also notes its writer's memory row at the key, of any type, when
+      the caller's label scope admits that row, which N's read of the active records joins
+      (`writer_labels`), so a run N recorded carries the label of a writer's row rewritten
+      under another type, which N-1 leaves off. While
       both serve, each answer and run record follow the build that served the request. A
       rollback needs no step. `tests/unit/test_decision_views_run_record.py` and
       `tests/unit/test_decision_records_writer_row_sql.py` check N's side; the

@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -32,11 +34,13 @@ from server.core import label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import decision_mark_reads
-from server.memory.app import decision_targets
+from server.memory.app import decision_targets, upstream
 from server.memory.app.decision_targets import KeyState, Ref
+from server.memory.domain.decision_digest import claims_digest, outcome_digest
 from server.memory.store import pg_records, records
+from server.memory.store.records import RecordHistory
 from server.operations.registry import OPERATIONS_BY_NAME
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 from tests.unit.test_run_reads_record import (
     _CH,
     FALLBACKS,
@@ -56,6 +60,8 @@ D = "decision:" + "a" * 16
 LATER = "decision:" + "b" * 16
 GET = OPERATIONS_BY_NAME["knowledge.get"]
 REMOVAL = "fin#3:default_label"
+# A removal no row or record carries unless a test gives it one.
+LEGAL = "legal#1:default_label"
 SCENARIO = "How releases roll out"
 RECORD = json.dumps({"scenario": SCENARIO, "outcome": "Blue-green", "category": "deploy"})
 OWN_ANN = ReadFilters(scope="own_user", user_id="ann", session_id=None)
@@ -105,12 +111,14 @@ def _record_row(
     rid: str = "",
     text: str = RECORD,
     removal: str = REMOVAL,
+    version: int = 1,
+    created_at: str = "2026-03-01 12:00:00",
 ) -> str:
     removals = [removal] if removed else []
     status, at = _status(deleted=deleted, superseded=superseded)
     return (
         f"('{ORG}', '{namespace}', 'decision', '{key}', '{rid or _rid(key)}', 'a', '{user}', "
-        f"'-', '{text}', '{status}', {at}, 1, '2026-03-01 12:00:00', {set_id}, {removals!r})"
+        f"'-', '{text}', '{status}', {at}, {version}, '{created_at}', {set_id}, {removals!r})"
     )
 
 
@@ -133,16 +141,30 @@ class _Reversed(LocalCH):
         return list(reversed(await super().query_all(sql, params, **kw)))
 
 
-def _local(rows: list[str], recs: list[str], *, reverse: bool = False) -> LocalCH:
+class _KeptReversed(KeptCH):
+    """A `KeptCH`, which answers a DateTime as the driver does, with each read's rows in
+    the reverse of clickhouse-local's order."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        return list(reversed(await super().query_all(sql, params, **kw)))
+
+
+def _setup(rows: list[str], recs: list[str]) -> list[str]:
     """The decision rows `rows` and the records `recs`, each the record's last version
-    and its history; with `reverse`, each read's rows in the reverse order."""
+    and its history."""
     setup = [ddl("memory"), ddl("memory_records"), ddl("memory_record_versions")]
     setup.append(MEMORY + ", ".join(rows))
     if recs:
         values = ", ".join(recs)
         setup.append(f"INSERT INTO loom.memory_records {RECORD_COLUMNS} VALUES {values}")
         setup.append(f"INSERT INTO loom.memory_record_versions {RECORD_COLUMNS} VALUES {values}")
-    return (_Reversed if reverse else LocalCH)(*setup)
+    return setup
+
+
+def _local(rows: list[str], recs: list[str], *, reverse: bool = False) -> LocalCH:
+    """`_setup` of `rows` and `recs`; with `reverse`, each read's rows in the reverse
+    order."""
+    return (_Reversed if reverse else LocalCH)(*_setup(rows, recs))
 
 
 @pytest.fixture
@@ -157,15 +179,20 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
 
 
 def _reading(
-    monkeypatch: pytest.MonkeyPatch, local: LocalCH, *, shadow: bool, unheld: bool = False
+    monkeypatch: pytest.MonkeyPatch,
+    local: LocalCH | KeptCH,
+    *,
+    shadow: bool,
+    unheld: tuple[str, ...] = (),
+    sets: tuple[int, ...] = (41, 42),
 ) -> None:
     """Every record and row read goes to `local`, under a label scope that reads PEER's
-    sets 41 and 42 in its shadow when `shadow` is set, and no label column otherwise; with
-    `unheld`, it leaves out every row and record that carries REMOVAL."""
-    shadows = {SHADOW: (41, 42)} if shadow else {}
+    `sets` in its shadow when `shadow` is set, and no label column otherwise, and leaves
+    out every row and record that carries a removal of `unheld`."""
+    shadows = {SHADOW: sets} if shadow else {}
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        left_out = {t: (REMOVAL,) for t in targets or ()} if unheld else {}
+        left_out = {t: unheld for t in targets or ()} if unheld else {}
         return LabelScope(targets=targets, shadows=shadows, unheld=left_out)
 
     monkeypatch.setattr(label_scope, "_loader", load)
@@ -257,7 +284,7 @@ async def test_an_active_record_its_writers_row_hides_is_neither_served_nor_note
         _memory(SHADOW, "bob", 2, "human:bob", set_id=41, removed=True),
     ]
     recs = [_record_row(SHADOW, "bob", set_id=42)]
-    _reading(monkeypatch, _local(rows, recs), shadow=True, unheld=True)
+    _reading(monkeypatch, _local(rows, recs), shadow=True, unheld=(REMOVAL,))
     page = await _get()
     view = page.views[(PEER, D)]
     assert _recorded(store) == [(PEER, 0), (NS, 0)]
@@ -272,25 +299,50 @@ async def test_a_record_whose_writer_row_is_no_decision_row_records_that_rows_la
     """PEER's decision is readable through ann's decision row in PEER. bob's active record
     is stored in the shadow under set 42, whose entry names `ops`; bob's row at the key
     was rewritten as a fact since (`memory.set` under another type), in the shadow under
-    set 41, whose entry names `hr`, with a removal of `fin`. The read of the active
+    set 41, whose entry names `hr`, with a removal of `fin`. The reader leaves out rows
+    that carry a removal of `legal`, so its scope narrows and the read of the active
     records judges bob's record by that row, whatever its type
-    (`record_writers.writer_hidden`), and the reader reads it, so the view serves bob's
-    record: the record takes that row's set and removal beside the record's and ann's
-    row, though the decision rows read do not hold it."""
+    (`record_writers.writer_hidden`). The row carries no such removal and the reader reads
+    its set, so the view serves bob's record: the record takes that row's set and removal
+    beside the record's and ann's row, though the decision rows read do not hold it."""
     SETS[SHADOW] = ((41, ("hr#0",)), (42, ("ops#0",)))
     rows = [
         _memory(PEER, "ann", 1, "human:ann"),
         _memory(SHADOW, "bob", 2, "human:bob", kind="fact", set_id=41, removed=True),
     ]
-    _reading(monkeypatch, _local(rows, [_record_row(SHADOW, "bob", set_id=42)]), shadow=True)
+    recs = [_record_row(SHADOW, "bob", set_id=42)]
+    _reading(monkeypatch, _local(rows, recs), shadow=True, unheld=(LEGAL,))
     page = await _get()
     assert page.decision((PEER, D), NS).scenario == SCENARIO
     assert _recorded(store) == [("fin", 3), ("hr", 0), ("ops", 0), (PEER, 0), (NS, 0)]
     assert FALLBACKS == []
 
 
+@needs_clickhouse
+@pytest.mark.parametrize("kind", ["decision", "fact"])
+async def test_a_writer_row_the_reader_cannot_read_is_not_recorded(
+    store: _CH, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The reader reads set 42 of PEER's shadow alone and leaves out no removal, so its
+    scope leaves out no row by its writer (`LabelScope.narrows`) and the read of the active
+    records judges bob's record by its own label: the view serves it. bob's row at the key
+    was rewritten into the shadow under set 41, whose entry names `hr`, which the reader
+    does not read. That row joins as no row, so the record takes the record's set and
+    ann's row and nothing of set 41, as a hidden row answers like a missing one."""
+    SETS[SHADOW] = ((41, ("hr#0",)), (42, ("ops#0",)))
+    rows = [
+        _memory(PEER, "ann", 1, "human:ann"),
+        _memory(SHADOW, "bob", 2, "human:bob", kind=kind, set_id=41),
+    ]
+    recs = [_record_row(SHADOW, "bob", set_id=42)]
+    _reading(monkeypatch, _local(rows, recs), shadow=True, sets=(42,))
+    page = await _get()
+    assert page.decision((PEER, D), NS).scenario == SCENARIO
+    assert _recorded(store) == [("ops", 0), (PEER, 0), (NS, 0)]
+    assert FALLBACKS == []
+
+
 OLDER = json.dumps({"scenario": "How releases rolled out before", "outcome": "Canary"})
-OLDER_REMOVAL = "legal#1:default_label"
 
 
 @needs_clickhouse
@@ -315,7 +367,7 @@ async def test_a_hidden_newest_record_in_the_shadow_brings_back_no_older_record(
         rid=_rid(LATER),
         text=OLDER,
         removed=True,
-        removal=OLDER_REMOVAL,
+        removal=LEGAL,
     )
     if hidden_by == "own_label":
         bob = _memory(SHADOW, "bob", 2, "human:bob", set_id=43)
@@ -324,12 +376,47 @@ async def test_a_hidden_newest_record_in_the_shadow_brings_back_no_older_record(
         bob = _memory(SHADOW, "bob", 2, "human:bob", set_id=41, removed=True)
         newest = _record_row(SHADOW, "bob", set_id=42)
     local = _local([_memory(PEER, "ann", 1, "human:ann"), bob], [older, newest], reverse=reverse)
-    _reading(monkeypatch, local, shadow=True, unheld=hidden_by == "writer_row")
+    _reading(
+        monkeypatch, local, shadow=True, unheld=(REMOVAL,) if hidden_by == "writer_row" else ()
+    )
     page = await _get()
     view = page.views[(PEER, D)]
     assert (view.readable, view.scenario, view.writer) == (True, "", "human:ann")
     assert _recorded(store) == [(PEER, 0), (NS, 0)]
     assert FALLBACKS == []
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("reverse", [False, True], ids=["as_read", "reversed"])
+async def test_a_key_with_records_under_both_names_has_one_state_in_either_row_order(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reverse: bool
+) -> None:
+    """D's decision left: ann's older record in PEER and bob's newer one in the shadow are
+    both superseded, and the reader reads both names. The key's history is one row, so
+    `key_states` counts both records in the ordinal, takes the digests of bob's newer
+    record, which no active record stands before, and computes one fingerprint, whichever
+    order the history's rows come in."""
+    older = _record_row(PEER, "ann", superseded=True, rid=_rid(LATER), text=OLDER)
+    newer = _record_row(
+        SHADOW, "bob", superseded=True, set_id=42, version=2, created_at="2026-03-02 12:00:00"
+    )
+    rows = [_memory(PEER, "ann", 1, "human:ann", superseded=True)]
+    kept = (_KeptReversed if reverse else KeptCH)(tmp_path, *_setup(rows, [older, newer]))
+    _reading(monkeypatch, kept, shadow=True)
+
+    async def no_versions(org: str, ns: str, keys: Any, *, scope: Any) -> upstream.KeysRead:
+        return upstream.KeysRead({k: [] for k in keys}, set(), {})
+
+    monkeypatch.setattr(upstream, "read_keys", no_versions)
+    state = (await decision_targets.key_states(ORG, PEER, [D]))[D]
+    rec = json.loads(RECORD)
+    assert (state.ordinal, state.claims, state.outcome) == (
+        2,
+        claims_digest(rec),
+        outcome_digest(rec),
+    )
+    newest = RecordHistory(2, RECORD, datetime(2026, 3, 2, 12), "bob", "-", 2, False)
+    assert state.fingerprint == decision_targets._fingerprint([], [], newest)
 
 
 @needs_clickhouse
