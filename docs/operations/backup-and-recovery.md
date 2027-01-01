@@ -141,6 +141,7 @@ the order given. For each group it:
 7. sends `BACKUP … ASYNC`, with no time limit of its own, and polls `system.backups` until it
    ends. One still in progress 12 hours after the point fails the run, so no later run
    reads its `running` row as stale while it goes on; the server goes on with the backup.
+   With `allow_concurrent_backups` off, every later run fails until that backup ends.
    To end one that hangs, and the run with it, read its `query_id` from `system.backups`
    and send `KILL QUERY WHERE query_id = '<query_id>'`, both on the replica that takes it.
    The settings profile of the user Loom connects as must allow `max_execution_time` 0, or
@@ -380,8 +381,8 @@ With `--apply` it:
    (`RESTORE … ASYNC`, with the vector codec settings the migration created the coded
    tables under, and no time limit: one that hangs is ended as a backup is, by its
    `query_id`, and the command fails), then records every `running` backup row the
-   governance group brought back as failed. Four differences come from the running deployment, not the migrations,
-   so each table they may touch first takes what it carried in the backup, from a copy of
+   governance group brought back as failed. Four differences come from the running
+   deployment, not the migrations, so each table they may touch first takes what it carried in the backup, from a copy of
    its definition alone there (`loom._restore_<id>_<table>`, dropped once read). A table
    the retention settings manage takes its copy's TTL, which no migration gives it. A
    table that held rows when a ClickHouse that sets the block-number columns only at
