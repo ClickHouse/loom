@@ -281,13 +281,12 @@ async def test_under_postgres_the_changes_and_a_read_by_key_both_leave_the_key_o
     """Under the Postgres authority a read by key checks the authority's heads, read under
     the whole condition (`pg_memory.key_heads_by_name`; the stub answers the heads the
     reader may read, and the kept version is the only head; no erasure is running, which
-    the authority's ledger would say): the shadow adds nothing, so
-    the key answers as one that never existed at both ends of the window. `memory.changes`
-    and its counts read the stored heads under the whole condition there too, so they list
-    no change of the key, and a page, the counts and a read by key agree. Fails when the
-    change statement takes the head from the history under the Postgres authority as on
-    ClickHouse: it then lists a write or a delete of a key every read by key answers as
-    never written."""
+    the authority's ledger would say): the shadow adds nothing, so the key answers as one
+    that never existed at both ends of the window. `memory.changes` and its counts read
+    the stored heads under the whole condition there too, so they list no change of the
+    key, and a page, the counts and a read by key agree. Fails when the change statement
+    takes the head from the history under the Postgres authority as on ClickHouse: it then
+    lists a write or a delete of a key every read by key answers as never written."""
     (since, until), _ = CHANGE_WINDOWS[window]
     monkeypatch.setattr("server.core.pg.enabled", lambda: True)
 

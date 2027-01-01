@@ -9867,9 +9867,9 @@ test fails any function under `server/` that calls `pair_of` without either.
   heads read under the whole condition, where such a kept head is hidden, so that name
   adds nothing to the key for such a reader. A document read at a past time, by time or
   by revision, and the ingestions a search at a past time judges its hits by, find a
-  document's newest ingestion without another person's kept revision. Both planes leave each such version or revision out, save one whose set the
-  scope's copy of the sets lacks where no subquery reads the sets
-  ([reading labelled rows](#reading-labelled-rows)).
+  document's newest ingestion without another person's kept revision. Both planes leave
+  each such version or revision out, save one whose set the scope's copy of the sets lacks
+  where no subquery reads the sets ([reading labelled rows](#reading-labelled-rows)).
   `namespace.worklist` lists each stored version that waits, so it can list both too, and
   every read beside its ranking keys an item by the name its row is stored in
   (`Listed.namespace`): its trust fields (`decision_trust.trust_by_row` reads one call,

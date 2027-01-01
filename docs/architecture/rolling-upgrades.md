@@ -38377,15 +38377,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       shared line as where the kept version was never written, and `memory.changes`,
       `namespace.history_coverage` and the gaps a list counts list and count it alike,
       where N-1 answers the key as one that never existed at every bound and lists and
-      counts nothing of it. N's upstream ladder leaves such a kept version out before it
-      judges an identity's list under the shadow, and its kind states leave it out alike,
-      where N-1 answers that list as missing: on ClickHouse an edge into the key is judged
-      over the shared line on N and without it on N-1. Under the Postgres authority both
-      builds read those heads under the whole condition, the reads by key and the ladder
-      the authority's and the changes and a list's gaps ClickHouse's stored heads, so those
-      answers are the same on both. While both builds serve, a request gets the answer of
-      the build that serves it; neither serves a row its reader may not read. Both builds
-      write the same rows, so a rollback needs no step.
+      counts nothing of it. N's upstream ladder leaves another person's kept version out
+      before it judges an identity's list under the shadow, under either authority, and
+      its kind states leave it out alike. Where that version lies below a readable one, N
+      lists the versions below it and N-1 cuts the list there. Where it is the list's
+      newest, N on ClickHouse lists the shared line and N-1 answers the list as missing;
+      under the Postgres authority the ladder checks the authority's head, which that
+      version is, so both builds answer the list as missing. Where the builds differ, an
+      edge into the key is judged over the shared line on N and without it on N-1. Under
+      the Postgres authority both builds read the heads of the reads by key (the
+      authority's) and of the changes and a list's gaps (ClickHouse's stored heads) under
+      the whole condition, so those answers are the same on both. While both builds serve,
+      a request gets the answer of the build that serves it; neither serves a row its
+      reader may not read. Both builds write the same rows, so a rollback needs no step.
       `tests/unit/test_past_time_kept_heads.py` checks N's side; the mixed-version gate
       does not check this rule.
 

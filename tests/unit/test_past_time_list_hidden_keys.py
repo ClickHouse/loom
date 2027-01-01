@@ -34,7 +34,8 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time, past_time_list
 from server.memory.app.search import past_time as past_search
 from server.memory.domain.past_time import list_served_statuses
-from server.memory.store import Identity, history, past_time_search
+from server.memory.store import Identity, history, past_time_search, pg_memory
+from server.memory.store.rows import key_in_namespace
 from server.settings import settings
 from tests.unit._past_time_labels import (
     HIDDEN,
@@ -1445,6 +1446,76 @@ async def test_a_key_left_out_for_a_hidden_version_counts_the_gap_of_a_head_belo
     assert _listed(runs[1][0]) == ["a", "z"]
     assert _behind(runs[1][0]) == [("retention_window", 1)]
     assert runs[0] == runs[1]
+
+
+async def test_under_postgres_a_key_left_out_for_a_hidden_version_counts_no_gap_of_a_kept_head(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority a read by key checks the authority's heads, read under
+    the whole condition (the stub reads the stored heads under it; the history holds every
+    committed revision and no refusal matches). A key whose version under the namespace
+    that decides at the time asked carries a removal the reader lacks, and whose shared
+    line in the shadow ends before that time in a delete with another person's kept
+    version stored over it, then has no head the reader may read, so a read by key drops
+    it, and the list counts no gap for it. The list reads the stored heads of the keys it
+    reads for a hidden version under the whole condition there too, and takes no head
+    from the history (`_heads_taken`). No answer tells the two apart: Postgres applies no
+    retention window, and a head taken from the history is never above the readable
+    version the statement compares it with, so it counts no gap either. Fails when that
+    statement takes heads from the history under the Postgres authority as on ClickHouse."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(_KEPT_READER, targets=targets)
+
+    async def stored_heads(
+        org: str, ids: Any, *, label: LabelScope, scope: Any
+    ) -> dict[tuple[str, Any], Any]:
+        params: dict[str, Any] = {"org": org}
+        sql = "SELECT * FROM loom.memory FINAL WHERE org = {org:String} AND /*label*/"
+        sql = label_scope.fill(sql, label, params, table="loom.memory")
+        rows = await ch_module.get_client().query_all(sql, params)
+        asked = set(ids)
+        return {
+            (str(r["namespace"]), key): r for r in rows if (key := key_in_namespace(r)) in asked
+        }
+
+    async def admitted(*_: Any) -> None:
+        return None
+
+    async def unrefused(*_: Any) -> set[Any]:
+        return set()
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_memory, "key_heads_by_name", stored_heads)
+    monkeypatch.setattr(past_time, "_admit", admitted)
+    monkeypatch.setattr(past_time, "_refused_postgres", unrefused)
+    taken: list[Any] = []
+    heads_taken = past_time.store._heads_taken
+
+    def from_history(*args: Any) -> str:
+        taken.append(args)
+        return heads_taken(*args)
+
+    monkeypatch.setattr(past_time.store, "_heads_taken", from_history)
+    target = (_values(NS, "m", SHARED), _values(NS, "m", SHARED, (REMOVAL,), at=_BETWEEN))
+    line = (
+        _values(SHADOW, "m", _LINE_SET),
+        _values(SHADOW, "m", _LINE_SET, at=_BETWEEN, deleted=True),
+    )
+    kept = _values(SHADOW, "m", THEIRS, at=_LATER)
+    versions, heads = (*target, *line, kept), (target[-1], kept)
+    read, _ = await _read_key(clickhouse, versions, heads, _ASKED)
+    assert (read[0], read[6]) == ("no_recorded_assertion", True)
+    pages, _ = await _list(
+        clickhouse,
+        _setup(*_READABLE, *versions, heads=(*_READABLE, *heads)),
+        world_time=False,
+        limit=10,
+    )
+    assert _listed(pages) == ["a", "z"]
+    assert _behind(pages) == []
+    assert taken == []
 
 
 async def _both_worlds(
