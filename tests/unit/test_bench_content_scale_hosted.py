@@ -1759,6 +1759,37 @@ async def test_each_service_is_read_and_must_be_the_runs_writer_or_search() -> N
     # A writer that also serves the searches is the run's one service.
     found = await hosted.service_refusal("org-1", ["svc-w"], writer, writer, transport)
     assert found is None
+    found = await hosted.service_refusal("org-1", ["svc-w", "svc-s"], writer, writer, transport)
+    assert found == (
+        "--service names each service the run uses, 1 here: the one service --writer and "
+        "--search share"
+    )
+
+
+@pytest.mark.usefixtures("cloud_key")
+async def test_a_service_read_with_no_endpoints_or_an_unreadable_body_is_refused() -> None:
+    bodies = {
+        "svc-bare": httpx.Response(200, json={"result": {"state": "running"}}),
+        "svc-html": httpx.Response(200, text="<html>maintenance</html>"),
+        "svc-other": httpx.Response(200, json={"error": "shape"}),
+    }
+    transport = httpx.MockTransport(lambda r: bodies[r.url.path.rsplit("/", 1)[-1]])
+    writer = "svc-w.us-east-1.aws.cloud:8443"
+
+    # No endpoints matches no host; a body with no service in it is a read that failed.
+    async def refusal(service: str) -> str:
+        return await hosted.service_refusal("org-1", [service], writer, writer, transport) or ""
+
+    assert await refusal("svc-bare") == (
+        f"service svc-bare is not --writer {writer}'s: --service names the insert service "
+        "first, then the search service"
+    )
+    assert (await refusal("svc-html")).startswith(
+        "the Cloud API did not read service svc-html: JSONDecodeError"
+    )
+    assert (await refusal("svc-other")).startswith(
+        "the Cloud API did not read service svc-other: KeyError"
+    )
 
 
 @pytest.mark.usefixtures("cloud_key")

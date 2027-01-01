@@ -1105,7 +1105,8 @@ def test_rung_ls_results_are_judged_before_h1_starts_and_never_before_h2(
     monkeypatch.setattr(gates.Need, "held", lambda self: True)
     monkeypatch.setattr(hosted, "refusal", lambda args: None)
     monkeypatch.setattr(hosted, "service_refusal", found)
-    ready = ["--writer", "w:1", "--search", "s:1", "--approve-spend"]
+    services = ["--service", "svc-w=1", "--service", "svc-s=1"]
+    ready = ["--writer", "w:1", "--search", "s:1", "--approve-spend", *services]
 
     assert "--rung-l" in cli._refused(_rung_l_args(tmp_path, None, *ready))
     assert cli._refused(_rung_l_args(tmp_path, _rung_l_as_run(), *ready)) is None

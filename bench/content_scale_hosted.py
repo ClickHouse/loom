@@ -3333,27 +3333,25 @@ def _cloud_api(org: str, transport: httpx.AsyncBaseTransport | None) -> httpx.As
 
 async def service_refusal(
     org: str,
-    services: Collection[str],
+    services: Sequence[str],
     writer: str,
     search: str,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> str | None:
-    """Why a hosted run may not start on `services`, in the order named: they are not the
-    services it writes to and searches, the insert service, `writer`'s, then the search
-    service, `search`'s (`host:port`), as the Cloud API reads them in `org`, or the API does
-    not find or answer for one. Each is read before the run spends, as its drop deletes the
-    ids named and takes one the API does not find for gone: a mistyped id would be taken for
-    gone and another service's deleted, while one the run used ran on with no drop or guard
-    to stop it. The delete order and `drop --service` take the first named for the insert
-    service."""
+    """Why a hosted run may not start on `services`: the first is not the service at
+    `writer`'s host (`host:port`) or the second not the one at `search`'s, matched by the
+    host's first DNS label, or the Cloud API does not find or answer for one in `org`. A
+    drop deletes exactly these ids, the insert service last, so a wrong id would delete
+    another service and leave the run's own running."""
     used = [("--writer", writer)]
     if _label(search) != _label(writer):
         used.append(("--search", search))
     if len(services) != len(used):
-        return (
-            f"--service names each service the run uses, {len(used)} here: the insert service "
-            "(--writer's) first, then the search service (--search's)"
-        )
+        if len(used) == 1:
+            named = "the one service --writer and --search share"
+        else:
+            named = "the insert service (--writer's) first, then the search service (--search's)"
+        return f"--service names each service the run uses, {len(used)} here: {named}"
     async with _cloud_api(org, transport) as http:
         for service, (flag, endpoint) in zip(services, used, strict=True):
             try:
@@ -3361,9 +3359,10 @@ async def service_refusal(
                 if r.status_code == httpx.codes.NOT_FOUND:
                     return f"the Cloud API finds no service {service} in {org}: --service"
                 r.raise_for_status()
-            except httpx.HTTPError as e:
+                endpoints = r.json()["result"].get("endpoints") or []
+                hosts = {_label(point["host"]) for point in endpoints}
+            except (httpx.HTTPError, KeyError, ValueError) as e:
                 return f"the Cloud API did not read service {service}: {type(e).__name__}: {e}"
-            hosts = {_label(point["host"]) for point in r.json()["result"]["endpoints"]}
             if _label(endpoint) not in hosts:
                 return (
                     f"service {service} is not {flag} {endpoint}'s: --service names the "
@@ -3375,8 +3374,7 @@ async def service_refusal(
 def _label(endpoint: str) -> str:
     """The first DNS label of `endpoint`'s host (`host:port` or a host), a Cloud service's
     own, which its public and private link hostnames share."""
-    host = endpoint.rpartition(":")[0] if ":" in endpoint else endpoint
-    return host.split(".", 1)[0].lower()
+    return endpoint.partition(":")[0].partition(".")[0].lower()
 
 
 async def drop_services(

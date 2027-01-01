@@ -781,7 +781,7 @@ def _refused(args: argparse.Namespace) -> str | None:
         # Last, as it reads each service from the Cloud API.
         if why is None:
             why = asyncio.run(
-                hosted.service_refusal(args.cloud_org, args.service, args.writer, args.search)
+                hosted.service_refusal(args.cloud_org, list(args.service), args.writer, args.search)
             )
     return why
 
