@@ -271,6 +271,62 @@ async def test_a_failed_link_of_a_fact_stored_apart_is_recorded_for_repair_by_it
     ]
 
 
+async def test_a_capture_whose_rows_are_not_yet_published_links_no_fact_stored_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority, a capture's labelled write answers that its rows are
+    committed and not yet published. Fails when the capture links the fact it stored apart
+    then: ClickHouse may still hold the fact's earlier version, under the same id and a
+    label admitting more readers, and the readers judge the link by ClickHouse's copy.
+    The capture records the repair with the version stored, which links the fact once
+    ClickHouse holds it, and still links the row it stored in the target by its id."""
+    from server.core.pg_lease import PublicationPending
+    from server.memory.app import evidence
+    from server.memory.app import projection_failures as pf
+    from server.memory.app.extract import evidence as ev
+    from server.memory.app.extract import handler
+
+    _stub_projections(monkeypatch)
+    linked: list[tuple[str, list[Any]]] = []
+    failures: list[dict[str, Any]] = []
+
+    async def link(**kw: Any) -> None:
+        linked.append((kw["namespace"], list(kw["memory_links"])))
+
+    async def record(_input: Any, **kw: Any) -> None:
+        failures.append(kw)
+
+    monkeypatch.setattr(
+        handler, "_link_written_memories_to_evidence", ev._link_written_memories_to_evidence
+    )
+    monkeypatch.setattr(evidence, "link_belief_sources", link)
+    monkeypatch.setattr(ev, "record_input_projection_failure", record)
+    msgs = [{"role": "user", "content": TEXT}]
+    request = MemorySetFromMessagesInput(
+        org="o", namespace="n", agent="a", user_id="u1", session_id="s1", messages=msgs
+    )
+    state = WorkflowState(
+        written=[
+            {"memory_key": "served", "memory_id": "m1", "version": 1},
+            {"memory_key": "labelled", "memory_id": "m3", "version": 3, "withheld": None},
+        ],
+        apart=frozenset({"labelled"}),
+        stored_labels={"m3": (7, ())},
+    )
+    state.unpublished = PublicationPending()
+    await project(request, msgs, state, ["e1"], handler._Turns(request))
+    assert linked == [("n", [("served", "m1")])]
+    assert [(f["projection"], f["namespace"], f["user_id"]) for f in failures] == [
+        (pf.BELIEF_SOURCES_APART, shadow_of("n"), "u1")
+    ]
+    assert failures[0]["memory_keys"] == ["labelled"]
+    assert failures[0]["payload"] == {
+        "evidence_ids": ["e1"],
+        "memory_ids": ["m3"],
+        "versions": {"m3": {"version": 3, "label_set_id": 7, "reach_removed": []}},
+    }
+
+
 async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -377,7 +377,12 @@ async def _set_record_from_messages(
     read, by_id = _links_to_make(written, own_keys, published=unpublished is None)
     try:
         belief_source_links = await _link_written_memories_to_evidence(
-            input, read, evidence_ids, known_links=by_id, apart_links=apart_links
+            input,
+            read,
+            evidence_ids,
+            known_links=by_id,
+            apart_links=apart_links,
+            unpublished=unpublished,
         )
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning("memory_belief_sources link failed (non-fatal): %s", e)
@@ -562,6 +567,7 @@ async def _project_extraction(
                         evidence_scope_by_memory_key=evidence_scope_by_memory_key,
                         known_links=[*by_id, *((k, mid) for k, mid, _ in state.adopted_links)],
                         apart_links=apart_links,
+                        unpublished=state.unpublished,
                     )
                     or 0
                 )

@@ -267,9 +267,14 @@ async def test_a_failure_of_rows_stored_apart_none_of_which_stands_is_given_up(
 
 
 # The key and session of each row the authority holds, by id: the capture's written row
-# and the row it adopted. A head read by id is not matched on its session, so the rows
-# stored apart, which `_gone` and the two-row case store in session `s1`, read the same.
+# and the row it adopted. The repair reads a head by id whatever its session, and reads
+# ClickHouse's head of that head's whole identity, so a case of rows stored apart puts the
+# adopted row's head in session `s1`, where `_gone` and the two-row case store it in
+# ClickHouse (`_RESTORED`).
 _HEADS = {MINE: ("k1", "s1"), ADOPTED: ("k2", "s0")}
+# The adopted row stored apart, restored in the authority at version 2 above the delete
+# ClickHouse shows at version 1, in the session ClickHouse holds it in.
+_RESTORED = {"session_id": "s1", "version": 2}
 
 
 def _authority(
@@ -277,13 +282,15 @@ def _authority(
     answer: str,
     shown: str = "",
     head: dict[str, Any] | None = None,
+    by_id: dict[str, dict[str, Any]] | None = None,
 ) -> list[tuple[str, ...]]:
     """The Postgres memory authority. It holds the row `shown` (one ClickHouse shows live)
     live, and every other row of `_HEADS` live under `live` and deleted under `gone`; under
     `fails` every read raises. Each live head it answers by id, of agent `a` and user `u1`,
     at version 1 under no label set (`_STORED`), takes the columns `head` gives over its
-    own. Returns each read the repair made, in order: (org, namespace, id) for each id of a
-    head read, then the identity key of each key read."""
+    own, then those `by_id` gives for its id. Returns each read the repair made, in order:
+    (org, namespace, id) for each id of a head read, then the identity key of each key
+    read."""
     from server.memory.store import pg_memory
 
     asked: list[tuple[str, ...]] = []
@@ -301,6 +308,7 @@ def _authority(
                 | {"memory_key": _HEADS[mid][0]}
                 | _STORED
                 | (head or {})
+                | (by_id or {}).get(mid, {})
             )
             for mid in ids
             if live(mid)
@@ -359,23 +367,21 @@ _ADOPTED_LINK = {"memory_key": "k2", "memory_id": ADOPTED, "evidence_id": TURN}
 @pytest.mark.parametrize(
     ("answer", "head", "published", "outcome"),
     [
-        ("live", {}, False, (False, False, "", "ValueError")),
-        ("live", {}, True, (True, False, "", "")),
-        ("live", {"version": 2}, True, (True, False, "", "")),
-        ("live", {"version": 2, "label_set_id": 5}, False, (False, True, "version_changed", "")),
+        ("live", _RESTORED, False, (False, False, "", "ValueError")),
+        ("live", _RESTORED, True, (True, False, "", "")),
+        ("live", _RESTORED | {"label_set_id": 5}, False, (False, True, "version_changed", "")),
         ("gone", {}, False, (False, True, "version_changed", "")),
         ("fails", {}, False, (False, False, "", "ConnectionError")),
     ],
     ids=[
-        "not_in_clickhouse",
-        "stored",
-        "revised_under_its_label",
-        "revised_under_another",
+        "restore_unpublished",
+        "restore_published",
+        "restored_under_another",
         "deleted",
         "read_fails",
     ],
 )
-async def test_a_row_stored_apart_is_linked_while_the_authoritys_head_stands_for_it(
+async def test_a_row_stored_apart_is_linked_once_clickhouse_holds_the_authoritys_head(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     answer: str,
@@ -383,24 +389,23 @@ async def test_a_row_stored_apart_is_linked_while_the_authoritys_head_stands_for
     published: bool,
     outcome: tuple[Any, ...],
 ) -> None:
-    """Under the Postgres memory authority, a failure's row stored apart that ClickHouse
-    shows deleted, as before a restore is published, or, `published`, whose head ClickHouse
-    then holds. Fails when the repair links the row before ClickHouse holds the
-    authority's head of its id, which the readers of the links judge them by; does not
-    link it once ClickHouse holds that head while it stands for the version its capture
-    stored (that version, or a later one under the same label set and removals); links it
-    once the head is revised under another label set or deleted, keeps the failure active
-    then, or is done while the row waits or when the read fails. The recheck after a link
-    is given the version stored."""
+    """Under the Postgres memory authority, a failure's row stored apart at version 1,
+    whose delete at that version ClickHouse shows, and whose restore the authority holds at
+    version 2 in the same session: not yet published, or, `published`, published, so
+    ClickHouse holds version 2. Fails when the repair links the row before ClickHouse holds
+    that head, which the readers of the links judge them by; does not link it once
+    ClickHouse holds it while it stands for the version its capture stored (a later version
+    under the same label set and removals); links it when the head is under another label
+    set or deleted, keeps the failure active then, or is done while the row waits or when
+    the read fails. The recheck after a link is given the version stored."""
     asked = _authority(monkeypatch, answer, head=head)
     rechecked = _rechecks(monkeypatch)
     ch, failure = _gone(tmp_path, "apart")
     if published:
-        version = head.get("version", 1)
         await ch.execute(
             "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-            f" memory_id, version) VALUES ('o', '{failure.namespace}', 'a', 'u1',"
-            f" '{_HEADS[ADOPTED][1]}', 'k2', '{ADOPTED}', {version})"
+            f" memory_id, version) VALUES ('o', '{failure.namespace}', 'a', 'u1', 's1', 'k2',"
+            f" '{ADOPTED}', 2)"
         )
     retried = await pf._retry(failure, ch=ch)
     assert (retried.resolved, retried.abandoned, retried.reason, retried.error) == outcome
@@ -597,21 +602,20 @@ async def test_a_failure_one_of_whose_rows_only_the_authority_holds_live_stays_a
     ("answer", "error", "linked"),
     [("live", "ValueError", ["k1"]), ("gone", "", ["k1"]), ("fails", "ConnectionError", [])],
 )
-async def test_rows_stored_apart_are_judged_by_the_authoritys_heads_whatever_clickhouse_shows(
+async def test_rows_stored_apart_are_linked_once_clickhouse_holds_the_authoritys_heads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, error: str, linked: list[str]
 ) -> None:
-    """Two rows a capture stored apart: `k1`, which ClickHouse shows live, and `k2`, which
-    it shows deleted, so it holds no head of `k2` the authority holds live. Fails when the
-    repair links a row the authority holds deleted or one whose head ClickHouse does not
-    hold, leaves unlinked one whose head there stands for the version stored and
-    ClickHouse holds, or is done while a row waits; or links anything, or is done, when
-    the authority read fails. Both rows are read from the authority by id, whatever
-    ClickHouse shows."""
+    """Two rows a capture stored apart at version 1: `k1`, which ClickHouse shows live, as
+    the authority holds it, and `k2`, whose delete at version 1 ClickHouse shows and whose
+    restore the authority holds at version 2 in the same session, not yet published. Fails
+    when the repair links a row the authority holds deleted or `k2` before ClickHouse holds
+    its restore, leaves `k1` unlinked, or is done while `k2` waits; or links anything, or
+    is done, when the authority read fails. Both rows are read from the authority by id."""
     shadow = shadow_of("n")
     ch = _rows(
         tmp_path, ("a", "s1", "k1", MINE, False), ("a", "s1", "k2", ADOPTED, True), ns=shadow
     )
-    asked = _authority(monkeypatch, answer, shown=MINE)
+    asked = _authority(monkeypatch, answer, shown=MINE, by_id={ADOPTED: _RESTORED})
     _rechecks(monkeypatch)
     retried = await pf._retry(_apart(["k1", "k2"], [MINE, ADOPTED]), ch=ch)
     assert (retried.resolved, retried.abandoned, retried.error) == (not error, False, error)

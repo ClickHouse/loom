@@ -13,6 +13,7 @@ from typing import Any, NamedTuple
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import parse_iso_dt
 from server.core.naming import shadow_of
+from server.core.pg_lease import PublicationPending
 from server.memory.app.chunk_projection import message_index_to_evidence_id
 from server.memory.app.projection_errors import (
     messages_source_resource_id,
@@ -172,6 +173,7 @@ async def _link_written_memories_to_evidence(
     evidence_scope_by_memory_key: dict[str, str] | None = None,
     known_links: Sequence[tuple[str, str]] = (),
     apart_links: Sequence[ApartLink] = (),
+    unpublished: PublicationPending | None = None,
 ) -> int:
     """Best-effort source links from written memories to evidence rows.
 
@@ -184,7 +186,8 @@ async def _link_written_memories_to_evidence(
     ``known_links`` are ``(memory_key, memory_id)`` pairs linked as they are: the
     memories this request adopted, which belong to another session, so the
     identity-scoped read below cannot find them. ``apart_links`` are the rows stored apart
-    for their label (`ApartLink`, `_link_apart`).
+    for their label (`ApartLink`, `_link_apart`), linked by the repair when the write
+    answered that its rows are committed and not yet published (``unpublished``).
     """
 
     if not (memory_keys or known_links or apart_links) or not evidence_ids:
@@ -196,7 +199,7 @@ async def _link_written_memories_to_evidence(
         "evidence_scope_by_memory_key": evidence_scope_by_memory_key,
     }
     # First: a failed link of a row stored apart is recorded here, and the call goes on.
-    linked = await _link_apart(ch, input, apart_links, evidence_ids, scoped)
+    linked = await _link_apart(ch, input, apart_links, evidence_ids, scoped, unpublished)
     links = await _written_links(ch, input, memory_keys) if memory_keys else []
     if pairs := [*links, *known_links]:
         linked += await _link_pairs(ch, input.org, input.namespace, pairs, evidence_ids, **scoped)
@@ -209,6 +212,7 @@ async def _link_apart(
     apart_links: Sequence[ApartLink],
     evidence_ids: list[str],
     scoped: dict[str, Any],
+    unpublished: PublicationPending | None = None,
 ) -> int:
     """The links of the rows stored apart for their label (`ApartLink`), keyed under the
     target's derived shadow (`labels.store_namespace`), as a user erasure, its census and
@@ -222,8 +226,12 @@ async def _link_apart(
     (`BELIEF_SOURCES_APART`) under that shadow and under each user the rows are stored
     under, naming their ids and what the write stored of each, the version and its label
     columns: a retry links those rows alone, not another user's row of the same key, and
-    only while each stands for that version; that user's erasure finds the record. The
-    retirement, the log line and the records run as private work (`labels.privately`)."""
+    only while each stands for that version; that user's erasure finds the record. A write
+    whose rows are committed and not yet published (`unpublished`) has none linked and that
+    repair recorded instead: ClickHouse may still hold an older version of a row, under the
+    same id and another label, and the readers judge its links by ClickHouse's copy, so the
+    repair links each row once ClickHouse holds its head. The retirement, the log line and
+    the records run as private work (`labels.privately`)."""
     from server.memory.app.evidence import unlink_moved
     from server.memory.app.labels import privately
 
@@ -235,6 +243,10 @@ async def _link_apart(
     for link in apart_links:
         if link.memory_id not in stored or link.version > stored[link.memory_id][1]:
             stored[link.memory_id] = (link.memory_key, link.version, link.label)
+    if unpublished is not None:
+        with privately(True):
+            await _record_apart(input, apart_links, stored, evidence_ids, unpublished)
+        return 0
     try:
         pairs = [(link.memory_key, link.memory_id) for link in apart_links]
         linked = await _link_pairs(ch, input.org, shadow, pairs, evidence_ids, **scoped)
@@ -247,26 +259,39 @@ async def _link_apart(
         with privately(True):
             log.warning("memory_belief_sources link of rows stored apart failed (non-fatal): %s", e)
             await _retire_own(ch, input.org, shadow, stored, evidence_ids)
-            by_user: dict[str, list[tuple[str, str]]] = {}
-            for link in apart_links:
-                row = (link.memory_key, link.memory_id)
-                if row not in by_user.setdefault(link.user_id, []):
-                    by_user[link.user_id].append(row)
-            for user_id, rows in by_user.items():
-                await record_input_projection_failure(
-                    input,
-                    projection=BELIEF_SOURCES_APART,
-                    error=e,
-                    memory_keys=[key for key, _ in rows],
-                    payload={
-                        "evidence_ids": evidence_ids,
-                        "memory_ids": [mid for _, mid in rows],
-                        "versions": {mid: _stored_entry(*stored[mid][1:]) for _, mid in rows},
-                    },
-                    namespace=shadow,
-                    user_id=user_id,
-                )
+            await _record_apart(input, apart_links, stored, evidence_ids, e)
         return 0
+
+
+async def _record_apart(
+    input: Any,
+    apart_links: Sequence[ApartLink],
+    stored: Mapping[str, tuple[str, int, LabelIds | None]],
+    evidence_ids: list[str],
+    error: BaseException,
+) -> None:
+    """The `BELIEF_SOURCES_APART` failures of the rows `apart_links` names, one for each
+    user they are stored under, in the target's derived shadow: their keys, ids and the
+    version stored of each (`stored`), which the repair links."""
+    by_user: dict[str, list[tuple[str, str]]] = {}
+    for link in apart_links:
+        row = (link.memory_key, link.memory_id)
+        if row not in by_user.setdefault(link.user_id, []):
+            by_user[link.user_id].append(row)
+    for user_id, rows in by_user.items():
+        await record_input_projection_failure(
+            input,
+            projection=BELIEF_SOURCES_APART,
+            error=error,
+            memory_keys=[key for key, _ in rows],
+            payload={
+                "evidence_ids": evidence_ids,
+                "memory_ids": [mid for _, mid in rows],
+                "versions": {mid: _stored_entry(*stored[mid][1:]) for _, mid in rows},
+            },
+            namespace=shadow_of(input.namespace),
+            user_id=user_id,
+        )
 
 
 async def _retire_own(

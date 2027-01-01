@@ -1225,7 +1225,9 @@ async def _retry_apart_links(
     keys: the failure stays open. Under the Postgres authority a standing row is linked
     only once ClickHouse holds its head (`_behind_clickhouse`), and the retry raises while
     one is not, once it linked the rest, as the belief-source retry waits for a row
-    ClickHouse does not show yet (`_unpublished`)."""
+    ClickHouse does not show yet (`_unpublished`): a row whose delivery is parked keeps the
+    failure open until an operator retries the delivery, a later write of its key is
+    published or the row is deleted."""
     import server.memory.store as memory_repo
     from server.memory.app.evidence import link_belief_sources, unlink_moved
     from server.memory.store import apart_turns
@@ -1280,8 +1282,8 @@ async def _behind_clickhouse(
     shadow, whose key's head in ClickHouse is behind the head's version or absent
     (`clickhouse_head_versions`, with the decision settings). `memory.evidence`, the deep
     pass and source passages judge a link by ClickHouse's copy (`named_memories`), and its
-    older version, under the same id, may admit readers the stored one does not. None
-    under the ClickHouse authority, where the heads are ClickHouse's own."""
+    older version, under the same id, may admit readers the stored one does not. An empty
+    set under the ClickHouse authority, where the heads are ClickHouse's own."""
     if not pg.enabled() or not heads:
         return set()
     import server.memory.store as memory_repo

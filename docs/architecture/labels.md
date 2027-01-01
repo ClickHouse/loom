@@ -6814,7 +6814,11 @@ its key is at the authority's version (`reads.clickhouse_head_versions`), and le
 failure open while one is behind, as the retry of a capture's own rows waits for a row
 ClickHouse does not show yet: `memory.evidence`, the deep pass and source passages judge
 the links by ClickHouse's copy, and its older version, under the same id, may admit readers
-the stored version does not.
+the stored version does not. A row whose delivery is parked keeps the failure open until an
+operator retries the delivery, a later write of its key is published or the row is deleted.
+The call itself links none of the rows it stored apart when its write answers that they are
+committed and not yet published (`PublicationPending`): it records that failure, with the
+version it stored of each, for the retry.
 
 Once its links are in, the call and the retry each read the row again the same way and
 retire their own links of a row whose head no longer stands for the version the call
