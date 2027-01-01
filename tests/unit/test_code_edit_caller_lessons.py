@@ -257,7 +257,11 @@ async def test_verified_caller_requires_matching_fingerprint(
     monkeypatch.setattr(
         code_plane_reads, "_definitions_at", AsyncMock(return_value={(path, symbol): definition})
     )
-    row = {**NOTE, "mid": "one", "memory_id": "one", "user_id": "-", "content_sha256": CONTENT_SHA}
+    # the stored row the link was made from
+    row = {**NOTE, "mid": "one", "memory_id": "one", "agent": "writer", "user_id": "-"} | {
+        "session_id": "-",
+        "content_sha256": CONTENT_SHA,
+    }
     monkeypatch.setattr(code_plane_reads.reads, "served_excerpts", AsyncMock(return_value=[row]))
     monkeypatch.setattr(settings, "code_result_lessons_tokens", 0)
 

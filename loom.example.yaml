@@ -139,8 +139,8 @@ settings:
   # modes, facts.traverse and identity decisions read that way, and under Postgres so do
   # the conversation reads after a tombstone of its turns landed. Under Postgres a
   # memory search reads no window: its gap read decides, and it reads sequentially only
-  # when an unconfirmed marker stands or it waited for a namespace past the overlay's
-  # cap. 0 turns the window off; the empty-pool retry stays. See
+  # when an unconfirmed marker stands or it waited for a write it did not overlay. 0
+  # turns the window off; the empty-pool retry stays. See
   # docs/architecture/clickhouse.md#read-your-writes. [restart]
   # ch_read_your_writes_window_s: 20.0
 
@@ -1574,8 +1574,9 @@ settings:
   # identity_members_in_per_minute: 60
 
   # Removal entries of one org a read loads to decide which labelled rows to hide. Past
-  # it every row that carries a removal is hidden from every reader (fails closed).
-  # [live]
+  # it every row that carries a removal is hidden from every reader (fails closed), and
+  # every document write and delete of the org is refused 503 until it holds fewer
+  # entries or this is raised past them. [live]
   # label_removals_max: 10000
 
   # Most rows one governance.declassify call may select; a larger selection is refused
@@ -3699,7 +3700,10 @@ settings:
   # erasure_compaction_interval_hours: 24
 
   # Seconds one erasure step waits for its mutation (submitted with mutations_sync=0,
-  # polled in system.mutations); past it the saga fails naming the mutation. [restart]
+  # polled in system.mutations until every replica lists it done); past it the saga
+  # fails naming the mutation. A wait inside a worker pass ends a minute before the
+  # worker pass's deadline at the latest, without counting the attempt, so in the
+  # erasure recovery worker a value over about 840 has no effect. [restart]
   # erasure_mutation_wait_s: 3600
 
   # Seconds erasure waits for this replica's buffered events before deleting them; a
@@ -4653,7 +4657,9 @@ settings:
   # which a pass rewrites a shard's masked rows out of its parts
   # (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose
   # PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to
-  # 720 hours. Read at each look. [live]
+  # 720 hours. The setting takes at most 336 hours, so two intervals and two days fit in
+  # the 30-day TTL of the masking runs' keys that the daily step reads once an interval:
+  # a shard whose step one pass missed loses none. Read at each look. [live]
   # content_compaction_interval_hours: 24
 
   # The PB of source whose plaintext parts the compaction pass rewrites in a day: an org
@@ -5176,6 +5182,11 @@ settings:
   # [live]
   # knowledge_content_lexical_df_share_cap: 0.1
 
+  # Reads of the query's adjacent-term pairs one shard's candidate statement holds,
+  # fewer when its words leave less room under the parse limits; 0 reads none
+  # (docs/architecture/content-shards.md#the-lexical-leg). [live]
+  # knowledge_content_lexical_pair_reads: 6
+
   # Key ranges of reads cut at a level one shard's candidate statement holds, whose
   # planning time grows with them: past them, cut reads of one term on the shard share a
   # range, read to their deepest cut-off, with the same candidates and more rows read; a
@@ -5305,8 +5316,8 @@ settings:
   # content_org_max_bytes: 0
 
   # Text bytes one org's content writers may write in a UTC hour: a write that adds text
-  # is refused with QUOTA_EXCEEDED once what the org wrote in the hour and the write's
-  # own bytes pass it. 0: no limit. [live]
+  # is refused with RATE_LIMITED, until the hour turns, once what the org wrote in the
+  # hour and the write's own bytes pass it. 0: no limit. [live]
   # content_org_max_written_bytes_per_hour: 0
 
   # Seconds between passes of the recount that corrects the term counts of each content
@@ -5339,10 +5350,12 @@ settings:
   # Statements a content restore runs at once across its namespaces, and term ranges a
   # split's or a cutover's recount reads at once. In a restore, a namespace's steps hold
   # one slot, and during its term_df recount each of its term ranges holds one instead.
-  # At most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. The
-  # restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones
-  # its recount takes about 5 hours and slows the shard's other writes
-  # (docs/architecture/content-shards.md#restore). [restart]
+  # At most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. A
+  # restore brings back at most LOOM_PG_POOL_MAX_SIZE namespaces at once, each holding
+  # one pooled Postgres connection at a time. The restore's times assume writer replicas
+  # of 2 × 32 vCPU for the run: on unscaled ones its recount takes about 5 hours and
+  # slows the shard's other writes (docs/architecture/content-shards.md#restore).
+  # [restart]
   # knowledge_content_recount_now_concurrency: 8
 
   # Seconds one recount pass may run. A step's statements get half of what is left after
@@ -7088,7 +7101,8 @@ settings:
   # Daily sweep: re-label live rows written `sensitivity = ''` by a path that skipped
   # the detector, as a new version per row; `high` rows' embeddings are tombstoned,
   # never ALTER UPDATE. Covers the trailing window; the backlog is `loom
-  # sensitivity-sweep --apply`. [restart]
+  # sensitivity-sweep --apply`. A pass also retires the embedding rows and chunks under
+  # live `high` rows, whatever the window; off turns that off too. [restart]
   # sensitivity_sweep_enabled: true
 
   # Seconds between sensitivity sweep passes. [restart]
@@ -7097,8 +7111,9 @@ settings:
   # Days back the sensitivity sweep re-labels rows created in. [restart]
   # sensitivity_sweep_window_days: 2
 
-  # Rows one sensitivity sweep pass re-labels, and the keys per page it reads (at least
-  # 1). [restart]
+  # Rows one sensitivity sweep pass re-labels, the keys per page it reads, and the keys
+  # of live `high` rows one pass retires embedding rows and chunks for; also the page
+  # size of that retire in `loom sensitivity-sweep --apply` (at least 1). [restart]
   # sensitivity_sweep_max_rows_per_pass: 500
 
   # Pages one sensitivity sweep pass reads at most, each of
@@ -9389,8 +9404,13 @@ settings:
   # pg_admission_gap_rows: 200
 
   # Revisions per namespace ClickHouse may not hold yet that a memory.search scores from
-  # Postgres beside its legs; a search of a namespace with more waits for the
-  # publication of those not parked. [restart]
+  # Postgres beside its legs, in a namespace its caller's label scope reads whole; a
+  # search of such a namespace with more waits for the publication of those not parked.
+  # Under a read scope narrowed to a user or a session only that user's or session's
+  # revisions count, and no more than 1000 of a kind: past 1000 owed deliveries, or
+  # markers on self-managed replicas, in the namespace, whoever's, the search waits
+  # until fewer are pending or answers 503 PROJECTION_BEHIND, and past 1000 parked
+  # deliveries it names writes_parked. [restart]
   # pg_search_overlay_rows: 64
 
   # Vectors of this process's recent writes kept to rule out a commit landing in another

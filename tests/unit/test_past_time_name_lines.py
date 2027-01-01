@@ -336,6 +336,7 @@ async def test_a_search_ranks_the_version_that_stands(
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
         ),
         V4 + 1,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=label,
         since_s=0,
@@ -375,6 +376,7 @@ async def test_a_search_ranks_no_version_of_a_name_whose_head_the_reader_may_not
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
         ),
         V3 + 1,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=READER,
         since_s=0,
@@ -580,6 +582,7 @@ async def test_a_search_leaves_out_a_key_as_a_read_by_key_reads_it_deleted_since
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
         ),
         at + 1,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=READER,
         since_s=0,
@@ -941,6 +944,7 @@ async def test_a_search_reads_a_retirement_overtaken_by_the_bound_as_a_read_by_k
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
         ),
         at + 1,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=HOLDER,
         since_s=0,
@@ -1050,6 +1054,7 @@ async def test_a_search_keeps_a_key_whose_pick_depends_on_unmerged_rows(
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=("episodic",)
         ),
         V3,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=HOLDER,
         since_s=0,
@@ -1071,7 +1076,7 @@ async def test_a_reader_of_no_shadow_sends_no_turns(served_by: Any) -> None:
         await _get(ch, label, served_by, V4)
         await _changed(ch, V1, V4)
         as_of = past_time_search.as_of_set(
-            search, V4, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
+            search, V4, world=None, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
         )
         statements = [*ch.sent, as_of.sql]
         assert [any("turns_every" in sql for sql in statements)] == [sent]
@@ -1388,3 +1393,51 @@ async def test_a_lower_version_named_is_fenced_over_its_own_page_under_a_hidden_
     low, high = read.answers[(KEY_ID, V1)], read.answers[(KEY_ID, V4)]
     assert low.dropped and not low.serves_value
     assert high.serves_value and high.row is not None and high.row.version == V4
+
+
+# `CONSOLIDATED_BELOW` with a version the reader of set 23 reads in the shadow below the
+# consolidated one, so a read at V4 returns the shadow's versions down to it.
+CONSOLIDATED_ABOVE_READABLE = (*CONSOLIDATED_BELOW, _row(SHADOW, V1 - 2, "R", label=LABELLED))
+
+
+async def test_a_hidden_version_below_a_names_page_drops_no_key_above_a_readable_one(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With three versions a name to a page and a user's erasure unfinished, a key's shadow
+    holds, in a set the reader may not read, three versions above V1 and a version a
+    consolidation wrote just below it, and below that a version the reader reads. A read
+    at V4 returns the consolidated version, and V4 is served, by key and named, as where
+    the reader's version is not there; V1 is dropped. Fails when the fence judges every
+    hidden version a read returns: the consolidated one, below the shadow's three newest
+    at V4, then drops V4."""
+    monkeypatch.setattr(store, "VERSIONS_PER_KEY", 3)
+    history = _store(CONSOLIDATED_ABOVE_READABLE, _ERASURE)
+    by_key = await _get_version(history, READER, served_by, V4)
+    assert by_key.serves_value and by_key.row is not None and by_key.row.version == V4
+    served_by(_store(CONSOLIDATED_ABOVE_READABLE, _ERASURE), READER)
+    named = [(KEY_ID, V1), (KEY_ID, V4)]
+    read = await past_time.read_versions(
+        ORG, NS, named, started_s=int(START.timestamp()), admitted=True
+    )
+    low, high = read.answers[(KEY_ID, V1)], read.answers[(KEY_ID, V4)]
+    assert low.dropped and not low.serves_value
+    assert high.serves_value and high.row is not None and high.row.version == V4
+
+
+async def test_a_readable_consolidated_version_below_a_names_page_drops_the_key(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With three versions a name to a page and a user's erasure unfinished, a key's shadow
+    holds three versions above V1 in a set the reader may not read, and below them a
+    version a consolidation wrote that the reader reads. A read at V4 returns it, and the
+    fence drops the key, as the heads of a list drop it for a consolidated version at any
+    depth. Fails when the fence judges only each name's three newest versions."""
+    monkeypatch.setattr(store, "VERSIONS_PER_KEY", 3)
+    history = (
+        SHARED,
+        _row(NS, V4, "D"),
+        _row(SHADOW, V1 - 1, "X", label=LABELLED, tags=("consolidated",)),
+        *(_row(SHADOW, V2 + i * HALF_HOUR, "Y", label=OTHER) for i in range(3)),
+    )
+    by_key = await _get_version(_store(history, _ERASURE), READER, served_by, V4)
+    assert by_key.dropped and not by_key.serves_value

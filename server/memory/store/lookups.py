@@ -10,7 +10,7 @@ from typing import Any
 from server.core import label_scope, pg
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.memory.domain import probation
-from server.memory.domain.search_sql import EMBEDDINGS, user_session_bounds
+from server.memory.domain.search_sql import EMBEDDINGS, run_bound, user_session_bounds
 from server.memory.domain.search_types import split_chunk_key
 from server.memory.domain.set_chunk_session import CAPTURE_SOURCE, set_chunk_session_id
 
@@ -72,10 +72,11 @@ async def find_by_identifier(
     limit: int = 6,
     query_embedding: list[float] | None = None,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
+    run_id: str | None,
     ch: _CHClient | None = None,
     case_insensitive: bool = False,
     order: str = "cosine",
@@ -134,7 +135,8 @@ async def find_by_identifier(
     # grounded answer on a shared namespace. Scope `private` is per-agent (agent
     # '*'/'-' = cross-agent read); shared rows carry the sentinel agent, so the scope
     # predicate alone is right there. The user, the session and the session set are the
-    # fact leg's terms (`user_session_bounds`). TTL drop mirrors the main leg too.
+    # fact leg's terms (`user_session_bounds`), and the run is its run term (`run_bound`).
+    # TTL drop mirrors the main leg too.
     ident_where = [
         "org = {org:String}",
         await label_scope.where(
@@ -150,6 +152,7 @@ async def find_by_identifier(
         ident_where.append("agent = {agent:String}")
         params["agent"] = agent
     ident_where.extend(user_session_bounds(user_id, session_id, session_ids, params, alias=""))
+    ident_where.extend(run_bound(run_id, params, alias=""))
     ident_where.append(f"({conds})")
     where_sql = " AND ".join(ident_where)
     qv = [float(x) for x in (query_embedding or []) if isinstance(x, (int, float))]
@@ -190,10 +193,11 @@ async def with_parent_classes(
     org: str,
     namespace: str,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
+    run_id: str | None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """`rows`, chunk rows that name their `parent_memory_key`, each with `parent_classes`:
@@ -210,10 +214,10 @@ async def with_parent_classes(
     chunk read's subquery would run its scan of the chunks' text a second time.
 
     The bounds are the finders': the agent under scope `private` with an agent named, the
-    user when one is named, and the session and the session set (`user_session_bounds`).
-    A row of the key outside them classes and holds no chunk, and a read that names none
-    of them reads the key's rows under any identity. The session and the session set are
-    required, so no caller reads every session by leaving them out.
+    user when one is named, the session and the session set (`user_session_bounds`) and
+    the run (`run_bound`). A row of the key outside them classes and holds no chunk, and a
+    read that names none of them reads the key's rows under any identity. Each of them
+    is required, so no caller reads every agent, user, session or run by leaving one out.
 
     Under the Postgres authority the read is of the heads (`pg_memory.parent_heads`), as
     the chunk leg's is: a long `memory.set` value's chunks reach ClickHouse once the write
@@ -235,7 +239,7 @@ async def with_parent_classes(
             user_id=user_id,
             session_id=session_id,
             session_ids=session_ids,
-            run_id=None,
+            run_id=run_id,
         )
         parents = {
             k: (list(h.classes), bool(h.unattested_external)) for k, h in read.key_heads.items()
@@ -249,6 +253,7 @@ async def with_parent_classes(
             reach.append("agent = {agent:String}")
             params["agent"] = bound_agent
         reach += user_session_bounds(user_id, session_id, session_ids, params, alias="")
+        reach += run_bound(run_id, params, alias="")
         found = await ch.query_all(
             f"""
             SELECT memory_key, groupUniqArray(source_class) AS parent_classes,
@@ -494,10 +499,11 @@ async def find_chunks_by_identifier(
     limit: int = 4,
     query_embedding: list[float] | None = None,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
+    run_id: str | None,
     ch: _CHClient | None = None,
     case_insensitive: bool = False,
     markers: list[str] | None = None,
@@ -515,8 +521,8 @@ async def find_chunks_by_identifier(
     the root cause, file:line and fix PR sit in the chunk the fact was cut
     from. Same exact-substring predicate, same identity eligibility as the
     chunk leg (org, namespace, agent under scope `private` with an agent named,
-    user when one is named — a chunk stamped '-' is then excluded — and the session
-    and the session set the read is bounded to; chunks carry no scope column),
+    user when one is named — a chunk stamped '-' is then excluded — and the session,
+    the session set and the run the read is bounded to; chunks carry no scope column),
     ordered by cosine relevance to the question when a vector is given, else
     longest first. Rows come back in the hit shape the injector reads: `memory_key`
     is the chunk key `chunk:{session}:{idx}`, `content_excerpt` the chunk text,
@@ -550,6 +556,7 @@ async def find_chunks_by_identifier(
         where.append("agent = {agent:String}")
         params["agent"] = agent
     where.extend(user_session_bounds(user_id, session_id, session_ids, params, alias=""))
+    where.extend(run_bound(run_id, params, alias=""))
     where.append(f"({conds})")
     marks = [str(m) for m in (markers or []) if str(m).strip()][:16]
     if marks:
@@ -602,10 +609,11 @@ async def find_chunks_by_session_date(
     limit: int = 4,
     query_embedding: list[float] | None = None,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
+    run_id: str | None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Verbatim chunks whose SESSION date (the session digest's valid_at, the
@@ -616,7 +624,8 @@ async def find_chunks_by_session_date(
     last weekend" -> the weekend); a question about what was MENTIONED on a
     day needs the transcript clock instead. Same identity eligibility as the
     chunk leg (agent under scope `private` with an agent named, user when one
-    is named, and the session and the session set the read is bounded to). Rows
+    is named, and the session, the session set and the run the read is bounded to), and
+    the digests that date the chunks are that agent's and that user's. Rows
     come back in the injector's hit shape: `memory_key` = `chunk:{session}:{idx}`,
     with the namespace the chunk is stored in, its `source_url`, its `source_class`
     and its `parent_memory_key`, as `find_chunks_by_identifier` gives them."""
@@ -631,14 +640,22 @@ async def find_chunks_by_session_date(
     }
     label = await label_scope.scope(org, [namespace])
     # The session digests hold no label column: they take the namespace names alone, and
-    # the chunks they date take the whole condition.
+    # the chunks they date take the whole condition. The digests take the read's agent and
+    # user too: one another agent or user wrote for a session of the same name dates no
+    # chunk. A session's own digest can be such a row, stored under the request's user
+    # while chunks kept for a person are stored under that person: a read bounded to the
+    # chunks' user then finds none of them by the session's date.
     names = label_scope.key_sql(label, params, table="loom.memory_chunks")
-    digests = f"org = {{org:String}} AND {names}"
+    digest_terms = ["org = {org:String}", names]
     chunk_terms = ["c.tombstoned_at IS NULL", "c.embedding_dim > 0"]
     if scope == "private" and agent not in ("*", "-"):
+        digest_terms.append("agent = {agent:String}")
         chunk_terms.append("c.agent = {agent:String}")
         params["agent"] = agent
+    digest_terms.extend(user_session_bounds(user_id, None, [], params, alias=""))
+    digests = " AND ".join(digest_terms)
     chunk_terms.extend(user_session_bounds(user_id, session_id, session_ids, params, alias="c"))
+    chunk_terms.extend(run_bound(run_id, params, alias="c"))
     where = [
         "c.org = {org:String}",
         label_scope.namespaces_sql(label, params, alias="c", table="loom.memory_chunks"),
@@ -715,10 +732,11 @@ async def find_by_key_facet(
     facets: list[str],
     limit: int = 60,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
+    run_id: str | None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Every active memory whose key ends in one of `facets` ("_age",
@@ -728,9 +746,9 @@ async def find_by_key_facet(
     attribute in the window, and top-k similarity returns the top k of it.
 
     Identity eligibility mirrors `find_by_identifier` and the main vector leg
-    (scope / agent / user_id / session_id / session_ids / TTL / status): these rows
-    reach synthesis, so a missing predicate would leak another agent's, user's or
-    session's facts on a shared namespace. Ordered by key so one entity's facts sit
+    (scope / agent / user_id / session_id / session_ids / run_id / TTL / status): these
+    rows reach synthesis, so a missing predicate would leak another agent's, user's,
+    session's or run's facts on a shared namespace. Ordered by key so one entity's facts sit
     together and a truncated list is deterministic.
     """
     ch = ch or _default_client()
@@ -769,6 +787,7 @@ async def find_by_key_facet(
         where.append("agent = {agent:String}")
         params["agent"] = agent
     where.extend(user_session_bounds(user_id, session_id, session_ids, params, alias=""))
+    where.extend(run_bound(run_id, params, alias=""))
     where.append(f"({conds})")
     return await ch.query_all(
         f"""
@@ -821,10 +840,11 @@ async def find_by_key_prefix(
     limit: int = 48,
     per_prefix: int = 6,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
+    run_id: str | None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Every active memory whose key starts with one of `prefixes` followed
@@ -869,6 +889,7 @@ async def find_by_key_prefix(
         where.append("agent = {agent:String}")
         params["agent"] = agent
     where.extend(user_session_bounds(user_id, session_id, session_ids, params, alias=""))
+    where.extend(run_bound(run_id, params, alias=""))
     where.append(f"({conds})")
     # Rows are shared out per prefix (LIMIT n BY): with twelve prefixes and one
     # cap ordered by key, the entities late in the alphabet would lose every
@@ -916,10 +937,11 @@ async def find_by_content_terms(
     limit: int = 12,
     per_term: int = 3,
     scope: str = "private",
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
+    run_id: str | None,
     cues: list[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -977,6 +999,7 @@ async def find_by_content_terms(
         where.append("agent = {agent:String}")
         params["agent"] = agent
     where.extend(user_session_bounds(user_id, session_id, session_ids, params, alias=""))
+    where.extend(run_bound(run_id, params, alias=""))
     where.append(f"({conds})")
     cue_list = [
         " ".join(str(c).split()).strip().lower() for c in (cues or []) if len(str(c).strip()) >= 3

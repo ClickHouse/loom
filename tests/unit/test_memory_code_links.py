@@ -120,11 +120,17 @@ def _ranges_rename_nothing_across_files(monkeypatch):
 
 
 def _full(link: dict[str, Any]) -> dict[str, Any]:
-    """A link row with every column: `link` over the table's defaults, at the namespace
-    `_row` stores its memory in unless `link` names another."""
+    """A link row with every column: `link` over the table's defaults, made from the row
+    `_row` stores its memory at (its namespace, writer and key) unless `link` names
+    another."""
     return (
         code_links.store.LINK_COLS
-        | {"fingerprint_version": fingerprint_version(), "namespace": "agent-a"}
+        | {
+            "fingerprint_version": fingerprint_version(),
+            "namespace": "agent-a",
+            "agent": "a",
+            "memory_key": link.get("memory_id", ""),
+        }
         | link
     )
 
@@ -2552,6 +2558,10 @@ async def test_stale_links_read_only_repositories_the_caller_may_read(monkeypatc
     assert await code_link_reads.stale_links("o", "ns", ["k"], limit=3) == [{"memory_key": "k"}]
     assert asked["states"] == ["changed", "unresolved", "missing"] and asked["keys"] == ["k"]
     assert asked["trunk"] == "" and asked["readable"] == ["code-a"] and asked["limit"] == 3
+    assert asked["counted"] is False
+    # a caller that reports the count asks the store to refuse a count it cannot carry
+    await code_link_reads.stale_links("o", "ns", ["k"], limit=3, counted=True)
+    assert asked["counted"] is True
     assert asked["tag_namespaces"] == [("repo:acme/a", "code-a"), ("repo:acme/s", "code-secret")]
     # the states asked for, under the same scope
     await code_link_reads.stale_links("o", "ns", limit=3, states=("moved",))
@@ -5699,6 +5709,7 @@ async def test_an_unlinkable_memory_is_never_linked_and_its_links_are_tombstoned
     held = _full(
         {
             "memory_id": "held",
+            "memory_key": memory("held")["memory_key"],
             "code_namespace": "code-r",
             "inputs_hash": code_link_reads.memory_inputs(memory("held"), "code-r"),
             "suggestion": "rewrite",

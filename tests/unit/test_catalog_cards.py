@@ -2298,10 +2298,64 @@ def test_a_card_carries_its_progress_only_when_fields_names_it(
     async def coverage(org: str, namespace: str, srcs: Any, details: Any, **_: Any) -> Any:
         read.append(namespace)
         progress = KnowledgeSourceProgress.model_validate({"engine": "worker", "documents_done": 9})
-        return {s.name: Coverage(progress) for s in srcs}
+        return {s.name: Coverage(progress, counts_shown=True) for s in srcs}
 
     monkeypatch.setattr("server.knowledge.app.source_passes.coverage", coverage)
     assert [c.progress for c in _ask().sources] == [None, None] and read == []
     card = _card(_ask(fields=["progress"]), "chat")
     assert card.progress is not None and read == [NS]
     assert (card.progress.engine, card.progress.documents_done) == (card.engine, 9)
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
+def test_an_assigned_source_s_card_counts_its_listing_only_where_labels_hide_no_document(
+    world: _World, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """Fails when a caller whose labels may hide a document of the namespace is answered
+    on the card of a source assigned with namespace access, whose copies carry their
+    uploads' labels, the listing's documents, which count every copy, as
+    knowledge.source.list withholds them; or a caller they hide none of is not."""
+    from server.core import instances, label_scope
+    from server.core.label_scope import LabelScope
+    from server.knowledge.domain import source_passes as passes
+
+    config = AssignedSourceConfig(
+        version=1,
+        reader="sitemap",
+        ref="docs-1",
+        generation=1,
+        profile_digest="ab" * 32,
+        selection="listed",
+        changed_since=False,
+        max_documents=100,
+        paused=False,
+    )
+    worker = encode_assigned_source(
+        org=ORG,
+        namespace=NS,
+        name="docs",
+        source_id="22222222-2222-4333-8444-555555555555",
+        worker_subject="sa:worker",
+        registrant="sa:control",
+        access=NAMESPACE_ACCESS,
+        config=config,
+        items=(AssignedItem(id="site"),),
+    )
+    world.sources[NS] = [SHARED, worker]
+    listing = passes.ListingProgress((NOW - timedelta(hours=1)).isoformat(), "", None, 40, 120)
+    world.states[(NS, "docs")] = {passes.LISTING: listing.stored()}
+    unheld = {NS: ("ops#1:everyone",)} if hidden else {}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld=unheld)
+
+    async def fleet_at(migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at)
+    progress = _card(_ask(fields=["progress"]), "docs").progress
+    assert progress is not None
+    assert (progress.scope, progress.documents_done) == (
+        ("admitted", None) if hidden else ("all", 40)
+    )

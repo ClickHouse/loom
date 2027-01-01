@@ -438,7 +438,7 @@ async def test_a_failed_plan_fails_a_count_and_admits_none_to_a_read_that_serves
         await decision_mirror.counted_copies(plan, COLLECTION, [ITEM_AT])
         await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
     if where == "plan":
-        assert await decision_mirror.admitted_keys(ORG, COLLECTION, MIRROR, [KEY]) == set()
+        assert await decision_mirror.admitted_items(ORG, COLLECTION, MIRROR, [KEY]) == {}
 
 
 # A source id as a mirrored copy's address and tags carry it, and an item of that source.

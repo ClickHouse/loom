@@ -127,6 +127,12 @@ class RequestWork:
     # slowly, or the read plan's skip reason (`building`, `filtered`, `failed`, ...).
     # Each reason once.
     vector_fallback: list[str] = field(default_factory=list)
+    # How many words, the query's and a glossary definition's names', a content search's
+    # lexical plan dropped to keep each shard's candidate statement within ClickHouse's
+    # limits, and the limit that bound first (`note_lexical_words_dropped`): `ast`, `text`,
+    # `fields` or `value`.
+    lexical_words_dropped: int = 0
+    lexical_words_limit: str = ""
     # Each hit a knowledge search render ranked, by its (namespace, source_uri,
     # chunk_idx): `namespace|source_uri#section_key` of the stored document and the
     # section whose open mark ranked it lower (the URI cut at _SECTION_URI_CHARS), None
@@ -1533,15 +1539,15 @@ async def withhold_store_parts_under(org: str, scope: label_scope.LabelScope) ->
     the key or in the namespace, a version of another label set in the shadow;
     `Server-Timing` and the ledger row would tell that row from no row: it holds them
     back (`withhold_store_parts`). Any other read, under the plain filter of its
-    targets, over a derived shadow's own name, which keeps every row there, or with a
-    write's own-writer clause, which reads every shadow, holds them back where the org
-    may hold a labelled row (`withhold_store_parts_in`). The plain filter names no
-    shadow, but a table sorts by namespace name, so once its parts merge, a granule at
-    the edge of a namespace's rows can hold rows of a derived shadow sorted beside it,
-    and a read at a key or a scan there reads them too, their values' bytes included,
-    whatever key it asks: no condition prunes inside a granule. The org check covers
-    every shadow, beside whichever namespace it sorts. An org that holds no labelled row
-    holds no shadow row, and its reads keep their figures."""
+    targets, over a derived shadow's own name with no caller, which keeps every row
+    there, or with a write's own-writer clause, which reads every shadow, holds them
+    back where the org may hold a labelled row (`withhold_store_parts_in`). The plain
+    filter names no shadow, but a table sorts by namespace name, so once its parts
+    merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow
+    sorted beside it, and a read at a key or a scan there reads them too, their values'
+    bytes included, whatever key it asks: no condition prunes inside a granule. The org
+    check covers every shadow, beside whichever namespace it sorts. An org that holds no
+    labelled row holds no shadow row, and its reads keep their figures."""
     if scope.reads_labels:
         withhold_store_parts()
     else:
@@ -1862,6 +1868,16 @@ def note_vector_fallback(reason: str) -> None:
         return
     if len(bag.vector_fallback) < _MAX_VECTOR_FALLBACKS:
         bag.vector_fallback.append(reason)
+
+
+def note_lexical_words_dropped(count: int, limit: str) -> None:
+    """Note that a content search's lexical plan dropped `count` of its words, those that
+    did not fit beside the rarer ones, at `limit`, none at 0; nothing outside a request. A
+    later plan of the request, a retry's or another search's, replaces it, one that drops
+    none too."""
+    bag = current()
+    if bag is not None:
+        bag.lexical_words_dropped, bag.lexical_words_limit = count, limit
 
 
 def note_schema_skipped(table: str) -> None:

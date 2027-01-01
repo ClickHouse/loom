@@ -1990,14 +1990,15 @@ judged at commit, on the head as it is then.
 ClickHouse retrieves and ranks; Postgres says what is current
 (`server/memory/app/search/pg_validation.py`).
 
-- **Overlay.** Before any leg, a `memory.search` reads the gap of each namespace it reads:
-  the revisions through the namespace's generation whose delivery still owes a searched
-  target, and on self-managed replicas those whose clear left an unconfirmed marker
-  ([confirmed publication](#confirmed-publication)), each with the journal row a lane would
-  send for it, its key's head and the vectors its writer staged (`pg_memory.gap`). An owed
-  delivery that owes only a search document whose vectors follow its write's answer is left
-  out, since the overlay has no vector to score it by (`pg_memory._VECTORS_FOLLOW`); a
-  parked one is read, so a search reports it (`writes_parked`). The gap statement reads the
+- **Overlay.** Before any leg, a `memory.search` reads the gap of each namespace it reads
+  whole (below): the revisions through the namespace's generation whose delivery still
+  owes a searched target, and on self-managed replicas those whose clear left an
+  unconfirmed marker ([confirmed publication](#confirmed-publication)), each with the
+  journal row a lane would send for it, its key's head and the vectors its writer staged
+  (`pg_memory.gap`). An owed delivery that owes only a search document whose vectors follow
+  its write's answer is left out, since the overlay has no vector to score it by
+  (`pg_memory._VECTORS_FOLLOW`); a parked one is read, so a search reports it
+  (`writes_parked`). The gap statement reads the
   deliveries, merging two legs by `seq`, the other owed deliveries through
   `memory_deliveries_owed` and the parked ones through `memory_deliveries_parked`: the two
   predicates are disjoint and each reads its partial index, so the read needs no index of
@@ -2061,8 +2062,72 @@ ClickHouse retrieves and ranks; Postgres says what is current
   revision of a taken-up namespace that is not yet published is not found, and a marker of
   one does not make the search read sequentially. A taken-up hit is judged by the validation
   rule below, and one that fails it is dropped with no refill and no count in
-  `stale_dropped`. Under ClickHouse alone the search sends no Postgres statement
-  (`tests/unit/test_search_overlay.py`).
+  `stale_dropped`. A namespace whose rows the caller's label scope may leave out (a lapsed
+  removal entry the caller does not hold, or removals that could not be read;
+  `LabelScope.leaves_out`) has no gap read: which of its deliveries the caller reads is told
+  by their journal rows, which the gap statement does not read, so its cap would count and
+  its wait wait for writes the caller may not read. The search loads the caller's scope
+  before any read (`pg_validation.caller_scope`, which notes nothing on the reply) and
+  decides by it alone. Such a namespace is waited for as a read made for a caller waits
+  ([waiting for publication](labels.md#waiting-for-publication)): for the revisions the
+  caller reads, on one deadline with the namespaces it overlays, and read sequentially when
+  it found one; a parked live head the caller reads is named, and on self-managed replicas
+  only the markers of those revisions are confirmed. That costs three things: every write
+  the caller reads there is waited for, whoever wrote it, rather than overlaid, so a slow
+  publication lane can answer 503 `PROJECTION_BEHIND`; a parked write the caller reads is
+  named but is not scored from its staged vectors; and a scope whose removals could not be
+  read, or number more than `LOOM_LABEL_REMOVALS_MAX` (`summary_unread`), may leave out rows
+  of every namespace, so no search of that org is overlaid. The wait over the revisions the
+  caller reads records its `loom.pg.search_wait_ms` sample once it ends, as a wait at the
+  barrier does. The legs also serve the rows of each derived shadow of the searched
+  namespaces that the caller's scope reads a label set of, where a labelled write
+  is stored. No gap read covers a shadow, whose deliveries can be other writers'
+  revisions the caller does not read: the search waits there for the caller's own
+  revisions alone, found by the writer each delivery and marker names, as the other
+  reads made for a caller wait for such a shadow (below), on the same deadline, and
+  reads sequentially when it found one. So a search right after the caller's labelled
+  write reads it, and a parked live head of the caller's there is named. That wait
+  costs what the wait for the revisions the caller reads costs: a slow publication
+  lane can answer 503 `PROJECTION_BEHIND` past `LOOM_PG_PROJECTION_WAIT_MS` right
+  after the caller's labelled write. It records no `loom.pg.search_wait_ms` sample.
+  A caller whose read scope is narrowed to its user or its session
+  (`own_user`, `own_session`;
+  [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace))
+  has its overlay narrowed the same way: the gap, its cap, the markers overlaid and the
+  parked heads named are those of the revisions whose journal rows carry the caller's user,
+  and under `own_session` its session, beside those whose journal row is not found and a
+  direct write's markers, which name no revision (`pg_memory.gap`'s `read`). The gap
+  statement is then a probe. For each namespace where it found a delivery or a marker, a
+  second statement reads the first `UNPUBLISHED_MAX` deliveries of each kind and the newest
+  `UNPUBLISHED_MAX` markers again, each with one probe of the journal row it points at (a
+  lateral subquery with `LIMIT 1`, which the planner cannot turn into a hash of every
+  partition), and keeps the caller's; the journal statement follows, and its rows outside
+  the read scope are dropped. A namespace past the cap, or holding more than
+  `UNPUBLISHED_MAX` deliveries of a kind, is waited for as a namespace the label scope may
+  leave out is (`admit_readable`'s `read`), and a parked live head is named only through
+  that wait. On self-managed replicas the search first confirms the markers of the
+  namespaces it does not overlay, on the same deadline, and those of a namespace holding
+  more than the second statement reads up to the newest the gap statement read, whoever's,
+  so a namespace holding more markers than that wait reads does not hold it. Those
+  statements pass over every delivery of the namespace, so they run as private work, and
+  the request withholds its store figures, as every request under a narrowed read scope
+  does. So below `UNPUBLISHED_MAX` (1,000) pending deliveries of each kind and markers in a
+  namespace, another user's or session's writes neither push it past the cap, nor make the
+  search wait, nor name `writes_parked`. Past that bound the wait reads the namespace again
+  until its owed deliveries, whoever's, drop below the bound, and answers 503
+  `PROJECTION_BEHIND` past its deadline; on SharedMergeTree, where a search confirms no
+  marker, more than 1,000 markers, whoever's, hold that wait the same way until the lanes'
+  sweep confirms them, where a wait at the barrier counts no marker there. More than 1,000
+  parked deliveries, whoever's, name `writes_parked`
+  ([waiting for publication](labels.md#waiting-for-publication)). Another user's revision
+  whose journal row is not found, such as one whose marker outlived the journal's horizon,
+  counts as the caller's, and so does a direct write's marker, which names no revision:
+  either makes the search read sequentially and, on self-managed replicas, confirm the
+  namespace's markers, as more than 1,000 markers do. A confirm up to the newest marker the
+  overlay does not stand for also waits for the older markers of that namespace, whoever's.
+  The second statement plans every partition of the journal, a cost only a namespace with a
+  pending write pays (`tests/unit/test_search_overlay_read_scope.py`). Under ClickHouse
+  alone the search sends no Postgres statement (`tests/unit/test_search_overlay.py`).
 - **Barrier.** The other reads of a namespace's rows, `memory.search_trace` among them,
   capture, for each namespace they read, the namespace's current generation, and retrieve
   once every revision through it is published. Usually none is pending, since the lanes send
@@ -2148,14 +2213,34 @@ ClickHouse retrieves and ranks; Postgres says what is current
   makes for each of its hits: a hit whose head holds another hash, or whose head that read
   does not return, is dropped and counted in `stale_dropped`. A change of tags, confidence
   or expiry keeps the document; a hit on other content, on a deleted or expired memory, or
-  whose identity the leg did not read is dropped. A hit showing a chunk's passage (a chunk
-  made into its row's hit, judged by that row under any type, or a row lifting a chunk's
-  excerpt) is served only when a live head of the chunk's writer and the parent key, under
-  any session, still cuts its value into that chunk, as this build cuts it (a change of the
-  chunker or of `LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS` drops a passage until its key is written
-  again); one whose row the leg did not name is judged by its passage alone. Both checks
-  read the heads one asked key at a time by index (`pg_memory.live_versions`,
-  `pg_memory.chunk_heads`), so their cost follows the page, not the org's number of heads.
+  whose identity the leg did not read is dropped. A hit whose key's head the caller's label
+  scope leaves out, whatever that head holds and whether or not it is published, answers
+  as one of a key with no head, as `memory.get` answers that key
+  (`pg_validation.Verdict.HIDDEN`): it is dropped, so the older document ClickHouse still
+  holds does not stand in for it, and it is counted nowhere. A key is one row
+  across a target and its derived shadow, and a labelled write stored under one name
+  deletes the key's version under the other (`labels.supersede_other_name`, traced
+  `labels.SUPERSEDED_TRACE`); until that deletion is published ClickHouse still serves
+  the version's document to the legs the overlay does not reach. So a hit whose head
+  under its own name is such a move's deletion answers the same way when the key's
+  head under the other name is one the scope leaves out that is live, or newer than
+  that deletion, whatever it holds. A deletion no move made decides as any deletion
+  the caller reads, whatever the other name holds, and so does a deletion newer than a
+  deleted head under the other name. A hit showing a chunk's
+  passage (a chunk made into its row's hit, judged by that row under any type, or a row
+  lifting a chunk's excerpt) is served only when a live head of the chunk's writer and the
+  parent key, under any session, still cuts its value into that chunk, as this build cuts it
+  (a change of the chunker or of `LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS` drops a passage until
+  its key is written again). One whose row the hit names is judged by that row's head too,
+  so a head the scope leaves out under another session changes nothing. One whose row the
+  leg did not name is judged by its passage alone: when no head the scope admits cuts it and
+  the writer holds a head under some session the scope leaves out, whatever that
+  head holds, or a move's deletion there whose key's head of that session under the
+  other name is one the scope leaves out that is live or newer, it answers as one
+  of a key with no head. Both checks read the heads one asked key at a time by index
+  (`pg_memory.live_versions`, `pg_memory.chunk_heads`), each with one more probe, of
+  the key's head under its other name, only under a move's deletion the scope admits, so
+  their cost follows the page, not the org's number of heads.
   The recent-first and anchor-first tier rows are checked the same way and are not
   refilled; a tier does not count again a version the page's check dropped, and counts the
   rows it read, before its window. Promoted rows (`loom.shared`), standalone chunk hits
@@ -2186,43 +2271,59 @@ ClickHouse retrieves and ranks; Postgres says what is current
   digest takes the newest dates over the live heads of its parent's key inside the read's
   agent, user, session and run bounds
   ([`memory.search`](memory-architecture.md#memorysearch)). `include_usage` reads the served
-  keys' live heads by namespace and key, inside the reader's user, session and set of
-  sessions, the evidence count the greater of the head's and its
+  keys' live heads by namespace and key, inside the read's agent, user, session, set of
+  sessions and run, the evidence count the greater of the head's and its
   `loom.memory_usage_counters` row's. A set chunk is matched against its row's head; a head
   read for set chunks that fails beside the chunk leg's stage 2 is made again after the
   legs. Any other failed head read leaves out the chunk rows, the counters or the set chunks
   it was for, noted in `degraded`, as a failed ClickHouse read does.
 - **Refill.** The check reads up to one page of replacements from the ranked remainder.
-  `stale_dropped` counts the dropped hits. An ordinary replacement does not repeat the
-  assembler's per-key, session and token limits. If a match by name goes stale, the
-  replacements skip repeated excerpts, count the rows already kept toward the speaker
+  `stale_dropped` counts the dropped hits, but not those whose key's head the caller's
+  scope leaves out: their places are filled as a stale hit's are, and whether the check
+  reads the rest of the remainder, what it counts in `stale_dropped` and which names it
+  reports rejected or replacing are decided as if those hits were served. Where only their
+  places send a page on, or leave it shorter than it is if they were served, the check
+  reads the rest as private work: no count or `Server-Timing` part counts it; only the
+  search's time grows by it. Its label scopes start from copies of the gate checks and
+  item loads the request judged, taken for that read alone, within the request's bound,
+  and what they note stays in that read: no row served, no check a repeat must pass, no
+  platform grant, no read of a mirror, no degradation, no namespace the audience cut,
+  nothing on the search's count of what the audience withheld, nothing on the per-item
+  entry and no read of the collection limits that a later read of the request awaits in
+  place of its own statement. One outcome reaches the request: a check that read could not
+  verify leaves its rows out, so they fill no place and the page can come out shorter, and
+  it marks the answer the server's, as a links read or an audit page does. A hit that read
+  drops is not served and stays in the remainder, uncounted ([waiting for
+  publication](labels.md#waiting-for-publication)). An ordinary replacement does not
+  repeat the assembler's per-key, session and token limits. If a match by name goes stale,
+  the replacements skip repeated excerpts, count the rows already kept toward the speaker
   quota and the session and summary limits, and respect the chunk share. If too few
-  current hits remain, or the speaker quota or chunk share calls for the full pool,
-  the check reads the rest of the ranked candidates in one more batch. A replaced row
+  current hits remain, or the speaker quota or chunk share calls for the full pool, the
+  check reads the rest of the ranked candidates in one more batch. A replaced row
   (`include_superseded`) whose text its key still holds, in a row the check left, fills no
   place on this page and stays for a later one, so the check reads one more row of the
-  remainder for each replaced row in it. A parked page is checked the same way and reads on
-  past its stale rows, up to four for each hit still missing; the rest is the next page's.
-  Its total stays the parked list's. `memory.for_file` and `memory.stack` (its pinned and
-  recent sections) drop a row the authority no longer serves at the revision ClickHouse
-  returned, with no refill, and count such rows in their `stale_dropped`.
+  remainder for each replaced row in it. A parked page is checked the same way and reads
+  on past its stale rows, up to four for each hit still missing; the rest is the next
+  page's. Its total stays the parked list's. `memory.for_file` and `memory.stack` (its
+  pinned and recent sections) drop a row the authority no longer serves at the revision
+  ClickHouse returned, with no refill, and count such rows in their `stale_dropped`.
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_by_key`: the live head with the newest `updated_at`, the later commit on
-  a tie. A served row is picked inside the reader's scope, and the recall, cited-used and
-  contradicted credits namespace-wide; for a request with a caller, each pick takes only
-  the heads its label condition admits. The usage fold's acted credit is picked
-  namespace-wide with no label condition. A pick reads every head of the key, so its cost
-  grows with the key's copies. A failed pick raises as any Postgres
-  read does, and the request's credit is not written. The pick can name a head whose
-  delivery is still owed. The usage fold raises the counters in
-  `loom.memory_usage_counters` at once, since they need only the live head the pick named.
-  Its ClickHouse writes, the counters in `loom.memory` and the boost in
-  `loom.memory_folds`, need the row in `loom.memory`, so a fold pass that runs
-  before the delivery skips them. Each pass starts from the earliest total whose recall,
-  evidence or last recall is ahead of its ClickHouse row, so a skipped recall or evidence
-  credit lands there on the first pass after the delivery. A skipped `used`, `used_cited`
-  or `harm` credit, which moves only the boost, lands the next time the row's totals move.
+  a tie. A served row is picked inside the reader's scope, and a recall, cited-used or
+  contradicted credit inside it and the agent, user, session, set of sessions and run its
+  search or ask was bounded to; for a request with a caller, each pick takes only the heads
+  its label condition admits. The usage fold's acted credit is picked namespace-wide with
+  no label condition. A pick reads every head of the key, so its cost grows with the key's
+  copies. A failed pick raises as any Postgres read does, and the request's credit is not
+  written. The pick can name a head whose delivery is still owed. The usage fold raises the
+  counters in `loom.memory_usage_counters` at once, since they need only the live head the
+  pick named. Its ClickHouse writes, the counters in `loom.memory` and the boost in
+  `loom.memory_folds`, need the row in `loom.memory`, so a fold pass that runs before the
+  delivery skips them. Each pass starts from the earliest total whose recall, evidence or
+  last recall is ahead of its ClickHouse row, so a skipped recall or evidence credit lands
+  there on the first pass after the delivery. A skipped `used`, `used_cited` or `harm`
+  credit, which moves only the boost, lands the next time the row's totals move.
 - **Code state.** The code state of the hits a search annotates, a session start lists and
   `memory.ask` grounds is judged on the authority's heads: the ids of the memories served at
   the hits' identities (`pg_memory.served_ids_at`), under the request's label scope, and the
@@ -2231,7 +2332,44 @@ ClickHouse retrieves and ranks; Postgres says what is current
   (`code_links.live_links`), so a hit shows its link state once the link worker has written
   its links, whether or not its row's delivery has landed, and none once the authority holds
   its delete. A failed read of either store is noted in `degraded` and leaves the hits no
-  link state but `unlinked`, for one whose text names a file.
+  link state but `unlinked`, for one whose text names a file. The heads by which the other
+  reads judge a code link, an out-of-date mark or a path hint are the authority's as well,
+  under the label scope of the targets of the names the heads are stored under, each at the
+  identity its row is stored at: the original and a copy restored into its namespace under
+  another agent, which keeps the memory's id, are each judged by their own head. Beside a
+  code answer's lessons, for `memory.for_file` and for the out-of-date marks
+  (`code_links.heads_by_identity`) they are the heads at the identities the links and marks
+  name that still hold the memory id named there, a deleted one too, inside the read scope
+  (`pg_memory.heads_holding_at`). For a code answer's path hints
+  (`code_links.path_hint_heads`) they are the served heads a file listing shows at the
+  identities the hint's links name, each while it holds the memory id named there
+  (`pg_memory.listed_heads_holding_at`), with no sealed content opened, inside the hint's
+  deadline. Each read is one statement, each key one lookup through the primary key. The two
+  reports on a namespace's code links, the stale links of `namespace.validate` and
+  `curator.status` (`code_links.stale_of_served`), which the `code_rename_edits` of
+  `namespace.validate` are planned from too, and the memories `namespace.validate` reports
+  as unlinked (`code_links.linkable_of_namespace`), read ClickHouse as the diagnostic
+  reports do and keep a row only while the authority serves its key's head at the version
+  ClickHouse read, under the report's label scope (`pg_memory.served_versions_at`, one
+  statement for the rows read): a memory deleted since leaves the list, and so does one
+  whose head took a newer version, whatever that write changed, until ClickHouse holds the
+  version. `curator.status` lists a fact only with its live revision, so there the check
+  keeps such a memory from taking one of the section's places under `limit`. Both ops wait
+  for publication before they read, so a row leaves for a write made while the request runs
+  or for an earlier one their wait does not cover: a parked delivery among them, and, in
+  `namespace.validate`, any write not yet published when its wait runs out and it names
+  `projection` in `skipped`. A redaction keeps its head's version, so the row of a redacted
+  head stays and reads as the redaction leaves it, its cleared fields and its tags without a
+  set-aside note, whether or not ClickHouse has applied it. The stale links' `total` rides
+  their rows and is ClickHouse's count, so it can count a listed memory that left. Where
+  every row a report listed has left, `namespace.validate` names the checks the report feeds
+  in `skipped` rather than count none (`code_links.ListedRowsLeft`): `code_links_stale`,
+  `code_rename_edits` or the unlinked-memory checks. A stale-link count of none is then
+  ClickHouse's own; the rename edits and the unlinked memories count the rows kept, so their
+  count can miss a memory that left while another listed row stayed. `curator.status` lists
+  no stale link from such a read. Where the authority does not answer the check, the
+  report's read fails as any Postgres read does, and `namespace.validate` names each check
+  it feeds in `skipped`.
 - **No index on `row`.** No index of `memory_current` reads `row`, so a write that changes
   only `row` and the typed columns no index keys is a heap-only update.
   `063_drop_memory_current_newest_live.sql` drops the index `021` built on the live heads'
@@ -2381,6 +2519,29 @@ them, and a sweep passes that org's namespaces. Making the org active again chan
 registry row, and a sweep after that reads every row of its namespaces
 (`org_registry.changed_since`). Under the ClickHouse authority a write is in ClickHouse when
 it answers, and a sweep begins at its own start.
+
+A version that is redacted before ClickHouse holds its row reaches ClickHouse stamped
+`redacted_at`, through its delivery. The `redacted_operand_sweep` worker reads the stamps
+ClickHouse holds, so its walk starts once ClickHouse holds the row of every version redacted
+while a process that stores operands with no content hash could still write
+(`pg_memory.redacted_owed`): a row whose version and stamp are no later than the newest beat
+of such a process plus the margin it may still write in and the 60-second clock margin
+between servers. A redaction stamped later deletes its operands itself and holds no walk,
+and a row of a later version is not counted, whatever stamp it stores: a version is a
+writer's clock at a write, or just above a head that ran ahead of it. A parked delivery
+counts too, and holds the start until it is retried or deleted; one parked with nothing to
+send does not count, and neither does a row an `anonymize` expiry stamped or a folded
+profile version, which names no operand. A delivery no claim takes, such as one of a
+suspended, deleting or deleted org, counts as well: it holds the start until the org is
+active again or its rows are deleted. Each pass that waits logs the org and namespace of one
+revision it waits for. A delivery counts until its memory row is cleared, with or without an
+unconfirmed marker: the walk reads with sequential consistency, which on one server and on
+SharedMergeTree sees every acknowledged insert ([confirmed
+publication](#confirmed-publication)); on self-managed replicas a page reads what the
+replica that answers it holds. The read is one statement over the owed and the parked
+deliveries, each followed to the journal row it points at, sent only by a pass that may
+start a walk. Under the ClickHouse authority the worker does not ask ([scrubbing
+history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
 
 ### Confirmed publication
 
@@ -3220,6 +3381,14 @@ goes on with the run.
 
 `memory.bulk_get` (and the OKF export, which reads values through it) answers from the
 authority's heads, as `memory.get` does, and so does `erasure.export`'s memory section.
+`memory.evidence` takes the memory whose sources it lists from the authority's heads, for a
+read under a concrete agent and a `*` user or session too (`pg_memory.heads_for_identity`),
+and follows that memory's id to its links and turns in ClickHouse, so a reader that a
+revision's label leaves out is served neither the older version ClickHouse still holds nor
+its turns. The source memories a derived row's links cite are the authority's heads of
+those ids too (`pg_memory.source_heads_by_ids`), under the read scope and the label scope,
+so a source the authority deleted or marked `high` is not served while ClickHouse still
+holds its older version. A failed head read fails the call.
 `memory.list`, in either order, starts once ClickHouse holds every memory row the namespace
 committed that the caller's label scope admits (503 `PROJECTION_BEHIND` past its wait;
 a past-time read too, since the history it reads holds a write only once flushed), so a
@@ -3723,10 +3892,10 @@ is refused at the commit of its tombstone, and a metadata edit of one at the com
 its row, and each answers the same 409 with the reason, or that of a moved head, by the
 same reads, whether or not its caller is served the head: the tombstone or the row could
 land only by replacing that head, which no read serves. The one case: a
-`knowledge.delete` at an address that holds a served document under each name
-([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
-served, and answers that 409 when the commit refuses the tombstone of the other, which
-stays live, and a read of the address serves it next. Another writer of the source (an
+`knowledge.delete` or `knowledge.bulk_delete` at an address that holds a served document
+under each name ([labels](labels.md#one-current-version-per-key)) deletes and records the
+one it is served, and answers that 409 when the commit refuses the tombstone of the other,
+which stays live, and a read of the address serves it next. Another writer of the source (an
 ingest's publish, a source worker's batch, a move, a restore) is refused at its commit
 with the 409 of a moved head: there a 409 that repeats after a fresh read of the source is
 a head not yet published, and the caller does not retry it.
@@ -3886,13 +4055,46 @@ is counted in `skipped` (`documents.projection: …`). When the deliveries read,
 comparison or the listing check gets no answer, the first to do so adds
 `documents.projection: POSTGRES_UNAVAILABLE: …` (covering the memory sections too,
 which then do not wait), and Postgres is not asked again in the call; the job sections
-say so under their own name when their jobs were not compared. An owed or parked
+say so under their own name when their jobs were not compared. In an org that may hold
+labelled rows, the sections that judge a moved document's tombstone (the totals by
+format and scheme, the retired versions, the chunks, the job sections, the longer
+addresses and the one document's report) read the derived shadow's owed heads too, at
+most 1,000 (`documents._moved_unpublished`, [labels](labels.md)). While Postgres does
+not answer, found by them or by an earlier read of the call
+(`documents.authority_unanswered`), each that has no list of the moved addresses yet
+fails and is named in `skipped` with the class of the failure rather than answering
+from ClickHouse, and so are `namespace.tune`'s `documents.population` and
+`extractor.jobs`. When more than 1,000 of the shadow's heads wait on their publication,
+each of those sections is named `section: ShadowOwedTooMany`. An owed or parked
 delivery or the outage makes `listed_complete` false; the job lines do not. An outage
 the memory sections' own wait finds first is named `projection: …`. A listed row is
 kept only while `get_many_by_uris`, read in the namespace that stores the row (the
 target's derived shadow for a labelled document), serves it at the version ClickHouse
 listed, live; a document rewritten or deleted in Postgres since leaves the listing,
 counted in `skipped` (`listed.heads: …`).
+
+The lists that keep deleted documents (`knowledge.list` with `include_superseded`, by
+time and by folder, with `deleted_only`, and the stale list's page in the `stale_since`
+order), a legal hold's page of documents (`knowledge.legal_hold.get` with `documents`,
+`waiting_only` or `if_removed`, for a caller who may not read every row of the
+namespace) and its counts per source (`documents_on_hold` in `knowledge.source.list` and
+`knowledge.source.inspect`) read ClickHouse too. In an org that may hold labelled rows
+they read the owed heads of the derived shadows of every namespace they list in one
+statement, at most 1,000 over them all, once a request and as private work
+(`documents._moved_in`, [labels](labels.md#reading-a-shadow)), and leave out a moved
+document's tombstone whose moved row waits on its publication where the caller reads the
+address as empty, so the page, its cursor and its counts are those the caller gets once
+the row lands. While Postgres does not answer, found by them or by an earlier read of
+the call (`documents.authority_unanswered`), such a list and a hold's page answer 503
+(`POSTGRES_UNAVAILABLE`, or `OVERLOADED` for a busy pool) rather than answering from
+ClickHouse; when more than 1,000 of those heads wait, they answer 503
+`BACKEND_UNAVAILABLE` with `reason: "shadow_owed_too_many"`. Parked deliveries count
+among them and are not retried on their own: until an operator retries or removes them,
+as the [Postgres operations](../operations/postgres.md#what-the-boot-checks) page
+describes (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`
+counts them), more than 1,000 of them refuse those reads for every caller. A hold's
+counts per source are left out and noted in `degraded` (`hold_counts_unread`) either
+way. A list of live documents alone by time or by folder reads no owed head.
 
 The removal of an assigned source and its sync turn ask which of the source's copies
 have a newest commit that still waits on its publication (`pg_documents.owed_heads`,

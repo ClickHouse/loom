@@ -38,6 +38,11 @@ Postgres mode the other code passes do too (`pass_lease`): the Python, TypeScrip
 tiers take `code_tier:<tier>:<org>/<namespace>`, and the PR history pass
 `code_pr_history:<org>/<namespace>`.
 
+Inside whichever of these it holds, every compiler-tier pass, in both modes, also holds
+its checkout's own lock file (`git_locks`), which the git jobs it starts inherit: a
+lease says which process writes the entry's rows, not that no git of another process
+still runs in the host directory.
+
 The memory link worker's queue lease, `code_links/queue`, takes this TTL and this fence for
 its cursors (`server.memory.app.code_links.queue_lease`); an erasure waits for it, so the
 TTL also bounds how long a killed worker holds an erasure up.

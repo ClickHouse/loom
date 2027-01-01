@@ -179,7 +179,7 @@ does: a search whose query could not be embedded lists `cut`.
 | `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Nothing: the versions were removed with their keys.                                                                                                                                                                                                                                                                                                                                                                      |
 | `not_recorded`            | History of this kind, or of an item in the answer, was never recorded: a document restored with no recorded delete time, a run's served item with no retained revision.                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Treat the item as unknown for that time.                                                                                                                                                                                                                                                                                                                                                                                 |
 | `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Ask again once the [settle window](#consistency) has passed.                                                                                                                                                                                                                                                                                                                                                             |
-| `cut`                     | No version one read counted decides, and the key holds at least as many versions at or below the record time as one read counts. On a search, candidates ran out or one leg answered alone.                                                                                                                                                                                                                                                                                                                                                                                                                                | Read the key by `version`, page `memory.history`, or narrow the search.                                                                                                                                                                                                                                                                                                                                                  |
+| `cut`                     | No version one read counted decides, and under one name the key holds as many versions the caller may read at or below the record time as one read counts, or as many versions as one read returns. On a search, candidates ran out or one leg answered alone.                                                                                                                                                                                                                                                                                                                                                             | Read the key by `version`, page `memory.history`, or narrow the search.                                                                                                                                                                                                                                                                                                                                                  |
 | `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Send `stated_dates_only` to leave them out.                                                                                                                                                                                                                                                                                                                                                                              |
 | `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Read the key by its key.                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `todays`                  | Today's state stands in for part of the content: a graph read, or a document's passages of an earlier ingestion.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Read the answer as today's where `todays` and the kind's level say so.                                                                                                                                                                                                                                                                                                                                                   |
@@ -188,9 +188,37 @@ does: a search whose query could not be embedded lists `cut`.
 Every coverage sentence ends with the same two sentences: "Content removed on request
 or by a retention window is not returned. Access is checked as of now."
 
-One read counts a key's newest 256 versions at or below the record time. `cut` is listed
-for a key that holds at least that many, on a read by key and on a list alike, and only
-when none of the 256 decides it.
+One read counts a key's newest 256 versions at or below the record time that the caller
+may read under each name it is held under (the namespace or its derived shadow), and
+reads with them the versions it may not read among them, at most 512 versions under a
+name in all: where the caller may read fewer than 256, it reads every version it may not
+read too, up to 512. `cut` is listed for a key whose read under one name holds 256
+versions the caller may read or reaches 512 versions, on a read by key and on a list
+alike, and only when none of the versions read decides it. A version the caller may not
+read takes none of the 256 places, so short of 512 versions it keeps no version the
+caller may read out of a read and changes no `cut`, though one that decides still answers
+as a key that never existed. It comes without its value and the columns drawn from it. The
+512 versions hold the newest 256 under the name whatever the caller may read, so the
+version that decides among those is always read, and a key the caller may read no version
+of answers as one that never existed. Only a name with fewer than 256 versions the caller
+may read among its newest 512 depends on the versions it may not read: it is `cut` when
+none of them decides, and a version it serves with no version the caller may read below it
+among them reports `status_dated: false`, as a read of the newest 256 whatever the caller
+may read answers. One case answers otherwise than that read, and as the rule gives: about
+a world time, a bounded correction the caller may read below the newest 256 versions,
+whose span lies after that time, moves the start of the version above it past the world
+time, and that read never reaches the correction. Where the caller may read that version,
+the key can answer `cut` where that read serves it with `status_dated: false`; where it
+may not, that version no longer decides, so a version below it can be served where that
+read answers as for a key that never existed. On a read by key, a list's walk and a read
+of named versions, a version a consolidation wrote that the caller may not read counts
+only when it is among the 256 newest at the record time under its name: only then does it
+drop the key while a user erasure is unfinished. The statements with which a list names
+and counts its keys drop a key for such a version at any depth while a user erasure is
+unfinished, and a search leaves the key out for one at any depth at or before the record
+time, as the set it ranks judges it ([search and ask](#search-and-ask), [reading labelled
+rows](../../architecture/labels.md#reading-labelled-rows)). A read of named versions
+reads each version once, however many of the versions asked it lies under.
 
 A gap of a list carries `count`, the number of the page's keys it applies to. A list
 counts a key under `below_precision` when the two rows differ in status, delete stamp
@@ -274,14 +302,15 @@ key, and `memory.changes` reads the change to the other name's version as `revis
 is one the caller may not read takes that version as no version, as every bound of a
 change does, and counts the change as `restored`. A search leaves out a name whose newest
 version the caller may not read, as a read by key does, except where that version is
-another person's kept version, which the search does not read: a match on that name's
-version below it is then dropped. A version is placed at the time it counts from: a judged
-retirement at the time it took effect, so `superseded_at`, a change's time and a run's
-revisions date it then, and one that a newer version of its name the caller may read
-overtook before then never takes the key. One exception fails closed by design: a version
-the caller may not read below a row it may read under the same name still counts toward
-the key's `high` and the expiry's anonymize, except another person's kept version, which
-the reads leave out first, so it counts toward neither.
+another person's kept version, which the search does not read: with ClickHouse as the
+memory authority a match on that name's version below it is served, as a read by key
+serves it; under the Postgres authority it is dropped. A version is placed at the time it
+counts from: a judged retirement at the time it took effect, so `superseded_at`, a
+change's time and a run's revisions date it then, and one that a newer version of its name
+the caller may read overtook before then never takes the key. One exception fails closed
+by design: a version the caller may not read below a row it may read under the same name
+still counts toward the key's `high` and the expiry's anonymize, except another person's
+kept version, which the reads leave out first, so it counts toward neither.
 
 A version the caller's labels leave out sets none of `since`, `superseded_at` and
 `status_dated`, under its own name or the other: they are read from the versions the
@@ -600,7 +629,22 @@ The search reads the version history of the addressed namespace and nothing else
    `loom.memory_versions`, with the erasure fence applied in it. A key is left out when a
    delete the caller may read ended it since, when the version held was redacted, when an
    expiry anonymized that version or a later one, when any of its versions is `high`, and
-   when a consolidation wrote it.
+   when a consolidation wrote it. For a caller whose labels read label columns, the newest
+   version is one the caller's labels let it read, under each name apart for a caller who
+   reads a shadow of the namespace, and a consolidation leaves the key out when it wrote
+   it at or before the time asked, or after it in a version the caller may read: a hidden
+   newest version that starts after the world time asked, and a hidden consolidation after
+   the time asked, change neither the version a hit shows nor whether the key is found,
+   and the answer is the one a namespace without them gives. A hidden version that is
+   `high`, or that an expiry anonymized at or above the version held, still leaves the key
+   out, as does a hidden consolidation at or before the time asked. A key whose version
+   that decides the time asked is one the caller may not read is left out, as a read of it
+   answers as for a key that never existed; under two names that name counts for nothing,
+   and the key is found by the other name's version where a read of it serves that
+   version. About a world time, a key whose newest version starts after that time is
+   searched when the caller may read a live version of it, and when the version that
+   decides is hidden the guards turn the key down, as they do in a namespace without that
+   version.
 2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
    whose text is unchanged since, by distance to the query: a vector is kept only for a
    key's current text, so a key edited since has none for its old text. The words leg
@@ -633,6 +677,11 @@ The search reads the version history of the addressed namespace and nothing else
    past `top_k` or the per-key cap: that one counts as a key the search never ranked.
    Under the Postgres memory authority the statement reads ClickHouse's copy of the rows,
    so a key whose first write is a parked delivery is not counted.
+   A key left out of the set because a version the caller may not read decides the time
+   asked is counted in no gap, even when its row today is one the caller reads and the
+   history lacks, where a read of that key answers `pending` and a search of a namespace
+   without that version counts the key when it ranks it. The same holds for a key whose
+   readable row today the retention window removed.
 
 Each hit carries, beside the fields of a hit of today's search:
 
@@ -800,12 +849,23 @@ same rows plus 1.5 s.
 A search at another time costs about twice a search of today. Each of the two legs
 computes the set searched, an aggregation over every version row of the namespace at or
 before the time asked: ClickHouse builds the set of an `IN` once for each statement, so
-the legs, which run at once, do not share it. The statement that reads the rows the
-history holds no version of runs after the hits are judged and reads the rows and the
-version rows of the request's scope once: 1,650,896 rows, 48.7 MB and 40.1 MB of memory
-in 456 ms on a scope of 150,000 keys with ten versions each, and 2,750,896 rows, 82.0 MB
-and 42.8 MB of memory in 625 ms on 250,000 keys, measured with the list's figures above.
-Its rows and its version rows count together against the limit on a caller-shaped read.
+the legs, which run at once, do not share it. For a caller whose labels read label
+columns, the set also reads those columns of every version, and about a world time their
+start columns, to pick each key's newest version from the versions the caller may read and
+to test whether one of them decides. On clickhouse-local with eight threads, over 500,000
+keys with four versions each, one key in ten under a removal the caller lacks and one in
+twenty with four versions in the shadow too, for a caller who reads no shadow it read
+303 MB, held 319 MB and took 215 ms about the record alone, where a caller with nothing to
+leave out read 281 MB, held 291 MB and took 191 ms; about a world time it read 303 MB,
+held 349 MB and took 210 ms, against 262 MB, 289 MB and 166 ms. For a caller who reads the
+shadow, whose statement reads the version rows twice, it read 389 MB, held 1,076 MB and
+took 1,020 ms about the record alone, and read 389 MB, held 1,112 MB and took 1,019 ms
+about a world time. The statement that reads the rows the history holds no version of runs
+after the hits are judged and reads the rows and the version rows of the request's scope
+once: 1,650,896 rows, 48.7 MB and 40.1 MB of memory in 456 ms on a scope of 150,000 keys
+with ten versions each, and 2,750,896 rows, 82.0 MB and 42.8 MB of memory in 625 ms on
+250,000 keys, measured with the list's figures above. Its rows and its version rows count
+together against the limit on a caller-shaped read.
 
 A burst of searches at another time is admitted like any other requests and takes in
 proportion to that cost. The bound is three times: the burst takes at most three times
@@ -1278,14 +1338,14 @@ A past-time read is a caller-shaped read: each statement runs under the deployme
 ceilings for one request, and a read that passes one is refused with a 422, never
 answered in part ([configuration](../../reference/configuration.md)).
 
-| Limit                                               | Setting or bound                           | Default       |
-| --------------------------------------------------- | ------------------------------------------ | ------------- |
-| Rows one statement may read                         | `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`   | 500,000,000   |
-| Seconds one statement may run                       | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`    | 30            |
-| Bytes of memory one statement may use               | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`   | 4,000,000,000 |
-| Versions of one key the rule walks                  | the newest 256 at or below the record time | fixed         |
-| Keys one list page judges without listing them      | 1,000                                      | fixed         |
-| Rows with no version in the history one read counts | 1,000                                      | fixed         |
+| Limit                                               | Setting or bound                                                                                   | Default       |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------- |
+| Rows one statement may read                         | `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`                                                           | 500,000,000   |
+| Seconds one statement may run                       | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`                                                            | 30            |
+| Bytes of memory one statement may use               | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`                                                           | 4,000,000,000 |
+| Versions of one key the rule walks                  | under each name, the newest 256 the caller may read at or below the record time, among at most 512 | fixed         |
+| Keys one list page judges without listing them      | 1,000                                                                                              | fixed         |
+| Rows with no version in the history one read counts | 1,000                                                                                              | fixed         |
 
 A setting of 0 leaves that ceiling to the ClickHouse profile of the user the reads run
 as.

@@ -23,7 +23,8 @@ from server.core.past_time import Instants, bound_time
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_graph import MemoryLineageInput
-from server.memory.app import dedup, upstream, upstream_worklist
+from server.memory.api.models_lifecycle import MemoryEvidenceInput
+from server.memory.app import dedup, evidence_reads, upstream, upstream_worklist
 from server.memory.app import past_time as reads_at
 from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.read_receipts import MEMORY
@@ -131,6 +132,45 @@ async def test_the_curators_read_by_key_serves_the_readers_own_row(
     assert [r["id"] for r in rows] == [MINE]
 
 
+def _open_axis(agent: str) -> MemoryEvidenceInput:
+    """memory.evidence of `k` under `agent` and a `*` user and session."""
+    return MemoryEvidenceInput(
+        org=ORG, namespace=TARGET, agent=agent, user_id="*", session_id="*", memory_key="k"
+    )
+
+
+@pytest.mark.parametrize("own", OWN_MODES)
+async def test_the_evidence_open_axis_read_serves_the_readers_own_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    """`memory.evidence`'s read of a key under an open user or session axis
+    (`evidence_reads._key_head`) finds the reader's own row of the set under its agent,
+    and another writer's under theirs never. Fails when it renders the condition for no
+    table, where a set read on the reader's own rows reads as none."""
+    kept = KeptCH(tmp_path, ddl("memory"))
+    await _mine_and_theirs(kept)
+    reader, block = own_reader(own)
+    _install(monkeypatch, reader)
+    with block:
+        mine = await evidence_reads._key_head(kept, _open_axis("a"), WHOLE_NAMESPACE)
+        theirs = await evidence_reads._key_head(kept, _open_axis("b"), WHOLE_NAMESPACE)
+    assert (mine or {}).get("memory_id") == MINE
+    assert theirs is None
+
+
+async def test_the_evidence_open_axis_read_serves_no_requested_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The only row of the key is the shadow's version an open publication request names
+    the reader as a holder of: the open-axis read answers as for no row, as the links it
+    would follow serve none of that version's turns (`named_memories.fill_terms`). Fails
+    when it renders the requested version's term."""
+    kept = KeptCH(tmp_path, ddl("memory"))
+    await _write(kept, ASKED, actor="other", agent="a", label_set=REQUESTED_SET)
+    _install(monkeypatch, _requesting())
+    assert await evidence_reads._key_head(kept, _open_axis("a"), WHOLE_NAMESPACE) is None
+
+
 @pytest.mark.parametrize("own", OWN_MODES)
 async def test_an_identifier_lookup_finds_the_readers_own_document(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
@@ -170,6 +210,9 @@ async def test_an_identifier_lookup_finds_the_readers_own_document(
             session_id=None,
             session_ids=[],
             ch=kept,
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     assert [row["agent"] for row in found] == ["a"]
 

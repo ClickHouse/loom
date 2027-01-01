@@ -220,20 +220,25 @@ its state and reason alone.
 
 ### Where else stale sections are counted
 
-- `knowledge.inspect` answers `anchors`: the namespace's documents with an anchor, its
-  anchors by state and channel, and its open marks by cause and state
-  (`"code.changed": 3`). `repositories` holds each repository you can read that its
-  documents are scoped to, with its check state, its open code marks in the namespaces you
-  can read and their last 30 UTC days (open, raised and cleared per day). Each listed
-  document carries its `anchors` and `marks`.
+- `knowledge.inspect` answers `anchors`: the namespace's documents you are served with
+  an anchor, their anchors by state and channel, and the open marks you are served by
+  cause and state (`"code.changed": 3`). `repositories` holds each repository you can
+  read that its documents are scoped to, with its check state, the open code marks you
+  are served in the namespaces you can read and their last 30 UTC days (open, raised and
+  cleared per day). An anchor or a mark on a document your labels hide counts nowhere.
+  Each listed document carries its `anchors` and `marks`.
 - `namespace.worklist` lists the `stale_section` kind to every viewer: each section with
   an open mark that alarms (one whose open parts are all back to the text is left out),
-  the oldest first, with the document's address, the mark's id and worst
-  state and the section, never a commit, author or code path
+  on a document of the namespace's own that the viewer's labels let them read, the oldest
+  first, with the document's address, the mark's id and worst state and the section,
+  never a commit, author or code path
   ([the worklist](./namespaces-and-sharing.md#the-worklist)).
 - A document's stewardship item carries `open_marks` in every `stewardship.list`,
-  `stewardship.get`, `stewardship.assign` and `stewardship.review` answer, and the
-  weekly reminder counts `stale_sections` with the age of the oldest
+  `stewardship.get`, `stewardship.assign` and `stewardship.review` answer, for a document
+  the caller is listed an item of, and the weekly reminder counts `stale_sections` with
+  the age of the oldest over the open marks of the namespace's own documents that every
+  reader of its inbox reads: none of a document that carries a removal entry whose rule
+  lapsed, or any entry past `label_removals_max`
   ([stewardship](../architecture/stewardship.md#reminders)).
 
 ## Reading a document with `knowledge.get`
@@ -1290,7 +1295,7 @@ a `detail` and, for a link, its `line`.
 | `anchor_broken`           | An anchor resolving to nothing at the indexed head: a file or glob that matches no file (`missing`), a symbol whose definition is gone (`missing`), or a name with no definition or several (`unresolved`). A muted anchor is left out.         |
 | `anchor_invalid`          | An anchor declaration a write could not use, as it answered it in `anchor_warnings`: `bad_syntax`, `no_repository_scope`, `limit_exceeded` or `repository_unknown`.                                                                             |
 | `document_link_broken`    | A Markdown link to a Loom document that does not exist for you: a relative path in a repository document or a Loom page, or `knowledge:<namespace>/<source_uri>`. A target you cannot read counts as missing. External links are never fetched. |
-| `derived_from_gone`       | A document built from a source that was deleted or is no longer available, until a write drops it from `derived_from`. The source is not named.                                                                                                 |
+| `derived_from_gone`       | A document built from a source that was deleted or is no longer available, until a write drops it from `derived_from`. A source you cannot read counts as no longer available. The source is not named.                                         |
 | `anchor_precision_low`    | A repository where, over 30 days, fewer than half of the closed marks of one anchor channel or one change kind were fixed in the text rather than confirmed. `repositories` names each such kind with the switch that turns it down.            |
 | `near_duplicate_sections` | Sections of different documents whose stored embeddings are near-identical (at or above the embedder's calibrated duplicate threshold, 0.95 when uncalibrated), or whose text is the same. Sections under 400 characters are not compared.      |
 | `document_over_budget`    | A document written as text, or a repository's document, larger than `document_budget_bytes` (32768 by default) in UTF-8 bytes. Ingested files and synced pages are not measured.                                                                |
@@ -1304,6 +1309,13 @@ clean, and so are the links of a document past its first 500 and, for `anchor_br
 scoped to. A link in a passage the original hid ([hidden text](./knowledge.md#hidden-text))
 is not checked: an agent is never shown it. A detail names an anchor as declared and its
 state, never a code path, commit or author.
+
+Each check covers only the documents your labels serve, under the namespace or in its
+derived shadow: a document hidden from you gives no finding, count or place. A link to
+one, in this namespace or another, counts as missing, and a source a document was built
+from that is hidden from you or in a namespace you cannot read counts as no longer
+available, whether it is live or deleted. A source you are served deleted counts as
+deleted.
 
 `finding: <code>` reports that one check alone, with `sample_limit` places a page;
 `next_sample_cursor` is set while more remain (not with `sample_limit: 0`, nor past a
@@ -1744,7 +1756,17 @@ When the drafts cannot be read, the document is still served, the three fields a
 and the answer's `degraded` names `drafts_unread`. A copy of an assigned source that
 `knowledge.get` answers as missing, because nobody verified its connection in time, serves
 no drafts either: `knowledge.list`, the worklist, the weekly reminder and
-`namespace.list_mine`'s review counts list or count none of its drafts.
+`namespace.list_mine`'s review counts list or count none of its drafts. A draft an agent's
+write holds carries the label of what its author read, and a reader that label leaves out
+is served none of it: `knowledge.get`, `knowledge.list`, the worklist and the review counts
+serve, list and count it as one that does not exist, `knowledge.draft_decide` answers 404
+for it, and `code.draft_targets` and `code.draft_doc` name no such code draft, nor let
+another author's decide what a call drafts. A draft that carries no label of its own, one
+written before drafts recorded labels or one whose publish keeps the document's label
+(`knowledge.add`, Loom's own writers), is judged by the document while it is still on the
+revision it was written over, and once outdated is served only to a reader whose labels
+hide no document of the namespace
+([a draft's own label](../architecture/labels.md#a-drafts-own-label)).
 `knowledge.list` `has_open_draft: true` keeps the documents with an open draft in the
 namespaces you write, and `my_drafts: true` those you hold a draft of; either answers
 the drafts in `drafts`, and neither combines with `delimiter`.
@@ -1856,7 +1878,8 @@ purpose came from, as the call's row for the document names it: `docstring` or `
 for one quoted from the repository, `model` for one a model wrote from the facts, and
 `none` for a draft that prints none.
 
-A redraft compares the new digest before it asks a model or writes anything:
+A redraft compares the new digest, with the drafts and the document you are served,
+before it asks a model or writes anything:
 
 - equal to an open draft's or the live document's: `unchanged`, nothing written, and the
   row names the draft that still waits;
@@ -1919,7 +1942,11 @@ The answer carries the stored `rules` and `children_without`.
 - **No weekly reminder.** The weekly reminder covers namespaces, not collections. A
   collection's open drafts and open marks are counted for the people who can publish in
   it: `namespace.list_mine` with `include_review_counts: true` answers
-  `open_document_drafts` and `open_marks` on those rows, and null on the others.
+  `open_document_drafts` and `open_marks` on those rows, and null on the others. Each
+  counts only the drafts and marks of the collection's own documents the caller's labels
+  let them read, and none of a copy of a source that is withheld; where the caller's
+  label state cannot be read, the row carries null for both and `degraded` names
+  `review_counts_unread`.
 
 `collection.list` serves each collection's `document_rules`: null for one that holds
 none, and on every row when the rules could not be read, which `degraded` then names

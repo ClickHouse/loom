@@ -24,7 +24,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.auth import local_orgs, org_claims, tenancy
-from server.core import authority_copy, instances, org_registry, pg, rmt_carry
+from server.core import authority_copy, instances, org_registry, pg, replicas, rmt_carry
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -33,10 +33,11 @@ from server.core.errors import (
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
+    caller_text,
 )
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app import org_delete, org_delete_content
-from server.erasure.store import org_deletions, org_scope
+from server.erasure.store import mutations, org_deletions, org_scope
 from server.erasure.store.mutations import MutationFailed, MutationStillRunning
 from server.erasure.store.org_deletions import Deletion
 from server.identity.api.models_org import OrgDeleteInput
@@ -48,7 +49,8 @@ from server.operations.base import Role
 from server.router.org_routes import OrgRoutes
 from server.settings import settings
 from tests.unit._pg_tables import migrated_sql
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, run
+from tests.unit.clickhouse_local import ddl as ddl_of
 from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
 from tests.unit.principals import acting_as, principal
 from tests.unit.schema_ddl import columns, tables
@@ -1624,6 +1626,36 @@ async def test_the_content_shard_step_gives_each_org_a_share_and_keeps_one_for_l
     assert store.saved == [("b", "erase"), ("c", "erase")]  # a waits with no round
 
 
+@pytest.mark.parametrize("step", ["content_keys", "content_shards"])
+async def test_a_content_step_failure_logs_what_failed_under_the_shard_client(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    step: str,
+) -> None:
+    """Fails when a content step's failure is logged with a shard client's own text alone,
+    which names neither the shard nor what failed under it: the round's reason is only the
+    error's code and message, so the log line is the one place that says why."""
+    failure = BackendUnavailableError("ClickHouse is unavailable")
+    failure.__cause__ = ConnectionRefusedError("connection refused")
+
+    async def _fails(record: Deletion, left_s: Callable[[], float], **_kw: Any) -> bool:
+        raise failure
+
+    monkeypatch.setattr(org_delete_content, "key_step", _fails)
+    monkeypatch.setattr(org_delete_content, "shard_step", _fails)
+    record = Deletion(org="acme", stop_from=NOW, d_s=0.0, step=step, rounds=org_delete.ROUNDS - 1)
+    work = org_delete._Pass([record], 600, NOW)
+    with caplog.at_level("WARNING", logger=org_delete.log.name):
+        if step == "content_keys":
+            await org_delete._content_keys(work)
+        else:
+            await org_delete._content_shards(work)
+    assert "failed: ClickHouse is unavailable (connection refused)" in caplog.text
+    # The round's reason is the caller-facing text, as before.
+    assert (record.step, record.cursor) == (org_delete.STUCK, {"failed": caller_text(failure)})
+
+
 def _on_a_cell(monkeypatch: pytest.MonkeyPatch, pg_left: dict[str, dict[str, int]]) -> None:
     """A cell's passes: the admins not local, the Postgres batches holding nothing of any
     org and their publish done, no audit row pending, and `pg_left` the Postgres counts of
@@ -2039,6 +2071,105 @@ class _BatchLogs:
 
 # The content ids the orgs' deletions kept at their content key step.
 _KEPT_IDS = {"acme": 7, "beta": 8}
+
+_EVERY_REPLICA = "clusterAllReplicas({c:String}, system.mutations)"
+
+
+class _TwoReplicas:
+    """Two replicas of a Replicated Loom database, read through clickhouse-local: the job's
+    delete of `loom.chunks` is done on replica 1, the one a statement reaches, and on
+    replica 2 still running, where it last failed on a part, or not listed yet."""
+
+    _COMMAND = "'DELETE WHERE (''loom.org_delete'' = ''loom.org_delete'')'"
+    _LISTS = (
+        "CREATE TABLE loom.replica_mutations (replica UInt8, database String, table String, "
+        "mutation_id String, command String, is_done UInt8, latest_fail_reason String) "
+        "ENGINE = Memory",
+        "CREATE TABLE loom.replica_servers (cluster String) ENGINE = Memory",
+        "INSERT INTO loom.replica_servers VALUES ('loom'), ('loom')",
+        f"INSERT INTO loom.replica_mutations VALUES (1, 'loom', 'chunks', '0000000001', "
+        f"{_COMMAND}, 1, '')",
+    )
+    _RUNNING = (
+        f"INSERT INTO loom.replica_mutations VALUES (2, 'loom', 'chunks', '0000000001', "
+        f"{_COMMAND}, 0, 'Code: 241. MEMORY_LIMIT_EXCEEDED')"
+    )
+
+    def __init__(self, other: str) -> None:
+        self.setup = [*self._LISTS, *([self._RUNNING] if other == "running" else [])]
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        if sql == replicas.CLUSTER_SQL:
+            return {"replicated": 1, "n": 2}
+        if _EVERY_REPLICA in sql:
+            sql = sql.replace(_EVERY_REPLICA, "loom.replica_mutations")
+            sql = sql.replace("system.clusters", "loom.replica_servers")
+        else:  # the connected replica's own list
+            sql = sql.replace(
+                "system.mutations", "(SELECT * FROM loom.replica_mutations WHERE replica = 1)"
+            )
+        rows = run(self.setup, sql, params)
+        return rows[0] if rows else None
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("other", "reason"),
+    [("running", "Code: 241. MEMORY_LIMIT_EXCEEDED"), ("unlisted", "")],
+)
+async def test_a_delete_another_replica_has_not_finished_is_found_running(
+    monkeypatch: pytest.MonkeyPatch, other: str, reason: str
+) -> None:
+    """Fails when the job reads the replica its statement reaches alone, or counts a
+    replica that does not list the delete yet as done with it: replica 1 finished the
+    delete and counts none of the org's rows, while replica 2 still holds and serves
+    them, so the job would count the table clean and go on."""
+    monkeypatch.setattr(mutations, "replica_cluster", replicas.cluster)
+    ch: Any = _TwoReplicas(other)
+    assert await _DELETE_RUNNING("loom.chunks", ch=ch) == reason
+
+
+class _NamespacesOnReplicas:
+    """`loom.namespaces` read on two replicas: replica 1, which a statement reaches, has
+    run the drop of the org's partition, and replica 2 still holds its rows."""
+
+    def __init__(self) -> None:
+        self.reads: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+        assert sql == replicas.CLUSTER_SQL
+        return {"replicated": 1, "n": 2}
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.reads.append((sql, dict(params or {})))
+        return [{"org": "acme", "n": 4}] if "clusterAllReplicas" in sql else []
+
+
+async def test_the_namespaces_a_replica_still_holds_keep_the_org_s_deletion_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The drop of an org's `loom.namespaces` partition answers before any replica has run
+    it (`alter_sync = 0`). Fails when the count that closes the deletion reads the replica
+    it reaches alone, which has run it, while another still serves the org's namespaces."""
+    monkeypatch.setattr(mutations, "replica_cluster", replicas.cluster)
+    ch: Any = _NamespacesOnReplicas()
+    assert await org_scope.count_orgs(org_scope.NAMESPACES, ["acme"], ch=ch) == {"acme": 4}
+    ((sql, params),) = ch.reads
+    assert "FROM clusterAllReplicas({c:String}, view(SELECT org, count() AS held" in sql
+    assert sql.endswith("SETTINGS skip_unavailable_shards = 0") and params["c"] == "loom"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_count_of_every_replica_runs_on_the_namespaces_table() -> None:
+    """The count of every replica, its cluster read as one replica's `view()`, on the
+    production table. Fails on a statement ClickHouse refuses."""
+    sql = org_scope._COUNT_ON_REPLICAS_SQL.format(table=org_scope.NAMESPACES)
+    one = sql.replace("clusterAllReplicas({c:String}, view(", "view(").replace(
+        "GROUP BY org)) GROUP BY", "GROUP BY org) GROUP BY"
+    )
+    assert one != sql
+    rows = run([ddl_of("namespaces")], one, {"orgs": ["acme"], "c": "loom"})
+    assert rows == []
 
 
 def _kept_ids(monkeypatch: pytest.MonkeyPatch, kept: dict[str, int]) -> None:

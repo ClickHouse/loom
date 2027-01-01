@@ -148,7 +148,9 @@ def _grammar(language: Any) -> str:
         raise _not_ran(
             LookupError("tree_sitter is loaded from outside the interpreter's site-packages")
         )
-    for grammar in _LOADERS:
+    # The parser usually loaded its own grammar already. Try those modules
+    # first so a cold lookup need not import every other installed language.
+    for grammar in sorted(_LOADERS, key=lambda g: g.partition(":")[0] not in sys.modules):
         try:
             loaded = parse_child.language(grammar)
         except Exception:  # noqa: BLE001 — a grammar that does not load matches none

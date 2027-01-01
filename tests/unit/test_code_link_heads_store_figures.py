@@ -6,7 +6,8 @@ such a read takes grow with a row at an identity its caller is not served that s
 granule with a row the read takes: a version of another label set in the derived shadow.
 `Server-Timing` and the request's ledger row would tell that row from no row. So each read
 holds the request's store figures back by its scope and the org
-(`request_work.withhold_store_parts_under`), before the read, whatever it finds.
+(`request_work.withhold_store_parts_under`), before the read, whatever it finds. Under the
+Postgres authority each of them asks the authority alone, after the same hold.
 
 The reads that pick those memories from the links they find (a symbol's lessons and a code
 answer's path hints through `code_plane_reads.lesson_names`, and `memory.for_file`'s links)
@@ -74,7 +75,7 @@ CODE_NS = "code-widgets"
 PATH = "src/app.py"
 COMMIT = "c" * 40
 # The shadow memory the worlds differ by, of a label set the caller does not read.
-LINKED = (SHADOW, "a", "-", "-", "k", MID)
+LINKED = code_links.StoredAt(SHADOW, "a", "-", "-", "k", MID)
 
 # The scopes a reader of NS may hold: its shadow's label set 1, and neither.
 READS_A_SET = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, org=ORG)
@@ -166,7 +167,7 @@ HEADS: dict[str, Read] = {
     "heads_by_identity": lambda: code_links.heads_by_identity(ORG, [LINKED], scope=WHOLE_NAMESPACE),
     "served_heads": lambda: code_links.served_heads(ORG, [LINKED[:5]], scope=WHOLE_NAMESPACE),
     "path_hint_heads": lambda: code_links.path_hint_heads(
-        ORG, [(SHADOW, MID)], until=time.monotonic() + 60
+        ORG, [LINKED], until=time.monotonic() + 60
     ),
 }
 
@@ -421,7 +422,7 @@ _OTHER_KEYS = [
 ]
 # The shadow's head of set 1 at key `j`, which the caller reads, asked beside the hidden
 # memory.
-READABLE = (SHADOW, "a", "-", "-", "j", "00000000-0000-0000-0000-000000000002")
+READABLE = code_links.StoredAt(SHADOW, "a", "-", "-", "j", "00000000-0000-0000-0000-000000000002")
 
 
 def _heads(*rows: tuple[str, str, str, int]) -> str:
@@ -754,6 +755,52 @@ async def test_under_postgres_in_an_org_that_holds_no_labelled_row_both_stores_a
     _, timing, ledger = await _figures(make())
     assert "ch;" in timing and "pg;" in timing
     assert (ledger["out_ch_statements"], ledger["out_pg_statements"]) == ("1", str(statements))
+
+
+@pytest.mark.parametrize("name", sorted(HEADS))
+@pytest.mark.parametrize(
+    ("scope", "possible"),
+    [(READS_A_SET, False), (PLAIN, True)],
+    ids=["a scope that reads a set", "the plain filter where labels may be"],
+)
+async def test_under_postgres_a_heads_read_asks_the_authority_alone_and_leaves_no_figures(
+    name: str,
+    scope: LabelScope,
+    possible: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """Under the Postgres authority each heads read sends the authority one statement and
+    ClickHouse none, and the request decides its figures by the scope and the org before
+    it: `Server-Timing` and the ledger row hold no figures of either store, whatever head
+    the authority holds at the asked identity."""
+    scope_of(scope)
+    org_labels(possible)
+    ch = _world(monkeypatch, True)
+    sent = _pg_world(monkeypatch, False)
+    assert await _figures(HEADS[name]) == ([], "app;dur=1", {})
+    assert (ch.statements, len(sent)) == (0, 1)
+
+
+@pytest.mark.parametrize("name", sorted(HEADS))
+async def test_under_postgres_in_an_org_that_holds_no_labelled_row_a_heads_read_is_counted(
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """No row there is hidden from any reader, so the read keeps its figures: one
+    statement of Postgres and none of ClickHouse."""
+    scope_of(PLAIN)
+    asked = org_labels(False)
+    ch = _world(monkeypatch, True)
+    _pg_world(monkeypatch, False)
+    _, timing, ledger = await _figures(HEADS[name])
+    assert "pg;" in timing and "ch;" not in timing
+    assert (ledger["out_pg_statements"], ledger.get("out_ch_statements", "0")) == ("1", "0")
+    assert ch.statements == 0
+    assert set(asked) == {ORG}
 
 
 @pytest.mark.parametrize("name", sorted(HIT_READERS))

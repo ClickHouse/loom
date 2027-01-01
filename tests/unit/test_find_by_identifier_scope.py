@@ -22,6 +22,7 @@ class _FakeCH:
 
 
 def _run(**kw):
+    """A read of every agent and user unless the case names one."""
     ch = _FakeCH()
     asyncio.run(
         memory_repo.find_by_identifier(
@@ -30,8 +31,9 @@ def _run(**kw):
             identifiers=["117585"],
             session_id=None,
             session_ids=[],
+            run_id=None,
             ch=ch,
-            **kw,
+            **{"agent": "*", "user_id": None, **kw},
         )
     )
     return ch
@@ -94,6 +96,9 @@ def test_long_numbers_match_on_digits_alone() -> None:
             ch=_CH(),
             session_id=None,
             session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     )
     assert "replaceRegexpAll(content_excerpt, '[^0-9]', '')" in seen["sql"]

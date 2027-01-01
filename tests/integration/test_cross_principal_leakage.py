@@ -13966,6 +13966,51 @@ def test_findings_history_of_namespace_a_is_refused_to_other_principals(
         assert not r.json().get("codes"), (who, r.text)
 
 
+def test_findings_history_is_withheld_where_a_lapsed_removal_may_hide_a_row(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """One stored day of a namespace whose removals hold an entry that lapsed. The pass
+    counted every row, so an admin of the namespace who does not read the removed
+    namespace is answered `counts_withheld: true` with no day, code or kind; an admin who
+    reads it too holds the entry and is answered the stored count, so the read is no
+    empty one."""
+    from server.memory.domain.finding_counts import Counts
+    from server.memory.store import finding_counts as counts_store
+
+    base, tag = control_plane_url, uuid.uuid4().hex[:6]
+    org = unique_org("leak-findings-lapsed")
+    eng, removed = f"eng-{tag}", f"x-{tag}"
+    lapsed_removal(ch_client, org, eng, removed)
+    removed_at = time.monotonic()
+    at = datetime.now(UTC)
+    key = "audit.hash_keys"
+    row = counts_store.row(
+        org, eng, int(at.timestamp()), at, Counts({key: 41}, {key: "warning"}, {key: 1}, [key], [])
+    )
+    columns = list(counts_store.COLUMNS)
+    ch_client.insert(
+        "loom.namespace_finding_counts", [[row[c] for c in columns]], column_names=columns
+    )
+    body = {"org": org, "namespace": eng, "days": 7}
+    # A call may reach any process, and each holds the org's removals for one cache life.
+    time.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
+
+    admin = mint_test_token(org=org, namespaces=[eng], roles=["admin"], subject="ada")
+    withheld = _post(base, admin, "namespace.findings_history", body)
+    assert withheld.status_code == 200, withheld.text[:300]
+    answer = withheld.json()
+    assert answer["counts_withheld"] is True, withheld.text[:300]
+    assert (answer["days"], answer["codes"], answer["not_shown"]) == ([], [], [])
+    assert key not in withheld.text and removed not in withheld.text
+
+    both = mint_test_token(org=org, namespaces=[eng, removed], roles=["admin"], subject="ivy")
+    served = _post(base, both, "namespace.findings_history", body)
+    assert served.status_code == 200, served.text[:300]
+    assert served.json()["counts_withheld"] is False, served.text[:300]
+    (day,) = served.json()["days"]
+    assert day["counts"] == {key: 41}
+
+
 # ------------------------------------------------------- a skill and a guide at another time
 
 
@@ -20139,17 +20184,19 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
     assert (row.get("held_skipped"), row["waiting_on_holds"]) == (None, [waits_a]), row
 
 
-def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
+def test_a_held_shadow_document_is_counted_for_no_signed_in_caller(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """A document of namespace C stored in C's derived shadow, labelled with namespace L,
-    is kept by C's hold from an erasure of L. No token names the shadow: an org admin and
-    an admin of C and L read C's hold on `erasure.status` (the positive control), without
-    the count, which the erasure's waiting rows keep under C, and C's hold withholds the
-    erasures waiting on it with its counts, since the erased L's entry on the document has
-    no holder left; an admin of L alone reads none of the hold fields, nor a hold that
-    confirms C's."""
-    from tests.integration.test_erasure_legal_holds import _shadow_document
+    is kept by C's hold from an erasure of L, and the erasure's waiting rows keep it under
+    C (the positive control). The org holds a label set, so `erasure.status` answers no
+    caller with a token the hold counts or the holds that keep them
+    (`hold_counts_withheld`): an org admin, an admin of C and L and an admin of L alone
+    each read `holds_partial` and the flag, and no `held_skipped` or `waiting_on_holds`
+    that would confirm C's hold. The erasure moved L to a new incarnation, so no reader
+    holds the document's label and C's hold names no waiting erasure to either admin
+    (`counts_withheld`)."""
+    from tests.integration.test_erasure_legal_holds import _shadow_document, _shadow_set
     from tests.integration.test_label_lapse_reads import _adopted_everywhere, _skip_under_postgres
 
     _skip_under_postgres(control_plane_url)
@@ -20157,7 +20204,7 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     tag = uuid.uuid4().hex[:6]
     c, label = f"c-{tag}", f"l-{tag}"
     uri = f"doc://labelled-{tag}.md"
-    fields = ('"held_skipped"', '"waiting_on_holds"', '"holds_partial"')
+    fields = ('"held_skipped"', '"waiting_on_holds"')
 
     def person(name: str, namespaces: list[str], roles: list[str]) -> str:
         return mint_test_token(
@@ -20179,6 +20226,8 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
         assert r.status_code == 200, f"{op}: {r.text[:500]}"
         return r.json()
 
+    # The shadow's label set before the first call, which reads the org's label state.
+    _shadow_set(ch_client, org, c, f"{label}#0")
     boss = person("boss", ["*"], ["org_admin", "admin", "writer"])
     ok(boss, "knowledge.add", namespace=c, source_uri=uri, content="Plan text.")
     _shadow_document(ch_client, org, c, uri, f"{label}#0")
@@ -20204,19 +20253,18 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     assert out["status"] == "completed", out
     erasure = out["erasure_id"]
 
-    # The shadow's document waits under C, as the erasure's waiting rows keep it. Each
-    # answer names C's hold and withholds the count (`counts_withheld`): it takes the
-    # shadow's documents of every label set.
+    # The shadow's document waits under C, as the erasure's waiting rows keep it. No
+    # answer counts it or names the hold that keeps it (`hold_counts_withheld`): in an
+    # org that may hold a labelled row, they take documents its reader may not be served.
+    # The hold's own counts take C's shadow, whose label no reader holds once L's
+    # incarnation moved: withheld from both admins.
     assert erasure_counts.held_documents(ch_client, org, erasure) == (1, {(c, "H-1"): 1})
-    waits = {"hold_id": "H-1", "namespace": c, "documents": 0, "turns": 0}
     for token in (boss, person("ada", [c, label], ["admin", "writer"])):
         status = ok(token, "erasure.status", erasure_id=erasure)
         assert status["counts_withheld"] is True, status
-        assert (
-            status.get("held_skipped"),
-            status["waiting_on_holds"],
-            status["holds_partial"],
-        ) == (None, [waits], False), status
+        assert status["hold_counts_withheld"] is True, status
+        assert status["holds_partial"] is False, status
+        assert not {"held_skipped", "waiting_on_holds"} & set(status), status
         hold = ok(token, "knowledge.legal_hold.get", namespace=c, hold_id="H-1")["hold"]
         assert (hold["counts_withheld"], hold["waiting_erasures"]) == (True, None), hold
 
@@ -20229,6 +20277,7 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
         )
     assert r.status_code == 200 and r.json()["found"] is True, r.text[:300]
     assert not any(f in r.text for f in fields), r.text[:500]
+    assert (r.json()["holds_partial"], r.json()["hold_counts_withheld"]) == (False, True)
 
 
 def test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary(
@@ -28613,7 +28662,7 @@ def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
     """A bot reading as a person under a consent is served the person's document with the
     label the person's own session reads: the label is the namespace's, never the reader's.
     Skipped where the server under test has delegation off, which refuses every such
-    token."""
+    token; any other refusal fails."""
     operator = mint_test_token(
         org="*",
         namespaces=["*"],
@@ -28646,9 +28695,12 @@ def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
         person, org, ns_roles={ns: "viewer"}, act=bot_subject, parent_subjects=[bot_subject]
     )
     with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
-        who = c.get("/v1/whoami", headers={"Authorization": f"Bearer {delegated}"})
-    if who.json().get("act") != bot_subject:
+        who = c.get("/v1/whoami", headers={"Authorization": f"Bearer {delegated}"}).json()
+    # Matched on the refusal's text: `consent.verify`'s reason code, `delegation_inactive`,
+    # also covers an ended bot and an inactive account.
+    if who.get("reason") == "delegation is turned off":
         pytest.skip("the server under test has delegation off")
+    assert who.get("act") == bot_subject, who
     labels = []
     for token in (_signed_in(mint_test_token, org, [ns], person), delegated):
         query = {"org": org, "namespace": ns, "query": f"{nonce} rota"}
@@ -30019,15 +30071,16 @@ async def test_a_content_namespace_reads_only_its_own_orgs_segments(
     for org in (a, b):
         read = await shard_segments.text_at(org, "team", now, columns=("content",))
         assert read == {_TEXT_URI: {"content": text}}, org
-    assert await shard_segments.text_at(b, "team", later) == {}
+    shown = ("content", "content_preview")
+    assert await shard_segments.text_at(b, "team", later, columns=shown) == {}
     # Org A's segments of that version, as stored, in org B's namespace under B's own head.
     eb = entries[b]
     await _content_head(client, eb, _SEAL_VERSION + 1, keys[b])
     moved = {"org_id": eb.org_id, "ns_id": eb.ns_id, "org": eb.org, "namespace": eb.namespace}
     await client.insert("segments", [{**r, **moved} for r in only_a])
     with pytest.raises(cs.SealBroken):
-        await shard_segments.text_at(b, "team", later)
-    assert await shard_segments.text_at(a, "team", later) == {
+        await shard_segments.text_at(b, "team", later, columns=shown)
+    assert await shard_segments.text_at(a, "team", later, columns=shown) == {
         _TEXT_URI: {"content": "It closed.", "content_preview": "It closed."}
     }
 

@@ -15,7 +15,7 @@ from typing import Any, Final, Literal, Protocol
 
 from server.code.domain.run_links import PR_NUMBER_MAX
 from server.core.datetimes import UNIX_EPOCH
-from server.core.naming import key_names
+from server.core.naming import other_key_name
 from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
@@ -100,6 +100,10 @@ REMOVAL_CAUSES: Final = (
 )
 # The frozen reason of a row a person restored while one of its documents is gone (R7).
 RESTORED: Final = "restored"
+# The mark a purge writes to `kept_by` of a key's `deleted` edges where it kept the row
+# under the key's other name because the author of its content was not read: the frozen
+# rule is never guessed (`decision_purge.purge_keys`' `kept_there`).
+AUTHOR_UNREAD: Final = "author_unread"
 # The provider's terms cause a rolling copy's window stamps (`removals.TERMS_CAUSES`). The
 # rolling leg finds a decision resting on such a copy by its edges, so the extractor's
 # retire step stamps them `retired` with it rather than drop them, and the cascade purges
@@ -112,7 +116,8 @@ ERASURE_CAUSE: Final = "erasure"
 # The cause of the `deleted` edges a decision move's own clean-up writes (`decision_moves`):
 # at the key a decision left, at a stray copy's key, and at the leftovers of a decision
 # whose rows were gone. The decision lives on in another namespace, or held no row
-# there already, so it was not deleted for good and no cascade count takes such an edge.
+# there already, so it was not deleted for good and no cascade count takes such an edge;
+# none is written over the `deleted` edge of a decision purged for good, which counts.
 MOVED_CAUSE: Final = "moved"
 # The cause `decision.purge_orphaned` stamps on a retired edge of a per-item decision no one
 # can read: the cascade deletes the whole key (`decide`), whatever its head, under the
@@ -157,7 +162,7 @@ def purged_label(head: Any) -> PurgedLabel:
     rows admits the other name."""
     namespace = str(column(head, "namespace"))
     if left_by_a_move(head):
-        return (next(n for n in key_names(namespace) if n != namespace), ())
+        return (other_key_name(namespace), ())
     return (namespace, tuple(str(e) for e in column(head, "reach_removed") or ()))
 
 

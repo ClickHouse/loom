@@ -11,6 +11,7 @@ its key before it runs.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import nullcontext
 from datetime import datetime
@@ -28,6 +29,7 @@ from server.memory.domain.copy_rules import (
     RETRY_AFTER_FAILED,
     CopyRuleConditions,
     holds_people_tag,
+    label_key,
     served_since,
     updated_since,
 )
@@ -347,20 +349,20 @@ async def copies(
     lineage names the source namespace. A labelled copy is stored in the namespace's
     shadow, so both names are read.
 
-    `undecided` counts the undecided ones under both names, whatever the caller may read:
-    the bound a run writes up to, which no count of an answer serves; an outcome shows it
-    when the bound is full, as a write's draft limits do. `shared` counts the undecided
-    ones every reader of the namespace reads, whoever asks: under its own name, with no
-    label set and no removal entry, the count a run's record keeps, and `shared_ids` their
-    ids, as many as the bound: a run proposes only while the rule holds fewer, so a
-    proposal it writes over one of them is known as one already counted. What the caller is
+    `shared` counts the undecided ones every reader of the namespace reads, whoever asks:
+    under its own name, with no label set and no removal entry, the bound a run writes up
+    to and the count a run's record keeps, and `shared_ids` their ids, as many as the
+    bound: a run proposes only while the rule holds fewer, so a proposal it writes over one
+    of them is known as one already counted. `labelled` counts every other undecided one
+    under both names by its label (`label_key`), whatever the caller may read: the bound of
+    each label, which no count of an answer serves (`LabelBound`). What the caller is
     answered counts only the rows the request's label scope of `namespace` admits:
     `pending`, the undecided ones, and `stopped`, the accepted ones whose source memory is
     not in `candidate_ids`, the ids one evaluation selected, of which `stopped_rows` lists
     the first `listed` by key as `(memory_key, memory_id, source memory id)`, and
     `stopped_labels` holds the name each counted one is stored under and its label columns,
     once each, for the audit row that counts them. Sequentially consistent: a run's bound
-    is judged from `undecided`. ClickHouse's rows under either authority."""
+    is judged from `shared` and `labelled`. ClickHouse's rows under either authority."""
     params: dict[str, Any] = {
         "org": org,
         "trace": copy_rule_trace(rule_id),
@@ -369,7 +371,7 @@ async def copies(
         "listed": listed,
         "bound": MAX_PENDING,
     }
-    # The bound reads every row of both names, and `shared` those of the namespace's own
+    # `labelled` reads every row of both names, and `shared` those of the namespace's own
     # name; the condition of the rows served is the request's label scope of the
     # namespace, which admits rows of no other name.
     every = label_scope.namespaces_sql(
@@ -387,11 +389,12 @@ async def copies(
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"""
-            SELECT countIf(status = 'proposed') AS undecided,
-                   countIf(status = 'proposed' AND served) AS pending,
+            SELECT countIf(status = 'proposed' AND served) AS pending,
                    countIf(status = 'proposed' AND everyone) AS shared,
                    arraySlice(groupArrayIf(toString(memory_id), status = 'proposed' AND everyone),
                               1, {{bound:UInt32}}) AS shared_ids,
+                   groupArrayIf((namespace, label_set_id, input_namespaces, reach_removed),
+                                status = 'proposed' AND NOT everyone) AS labelled,
                    countIf(gone AND served) AS stopped,
                    arraySlice(
                        arraySort(
@@ -421,10 +424,10 @@ async def copies(
         )
     row = row or {}
     return {
-        "undecided": int(row.get("undecided") or 0),
         "pending": int(row.get("pending") or 0),
         "shared": int(row.get("shared") or 0),
         "shared_ids": frozenset(str(v) for v in row.get("shared_ids") or []),
+        "labelled": Counter(label_key(*label) for label in row.get("labelled") or []),
         "stopped": int(row.get("stopped") or 0),
         "stopped_rows": [tuple(str(v) for v in r) for r in row.get("stopped_rows") or []],
         "stopped_labels": [

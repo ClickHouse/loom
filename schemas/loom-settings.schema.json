@@ -870,7 +870,7 @@
         "ch_read_your_writes_window_s": {
           "default": 20.0,
           "type": "number",
-          "description": "Seconds a namespace counts as just written: on ClickHouse alone, searches of it read with select_sequential_consistency and a hit this recent re-reads; in both storage modes, facts.traverse and identity decisions read that way, and under Postgres so do the conversation reads after a tombstone of its turns landed. Under Postgres a memory search reads no window: its gap read decides, and it reads sequentially only when an unconfirmed marker stands or it waited for a namespace past the overlay's cap. 0 turns the window off; the empty-pool retry stays. See docs/architecture/clickhouse.md#read-your-writes."
+          "description": "Seconds a namespace counts as just written: on ClickHouse alone, searches of it read with select_sequential_consistency and a hit this recent re-reads; in both storage modes, facts.traverse and identity decisions read that way, and under Postgres so do the conversation reads after a tombstone of its turns landed. Under Postgres a memory search reads no window: its gap read decides, and it reads sequentially only when an unconfirmed marker stands or it waited for a write it did not overlay. 0 turns the window off; the empty-pool retry stays. See docs/architecture/clickhouse.md#read-your-writes."
         },
         "ch_reader_user": {
           "default": "",
@@ -3316,10 +3316,10 @@
         },
         "content_compaction_interval_hours": {
           "default": 24,
-          "maximum": 720,
+          "maximum": 336,
           "minimum": 1,
           "type": "integer",
-          "description": "Hours between the starts of the compaction passes on content shards, and within which a pass rewrites a shard's masked rows out of its parts (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to 720 hours. Read at each look."
+          "description": "Hours between the starts of the compaction passes on content shards, and within which a pass rewrites a shard's masked rows out of its parts (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to 720 hours. The setting takes at most 336 hours, so two intervals and two days fit in the 30-day TTL of the masking runs' keys that the daily step reads once an interval: a shard whose step one pass missed loses none. Read at each look."
         },
         "content_compaction_part_batch": {
           "default": 64,
@@ -3608,7 +3608,7 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Text bytes one org's content writers may write in a UTC hour: a write that adds text is refused with QUOTA_EXCEEDED once what the org wrote in the hour and the write's own bytes pass it. 0: no limit."
+          "description": "Text bytes one org's content writers may write in a UTC hour: a write that adds text is refused with RATE_LIMITED, until the hour turns, once what the org wrote in the hour and the write's own bytes pass it. 0: no limit."
         },
         "content_org_tree_beam": {
           "default": 4,
@@ -4576,7 +4576,7 @@
         "erasure_mutation_wait_s": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations); past it the saga fails naming the mutation."
+          "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations until every replica lists it done); past it the saga fails naming the mutation. A wait inside a worker pass ends a minute before the worker pass's deadline at the latest, without counting the attempt, so in the erasure recovery worker a value over about 840 has no effect."
         },
         "erasure_preview_org_max_namespaces": {
           "default": 100000,
@@ -5248,6 +5248,13 @@
           "type": "number",
           "description": "The share of a search scope's chunks above which a query term draws no lexical candidates on content shards: the leg reads none of its postings, and its IDF stays in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg)."
         },
+        "knowledge_content_lexical_pair_reads": {
+          "default": 6,
+          "maximum": 12,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Reads of the query's adjacent-term pairs one shard's candidate statement holds, fewer when its words leave less room under the parse limits; 0 reads none (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
         "knowledge_content_lexical_postings_per_term": {
           "default": 16384,
           "maximum": 1000000,
@@ -5307,7 +5314,7 @@
           "maximum": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Statements a content restore runs at once across its namespaces, and term ranges a split's or a cutover's recount reads at once. In a restore, a namespace's steps hold one slot, and during its term_df recount each of its term ranges holds one instead. At most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. The restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones its recount takes about 5 hours and slows the shard's other writes (docs/architecture/content-shards.md#restore)."
+          "description": "Statements a content restore runs at once across its namespaces, and term ranges a split's or a cutover's recount reads at once. In a restore, a namespace's steps hold one slot, and during its term_df recount each of its term ranges holds one instead. At most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. A restore brings back at most LOOM_PG_POOL_MAX_SIZE namespaces at once, each holding one pooled Postgres connection at a time. The restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones its recount takes about 5 hours and slows the shard's other writes (docs/architecture/content-shards.md#restore)."
         },
         "knowledge_content_recount_pass_seconds": {
           "default": 3600,
@@ -6629,7 +6636,7 @@
           "maximum": 1000000,
           "minimum": 100,
           "type": "integer",
-          "description": "Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed)."
+          "description": "Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed), and every document write and delete of the org is refused 503 until it holds fewer entries or this is raised past them."
         },
         "labels_token_run_window_s": {
           "default": 28800,
@@ -9898,7 +9905,7 @@
           "default": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs; a search of a namespace with more waits for the publication of those not parked."
+          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs, in a namespace its caller's label scope reads whole; a search of such a namespace with more waits for the publication of those not parked. Under a read scope narrowed to a user or a session only that user's or session's revisions count, and no more than 1000 of a kind: past 1000 owed deliveries, or markers on self-managed replicas, in the namespace, whoever's, the search waits until fewer are pending or answers 503 PROJECTION_BEHIND, and past 1000 parked deliveries it names writes_parked."
         },
         "pg_statement_timeout_ms": {
           "default": 5000,
@@ -10592,7 +10599,7 @@
         "sensitivity_sweep_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Daily sweep: re-label live rows written `sensitivity = ''` by a path that skipped the detector, as a new version per row; `high` rows' embeddings are tombstoned, never ALTER UPDATE. Covers the trailing window; the backlog is `loom sensitivity-sweep --apply`."
+          "description": "Daily sweep: re-label live rows written `sensitivity = ''` by a path that skipped the detector, as a new version per row; `high` rows' embeddings are tombstoned, never ALTER UPDATE. Covers the trailing window; the backlog is `loom sensitivity-sweep --apply`. A pass also retires the embedding rows and chunks under live `high` rows, whatever the window; off turns that off too."
         },
         "sensitivity_sweep_interval_seconds": {
           "default": 86400,
@@ -10603,7 +10610,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Rows one sensitivity sweep pass re-labels, and the keys per page it reads (at least 1)."
+          "description": "Rows one sensitivity sweep pass re-labels, the keys per page it reads, and the keys of live `high` rows one pass retires embedding rows and chunks for; also the page size of that retire in `loom sensitivity-sweep --apply` (at least 1)."
         },
         "sensitivity_sweep_pages_per_pass": {
           "default": 10,

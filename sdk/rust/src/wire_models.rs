@@ -3273,6 +3273,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("working_for", ""),
         ],
     ),
+    (
+        "conflicts.list",
+        &[
+            ("row_cursor", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
+        ],
+    ),
     ("conversation.append", &[("per_item_outcome", "")]),
     ("conversation.import", &[("per_item_outcome", "")]),
     ("conversation.save_message", &[("per_item_outcome", "")]),
@@ -4371,10 +4379,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "conflicts.allowlist_list",
-        &[("reply_offset", ""), ("audience", "audience")],
-    ),
-    (
-        "conflicts.list",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     (
@@ -42689,6 +42693,8 @@ pub struct ConflictsListOutput {
     pub next_before_version: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_next_version_cursor")]
     pub next_version_cursor: Option<String>,
+    #[serde(default = "default_conflicts_list_output_next_row_cursor")]
+    pub next_row_cursor: Option<String>,
     #[serde(default = "default_conflicts_list_output_total")]
     pub total: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_open_conflicts")]
@@ -42761,6 +42767,12 @@ pub struct ConflictsListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub row_cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub count_only: Option<bool>,
@@ -42806,6 +42818,7 @@ impl ConflictsListInput {
             namespace: None,
             limit: None,
             before_version: None,
+            row_cursor: None,
             count_only: None,
             fresh: None,
             keys_only: None,
@@ -42871,6 +42884,14 @@ impl ConflictsListInput {
     }
     pub fn before_version_null(mut self) -> Self {
         self.before_version = Some(None);
+        self
+    }
+    pub fn row_cursor(mut self, row_cursor: impl Into<String>) -> Self {
+        self.row_cursor = Some(Some(row_cursor.into()));
+        self
+    }
+    pub fn row_cursor_null(mut self) -> Self {
+        self.row_cursor = Some(None);
         self
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
@@ -54033,6 +54054,8 @@ pub struct ErasureListRow {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_list_row_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_list_row_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_erasure_list_row_reference")]
     pub reference: String,
     #[serde(default = "default_erasure_list_row_documents_rewritten")]
@@ -54292,6 +54315,8 @@ pub struct ErasureRequestOutput {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_request_output_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_request_output_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_erasure_request_output_purge")]
     pub purge: bool,
     #[serde(default = "default_erasure_request_output_failure_reason")]
@@ -55412,6 +55437,8 @@ pub struct ErasureStatusOutput {
     pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
     #[serde(default = "default_erasure_status_output_holds_partial")]
     pub holds_partial: Option<bool>,
+    #[serde(default = "default_erasure_status_output_hold_counts_withheld")]
+    pub hold_counts_withheld: Option<bool>,
     #[serde(default = "default_erasure_status_output_reference")]
     pub reference: String,
     #[serde(default = "default_erasure_status_output_documents_rewritten")]
@@ -80728,19 +80755,19 @@ pub struct ConsolidateRetiring {
     pub namespace: String,
     pub name: String,
     #[serde(default = "default_consolidate_retiring_items")]
-    pub items: Integer,
+    pub items: Option<Integer>,
     #[serde(default = "default_consolidate_retiring_shared")]
-    pub shared: Integer,
+    pub shared: Option<Integer>,
     #[serde(default = "default_consolidate_retiring_only_here")]
-    pub only_here: Integer,
+    pub only_here: Option<Integer>,
     #[serde(default = "default_consolidate_retiring_only_here_named")]
     pub only_here_named: Vec<String>,
     #[serde(default = "default_consolidate_retiring_only_here_named_truncated")]
-    pub only_here_named_truncated: bool,
+    pub only_here_named_truncated: Option<bool>,
     #[serde(default = "default_consolidate_retiring_labelled_rows")]
-    pub labelled_rows: Integer,
+    pub labelled_rows: Option<Integer>,
     #[serde(default = "default_consolidate_retiring_labelled_rows_truncated")]
-    pub labelled_rows_truncated: bool,
+    pub labelled_rows_truncated: Option<bool>,
     #[serde(default = "default_consolidate_retiring_decisions")]
     pub decisions: Integer,
     #[serde(default = "default_consolidate_retiring_decisions_kept")]
@@ -80748,7 +80775,7 @@ pub struct ConsolidateRetiring {
     #[serde(default = "default_consolidate_retiring_extendable")]
     pub extendable: bool,
     #[serde(default = "default_consolidate_retiring_outcome")]
-    pub outcome: ConsolidateRetiringOutcome,
+    pub outcome: Option<ConsolidateRetiringOutcome>,
     #[serde(default = "default_consolidate_retiring_done")]
     pub done: bool,
 }
@@ -80766,7 +80793,7 @@ pub struct ConsolidateOpened {
     pub namespace: String,
     pub name: String,
     #[serde(default = "default_consolidate_opened_items")]
-    pub items: Integer,
+    pub items: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80804,6 +80831,8 @@ pub struct KnowledgeSourceConsolidateOutput {
     pub offers: Vec<ConsolidateGrantOffer>,
     #[serde(default = "default_knowledge_source_consolidate_output_preview_sha256")]
     pub preview_sha256: String,
+    #[serde(default = "default_knowledge_source_consolidate_output_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87055,6 +87084,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub copies_withheld_at: String,
     #[serde(default = "default_knowledge_source_update_output_copies_delete_at")]
     pub copies_delete_at: String,
+    #[serde(default = "default_knowledge_source_update_output_counts_withheld")]
+    pub counts_withheld: bool,
     #[serde(default = "default_knowledge_source_update_output_channels")]
     pub channels: Vec<KnowledgeSourceChannel>,
     #[serde(default = "default_knowledge_source_update_output_backfill_days")]
@@ -134040,6 +134071,8 @@ pub struct NamespaceFindingsHistoryOutput {
     pub codes: Vec<StoredFindingCode>,
     pub days: Vec<StoredFindingDay>,
     pub not_shown: Vec<String>,
+    #[serde(default = "default_namespace_findings_history_output_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
