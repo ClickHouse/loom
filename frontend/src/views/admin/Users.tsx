@@ -415,8 +415,8 @@ export function Users() {
               <div className="text-xs text-text-muted">
                 An org admin administers every standard namespace of this org, its accounts and its settings. Restricted
                 namespaces and repositories stay out of their reach unless they hold a grant there.
-                {orgAdminsKept && " A platform admin or an org admin of this org makes one here."} Members of the admin
-                group of the org's own single sign-on sign in as org admins too, and carry no badge.
+                {orgAdminsKept && " An org admin of this org makes one here."} Members of the admin group of the org's
+                own single sign-on sign in as org admins too, and carry no badge.
               </div>
             </div>
           )}

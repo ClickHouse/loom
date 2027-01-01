@@ -520,6 +520,42 @@ async def test_a_delete_of_a_hidden_only_key_answers_as_for_a_missing_key(
     assert _live(store) == {}
 
 
+async def test_a_delete_of_a_hidden_only_key_records_what_a_missing_key_s_does(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a delete over a key whose only version the caller is not served leaves on
+    the run's record of the reply's reads (`request_work.collect_served`) what a delete
+    over a key with none does not. Its removal of that version runs apart from the request
+    (`labels.remove_unserved`) and judges the summaries that cite the key under the
+    target's label scope (`handlers._judge_unserved_summaries`), whose shadows that scope
+    lets in are noted as a read under it notes them; the delete's own read of the key takes
+    the same scope over either key. The caller reads another set of each target's shadow,
+    so the record names the shadow of each namespace a scope was taken over, and a scope of
+    another namespace taken only beside the hidden version would be noted."""
+    _scope(monkeypatch, served=True)
+    await mem.handle_memory_set(_body("built from r1", label=LABELLED))
+    other = (LABELLED.label_set_id + 1,)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = {naming.shadow_of(t): other for t in targets or () if not naming.is_shadow(t)}
+        request_work.note_admitted(shadows, {})
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+    async def recorded(key: str) -> request_work.Served:
+        with request_work.collect_served() as served:
+            await mem.handle_memory_delete(
+                MemoryDeleteInput(org=ORG, namespace=NS, memory_key=key, **WHO)
+            )
+        return served
+
+    hidden = await recorded(KEY)
+    assert _live(store) == {}
+    assert hidden == await recorded("never")
+    assert hidden.admitted == {SHADOW: set(other)}
+
+
 def _records(monkeypatch: pytest.MonkeyPatch) -> list[governance_journal.Change]:
     """The governance records the call writes, each before its removal's first write."""
     records: list[governance_journal.Change] = []

@@ -25,14 +25,17 @@ count as evidence.
 The corpus's documents are dealt (`Layout`): one in `WIDE_EVERY` is namespace-wide, which
 every reader of its namespace reads and the term statistics count, and the rest go into a
 fixed number of access groups, as the rigs dealt them, or one a `PER_GROUP` documents
-(`proportional_layout`). A reader of share f reads the namespace-wide documents and is
-granted whole groups until the rows it reads are within `SHARE_TOLERANCE` of f of the
-namespaces' (`grant`).
+(`proportional_layout`), each document's group drawn from its index, or from its directory
+(`directory_layout`), so a directory's documents share a group as a team's files do. A
+generated document's directory is its topic. A reader of share f reads the namespace-wide
+documents and is granted whole groups until the rows it reads are within `SHARE_TOLERANCE`
+of f of the namespaces' (`grant`).
 """
 
 from __future__ import annotations
 
 import functools
+import hashlib
 import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -85,6 +88,9 @@ class Document:
     vectors: np.ndarray  # float32, one unit row a chunk
     texts: tuple[str, ...]
     contexts: tuple[str, ...] = ()  # each chunk's context; none for the generator's
+    # The directory a directory layout deals it by: a real text's path's parent, a generated
+    # document's topic. None where its source names none.
+    directory: str | None = None
 
     @property
     def uri(self) -> str:
@@ -195,7 +201,7 @@ def document(spec: Spec, index: int) -> Document:
         body = _words(rng, spec.words)
         body[int(rng.integers(0, len(body)))] = topic_word(t)
         texts.append(" ".join(body))
-    return Document(index, t, vectors, tuple(texts))
+    return Document(index, t, vectors, tuple(texts), directory=str(t))
 
 
 def documents(spec: Spec, start: int, count: int) -> Iterator[Document]:
@@ -288,25 +294,34 @@ def calibrate(
 @dataclass(frozen=True)
 class Layout:
     """How the corpus's `documents` are dealt: one in `wide_every` namespace-wide, the rest
-    into `fixed_groups` access groups (fewer when there are fewer documents)."""
+    into `fixed_groups` access groups (fewer when there are fewer documents), by their
+    index or, `by_directory`, by their directory."""
 
     documents: int
     fixed_groups: int = 4096
     wide_every: int = WIDE_EVERY
+    by_directory: bool = False
 
     @property
     def groups(self) -> int:
         return min(self.fixed_groups, self.documents)
 
-    def group_of(self, d: int) -> int | None:
+    def group_of(self, d: int, directory: str | None = None) -> int | None:
         """Document `d`'s group, None for a namespace-wide one: a 64-bit mix of its index,
         so documents are dealt as at random, none of a group's is a run written together,
         and a group spreads over every namespace. Its high half picks the namespace-wide
-        documents and its low half the group, so the two are independent."""
+        documents and its low half the group, so the two are independent. By directory,
+        the index still picks the namespace-wide documents, so both deals hold the same
+        ones, and a digest of `directory` picks the group, so a directory's documents share
+        it. ValueError for a document with no directory."""
         mixed = _mix(d)
         if (mixed >> 32) % self.wide_every == 0:
             return None
-        return mixed % self.groups
+        if not self.by_directory:
+            return mixed % self.groups
+        if directory is None:
+            raise ValueError(f"document {d} names no directory to be dealt by")
+        return _digest(directory) % self.groups
 
 
 def proportional_layout(documents: int) -> Layout:
@@ -315,7 +330,18 @@ def proportional_layout(documents: int) -> Layout:
     return Layout(documents, fixed_groups=max(1, -(-documents // PER_GROUP)))
 
 
+def directory_layout(documents: int) -> Layout:
+    """`documents` dealt by directory into as many groups as `proportional_layout` deals
+    them into."""
+    return Layout(documents, fixed_groups=proportional_layout(documents).groups, by_directory=True)
+
+
 _MASK = (1 << 64) - 1
+
+
+def _digest(directory: str) -> int:
+    """A digest of `directory` the same in every process, as Python's `hash` is not."""
+    return int.from_bytes(hashlib.blake2b(directory.encode(), digest_size=8).digest(), "big")
 
 
 def _mix(x: int) -> int:

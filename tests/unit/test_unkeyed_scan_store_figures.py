@@ -13,14 +13,15 @@ org that holds none, a scan under the plain filter keeps them.
 
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
-with a hidden row and one without; a scan under the plain filter that holds its figures
-back in an org with no labelled row, or keeps them in one that may hold one; and the
-overlay's gap read under the Postgres authority or the read of an entity type's sets, each
-of which takes the search's namespaces by name with no label condition, that keeps its
-figures in an org that may hold a labelled row. A scan that holds its figures back only
-after its statement, and a worklist call that holds them only at its ranking, fail on a
-request that ends after a read: its ledger row is written all the same. One that holds them
-only after its citing read fails on a call cancelled during it.
+with a hidden row and one without; an audience's read of user rows whose figures differ
+so under a scope whose audience withholds a set of the shadow; a scan under the plain
+filter that holds its figures back in an org with no labelled row, or keeps them in one
+that may hold one; and the overlay's gap read under the Postgres authority or the read of
+an entity type's sets, each of which takes the search's namespaces by name with no label
+condition, that keeps its figures in an org that may hold a labelled row. A scan that holds
+its figures back only after its statement, and a worklist call that holds them only at its
+ranking, fail on a request that ends after a read: its ledger row is written all the same.
+One that holds them only after its citing read fails on a call cancelled during it.
 """
 
 from __future__ import annotations
@@ -87,9 +88,13 @@ SINCE = date(2025, 1, 1)
 READS_A_SET = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, org=ORG)
 LEAVES_REMOVED_OUT = LabelScope(targets=(NS,), unheld={NS: ("other",)}, org=ORG)
 PLAIN = LabelScope(targets=(NS,))
+# A caller whose audience withholds their set 3 of the shadow: the scope reads no shadow,
+# and the read of what the audience withheld takes the shadow by its name.
+WITHHOLDS_A_SET = LabelScope(targets=(NS,), withhold={SHADOW: (3,)}, org=ORG)
 SCOPES = {
     "reads a set": READS_A_SET,
     "leaves removed rows out": LEAVES_REMOVED_OUT,
+    "withholds a set": WITHHOLDS_A_SET,
     "plain": PLAIN,
 }
 
@@ -102,6 +107,7 @@ SERVED: list[Row] = [(NS, 0, ()), (NS, 0, ()), (SHADOW, 1, ())]
 HIDDEN: dict[str, Row] = {
     "reads a set": (SHADOW, 2, ()),
     "leaves removed rows out": (NS, 0, ("other",)),
+    "withholds a set": (SHADOW, 2, ()),
     "plain": (SHADOW, 2, ()),
 }
 
@@ -521,6 +527,21 @@ def _labels(monkeypatch: pytest.MonkeyPatch, possible: bool) -> None:
         return possible
 
     monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+
+
+async def test_an_audience_read_of_user_rows_holds_its_figures_under_a_withheld_set(
+    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scope that reads no shadow, whose audience withholds a set of it: the scope's own
+    condition reads no label column, but an audience's read of user rows reads the withheld
+    set's rows too, by the shadow's name, so a row of another set there grows what it
+    reads. With the org check answering no, the withheld scope alone holds the figures."""
+    scope_of(SCOPES["withholds a set"])
+    _labels(monkeypatch, False)
+    read = READERS["audience user rows, a namespace the legs never reached"]
+    alone = await _figures(read, SERVED, monkeypatch)
+    beside = await _figures(read, [*SERVED, HIDDEN["withholds a set"]], monkeypatch)
+    assert alone == beside
 
 
 @pytest.mark.parametrize("name", sorted(READERS))

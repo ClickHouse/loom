@@ -1401,10 +1401,11 @@ tracker's `skip`, the `memory.auto_supersede` record of what retired, with reaso
 (`refuse_outranked`). Two things differ: the caller names the keys, and the caller's
 authority bounds what retires.
 
-- **The read**: the live decision rows of the keys inside the caller's read scope
-  (`key_supersession.live_rows`), and the rows there already superseded behind the new
-  decision's row. A key outside it, with no live row, or not shaped as a decision key
-  answers `unknown`, worded as one, so the answer never says that a decision the caller
+- **The read**: the live decision rows of the keys inside the caller's read scope and
+  label scope (`key_supersession.live_rows`), and the rows there already superseded behind
+  the new decision's row. A row the caller's labels hide is left out and stays live. A key
+  outside the read scope, whose live rows the labels all hide, with no live row, or not
+  shaped as a decision key answers `unknown`, worded as one, so the answer never says that a decision the caller
   cannot read exists. A key whose rows already left behind the new decision answers as
   superseded, so the same call sent again after it failed partway still closes the key's
   record and names its resting documents. A retirement the re-read could not confirm
@@ -1421,8 +1422,10 @@ authority bounds what retires.
   [link suggestions](memory-architecture.md#link-suggestions)). The rows that may retire
   do even when another writer's row keeps the key live; the key is then answered
   `not_permitted`. An accepted suggestion retires only the rows its acceptor was shown,
-  and nothing at a key that holds any other live decision; the suggestion pass suggests
-  no decision at such a key (`shared_keys`). A new decision the namespace's review rule
+  and nothing at a key that holds any other live decision the acceptor reads; a decision
+  the acceptor's labels hide does not hold the key back. The suggestion pass suggests no
+  decision at a key that holds another live decision (`shared_keys`): it runs with no
+  caller bound, so it reads every row of the key, a hidden one included. A new decision the namespace's review rule
   stored as a proposal reads and retires nothing and answers every decision key it names
   other than its own `not_permitted`: no read serves it until a person accepts it, and a
   decision it named would otherwise stop being served with no successor served in its
