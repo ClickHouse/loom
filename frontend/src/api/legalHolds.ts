@@ -71,7 +71,7 @@ export interface LegalHold {
  *  released. */
 export interface WaitingErasure {
   erasure_id: string;
-  /** The reference its requester gave, '' for none. */
+  /** The reference its waiting rows carry, '' for none. */
   reference: string;
   documents: number;
   /** Turns of a speaker erasure the hold keeps. */
