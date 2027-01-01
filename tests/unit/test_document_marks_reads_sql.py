@@ -281,6 +281,39 @@ async def test_counts_summary_and_states_leave_closed_marks_out(ch: KeptCH) -> N
     ]
 
 
+async def test_the_reminder_summary_counts_no_mark_of_a_document_the_scope_leaves_out(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The weekly reminder reads in the scope of no principal, which leaves out a document
+    that carries a removal entry whose rule lapsed. Fails when the open marks are counted
+    under the namespace's name alone: that document's mark then moves the count and the
+    oldest alarm, which posts a reminder by itself, so the reminder's readers would learn of
+    a document some of them cannot read. Under the plain filter both marks count."""
+    removal = "elsewhere#1:exclude"
+    await ch.execute(
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version,"
+        " reach_removed) VALUES ('acme', 'docs', 'doc://a.md', 'a', 1, []),"
+        f" ('acme', 'docs', 'doc://d.md', 'd', 1, ['{removal}'])"
+    )
+    await _mark(ch, 1, "doc://a.md", alarm=timedelta(days=9))
+    await _mark(ch, 2, "doc://d.md", alarm=timedelta(days=2))
+    # A mark of the shadow: the summary counts the namespace's own name alone.
+    await _mark(ch, 3, "doc://a.md", namespace=SHADOW, alarm=timedelta(days=1))
+    assert await document_marks.open_summary("acme", "docs", ch=ch) == (
+        2,
+        T0 + timedelta(days=2),
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={t: (removal,) for t in targets or ()})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    assert await document_marks.open_summary("acme", "docs", ch=ch) == (
+        1,
+        T0 + timedelta(days=9),
+    )
+
+
 async def test_the_worklist_reads_leave_withheld_copies_out_before_the_limit(
     ch: KeptCH,
 ) -> None:
@@ -337,9 +370,18 @@ async def test_the_trend_reads_one_repositorys_events_per_day(ch: KeptCH) -> Non
 
 async def test_repos_of_namespaces_and_anchor_totals(ch: KeptCH) -> None:
     await ch.execute(
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version,"
+        " superseded_at) VALUES ('acme', 'docs', 'doc://a.md', 'a', 1, NULL),"
+        " ('acme', 'docs', 'doc://b.md', 'b', 1, NULL),"
+        " ('acme', 'docs', 'doc://c.md', 'c', 2, toDateTime('2026-03-01 09:00:00')),"
+        " ('acme', 'other', 'doc://c.md', 'c', 1, NULL)"
+    )
+    # c.md's record in docs outlives its deleted document: its repository is not named.
+    await ch.execute(
         "INSERT INTO loom.document_parses (org, namespace, source_uri, repo_ids, version)"
         " VALUES ('acme', 'docs', 'doc://a.md', ['r1', 'r2'], 1),"
-        " ('acme', 'docs', 'doc://b.md', ['r1'], 1), ('acme', 'other', 'doc://c.md', ['r3'], 1)"
+        " ('acme', 'docs', 'doc://b.md', ['r1'], 1), ('acme', 'docs', 'doc://c.md', ['r0'], 1),"
+        " ('acme', 'other', 'doc://c.md', ['r3'], 1)"
     )
     assert await document_parses.repos_of_namespaces("acme", ["docs"], ch=ch) == ["r1", "r2"]
     # a cut list keeps the first by id, the same at every read
@@ -351,6 +393,12 @@ async def test_repos_of_namespaces_and_anchor_totals(ch: KeptCH) -> None:
         " ('acme', 'widgets', 'b.py', 'g', 'docs', 'doc://a.md', 'k2', 'inline', 'changed', 1, 1),"
         " ('acme', '', '', '*', 'docs', 'doc://b.md', 'k3', 'automatic', 'unresolved', 0, 1),"
         " ('acme', 'secret', 'c.py', 'h', 'docs', 'doc://b.md', 'k4', 'inline', 'fresh', 1, 1)"
+    )
+    # Only a live document's anchors count: c.md's document is deleted.
+    await ch.execute(
+        "INSERT INTO loom.document_anchors (org, code_namespace, path, qualified_name,"
+        " namespace, source_uri, anchor_key, channel, state, tracks, version) VALUES"
+        " ('acme', 'widgets', 'd.py', 'i', 'docs', 'doc://c.md', 'k5', 'inline', 'fresh', 1, 1)"
     )
     rows = await document_anchors.totals("acme", "docs", ["widgets", ""], ch=ch)
     by = {(r["state"], r["channel"]): r for r in rows if not r["rolled"]}

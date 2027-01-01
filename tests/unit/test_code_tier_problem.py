@@ -756,16 +756,19 @@ def _failing_with(error: str, passes: int = 4) -> tier_health.TierHealth:
 
 
 def test_a_held_git_lock_is_its_own_kind_and_its_fix_says_what_to_do() -> None:
-    """In a checkout the tier removes a lock past the git steps' timeout itself; in a
-    mirror the operator deletes it."""
+    """Loom removes a lock past the git steps' timeout itself, in a checkout or a
+    mirror; the operator deletes one only when it outlives that time (an unlink Loom was
+    refused, Windows), and the server log names it."""
     assert tier_health.classify(LOCKED) == "git_lock"
     fix = tier_health.fix_for("git_lock", LOCKED, name_where=False)
     assert "index.lock" in fix and "/srv" not in fix
     assert (
-        "In a compiler tier's checkout the tier removes such a lock itself once it is older "
-        "than LOOM_CODE_GIT_FETCH_TIMEOUT_S"
+        "Loom removes such a lock itself once it is older than LOOM_CODE_GIT_FETCH_TIMEOUT_S"
     ) in fix
-    assert "In a mirror, delete the lock once no git process runs there." in fix
+    assert (
+        "If it is still there after that time, delete it once no git process runs there; "
+        "the server log names a lock Loom could not remove."
+    ) in fix
 
 
 def _two_entries() -> tuple[dict[str, Any], ...]:

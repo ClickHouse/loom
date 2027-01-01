@@ -44,8 +44,8 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     ROOT,
     Deployment,
     GateError,
-    _quietly,
     owed_sql,
+    quietly,
 )
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
 from scripts.gates.testsupport.fault_gate.faults import DELIVERIES_HELD, GUARDED, Runner
@@ -460,11 +460,11 @@ class HostedDeployment(Deployment):
     def teardown(self) -> None:
         """Every sidecar back to pass, and what the run changed in the cell put back."""
         for group in ("ch", "pg"):
-            _quietly(functools.partial(self.control.set, group, "pass"))
-        _quietly(self.unpin_hpa)
-        _quietly(self.start_loom)
+            quietly(functools.partial(self.control.set, group, "pass"))
+        quietly(self.unpin_hpa)
+        quietly(self.start_loom)
         time.sleep(3)  # a poll or two, so the sidecars take the pass
-        _quietly(self.control.stop)
+        quietly(self.control.stop)
         super().teardown()
 
 

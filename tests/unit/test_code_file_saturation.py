@@ -5,7 +5,8 @@ diversification and before the cut; the file's best unit never moves."""
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, cast
+from unittest.mock import AsyncMock
 
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import (
@@ -15,6 +16,7 @@ from server.code.app.search.window import (
     _saturation_skip_reason,
 )
 from server.code.domain.units import CodeUnit
+from server.code.store.index import CodeRepo
 from server.settings import settings
 
 
@@ -186,7 +188,7 @@ class _Repo:
 
     async def code_corpus_stats(
         self, org: str, ns: str, tokens: list[str]
-    ) -> tuple[dict[str, int], int]:
+    ) -> tuple[dict[str, int], int, float]:
         return {}, 100, 56.0
 
     async def lexical_search_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
@@ -206,7 +208,15 @@ def _run(**kw: Any) -> Any:
     from server.code.app.search import search
 
     return asyncio.run(
-        search(_Repo(), "o", "n", query="how are parts merged", top_k=3, bodies="none", **kw)
+        search(
+            cast(CodeRepo, _Repo()),
+            "o",
+            "n",
+            query="how are parts merged",
+            top_k=3,
+            bodies="none",
+            **kw,
+        )
     )
 
 
@@ -264,7 +274,7 @@ def test_named_symbol_query_preserves_relevance_and_cursor_order(monkeypatch: An
     repo.rows[0]["scope"] = "RouterState::register_route"
     result = asyncio.run(
         search(
-            repo,
+            cast(CodeRepo, repo),
             "o",
             "n",
             query="how does register_route handle duplicate names",
@@ -293,7 +303,15 @@ def _reranked(monkeypatch: Any, order: str, **kw: Any) -> Any:
     monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
     monkeypatch.setattr(settings, "code_fusion_signals", False)
     return asyncio.run(
-        search(_Repo(), "o", "n", query="how are parts merged", top_k=4, bodies="none", **kw)
+        search(
+            cast(CodeRepo, _Repo()),
+            "o",
+            "n",
+            query="how are parts merged",
+            top_k=4,
+            bodies="none",
+            **kw,
+        )
     )
 
 
@@ -331,9 +349,10 @@ def _window(
     """`ranked` through the stages after the ranking, for a reranker that ordered the
     units named in `reranked`."""
     monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
+    definitions = kw.pop("definitions", [])
     st = _SearchState(
         result=CodeSearchResult(route="hybrid"),
-        work={},
+        work={"named_definitions": len(definitions)} if definitions else {},
         model="m",
         scope=None,
         constrained=False,
@@ -343,23 +362,82 @@ def _window(
         run_vector=True,
         reranked=frozenset(reranked.split()),
         history_units=kw.pop("history", []),
+        definition_rows=definitions,
     )
     window = asyncio.run(
         _order_window(
-            _Repo(),
+            cast(CodeRepo, _Repo()),
             "o",
             "n",
             st,
             ranked,
-            query="how are parts merged",
+            query=kw.pop("query", "how are parts merged"),
             top_k=top_k,
             path_prefix="",
             sort_by=kw.pop("sort_by", "score"),
             min_fan_in=0,
             exclude_unit_ids=None,
+            allow_forwarded=kw.pop("plain", False),
         )
     )
     return [u.unit_id for u in window], st
+
+
+def test_a_resolved_type_beyond_a_short_page_keeps_the_same_cursor_order(monkeypatch: Any) -> None:
+    related = AsyncMock(side_effect=lambda st, rows, *args, **kw: rows)
+    monkeypatch.setattr("server.code.app.search.window.place_related", related)
+    page = [
+        _n("a1", 1.0),
+        _n("a2", 0.95, symbol="pack::RequestBody"),
+        _n("a3", 0.90, symbol="pack::RequestBody::RequestBody"),
+        _n("b1", 0.85),
+        _n("c1", 0.80),
+    ]
+    definitions = [
+        {"chunk_id": k, "symbol_ids": [k], "kind": "class_skeleton"} for k in ("a2", "a3")
+    ]
+    for depth in (1, 2, 3, 5):
+        ids, st = _window(
+            monkeypatch,
+            page,
+            "",
+            top_k=depth,
+            definitions=definitions,
+            query="How does RequestBody handle an empty response?",
+            plain=True,
+        )
+        assert ids == ["a1", "a2", "a3", "b1", "c1"]
+        assert [u.unit_id for u in st.result.pool] == ids
+        assert st.saturation_explain == "saturation=skipped(named_symbol)"
+        related.assert_awaited_once()
+        assert related.await_args is not None
+        assert related.await_args.args[1] == page
+        related.reset_mock()
+
+
+def test_a_match_without_a_resolved_definition_cannot_disable_file_decay(monkeypatch: Any) -> None:
+    page = [
+        _n("a1", 1.0),
+        _n("a2", 0.95, symbol="pack::RequestBody"),
+        _n("b1", 0.85),
+    ]
+    for definitions in (
+        [],
+        [{"chunk_id": "a2", "symbol_ids": ["x", "y"], "kind": "class_skeleton"}],
+        [{"chunk_id": "b1", "symbol_ids": ["x"], "kind": "class_skeleton"}],
+        [{"chunk_id": "other", "symbol_ids": ["x"], "kind": "class_skeleton"}],
+    ):
+        ids, st = _window(
+            monkeypatch,
+            page,
+            "",
+            top_k=1,
+            definitions=definitions,
+            query="How does RequestBody handle an empty response?",
+            plain=True,
+        )
+        assert ids == ["a1", "b1", "a2"]
+        assert "skipped" not in st.saturation_explain
 
 
 def test_the_fan_in_order_stands_up_to_the_last_reranked_unit(monkeypatch: Any) -> None:

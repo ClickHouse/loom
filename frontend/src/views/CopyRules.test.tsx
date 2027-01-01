@@ -856,20 +856,19 @@ describe("CopyRules: schedule", () => {
     expect((await scheduleLines("hourly"))[0]).toBe("Runs every hour");
   });
 
-  // Fails when a run that waited for room reads as one that stopped, hides the count, or
-  // words the record's count, which leaves out the proposals some readers do not see, as
-  // the rule's whole count, which is at its limit.
+  // Fails when a run that waited for room reads as one that stopped or hides the count:
+  // the bound counts the proposals every reader sees, as the record's count does.
   it("shows Waiting: the rule holds 25 undecided proposals beside the count every reader sees", async () => {
     const due = AHEAD();
-    const waiting = lastRun({ outcome: "waiting", reason: "deferred", applied: 0, pending: 23 });
+    const waiting = lastRun({ outcome: "waiting", reason: "deferred", applied: 0, pending: 25 });
     vi.mocked(listCopyRules).mockResolvedValue({ rules: [scheduledRule({ last_run: waiting, next_due: due })] });
     page();
     expect(await scheduleLines()).toEqual([
       "Runs daily",
       HINT,
       `Last run ${listTime(AGO())}: proposed 0 that every reader here sees`,
-      "Undecided proposals every reader here sees: 23",
-      "Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more.",
+      "Undecided proposals every reader here sees: 25",
+      "Waiting: the rule holds 25 undecided proposals that every reader here sees, its limit. Decide some and the next run proposes more.",
       `Next run ${listTime(due)}`,
     ]);
   });

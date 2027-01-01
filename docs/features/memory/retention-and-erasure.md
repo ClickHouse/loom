@@ -214,11 +214,11 @@ stored `memory.ask` answer with the rows of its window leaves the row out from t
 moment as well ([stored answers](search-and-ask.md#memoryask)). The
 `memory_expiry_sweep` worker then applies the writer's `on_expire` as a new version:
 
-| `on_expire`           | Effect                                                                                                                       |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `tombstone` (default) | Tombstoned, with the 14-day restore window.                                                                                  |
-| `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05). |
-| `anonymize`           | The value is replaced by a marker and embeddings dropped; the row stays as proof it existed.                                 |
+| `on_expire`           | Effect                                                                                                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tombstone` (default) | Tombstoned, with the 14-day restore window.                                                                                                                                               |
+| `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05).                                                              |
+| `anonymize`           | The value is replaced by a marker; the row's evidence, rejection reason, entities, concepts and set-aside note are cleared and its embeddings retired. The row stays as proof it existed. |
 
 In a ClickHouse namespace with its own `retention_days`, the table TTL handles
 rows with an `expires_at`. The sweep still processes observation timers there.

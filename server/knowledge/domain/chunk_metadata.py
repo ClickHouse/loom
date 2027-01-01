@@ -1,9 +1,9 @@
 """What a `loom.chunks` row's `chunk_metadata` records about the chunk, read in one
 place: the section path the outline reads and its depth (and, for text, its section's
-index and the character and line the chunk starts on), the document revision and format
-the chunk was written as, and for a chunk of an extracted file its blocks' type and
-where it sits in the source (the locator a citation opens), and whether the section is
-noise (`section_value`). Pure.
+index, the character and line the chunk starts on and the speakers of its turns), the
+document revision and format the chunk was written as, and for a chunk of an extracted file
+its blocks' type and where it sits in the source (the locator a citation opens), and whether
+the section is noise (`section_value`). Pure.
 
 A field the row does not carry reads empty: a chunk written before it was
 recorded, or metadata that does not parse.
@@ -28,6 +28,8 @@ class ChunkStructure:
     # line it starts on (None when it records no `line_start`).
     placed: bool = False
     line_start: int | None = None
+    # The speakers of the turns the chunk's window holds, as its chunker labelled them.
+    speakers: tuple[str, ...] = ()
     # The document revision and format this chunk was written as; 0 and '' for a chunk
     # written before they were recorded ('' is also the format of text a caller extracted).
     revision: int = 0
@@ -61,6 +63,7 @@ def read_structure(chunk_metadata: object) -> ChunkStructure:
     if not isinstance(meta, dict):
         return ChunkStructure()
     path = meta.get("section_path")
+    speakers = meta.get("speakers")
     locator = meta.get("locator")
     return ChunkStructure(
         section_path=tuple(str(p) for p in path if str(p)) if isinstance(path, list) else (),
@@ -69,6 +72,7 @@ def read_structure(chunk_metadata: object) -> ChunkStructure:
         char_start=_count(meta.get("char_start")),
         placed=_counted(meta.get("char_start")),
         line_start=_count(meta.get("line_start")) or None,
+        speakers=tuple(str(s) for s in speakers) if isinstance(speakers, list) else (),
         revision=_count(meta.get("revision")),
         format=str(meta.get("format") or ""),
         block_type=str(meta.get("block_type") or ""),

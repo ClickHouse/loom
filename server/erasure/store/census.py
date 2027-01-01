@@ -1519,16 +1519,18 @@ _CENSUS: tuple[Substrate, ...] = (
 # this module's cell census (docs/architecture/content-shards.md). A namespace's rows leave
 # with its shards' drop of the namespace (`content.drop`), which the masking pass finishes;
 # a user's versions are deleted by key by the masking pass (`content.mask`,
-# `CONTENT_MASKS`). A user's rows of a table keyed by version are those of the user's heads,
-# read within the org's range of them, since tenants share a shard: postings, pairs, vectors
-# and vector codes carry no identity, and a read of segments names the versions it reads, as
-# its key leads with them. Term counts, centres and access bitmaps hold no document, so no
-# user count finds one in them. A posting or a pair names its document by the first 8 bytes
-# of the key (`content_postings.doc_key8`), so both are read by the user's heads' keys cut
-# to them.
+# `CONTENT_MASKS`), their postings and pairs by its daily step (`content.daily_mask`,
+# `CONTENT_DAILY_MASKS`). A user's rows of a table keyed by version are those of the user's
+# heads, read within the org's range of them, since tenants share a shard: postings, pairs,
+# vectors and vector codes carry no identity, and a read of segments names the versions it
+# reads, as its key leads with them. Term counts, centres and access bitmaps hold no
+# document, so no user count finds one in them. A posting or a pair names its document by
+# the first 8 bytes of the key (`content_postings.doc_key8`), so both are read by the user's
+# heads' keys cut to them.
 CONTENT_NS = "ns_id = {ns_id:UInt64}"
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
+CONTENT_DAILY_MASK = "content.daily_mask"
 CONTENT_COMPACT = "content.compact"
 _OF_USER_HEADS = (
     "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, doc_key, "
@@ -1598,9 +1600,13 @@ CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
         _content_row(t, _OF_USER_HEADS)
         for t in ("segments", "vectors", "vector_codes", "vector_codes_org")
     ),
-    _content_row("postings", _OF_USER_HEADS_KEY8),
+    dataclasses.replace(
+        _content_row("postings", _OF_USER_HEADS_KEY8), user_step=CONTENT_DAILY_MASK
+    ),
     # Each chunk's kept-term pairs, keyed as its postings are.
-    _content_row("pair_postings", _OF_USER_HEADS_KEY8),
+    dataclasses.replace(
+        _content_row("pair_postings", _OF_USER_HEADS_KEY8), user_step=CONTENT_DAILY_MASK
+    ),
     # Each chunk version's term ids and counts, derived from its text, as its vectors are.
     _content_row("chunk_terms", _OF_USER_HEADS),
     # Sealed originals, whose rows every upload of the same bytes shares, so no user
@@ -1654,28 +1660,26 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 # version keeps its heads and segments for history reads, and a deleted one its vectors and
 # per-document rows for `knowledge.restore`. A deleted version keeps its org list rows too:
 # the org lists' sums lose a version's members before the delete that takes them, and a
-# restore landing between the two would leave them short. A table with no entry loses a
-# namespace's rows only with the namespace's drop; `sync_entries` is one until a head names
-# its entry.
+# restore landing between the two would leave them short. A table with no entry here or in
+# `CONTENT_DAILY_MASKS` loses a namespace's rows only with the namespace's drop;
+# `sync_entries` is one until a head names its entry.
 _GONE = ("erased", "withdrawn")
 _ENDED = ("superseded", "deleted", *_GONE)
 CONTENT_MASKS: dict[str, tuple[str, ...]] = {
     "content.heads": ("head",),
     "content.segments": _GONE,
     **dict.fromkeys(("content.vectors", "content.vector_codes_org"), ("superseded", *_GONE)),
-    **dict.fromkeys(
-        (
-            "content.vector_codes",
-            "content.chunk_terms",
-            "content.postings",
-            "content.pair_postings",
-            "content.embed_queue",
-        ),
-        _ENDED,
-    ),
+    **dict.fromkeys(("content.vector_codes", "content.chunk_terms", "content.embed_queue"), _ENDED),
     "content.held_keys": _GONE,
     **{f"content.{t}": _GONE for t in CONTENT_MOVED},
 }
+# What the masking pass's daily step deletes, of the versions the hourly runs staged and
+# handed over, just before the compaction rewrites the tables' parts: an hourly delete would
+# rewrite every posting part each hour, and the head check keeps an ended version's postings
+# and pairs from every read meanwhile.
+CONTENT_DAILY_MASKS: dict[str, tuple[str, ...]] = dict.fromkeys(
+    ("content.postings", "content.pair_postings"), _ENDED
+)
 
 # Steps that mutate a table the census does not count, with the reason. The
 # registry test holds each saga's step list to `_CENSUS` owners ∪ these, so a
