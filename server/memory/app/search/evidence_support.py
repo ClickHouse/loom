@@ -73,18 +73,21 @@ def _served_sql(
 _SCANNED = "has(served, (namespace, memory_key, link_memory))"
 _SET = "(namespace, memory_key, link_memory) IN (SELECT arrayJoin(served))"
 
-# The columns of a link the counts read; the links under each name they can be stored in
-# (`{linked}`), of the served memories' keys or of the names and keys the hits name
-# (`{pairs}`); and the memories under the names the hits' rows are stored in.
+# The columns of a link the counts read.
 _LINK_COLUMNS = (
     "namespace, memory_key, memory_id AS link_memory, evidence_id,"
     " tombstoned_at IS NOT NULL AS tombstoned"
 )
+
+# The links under each name a memory's links can be stored in (`{linked}`): at the served
+# memories' keys, or at the names and keys the hits name (`{pairs}`).
 _LINKED = "org = {org:String} AND namespace IN {linked:Array(String)}"
 _LINKS_OF_SERVED = _LINKED + (
     " AND (namespace, memory_key) IN (SELECT arrayJoin(arrayMap(link -> (link.1, link.2), served)))"
 )
 _LINKS_OF_PAIRS = _LINKED + " AND (namespace, memory_key) IN {pairs:Array(Tuple(String, String))}"
+
+# The memories under the names the hits name.
 _HIT_NAMES = """
                     WHERE name IN {names:Array(Array(String))}"""
 

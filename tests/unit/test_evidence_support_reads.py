@@ -269,10 +269,10 @@ def _rows(identities: Sequence[int]) -> list[_MemorySearchHit]:
 HOT = list(range(70, 140, 7))
 PLAIN = [i for i in range(100, UNLINKED) if i % 7 and i % 3 != 1][:19]
 UNLINKED_ROWS = list(range(UNLINKED, UNLINKED + 30))
-# The pages: no link at any hit's key, of rows alone or with a record that names its
-# writer's row without an agent, which the count reads as a term of its own; links at every
-# one, with a hit on a revision's head in the shadow; half and half; such a record beside
-# linked and unlinked rows; and records and copies beside five row hits.
+# The pages, in order: no link at any hit's key; those rows and a record that names its
+# writer's row without an agent, which the count reads as a term of its own; a link at
+# every hit's key, with a hit on a revision's head in the shadow; half and half; such a
+# record beside linked and unlinked rows; and records and copies beside five row hits.
 PAGES = {
     "no_links": lambda: _rows(UNLINKED_ROWS),
     "no_links_agentless": lambda: [
@@ -299,6 +299,8 @@ PAGES = {
         *_rows([14, 21, 28, 35, 101]),
     ],
 }
+# The pages whose keys hold no link.
+UNLINKED_PAGES = {"no_links", "no_links_agentless"}
 OWN = ReadFilters(scope="own_user", user_id="alice", session_id=None)
 UNHELD = {NS: (REMOVED,)}
 READS = LabelScope(targets=(NS,), unheld=UNHELD, shadows={SHADOW: (READ,)})
@@ -428,14 +430,14 @@ def _link_read(identities: Sequence[int]) -> tuple[str, dict[str, Any]]:
     return sql, {"pairs": [(NS, f"k{i}") for i in identities]}
 
 
-@pytest.mark.parametrize("page", ["no_links", "no_links_agentless"])
+@pytest.mark.parametrize("page", sorted(UNLINKED_PAGES))
 async def test_a_page_whose_keys_hold_no_link_reads_no_memory_row(
     monkeypatch: pytest.MonkeyPatch, world: KeptCH, page: str
 ) -> None:
-    """A page of thirty rows whose keys hold no link, in a namespace whose other keys hold
-    links, counts 0 and reads exactly the rows the read of the links at its keys alone
-    reads: no row of `loom.memory`, with a record that names its writer's row beside them
-    too. Fails when the count judges the hits' versions before it reads a link."""
+    """A page of thirty rows whose keys hold no link, alone or beside a record that names
+    its writer's row, in a namespace whose other keys hold links, counts 0 and reads exactly
+    the rows the read of the links at its keys alone reads: no row of `loom.memory`. Fails
+    when the count judges the hits' versions before it reads a link."""
     n, sql, params = await _sent(monkeypatch, world, page)
     assert n == 0
     assert world.rows_read(sql, params) == world.rows_read(*_link_read(UNLINKED_ROWS))
@@ -453,7 +455,7 @@ async def test_a_page_with_a_live_link_reads_no_more_than_the_statement_before(
 
 
 # The pages under which a count is nonzero: every page that holds a linked key.
-COUNTED = {page for page in PAGES if not page.startswith("no_links")}
+COUNTED = set(PAGES) - UNLINKED_PAGES
 
 
 @pytest.mark.parametrize("scope", sorted(SCOPES))

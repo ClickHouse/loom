@@ -8127,14 +8127,14 @@ those other rows and their links, so each holds the request's store figures back
 scope it reads under ([reading labelled rows](#reading-labelled-rows)); hits that name no
 memory send no statement. For a page whose hits all name their memories by key, the
 search's count reads those keys' live links first, and no version when none is live. Every
-other read that serves a session's
-turns reads the target alone, the session read that tells whether a session holds evidence
-turns among them (`session_lexical.session_source`), so such a turn never shows. Who may
-delete a session counts such a turn only for its writer and an admin of the namespace
-(`session_writers`, `session_reach.delete_verdict`): another reader's turn neither refuses
-a delete nor confirms the session, a session of the caller's turns there alone stays
-theirs to delete, and the session's erasure deletes them. The raw-turn chunks are stored
-in the shadow beside the evidence rows, under the same user, carrying the label
+other read that serves a session's turns reads the target alone, the session read that
+tells whether a session holds evidence turns among them
+(`session_lexical.session_source`), so such a turn never shows. Who may delete a session
+counts such a turn only for its writer and an admin of the namespace (`session_writers`,
+`session_reach.delete_verdict`): another reader's turn neither refuses a delete nor
+confirms the session, a session of the caller's turns there alone stays theirs to delete,
+and the session's erasure deletes them. The raw-turn chunks are stored in the shadow
+beside the evidence rows, under the same user, carrying the label
 (`label_scope.DEPENDENT_COLUMNS`), so the chunk leg serves them under the label scope, and
 name the first fact stored apart as their parent, so the redaction of that fact purges
 them (`redaction.key_derivative_scrubs`). A chunk is keyed by its session, its place in
