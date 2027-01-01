@@ -177,7 +177,7 @@ def _moved(heads: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, str]]:
     moved: set[tuple[str, str, str]] = set()
     held: set[tuple[str, str, str]] = set()
     for h in heads:
-        left = left_by_a_move(h) and not h.get("reach_removed")
+        left = left_by_a_move(h) and not h["reach_removed"]
         (moved if left else held).add((str(h["org"]), *store.stored_at(h)))
     return moved - held
 

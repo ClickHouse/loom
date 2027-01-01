@@ -36971,9 +36971,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       row's code state on N-1, which every reader of the target is then served. A row
       restored into the shadow by a caller who does not hold a removal entry of the target
       row, whose restore tombstones that row unserved, takes that row's code state on
-      N-1. N links both anew. While both builds run the link worker, such a row holds
-      copies or links of its own by the build whose pass read the batch, and reads serve
-      them until a write of the row links it again. N's read of the heads of ids
+      N-1. N links all three anew. While both builds run the link worker, such a row
+      holds copies or links of its own by the build whose pass read the batch, and reads
+      serve them until a write of the row links it again. N's read of the heads of ids
       (`memory_heads`) selects `source_trace` and `reach_removed`, columns both builds
       store. Both builds read and write rows of the same shapes, so a rollback needs no
       step, and no operator step is needed. `tests/unit/test_code_links_own_row.py` and

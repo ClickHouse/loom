@@ -724,9 +724,8 @@ _HEAD_FIELDS = (
 )  # fmt: skip
 # `_HEADS` with what tells the tombstone a move leaves from a delete's (`source_trace`,
 # `labels.left_by_a_move`) and the removal entries that can hide a row of a target from a
-# reader of its shadow (`reach_removed`). `memory_heads` reads them: the link worker's passes,
-# and on requests `memory.redact` (`curation._live_link_inputs`) and `namespace.validate`
-# (`code_renames.planned`). The other reads built on `_HEADS` do not select them.
+# reader of its shadow (`reach_removed`), which decide whether a row takes copies of its
+# id's links (`code_links._moved`). The other reads built on `_HEADS` do not select them.
 _TRACED_HEADS = _HEADS.replace("\nFROM", ",\n       source_trace, reach_removed\nFROM", 1)
 _TRACED_FIELDS = (*_HEAD_FIELDS, "source_trace", "reach_removed")
 
