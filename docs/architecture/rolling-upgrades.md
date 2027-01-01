@@ -37076,7 +37076,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       runs N's statements (`tests/integration/test_pg_delivery_barrier.py`); the
       mixed-version gate does not check this rule.
 
-1387. **`run.reliance` reads a run's receipts under no caller-shaped row or memory
+1393. **`run.reliance` reads a run's receipts under no caller-shaped row or memory
       ceiling** (no migration, no setting, no wire field). The read groups the receipts of
       keys whose items the caller is not served too, so N runs it under neither
       `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` nor `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`:
