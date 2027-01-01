@@ -36869,7 +36869,90 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1387. **A Go module the tier moved past without building** (no migration): N's
+1387. **A change request's ask carries the label of what its agent read**
+      (`558_change_request_labels.sql`: `input_namespaces`, `label_set_id`, `reach_removed`
+      and `label_recorded` on `loom.memory_change_requests`; who is shown a change, the
+      label an accept stores and the refusals of `memory.suggest_change` and
+      `memory.change_request_decide` differ by build). On N `memory.suggest_change` stores
+      with each ask the label the agent's own `memory.update_by_id` of the memory would
+      take, with `label_recorded` 1, refused as that write is (422 `label_too_wide`,
+      `per_item_label_over_limit`, `renamed_readers` or `person_entry_user`, 503
+      `derivation_pending`). A reader is shown a change in
+      `memory.change_requests`, `namespace.worklist`, a decision and a refusal's advice only
+      when every ask's label admits them, and an accept joins the last ask's label with the
+      person's and the row's. N-1 reads no ask's label: it would show an ask's text to every
+      reader of the memory and accept it under the person's label alone. So N files an ask
+      whose label names a namespace, a removal or an item only once every live process runs
+      migration 558 (503 `OVERLOADED`, reason `rollout_incomplete`, nothing filed); an ask
+      whose label names nothing is filed at once, and both builds show and accept it alike.
+      An ask N-1 files leaves the label columns at their defaults, `label_recorded` 0: N
+      lists it as N-1 does and refuses its accept, 422 `label_not_recorded`, since its text
+      may hold what the memory's readers may not read, and its agent asks again; N-1 still
+      accepts it under the person's label. A user erasure on either build takes the asks of
+      the user it names; N's takes the asks whose label names the user too, and N's label
+      erasure the asks its reach takes; N-1's, which takes and counts none, never meets one,
+      since none is filed while it serves. N's decision move records the label of each
+      labelled ask it copies under the other store of the collection; N-1 never moves one,
+      since none is filed while it serves. A rollback below migration 558 is refused by
+      `loom doctor --rollback-to` while any ask, of a change that waits or of one decided,
+      carries a label that names something (`rollback_change_request_labels`): a decision
+      keeps its asks, so only a roll-forward clears the check.
+      `tests/unit/test_change_request_labels.py` and `tests/unit/test_doctor_rollback.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1388. **A file read takes the code links of the derived shadows its caller reads** (no
+      migration, no setting, no stored form, no wire field;
+      `code_plane_reads.lesson_names`). N reads a file's links (`for_file._linked`)
+      under the namespaces it reads and each derived shadow of them where the caller
+      reads a label set, as a symbol's lessons read them. That read serves
+      `memory.for_file` over the namespaces the request addresses and over the caller's
+      other namespaces under the `all_mine` default scope, and the listing a code answer
+      reads beside its windows (`for_file.listing_rows`): its path lessons and the
+      decisions and constraints of the files read. On N a shadow row the caller is
+      served, a row moved there with its text among them, is answered with its code
+      state and brought in by its links when its files do not name the path. N-1 reads
+      links under the namespaces alone, so it answers such a row with no code state,
+      marks its `memory.for_file` line `unlinked` when its text names a file by its
+      path, and leaves it out of the file read and of a code answer's path lessons when
+      only its links name the file. A caller who reads no set of a shadow gets the same
+      answer from both. While both builds serve, a file read or a code answer answers by
+      the replica that served it. A rollback needs no step.
+      `tests/unit/test_for_file_shadow_links.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1389. **A rewrite that is no erasure writes a required field `absent` when the record's
+      stored JSON holds no value of it** (no migration, setting or wire field; the
+      refusal's condition in `records._restamped_fields`). A rewrite without `scrub`
+      (`records.restamp_records`) whose change leaves a required field empty is refused
+      400 `MISSING_REQUIRED_FIELD`, with nothing of the call written, on both builds while
+      the record's stored JSON holds a value of the field beside a field row stored
+      `value`. N asks the stored JSON whether the record holds a value; N-1 asks the field
+      row alone. They differ for a record whose stored JSON holds members and no value of
+      a required field (an empty text, null or no key) beside a `value` row: a rewrite
+      that empties the field leaves one when its record row is written and its field rows
+      are not, and a record write that sends a required field as a value with an empty
+      text stores one. N writes such a record again: the field's row `absent` with no
+      evidence id, the JSON as the change holds it, every other field as the rewrite
+      writes it. N-1 answers the 400 for every rewrite of that record that is no erasure,
+      whatever it changes, and writes nothing of the call: the settle of the key's
+      versions (`decision_current.retire_versions`), `unmark_source_gone`, `stamp_said`,
+      the `source_gone` mark of the cascade's restamp, the close of the version before a
+      history version, the handoff of a governing item, the decision maker backfill, which
+      logs it and leaves the key, the write of a version stated again that leaves a
+      required text empty, which fails its try, and a person's `confirm` in
+      `decision.review`, which answers it to its caller after its review record is stored.
+      A rewrite of a record whose stored text does not read as an object with a member (a
+      text that does not parse, an empty object, a value that is no object) stays refused
+      on both builds while its change leaves empty a required field that holds a `value`
+      row: the field rows are then the only copy of the record's values. A record N wrote
+      again holds an `absent` row for the field, which neither build refuses. The erasure
+      form writes an emptied required field `absent` on both builds. While both builds
+      serve, a key that holds such a record is rewritten by whichever build takes the
+      call, so a refusal on N-1 clears once a rewrite of the record lands on N. A rollback
+      needs no step. `tests/unit/test_record_rewrite_stored_values.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
+1390. **A Go module the tier moved past without building** (no migration): N's
       `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
       every such file of it when the window changed its own `go.mod` or `go.sum`, a
       `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -36877,7 +36960,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
       run from that base that builds the module ends the mark, also for a file whose change
       was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-      run's target lacks: the mark then becomes the target's revision mark (rule 1388), one
+      run's target lacks: the mark then becomes the target's revision mark (rule 1391), one
       an unbuilt mark may have replaced. N-1 reads
       the mark as in force, as it reads any non-empty one, and empties it when it applies
       the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -36908,7 +36991,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       lacks or the batch's read of the builds' manifests passed 100,000 names before that
       build's. It takes and
       gives up the namespace's
-      file-rows fence (rule 1388) before its first read, then inside the fence reads the rows
+      file-rows fence (rule 1391) before its first read, then inside the fence reads the rows
       stamped since and writes the
       watermark, stamped two seconds before the second it took the fence in again. N-1's
       apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -36947,7 +37030,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       module it would run from a commit, or does not run: unless a run of the pass builds
       the module in full, the pass marks each file of the module with compiler rows
       (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-      a mark that stands there other than a revision mark (rule 1388), which the move can
+      a mark that stands there other than a revision mark (rule 1391), which the move can
       end, ends none of the module's marks after the move, and leaves the module owed in
       full past it. N also keeps each other entry another pass wrote there after its read:
       a module it does not name stays owed from that entry's base past its move unless a
@@ -37053,7 +37136,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 alone, until a window N runs that changes the file or that config, or N's next
       full run. The mixed-version gate does not check this rule.
 
-1388. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+1391. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
       compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
       row, no newer than the tier's watermark, was indexed at a commit the delta's commit
       does not contain, with a blob other than the file's there, by the entry's mirror
@@ -37068,7 +37151,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
       the mark, and so does a later N move that finds the row holding the bytes of the mark's
       commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-      1387), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+      1390), and so does an uploaded Go batch for a file of a module whose `go.mod` or
       `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
       it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
       changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's

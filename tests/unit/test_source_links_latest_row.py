@@ -16,13 +16,14 @@ import pytest
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_lifecycle import MemoryEvidenceInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.api.models_temporal import MemoryBacklinksInput
 from server.memory.app import curation, evidence_reads
 from server.memory.app.search import payload
 from server.memory.app.search.named_memories import memory_name
-from server.memory.domain.search_types import RecordParent
+from server.memory.domain.search_types import RecordParent, RowKey
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -37,14 +38,18 @@ ALICE_TURN = "00000000-0000-0000-0000-0000000000e2"
 REMOVED = "finance#0:default_label"
 
 
-def _memory(user: str, memory_id: str, *, removed: str = "") -> str:
-    """`user`'s row of `home`, carrying the removal entry `removed`, if any."""
+def _memory(
+    user: str, memory_id: str, *, removed: str = "", namespace: str = NS, label: int = 0
+) -> str:
+    """`user`'s row of `home` stored under `namespace` and the label set `label`, carrying
+    the removal entry `removed`, if any."""
     removals = f"['{removed}']" if removed else "[]"
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
         " memory_type, value, version, memory_id, source_class, content_sha256, actor,"
-        f" reach_removed) VALUES ('o', '{NS}', 'a', '{user}', '-', 'home', 'semantic', 'v', 1,"
-        f" '{memory_id}', 'extracted', '{'b' * 64}', 'human:{user}@x.io', {removals})"
+        f" reach_removed, label_set_id) VALUES ('o', '{namespace}', 'a', '{user}', '-', 'home',"
+        f" 'semantic', 'v', 1, '{memory_id}', 'extracted', '{'b' * 64}', 'human:{user}@x.io',"
+        f" {removals}, {label})"
     )
 
 
@@ -239,10 +244,11 @@ async def _passage(
 
 
 async def _evidence(ch: LocalCH, memory_id: str) -> list[tuple[str, int, int]]:
-    """The turns `memory.evidence` lists for the memory `memory_id` of `home`, each with its
-    span, in the order it pages them."""
+    """The turns `memory.evidence` lists for the memory `memory_id` of `home`, alice's or
+    bob's row, each with its span, in the order it pages them."""
     asked = MemoryEvidenceInput(org="o", namespace=NS, agent="a", user_id="-", memory_key="home")
-    links = await evidence_reads._belief_links(ch, asked, memory_id, NS)
+    row = RowKey(NS, "a", {ALICE: "alice", BOB: "bob"}[memory_id], "-", "home")
+    links = await evidence_reads._belief_links(ch, asked, memory_id, row, WHOLE_NAMESPACE)
     return [(str(r["eid"]), int(r["char_start"]), int(r["char_end"])) for r in links]
 
 
@@ -375,13 +381,22 @@ async def test_a_link_and_its_tombstone_stamped_in_one_second_serve_nothing(
     assert await _backlinks(monkeypatch, ch) == 1
 
 
-async def test_memory_evidence_lists_a_turn_linked_under_two_names_once() -> None:
+async def test_memory_evidence_lists_a_turn_linked_under_two_names_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A memory id is one logical row across a target and its shadow, so a memory revised
     under a label can link one turn under both names: `memory.evidence` lists the turn
     once, with the span of its latest live link, and a tombstone under one name does not
-    end the link under the other, as each name's link is judged by its own rows."""
+    end the link under the other, as each name's link is judged by its own rows. Alice's
+    row is stored in the shadow under a label set the caller reads."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
     ch = LocalCH(
         *TABLES,
+        _memory("alice", ALICE, namespace=SHADOW, label=7),
         _link(ALICE, SHARED_TURN, "2024-10-01 08:00:00"),
         _link(ALICE, SHARED_TURN, "2024-10-01 09:00:00", namespace=SHADOW, span=(1, 4)),
         _link(ALICE, ALICE_TURN, "2024-10-01 08:00:00"),
@@ -389,7 +404,8 @@ async def test_memory_evidence_lists_a_turn_linked_under_two_names_once() -> Non
         _link(ALICE, ALICE_TURN, "2024-10-01 09:00:00", namespace=SHADOW, tombstoned=True),
     )
     asked = MemoryEvidenceInput(org="o", namespace=NS, agent="a", user_id="-", memory_key="home")
-    links = await evidence_reads._belief_links(ch, asked, ALICE, SHADOW)
+    row = RowKey(SHADOW, "a", "alice", "-", "home")
+    links = await evidence_reads._belief_links(ch, asked, ALICE, row, WHOLE_NAMESPACE)
     assert sorted((str(r["eid"]), int(r["char_start"]), int(r["char_end"])) for r in links) == [
         (SHARED_TURN, 1, 4),
         (ALICE_TURN, 0, 10),
