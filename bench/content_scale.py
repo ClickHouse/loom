@@ -55,8 +55,9 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   every gate of R on the recorded sections (merged from
                                   each file, and each NAME read whole from its F in place
                                   of the files'), exit 1 on a fail, and exit 2, refused, on
-                                  two files that hold one section with different values, a
-                                  list's rows aside; rung L's answers section is
+                                  a file that holds no JSON or two files that hold one
+                                  section with different values, a list's rows aside; rung
+                                  L's answers section is
                                   `content_scale_answers`'s results
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
@@ -494,7 +495,7 @@ def merged(paths: Sequence[str], skip: Collection[str] = ()) -> dict[str, Any]:
     out: dict[str, Any] = {}
     held: dict[str, str] = {}  # the file each section came from
     for path in paths:
-        for key, value in json.loads(Path(path).read_text()).items():
+        for key, value in gates.read_json(path).items():
             if key in RUN_RECORD or key in skip:
                 continue
             if isinstance(value, list) and isinstance(out.get(key), list):
@@ -514,14 +515,14 @@ def read_results(paths: Sequence[str], sections: Sequence[str] = ()) -> dict[str
     whole: dict[str, Any] = {}
     for named in sections:
         name, _, path = named.partition("=")
-        whole[name] = json.loads(Path(path).read_text())
+        whole[name] = gates.read_json(path)
     return {**merged(paths, skip=whole.keys()), **whole}
 
 
 def judge(args: argparse.Namespace) -> int:
     rung = gates.RUNGS[args.rung]
-    model = gates.Model.read(args.model)
     try:
+        model = gates.Model.read(args.model)
         results = read_results(args.results, args.section or ())
     except ValueError as e:
         print(f"refused: {e}", file=sys.stderr)

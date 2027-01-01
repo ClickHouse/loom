@@ -732,6 +732,18 @@ def test_judge_refuses_results_files_that_hold_one_section_twice(tmp_path, capsy
     assert capsys.readouterr().err == f"refused: {a} and {b} hold different cost sections\n"
 
 
+@pytest.mark.parametrize("flag", ["--results", "--model", "--section"])
+def test_judge_refuses_a_file_that_holds_no_json_and_names_it(tmp_path, capsys, flag) -> None:
+    broken = tmp_path / "broken.json"
+    broken.write_text("{")
+    a = _written(tmp_path, "a.json", {"cost": {"x": 1}})
+    named = f"cost={broken}" if flag == "--section" else str(broken)
+
+    assert cli.main(["judge", "--results", a, flag, named]) == 2
+
+    assert capsys.readouterr().err.startswith(f"refused: {broken}: Expecting property name")
+
+
 async def test_judge_h3_reads_the_growth_files_generator_beside_rung_ls_results_either_way(
     tmp_path, monkeypatch, capsys
 ) -> None:
@@ -818,20 +830,27 @@ def test_h1_starts_only_on_rung_l_results_that_pass(tmp_path, monkeypatch) -> No
     assert cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra, *section)) is None
 
 
-@pytest.mark.parametrize("model", [None, "{"])
-def test_h1_is_refused_on_a_model_file_missing_or_malformed(tmp_path, capsys, model) -> None:
-    path = tmp_path / "model.json"
-    if model is not None:
-        path.write_text(model)
-    rung_l = _written(tmp_path, "l.json", _rung_l_as_run())
+@pytest.mark.parametrize("flag", ["--model", "--rung-l"])
+@pytest.mark.parametrize("text", [None, "{"])
+def test_h1_is_refused_on_a_file_missing_or_malformed_and_names_it(
+    tmp_path, capsys, flag, text
+) -> None:
+    path = tmp_path / "broken.json"
+    if text is not None:
+        path.write_text(text)
+    files = {
+        "--model": _written(tmp_path, "model.json", passing_model()),
+        "--rung-l": _written(tmp_path, "l.json", _rung_l_as_run()),
+    }
+    files[flag] = str(path)
     argv = ["run", "--rung", "H1", "--out", str(tmp_path / "h1.json")]
     argv += ["--writer", "w:1", "--search", "s:1", "--approve-spend"]
+    argv += ["--rung-l", files["--rung-l"], "--model", files["--model"]]
 
-    assert cli.main([*argv, "--rung-l", rung_l, "--model", str(path)]) == 2
+    assert cli.main(argv) == 2
 
     err = capsys.readouterr().err
-    assert err.startswith("refused: ")
-    assert ("model.json" if model is None else "Expecting property name") in err
+    assert err.startswith("refused: ") and str(path) in err
 
 
 def test_rung_ls_results_are_judged_before_h1_starts_and_never_before_h2(

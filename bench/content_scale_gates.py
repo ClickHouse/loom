@@ -1,4 +1,5 @@
-"""The content scale ladder's rungs and gates (`bench/content_scale.py`). Pure: no I/O.
+"""The content scale ladder's rungs and gates (`bench/content_scale.py`). No I/O but reading
+a JSON file (`read_json`), such as the model file (`Model.read`).
 
 Four rungs measure the content shards' search path at growing sizes: L, 10^6 documents in
 local containers, and H1, H2 and H3, 10^8, 10^9 and 10^10 documents on services of their
@@ -233,6 +234,15 @@ LISTS_PROBED = "the one-namespace class probes its lists"
 COLD_ORG = "cold org"  # the whole org's cold answers: complete or marked incomplete
 
 
+def read_json(path: str) -> Any:
+    """The JSON a file holds. ValueError naming the file when it holds none, since a parse
+    error's own message names no file."""
+    try:
+        return json.loads(Path(path).read_text())
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{path}: {e}") from e
+
+
 @dataclass(frozen=True)
 class Model:
     """The lines measured or priced before this harness, read from the model file: none has
@@ -281,7 +291,7 @@ class Model:
     @classmethod
     def read(cls, path: str | None) -> Model:
         """The model file's lines, none without one."""
-        return cls.from_json(json.loads(Path(path).read_text()) if path else {})
+        return cls.from_json(read_json(path) if path else {})
 
     @classmethod
     def from_json(cls, d: Mapping[str, Any]) -> Model:
