@@ -1471,11 +1471,12 @@ To remove a person's data everywhere, use [erasure](./retention-and-erasure.md#e
 ## Rolling a namespace back: `namespace.rollback`
 
 `namespace.rollback(as_of)` re-inserts, for each key, the highest version at or before
-`as_of` as the new head, and tombstones keys created after it. The rollback is itself new
-versions, so it can be undone the same way. A version it reinstates carries the `actor`
-of the version it reinstates, the tombstone of a key it removes carries that of the
-version it was written over, and the rollback's audit row names who rolled back
-([who removed a memory](#who-removed-a-memory)).
+`as_of` as the new head, or the version an `anonymize` expiry wrote of the key since
+(below), and tombstones keys created after it. The rollback is itself new versions, so it
+can be undone the same way, except for a key it set back to an anonymized version. A
+version it reinstates carries the `actor` of the version it reinstates, the tombstone of a
+key it removes carries that of the version it was written over, and the rollback's audit
+row names who rolled back ([who removed a memory](#who-removed-a-memory)).
 
 - Dry run by default, reporting `reinstate`, `remove` and `sample`; `dry_run=false`
   applies it.
@@ -1485,6 +1486,32 @@ version it was written over, and the rollback's audit row names who rolled back
   whose live row already holds what its version at `as_of` held, a delete then and now or
   a key an earlier rollback returned, is not planned again, so the same rollback sent
   again goes on from where the last one stopped.
+- A key that holds, above `as_of`, a version that carries the `redaction_reason` of an
+  [`anonymize` expiry](./retention-and-erasure.md#writer-set-expiry) goes back to the
+  newest such version, in the name that stores it, not to its version at `as_of`: a read
+  of the past answers every version at or below that one as its redaction marker. It is
+  the version the expiry wrote, with its marker value, `redacted_at` and
+  `redaction_reason`, or a version that kept the marker since, such as a delete of the
+  anonymized row, which is written as a delete. So an `as_of` after the expiry and before
+  such a later version sets the key back to the later version too. A key whose live row
+  is that version is not planned. A key created after `as_of` is tombstoned as any other,
+  and so is one that was a delete at `as_of` and written again since, whose anonymized
+  version is of that later life. Every version stored at the key under the name counts,
+  whoever it is kept for: a read of the past leaves another person's kept version out,
+  and the rollback does not, as it takes the newest version at or before `as_of` for the
+  key's version then whoever reads it. So where two people's kept versions are stored at
+  one key, the key goes back to the newest version that carries the marker, and a caller
+  who does not read that version sees the key go out of its reads (below). The version
+  written becomes the key's newest anonymized version, so `memory.history` lists every
+  version below it as its redaction marker, a value written between the expiry and the
+  rollback included, and a later rollback to a time before it sets the key back to that
+  version, not to the value. The rows stay stored. A key to reinstate whose live row an
+  expiry anonymized after the plan read it and before a batch reads its live rows stays
+  that row, and counts under `skipped_already_gone`. On ClickHouse alone, in a namespace
+  the caller reads whole, an expiry that lands between a batch's read of its live rows and
+  its insert is not seen and the planned version is written: the same rollback sent again
+  sets the key back to the expiry's version. Under the Postgres authority that write is
+  refused.
 - It covers the namespace's derived shadow too, where a memory with a label is stored, by
   the shadow's own history and within the same `max_keys`. A version it reinstates there
   comes back with the label entries, documents and kept entry it carried, so the readers

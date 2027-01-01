@@ -55,6 +55,7 @@ from tests.unit._rollback_world import (
     rollback_input,
     seeded_world,
     served,
+    stored,
 )
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
@@ -2354,15 +2355,6 @@ async def test_the_earliest_version_judges_each_shadow_version_by_its_own_label(
         assert found == oldest
 
 
-def _stored(row: Any, **raw: Any) -> dict[str, Any]:
-    """`row` as a writer stored it, with the columns of `raw` as given, whatever the row
-    builder would write: a column left None takes its default, but the reinforcement
-    stamp, which a written row carries, holds the row's `created_at`."""
-    built = store.build_memory_version_row(row) | raw
-    built["last_reinforced_at"] = built.get("last_reinforced_at") or row.created_at
-    return {k: v for k, v in built.items() if v is not None}
-
-
 # The columns a reinstatement writes otherwise than the version it reinstates stored them:
 # a sweep's marker on a live row, memory.amend's prefix and a move marker, a proposal's
 # review, a hold's and an attestation's marks without them, a capture schedule on a pinned
@@ -2389,8 +2381,8 @@ async def test_a_head_a_reinstatement_wrote_holds_its_version_then(tmp_path: Pat
     ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
     then = memory_row(NS, "a/raw", 100, "then")
     head = memory_row(NS, "a/raw", 300, "now").model_copy(update={"content_sha256": "now"})
-    await ch.insert("loom.memory_versions", [_stored(then, **_RAW), _stored(head)])
-    await ch.insert("loom.memory", [_stored(head)])
+    await ch.insert("loom.memory_versions", [stored(then, **_RAW), stored(head)])
+    await ch.insert("loom.memory", [stored(head)])
     assert [r["memory_key"] for r in await store.rollback_change_rows("o", NS, 200, ch=ch)] == [
         "a/raw"
     ]
@@ -2401,8 +2393,8 @@ async def test_a_head_a_reinstatement_wrote_holds_its_version_then(tmp_path: Pat
         1,
         None,
     )
-    await ch.insert("loom.memory_versions", [_stored(was, **row)])
-    await ch.insert("loom.memory", [_stored(was, **row)])
+    await ch.insert("loom.memory_versions", [stored(was, **row)])
+    await ch.insert("loom.memory", [stored(was, **row)])
     assert await store.rollback_change_rows("o", NS, 200, ch=ch) == []
 
 
@@ -2423,15 +2415,15 @@ async def test_a_decision_reinstated_over_another_set_aside_state_holds_its_vers
         update={"memory_type": "decision", **(aside if aside_then else taken_up)}
     )
     head = then.model_copy(update={"version": 300, **(taken_up if aside_then else aside)})
-    await ch.insert("loom.memory_versions", [_stored(then), _stored(head)])
-    await ch.insert("loom.memory", [_stored(head)])
+    await ch.insert("loom.memory_versions", [stored(then), stored(head)])
+    await ch.insert("loom.memory", [stored(head)])
     found = await store.rollback_change_rows("o", NS, 200, ch=ch)
     assert [r["memory_key"] for r in found] == ["a/decision"]
     (was,) = await store.fetch_version_rows("o", NS, [("a/decision", 100)], ch=ch)
     row = memory_rollback._reinstate_row(was, head, datetime(2026, 2, 1))
     assert row["source_trace"] == set_aside_trace("run:1")
-    await ch.insert("loom.memory_versions", [_stored(was, **row)])
-    await ch.insert("loom.memory", [_stored(was, **row)])
+    await ch.insert("loom.memory_versions", [stored(was, **row)])
+    await ch.insert("loom.memory", [stored(was, **row)])
     assert await store.rollback_change_rows("o", NS, 200, ch=ch) == []
 
 
@@ -2458,8 +2450,8 @@ async def test_a_head_that_differs_from_its_version_then_in_one_column_changed(
     builder writes again on a carried version. Fails when the change read takes the two
     for the same, so the rollback leaves the column as it is now."""
     ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
-    was = _stored(memory_row(NS, "a/one", 100, "same"), **then)
-    head = _stored(memory_row(NS, "a/one", 300, "same"), **now)
+    was = stored(memory_row(NS, "a/one", 100, "same"), **then)
+    head = stored(memory_row(NS, "a/one", 300, "same"), **now)
     await ch.insert("loom.memory_versions", [was, head])
     await ch.insert("loom.memory", [head])
     rows = await store.rollback_change_rows("o", NS, 200, ch=ch)

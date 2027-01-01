@@ -25,7 +25,7 @@ from server.memory.domain.delete_marks import (
     SET_ASIDE_TRACE,
     WITHDRAW_VERSION_TRACE,
 )
-from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.protection import protected_sql
 from server.memory.domain.rollback import Page
 from server.memory.store import pg_memory
@@ -692,6 +692,7 @@ _TRACE_MARKS: Final = {
     "rb_dropped": [DELETE_VERSION_TRACE, WITHDRAW_VERSION_TRACE, CASCADE_TRACE],
     "rb_moved": MOVE_MARK,
     "rb_swept": SWEEP_REASON_PREFIX,
+    "rb_anonymized": ANONYMIZED_REASON,
 }
 # Each column of a version as a reinstatement writes it, where that is not the column as
 # stored (`rows.build_memory_version_row`): a sweep's marker stays only on its tombstone,
@@ -723,6 +724,24 @@ _REINSTATED_STATE = "cityHash64(tuple({}))".format(
 )
 
 
+# A version an `anonymize` expiry wrote, or one that carries its marker since: a read of
+# the past withholds every version of the key at or below the newest of them
+# (`past_time._BOUNDS_SQL`), so that one is the key's version as of any earlier instant.
+# Every version stored at the key under the name counts, whoever reads it, as the newest at
+# or before the instant is the version then whoever reads it: a plan takes one history for
+# each stored key, where a read leaves out another person's kept version.
+_ANONYMIZED: Final = "startsWith(redaction_reason, {rb_anonymized:String})"
+# Whether a group of the `at` leg is of a key with a version then. A key has none with no
+# version at or before the instant, a key created since, whatever an expiry wrote of it;
+# nor with a delete then under a version above the instant that carries the marker, a
+# version of a life begun since, whose head is removed as a key created since is. A
+# delete then with no such version above it is the version then.
+_HAD_A_VERSION: Final = (
+    "min(version) <= {v:UInt64} AND (max(version) <= {v:UInt64}"
+    " OR NOT argMaxIf(tombstoned_at IS NOT NULL, version, version <= {v:UInt64}))"
+)
+
+
 # The key columns a page of a rollback's pass is bounded on, in the tables' sort order.
 _PAGE_KEY: Final = ("agent", "user_id", "session_id", "memory_key")
 _PAGE_TYPES: Final = ("String",) * len(_PAGE_KEY)
@@ -742,11 +761,17 @@ async def rollback_change_rows(
     page: Page | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Keys whose head now differs from their head as of `version_at`.
+    """Keys whose head now differs from their version as of `version_at`.
 
-    FULL OUTER JOIN of the live heads (loom.memory FINAL) with the highest
-    version ≤ version_at per key (loom.memory_versions). A side with no row
-    reads as version 0 (join_use_nulls=0). Returns up to `limit + 1` rows so
+    FULL OUTER JOIN of the live heads (loom.memory FINAL) with each key's
+    version then (loom.memory_versions): its highest version ≤ version_at, or,
+    where an `anonymize` expiry wrote a version of the key above that one, the
+    newest version that carries the expiry's marker (`_ANONYMIZED`), the marker
+    a read as of `version_at` answers for the key. A key with no version ≤
+    version_at has none, whatever an expiry wrote since, and neither has a key
+    that was a delete then under a version that carries the marker, a version
+    of a life begun since (`_HAD_A_VERSION`). A side with no row reads as
+    version 0 (join_use_nulls=0). Returns up to `limit + 1` rows so
     the caller can tell truncation from an exact fit. A key whose head already
     holds what its version then held is left out: both are deletes, or the head
     holds every column of that version as a reinstatement writes it
@@ -856,7 +881,11 @@ def _change_statement(
     """The change read of `rollback_change_rows` before its order and bound, its
     parameters, and its order. With `labels`, the caller's read (`terms`, not
     `terms.unread`) selects the label columns of each version then (`_LABEL_THEN`) in place
-    of the count of the keys that come into its reads."""
+    of the count of the keys that come into its reads. The `at` leg groups, for each key
+    with a version then (`_HAD_A_VERSION`), its versions at or before `version_at` and the
+    ones that carry an `anonymize` expiry's marker (`_ANONYMIZED`): the newest of the group
+    is the key's version then, and every column of the leg, its state and its label among
+    them, is that version's, the row a reinstatement writes."""
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
     params: dict[str, Any] = {
         "org": org,
@@ -931,9 +960,10 @@ def _change_statement(
                 SELECT *, {_REINSTATED_STATE} AS state
                 FROM loom.memory_versions
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                  AND version <= {{v:UInt64}}{key_filter}{retained}
+                  AND (version <= {{v:UInt64}} OR {_ANONYMIZED}){key_filter}{retained}
             )
             GROUP BY agent, user_id, session_id, memory_key
+            HAVING {_HAD_A_VERSION}
         ) AS at USING (agent, user_id, session_id, memory_key)
         WHERE version_now != version_at{kept}
           AND NOT (version_now != 0 AND version_at != 0
