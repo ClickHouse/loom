@@ -37305,6 +37305,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step; a reflection N wrote stays. `tests/unit/test_reflection_pick_label_scope.py`
       checks N's side; the mixed-version gate does not check this rule.
 
+1399. **`reflection_distill` writes its contrast reflections under the run
+      `process:session_contrast`, and skips a session whose key holds a pinned row its
+      write's pin guard reads** (no migration, no setting, no wire field;
+      `session_outcomes.CONTRAST_PROCESS`, `session_outcomes._key_holds_fact`). N writes
+      each contrast reflection with `run_id` `process:session_contrast`, so one that
+      restates word for word an accepted row at another key, written under another run or
+      none, is stored at the session's key as that row's `duplicate`
+      (`conflicts.merge_or_run_duplicate`). N-1 writes under no run, and the same write
+      merges into that row and stores nothing at the key. Before the model call, N also
+      sends its pin guard's read (`conflict_candidates.pinned_key_holders`) in the label
+      scope of no principal, and skips the session when a pinned `active` or `conflicted`
+      row holds its key, counted `keys_holding_facts`; N-1 sends the session to the model
+      and meets the pin guard's 409 `PINNED_CONFLICT`. While both serve, a pass N-1 runs
+      still makes a model call for a session in either case on each pass. A pass N runs
+      stores the duplicate once, after which the pick of either build leaves the session
+      out by its own reflection, and makes no model call in the pinned case. The rows N
+      writes carry that `run_id`; a read of either build that names no run serves them as
+      before, and one that names another run served no contrast reflection before either.
+      A rollback needs no step: N-1 writes under no run again, and a duplicate N stored
+      stays and still leaves the session out. `tests/unit/test_reflection_pick_label_scope.py`
+      and `tests/unit/test_worker_write_label_scope.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

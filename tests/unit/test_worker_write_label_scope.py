@@ -168,6 +168,34 @@ async def test_a_contrast_reflection_beside_a_row_some_reader_is_not_served_leav
     assert missing["answer"][0] == "clear"
 
 
+async def test_a_contrast_reflection_that_restates_an_accepted_row_of_another_key_lands_at_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The contrast reflection meets, at another key, an accepted row every reader reads
+    that holds its very text, such as the session's earlier reflection moved there. The
+    pass writes under its own run, so the canonical match stores the reflection at the
+    session's own key as that row's duplicate (`merge_or_run_duplicate`), and the pass's
+    pick then leaves the session out. Fails while the write names no run: the match merges
+    it into the row, nothing lands at `reflection:contrast:s-bad`, the row takes one more
+    evidence event, and the pass picks the session and calls the model again on each pass."""
+    left = await _reflected(monkeypatch, "merge", "")
+    verdict, status, noop, _, _, duplicate_of, merged_into, _ = left["answer"]
+    assert (verdict, status, noop, merged_into) == ("duplicate", "duplicate", False, "")
+    assert duplicate_of == peers._PEER_ID
+    landed = [
+        (r["agent"], r["user_id"], r["session_id"], r["memory_key"], r["memory_type"])
+        + (r["status"], r["duplicate_of"], r["run_id"])
+        for table, rows in left["stored"]
+        if table == "loom.memory"
+        for r in rows
+    ]
+    assert landed == [
+        ("cursor", "-", "s-bad", "reflection:contrast:s-bad", "reflection")
+        + ("duplicate", peers._PEER_ID, "process:session_contrast")
+    ]
+    assert left["evidence"] == []
+
+
 # --- an instance transfer's import ----------------------------------------------------------
 
 # The counts of a memory the import declines, and another text than the memory's.

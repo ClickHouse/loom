@@ -4543,10 +4543,12 @@ carry its head's label:
   itself, the session's own reflection, whatever removal entries it carries, which its
   write would rewrite, or a reflection of another session of the same agent and user, or an
   accepted fact of any identity, with no removals. Before the model call for any other
-  session it picks, it asks the write's fact guard, judged as no principal, and skips the
-  session when the guard finds an accepted fact. Any other row there, such as a proposal
-  that carries a removal entry, an accepted fact whose removal lapsed, or a row in the
-  shadow, does not stop it
+  session it picks, it sends the reads of the write's fact guard and pin guard, judged as
+  no principal, and skips the session when the fact guard finds an accepted fact or the pin
+  guard a pinned row at the key, which refuses the write even where that scope leaves the
+  row out. Both skips are one count, `keys_holding_facts`. Any other row there, such as a
+  proposal that carries a removal entry, an accepted fact whose removal lapsed, or a row in
+  the shadow, does not stop it
   ([reflections](../features/memory/procedures-and-learnings.md#reflections)).
   The entity graph of a namespace comes from rows of the namespace itself, never of its
   shadow, so a reader whose scope leaves out none of those rows reads every source of the
