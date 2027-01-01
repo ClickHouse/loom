@@ -113,26 +113,25 @@ def premise_text(text: str) -> str:
 _PROPOSED_VERB = re.compile(r"(?:^|(?<=[.!?] ))Proposed (\S)")
 
 
-# The stage verb `memory_value` writes: at the start, or after the scenario sentence.
-_STAGE_VERB = re.compile(r"(?:^|(?<=[" + re.escape(_SENTENCE_ENDS) + r"]) )(Decided|Proposed) ")
-
-
-def stage_forms(text: str) -> set[str]:
-    """`text` as decided and as proposed: `text`, and `text` with the stage verb
-    `memory_value` writes swapped at each place it can stand (the start, or after a
-    sentence end), since the scenario sentence before it may hold such a word too. A text
-    with no such verb has no other form. What a person stands behind in a decision's row
-    whose record is gone."""
-    forms = {text}
-    for m in _STAGE_VERB.finditer(text):
-        other = "Proposed" if m.group(1) == "Decided" else "Decided"
-        forms.add(text[: m.start(1)] + other + text[m.end(1) :])
-    return forms
-
-
 def unproposed(text: str) -> str:
     """`text` without the "Proposed" verb `memory_value` writes for a proposed decision,
     the outcome's first letter raised: a printed line whose label already says the
     decision is undecided. The stored statement keeps the verb: `context.pack` binds a
     record to its row by recomputing `memory_value`."""
     return _PROPOSED_VERB.sub(lambda m: m.group(1).upper(), text, count=1)
+
+
+# A stage verb `memory_value` may have written: at the start, or after a sentence end.
+_STAGE_VERB = re.compile(r"(?:^|(?<=[" + re.escape(_SENTENCE_ENDS) + r"]) )(Decided|Proposed) ")
+_OTHER_STAGE = {"Decided": "Proposed", "Proposed": "Decided"}
+
+
+def stage_forms(text: str) -> set[str]:
+    """`text` and, for each stage verb in it that `memory_value` may have written, `text`
+    with that verb in the other stage: a decision's statement as decided and as proposed,
+    read from one of them alone. A scenario sentence that opens with either word adds a
+    text no statement holds, which matches nothing."""
+    return {text} | {
+        text[: m.start(1)] + _OTHER_STAGE[m.group(1)] + text[m.end(1) :]
+        for m in _STAGE_VERB.finditer(text)
+    }

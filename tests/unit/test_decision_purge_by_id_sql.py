@@ -1,11 +1,13 @@
 """The decision purge's reads by memory id (real SQL on clickhouse-local): the ids of a
 purge a row of the namespace at another key holds (`ids_at_other_keys`), which every step
 by id then skips, and the residue check's count of the rows each table a delete by id
-takes (`residue` with `by_id`); and the read of the versions of a decision under its
-other name that a version plan redacts (`versions_stating`)."""
+takes (`residue` with `by_id`); the read of the versions of a decision under its other
+name that a version plan redacts (`versions_stating`); and the reads of what a whole
+decision stated that a delete redacts there (`decision_purge.stated_by_key`)."""
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from pathlib import Path
@@ -13,9 +15,14 @@ from typing import Any
 
 import pytest
 
+from server.core.hashing import sha256_value
 from server.core.naming import shadow_of
+from server.memory.app import decision_purge
+from server.memory.domain.decision_schema import SCHEMA_NAME
+from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import decision_purge as store
+from server.memory.store import records
 from tests.unit import clickhouse_local
 
 needs_clickhouse = pytest.mark.skipif(
@@ -175,3 +182,66 @@ async def test_the_versions_under_the_other_name_a_plan_redacts_are_read_by_text
     # With nothing scrubbed the texts alone are read, and with neither nothing is.
     assert await store.versions_stating(ORG, key, [kept], ch=ch) == {12: kept}  # type: ignore[arg-type]
     assert await store.versions_stating(ORG, key, [], ch=ch) == {}  # type: ignore[arg-type]
+
+
+@needs_clickhouse
+async def test_a_delete_reads_what_the_decision_stated_from_what_only_its_purge_deletes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a delete of a whole decision takes from the row a person keeps under the
+    shadow's name (`decision_purge.stated_by_key`): each of its records under the
+    namespace's name as a delete's first phase leaves them, superseded or tombstoned, as
+    the statement hashes of both stage forms, none for a stripped record, and its memory
+    versions there. Fails when the read needs the active record the tombstone closed, takes
+    another key's or writer's records or versions, or counts a stripped record's empty
+    statement."""
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("memory_records"),
+        clickhouse_local.ddl("memory_record_fields"),
+        clickhouse_local.ddl("memory_versions"),
+    )
+    monkeypatch.setattr(records, "_default_client", lambda: ch)
+
+    def record(rid: int, outcome: str, **over: Any) -> dict[str, Any]:
+        return {
+            "record_id": f"00000000-0000-0000-0000-{rid:012d}",
+            "org": ORG,
+            "namespace": NS,
+            "schema_name": SCHEMA_NAME,
+            "memory_key": KEY,
+            "identity_agent": EXTRACTOR_AGENT,
+            "record_json": json.dumps({"outcome": outcome}),
+            "status": "superseded",
+            "version": 1,
+            **over,
+        }
+
+    await ch.insert(
+        "loom.memory_records",
+        [
+            record(1, "v1"),
+            record(2, "v2", status="tombstoned", tombstoned_at="2026-06-02 00:00:00"),
+            record(3, ""),  # stripped for its remaining sources to state again
+            record(4, "v4", memory_key=OTHER_KEY),
+            record(5, "v5", user_id="u-2"),
+        ],
+    )
+    await ch.insert(
+        "loom.memory_versions",
+        [
+            _row(KEY, str(uuid.uuid4()), version=1, content_sha256="ab" * 32),
+            _row(KEY, str(uuid.uuid4()), version=2, content_sha256="cd" * 32),
+            _row(OTHER_KEY, str(uuid.uuid4()), version=3, content_sha256="ef" * 32),
+            _row(KEY, str(uuid.uuid4()), version=4, agent="agent-z"),
+        ],
+    )
+    stated = await decision_purge.stated_by_key(ORG, (NS, EXTRACTOR_AGENT, "-", "-", KEY))
+
+    def forms(outcome: str) -> frozenset[str]:
+        return frozenset(
+            sha256_value(memory_value({"outcome": outcome}, proposed=p)) for p in (False, True)
+        )
+
+    assert sorted(stated.statements, key=sorted) == sorted([forms("v1"), forms("v2")], key=sorted)
+    assert stated.versions == [1, 2]

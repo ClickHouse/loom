@@ -4,12 +4,13 @@ field rules that decide which lists a call answers."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import uuid
 from typing import Any
 
 import pytest
 
-from server.core.cursor_envelope import filters_digest, pack
+from server.core.cursor_envelope import filters_digest, pack, unpack
 from server.core.errors import (
     CursorFiltersChangedError,
     CursorInvalidError,
@@ -64,6 +65,18 @@ def test_a_cursor_made_under_other_filters_is_refused() -> None:
 def test_a_cursor_of_another_shape_is_invalid(lists: Any) -> None:
     with pytest.raises(CursorInvalidError):
         cursors.decode(pack({"lists": lists}, _DIGEST), _DIGEST, by_entity=False)
+
+
+def test_a_cursor_nested_deeper_than_the_decoder_recurses_is_invalid() -> None:
+    """JSON nested past the depth the decoder recurses to, within `entity.history`'s
+    bound, is an invalid cursor, from the envelope and from the read's decode alike.
+    Fails when the decoder's RecursionError escapes, which answers 500."""
+    nested = base64.urlsafe_b64encode(b"[" * 12_000).decode()
+    assert len(nested) <= cursors.MAX_CURSOR_CHARS
+    with pytest.raises(CursorInvalidError):
+        unpack(nested, {"lists": lambda _value: True}, _DIGEST, len(nested), position="lists")
+    with pytest.raises(CursorInvalidError):
+        cursors.decode(nested, _DIGEST, by_entity=False)
 
 
 def test_a_decisions_position_of_the_other_mode_is_invalid() -> None:

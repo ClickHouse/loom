@@ -195,6 +195,12 @@ def idf(df: int, n: int) -> float:
     return math.log(1.0 + (n - df + 0.5) / (df + 0.5))
 
 
+def idf_sql(df: str, n: str) -> str:
+    """`idf` in SQL, of the expressions `df` and `n`, counts of at least 0."""
+    capped = f"least({df}, {n})"
+    return f"log(1 + ({n} - {capped} + 0.5) / ({capped} + 0.5))"
+
+
 def term(
     tf: float, idf_t: float, *, dl: float, avgdl: float, k1: float = K1, b: float = B
 ) -> float:
@@ -333,6 +339,7 @@ __all__ = [
     "has_unspaced",
     "holds_any_sql",
     "idf",
+    "idf_sql",
     "joined_words",
     "query_tokens",
     "record_stats_failure",

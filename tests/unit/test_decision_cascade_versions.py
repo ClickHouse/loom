@@ -61,7 +61,7 @@ from server.memory.store.decision_sources import CandidateEdge
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.records import KeyRecord, KindRecord
 from server.observability import audit
-from tests.unit._audit_served import served_with_and_without
+from tests.unit._audit_served import served_plain, served_with_and_without
 
 pytestmark = pytest.mark.asyncio
 
@@ -1048,8 +1048,11 @@ async def test_a_decision_kept_by_its_row_stored_apart_loses_what_a_removal_gave
     (`judged_whole`), and its records and memory versions, which stay under the
     namespace's name where `memory.history` serves them, take the plan's steps that leave
     the row, under the lease the keep holds: the settle, which moves no row, then v1's
-    purge, after the kept edge. Fails when the keep writes its edges alone, which leaves
-    v1's record and words served."""
+    purge, then the kept edge. While the purge waits for the mutation tables, the edge is
+    left in its state, emptied of its words, so the candidates select the key again, which
+    they do not once it is `kept` under the privacy cause. Fails when the keep writes its
+    edges alone, which leaves v1's record and words served, or writes them `kept` before
+    the purge, which leaves the key unselected with v1's words left."""
     head = _row(SHADOW, pinned=True, tags=["decision", "decision:owner:pk-dana"])
     world = _World(monkeypatch, head, STATED)
     plans: list[Any] = []
@@ -1067,10 +1070,10 @@ async def test_a_decision_kept_by_its_row_stored_apart_loses_what_a_removal_gave
     assert [call for call, _ in world.calls] == [
         "holding",
         "links",
-        "set_edge_state",
-        "edge_write",
         "settle_versions",
         "purge_versions",
+        "set_edge_state",
+        "edge_write",
         "links",
     ]
     ((written, kw),) = world.named("edge_write")
@@ -1082,16 +1085,25 @@ async def test_a_decision_kept_by_its_row_stored_apart_loses_what_a_removal_gave
     assert world.named("purge_versions") == [("v1",)]
     assert world.named("lease") == [] and res.left == 0
     assert batch.counts["versions_purged"] == 1
-    assert [s["action"] for s in batch.subjects] == ["kept", "versions"]
+    assert [s["action"] for s in batch.subjects] == ["versions", "kept"]
 
-    # While the mutation tables are behind, the settle runs and the purge waits.
+    # While the mutation tables are behind, the settle runs and the purge waits: the edge
+    # at a.md keeps its state and loses its words.
     world = _World(monkeypatch, head, STATED)
     await _open_gates(monkeypatch, behind=True)
-    batch = _batch(head, EDGES, gone={"a.md": "retention"})
+    worded = [_edge("a.md", "states", ("v1",), speaker="speaker-1"), EDGES[1]]
+    batch = _batch(head, worded, gone={"a.md": "retention"})
     res = dc.SweepResult()
     await dc._decide_batch(batch, [row], {KEY: EXTRACTOR_WRITER}, set(), res)
     assert world.named("settle_versions") == [(("v1",), "v2")]
     assert world.named("purge_versions") == [] and res.left == 1
+    ((written, kw),) = world.named("edge_write")
+    assert written == ["a.md"] and (kw["state"], kw["cause"], kw["scrub_text"]) == (
+        "live",
+        "",
+        True,
+    )
+    assert batch.subjects == [] and batch.counts["kept"] == 0
 
 
 @pytest.mark.parametrize("case", ["gate closed", "lease busy", "lease taken"])
@@ -1100,7 +1112,7 @@ async def test_a_decision_kept_by_its_row_stored_apart_settles_under_its_own_lea
 ) -> None:
     """The keep of a decision stored apart with no lineage link gates open holds no lease
     through its act, so its settle takes the decision's review lease, never waited for. A
-    busy lease leaves the key, its kept edge written, for a later pass; before the version
+    busy lease leaves the key, its edge not yet `kept`, for a later pass; before the version
     gate opens no plan runs, and the keep alone settles the key. Fails when the settle
     runs without the lease, waits for it, or runs before every live server keeps one
     record per mined decision."""
@@ -1119,8 +1131,11 @@ async def test_a_decision_kept_by_its_row_stored_apart_settles_under_its_own_lea
     row = dc.Candidate(memory_key=KEY, memory_id=MID, edges=(), fresh=False)
     res = dc.SweepResult()
     await dc._decide_batch(batch, [row], {KEY: EXTRACTOR_WRITER}, set(), res)
-    ((written, kw),) = world.named("edge_write")
-    assert written == ["a.md"] and (kw["state"], kw["kept_by"]) == ("kept", "pinned")
+    if case == "lease busy":
+        assert world.named("edge_write") == []
+    else:
+        ((written, kw),) = world.named("edge_write")
+        assert written == ["a.md"] and (kw["state"], kw["kept_by"]) == ("kept", "pinned")
     settled, purged = world.named("settle_versions"), world.named("purge_versions")
     if case == "lease taken":
         assert world.named("lease") == [0] and res.left == 0
@@ -1442,17 +1457,55 @@ async def test_a_row_no_verdict_judged_under_the_other_name_loses_only_the_purge
     assert world.named("purge_versions") == [("v2",)]
 
 
-async def test_a_text_a_plan_strips_leaves_the_other_name_after_a_pass_behind(
+async def test_an_act_on_the_namespace_s_row_alone_is_served_to_its_plain_reader(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The namespace serves the decision, and a move back to the namespace's name left a
+    tombstone in the shadow, a row no verdict judges, labelled as every row there is. With
+    a.md gone and no privacy cause, a person's pin keeps the namespace's row (R8), an act
+    on that row alone: its audit subject carries no label of the shadow's row, so a reader
+    of the namespace who is served the decision and reads no label set there is served
+    it. A privacy plan that redacts v2's text from the shadow's history reaches that row,
+    and its subject carries the row's label. Fails when every subject of the key takes the
+    label of the row under the other name, which hides the namespace row's audit rows from
+    its plain readers by a row they cannot read."""
+    head = _row(NS, pinned=True)
+    _World(monkeypatch, head, STATED)
+    batch = _batch(head, EDGES, gone={"a.md": "deleted"})
+    batch.unjudged_there = {KEY: UNJUDGED["move back"]}
+    assert await acts.act(batch, KEY, Verdict("keep", "deleted", "pinned"))
+    (kept,) = batch.subjects
+    assert kept["action"] == "kept" and batch.acted_there == set()
+    assert await served_plain(monkeypatch, "decision.cascade", "acme", NS, kept)
+
+    head = _row(NS)
+    _World(monkeypatch, head, STATED)
+    history = {3: _text("v1"), 5: _text("v2"), 9: _text("v2")}
+    shadow = _Shadow(monkeypatch, UNJUDGED["move back"], history)
+    batch = await shadow.batch(head)
+    assert await _versions_pass(batch) == Verdict("none") and shadow.redacted == [[5, 9]]
+    (versions,) = batch.subjects
+    assert versions["action"] == "versions" and batch.acted_there == {KEY}
+    assert not await served_plain(monkeypatch, "decision.cascade", "acme", NS, versions)
+
+
+@pytest.mark.parametrize("case", ["move back", "kept beside"])
+async def test_a_text_a_plan_strips_leaves_the_other_name_after_a_pass_behind(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
     """A privacy removal took m.md, which gave v2 its words, while c.md, which restates
-    v2, may state it again: the plan strips v2 for c.md. The shadow's newest row is a
-    move back's tombstone over v2's text. The first pass finds the mutation tables behind:
-    the settle strips v2, which states nothing after it, and the redaction waits. The
-    next pass redacts the shadow's versions holding v2's text, found by the namespace's
-    memory version the removal's first pass read as holding it (`prior_scrub`). Fails
-    when the shadow's texts come from the stripped version's statement alone, which
-    leaves v2's text there for good."""
+    v2, may state it again: the plan strips v2 for c.md. The shadow's history holds v2's
+    text as proposed and as decided, and its newest row is a move back's tombstone over
+    it, or a row a person pinned there beside the namespace's, which states v2. The first
+    pass finds the mutation tables behind: the settle strips v2, which states nothing
+    after it, and the redaction waits. The next pass finds the shadow's versions holding
+    v2's text by the namespace's memory versions the removal's first pass read as holding
+    it, as decided and as proposed (`prior_scrub`): under the tombstone it redacts them,
+    and under the pinned row none, the row's own text kept in either form. Fails when the
+    shadow's texts come from the stripped version's statement alone, which leaves v2's
+    text there for good, or when the pinned row's other form comes from that statement,
+    which the strip emptied, and the proposed form of the words the person keeps is
+    redacted."""
     head = _row(NS)
     versions = list(STATED)
     world = _World(monkeypatch, head, versions)
@@ -1467,21 +1520,28 @@ async def test_a_text_a_plan_strips_leaves_the_other_name_after_a_pass_behind(
         released.append(sorted(got.sources))
 
     monkeypatch.setattr(acts.decision_rederive, "after_purge", after_purge)
-    shadow = _Shadow(
-        monkeypatch, UNJUDGED["move back"], {3: _text("v1"), 5: _text("v2"), 9: _text("v2")}
-    )
+    kept = case == "kept beside"
+    row = _row(SHADOW, pinned=True, memory_id=MID_APART) if kept else UNJUDGED["move back"]
+    history = {3: _text("v1"), 4: _text("v2", "Proposed"), 5: _text("v2"), 9: _text("v2")}
+    shadow = _Shadow(monkeypatch, row, history)
+    shadow.namespace[3] = _text("v2", "Proposed")  # the namespace's row once proposed v2
     batch = await shadow.batch(head, edges)
     assert await _versions_pass(batch, behind=True) is None and batch.purge_waits == {KEY}
     assert noted == [("queue", ["v2"])] and shadow.redacted == []
     assert world.named("purge_versions") == [] and released == []
 
-    # The strip emptied v2, whose memory version the removal's row names.
+    # The strip emptied v2, whose memory versions the removal's row names.
     versions[1] = dataclasses.replace(
         versions[1], statement="", statement_hashes=frozenset(), memory_versions=()
     )
-    _rederiving(monkeypatch, dataclasses.replace(q, prior={"v2": SimpleNamespace(scrub=(2,))}))
+    prior = {"v2": SimpleNamespace(scrub=(2, 3))}
+    _rederiving(monkeypatch, dataclasses.replace(q, prior=prior))
     assert await _versions_pass(await shadow.batch(head, edges)) == Verdict("none")
-    assert shadow.redacted == [[5, 9]] and shadow.left() == [3]
+    if kept:
+        assert shadow.redacted == [] and shadow.left() == [3, 4, 5, 9]
+    else:
+        assert shadow.redacted == [[4, 5, 9]] and shadow.left() == [3]
+    assert batch.counts["other_name_refused"] == 0 and shadow.failures == []
     assert world.named("purge_versions") == [()] and released == [["v2"]]
 
 
@@ -1756,12 +1816,18 @@ RECORDS = [
 NS_HISTORY = [Version(1, _text("v1 earlier")), Version(2, _text("v2"))]
 
 
-def _deleting(monkeypatch: pytest.MonkeyPatch, shadows: list[_Shadow]) -> list[Any]:
+def _deleting(
+    monkeypatch: pytest.MonkeyPatch,
+    shadows: list[_Shadow],
+    *,
+    held: list[KeyRecord] = RECORDS,
+    history: list[Version] = NS_HISTORY,
+) -> list[Any]:
     """A whole delete's reads and purge, after `_World`: the version reader answers
     nothing once the namespace's head is tombstoned, since the tombstone of the delete's
-    first phase closes the active record it reads; the decision's records and its memory
-    versions under the namespace's name stay until the purge. Answers each purge's keys
-    and the reason it writes to the key's `deleted` edges ('' for none)."""
+    first phase closes the active record it reads; the decision's records (`held`) and its
+    memory versions under the namespace's name (`history`) stay until the purge. Answers
+    each purge's keys and the reason the row there stays ('' for none)."""
     purges: list[Any] = []
 
     async def purge_decisions(org: str, keys: Any, **kw: Any) -> int:
@@ -1774,14 +1840,14 @@ def _deleting(monkeypatch: pytest.MonkeyPatch, shadows: list[_Shadow]) -> list[A
 
     async def record_ids(org: str, ns: str, schema: str, key: str, writer: Any) -> list[str]:
         assert (ns, key, writer) == (NS, KEY, MKEY[1:4])
-        return [r.record_id for r in RECORDS]
+        return [r.record_id for r in held]
 
     async def key_records(org: str, ns: str, key: str, value: str, ids: Any) -> list[KeyRecord]:
-        return [r for r in RECORDS if r.record_id in ids]
+        return [r for r in held if r.record_id in ids]
 
     async def writer_versions(org: str, ns: str, writers: Any, **kw: Any) -> Any:
         assert ns == NS
-        return {w: list(NS_HISTORY) for w in writers}
+        return {w: list(history) for w in writers}
 
     monkeypatch.setattr(acts.decision_purge, "purge_decisions", purge_decisions)
     monkeypatch.setattr(acts.decision_versions_read, "versions", versions)
@@ -1851,6 +1917,57 @@ async def test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_t
         shadow.history[v][1] = True  # the mutation finished
     assert await acts.act_deletes(batch, [(KEY, WHOLE)], T0) == []
     assert shadow.redacted == [[2, 3, 4]] and purges == [([MKEY], "pinned")]
+
+
+async def test_a_delete_after_a_strip_keeps_the_words_of_a_row_a_person_keeps_beside(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A privacy removal's earlier pass stripped v2 for its remaining sources, so v2's
+    record states nothing, while the namespace's memory versions hold v2's text as
+    proposed and as decided. The decision is now deleted whole under the row a person
+    pinned in the shadow beside the namespace's, which states v2 as decided over a history
+    of v1 and of v2 in both forms: that history loses v1's text and keeps v2's in either
+    form, and the purge takes the namespace's name alone. Fails when the row's other form
+    is read from a record that states it, which the strip emptied, and the proposed form
+    of the words the person keeps is redacted, or when the stripped record's empty
+    statement counts as one the decision stated."""
+    head = _row(NS)
+    _World(monkeypatch, head, STATED)
+    await _open_gates(monkeypatch)
+    stripped = KeyRecord("r2", 2, json.dumps({"outcome": "", "category": "tooling"}), False)
+    ns_history = [Version(1, _text("v1")), Version(2, _text("v2", "Proposed"))]
+    ns_history.append(Version(3, _text("v2")))
+    shadow = _kept_beside(monkeypatch, {3: _text("v1"), 5: _text("v2", "Proposed"), 9: _text("v2")})
+    shadow.namespace.update({1: _text("v1"), 2: _text("v2", "Proposed"), 3: _text("v2")})
+    purges = _deleting(monkeypatch, [shadow], held=[RECORDS[0], stripped], history=ns_history)
+    stated = await dc.decision_purge.stated_by_key("acme", MKEY)
+    assert stated.statements == [frozenset({_text("v1"), _text("v1", "Proposed")})]
+    batch = await shadow.batch(head, gone=("a.md", "m.md"))
+    assert await acts.act_deletes(batch, [(KEY, WHOLE)], T0) == []
+    assert shadow.redacted == [[3]] and shadow.left() == [5, 9]
+    assert purges == [([MKEY], "pinned")] and batch.counts["other_name_refused"] == 0
+
+
+async def test_a_delete_whose_redaction_there_meets_a_live_head_purges_the_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A whole delete under the row a person pinned in the shadow beside the namespace's,
+    and a row written there since the read states v1, the text the delete takes: its
+    redaction is refused as the row's live head. That ends the wait, as in a plan's
+    redaction: the refusal is counted, logged and noted a failure of the pass, and the
+    purge of the namespace's name runs. Fails when a refused live head holds the purge for
+    good, or lets it run unrecorded."""
+    head = _row(NS)
+    _World(monkeypatch, head, STATED)
+    await _open_gates(monkeypatch)
+    shadow = _kept_beside(monkeypatch, {3: _text("v1"), 9: _text("v2"), 10: _text("v1")})
+    shadow.live_head = 10  # written there since the batch read the row
+    purges = _deleting(monkeypatch, [shadow])
+    batch = await shadow.batch(head, gone=("a.md", "m.md"))
+    assert await acts.act_deletes(batch, [(KEY, WHOLE)], T0) == []
+    assert shadow.redacted == [[3, 10]] and shadow.left() == [9, 10]
+    assert purges == [([MKEY], "pinned")] and batch.counts["other_name_refused"] == 1
+    assert shadow.failures == ["redact_other_name:HEAD_REFUSED"] and len(shadow.logged) == 1
 
 
 @pytest.mark.parametrize("failing", ["read", "redaction"])

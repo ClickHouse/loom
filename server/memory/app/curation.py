@@ -1332,7 +1332,7 @@ async def live_heads(org: str, target: HistoryTarget) -> KeyHeads:
         _key_identity(org, target), target.memory_key, scope=WHOLE_NAMESPACE, strong=True
     )
     by_name = {head.namespace: head for head in heads}
-    (other,) = (n for n in naming.key_names(target.namespace) if n != target.namespace)
+    other = naming.other_key_name(target.namespace)
     return KeyHeads(by_name.get(target.namespace), by_name.get(other))
 
 
@@ -1840,7 +1840,7 @@ async def _kept_set_chunks(
     if not pg.enabled():
         return None
     ident = (namespace, agent, user_id, key)
-    heads = (await pg_memory.chunk_heads(org, [ident], servable=False)).get(ident, [])
+    heads = (await pg_memory.chunk_heads(org, [ident], servable=False))[0].get(ident, [])
     if not heads:
         return []
     reach = await memory_repo.set_chunk_count(org, namespace, agent, user_id, key)

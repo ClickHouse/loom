@@ -190,6 +190,24 @@ def test_unproposed() -> None:
     assert stmt.unproposed("Decided postgres.") == "Decided postgres."
 
 
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"outcome": "postgres"},
+        {"outcome": "postgres", "reasoning": "it is there"},
+        {"scenario": "Which store? Decided by whom?", "outcome": "postgres"},
+        {"outcome": "postgres", "alternatives": ["Proposed mysql — rejected: slow"]},
+    ],
+)
+def test_stage_forms_read_both_stages_from_either(record: dict[str, str]) -> None:
+    """Fails when the other stage's statement is not recovered from one statement alone,
+    wherever `memory_value` puts the verb."""
+    made, proposed = stmt.memory_value(record), stmt.memory_value(record, proposed=True)
+    assert {made, proposed} <= stmt.stage_forms(made)
+    assert {made, proposed} <= stmt.stage_forms(proposed)
+    assert stmt.stage_forms("Rejected: postgres.") == {"Rejected: postgres."}
+
+
 def test_premise_text_leaves_out_the_realized_outcome() -> None:
     record = {"scenario": "Which queue?", "outcome": "SQS", "reasoning": "It is managed."}
     made = stmt.memory_value(record)
@@ -200,26 +218,3 @@ def test_premise_text_leaves_out_the_realized_outcome() -> None:
     assert stmt.premise_text("Realized: shipped.") == ""
     # a word that only contains the marker is no clause
     assert stmt.premise_text("Unrealized: the plan.") == "Unrealized: the plan."
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"outcome": "pin"},
-        {"scenario": "Spill to disk?", "outcome": "pin", "reasoning": "bounded memory"},
-        {"scenario": "Decided before. Proposed again", "outcome": "pin", "alternatives": "x"},
-        {"outcome": "pin", "realized_outcome": "Decided later", "success": True},
-    ],
-)
-def test_a_statement_s_stage_forms_hold_it_as_decided_and_as_proposed(
-    payload: dict[str, object],
-) -> None:
-    """A decision's row states its record as decided or as proposed; with the record gone,
-    its text alone gives both forms, a scenario that holds either verb included."""
-    decided, proposed = stmt.memory_value(payload), stmt.memory_value(payload, proposed=True)
-    assert {decided, proposed} <= stmt.stage_forms(decided)
-    assert {decided, proposed} <= stmt.stage_forms(proposed)
-
-
-def test_a_text_with_no_stage_verb_is_its_only_form() -> None:
-    assert stmt.stage_forms("Use Postgres for the ledger.") == {"Use Postgres for the ledger."}

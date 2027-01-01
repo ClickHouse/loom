@@ -369,15 +369,17 @@ def _outer_columns(replaced: Mapping[str, str]) -> str:
     return ", ".join(replaced.get(c, c) for c in _TABLE_COLUMNS)
 
 
-def _rewrite_sql(replaced: Mapping[str, str], *, row: str = "") -> str:
+def _rewrite_sql(replaced: Mapping[str, str], *, row: str = "", unless: str = "") -> str:
     """The rewrite of each head in {keys} still at its version in {vers}; `row` adds
-    columns to the inner read, which `replaced` may name."""
+    columns to the inner read, which `replaced` may name, and `unless` a condition on the
+    stored head under which it is not rewritten."""
+    held = f" AND NOT ({unless})" if unless else ""
     return f"""INSERT INTO loom.decision_sources ({", ".join(_TABLE_COLUMNS)})
     SELECT {_outer_columns(replaced)}
     FROM (SELECT *, indexOf({_KEYS}, {_KEY}) AS i{row}
           FROM loom.decision_sources FINAL
           WHERE org = {{org:String}} AND {_KEY} IN {_KEYS})
-    WHERE version = arrayElement({{vers:Array(UInt64)}}, i)"""
+    WHERE version = arrayElement({{vers:Array(UInt64)}}, i){held}"""
 
 
 _STATE_COLUMNS: Final = {
@@ -401,6 +403,16 @@ _NO_ADDRESS: Final = {**_NO_TEXT, "section": "''", "source_uri": "''", "doc_user
 # The label each edge in {keys} writes to `purged_label`, bound beside it in {labels}. The
 # column's default is `lineage.UNKNOWN_LABEL`, which names no namespace.
 _LABEL: Final = "arrayElement({labels:Array(Tuple(String, Array(String)))}, i)"
+# The heads in {keys} whose key and document namespace hold, in their address-less row
+# ({blank}), a deletion the cascade's counts take (`_COUNTED`: any cause but a move's): a
+# decision purged for good here, which a move's clean-up (cause `moved`) does not write
+# over, as that decision's deletion counts only by its row.
+_COUNTED_DELETION_HELD: Final = f"""(namespace, agent, user_id, session_id, memory_key,
+        doc_namespace)
+      IN (SELECT namespace, agent, user_id, session_id, memory_key, doc_namespace
+          FROM loom.decision_sources FINAL
+          WHERE org = {{org:String}} AND {_KEY} IN {{blank:Array({_KEY_TYPE})}}
+            AND state = 'deleted' AND cause != {{moved:String}})"""
 # The label each edge of the decisions in {keys} records but a deleted one, with its id and
 # version.
 _DECISION_LABELS: Final = f"""SELECT {_KEY_COLUMNS}, toString(memory_id) AS memory_id, version,
@@ -473,8 +485,11 @@ async def set_edge_state(
     key's address-less row and deletes each edge's read version and older; with cause
     `erasure` (a purge the residue check confirmed) every edge of the keys goes. The
     address-less row records no label, or with `recorded_label`, a purge's, the one its
-    key's edges record (`_kept_labels`). Answers the edges written, read back: an edge
-    rewritten since its read is not, and the caller leaves it to its next read."""
+    key's edges record (`_kept_labels`). A move's clean-up (cause `moved`) writes no
+    address-less row where that row holds a deletion the counts take, an earlier
+    decision's purge for good, which stays (`_COUNTED_DELETION_HELD`). Answers the edges
+    written, read back: an edge rewritten since its read is not, and the caller leaves it
+    to its next read."""
     if not edges:
         return 0
     _read_copies(edges)
@@ -502,6 +517,9 @@ async def set_edge_state(
             labels = await _kept_labels(client, org, edges)
     if scrub_text:
         replaced |= _NO_TEXT
+    # A move's clean-up leaves a deletion the counts take in the row it would write.
+    moved = state == "deleted" and cause == MOVED_CAUSE
+    rewrite = _rewrite_sql(replaced, unless=_COUNTED_DELETION_HELD if moved else "")
     written = 0
     items = list(zip(edges, jvs, labels, strict=True))
     widths = functools.partial(_state_widths, labelled=state == "deleted")
@@ -514,7 +532,12 @@ async def set_edge_state(
         with own_write_reads():
             if state == "deleted":
                 bound["labels"] = [_bound(label) for _, _, label in part]
-                await client.execute(_rewrite_sql(replaced), bound)
+                if moved:
+                    bound |= {
+                        "blank": sorted({_blank_key(e) for e, _, _ in part}),
+                        "moved": MOVED_CAUSE,
+                    }
+                await client.execute(rewrite, bound)
                 # a purge's own path (`decision.purge`) does not hold the lineage
                 with governance_journal.not_journalled("store.derived"):
                     await client.execute(
@@ -522,7 +545,7 @@ async def set_edge_state(
                     )
                 written += await _deleted_back(client, bound, [e for e, _, _ in part])
             else:
-                await client.execute(_rewrite_sql(replaced), bound)
+                await client.execute(rewrite, bound)
                 pairs = [(e, jv) for e, jv, _ in part]
                 written += await _plain_back(client, bound, pairs, scrub_text)
     return written
@@ -603,16 +626,19 @@ async def _deleted_back(
     ch: _CHClient, bound: Mapping[str, Any], part: Sequence[LineageEdge]
 ) -> int:
     """The edges of a slice whose own key holds no row since the delete (nothing written
-    there since the read) while their address-less row carries this call's write."""
+    there since the read) while their address-less row carries this call's write, or for
+    a move's clean-up the deletion the counts take that it leaves there."""
     blank = sorted({_blank_key(e) for e in part})
     read = await ch.query_all(_DELETED_READ_BACK, {**bound, "blank": blank})
     rows = {_key_of(r): r for r in read}
     wanted = ("deleted", bound["cause"], bound["pass_id"])
+    moved = bound["cause"] == MOVED_CAUSE
     n = 0
     for edge in part:
         r = rows.get(_blank_key(edge))
         if edge_key(edge) not in rows and r is not None:
-            n += (str(r["state"]), str(r["cause"]), str(r["pass_id"])) == wanted
+            got = (str(r["state"]), str(r["cause"]), str(r["pass_id"]))
+            n += got == wanted or (moved and got[0] == "deleted" and got[1] != MOVED_CAUSE)
     return n
 
 
@@ -1243,12 +1269,18 @@ class Candidate:
     fresh: bool
 
 
+# The version a move left under the other name of its key (`labels.SUPERSEDED_TRACE`): plain
+# whatever label the moved row carries, since the key lives on, with its id, under the name
+# the move stored, where that row is judged.
+_MOVE_TOMBSTONE: Final = "tombstoned_at IS NOT NULL AND source_trace = {superseded:String}"
 # The addresses of a namespace's edges.
 _EDGE_URIS: Final = f"""SELECT source_uri FROM loom.decision_sources WHERE {_PREFIX}"""
 _EDGE_HASHES: Final = f"""SELECT lower(hex(SHA256(source_uri))) FROM loom.decision_sources
     WHERE {_PREFIX} AND state != 'deleted'"""
-# Every arm selects only keys with work, and a key leaves once acted on, so the selected
-# set does not grow with steady state (docs/architecture/decision-lineage.md).
+# Every arm selects only keys with work, and a key leaves once its act completes, a kept
+# decision stored apart once its versions settled too, while one its act left for a later
+# pass stays, so the selected set does not grow with steady state
+# (docs/architecture/decision-lineage.md).
 _CANDIDATES: Final = f"""SELECT memory_key,
        anyIf(memory_id, NOT earlier) AS memory_id,
        groupArray(tuple(doc_namespace, source_uri, state, cause, kept_by, changed_at,
@@ -1266,7 +1298,7 @@ FROM
            toUInt8(d.live = 1 OR pr_description) AS live,
            d.superseded_at AS superseded_at, d.doc_id AS doc_id,
            m.row_live AS row_live, m.row_decidable AS row_decidable,
-           m.row_version AS row_version,
+           m.row_version AS row_version, m.served AS served,
            -- an earlier incarnation's edge: the head stands or is tombstoned under another
            -- memory_id; with no head every edge is own (row_memory_id '')
            (m.row_memory_id != '' AND e.memory_id != m.row_memory_id) AS earlier,
@@ -1298,14 +1330,31 @@ FROM
     ) AS d ON d.doc_namespace = e.doc_namespace AND d.source_uri = e.source_uri
     LEFT JOIN
     (
-        -- the head of every extractor key of the namespace, whatever its status: the
-        -- sort key's prefix reads them, where a key set would be checked against the
-        -- memory_key bloom filter granule by granule
-        SELECT memory_key, toUInt8(tombstoned_at IS NULL) AS row_live,
-               toUInt8(status IN {{decidable:Array(String)}}) AS row_decidable,
-               version AS row_version, toString(memory_id) AS row_memory_id
-        FROM loom.memory FINAL
-        WHERE {_PREFIX}
+        -- the head of every extractor key under either name of the namespace, whatever
+        -- its status: the sort key's prefix reads them, where a key set would be checked
+        -- against the memory_key bloom filter granule by granule. The row_ columns are
+        -- the namespace's head's; `served` whether the head a verdict judges is served:
+        -- the namespace's, or where that is missing or a move's tombstone, the one the
+        -- move stored under the key's other name (`decision_cascade._where_stored`)
+        SELECT memory_key,
+               maxIf(toUInt8(tombstoned_at IS NULL), own) AS row_live,
+               maxIf(toUInt8(status IN {{decidable:Array(String)}}), own) AS row_decidable,
+               maxIf(version, own) AS row_version,
+               anyIf(toString(memory_id), own) AS row_memory_id,
+               if(countIf(own AND NOT moved) > 0, maxIf(serving, own),
+                  maxIf(serving, NOT own)) AS served
+        FROM
+        (
+            SELECT memory_key, memory_id, version, status, tombstoned_at,
+                   namespace = {{ns:String}} AS own,
+                   toUInt8(tombstoned_at IS NULL
+                           AND status IN {{decidable:Array(String)}}) AS serving,
+                   ({_MOVE_TOMBSTONE}) AS moved
+            FROM loom.memory FINAL
+            WHERE org = {{org:String}} AND namespace IN {{key_names:Array(String)}}
+              AND {EXTRACTOR_ROWS_SQL}
+        )
+        GROUP BY memory_key
     ) AS m ON m.memory_key = e.memory_key
     LEFT JOIN
     (
@@ -1325,12 +1374,13 @@ HAVING
        -- fresh (own edges)
        countIf(state = 'live' AND live = 0 AND NOT settled AND NOT earlier) > 0
        -- privacy: own refused, retired, kept edges and live edges of a standing unserved
-       -- row, and an earlier edge in any state (M); a kept edge of a served row already
-       -- carrying a privacy cause is left out (R8 wrote it)
+       -- row, and an earlier edge in any state (M); a kept edge already carrying a
+       -- privacy cause is left out while either name serves the decision (R8 wrote it,
+       -- for a decision stored apart once its versions settled)
     OR countIf(privacy
                AND (earlier OR state IN ('refused', 'retired', 'kept')
                     OR (state = 'live' AND row_live = 1 AND row_decidable = 0))
-               AND NOT (state = 'kept' AND row_live = 1 AND row_decidable = 1
+               AND NOT (state = 'kept' AND served = 1
                         AND has({{privacy:Array(String)}}, cause))) > 0
        -- marked (M), own or earlier
     OR countIf(state IN ('live', 'retired', 'refused')
@@ -1389,6 +1439,8 @@ async def candidates(
         {
             "org": org,
             "ns": namespace,
+            "key_names": key_names(namespace),
+            "superseded": SUPERSEDED_TRACE,
             "doc_nss": sorted(set(doc_namespaces)),
             "privacy": list(PRIVACY_CAUSES),
             "decidable": list(DECIDABLE_STATUSES),
@@ -1416,10 +1468,6 @@ _COUNTED_STATES: Final = ("retired", "deleted", "kept")
 _COUNTED: Final = (
     "state IN {states:Array(String)} AND NOT (state = 'deleted' AND cause = {moved:String})"
 )
-# The version a move left under the other name of its key (`labels.SUPERSEDED_TRACE`): plain
-# whatever label the moved row carries, since the key lives on, with its id, under the name
-# the move stored, where that row is judged.
-_MOVE_TOMBSTONE: Final = "tombstoned_at IS NOT NULL AND source_trace = {superseded:String}"
 # The decisions the caller is served a row of at its key and id, a move's tombstone aside.
 _SERVED_ROWS: Final = f"""SELECT memory_key, memory_id FROM loom.memory FINAL
                   WHERE {_SERVED_PREFIX} AND NOT ({_MOVE_TOMBSTONE})"""

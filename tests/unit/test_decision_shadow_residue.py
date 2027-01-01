@@ -560,9 +560,10 @@ async def test_under_a_provider_s_terms_the_rows_derived_from_the_decision_go_fi
     ]
 
 
-MINED, WRITTEN, KEPT = ("b" * 64, "c" * 64, "a" * 64)
-# the pinned row's text as the extractor stated it while the decision was proposed
-PROPOSED = sha256_value("Proposed pin.")
+MINED, WRITTEN = ("b" * 64, "c" * 64)
+# the pinned row's text, and that text as the extractor stated it while the decision was
+# proposed
+KEPT, PROPOSED = sha256_value("Decided pin."), sha256_value("Proposed pin.")
 
 
 async def test_a_row_kept_under_a_privacy_cause_loses_the_texts_the_extractor_wrote(
