@@ -10499,6 +10499,9 @@ fn default_knowledge_bulk_entry_outcome_conflict() -> bool {
 fn default_knowledge_bulk_entry_outcome_current() -> Option<DocumentCurrent> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_bulk_entry_outcome_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_entry_refusal_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
