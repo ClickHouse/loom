@@ -7281,10 +7281,14 @@ judged by the latest row of its key and turn, the one a merge keeps, or by its t
 where a live row and a tombstone share the whole second of `created_at`: a turn two
 memories of one key link counts for the memory of that row alone, and a link written again
 in a later second than its tombstone counts, merged or not. It reads no turn, so where a
-capture stored a link's turn changes no count. Neither this count nor `memory.backlinks`'s
-`evidence_count` (`evidence_support.key_support_count`) reads the links with sequential
-consistency or the decision settings: each serves no turn, and on a replica that trails a
-retirement it can count a retired link. The rows and bytes all three read grow with
+capture stored a link's turn changes no count. This count and `memory.backlinks`'s
+`evidence_count` (`evidence_support.key_support_count`) read the links with sequential
+consistency and the decision settings too, whatever `LOOM_CH_READ_YOUR_WRITES` says, when
+they read links under a derived shadow's name: on a replica that trails a retirement,
+either would count a retired link beside a version that admits more readers. A retirement
+tombstones links under a shadow's name alone, so a count that reads targets alone, such as
+one of a caller that reads no set of the shadow, reads plainly and costs no sync
+(`evidence_support._counted_reads`). The rows and bytes all three read grow with
 those other rows and their links, so each holds the request's store figures back by the
 scope it reads under ([reading labelled rows](#reading-labelled-rows)); hits that name no
 memory send no statement. Every other read that serves a session's
