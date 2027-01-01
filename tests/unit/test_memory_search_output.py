@@ -2944,11 +2944,12 @@ async def test_a_named_fact_keeps_an_alternative_until_its_last_check(
     if changed == "rejected":
         world.heads[key] = {"status": "rejected"}
 
-    async def annotate(input: Any, hits: list[Any]) -> None:
+    async def annotate(input: Any, hits: list[Any]) -> list[Any]:
         if changed == "removed":
             hits[:] = [h for h in hits if h.memory_key != key]
         for h in hits:
             h._code_ranked_down = changed == "code" and h.memory_key == key
+        return []
 
     async def upstream(input: Any, hits: list[Any], *, move: bool) -> None:
         for h in hits:
@@ -4942,9 +4943,10 @@ async def test_a_name_and_an_overlapping_guide_take_one_seat_across_pages(
 def _changed_code(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
     from server.memory.app import code_link_reads
 
-    async def annotate(input: Any, hits: list[Any]) -> None:
+    async def annotate(input: Any, hits: list[Any]) -> list[Any]:
         for h in hits:
             h._code_ranked_down = h.memory_key == key
+        return []
 
     monkeypatch.setattr(code_link_reads, "annotate_hits", annotate)
 

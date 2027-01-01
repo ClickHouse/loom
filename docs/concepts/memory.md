@@ -977,6 +977,15 @@ change:
 | `retire_removed` (default) | When every link of a memory is `missing` (a pending or `unresolved` one counts as not), search (and `memory.ask`, `context.pack`) leaves it out before it picks its results; `memory.get` still shows it. It is back when the code is. | Flagged.                                                                                                                                                              |
 | `flag`                     | Flagged.                                                                                                                                                                                                                               | Flagged.                                                                                                                                                              |
 | `revise`                   | As `retire_removed`.                                                                                                                                                                                                                   | The claim is re-checked against the old and new code by the LLM: one that holds is re-anchored, a contradicted one gets a corrected claim as the link's `suggestion`. |
+| `retire_stale`             | One `changed`, `unresolved` or `missing` link is enough: search, `memory.ask`, `memory.for_file` and `context.pack` leave the memory out, and each answer that carries `stale_dropped` counts it.                                      | As for removed code.                                                                                                                                                  |
+
+Under `retire_stale`, `memory.get`, `memory.list` and `namespace.worklist` still show the
+memory, a memory a person holds is still served, and `memory.verify` brings one back until
+its code changes again. `exclude_stale: true` on a `memory.search`, `memory.for_file` or
+`context.pack` request gives the same answer for that request, whatever the namespace's
+policy is. With `memory_code_links_enabled` off neither leaves anything out. The pinned and
+recent memories of `memory.stack` on its own and the lessons beside a code answer are not
+filtered.
 
 Under every policy, a memory that a search still serves ranks lower when its worst link
 is `changed`, `unresolved` or `missing`: it moves below the next

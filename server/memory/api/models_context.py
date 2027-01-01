@@ -193,6 +193,9 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # `taken_up_memories`; every other section is left out and named in `section_meta` and
     # in the last line of `rendered`.
     reviewed_only: bool = False
+    # Leave out memories whose linked code changed or is gone, under any `code_change_policy`,
+    # and count them in `stale_dropped`. A memory a person holds stays.
+    exclude_stale: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # How long the caller waits for the answer, in ms (0 = no deadline): a section still
     # running after three quarters of it is left out, and the answer says `partial`.
     deadline_ms: int = Field(default=0, ge=0, le=60000, json_schema_extra=MCP_HIDDEN)
@@ -388,6 +391,9 @@ class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     section_count: int
     # True when any section, or the whole pack, was cut to its budget.
     truncated: bool = False
+    # Memories the sections left out for stale code (`exclude_stale`, `retire_stale`) or
+    # because their authority no longer serves them; one left out of two counts twice.
+    stale_dropped: int = 0
     # Echo of the input `token_budget`.
     token_budget: int
     # Echo of the input `mode`.

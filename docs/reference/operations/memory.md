@@ -1383,6 +1383,7 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `include_conflicted` | `bool` | `True` | Conflicted rows are still live facts a reader should see; duplicates, superseded and rejected rows are not. |
 | `extra_namespaces` | `list[str]` | *(computed)* | The repository's primary code namespace (its team file rules and design decisions), read beside `namespace`. |
 | `include_taken_up` | `bool` | `False` | Also read the first three memory namespaces the caller took up, beyond `namespace` and `extra_namespaces`, for rows about the file: at most two of each, after the other rows and on top of `top_k`. |
+| `exclude_stale` | `bool` | `False` | Leave out memories whose linked code changed or is gone, under any `code_change_policy`, and count them in `stale_dropped`. |
 | `include_documents` | `bool` | `False` | Also answer the document sections that cover the file (`documents`), the symbols sections describe in it (`anchored_symbols`) and, for a repository's Markdown file, its open marks (`document_marks`), in the repository the request is about… |
 | `document_token_budget` | `int` | `300` | Cap in tokens on the documents part of `rendered` (0-2,000, default 300). 0 serves no `documents` and still serves `anchored_symbols`. |
 | `session_document_tokens` | `int` | `0` | Document tokens the calling plugin has printed in this session so far (sections and edit lines). |
@@ -1398,7 +1399,7 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `tokens_estimate` | `int` | Size of `rendered` at 4 chars per token; 0 when it is empty. |
 | `truncated` | `bool` | True when `token_budget` or the decision ceiling left rows out of `rendered`; `hits` still lists them. |
 | `printed` | `list[_MemoryForFilePrintedRow]` | The rows `rendered` prints, in its order, each with its line there: a reader that was already given that line removes it, unless the row is `binding`. |
-| `stale_dropped` | `int` | Rows the read selected that the memory authority no longer serves at the revision read (rewritten, retired, deleted, redacted or expired since): dropped with no refill, so a short answer says why. 0 with ClickHouse as the only authority. |
+| `stale_dropped` | `int` | Rows the read selected and left out: the Postgres authority no longer serves them at the revision read, or their code is stale (`exclude_stale`, `retire_stale`). |
 | `in_instruction_file_dropped` | `int` | Rows left out because an instruction file of the request's repository (the `X-Loom-Repo` header) already carries them, at their current text, in a file the request's client loads. |
 | `namespaces_skipped` | `list[str]` | The memory namespaces the caller took up that `include_taken_up` left unread: the read stops at three. |
 | `documents` | `list[HookDocumentRow]` | The covering sections the documents part of `rendered` prints (at most three), nearest first. |
@@ -3016,6 +3017,7 @@ Search the namespace's memories.
 | `since` | `AwareDatetime \| None` | `None` | Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's date is its valid_at (when the fact or decision happened; a meeting decision's said time), or its write time when it has none. |
 | `until` | `AwareDatetime \| None` | `None` | Keep only rows dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `entity_type` | `str \| None` | `None` | Only memories whose entities include an entity of this type or a subtype; a name or an alias. |
+| `exclude_stale` | `bool` | `False` | Leave out memories whose linked code changed or is gone, under any `code_change_policy`, and count them in `stale_dropped`. |
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary`, within 1,000 characters, or `full`. |
 | `snippet_chars` | `int \| None` | `None` | Limit each full or excerpt hit to this many characters around query terms. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
@@ -3038,7 +3040,7 @@ Search the namespace's memories.
 | `namespaces_searched` | `list[str]` | The namespaces in this search's scope: the addressed one first, then the fan-out under namespace_scope=all_mine, or under taken_up each taken-up namespace whose read completed. |
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller the fan-out did not read because it stops at `memory_search_fanout_max_namespaces`, or under taken_up the taken-up namespaces after the third and those of the first three past `search_scope_ceiling_rows`; address… |
 | `candidates_total` | `int` | Distinct memories in the fused pool before the top_k cut ("showing 10 of 124"); the handle that serves the next slice when the caller asked for paging and there was more; and this page's offset into the parked list (0 for a fresh search). |
-| `stale_dropped` | `int` | Memory hits left out because the Postgres authority no longer serves what they show (always 0 under the ClickHouse authority); a short or empty page may have more behind `next_page`, so keep paging while it is set. |
+| `stale_dropped` | `int` | Memory hits left out because the Postgres authority no longer serves what they show, or for stale code (`exclude_stale`, `retire_stale`); a short or empty page may have more behind `next_page`, so keep paging while it is set. |
 | `next_page` | `str` | Handle to pass as `page` for the next slice; empty when `paging` was off or no more candidates remained. |
 | `page_offset` | `int` | This page's offset into the parked list; 0 for a fresh search. |
 | `chunk_share` | `float` | Share of the returned window that is verbatim chunks: the reader for "did chunks crowd out the facts" on the ledger. |
@@ -3453,7 +3455,7 @@ Compose a token-budgeted recall bundle for agent wake-up.
 | `tokens_budget` | `int` | The `token_budget` the bundle was trimmed to, echoed. |
 | `truncated` | `bool` | true when at least one section was trimmed to fit |
 | `section_counts` | `dict[str, int]` | how many entries per section |
-| `stale_dropped` | `int` | Rows the read selected that the memory authority no longer serves at the revision read (rewritten, retired, deleted, redacted or expired since): dropped with no refill, so a short answer says why. 0 with ClickHouse as the only authority. |
+| `stale_dropped` | `int` | Rows the read selected that the memory authority no longer serves at the revision read (rewritten, retired, deleted, redacted or expired since): dropped with no refill, so a short answer says why. |
 
 ## `memory.statuses`
 

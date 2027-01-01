@@ -139,6 +139,7 @@ def test_context_pack_section_order_is_independent_of_completion_order(
             "memory_stack",
             NS(
                 entries=[NS(section="facts", memory_key="k", memory_type="fact", value="v")],
+                stale_dropped=0,
                 tokens_used=3,
                 tokens_budget=100,
                 truncated=False,
@@ -210,7 +211,8 @@ def test_context_pack_section_order_is_independent_of_completion_order(
                         name="deploy",
                         situation="release",
                     )
-                ]
+                ],
+                _stale_dropped=0,
             ),
         ),
     )
@@ -230,7 +232,8 @@ def test_context_pack_section_order_is_independent_of_completion_order(
                         distance=0.5,
                         similarity=0.5,
                     )
-                ]
+                ],
+                stale_dropped=0,
             ),
         ),
     )
@@ -336,7 +339,8 @@ def test_context_pack_cites_the_knowledge_section_when_the_hit_carries_one(
                     score=0.5,
                     section="",
                 ),
-            ]
+            ],
+            stale_dropped=0,
         )
 
     install_pack_knowledge(monkeypatch, _knowledge)
@@ -393,6 +397,7 @@ def _stub_all_sections(monkeypatch: pytest.MonkeyPatch) -> None:
                         value=f"stack for {inp.seed_query or 'no seed'}",
                     )
                 ],
+                stale_dropped=0,
                 tokens_used=3,
                 tokens_budget=100,
                 truncated=False,
@@ -437,7 +442,8 @@ def _stub_all_sections(monkeypatch: pytest.MonkeyPatch) -> None:
                         name="deploy",
                         situation=inp.situation,
                     )
-                ]
+                ],
+                _stale_dropped=0,
             )
         ),
     )
@@ -813,7 +819,7 @@ async def test_the_pack_counts_the_copies_its_knowledge_section_withheld_alone(
 
     async def stack(_input: Any) -> Any:
         coverage_tally.add_withheld("unverified_copy", [("ns", "stack-copy")])
-        return NS(entries=[], tokens_used=0, tokens_budget=100, truncated=False)
+        return NS(entries=[], stale_dropped=0, tokens_used=0, tokens_budget=100, truncated=False)
 
     async def knowledge(_input: Any) -> Any:
         coverage_tally.add_withheld("unverified_copy", [("ns", "doc-copy")])
@@ -827,7 +833,7 @@ async def test_the_pack_counts_the_copies_its_knowledge_section_withheld_alone(
             distance=0.1,
             similarity=0.9,
         )
-        return NS(results=[hit])
+        return NS(results=[hit], stale_dropped=0)
 
     install_pack_stack(monkeypatch, stack)
     install_pack_knowledge(monkeypatch, knowledge)
@@ -867,7 +873,7 @@ async def test_the_pack_knowledge_leg_reads_partial_only_for_what_its_own_reads_
         # As `request_scope` notes a scope whose label sets name a namespace the audience cut.
         if noted == "memory_stack":
             reach.note_uncounted()
-        return NS(entries=[], tokens_used=0, tokens_budget=100, truncated=False)
+        return NS(entries=[], stale_dropped=0, tokens_used=0, tokens_budget=100, truncated=False)
 
     async def knowledge_read(_input: Any) -> Any:
         if noted == "knowledge":
@@ -882,7 +888,7 @@ async def test_the_pack_knowledge_leg_reads_partial_only_for_what_its_own_reads_
             distance=0.1,
             similarity=0.9,
         )
-        return NS(results=[hit])
+        return NS(results=[hit], stale_dropped=0)
 
     install_pack_stack(monkeypatch, stack)
     install_pack_knowledge(monkeypatch, knowledge_read)

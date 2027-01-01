@@ -148,7 +148,9 @@ def test_three_consecutive_failures_quarantine_and_a_success_lifts_it(
     assert _procedure_status(row) == "quarantined"
 
     async def _search(inp: Any) -> Any:
-        return NS(results=[NS(namespace="ns", memory_key="p:ship", similarity=0.9)])
+        return NS(
+            results=[NS(namespace="ns", memory_key="p:ship", similarity=0.9)], stale_dropped=0
+        )
 
     async def _rows(_ident: Any, _keys: list[str], **_k: Any) -> list[Any]:
         return [NS(memory_key="p:ship", value=row, source_class="asserted")]
@@ -250,7 +252,10 @@ def test_a_procedure_served_in_two_sessions_is_one_match(monkeypatch: pytest.Mon
     async def _search(inp: Any) -> Any:
         asked.append(inp.top_k)
         hits = [("p:a", 0.9), ("p:a", 0.8), ("p:b", 0.7), ("p:c", 0.6)]
-        return NS(results=[NS(namespace="ns", memory_key=k, similarity=s) for k, s in hits])
+        return NS(
+            results=[NS(namespace="ns", memory_key=k, similarity=s) for k, s in hits],
+            stale_dropped=0,
+        )
 
     async def _rows(_ident: Any, keys: list[str], **_k: Any) -> list[Any]:
         return [NS(memory_key=k, value=_row(["a"]), source_class="asserted") for k in keys]

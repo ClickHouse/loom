@@ -7913,8 +7913,8 @@ async def test_a_tier_row_names_the_class_its_row_stores(
     async def _served(org: str, namespace: str, hits: list[Any]) -> list[bool]:
         return [False] * len(hits)
 
-    async def _annotate(*_: object) -> None:
-        return None
+    async def _annotate(*_: object) -> list[Any]:
+        return []
 
     monkeypatch.setattr("server.memory.store.list_by_namespace", _rows)
     monkeypatch.setattr(tiers, "request_scope", lambda: None)
@@ -7999,8 +7999,8 @@ async def test_an_external_tier_row_speaks_in_memory_ask_only_when_attested(
     async def _served(org: str, namespace: str, hits: list[Any]) -> list[bool]:
         return [False] * len(hits)
 
-    async def _annotate(*_: object) -> None:
-        return None
+    async def _annotate(*_: object) -> list[Any]:
+        return []
 
     monkeypatch.setattr("server.memory.store.list_by_namespace", _rows)
     monkeypatch.setattr(tiers, "request_scope", lambda: None)

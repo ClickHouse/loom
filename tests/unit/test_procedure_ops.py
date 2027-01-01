@@ -54,7 +54,8 @@ def _stub_search_and_bulk(
             results=[
                 NS(namespace="ns", memory_key=k, similarity=1.0 - i * 0.01)
                 for i, k in enumerate(order)
-            ]
+            ],
+            stale_dropped=0,
         )
 
     async def _rows(
@@ -1324,7 +1325,8 @@ def test_list_never_reads_a_high_procedures_body(monkeypatch: pytest.MonkeyPatch
                     created_at=created,
                     source_class="asserted",
                 ),
-            ]
+            ],
+            stale_dropped=0,
         )
 
     monkeypatch.setattr("server.memory.app.query.handle_memory_list", _list)
@@ -1363,7 +1365,7 @@ def test_list_leaves_out_an_expired_body(monkeypatch: pytest.MonkeyPatch) -> Non
             created_at=datetime(2025, 9, 1),
             source_class="asserted",
         )
-        return NS(entries=[entry])
+        return NS(entries=[entry], stale_dropped=0)
 
     monkeypatch.setattr("server.memory.store.get_many_by_keys", _rows)
     monkeypatch.setattr("server.memory.app.query.handle_memory_list", _list)

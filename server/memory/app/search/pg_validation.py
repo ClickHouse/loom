@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import enum
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -58,7 +58,7 @@ from server.settings import settings
 if TYPE_CHECKING:
     from server.core.label_scope import LabelScope
     from server.memory.api.models_search import _MemorySearchHit
-    from server.memory.app.search.context import SearchContext
+    from server.memory.app.search.context import SearchContext, StaleVersions
 
 
 async def admit(
@@ -1002,6 +1002,17 @@ async def _filled_apart(
     return gone_hits, kept, rest, added[: places - len(kept)]
 
 
+def count_dropped(hits: Iterable[Any], namespace: str, counted: StaleVersions) -> int:
+    """How many of `hits`, each left out of the answer and read with its row identity, are
+    of a version not in `counted` yet, which gains them."""
+    new = 0
+    for hit in hits:
+        doc, version = doc_key(hit, namespace), doc_version(hit)
+        new += counted.get(doc) != version
+        counted[doc] = version
+    return new
+
+
 async def validate(ctx: SearchContext) -> list[Any]:
     """Drop the stale memory hits from the page and refill it from the remainder,
     updating `final_hits`, `page_tail`, `candidates_total`, `candidate_notes`,
@@ -1070,7 +1081,7 @@ async def validate(ctx: SearchContext) -> list[Any]:
     gone -= {hit_row_key(h) for h in kept} | {hit_row_key(h) for h in ctx.page_tail}
     ctx.candidates_total = max(0, ctx.candidates_total - len(gone))
     ctx.candidate_notes -= gone
-    ctx.stale_versions = {
+    ctx.stale_versions |= {
         doc_key(h, namespace): doc_version(h) for h in stale_hits if h._row_identity is not None
     }
     record_page(ctx)  # the page as validated, before the tiers and the floor

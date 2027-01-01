@@ -1649,9 +1649,10 @@ async def test_a_memory_whose_code_changed_is_served_lower_after_the_verdict(
 
     marked: set[str] = set()
 
-    async def annotate(input: Any, pool: list[Any]) -> None:
+    async def annotate(input: Any, pool: list[Any]) -> list[Any]:
         for h in pool:
             h._code_ranked_down = h.memory_key in marked
+        return []
 
     monkeypatch.setattr(code_link_reads, "annotate_hits", annotate)
     search_env.hits = hits()
@@ -1690,9 +1691,10 @@ async def test_a_moved_memory_is_never_cut_by_a_tier_and_a_date_order_stays(
     from server.memory.app import code_link_reads
     from server.memory.app.search import handler, output
 
-    async def annotate(input: Any, pool: list[Any]) -> None:
+    async def annotate(input: Any, pool: list[Any]) -> list[Any]:
         for h in pool:
             h._code_ranked_down = h.memory_key == "stale"
+        return []
 
     async def recent(
         hits: list[Any], input: Any, counted: Any, *, work: Any
@@ -1744,9 +1746,10 @@ async def test_a_move_counts_only_the_rows_the_body_floor_serves(
 ) -> None:
     from server.memory.app import code_link_reads
 
-    async def annotate(input: Any, pool: list[Any]) -> None:
+    async def annotate(input: Any, pool: list[Any]) -> list[Any]:
         for h in pool:
             h._code_ranked_down = h.memory_key == "stale"
+        return []
 
     monkeypatch.setattr(code_link_reads, "annotate_hits", annotate)
     # "fact about b" is 12 characters: under a floor of 13 it is not served

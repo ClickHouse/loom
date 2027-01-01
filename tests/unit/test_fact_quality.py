@@ -377,6 +377,9 @@ def _pool(monkeypatch, hits, *, quality_filter=True, dated_out=()):
     async def nothing(*_, **__):
         return 0
 
+    async def none_withheld(*_):
+        return []
+
     async def date_window(hits, *_):
         return [h for h in hits if h.memory_key not in dated_out]
 
@@ -391,7 +394,7 @@ def _pool(monkeypatch, hits, *, quality_filter=True, dated_out=()):
         "date_window",
         SimpleNamespace(asked=lambda _input: bool(dated_out), enforce_date_window=date_window),
     )
-    monkeypatch.setattr(code_link_reads, "annotate_hits", nothing)
+    monkeypatch.setattr(code_link_reads, "annotate_hits", none_withheld)
     return SimpleNamespace(
         input=SimpleNamespace(
             org="o",
@@ -405,6 +408,8 @@ def _pool(monkeypatch, hits, *, quality_filter=True, dated_out=()):
         all_hits=list(hits),
         actual_work={},
         namespaces=["n"],
+        stale_dropped=0,
+        stale_versions={},
     )
 
 

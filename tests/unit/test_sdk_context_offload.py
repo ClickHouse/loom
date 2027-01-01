@@ -129,6 +129,20 @@ def test_pack_sends_reviewed_only_only_when_true() -> None:
     assert {k: v for k, v in filtered.items() if k != "reviewed_only"} == plain
 
 
+def test_pack_exclude_stale_requires_a_server_that_applies_it() -> None:
+    ag = _Agent()
+    client = ContextClient(ag)
+    asyncio.run(client.pack("can I deploy on Friday", exclude_stale=True))
+    asyncio.run(client.pack("can I deploy on Friday"))
+    (_, filtered), (_, plain) = ag.transport.calls
+    assert "exclude_stale" not in plain
+    assert filtered == {**plain, "exclude_stale": True}
+
+    ag.transport.pack = {"rendered": "stale note", "ignored_args": ["exclude_stale"]}
+    with pytest.raises(LoomError, match="exclude_stale"):
+        asyncio.run(client.pack("can I deploy on Friday", exclude_stale=True))
+
+
 def test_pack_raises_when_the_server_ignored_reviewed_only() -> None:
     """Fails when the helper returns the pack of a server that named the field in
     `ignored_args`: that pack is unfiltered, and `ContextPack` carries no list to check."""

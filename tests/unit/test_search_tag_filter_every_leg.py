@@ -519,6 +519,8 @@ async def test_belt_runs_after_the_duplicate_substitution(monkeypatch: pytest.Mo
     monkeypatch.setattr(assemble, "_drop_excluded_keys", lambda ctx: order.append("exclude"))
     ctx = SimpleNamespace(
         all_hits=[_hit("k1", row_tags=["subsystem:SQL"])],
+        stale_dropped=0,
+        stale_versions={},
         input=_inp(tags=["subsystem:SQL"]),
         actual_work={},
         namespaces=["ns"],

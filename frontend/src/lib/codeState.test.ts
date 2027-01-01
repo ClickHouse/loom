@@ -46,6 +46,19 @@ describe("hiddenForCode", () => {
     expect(hiddenForCode(all)).toBe(true);
   });
 
+  it("hides a memory with one stale link under retire_stale, a list that may be cut too", () => {
+    const hides = (over: Partial<MemoryDetail>) => hiddenForCode(memory(over), "retire_stale");
+    const current = link({ state: "fresh" });
+    for (const state of ["changed", "unresolved", "missing"] as const) {
+      expect(hides({ code: [current, link({ state })] })).toBe(true);
+      expect(hides({ code: [link({ state })], pinned: true })).toBe(false);
+      expect(hides({ code: [link({ state, confirmed: true })] })).toBe(false);
+    }
+    expect(hides({ code: Array.from({ length: 32 }, () => gone) })).toBe(true);
+    expect(hides({ code: [current, link({ state: "moved" })] })).toBe(false);
+    expect(hides({ code: [] })).toBe(false);
+  });
+
   it.each<[string, Partial<MemoryDetail>]>([
     ["one link is current", { code: [gone, link({ state: "fresh" })] }],
     ["one link was possibly renamed", { code: [gone, link({ state: "unresolved" })] }],

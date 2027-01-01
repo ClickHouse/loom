@@ -11212,6 +11212,11 @@ fn context_pack() {
         "context.pack:truncated"
     );
     assert_eq!(
+        encoded["stale_dropped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "context.pack:stale_dropped"
+    );
+    assert_eq!(
         encoded["mode"],
         serde_json::from_str::<serde_json::Value>("\"task\"").unwrap(),
         "context.pack:mode"

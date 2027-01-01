@@ -135,7 +135,8 @@ class SearchContext:
     reader_order: list[_MemorySearchHit] = field(default_factory=list)
     # What the term leg did (`MemorySearchOutput.term_leg`), set when it is joined.
     term_leg_status: TermLegStatus = "off"
-    # Under the Postgres authority: the hits validation dropped (`pg_validation`).
+    # The hits left out for stale code (`annotate_hits`) and, under the Postgres authority,
+    # the ones validation dropped (`pg_validation`).
     stale_dropped: int = 0
     # A full page can lose its last name with no replacement in the tail.
     name_rejected: bool = False
@@ -144,7 +145,7 @@ class SearchContext:
     # Rows replacing a stale name or losing their own priority after a tag
     # change. They can still fill a vacancy as ordinary results.
     named_replacements: set[int] = field(default_factory=set)
-    # The versions it dropped, so a tier does not count them again.
+    # The versions counted in it, so no later stage counts them again.
     stale_versions: StaleVersions = field(default_factory=dict)
 
     # The read of the caller's taken-up namespaces (`taken_up.launch`), None when the

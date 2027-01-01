@@ -109,7 +109,8 @@ def test_section_fill_ratio_exceeds_one_when_the_body_was_cut(
                     fail_prone_steps=[],
                 )
                 for i in range(40)
-            ]
+            ],
+            _stale_dropped=0,
         )
 
     monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", _match)

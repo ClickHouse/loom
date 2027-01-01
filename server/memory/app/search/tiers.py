@@ -84,8 +84,9 @@ async def _prepend_tier(
     read is bounded to; a read bounded to a session set reads the rows of the set's
     sessions (`_tier_sessions`). Rows carry score_components[tier] = 1.0 and
     rank_score 0, so a consumer can tell the tier from a match. Returns the hits and how
-    many tier rows it read the Postgres authority no longer serves; `counted`, the versions
-    already counted as dropped, gains this tier's. A row an instruction file of the
+    many tier rows it read the Postgres authority no longer serves or `annotate_hits`
+    withheld for stale code; `counted`, the versions already counted as dropped, gains
+    this tier's. A row an instruction file of the
     request's repository already carries is left out, counted in `work`. Under hard tags
     that name a people tag the search withholds its store parts
     (`request_work.withhold_store_parts`)."""
@@ -182,7 +183,8 @@ async def _prepend_tier(
     # the tiers join after the pool's code annotation: theirs is read here
     from server.memory.app.code_link_reads import annotate_hits
 
-    await annotate_hits(input, tier_rows)
+    withheld = await annotate_hits(input, tier_rows)
+    stale += pg_validation.count_dropped(withheld, input.namespace, counted)
     return _tier_window(tier_rows, hits, input), stale
 
 
@@ -204,10 +206,7 @@ async def _served(
         if hit._row_identity is None:  # refused unread: counted, never keyed
             stale += 1
             continue
-        doc, version = pg_validation.doc_key(hit, input.namespace), pg_validation.doc_version(hit)
-        if counted.get(doc) != version:
-            stale += 1
-        counted[doc] = version
+        stale += pg_validation.count_dropped([hit], input.namespace, counted)
     return kept, stale
 
 

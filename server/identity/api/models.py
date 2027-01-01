@@ -432,6 +432,8 @@ class NamespaceRegisterInput(BaseModel):
     # and serves it again when the code returns), `flag` (only the links are marked) or
     # `revise` (as retire_removed, and a changed claim is re-checked against the new code;
     # one that no longer holds gets a suggested correction, from the code's next edit on).
+    # `retire_stale` has search, memory.for_file and context.pack leave out a memory with
+    # any changed, unresolved or missing link.
     # No policy writes the memory. None keeps the stored policy.
     code_change_policy: CodeChangePolicy | None = None
     # A mode other than `off` is refused on a person's own namespace (PERSONAL_NAMESPACE)
@@ -748,7 +750,7 @@ class NamespaceGetOutput(AudienceEcho):
     # (0 = never). Publication of team copies needs its own rule.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat the namespace's code-linked memories when their code changes:
-    # `retire_removed` (the default), `flag` or `revise`.
+    # `retire_removed` (the default), `flag`, `revise` or `retire_stale`.
     code_change_policy: CodeChangePolicy | None = None
     # Whether the curator's scheduled pass reads the namespace: `off` for a row that
     # never set a mode, else the stored word (`findings`, `assist`, or a mode a newer

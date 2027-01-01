@@ -211,6 +211,9 @@ fn default_context_pack_output_section_meta(
 fn default_context_pack_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_context_pack_output_stale_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_context_pack_output_mode() -> String {
     serde_json::from_str("\"task\"").expect("schema default")
 }

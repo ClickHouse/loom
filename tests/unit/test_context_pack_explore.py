@@ -34,7 +34,8 @@ def _matches() -> Any:
                 status="authored",
                 fail_prone_steps=[],
             ),
-        ]
+        ],
+        _stale_dropped=0,
     )
 
 
@@ -111,7 +112,7 @@ def test_withholding_the_only_match_leaves_no_section_but_a_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _one(inp: Any) -> Any:
-        return NS(matches=[_matches().matches[0]])
+        return NS(matches=[_matches().matches[0]], _stale_dropped=0)
 
     monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", _one)
     out = _pack(procedure_explore_rate=1.0)

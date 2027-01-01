@@ -82,7 +82,10 @@ def _stub(
 
     async def _search(inp: Any) -> Any:
         seen.append(inp)
-        return NS(results=[NS(namespace="ns", memory_key=k, similarity=sims[k]) for k in order])
+        return NS(
+            results=[NS(namespace="ns", memory_key=k, similarity=sims[k]) for k in order],
+            stale_dropped=0,
+        )
 
     async def _rows(_ident: Any, keys: list[str], **_k: Any) -> list[Any]:
         return [NS(memory_key=k, value=rows[k], source_class="asserted") for k in keys if k in rows]

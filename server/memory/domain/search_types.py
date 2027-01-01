@@ -551,13 +551,14 @@ class RankedHistory(NamedTuple):
 class PageFilters(NamedTuple):
     """The filters a parked `memory.search` page's rows were kept by, which every later page
     of the list checks again: `reviewed_only`, the date window, the hard tag filter, the
-    entity type and the tags to demote."""
+    entity type, the tags to demote and `exclude_stale`."""
 
     reviewed_only: bool
     date_window: list[str | None] | None
     tag_filter: list[Any] | None
     entity_type: str | None = None
     demote_tags: tuple[str, ...] = ()
+    exclude_stale: bool = False
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> PageFilters:
@@ -567,6 +568,7 @@ class PageFilters(NamedTuple):
             payload.get("tag_filter"),
             payload.get("entity_type"),
             tuple(payload.get("demote_tags") or ()),
+            bool(payload.get("exclude_stale")),
         )
 
 

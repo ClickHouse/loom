@@ -372,6 +372,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     reads that list, as `loom memory-search --reviewed-only` does. A page parked by such
     a search carries the key `reviewed_only`; N-1 serves that page without reading the
     key and checks no review on it.
+    `exclude_stale` on `memory.search`, `memory.for_file` and `context.pack` does not hold
+    on an N-1 replica, which serves the stale memories and names the field in
+    `ignored_args`; it also serves a page parked by such a search without reading the
+    page's `exclude_stale` key. N-1 refuses `code_change_policy: retire_stale` on
+    `namespace.register` with 422 and reads a stored one as `retire_removed`, so until every
+    replica is on N, and after a rollback, such a namespace leaves out only the memories
+    whose code is all gone.
     `consolidations.list`'s `agent` and `user_id` do not hold on an N-1 replica, which
     lists the runs of every agent and user in the namespace and, since it declares both
     fields, names neither in `ignored_args`: a caller cannot tell that answer from N's.

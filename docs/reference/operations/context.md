@@ -119,6 +119,7 @@ Retrieve task context by passing the task as `query`.
 | `only_sections` | `list[Literal['working_memory', 'memory_stack', 'profile', 'memories', 'procedures', 'decisions', 'knowledge', 'conversations', 'runs', 'namespace_health', 'namespace_guide', 'mentor', 'other_namespaces', 'skills', 'vocabulary', 'private_notes']]` | *(computed)* | Restrict the pack to these sections. |
 | `include_decisions` | `bool` | `True` | Decision-typed hits leave the memories block and render as their own tagged &lt;decisions> section carrying the structured record (scenario, outcome, realized outcome). |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
+| `exclude_stale` | `bool` | `False` | Leave out memories whose linked code changed or is gone, under any `code_change_policy`, and count them in `stale_dropped`. |
 | `deadline_ms` | `int` | `0` | How long the caller waits for the answer, in ms (0 = no deadline): a section still running after three quarters of it is left out, and the answer says `partial`. |
 | `scoped_ended_since` | `datetime \| None` | `None` | A startup pack also counts the caller's memories kept for one session or branch of this repository (`x-loom-repo`) that ended since this time (`scoped_ended`): the plugin sends when it last printed that count or was answered none. |
 | `attention_slot` | `bool` | `False` | Set only by a session-start hook that prints the "Loom: needs attention" section. |
@@ -140,6 +141,7 @@ Retrieve task context by passing the task as `query`.
 | `section_meta` | `dict[str, dict[str, Any]]` | Per-section details by name: source count, citations, whether it was cut, its size, its token budget and fill ratio (above 1.0 means it was cut). |
 | `section_count` | `int` | How many sections rendered something. |
 | `truncated` | `bool` | True when any section, or the whole pack, was cut to its budget. |
+| `stale_dropped` | `int` | Memories the sections left out for stale code (`exclude_stale`, `retire_stale`) or because their authority no longer serves them; one left out of two counts twice. |
 | `token_budget` | `int` | Echo of the input `token_budget`. |
 | `mode` | `str` | Echo of the input `mode`. |
 | `tokens_estimate` | `int` | Budget pressure. |

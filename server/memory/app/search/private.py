@@ -149,7 +149,7 @@ async def _served(
     # The type check counts a note's type rows whichever of the person's agents saved it,
     # as the read found it: within the bounds of the notes' type scope (`_read`).
     hits = found.hits
-    rows = await taken_up.current_rows(input, hits, found.types, output.type_check)
+    rows, _withheld = await taken_up.fresh_rows(input, hits, found.types, output.type_check)
     kept = taken_up.answered(hits, output.results, rows, input._serve_line, input._repo_tags)
     mark_hits(input.org, kept, await current_serve_line(input.org, input.namespace))
     return kept

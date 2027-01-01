@@ -682,6 +682,9 @@ class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput, AudienceIn
     `score_components.foreign = 1.0`.
     """
 
+    # Leave out memories whose linked code changed or is gone, under any `code_change_policy`,
+    # and count them in `stale_dropped`. A memory a person holds stays. Refused with `as_of`.
+    exclude_stale: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # How much the coverage block lists: `summary`, within 1,000 characters, or `full`.
     coverage: CoverageView = "summary"
     snippet_chars: SnippetChars = Field(
@@ -1358,8 +1361,8 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # into the parked list (0 for a fresh search).
     candidates_total: int = 0
     # Memory hits left out because the Postgres authority no longer serves what they
-    # show (always 0 under the ClickHouse authority); a short or empty page may have more
-    # behind `next_page`, so keep paging while it is set.
+    # show, or for stale code (`exclude_stale`, `retire_stale`); a short or empty page may
+    # have more behind `next_page`, so keep paging while it is set.
     stale_dropped: int = 0
     # Handle to pass as `page` for the next slice; empty when `paging` was off or no
     # more candidates remained.

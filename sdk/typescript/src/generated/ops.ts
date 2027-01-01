@@ -5654,6 +5654,7 @@ export interface ContextPackInput {
   only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills" | "vocabulary" | "private_notes">;
   include_decisions?: boolean;
   reviewed_only?: boolean;
+  exclude_stale?: boolean;
   deadline_ms?: number;
   scoped_ended_since?: string | null;
   attention_slot?: boolean;
@@ -5888,6 +5889,7 @@ export interface ContextPackOutput {
   section_meta?: Record<string, Record<string, unknown>>;
   section_count: number;
   truncated?: boolean;
+  stale_dropped?: number;
   token_budget: number;
   mode?: string;
   tokens_estimate?: number;
@@ -22593,6 +22595,7 @@ export interface MemoryForFileInput {
   include_conflicted?: boolean;
   extra_namespaces?: string[];
   include_taken_up?: boolean;
+  exclude_stale?: boolean;
   include_documents?: boolean;
   document_token_budget?: number;
   session_document_tokens?: number;
@@ -24882,6 +24885,7 @@ export interface MemorySearchInput {
   since?: string | null;
   until?: string | null;
   entity_type?: string | null;
+  exclude_stale?: boolean;
   coverage?: "summary" | "full";
   /** Limit each full or excerpt hit to this many characters around query terms. Omit to keep the prefix. */
   snippet_chars?: number | null;
@@ -26383,7 +26387,7 @@ export interface NamespaceGetOutput {
   captured_conflict_policy?: string | null;
   captured_conflict_confidence?: number | null;
   proposal_policy?: ProposalPolicy | null;
-  code_change_policy?: "retire_removed" | "flag" | "revise" | null;
+  code_change_policy?: "retire_removed" | "flag" | "revise" | "retire_stale" | null;
   curator_mode?: string | null;
   review_policy?: string | null;
   writer_proposals?: string | null;
@@ -27064,7 +27068,7 @@ export interface NamespaceRegisterInput {
   protected_prefixes?: string[] | null;
   document_review?: "off" | "agent_drafts" | null;
   proposal_policy?: ProposalPolicy | null;
-  code_change_policy?: "retire_removed" | "flag" | "revise" | null;
+  code_change_policy?: "retire_removed" | "flag" | "revise" | "retire_stale" | null;
   /** `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the… */
   curator_mode?: "off" | "findings" | "assist" | null;
   /** Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason… */

@@ -1119,7 +1119,7 @@ def test_the_policy_word_defaults_to_retire_removed() -> None:
     assert code_change.policy_of("") == code_change.RETIRE_REMOVED
     assert code_change.policy_of("bogus") == code_change.RETIRE_REMOVED
     assert code_change.policy_of("flag") == code_change.FLAG
-    assert code_change.POLICIES == ("retire_removed", "flag", "revise")
+    assert code_change.POLICIES == ("retire_removed", "flag", "revise", "retire_stale")
     assert code_change.code_removed(["missing", "missing"])
     assert not code_change.code_removed(["missing", "moved"]) and not code_change.code_removed([])
 
@@ -3053,9 +3053,9 @@ def test_links_off_never_hide_a_memory(monkeypatch) -> None:
 
     memory = {"namespace": "ns", "pinned": 0, "lock_mode": "", "verified_by": "", "sha": ""}
     gone = [{"state": "missing", "complete": 1}]
-    assert code_link_reads._hidden(memory, gone, {})
+    assert code_link_reads._hidden(memory, gone, code_change.RETIRE_REMOVED)
     monkeypatch.setattr(settings, "memory_code_links_enabled", False)
-    assert not code_link_reads._hidden(memory, gone, {})
+    assert not code_link_reads._hidden(memory, gone, code_change.RETIRE_REMOVED)
 
 
 @pytest.mark.asyncio

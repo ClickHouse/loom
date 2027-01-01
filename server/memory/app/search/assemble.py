@@ -20,6 +20,7 @@ from server.memory.app.search.digest_descent import (
     digest_descent_enabled,
 )
 from server.memory.app.search.evidence import keep_one_hint
+from server.memory.app.search.pg_validation import count_dropped
 from server.memory.app.search.promoted import cap_promoted, promote_successors
 from server.memory.app.search.replaced import bring_replaced, place_replaced
 from server.memory.app.search.review_filter import enforce_reviewed_only
@@ -101,6 +102,7 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
         # Share the work counters, but do not read the original rows a second time.
         extra = replace(ctx, all_hits=added)
         await _trim_pool(extra, [], prior=ctx.all_hits)
+        ctx.stale_dropped = extra.stale_dropped
         ctx.all_hits = collapse_rows(ctx.all_hits + extra.all_hits, ctx.input.namespace)
         if quality:
             ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
@@ -153,14 +155,16 @@ async def _trim_pool(
     if getattr(ctx.input, "reviewed_only", False):
         # On the whole pool, so the window is cut from rows another person reviewed.
         ctx.all_hits = await enforce_reviewed_only(ctx.all_hits, ctx.input, ctx.actual_work)
-    # Nor a memory about code that is gone: the window and the verdict see what is served.
+    # Nor a memory about code that is gone, or stale under `retire_stale`: the window and
+    # the verdict see what is served.
     from server.memory.app.code_link_reads import annotate_hits
 
     pooled = len(ctx.all_hits)
-    await annotate_hits(ctx.input, ctx.all_hits)
-    if pooled != len(ctx.all_hits):
+    withheld = await annotate_hits(ctx.input, ctx.all_hits)
+    ctx.stale_dropped += count_dropped(withheld, ctx.input.namespace, ctx.stale_versions)
+    if removed := pooled - len(ctx.all_hits) - len(withheld):
         ctx.actual_work["code_removed_dropped"] = (
-            ctx.actual_work.get("code_removed_dropped", 0) + pooled - len(ctx.all_hits)
+            ctx.actual_work.get("code_removed_dropped", 0) + removed
         )
 
 

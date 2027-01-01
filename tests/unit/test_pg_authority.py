@@ -3079,6 +3079,7 @@ async def test_a_stale_hit_is_replaced_from_the_remainder_and_left_off_the_next_
     ctx = SimpleNamespace(
         input=SimpleNamespace(org="o", namespace="n", as_of=None),
         final_hits=page,
+        stale_versions={},
         page_tail=tail,
         candidates_total=9,
         candidate_notes={hit_row_key(h) for h in (page[0], page[1], tail[0])},
@@ -3125,6 +3126,7 @@ async def test_stale_named_hits_cannot_hide_a_later_match_or_its_fallback(
         input=_page_input(1),
         query_shape="default",
         final_hits=named[:1],
+        stale_versions={},
         page_tail=[*named[1:], *rest],
         candidates_total=len(named) + len(rest),
         candidate_notes=set(),
@@ -3263,6 +3265,7 @@ async def test_a_passage_is_judged_alike_whether_its_writer_holds_a_hidden_head_
         ctx = SimpleNamespace(
             input=SimpleNamespace(org="o", namespace="n", as_of=None),
             final_hits=page,
+            stale_versions={},
             page_tail=tail,
             candidates_total=4,
             candidate_notes=set(),
@@ -3683,8 +3686,8 @@ async def test_a_tier_row_the_authority_no_longer_serves_is_left_out_and_counted
         assert all(h._row_version == 7 for h in hits)
         return [h.memory_key == "gone" for h in hits]
 
-    async def _annotate(*_: object) -> None:
-        return None
+    async def _annotate(*_: object) -> list[Any]:
+        return []
 
     monkeypatch.setattr("server.memory.store.list_by_namespace", _rows)
     monkeypatch.setattr(tiers, "request_scope", lambda: None)
@@ -4183,6 +4186,7 @@ async def test_the_ledger_describes_the_page_the_authority_left(
     ctx = SimpleNamespace(
         input=SimpleNamespace(org="o", namespace="n", as_of=None),
         final_hits=[_hit("kept"), _hit("gone")],
+        stale_versions={},
         page_tail=[],
         candidates_total=2,
         candidate_notes=set(),
@@ -4211,6 +4215,7 @@ async def test_a_stale_row_only_in_the_tail_still_lowers_the_ledgers_total(
     ctx = SimpleNamespace(
         input=SimpleNamespace(org="o", namespace="n", as_of=None),
         final_hits=[_hit("kept")],
+        stale_versions={},
         page_tail=[_hit("gone")],
         candidates_total=2,
         candidate_notes=set(),
@@ -4291,8 +4296,8 @@ async def test_a_tier_does_not_count_again_a_key_the_page_dropped(
         checked.extend(h.memory_key for h in hits)
         return [h.memory_key == "dropped" for h in hits]
 
-    async def _annotate(*_: object) -> None:
-        return None
+    async def _annotate(*_: object) -> list[Any]:
+        return []
 
     monkeypatch.setattr("server.memory.store.list_by_namespace", _rows)
     monkeypatch.setattr(tiers, "request_scope", lambda: None)
@@ -4344,8 +4349,8 @@ async def test_a_tier_row_whose_head_the_scope_leaves_out_is_dropped_uncounted(
     async def _flags(org: str, namespace: str, hits: list[Any]) -> list[Verdict]:
         return [Verdict.HIDDEN if h.memory_key == "hidden" else Verdict.SERVED for h in hits]
 
-    async def _annotate(*_: object) -> None:
-        return None
+    async def _annotate(*_: object) -> list[Any]:
+        return []
 
     monkeypatch.setattr("server.memory.store.list_by_namespace", _rows)
     monkeypatch.setattr(tiers, "request_scope", lambda: None)

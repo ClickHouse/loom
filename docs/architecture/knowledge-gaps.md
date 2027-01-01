@@ -68,8 +68,9 @@ filled, and soft tags such as a `role`'s, do not count):
 
 - `memory.search` that abstained or answered with `retrieval_risk` `high` or `abstain`,
   under a token that reads the whole namespace, and not degraded, not with writes waiting
-  for extraction (`pending_extraction`), a namespace skipped or hits the memory authority
-  dropped (`stale_dropped`) (`server/memory/app/search/output.py`);
+  for extraction (`pending_extraction`), a namespace skipped or hits dropped because the
+  memory authority no longer serves them or their linked code changed (`stale_dropped`)
+  (`server/memory/app/search/output.py`);
 - `knowledge.search` with no hit as close as the close-hit threshold (`_close` in
   `server/knowledge/app/knowledge_search.py`), no exact-key hit, no literal match and, in
   `lexical` mode, no hit at all, with no namespace skipped, no hit the memory authority

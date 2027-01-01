@@ -103,7 +103,8 @@ A token change, or a method whose class was renamed, reads `changed` and names
 the commit. Whitespace, comments and most formatter changes stay `fresh`. The
 claim stays as written. `retire_removed` (the default) leaves a memory whose
 code is all gone out of search; `flag` only flags; `revise` re-anchors a claim
-that still holds and stores a `suggestion` when it does not. Search usually
+that still holds and stores a `suggestion` when it does not; `retire_stale`
+leaves out a memory once any of its code changed or is gone. Search usually
 ranks a `changed`, `unresolved` or `missing` memory below the next three
 results on the first page. A pinned, locked or verified memory stays in
 search. `namespace.validate` lists `changed`, `unresolved` and `missing`

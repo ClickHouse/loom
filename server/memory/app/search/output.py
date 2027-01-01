@@ -23,6 +23,7 @@ from server.memory.api.models_search import (
     TypeCheck,
     _MemorySearchHit,
 )
+from server.memory.app.code_link_reads import stale_hits
 from server.memory.app.read_receipts import hit_item
 from server.memory.app.search import (
     date_window,
@@ -508,6 +509,7 @@ async def serve_parked_rows(
         "query": input.query,
         "hits": list(rows),
         "reviewed_only": input.reviewed_only,
+        "exclude_stale": input.exclude_stale,
         "tag_filter": parked_tag_filter(input),
         "demote_tags": list(input.demote_tags),
         READ_SCOPE_KEY: read_scope,
@@ -713,6 +715,8 @@ async def _parked_slice(
     top_k = int(input.top_k)
     # The page's own key decides, whatever this call sends: a filtered search stays filtered.
     reviewed_only = bool(payload.get("reviewed_only"))
+    # Links are read as they are now, so a call may ask for this on any page.
+    exclude_stale = bool(payload.get("exclude_stale")) or input.exclude_stale
     hits: list[_MemorySearchHit] = []
     dropped = 0
     j = offset
@@ -734,7 +738,7 @@ async def _parked_slice(
         window_hits = [h for _, h in window]
         await recheck_promoted(input, window_hits)  # before a check reads their similarity
         # A source relabelled or gone since page one withholds its definition here too.
-        stale, definitions_withheld, refreshed, _ = await asyncio.gather(
+        stale, definitions_withheld, refreshed, code_stale, _ = await asyncio.gather(
             pg_validation.stale_flags(input.org, input.namespace, window_hits),
             _parked_shared_flags(input.org, input.namespace, window_hits),
             term_leg.refresh_parked(
@@ -745,6 +749,7 @@ async def _parked_slice(
                 whole=input.bodies in ("unit", "source"),
                 reviewed_only=reviewed_only,
             ),
+            stale_hits(input, window_hits, exclude_stale=exclude_stale),
             _review_window(input, window_hits, reviewed_only),
         )
         if reviewed_only:
@@ -754,6 +759,11 @@ async def _parked_slice(
                 or (pg_validation.Verdict.SERVED if hit._reviewed else pg_validation.Verdict.STALE)
                 for hit, gone in zip(window_hits, stale, strict=True)
             ]
+        # A row whose code changed since the page before, where such rows are withheld.
+        stale = [
+            gone or (pg_validation.Verdict.STALE if withheld else gone)
+            for gone, withheld in zip(stale, code_stale, strict=True)
+        ]
         servable = [
             h
             for h, stale_hit, withheld_hit in zip(
@@ -1052,7 +1062,8 @@ async def _select_served_hits(
     input = ctx.input
     window = await _serving_window(ctx, final_hits)
     # After the verdict, which read relevance, and the tiers and body floor, which cut
-    # rows: a memory whose code or upstream changed is served lower, never left out. Every
+    # rows: a memory whose code or upstream changed is served lower, never left out here
+    # (`annotate_hits` left out the ones a policy or `exclude_stale` withholds). Every
     # pass reads its rows' upstream notes, which their guidance below reads, and marks
     # them as it marks a row whose code changed. A pass another search merges leaves the
     # move, marks and all, to that search, whatever it reads the query as. Under
@@ -1402,6 +1413,7 @@ async def _finish_search_output(
                     namespaces_skipped=_output.namespaces_skipped,
                     degraded=[*ctx.pool_degraded, *tail_degraded],
                     reviewed_only=input.reviewed_only,
+                    exclude_stale=input.exclude_stale,
                     date_window=date_window.parked_window(input),
                     tag_filter=parked_tag_filter(input),
                     entity_type=input.entity_type,

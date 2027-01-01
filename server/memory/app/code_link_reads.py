@@ -9,7 +9,7 @@ import asyncio
 import hashlib
 import logging
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any, cast
 
 from server.code.app import memory_links as code
@@ -18,6 +18,7 @@ from server.code.domain.index.remote import entry_tag
 from server.code.domain.index.repos import RegistryUnread, configured_repos, derived_once
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
+from server.core.naming import target_of
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import CodeLink
@@ -447,8 +448,9 @@ _IDENT = ("namespace", "agent", "user_id", "session_id", "memory_key")
 Ident = tuple[str, str, str, str, str]
 
 
-def _ident_of(row: Mapping[str, Any]) -> Ident:
-    return cast(Ident, tuple(str(row[c]) for c in _IDENT))
+def ident_of(row: Any) -> Ident:
+    """The identity a memory row (a MemoryRow, or a dict of its columns) is stored at."""
+    return cast(Ident, tuple(str(row_field(row, c)) for c in _IDENT))
 
 
 def _identity(input: Any, hit: Any) -> Ident | None:
@@ -471,7 +473,7 @@ async def _hit_links(
     idents = [_identity(input, h) for h in hits]
     links: dict[Ident, list[LinkRow]] = defaultdict(list)
     for a in await store.live_links(input.org, sorted({i for i in idents if i})):
-        links[_ident_of(a)].append(a)
+        links[ident_of(a)].append(a)
     return idents, links
 
 
@@ -485,7 +487,7 @@ def _heads_of(
     `links`; None for a hit whose memory holds no link."""
     out: dict[Ident, dict[str, Any]] = {}
     for h in heads:
-        ident = _ident_of(h)
+        ident = ident_of(h)
         mine = [a for a in links.get(ident, []) if a["memory_id"] == str(h["mid"])]
         if mine:
             out[ident] = {**h, "links": standing(org, h, mine)}
@@ -533,7 +535,7 @@ def unlinked(hit: Any) -> bool:
     return names_file(str(text or ""))
 
 
-async def annotate_hits(input: Any, hits: list[Any]) -> None:
+async def annotate_hits(input: Any, hits: list[Any]) -> list[Any]:
     """Set each search hit's `code_state` to its worst link in a repository the caller
     may read (`unlinked` for one that names a file and shows none, `unlinked`),
     `code_changed_since` to the commit of that state (`code_change.worst_commit`),
@@ -541,8 +543,10 @@ async def annotate_hits(input: Any, hits: list[Any]) -> None:
     and `code_moved` to those of the links now at another path or symbol than the
     memory was written against (`relocated`; the links themselves on `_code_links`),
     mark for a lower rank (`_code_ranked_down`) the hits whose code changed or went,
-    and drop, in place, the hits about code that is gone (`code_change.hidden`). When
-    the links cannot be read a hit gets the `unlinked` label alone, which needs no link.
+    and drop, in place, the hits about code that is gone (`code_change.hidden`), and under
+    the request's `exclude_stale` or a `retire_stale` policy those with any stale link,
+    which it answers: what the caller counts in `stale_dropped`. When the links cannot be
+    read a hit gets the `unlinked` label alone, which needs no link, and none is dropped.
     The heads are read inside the request's read scope."""
     # asked before the `try`: a scope that does not resolve refuses the request before any
     # read, and is not noted as unread links
@@ -557,15 +561,19 @@ async def annotate_hits(input: Any, hits: list[Any]) -> None:
         for h in hits:
             if unlinked(h):
                 h.code_state = code_change.UNLINKED
-        return
-    kept = []
+        return []
+    exclude_stale = bool(getattr(input, "exclude_stale", False))
+    kept, withheld = [], []
     for h, m in zip(hits, memories, strict=True):
         links: list[LinkRow] = (m or {}).get("links", [])
         # a link into code the caller may not read counts as live: whether a hit goes
         # must not tell them that code is gone
         judged = [a if a["code_namespace"] in seen else a | {"state": "fresh"} for a in links]
         # a pending link keeps the memory: its code may yet exist
-        if m and _hidden(m, judged, policies):
+        policy = _policy(m, policies, exclude_stale=exclude_stale) if m else ""
+        if m and _hidden(m, judged, policy):
+            if policy == code_change.RETIRE_STALE:
+                withheld.append(h)
             continue
         shown = [
             a for a in links if a["state"] in code_change.STATE_RANK and a["code_namespace"] in seen
@@ -581,6 +589,7 @@ async def annotate_hits(input: Any, hits: list[Any]) -> None:
             h.code_state = code_change.UNLINKED
         kept.append(h)
     hits[:] = kept
+    return withheld
 
 
 def demote_for_code(row: Mapping[str, Any], state: str) -> bool:
@@ -592,10 +601,99 @@ def demote_for_code(row: Mapping[str, Any], state: str) -> bool:
     )
 
 
-def _hidden(memory: dict[str, Any], links: list[LinkRow], policies: dict[str, str]) -> bool:
+def _policy(
+    memory: Mapping[str, Any], policies: Mapping[str, str], *, exclude_stale: bool
+) -> code_change.CodeChangePolicy:
+    """The policy a read judges `memory` by: its namespace's, or `retire_stale` when the
+    request sends `exclude_stale`, whatever the namespace's is."""
+    if exclude_stale:
+        return code_change.RETIRE_STALE
+    return code_change.policy_for(policies, str(memory["namespace"]))
+
+
+def _hidden(memory: dict[str, Any], links: list[LinkRow], policy: str) -> bool:
     if not settings.memory_code_links_enabled:
         return False  # links that are not kept current never hide a memory
-    policy = code_change.policy_for(policies, str(memory["namespace"]))
     complete = all(a["complete"] for a in links)
     states = [a["state"] for a in links]
     return code_change.hidden(states, complete, policy, code_change.held(memory))
+
+
+# ---- reads that carry no links of their own --------------------------------------------
+
+
+def withheld_depth(limit: int, names: Collection[str]) -> int:
+    """How many rows a listing that serves `limit` reads when it leaves out the stale rows
+    of `names` (`withholding_namespaces`), so that the next fresh ones take their places.
+    `limit` itself when it leaves out none."""
+    return max(4 * limit, 50) if names and limit else limit
+
+
+async def withholding_namespaces(
+    org: str, namespaces: Iterable[str], *, exclude_stale: bool, op: str
+) -> frozenset[str]:
+    """Of `namespaces`, by their targets' names, those whose stale memories a read leaves out:
+    all under `exclude_stale`, else those on `retire_stale`. A failed read gives none."""
+    names = code_change.policy_namespaces(namespaces)
+    if not names or not settings.memory_code_links_enabled:
+        return frozenset()
+    try:
+        if not code.code_namespaces():
+            return frozenset()
+        if exclude_stale:
+            return frozenset(names)
+        policies = await store.code_change_policies(org, names)
+    except Exception as e:  # noqa: BLE001 — the links are additive to the read
+        degradations.partial(op, "code_links_unread", e)
+        log.debug("code change policies unavailable: %s", e)
+        return frozenset()
+    return frozenset(
+        ns for ns in names if code_change.policy_for(policies, ns) == code_change.RETIRE_STALE
+    )
+
+
+async def stale_memories(
+    org: str, idents: Iterable[Ident], names: Collection[str], *, op: str
+) -> set[Ident]:
+    """Of the memories at `idents` under `names` (`withholding_namespaces`), those with stale
+    code by every link, judged as `annotate_hits` judges a hit. A failed links read gives none."""
+    asked = sorted({i for i in idents if target_of(i[0]) in names})
+    if not asked:
+        return set()
+    # asked before the `try`, as in `annotate_hits`
+    scope = request_scope()
+    try:
+        with derived_once():
+            links: dict[Ident, list[LinkRow]] = defaultdict(list)
+            for a in await store.live_links(org, asked):
+                links[ident_of(a)].append(a)
+            if not links:
+                return set()
+            heads, seen = await asyncio.gather(
+                store.served_heads(org, sorted(links), scope=scope),
+                readable_namespaces(org, {a["code_namespace"] for v in links.values() for a in v}),
+            )
+            memories = _heads_of(org, [*links], links, heads)
+    except Exception as e:  # noqa: BLE001 — the links are additive to the read
+        degradations.partial(op, "code_links_unread", e)
+        log.debug("code links unavailable: %s", e)
+        return set()
+    out = set()
+    for ident, memory in zip(links, memories, strict=True):
+        readable = [a for a in (memory or {}).get("links", []) if a["code_namespace"] in seen]
+        if memory and _hidden(memory, readable, code_change.RETIRE_STALE):
+            out.add(ident)
+    return out
+
+
+async def stale_hits(input: Any, hits: Sequence[Any], *, exclude_stale: bool) -> list[bool]:
+    """Whether each search hit of a read that runs no `annotate_hits` over its rows is left out
+    for stale code (`stale_memories`), under `exclude_stale` or its namespace's policy."""
+    idents = [_identity(input, h) for h in hits]
+    known = {i for i in idents if i}
+    op = "memory.search"
+    names = await withholding_namespaces(
+        input.org, {i[0] for i in known}, exclude_stale=exclude_stale, op=op
+    )
+    stale = await stale_memories(input.org, known, names, op=op)
+    return [i in stale for i in idents]

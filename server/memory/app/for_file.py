@@ -31,7 +31,14 @@ from server.memory.api.models_for_file import (
 )
 from server.memory.api.models_kinds import kind_state
 from server.memory.app import names_replaced, private_notes
-from server.memory.app.code_link_reads import guidance_code_states, relocated
+from server.memory.app.code_link_reads import (
+    guidance_code_states,
+    ident_of,
+    relocated,
+    stale_memories,
+    withheld_depth,
+    withholding_namespaces,
+)
 from server.memory.app.decision_trust import (
     GUIDANCE_WIRE,
     TrustFields,
@@ -1277,12 +1284,14 @@ async def _rows_for(
     full_values: bool = False,
     include_source_links: bool = False,
     requested: bool = True,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """One namespace's rows on `line` naming the file or linked to code still in it
     (`linked`: stored row -> its links here, read alongside the files match; None when that
     read failed), each with the namespace it is stored under (`_select`), those links
     (`links`), their worst state and the commit that put it there.
     `whole_only` keeps decisions and constraints only (the rows printed whole);
+    `limit` is the most rows to answer, `top_k` unless a caller reads deeper.
     `standing_only` leaves out refuted and set-aside rows; `requested` False reads no
     version an open publication request lets in (`label_scope.without_requested`). The
     namespace's scope holds the request's store figures back first (`_held_terms`)."""
@@ -1293,7 +1302,7 @@ async def _rows_for(
         "tags": tags,
         "repo_tags": _repo_tags(input),
         "statuses": statuses,
-        "lim": int(input.top_k),
+        "lim": int(limit or input.top_k),
         "whole_bytes": _whole_bytes(),
         "whole_only": int(whole_only),
         "standing_only": int(standing_only),
@@ -1336,7 +1345,7 @@ async def _rows_for(
                 "source_links": source_links,
             }
         )
-        if len(out) == int(input.top_k):
+        if len(out) == params["lim"]:
             break
     return out
 
@@ -1487,6 +1496,38 @@ def _order_key(r: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
+@dataclass(frozen=True)
+class _Withholding:
+    """The stale-code memories a read of some namespaces leaves out: every stale one under
+    `exclude_stale`, else those of the namespaces on the `retire_stale` policy."""
+
+    names: frozenset[str] = frozenset()
+
+    @classmethod
+    async def of(cls, input: MemoryForFileInput, namespaces: list[str]) -> _Withholding:
+        return cls(
+            await withholding_namespaces(
+                input.org, namespaces, exclude_stale=input.exclude_stale, op="memory.for_file"
+            )
+        )
+
+    def depth(self, input: MemoryForFileInput) -> int:
+        """The rows one read asks for, so that fresh ones fill the places of the stale."""
+        return withheld_depth(int(input.top_k), self.names)
+
+    async def fresh(
+        self, input: MemoryForFileInput, rows: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], int]:
+        """(kept, left out): `rows` without the stale ones, by every link of each memory,
+        not those in the file alone, as a search judges it, and how many those are."""
+        if not self.names:
+            return rows, 0
+        stale = await stale_memories(
+            input.org, map(ident_of, rows), self.names, op="memory.for_file"
+        )
+        return [r for r in rows if ident_of(r) not in stale], len(stale)
+
+
 async def _merged_rows(
     input: MemoryForFileInput,
     path: str,
@@ -1497,15 +1538,20 @@ async def _merged_rows(
     full_values: bool = False,
     include_source_links: bool = False,
     requested: bool = True,
+    withhold: bool = False,
 ) -> tuple[list[dict[str, Any]], bool, int]:
     """(rows, links skipped, dropped): the rows on `line` of the caller's namespace, plus
     each readable extra namespace (tag filter on the caller's only), merged in
     constraint-first order, deduplicated by (namespace, memory_key), a derived shadow's row
     under its target's name (`_namespace_of`), cut at top_k; whether the code-links read
     failed, so a row reached only by a link is missing; and how many of the selected rows
-    the head filter dropped (`current_file_rows`). An extra namespace's failed read is
-    dropped; the caller's own raises. `requested` as in `_rows_for`."""
+    the head filter dropped (`current_file_rows`) or, with `withhold`, were left out for
+    stale code (`_Withholding`). An extra namespace's failed read is dropped; the caller's
+    own raises. `requested` as in `_rows_for`."""
     extras = await _readable_extras(input)
+    withholding = (
+        await _Withholding.of(input, [input.namespace, *extras]) if withhold else _Withholding()
+    )
     linked = asyncio.ensure_future(_linked(input, path, [input.namespace, *extras]))
     try:
         tags = list(input.tags or [])
@@ -1521,11 +1567,15 @@ async def _merged_rows(
             full_values=full_values,
             include_source_links=include_source_links,
             requested=requested,
+            limit=withholding.depth(input),
         )
         skipped = linked.result() is None  # read by the own read above
         if not extras:
-            current, dropped = await current_file_rows(input.org, own, requested=requested)
-            return _supersede_order(current), skipped, dropped
+            own, stale = await withholding.fresh(input, own)
+            current, dropped = await current_file_rows(
+                input.org, own[: int(input.top_k)], requested=requested
+            )
+            return _supersede_order(current), skipped, dropped + stale
         got = await asyncio.gather(
             *(
                 _rows_for(
@@ -1540,6 +1590,7 @@ async def _merged_rows(
                     full_values=full_values,
                     include_source_links=include_source_links,
                     requested=requested,
+                    limit=withholding.depth(input),
                 )
                 for ns in extras
             ),
@@ -1554,6 +1605,8 @@ async def _merged_rows(
             log.debug("memory.for_file: extra namespace %s skipped: %s", ns, res)
             continue
         rows.extend(res)
+    # Before the cut and the dedup by key: a fresh row takes a stale one's place.
+    rows, stale = await withholding.fresh(input, rows)
     seen: set[tuple[str, str]] = set()
     merged: list[dict[str, Any]] = []
     for r in sorted(rows, key=_order_key):
@@ -1564,7 +1617,7 @@ async def _merged_rows(
     current, dropped = await current_file_rows(
         input.org, merged[: int(input.top_k)], requested=requested
     )
-    return _supersede_order(current), skipped, dropped
+    return _supersede_order(current), skipped, dropped + stale
 
 
 async def _own_rows(
@@ -1619,6 +1672,7 @@ async def _read_own(
     any_actor = not actors and not settings.auth_actually_required()
     if not mine or not (any_actor or actors):
         return None
+    withholding = await _Withholding.of(input, mine)
     params: dict[str, Any] = {
         "org": input.org,
         "actors": actors,
@@ -1627,7 +1681,7 @@ async def _read_own(
         "tags": tags,
         "repo_tags": _repo_tags(input),
         "statuses": ["active", "conflicted"] if input.include_conflicted else ["active"],
-        "lim": int(input.top_k),
+        "lim": withholding.depth(input),
         "whole_bytes": _whole_bytes(),
         "whole_only": 0,
         "standing_only": 0,
@@ -1651,6 +1705,7 @@ async def _read_own(
         found = found + await query_all_sliced(
             ch, _own_sql(names, _LINKED), params | {"linked": _shown_at(links_of)}, "linked"
         )
+    found, stale = await withholding.fresh(input, found)
     rows = []
     # One row a key in a namespace (`_namespace_of`), the best first, as the request's own
     # rows are told apart; a copy restored under another agent or namespace keeps its id,
@@ -1671,9 +1726,10 @@ async def _read_own(
             }
         )
     # Postgres owns what is current: among the rows read, a redacted head never reaches guidance.
-    return await current_file_rows(
+    kept, dropped = await current_file_rows(
         input.org, _supersede_order(sorted(rows, key=_order_key)), requested=True
     )
+    return kept, dropped + stale
 
 
 def _extra_names(input: MemoryForFileInput) -> list[str]:
@@ -1767,13 +1823,14 @@ async def _read_taken_up(
     request's `repo:` tags say which repository's rows are read; its other tags filter
     the caller's namespace only. The scope of `namespaces` holds the request's store
     figures back first (`_held_terms`)."""
+    withholding = await _Withholding.of(input, namespaces)
     params: dict[str, Any] = {
         "org": input.org,
         "repo_tags": _repo_tags(input),
         "p": path,
         "tags": [],
         "statuses": ["active", "conflicted"] if input.include_conflicted else ["active"],
-        "lim": int(input.top_k),
+        "lim": withholding.depth(input),
         "whole_bytes": _whole_bytes(),
         "whole_only": 0,
         "standing_only": 0,
@@ -1787,6 +1844,7 @@ async def _read_taken_up(
     # The statement ends on ClickHouse at the bound the wait for it has.
     with statement_timeout(_TAKEN_UP_SECONDS):
         found = await get_client().query_all(_taken_up_sql(names, keys), params)
+    found, stale = await withholding.fresh(input, found)
     # One row a key in a namespace, a row of its derived shadow included (`_namespace_of`),
     # the best first, as the request's own rows are told apart: the statement answers them
     # in the block's order.
@@ -1798,7 +1856,8 @@ async def _read_taken_up(
         of[ns].append(r | {"taken_up": True, "code_state": "", "links": []})
     kept = [r for ns in namespaces for r in _supersede_order(of[ns])[:_TAKEN_UP_ROWS]]
     # Postgres owns what is current: a row its head no longer serves is dropped, not refilled.
-    return await current_file_rows(input.org, kept, requested=True)
+    current, dropped = await current_file_rows(input.org, kept, requested=True)
+    return current, dropped + stale
 
 
 def _not_answered(team: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2130,7 +2189,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         # private notes are read beside both and follow them, on top of `top_k`. The
         # documents part is read beside them all.
         merged, others, (team, team_dropped, unread), notes, docs = await asyncio.gather(
-            _merged_rows(input, path, line=line),
+            _merged_rows(input, path, line=line, withhold=True),
             _own_rows(input, path, line),
             _taken_up_rows(input, path, line),
             private_notes.beside(
