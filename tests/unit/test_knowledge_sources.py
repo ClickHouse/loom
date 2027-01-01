@@ -665,15 +665,15 @@ def test_list_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_unv
 
 
 @pytest.mark.parametrize("verdict", [True, False, None])
-def test_inspect_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_unverified_one(
+def test_inspect_marks_an_unverified_admin_grant_and_shows_holds_whatever_the_grant(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, verdict: bool | None
 ) -> None:
-    """Fails when knowledge.source.inspect shows a field only a namespace admin is shown to
-    a caller whose admin grant is refused or could not be verified, or when it does not
-    count an unverified grant as the server's failure, as the list does, or counts a
-    refused one so. A source with no purge is counted the same way, a request narrowed to
-    an audience asks no grant and is not marked, and a missing source answers 404
-    unmarked: its grant is read once the source is found."""
+    """Fails when knowledge.source.inspect does not count an admin grant it could not verify
+    as the server's failure, as the list does, or counts a refused one so, or when a
+    purge's holds follow the grant: they go to a request that reads every copy. A source
+    with no purge is counted the same way, a request narrowed to an audience asks no grant
+    and is not marked, and a missing source answers 404 unmarked: its grant is read once
+    the source is found."""
     src = _purged_source(fake)
 
     async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
@@ -692,7 +692,8 @@ def test_inspect_shows_an_admin_s_fields_on_a_verified_grant_alone_and_marks_an_
         return out, fail_closed.answered_unverified()
 
     out, marked = asyncio.run(inspected())
-    assert out.sync.revocation.hold_ids == (["H-3"] if verdict else None)
+    # Auth is off here, so the request reads every copy.
+    assert out.sync.revocation.hold_ids == ["H-3"]
     # A verdict the grants could not decide is the server's failure, not the caller's.
     assert marked is (verdict is None)
     with _narrowed():
