@@ -1745,9 +1745,10 @@ confirming replica markers. Releasing a delivery makes it due for publication. A
 delivery published during the wait can leave a marker that the queue must confirm. A
 `memory.record.query`, at present and at a past time, and `memory.record.conflicts` whose
 label scope leaves out a removal wait at the same barrier for every revision of the
-namespace, and refuse the same way, before their first statement, since that statement,
-and where a past-time read's record history starts, judge each record by ClickHouse's copy
-of its writer's memory row, which hides the record only once ClickHouse holds it.
+namespace, and refuse while any memory delivery of the namespace is parked, before their
+first statement, since that statement, and where a past-time read's record history starts,
+judge each record by ClickHouse's copy of its writer's memory row, which hides the record
+only once ClickHouse holds it.
 The graph's fences project a write's edges and facts only while the row holds its
 value (`graph_holders`):
 

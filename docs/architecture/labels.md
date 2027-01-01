@@ -2820,12 +2820,14 @@ A caller that waits for every revision of its names, whatever its caller reads, 
 beside the call, and `tests/unit/test_reads_wait_for_readable_revisions.py` lists each with
 its reason: a write that decides over every row (`memory.apply_everywhere`'s undo,
 `memory.user_corrections.accept`'s team row, a copy rule's evaluation, a team promotion's
-groups); the record history start, which judges a record by its writer's row and so hides
-it only once ClickHouse holds that row; `profile.structured`, whose status compares a
-digest of the user's facts taken with no label condition; and a pass with no caller (the
-curator's worklist counts, a rollback's pass after its answer). A search reads its
-namespaces' gap from Postgres instead ([search](storage-authority.md#search)), and its
-overlay's cap and wait count every owed delivery of the gap.
+groups); the reads of a namespace's records under a scope that leaves out a removal
+(`memory.record.query`, at present and at a past time, and `memory.record.conflicts`),
+which judge a record by its writer's row and so hide it only once ClickHouse holds that
+row; `profile.structured`, whose status compares a digest of the user's facts taken with
+no label condition; and a pass with no caller (the curator's worklist counts, a rollback's
+pass after its answer). A search reads its namespaces' gap from Postgres instead
+([search](storage-authority.md#search)), and its overlay's cap and wait count every owed
+delivery of the gap.
 
 ### The key-axis probe
 

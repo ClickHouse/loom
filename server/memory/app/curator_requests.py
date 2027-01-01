@@ -105,12 +105,10 @@ async def handle_curator_opinions_request(
     input: CuratorOpinionsRequestInput,
 ) -> CuratorOpinionsRequestOutput:
     # As `curator.status`: the chosen rows are read under the caller's label scope, so
-    # the scope and the org decide the store figures once, before the first read.
-    await request_work.scope_and_withhold(input.org, [input.namespace])
-    # As `curator.status`: under the Postgres memory authority the reads start once
-    # ClickHouse holds every revision the namespace committed that the caller's label
-    # scope admits, or the call answers 503.
-    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    # the scope and the org decide the store figures once, before the first read, and
+    # under the Postgres memory authority the reads start once ClickHouse holds every
+    # revision the namespace committed that the scope admits, or the call answers 503.
+    scope = await request_work.scope_and_withhold(input.org, [input.namespace])
     async with pg_validation.published_reads(input.org, [input.namespace], scope=scope):
         return await _request(input)
 
