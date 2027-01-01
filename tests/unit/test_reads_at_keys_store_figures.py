@@ -208,6 +208,9 @@ SERVED: dict[str, Read] = {
     "records active_decision_records": lambda ch: records.active_decision_records(
         ORG, NS, [DECISION_KEY], ch=ch
     ),
+    "records active_decision_records writer_labels": lambda ch: records.active_decision_records(
+        ORG, NS, [DECISION_KEY], writer_labels=True, ch=ch
+    ),
     "records decision_record_versions": lambda ch: records.decision_record_versions(
         ORG, NS, [(DECISION_KEY, MID)], ch=ch
     ),

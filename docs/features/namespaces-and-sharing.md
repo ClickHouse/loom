@@ -980,7 +980,7 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `noop`        | `deferred`         | The rule already holds 25 undecided proposals. A run after some are decided proposes it.     |
 | `noop`        | `stopped_matching` | The destination holds a copy the rule proposed, and the rule no longer selects its source.   |
 | `noop`        | `diverged`         | The destination holds a copy, and the source or the copy changed since. The copy is kept.    |
-| `refused`     | `collision`        | Another memory in the destination, or an earlier memory of this preview, holds the same key. |
+| `refused`     | `collision`        | Another memory you read in the destination, or an earlier one of this preview, uses the key. |
 | `refused`     | `removed`          | Someone deleted the copy from the destination, and the source has not changed since.         |
 | `refused`     | `rejected`         | A reviewer rejected this text in the destination.                                            |
 | `refused`     | `pending_review`   | The source memory is itself a proposal, or a rejected one.                                   |
@@ -991,10 +991,14 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `refused`     | `is_a_copy`        | The source memory is itself a copy from another namespace.                                   |
 
 A memory the destination already holds an unchanged copy of is counted in `already_copied`
-and not listed. A copy made with `memory.copy_to` counts as the rule's own. A copy you are
-not served, such as one stored under a label you do not read, is no copy for your preview
-or run: the memory is judged as with no copy at its key, and a run proposes it under a new
-id. A service account's preview and run, and a scheduled run, judge every copy. The answer
+and not listed. A copy made with `memory.copy_to` counts as the rule's own. A memory you
+are not served at the key, such as one stored under a label you do not read, is no memory
+there for your preview or run: the source is judged as with nothing at its key. A run
+proposes it under a new id over a copy you are not served, and beside any other memory
+you are not served, which it leaves as it is. A run never replaces another memory, so one
+filed at the key with no agent, user or session, where the proposal would be stored,
+refuses the run as `collision` whether you read it or not. A service account's preview and
+run, and a scheduled run, judge every memory at the key. The answer
 holds keys, ids and content hashes of source memories, and no memory text. `pending` is
 the number of the rule's undecided proposals you read; the bound of 25 counts the ones you
 do not read too.
