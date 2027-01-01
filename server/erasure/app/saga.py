@@ -132,36 +132,35 @@ def _gives_back_attempt(e: BaseException) -> bool:
     abandoned for a person to see.
     A step that found this process's Postgres connections or sessions all in use
     (`pg.PgPoolBusyError`, `pg.PgSessionBusyError`) does not count either: their holders
-    all end, and overload never abandons a deletion. Nor does a worker-credential pass
-    that deleted rows and left more (`CleanupProgressed`): each such pass leaves fewer
-    accounts, so the passes end. Nor does a drain that met a write fence left to expire
-    (`FenceUnavailableError(kind='left_to_expire')`): the fence frees by its TTL, and
-    while the erasure's ledger row is open every intake send of its scope refuses at its
-    policy read, so no new one appears. Nor does a step that could not read the legal
-    holds of its scope (`HoldsUnreadableError`), or whose read of every ClickHouse replica
-    one did not answer, or whose partition drop an inactive replica left unfinished
+    all end, and overload never abandons a deletion. Nor does a worker-credential pass that
+    deleted rows and left more (`CleanupProgressed`): each such pass leaves fewer accounts,
+    so the passes end. Nor does a drain that met a write fence left to expire
+    (`FenceUnavailableError(kind='left_to_expire')`): the fence frees by its TTL, and while
+    the erasure's ledger row is open every intake send of its scope refuses at its policy
+    read, so no new one appears. Nor does a step that could not read the legal holds of its
+    scope (`HoldsUnreadableError`), or whose read of every ClickHouse replica one did not
+    answer, or whose partition drop an inactive replica left unfinished
     (`ReplicaUnreachable`): an outage never abandons a deletion. A replica that refuses
     that read, as one whose remote user lacks the grant, counts: the saga ends abandoned
-    until a person fixes the grant and resumes it. Nor does a step or census whose wait
-    for a mutation its worker pass's end cut (`WaitCut`, `pass_cut`): the pass ran out,
-    not the wait. A wait that ran out its own limit counts (`MutationStillRunning`), so
-    it abandons the saga only where that limit ends first, as outside a worker pass; in
-    the recovery worker, at the default limit, the saga stays `failed` under
-    `LoomErasureBehind` and runs again at each pass. Nor
-    does a step refused while a namespace is being restored (`NamespaceRestoring`): a
-    restore ends, or waits for an operator, so it never abandons a deletion. Nor does a
-    user saga's hypothesis status step that waits for another unfinished erasure
-    (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. Nor
-    does a step whose write another unfinished erasure holds back (`ErasureUnfinished`, a
-    speaker rewrite in a namespace under erasure): no namespace, list or session step
-    writes through a held path, so that erasure ends. A step whose rows still wait for
-    mutations on their table once its wait ran out (`MutationsAhead`) counts, where the
-    cut does not come first: such a mutation may keep failing, and other writers' may
-    never leave the table idle. A
-    person erasure's step whose removal found a document written after the removal read
-    it (`SpeakerDocumentsWrittenSince`), or a head ClickHouse does not hold
-    (`SpeakerHeadsUnpublished`), counts: the next attempt reads the address again, a
-    writer may write it at every attempt, and only a reconcile ends the second."""
+    until a person fixes the grant and resumes it. Nor does a step or census whose wait for
+    a mutation its worker pass's end cut (`WaitCut`, `pass_cut`): the pass ran out, not the
+    wait. A wait that ran out its own limit counts (`MutationStillRunning`), so it abandons
+    the saga only where that limit ends first, as outside a worker pass; in the recovery
+    worker, at the default limit, the saga stays `failed` under `LoomErasureBehind` and
+    runs again at each pass. Nor does a step refused while a namespace is being restored
+    (`NamespaceRestoring`): a restore ends, or waits for an operator, so it never abandons
+    a deletion. Nor does a user saga's hypothesis status step that waits for another
+    unfinished erasure (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so
+    that one ends. Nor does a step whose write another unfinished erasure holds back
+    (`ErasureUnfinished`, a speaker rewrite in a namespace under erasure): no namespace,
+    list or session step writes through a held path, so that erasure ends. A step whose
+    rows still wait for mutations on their table once its wait ran out (`MutationsAhead`)
+    counts, where the cut does not come first: such a mutation may keep failing, and other
+    writers' may never leave the table idle. A person erasure's step whose removal found a
+    document written after the removal read it (`SpeakerDocumentsWrittenSince`), or a head
+    ClickHouse does not hold (`SpeakerHeadsUnpublished`), counts: the next attempt reads
+    the address again, a writer may write it at every attempt, and only a reconcile ends
+    the second."""
     cause = getattr(e, "cause", None)
     if isinstance(cause, StepClaimBusy) and cause.by_erasure:
         return True

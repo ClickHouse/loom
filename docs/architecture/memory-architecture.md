@@ -3841,7 +3841,9 @@ replica. An erasure's partition drop carries `alter_sync = 2` and
 has dropped the partition, and at once with UNFINISHED when a replica is inactive, where
 ClickHouse would wait 120 s for each inactive replica in turn, or for ever under a
 profile's -1. The drop is in the replication log either way, and an inactive replica
-applies it once it is back. The listing that picks the partitions reads every replica
+applies it once it is back. Every listed drop is sent before the first one an inactive
+replica left unfinished fails the step (`DropUnfinished`), so the active replicas drop
+every partition. The listing that picks the partitions reads every replica
 (`clusterAllReplicas` with `skip_unavailable_shards = 0`), so a run again after a drop
 that did not end drops what a replica still holds.
 
@@ -3866,18 +3868,18 @@ A wait cut there raises `WaitCut`. `recovery.run_pass` starts no saga once the p
 `saga_steps.PASS_MARGIN_S` left, so the pass's tail (`_keep_pg_ledger`,
 `_publish_saga_states`, which feeds `LoomErasureBehind`, and `_settle_owner_notices`)
 runs. An erasure's partition drop waits for no inactive replica, and no drop starts past
-the cut. An erasure's read of every replica that a replica
-does not answer (no connection, or one that broke or timed out, `ch_errors.no_answer`),
-and a drop's UNFINISHED, raise `ReplicaUnreachable`. `saga._gives_back_attempt` gives
-`WaitCut` and `ReplicaUnreachable` back: an outage never abandons a deletion, and the
-recovery worker runs the saga again at a later pass. A released page cut there stays
-waiting. A wait that runs out its own limit counts the attempt (`MutationStillRunning`),
-and so does a replica that refuses the read, as one whose remote user lacks the grant, or
-one that accepts it and hangs until the read's own deadline (`BackendTimeoutError`, or
-159). Such a saga ends abandoned after `max_attempts`, and
-`loom erasure-re-verify --resume` runs it again once the cause is fixed. A statement sent
-with `mutations_sync = 2` is waited on by ClickHouse, not polled, so the cut does not end
-it.
+the cut. An erasure's read of every replica that a replica does not answer (no connection,
+or one that broke or timed out, `ch_errors.no_answer`) raises `ReplicaUnreachable`, and so
+does a drop an inactive replica leaves unfinished (`DropUnfinished`), once the step's
+other drops have gone. `saga._gives_back_attempt` gives `WaitCut` and `ReplicaUnreachable`
+back: an outage never abandons a deletion, and the recovery worker runs the saga again at
+a later pass. A released page cut there stays waiting. A wait that runs out its own limit
+counts the attempt (`MutationStillRunning`), and so does a replica that refuses the read,
+as one whose remote user lacks the grant, or one that accepts it and hangs until the
+read's own deadline (`BackendTimeoutError`, or 159). Such a saga ends abandoned after
+`max_attempts`, and `loom erasure-re-verify --resume` runs it again once the cause is
+fixed. A statement sent with `mutations_sync = 2` is waited on by ClickHouse, not polled,
+so the cut does not end it.
 
 A replica that lost its Keeper session still answers reads but applies no new command, and
 it is inactive; either outcome can follow. A step's wait for it reaches the cut, since the

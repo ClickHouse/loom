@@ -97,13 +97,13 @@ class ReplicaUnreachable(BackendUnavailableError):
     """A replica did not answer an erasure's read of every replica: no connection try
     reached it, or the connection to it broke or timed out (`ch_errors.no_answer`). An
     outage, so the saga gives the attempt back (`saga._gives_back_attempt`) and the
-    recovery worker runs it again once the replica answers. So does an erasure's partition
-    drop that a replica did not apply within ClickHouse's wait for an inactive replica
-    (UNFINISHED, `steps_index_vectors`). A replica that answers with a refusal, such as
-    one whose remote user lacks the grant (497), is no outage, and its attempt counts. So
-    does a replica that accepts the read and then hangs: the read reaches its own deadline
-    first (`BackendTimeoutError`, or 159 from `max_execution_time`), which a costly read
-    reaches as well."""
+    recovery worker runs it again once the replica answers. So does an erasure's
+    partition drop that an inactive replica leaves unfinished (UNFINISHED: the drop
+    waits for no inactive replica, `steps_index_vectors.EVERY_REPLICA`). A replica that
+    answers with a refusal, such as one whose remote user lacks the grant (497), is no
+    outage, and its attempt counts. So does a replica that accepts the read and then
+    hangs: the read reaches its own deadline first (`BackendTimeoutError`, or 159 from
+    `max_execution_time`), which a costly read reaches as well."""
 
 
 class WaitCut(BackendUnavailableError):

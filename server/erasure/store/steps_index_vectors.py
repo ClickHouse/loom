@@ -29,7 +29,8 @@ still commit.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+import functools
+from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from typing import Any, Final
 
 from server.core.ch import decision_settings
@@ -272,13 +273,35 @@ _PARTITIONS_ON_REPLICAS = (
 EVERY_REPLICA: Final = ", alter_sync = 2, replication_wait_for_inactive_replica_timeout = 0"
 
 
+class DropUnfinished(mutations.ReplicaUnreachable):
+    """An erasure's partition drop that an inactive replica left unfinished (UNFINISHED:
+    the drop waits for no inactive replica, `EVERY_REPLICA`). The active replicas dropped
+    the partition, and the drop waits in the replication log for the inactive one, which
+    applies it once it is back. An outage, so the saga gives the attempt back."""
+
+
+async def _each_drop(drops: Iterable[Callable[[], Awaitable[int | None]]]) -> int:
+    """Run each of `drops` and sum the rows they return. The first `DropUnfinished` is
+    raised once every drop ran: an inactive replica that left one drop unfinished does not
+    keep the others from the active replicas, so a run again finds only what that replica
+    holds. Any other failure raises at once."""
+    total, unfinished = 0, None
+    for drop in drops:
+        try:
+            total += await drop() or 0
+        except DropUnfinished as e:
+            unfinished = unfinished or e
+    if unfinished is not None:
+        raise unfinished
+    return total
+
+
 async def _drop_on_every_replica(ch: _CHClient, drop: str, partition_id: str) -> None:
     """Send an erasure's `drop` of `partition_id`, which answers once every active replica
     has dropped it (`EVERY_REPLICA`); past `mutations.cut_at` no drop starts (`WaitCut`).
     UNFINISHED, a replica that is inactive (as after it lost its Keeper session), raises
-    `ReplicaUnreachable`, which gives the attempt back: the active replicas dropped the
-    partition, the inactive one applies the drop from the replication log once it is
-    back, and a run again drops it again while the listing of every replica finds it."""
+    `DropUnfinished`: a run again drops the partition again while the listing of every
+    replica finds it."""
     if mutations.cut_left() <= 0:
         raise mutations.WaitCut("a partition drop reached the end of its worker pass")
     try:
@@ -286,9 +309,7 @@ async def _drop_on_every_replica(ch: _CHClient, drop: str, partition_id: str) ->
     except Exception as e:
         if error_code(e) != UNFINISHED_CODE:
             raise
-        raise mutations.ReplicaUnreachable(
-            "an inactive ClickHouse replica did not drop the partition"
-        ) from e
+        raise DropUnfinished("an inactive ClickHouse replica did not drop the partition") from e
 
 
 async def _drop_partitions(
@@ -305,9 +326,10 @@ async def _drop_partitions(
     decision read. With no row in scope it issues no `ALTER`, so a step that runs again
     costs one read. `every_replica`: the listing reads every replica (`replica_cluster`),
     so a run again after a drop that did not end drops again a partition another replica
-    still holds, and each drop answers once every replica has dropped it
-    (`EVERY_REPLICA`, `_drop_on_every_replica`); a replica that does not answer the
-    listing fails the step (`mutations.ReplicaUnreachable`)."""
+    still holds, and each drop answers once every active replica has dropped it
+    (`EVERY_REPLICA`, `_drop_on_every_replica`), every one sent before a `DropUnfinished`
+    is raised (`_each_drop`); a replica that does not answer the listing fails the step
+    (`mutations.ReplicaUnreachable`)."""
     drop = _DROPS[table] + (EVERY_REPLICA if every_replica else "")
     ch = ch or _default_client()
     cluster = await mutations.replica_cluster(ch) if every_replica else ""
@@ -326,10 +348,13 @@ async def _drop_partitions(
     ]
     # Refused before any drop: an id of another shape is not one this step read.
     checked_ids(table, (partition_id for partition_id, _ in partitions))
-    for partition_id, _ in partitions:
-        if every_replica:
-            await _drop_on_every_replica(ch, drop, partition_id)
-        else:
+    if every_replica:
+        await _each_drop(
+            functools.partial(_drop_on_every_replica, ch, drop, partition_id)
+            for partition_id, _ in partitions
+        )
+    else:
+        for partition_id, _ in partitions:
             await ch.execute(drop, params={"partition_id": partition_id})
     return sum(n for _, n in partitions)
 
@@ -371,14 +396,19 @@ async def drop_graph_partitions(
     ch: _CHClient | None = None,
 ) -> int:
     """Every partition of the namespace, or of each namespace of a list, in each graph
-    table of the index whose first graph table is `table`. `every_replica`: as
-    `_drop_partitions`."""
-    dropped = 0
-    for graph in GRAPH_TABLES_OF[table]:
-        dropped += await drop_partitions_by_namespace(
-            org, namespace, table=graph, every_replica=every_replica, ch=ch
+    table of the index whose first graph table is `table`, each table's drops sent before
+    a `DropUnfinished` is raised (`_each_drop`). `every_replica`: as `_drop_partitions`."""
+    return await _each_drop(
+        functools.partial(
+            drop_partitions_by_namespace,
+            org,
+            namespace,
+            table=graph,
+            every_replica=every_replica,
+            ch=ch,
         )
-    return dropped
+        for graph in GRAPH_TABLES_OF[table]
+    )
 
 
 async def drop_index_by_namespace(
@@ -390,13 +420,29 @@ async def drop_index_by_namespace(
     ch: _CHClient | None = None,
 ) -> int:
     """Every partition of the namespace, or of each namespace of a list, in the staging
-    table and then in each graph table of the index whose first graph table is
-    `table`. `every_replica`: as `_drop_partitions`, False for the index build alone."""
-    staged = await drop_partitions_by_namespace(
-        org, namespace, table=STAGING_OF[table], every_replica=every_replica, ch=ch
-    )
-    return staged + await drop_graph_partitions(
-        org, namespace, table=table, every_replica=every_replica, ch=ch
+    table and then in each graph table of the index whose first graph table is `table`,
+    the graph tables' drops sent before a `DropUnfinished` of the staging table's is
+    raised (`_each_drop`). `every_replica`: as `_drop_partitions`, False for the index
+    build alone."""
+    return await _each_drop(
+        (
+            functools.partial(
+                drop_partitions_by_namespace,
+                org,
+                namespace,
+                table=STAGING_OF[table],
+                every_replica=every_replica,
+                ch=ch,
+            ),
+            functools.partial(
+                drop_graph_partitions,
+                org,
+                namespace,
+                table=table,
+                every_replica=every_replica,
+                ch=ch,
+            ),
+        )
     )
 
 

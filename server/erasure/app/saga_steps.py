@@ -2777,7 +2777,7 @@ async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
     return await memory_steps.prune_entity_names_by_user(org, user_id, ch=ch)
 
 
-async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
+async def drop_chunk_vectors_without_index(org: str, namespace: str) -> None:
     """The index rows of a namespace that has no index: what a write left that put its
     rows in after `_step_drop_chunk_vectors_by_ns`, or under a method that was turned off and whose
     index the build has dropped since. No search reads them and no build fills them,
@@ -2788,9 +2788,18 @@ async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     named. The rows are erased content, so the drop is an erasure's, on every replica
     (`steps_index_vectors.EVERY_REPLICA`). A knowledge write an erasure refused runs it
     before it answers (`chunk_writes.reset_after_erasure`): the drop waits for the active
-    replicas alone, so a replica that is inactive does not hold that answer; the drop
-    answers UNFINISHED at once (`ReplicaUnreachable`), which the write logs."""
-    return await index_vector_steps.drop_graph_partitions(org, namespace)
+    replicas alone, so a replica that is inactive does not hold that answer. Every
+    partition then goes from the active replicas, and each drop it left unfinished waits
+    in the replication log for it (`DropUnfinished`): that is logged, not raised, so the
+    caller reads the state again, as after any drop."""
+    try:
+        await index_vector_steps.drop_graph_partitions(org, namespace)
+    except index_vector_steps.DropUnfinished:
+        log.warning(
+            "knowledge write: an inactive ClickHouse replica drops the index partitions of "
+            "%s once it is back",
+            quoted_name(namespace),
+        )
 
 
 async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
