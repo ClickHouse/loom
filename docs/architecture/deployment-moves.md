@@ -984,7 +984,9 @@ instead of replacing:
 - `scripts/gates/deployment_moves.py` (CI job `deployment-moves`,
   `make test-deployment-moves`): the newest release seeds an empty ClickHouse of the
   release its chart pins and indexes a repository, a move with this build refuses the
-  deployment until it is upgraded, and this build upgrades it in place; 200,000 agent
+  deployment until it is upgraded (while this build carries a migration the release
+  lacks), and this build upgrades it in place, first running the table rebuild such a
+  migration declares for a table that holds rows; 200,000 agent
   events over three months and 3,000 memories are added; then the deployment moves onto
   another ClickHouse, takes Postgres beside it through the switch, and moves onto another
   ClickHouse and a newer Postgres major. After each step the target serves, the scenario
