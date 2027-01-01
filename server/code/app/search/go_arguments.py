@@ -22,7 +22,7 @@ from server.code.app.search.go_callbacks import (
     callback_lookup,
 )
 from server.code.app.search.go_delegation import _source, helper_index
-from server.code.app.search.go_evidence import _QUOTED, _declaration, package_selector
+from server.code.app.search.go_evidence import _INERT, _QUOTED, _declaration, package_selector
 from server.code.app.search.go_method_path import _members, receiver_body
 from server.code.app.search.go_observations import _SELECTOR
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
@@ -150,7 +150,7 @@ def _path(
     value: str,
     deadline: Budget | None,
     *,
-    cover: bool,
+    membership: str | None,
 ) -> tuple[int, ...]:
     def resolve(name: str) -> _Function | None:
         i = methods.get(name)
@@ -186,22 +186,29 @@ def _path(
     ):
         return ()
     path = start.position, sink.position, route.position, producer.position
-    if not cover:
+    if membership is None:
         return path
-    if 0 in path or (helper := _covered_reader(ranked, sink.position, resolve)) is None:
+    if 0 in path or (helper := _covered_reader(ranked, sink.position, resolve, membership)) is None:
         return ()
     return helper, *path
 
 
 def _skip_field(reader: _Function) -> str:
     """The reader must visit unconditionally and skip the item before emitting anything."""
+    inputs = {name for name, _ in _params(reader.node)}
     for step in _body(reader.node):
+        # A wrapper argument can select a second filter. It may be used for
+        # formatting once the visitor has finished collecting the items.
+        words = re.findall(r"\b\w+\b", _INERT.sub(" ", _text(step)))
+        if not inputs.isdisjoint(words):
+            return ""
         if step.type in {"var_declaration", "short_var_declaration"}:
             continue
         call = _one(step)
         fn = _one(call, "arguments")
         if (
             step.type != "expression_statement"
+            or words.count("return") != 1
             or not reader.method(call, {reader.receiver}, with_args=True)
             or not fn
             or fn.type != "func_literal"
@@ -214,7 +221,9 @@ def _skip_field(reader: _Function) -> str:
     return ""
 
 
-def _covered_reader(ranked: list[CodeUnit], sink: int, resolve: _Resolve) -> int | None:
+def _covered_reader(
+    ranked: list[CodeUnit], sink: int, resolve: _Resolve, membership: str
+) -> int | None:
     """A named reader may yield its slot if the setup documents and sets its exclusion."""
     root, last = ranked[0], ranked[_FIRST_PAGE - 1]
     helper = helper_index([u.symbol for u in ranked], last.symbol, _source(last))
@@ -223,6 +232,7 @@ def _covered_reader(ranked: list[CodeUnit], sink: int, resolve: _Resolve) -> int
         or not (reader := resolve(bare_name(ranked[helper].symbol)))
         or reader.position != helper
         or not (field := _skip_field(reader))
+        or (membership and membership.casefold() != field.casefold())
         or not (setup := resolve(bare_name(root.symbol)))
         or not (output := _declaration(ranked[sink]))
     ):
@@ -290,29 +300,34 @@ async def select_go_arguments(
     last = bare_name(ranked[_FIRST_PAGE - 1].symbol)
     reader = rf"\b{obj}\.{re.escape(last)}\(\)"
     cover = methods.get(last) == _FIRST_PAGE - 1 and bool(re.search(reader, prose))
+    membership = None
     if cover:
         # Setup can cover membership after the update, never the arguments
         # chosen by the wrapper or the state preceding the update.
         requests = re.split(r"(?<=[.?!])\s+", query)
+        question = re.fullmatch(
+            rf"(?:(?:which|what) \w+ (?:appear|show up|are listed) in {reader}|"
+            rf"(?:will|does) {reader} (?:include|show|contain|list) (?:the )?(?P<field>\w+) \w+)\?",
+            requests[-1],
+            re.I,
+        )
         if (
-            prose.count(f"{obj}.{root}(") != 1
+            not question
+            or prose.count(f"{obj}.{root}(") != 1
             or prose.index(f"{obj}.{root}(") > prose.index(f"{obj}.{entry}(")
             or re.search(r"\b(?:before|without|unless|instead|prior|not)\b", prose, re.I)
             or len(re.findall(reader, prose)) != 1
-            or not re.fullmatch(
-                rf"(?:(?:which|what) \w+ (?:appear|show up|are listed) in {reader}|"
-                rf"(?:will|does) {reader} (?:include|show|contain|list) (?:\w+ ){{0,3}}\w+)\?",
-                requests[-1],
-                re.I,
-            )
             or not any(
                 part.endswith("?") and asks_for_behavior_source(part) for part in requests[:-1]
             )
             or sum(bare_name(u.symbol) == last for u in ranked[:_POOL_KEEP]) != 1
         ):
             return None
+        # A general listing asks about all items. A narrower request must
+        # identify the precise property tested by the exclusion guard.
+        membership = question["field"] or ""
     path = await callback_lookup(
-        lambda: _path(ranked, methods, entry, literal, deadline, cover=cover), deadline
+        lambda: _path(ranked, methods, entry, literal, deadline, membership=membership), deadline
     )
     if not path or len(set(path)) != len(path):
         return None

@@ -310,6 +310,7 @@ async def test_inconsistent_source_spans_do_not_form_a_path(method: CodeUnit) ->
     "question",
     [
         "What width does c.List() use?",
+        "Will c.List() include archived items?",
         "Which items appear in c.List() before I call c.Mute(42)?",
         "Which items appear in c.List() without the update?",
         "Will c.List() include the muted item? What width does c.List() use?",
@@ -348,5 +349,39 @@ async def test_a_reader_needs_a_direct_guard_on_the_visited_item(
     query = _QUERY.replace(
         "Which items appear in c.List()?", "Will c.List() include the muted item?"
     )
+    assert await place_related(st, rows, query, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("selection", "question"),
+    [
+        (
+            "if !includeArchived && item.Archived { return }; str += item.Key",
+            "Will c.List() include archived items?",
+        ),
+        (
+            "if !includeArchived && item.Archived { return }; str += item.Key",
+            "Which items appear in c.List()?",
+        ),
+        (
+            "if includeArchived || !item.Archived { str += item.Key }",
+            "Which items appear in c.List()?",
+        ),
+        ("if item.Archived { return }; str += item.Key", "Which items appear in c.List()?"),
+    ],
+)
+async def test_a_second_filter_needs_the_readers_own_arguments(
+    selection: str, question: str
+) -> None:
+    rows = _POOL.copy()
+    rows[4] = _WRAPPER.model_copy(
+        update={"body": _WRAPPER.body.replace("render(1)", "render(false)")}
+    )
+    body = _RENDER.body.replace("width int", "includeArchived bool")
+    rows[5] = _RENDER.model_copy(update={"body": body.replace("str += item.Key", selection)})
+    st = _state()
+    _pin(st, _INIT, _TYPE)
+    query = _QUERY.replace("Which items appear in c.List()?", question)
     assert await place_related(st, rows, query, []) is rows
     assert not st.body_group
