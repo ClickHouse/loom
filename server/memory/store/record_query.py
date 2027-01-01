@@ -901,11 +901,10 @@ async def active_record_tally(
     """Active records of the namespace under the request's label scope (a rewritten
     record's earlier version is a `superseded` row), and the newest write among them. The
     count scans the namespace by its names, so it holds the request's store figures back
-    by its scope (`request_work.withhold_store_parts_under`)."""
+    by its scope (`request_work.decided_scope`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, [namespace])
     names = label_scope.namespaces_sql(label, params)
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest "

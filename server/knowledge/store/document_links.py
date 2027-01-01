@@ -739,7 +739,7 @@ async def gone_sources(
     so a document the request reads under the target or its shadow lends none of its
     liveness to the edges of a hidden one at the same address. The read scans the
     namespace by its names, so it holds the request's store figures back by its scope
-    (`request_work.withhold_store_parts_under`)."""
+    (`request_work.decided_scope`)."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
     since = (
         f" AND {after_key_sql(('source_uri', 'toString(edge_id)'), ('String', 'String'))}"
@@ -752,8 +752,7 @@ async def gone_sources(
         "limit": int(limit),
         **after_key_params(after or ()),
     }
-    scope = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, scope)
+    scope = await request_work.decided_scope(org, [namespace])
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, edge_id, state FROM {TABLE} FINAL

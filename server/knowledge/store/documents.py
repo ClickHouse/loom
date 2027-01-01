@@ -293,10 +293,9 @@ async def _current_where(org: str, namespace: str, params: dict[str, Any]) -> st
     """The condition of the documents `current_document_tally` counts, under the request's
     label scope, its values bound into `params`. The count scans the namespace by its
     names, so the read holds the request's store figures back by its scope
-    (`request_work.withhold_store_parts_under`)."""
+    (`request_work.decided_scope`)."""
     params["org"] = org
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, [namespace])
     names = label_scope.namespaces_sql(label, params)
     return f"org = {{org:String}} AND {names} AND superseded_at IS NULL"
 
@@ -359,11 +358,10 @@ async def own_document_counts(
 async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
     """Whether the namespace holds a current document written for no one user
     (`user_id` is '-'). The read scans the namespace by its names, so it holds the
-    request's store figures back by its scope (`request_work.withhold_store_parts_under`)."""
+    request's store figures back by its scope (`request_work.decided_scope`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, [namespace])
     names = label_scope.namespaces_sql(label, params)
     row = await ch.query_one(
         "SELECT 1 AS found FROM loom.documents FINAL "
@@ -377,11 +375,10 @@ async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | No
 async def shared_document_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     """How many current documents the namespace holds written for no one user (`user_id`
     is '-'). The count scans the namespace by its names, so it holds the request's store
-    figures back by its scope (`request_work.withhold_store_parts_under`)."""
+    figures back by its scope (`request_work.decided_scope`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, [namespace])
     names = label_scope.namespaces_sql(label, params)
     row = await ch.query_one(
         "SELECT count() AS n FROM loom.documents FINAL "
@@ -397,14 +394,13 @@ async def current_document_counts(
 ) -> dict[str, int]:
     """Live documents directly in each requested namespace, including empty ones. The
     count scans the namespaces by their names, so it holds the request's store figures
-    back by its scope (`request_work.withhold_store_parts_under`)."""
+    back by its scope (`request_work.decided_scope`)."""
     if not namespaces:
         return {}
     ch = ch or _default_client()
     # One group per target and one per its shadow.
     params: dict[str, Any] = {"org": org, "lim": 2 * len(namespaces)}
-    label = await label_scope.scope(org, namespaces)
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, namespaces)
     names = label_scope.namespaces_sql(label, params)
     rows = await ch.query_all(
         "SELECT namespace, count() AS n FROM loom.documents FINAL "
@@ -1810,8 +1806,8 @@ async def protected_in(
     """The first live protected document of `namespaces`, in address order; None when none
     is. The candidates come from the namespaces' key ranges of one narrow column, then
     FINAL reads only their keys and keeps a document whose newest version is live and
-    still protected. It reads whatever its caller is served, so the read holds the
-    request's store figures back where the org may hold a labelled row
+    still protected. It reads every row, whatever its caller is served, so the read holds
+    the request's store figures back where the org may hold a labelled row
     (`request_work.withhold_store_parts_in`)."""
     if not namespaces:
         return None
@@ -1834,8 +1830,8 @@ async def protected_in(
 async def holds_protected(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
     """Whether a version of a document of the namespace was protected: one narrow column of
     its key range, without FINAL (a protection removed since reads as held, which only a
-    note answers). It reads whatever its caller is served, so the read holds the request's
-    store figures back where the org may hold a labelled row
+    note answers). It reads every row, whatever its caller is served, so the read holds
+    the request's store figures back where the org may hold a labelled row
     (`request_work.withhold_store_parts_in`)."""
     await request_work.withhold_store_parts_in(org)
     row = await (ch or _default_client()).query_one(
@@ -2869,9 +2865,8 @@ async def documents_term(
     `not_replaced_sql`, `hidden_sql`, `exclude`): the stale list's document filter, so a
     filter means one thing in every list. The statement that takes it scans the namespaces
     by their names, so the request's store figures are held back by its scope
-    (`request_work.withhold_store_parts_under`) before it is built."""
-    scope = await label_scope.scope(org, namespaces)
-    await request_work.withhold_store_parts_under(org, scope)
+    (`request_work.decided_scope`) before it is built."""
+    scope = await request_work.decided_scope(org, namespaces)
 
     def term(params: dict[str, Any]) -> str:
         params["dt_org"] = org
@@ -2939,10 +2934,9 @@ async def list_with_chunk_counts(
     namespace and the derived shadow, as `list_deleted` judges one (`_judged_sql`), so a
     tombstone a live or newer row under the other name outranks is not listed, whatever
     label that row carries. The term reads both names' rows whatever the request's label
-    scope hides, so the request holds its store figures back by the scope and the org
-    first (`request_work.withhold_store_parts_under`). It is sent where a labelled write
-    may have moved a document into a shadow (`judges_deleted_heads`): in an org that holds
-    no labelled row no shadow row can outrank a tombstone.
+    scope hides. It is sent where a labelled write may have moved a document into a shadow
+    (`judges_deleted_heads`): in an org that holds no labelled row no shadow row can
+    outrank a tombstone.
 
     `order` names the time that is newest first: the write time (`ingested`) or
     `dated_at` (`recent`). The sort and the keyset are the order's three keys
@@ -2950,14 +2944,14 @@ async def list_with_chunk_counts(
     `cursor` to skip past it. `FINAL` keeps one row per `(namespace, source_uri)`, so
     the three name one row and no two rows share a position.
 
-    The page scans the namespaces by their names, so the read holds the request's store
-    figures back by its scope (`request_work.withhold_store_parts_under`).
+    The page scans the namespaces by their names, and the term reads rows the scope hides,
+    so the read holds the request's store figures back by its scope first
+    (`request_work.decided_scope`).
     """
     ch = ch or _default_client()
     sort_keys = list_order.keys(order)
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    scope = await label_scope.scope(org, namespaces)
-    await request_work.withhold_store_parts_under(org, scope)
+    scope = await request_work.decided_scope(org, namespaces)
     names = label_scope.namespaces_sql(scope, params)
     extra_where = list_filters_sql(
         params,
@@ -2974,7 +2968,6 @@ async def list_with_chunk_counts(
     extra_where += not_replaced_sql(params, org, scope, exclude_replaced)
     extra_where += excluded_sql(params, exclude)
     if include_superseded and await judges_deleted_heads(org, *namespaces):
-        await request_work.withhold_store_parts_under(org, scope)
         extra_where += _judged_sql(params, namespaces, prefixes, scope)
     page = await ch.query_all(
         f"""
@@ -3199,15 +3192,14 @@ async def directory_entries(
     length, a scheme and its slashes are ASCII, and a cut at '/' (ASCII, never inside a
     multi-byte sequence) is on a character boundary. The read scans the namespaces by
     their names, so it holds the request's store figures back by its scope
-    (`request_work.withhold_store_parts_under`)."""
+    (`request_work.decided_scope`)."""
     params: dict[str, Any] = {
         "org": org,
         "plen": len(prefix.encode()),
         "scheme": list_order.SCHEME_START,
         "lim": int(limit),
     }
-    scope = await label_scope.scope(org, namespaces)
-    await request_work.withhold_store_parts_under(org, scope)
+    scope = await request_work.decided_scope(org, namespaces)
     names = label_scope.namespaces_sql(scope, params)
     prefixes = prefixes_sql(params, [prefix])
     where = prefixes
@@ -3222,7 +3214,6 @@ async def directory_entries(
     where += not_replaced_sql(params, org, scope, exclude_replaced)
     where += excluded_sql(params, exclude)
     if include_superseded and await judges_deleted_heads(org, *namespaces):
-        await request_work.withhold_store_parts_under(org, scope)
         where += _judged_sql(params, namespaces, prefixes, scope)
     # The group key is computed, so every document after `after` is aggregated before
     # the LIMIT: key columns only, about 90 bytes a document.

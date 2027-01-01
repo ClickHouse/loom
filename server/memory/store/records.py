@@ -959,12 +959,11 @@ async def assessed_fields(
     (`records._with_assessment`). The field rows are read by a field's values, which no
     prefix of the sort key holds, so the read scans the namespace's fields by its names
     and holds the request's store figures back by its scope
-    (`request_work.withhold_store_parts_under`)."""
+    (`request_work.decided_scope`)."""
     ch = ch or _default_client()
     names = [ASSESSMENT, *ASSESSED_FIELDS]
     params: dict[str, Any] = {"org": org, "schema": schema_name}
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, [namespace])
     rows = await ch.query_all(
         label_scope.fill(_ASSESSMENT_ROWS, label, params),
         params=params | {"names": names, "ids": sorted(ids), "lim": len(names) * len(ids)},

@@ -971,9 +971,8 @@ async def stale_page(
     the label condition is read over the documents that hold an open mark the page keeps,
     past `after`, whose addresses bound its read of `loom.documents`. The page scans the
     namespaces by their names, so the read holds the request's store figures back by its
-    scope (`request_work.withhold_store_parts_under`)."""
-    scope = await label_scope.scope(org, namespaces)
-    await request_work.withhold_store_parts_under(org, scope)
+    scope (`request_work.decided_scope`)."""
+    scope = await request_work.decided_scope(org, namespaces)
     params: dict[str, Any] = {
         "org": org,
         "c_last": int(after[0]),

@@ -510,11 +510,10 @@ async def repos_of_namespaces(
     repository, nor the cut, depends on a document the caller cannot read. That read of
     the documents is bounded by the addresses of the records scoped to a repository. The
     read scans the namespaces by their names, so it holds the request's store figures back
-    by its scope (`request_work.withhold_store_parts_under`)."""
+    by its scope (`request_work.decided_scope`)."""
     if not namespaces:
         return []
-    scope = await label_scope.scope(org, namespaces)
-    await request_work.withhold_store_parts_under(org, scope)
+    scope = await request_work.decided_scope(org, namespaces)
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
     scoped = (
         f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}"
@@ -617,9 +616,8 @@ async def _scoped(
     same namespaces by name for the parse records beside them, under `alias`
     (`label_scope.key_sql`), each bound in `params`. The reads that take them scan the
     namespace by its names, so the request's store figures are held back by its scope
-    (`request_work.withhold_store_parts_under`) before either is built."""
-    scope = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, scope)
+    (`request_work.decided_scope`) before either is built."""
+    scope = await request_work.decided_scope(org, [namespace])
     names = label_scope.namespaces_sql(scope, params)
     return names, label_scope.key_sql(scope, params, alias=alias)
 

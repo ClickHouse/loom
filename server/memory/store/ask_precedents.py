@@ -119,7 +119,7 @@ async def record_classes(
     record leg keys its hits. A key with no such record is absent. One statement, one row
     a key, which scans the namespaces' records by their names (a key follows the schema in
     the sort key), so it holds the request's store figures back by its scope
-    (`request_work.withhold_store_parts_under`)."""
+    (`request_work.decided_scope`)."""
     wanted = set(keys)
     if not wanted:
         return {}
@@ -133,8 +133,7 @@ async def record_classes(
         "schemas": sorted({schema for schema, _ in lone}),
         "ids": sorted({record_id for _, record_id in lone}),
     }
-    label = await label_scope.scope(org, sorted({target_of(ns) for ns in namespaces}))
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, sorted({target_of(ns) for ns in namespaces}))
     names = label_scope.namespaces_sql(label, params)
     rows = await ch.query_all(
         f"""

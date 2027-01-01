@@ -64,12 +64,11 @@ async def handle_namespace_taxonomy(
     condition narrows is served what it may read, and no community of a graph withheld
     from it (`graph_support.withheld`). Its reads scan the namespace's rows by its names,
     so the request's store figures are held back by its scope
-    (`request_work.withhold_store_parts_under`) before the first, whether or not the
+    (`request_work.decided_scope`) before the first, whether or not the
     answer is kept."""
 
     ch = get_client()
-    label = await label_scope.scope(input.org, [input.namespace])
-    await request_work.withhold_store_parts_under(input.org, label)
+    label = await request_work.decided_scope(input.org, [input.namespace])
     plain = label.plain
     versions = await identity.memo_versions(input.org, input.namespace, ch=ch) if plain else None
     memo_key = (

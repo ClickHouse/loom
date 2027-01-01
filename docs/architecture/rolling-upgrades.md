@@ -36953,30 +36953,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the mixed-version gate does not check this rule.
 
 1390. **The scans by namespace name of documents, conversation and evidence turns and
-      records, and the `loom.memory` scans of a namespace's tuning, taxonomy and summary
-      and of a run's derivations, hold the request's store figures back as rule 1169's
-      reads do** (no migration, no setting, no stored form, no wire field;
+      records, and the `loom.memory` scans of a namespace's tuning and taxonomy and of a
+      run's derivations, hold the request's store figures back as rule 1169's reads do**
+      (no migration, no setting, no stored form, no wire field;
+      `request_work.decided_scope`, `request_work.decided_terms`,
       `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`).
       From N, these reads also hold back the statement count, rows and bytes read of their
       request, under either memory authority: a scan by namespace name of the documents,
       chunks, document copies, parses, marks or links, a conversation import's turns, the
       evidence turns, the records or the record fields, and the namespace tuning reads,
-      the taxonomy's and `namespace.summary`'s counts, the run derivations and the
-      precedents' evidence read over `loom.memory`, each under a scope whose condition
-      reads a label column, or under any scope in an org that may hold a labelled row (the
-      merged granule that holds a target's last rows can hold a shadow's first rows):
-      `knowledge.list`, `knowledge.search`, `knowledge.inspect`, `knowledge.grep`,
-      `knowledge.dedup_list`, `knowledge.source.inspect`, the duplicate checks of
-      `knowledge.add`, `conversation.undo_import`, `memory.recall`, `memory.ask`,
-      `namespace.taxonomy`, `namespace.summary`, `namespace.tune`, `run.complete` and
-      `run.get` among them. Such a request's `Server-Timing` carries no `ch` or `pg` part
-      and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
-      `out_pg_wait_ms`. N-1 holds nothing back for these reads, so while both builds
-      serve, a request N-1 serves whose only such scans are these keeps those figures,
-      which grow with a row the caller is not served, and the same request served by N
-      reports none. Both builds answer the same body and write the same rows. A rollback
-      needs no step. `tests/unit/test_shadow_granule_scans.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      the taxonomy's counts, the run derivations and the precedents' evidence read over
+      `loom.memory`, each under a scope whose condition reads a label column, or under any
+      scope in an org that may hold a labelled row (the merged granule that holds a
+      target's last rows can hold a shadow's first rows): `knowledge.list`,
+      `knowledge.search`, `knowledge.inspect`, `knowledge.grep`, `knowledge.dedup_list`,
+      `knowledge.source.inspect`, the duplicate checks of `knowledge.add`,
+      `conversation.undo_import`, `memory.recall`, `memory.ask`, `namespace.taxonomy`,
+      `namespace.tune`, `run.complete` and `run.get` among them. Such a request's
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 holds nothing back
+      for these reads, so while both builds serve, a request N-1 serves whose only such
+      scans are these keeps those figures, which grow with a row the caller is not served,
+      and the same request served by N reports none. `namespace.summary` also decides
+      before its type counts, its first reads, on N; on both builds its served sum decides
+      before its own statement (`served.read_sum`), so a summary that completes reports
+      the same figures on either. Both builds answer the same body and write the same
+      rows. A rollback needs no step. `tests/unit/test_shadow_granule_scans.py` checks N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

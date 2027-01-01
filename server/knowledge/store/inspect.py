@@ -73,10 +73,9 @@ _HELD = "startsWith(embed_last_error, {held:String})"
 async def _docs(params: dict[str, Any], org: str, namespace: str) -> str:
     """The FROM and WHERE of a read of the namespace's documents, its namespace condition
     bound in `params`. Each such read scans the namespace by its names, so the request's
-    store figures are held back by its scope (`request_work.withhold_store_parts_under`)
+    store figures are held back by its scope (`request_work.decided_scope`)
     before it is built, as `_live_chunks` and `_retired_chunks` hold them."""
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, [namespace])
     names = label_scope.namespaces_sql(label, params, prefix="ld")
     return f"FROM loom.documents FINAL WHERE org = {{org:String}} AND {names}"
 
@@ -86,8 +85,7 @@ async def _live_chunks(params: dict[str, Any], org: str, namespace: str) -> str:
     bound in `params`; the liveness term reads the retirements of every namespace that
     condition reads, the readable shadow included (`label_scope.read_names`), bound as
     `nss`."""
-    scope = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, scope)
+    scope = await request_work.decided_scope(org, [namespace])
     params["nss"] = label_scope.read_names(scope)
     names = label_scope.namespaces_sql(scope, params, prefix="lc")
     return (
@@ -137,8 +135,7 @@ async def _retired_chunks(
     further term both sides take. The chunks are matched on the retirement's whole key,
     whose first three columns are the chunks' sort key after `org`, so the primary index
     prunes by address."""
-    scope = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, scope)
+    scope = await request_work.decided_scope(org, [namespace])
     params["nss"] = label_scope.read_names(scope)
     names = label_scope.namespaces_sql(scope, params, prefix="lr")
     return (
