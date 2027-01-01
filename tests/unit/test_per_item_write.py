@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from annotated_types import Le
+from fastapi import HTTPException
 
 from server.auth import context as auth_context
 from server.auth import machines
@@ -32,17 +33,22 @@ from server.core.errors import (
     ValidationError,
     classified,
 )
+from server.core.hashing import sha256_value
 from server.core.label_scope import ItemRef, TargetGrants
 from server.identity.app import readers
 from server.knowledge.app import item_check
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_labels import WITHHELD_ITEMS_MAX, KeptIn
-from server.memory.app import labels, run_reads
+from server.memory.app import labels, pin_guard, run_reads, write
+from server.memory.domain import fact_scope
 from server.memory.domain.labels import ItemEntry, LabelSet, MirrorRead, Resolved
 from server.memory.domain.run_reads import BeginRow, RunReads
+from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.key_write_lock import KeyBusy
 from server.observability import run_context
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import Settings, settings
+from tests.unit.memory_rows import memory_head
 
 ORG = "acme"
 MIRROR = "acl-" + "ab" * 12
@@ -1286,6 +1292,60 @@ async def test_a_labelled_revision_of_a_kept_row_drops_its_kept_entry(
     assert again is not None and again.resolved.outcome == "kept" and again.entries == (kept,)
 
 
+@pytest.mark.parametrize("served_as", ["kept", "disclosed", "labelled"])
+async def test_a_restatement_the_label_it_stores_widens_meets_the_pins_as_a_new_text(
+    world: World, revising: dict[str, Any], monkeypatch: pytest.MonkeyPatch, served_as: str
+) -> None:
+    """Fails when memory.set's pin guard lets a restatement of the text its served version
+    holds pass another identity's pin of another text where the label `_label_over` stores
+    over that version reaches readers the version does not: a labelled revision of the
+    person's kept version drops its kept entry, and a disclosure drops its items. A
+    labelled revision of a labelled version keeps both, so it passes."""
+    kept = [label_scope.kept_entry(P1)] if served_as == "kept" else []
+    served = memory_head(
+        org=ORG,
+        namespace="team~derived",
+        memory_key="k",
+        value="Ship Friday.",
+        content_sha256=sha256_value("Ship Friday."),
+        label_set_id=7,
+        input_namespaces=kept,
+    )
+    ctx = _ctx(PERSON, requested="labelled") if served_as == "kept" else _ctx(PERSON)
+    body = MemorySetInput(
+        org=ORG,
+        namespace="team",
+        agent=served.agent,
+        user_id=served.user_id,
+        session_id=served.session_id,
+        memory_key="k",
+        value="Ship Friday.",
+    )
+    if served_as == "disclosed":
+        body._disclosed = (_item(9),)
+    computed = await labels.label_for_write(ctx, labels.Declared())
+    stored = await write._label_over(body, ctx, computed, served)
+    assert stored is not None and (stored.item_set_id != 0) == (served_as != "disclosed")
+    assert not any(label_scope.is_kept_entry(e) for e in stored.entries)
+    scope_id = fact_scope.scope_id(served.tags, served.session_id)
+    other = sha256_value("Ship Monday.")
+    holder = PinnedHolder(scope_id, "pin-1", "-", "-", other, own=False)
+
+    async def offer(change: Any) -> tuple[str, dict[str, Any]]:
+        return "", {}
+
+    monkeypatch.setattr(pin_guard.change_requests, "offer", offer)
+    if served_as == "labelled":
+        assert await write._guard_existing_row(served, body, "", holder, label=stored) == (
+            True,
+            None,
+        )
+        return
+    with pytest.raises(HTTPException) as refused:
+        await write._guard_existing_row(served, body, "", holder, label=stored)
+    assert (refused.value.status_code, refused.value.detail["pinned_blocker_id"]) == (409, "pin-1")
+
+
 async def test_a_refused_revision_stores_nothing(
     world: World, person_read: Any, revising: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1385,7 +1445,7 @@ def key_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         read_under.append(identity.user_id)
         return []
 
-    async def key_holder(*a: Any) -> None:
+    async def key_holder(*a: Any, **kw: Any) -> None:
         return None
 
     monkeypatch.setattr(conflicts, "start_write_config", lambda *a: None)

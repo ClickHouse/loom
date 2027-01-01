@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.knowledge.domain import document_review as dr
 from server.knowledge.domain import drafts
 from server.knowledge.domain.drafts import DraftRow, Live
@@ -58,6 +59,7 @@ def _row(**over: Any) -> DraftRow:
         "updated_at": AT,
         "version": 1,
         "bytes": 4,
+        "label_recorded": "carried",  # the write computed no label
     }
     return DraftRow(**(base | over))
 
@@ -159,6 +161,45 @@ def test_a_retry_of_the_same_proposal_is_recognised() -> None:
     assert not drafts.same_proposal(row, **(same | {"content_sha256": "b" * 64}))
     assert not drafts.same_proposal(row, **(same | {"replaces": []}))
     assert not drafts.same_proposal(row, **(same | {"derived_from": ""}))
+    # A draft a build that records no label wrote holds none a write proposes.
+    assert not drafts.same_proposal(dataclasses.replace(row, label_recorded=""), **same)
+
+
+def test_a_draft_records_its_authors_label_joined_with_the_draft_it_builds_on() -> None:
+    """A draft records the label its write computed, joined with the removals of the
+    author's draft version it builds on, in the head columns; its publish stores it as the
+    author's own write over the row it builds on would: joined with the removals of a live
+    row, alone over a deleted one, and that row's own label for a write that computed
+    none. A draft that records none has no label to publish."""
+    mine = {
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": ["hr#3:x"],
+        "derived_from_run": "run-1",
+    }
+    plain = label_scope.head_defaults()
+    labelled = _row(**drafts.drafted_label(mine))
+    assert (labelled.label_recorded, labelled.reach_removed) == ("computed", ("hr#3:x",))
+    assert drafts.published_label(labelled) == mine
+    carried = _row(**drafts.drafted_label({}))
+    assert (carried.label_recorded, drafts.published_label(carried)) == ("carried", {})
+    assert drafts.published_label(_row(label_recorded="")) is None
+    # A new version keeps the removals of the version it builds on, with its own run.
+    again = _row(**drafts.drafted_label(plain, labelled))
+    assert drafts.published_label(again) == mine | {"derived_from_run": ""}
+    assert drafts.published_label(_row(**drafts.drafted_label({}, labelled))) == mine
+    assert (
+        drafts.published_label(_row(**drafts.drafted_label(plain, _row(label_recorded=""))))
+        == plain
+    )
+    live = _head("a.md").model_copy(update={"reach_removed": ["fin#0:y"], "derived_from_run": "r"})
+    gone = live.model_copy(update={"superseded_at": AT})
+    assert drafts.publish_label(mine, live)["reach_removed"] == ["fin#0:y", "hr#3:x"]
+    assert drafts.publish_label(mine, gone) == mine
+    for row in (live, gone):
+        kept = drafts.publish_label({}, row)
+        assert (kept["reach_removed"], kept["derived_from_run"]) == (["fin#0:y"], "r")
+    assert drafts.publish_label(mine, None) == mine
 
 
 @pytest.mark.parametrize(
@@ -1356,7 +1397,7 @@ async def test_a_decisions_audit_row_keeps_the_notes_length_and_no_hash_of_it(
         decision="reject",
         note=note,
     )
-    await drafts_app._record(sent, _row(), PERSON, "http")
+    await drafts_app._record(sent, _row(), PERSON, "http", {})
     [row] = emitted
     assert (row["event_type"], row["subject"]["note_chars"]) == (
         "knowledge.draft_decide",

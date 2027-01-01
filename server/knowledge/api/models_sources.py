@@ -1771,26 +1771,31 @@ class KnowledgeSourceRevocation(BaseModel):
         "LOOM_ROLLING_REVOCATION_PURGE_S as it was then, ISO UTC."
     )
     done_at: str = Field(default="", description="When the purge finished, ISO UTC; '' before.")
-    removed: int = Field(
-        default=0,
-        description="Copies removed: purged and deferred, once the purge is done; 0 before, "
-        "and for a source whose copies are in a mirror to anyone but an admin of the namespace.",
+    # A withheld count is left out, not sent as null: a client built when the counts were
+    # integers still decodes the answer, reading its default.
+    removed: int | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Copies removed (purged and deferred) once the purge is done; 0 before, "
+        "and absent to a caller with a principal or a read narrowed to an audience, since "
+        "the counts take copies a reader may not read.",
     )
-    purged: int = Field(
-        default=0,
-        description="Copies purged for good, once the purge is done; 0 before, and for a "
-        "source whose copies are in a mirror to anyone but an admin of the namespace.",
+    purged: int | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Copies purged for good once the purge is done; 0 before; absent where "
+        "`removed` is.",
     )
-    deferred: int = Field(
-        default=0,
+    deferred: int | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
         description="Copies a legal hold keeps, each purged once its holds are released, "
-        "once the purge is done; 0 before, and for a source whose copies are in a mirror to "
-        "anyone but an admin of the namespace.",
+        "once the purge is done; 0 before; absent where `removed` is.",
     )
     hold_ids: list[str] | None = Field(
         default=None,
-        description='The legal holds that defer copies ("H-7"), to an admin of the '
-        "namespace whose read is not narrowed to an audience; null for anyone else.",
+        description='The legal holds that defer copies ("H-7"); null where `removed` is '
+        "absent, since a hold named says a copy was deferred.",
     )
 
 
@@ -2596,9 +2601,11 @@ class KnowledgeSourceSync(BaseModel):
         default=None,
         description="How many credential-shaped values the source's documents hold aside "
         "(`hold` secret policy), counted to 201: `knowledge.source.held` lists them. "
-        "`knowledge.source.list` fills it; null there for a source whose copies are in a "
-        "mirror, whose list leaves out the documents a reader may not read, and when the "
-        "count could not be read (noted in `degraded`); null on every other read.",
+        "`knowledge.source.list` fills it for a namespace admin whose read no audience "
+        "narrows, who alone may list them; null there for any other caller, for a source "
+        "whose copies are in a mirror, whose list leaves out the documents a reader may not "
+        "read, and when the count could not be read (noted in `degraded`); null on every "
+        "other read.",
     )
     dependency_hold: DependencyHoldOut | None = Field(
         default=None,

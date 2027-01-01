@@ -270,8 +270,9 @@ erasure by the time of its census, which precedes its completion. To reach the e
 completed since a moment, pass a time well before it: an earlier time only re-verifies
 more erasures, oldest first. For those it counts, and with `--resume`
 deletes, these in the saga's scope: the orphan row links (rows of
-`entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no live
-row and no row written since the saga's census), the read receipts and citation credits
+`entity_triple_rows`, `entity_edge_rows`, `entity_type_rows`, `memory_event_refs` and
+`memory_folds` whose memory has no live row and no row written since the saga's census),
+the read receipts and citation credits
 that landed after the census: a namespace's stamped before the second its census finished
 in, a user's stamped up to the second the erasure was recorded in
 ([read receipts](../architecture/read-receipts.md#erasure),

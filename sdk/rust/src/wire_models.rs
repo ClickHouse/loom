@@ -48932,6 +48932,8 @@ pub struct CuratorLastPass {
     pub questions: Vec<CuratorQuestionCount>,
     #[serde(default = "default_curator_last_pass_corrections")]
     pub corrections: Vec<CuratorCorrectionCount>,
+    #[serde(default = "default_curator_last_pass_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49163,6 +49165,8 @@ pub struct CuratorRequest {
     pub model: String,
     #[serde(default = "default_curator_request_model_title")]
     pub model_title: String,
+    #[serde(default = "default_curator_request_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81534,11 +81538,11 @@ pub struct KnowledgeSourceRevocation {
     #[serde(default = "default_knowledge_source_revocation_done_at")]
     pub done_at: String,
     #[serde(default = "default_knowledge_source_revocation_removed")]
-    pub removed: Integer,
+    pub removed: Option<Integer>,
     #[serde(default = "default_knowledge_source_revocation_purged")]
-    pub purged: Integer,
+    pub purged: Option<Integer>,
     #[serde(default = "default_knowledge_source_revocation_deferred")]
-    pub deferred: Integer,
+    pub deferred: Option<Integer>,
     #[serde(default = "default_knowledge_source_revocation_hold_ids")]
     pub hold_ids: Option<Vec<String>>,
 }

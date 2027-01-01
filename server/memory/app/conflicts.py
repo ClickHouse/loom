@@ -805,7 +805,8 @@ async def check_on_commit(
     reads no peer.
     `label_set_id`: the label set the new row is stored with (0: unlabelled). Only rows
     whose readers are the write's are peers: the namespace's own rows, and for a labelled
-    write the shadow rows of its own set (`label_scope.beside_write`).
+    write the shadow rows of its own set, less every row that carries a lapsed removal
+    entry, held by the writer or not (`label_scope.beside_write`).
 
     `resolved_duplicate_threshold` / `resolved_policy` / `allowlisted_keys`: the
     namespace reads a caller already made (a point write's `prefetch_write_config`, a

@@ -1818,6 +1818,43 @@ async def test_a_decision_its_people_fields_alone_name_is_listed_by_field(
     assert derived[("eng", speaker_items.key_text(owned))]["state"] == "listed"
 
 
+@pytest.mark.parametrize("found_by", ["a page", "its people fields"])
+async def test_a_decision_with_no_listed_outcome_is_listed_and_recorded(
+    world: World, monkeypatch: pytest.MonkeyPatch, found_by: str
+) -> None:
+    """A decision found with an empty outcome, by a page of documents or by its people
+    fields alone, is listed with an empty outcome and recorded as `listed`: a quoting
+    one with its id, key, source and frozen mark, a naming one with its id and
+    `by_field`. Fails when the block or the record leaves out a decision that has no
+    outcome to list."""
+
+    async def served_outcomes(org: str, keys: Any) -> dict[Any, tuple[str, str, str]]:
+        return {k: (k[4].removeprefix("decision."), "", "") for k in keys}
+
+    monkeypatch.setattr(speaker_decisions, "served_outcomes", served_outcomes)
+    world.docs = [_ana()]
+    if found_by == "a page":
+        paged = replace(_decision("m1", "eng", quoting=True), outcome="")
+        world.decisions = [paged]
+        key = paged.key
+    else:
+        key = ("eng", "agent", "-", "-", "decision.m1")
+        world.holding["eng"] = [key]
+        world.judged = {"decision.m1": Judged("naming", by_field=True, clear=True)}
+    block = (await _preview(world)).namespaces[0]
+    quoting = [
+        (d.memory_id, d.memory_key, d.source_uri, d.frozen, d.outcome)
+        for d in block.decisions_quoting
+    ]
+    naming = [(d.memory_id, d.by_field, d.outcome) for d in block.decisions_naming]
+    if found_by == "a page":
+        assert quoting == [("m1", "decision.m1", "zoom://1/a", False, "")] and naming == []
+    else:
+        assert naming == [("m1", True, "")] and quoting == []
+    derived = _rows(world, speaker_items.PREVIEW_DERIVED)
+    assert derived[("eng", speaker_items.key_text(key))]["state"] == "listed"
+
+
 async def test_a_decision_naming_on_one_page_and_quoting_on_a_later_one_is_quoting_only(
     world: World,
 ) -> None:

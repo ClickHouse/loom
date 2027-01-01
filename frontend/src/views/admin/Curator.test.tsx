@@ -1680,6 +1680,39 @@ describe("CuratorPanel's scheduled pass", () => {
     expect(window.location.pathname).toBe("/runs");
   });
 
+  // Fails when a pass whose figures the server withholds shows a model line, a duration or
+  // a count, or does not say why it shows none.
+  it("says the figures of a pass are withheld and shows none of them", async () => {
+    const withheld = lastPass({
+      mode: "assist",
+      outcome: "",
+      duration_ms: 0,
+      counts: {},
+      model: "",
+      llm_calls: 0,
+      spend_usd: 0,
+      questions: [],
+      corrections: [],
+      counts_withheld: true,
+    });
+    await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: withheld });
+    expect(passCard().getByText(/^Last run/)).toHaveTextContent(/^Last run 1h ago$/);
+    expect(
+      passCard().getByText("Figures withheld: your labels may hide a fact or document of this namespace."),
+    ).toBeVisible();
+    expect(passCard().queryByText(/^Model work/)).toBeNull();
+    expect(passCard().queryByText(/^Took/)).toBeNull();
+  });
+
+  // Fails when a failed pass whose figures the server withholds reads as one that recorded
+  // no reason.
+  it("says the reason of a withheld failed pass is withheld", async () => {
+    const failed = lastPass({ status: "failed", outcome: "", duration_ms: 0, counts: {}, counts_withheld: true });
+    await show({ ...FULL, state: "failed", next_due_at: at(22.5), last_pass: failed });
+    expect(passCard().getByText(/^Last run/)).toHaveTextContent(/^Last run 1h ago: failed: reason withheld$/);
+    expect(passCard().queryByText(/no reason recorded/)).toBeNull();
+  });
+
   // Fails when a state is said in another's words: an off namespace told a pass is due, a
   // stopped worker shown as on, a failed pass shown as counted. `due` is the hours from now
   // to the time the server names: none where no pass will run, the time of the call for a
@@ -2386,6 +2419,20 @@ describe("CuratorPanel's Drafted answers card", () => {
     cleanup();
     vi.mocked(curatorStatus).mockClear();
     await show({ ...waiting(3), mirrored_source: false, mirrored_source_note: "" });
+    expect(card("Drafted answers")).not.toHaveTextContent("Waiting for");
+  });
+
+  // Fails when the waiting questions of a pass whose figures the server withholds read as
+  // none waiting.
+  it("says the count of waiting questions is withheld", async () => {
+    const withheld = lastPass({ mode: "assist", outcome: "", questions: [], counts_withheld: true });
+    await show(mirrored({ last_pass: withheld }));
+    expect(draftsCard().getByText(NOTE)).toBeInTheDocument();
+    expect(
+      draftsCard().getByText(
+        "The count of questions waiting for searches recorded before this rule is withheld: your labels may hide a fact or document of this namespace.",
+      ),
+    ).toBeInTheDocument();
     expect(card("Drafted answers")).not.toHaveTextContent("Waiting for");
   });
 });
