@@ -321,11 +321,12 @@ returns `status` (`ok`, `warn` or `fail`), `detail` and `repair`. A failed probe
 ([Worker status](#worker-status)). `/v1/health?include=workers` cuts its worker rows the same
 way when the in-process supervisor runs the workers: no `last_error`, and the outcome's
 numbers and flags only for a platform admin and with auth off, since they count every
-org's rows; any other caller's rows carry no `last_outcome`.
+org's rows; any other caller's rows carry no `last_outcome`. `?include=postgres` serves
+its delivery counts the same way ([Postgres](postgres.md)).
 
 | Check                       | Looks at                                                                                                                                                                                                                                                                                                                 |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `clickhouse_parts`          | active parts and rows per table, and merges that failed in the last 15 minutes                                                                                                                                                                                                                                           |
+| `clickhouse_parts`          | the most active parts in one partition of each table, which ClickHouse compares with `parts_to_throw_insert`, each table's parts and rows in all, and merges that failed in the last 15 minutes                                                                                                                          |
 | `backups`                   | the restorable set of native backups: the migration head at which every group has a completed backup, each group's age from it and its recovery point ([native backups](./backup-and-recovery.md#native-backups)); a deployment with no backup row warns                                                                 |
 | `capacity_class`            | the deployment's vectors, documents and namespaces against the bounds of its admitted capacity class, and every published SLO's mark ([capacity class](#capacity-class))                                                                                                                                                 |
 | `memory_text_indexes`       | `memory_embeddings` parts without memory search's text indexes ([upgrades](./upgrades.md#memory-searchs-text-indexes))                                                                                                                                                                                                   |
@@ -353,15 +354,19 @@ caller's own reach is no health problem, and counts an `unread` one, a read that
 as a warning.
 
 `capacity_class`, `clickhouse_parts` and `workers` hold figures that count every org's
-rows: the deployment's vectors, documents and namespaces, each table's rows, and each
-worker's outcome in `worker_status`. They go to a platform admin, with auth off, and to a
-caller that every org admits, decided as `/v1/admin/workers.status` decides who reads a
-pass's text ([Worker status](#worker-status)), so with one org its org admin reads them.
-Any other caller, and every caller while the orgs or one org's decision cannot be read,
-gets the three checks with their status, `data.figures` `withheld` and a detail that says
-the figures are withheld: `capacity_class` without its counts and share
-([capacity class](#capacity-class)), `clickhouse_parts` with each table's parts and no
-rows, and each worker row without `last_outcome`.
+rows: the deployment's vectors, documents and namespaces, each table's parts and rows
+(a table partitioned by org or namespace holds a part in each partition, so its parts
+count them), and each worker's outcome in `worker_status`. They go to every caller with
+auth off, whatever token it sends, and to a platform admin. Any other caller gets them
+where it reads its org whole, as the three org counts above ask, and every org admits
+it, decided as `/v1/admin/workers.status` decides who reads a pass's text
+([Worker status](#worker-status)): with one org, its org admin that no restricted
+namespace or repository is hidden from. Any other caller, and every caller while its
+reach, the orgs or one org's decision cannot be read, gets the three checks with their
+status, `data.figures` `withheld` and a detail that says the figures are withheld:
+`capacity_class` without its counts and share ([capacity class](#capacity-class)),
+`clickhouse_parts` with its failed merges and repair and no table's parts or rows, and
+each worker row without `last_outcome`.
 
 ### Capacity class
 
@@ -909,7 +914,7 @@ by default). Above four hours, `LoomAuditVerifyBehind` fires:
    pass a minute; raise the setting if it never closes the gap.
 3. Under the Postgres authority, a lag that stays at one row's age is a delivery or an
    outbox row Postgres still owes: `loom.pg.*` backlog gauges and `parked_deliveries` in
-   `/v1/health?include=postgres` name it. The verifier waits for that row; once it is
+   `/v1/health?include=postgres`, with a platform admin's token, name it. The verifier waits for that row; once it is
    published or parked, the lag falls.
 
 ### Captures landing behind

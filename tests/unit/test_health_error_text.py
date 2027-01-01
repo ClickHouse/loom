@@ -267,6 +267,57 @@ def test_the_workers_block_shows_no_pass_text(monkeypatch: pytest.MonkeyPatch, c
         assert row["last_outcome"] == {"scanned": 3}
 
 
+@pytest.mark.parametrize("caller", ["anyone", "a platform admin", "auth off"])
+def test_the_postgres_block_counts_every_orgs_backlog_only_for_a_platform_admin(
+    monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    """`/v1/health?include=postgres` counts the deliveries every org owes. Fails when any
+    caller but a platform admin reads a parked count or a backlog's pending or parked rows
+    while auth is on, or reads a parked count at all, or when either of those two does not
+    read them; the acknowledgement and each source's ages go to every caller."""
+    from server.core import pg_mirrors, pg_profile
+    from server.knowledge.store import pg_documents
+    from server.memory.store import pg_memory
+
+    counted: list[str] = []
+
+    def count(name: str, n: int) -> Any:
+        async def read() -> int:
+            counted.append(name)
+            return n
+
+        return read
+
+    async def standby() -> str:
+        return "sync"
+
+    async def backlog() -> dict[str, dict[str, Any]]:
+        reading = {"pending": 417, "parked": 3, "oldest_age_s": 1.5, "capped": False}
+        return {"memory": {**reading, "reading_age_s": 0.2}}
+
+    monkeypatch.setattr(pg_profile, "standby_now", standby)
+    monkeypatch.setattr(pg_memory, "parked_count", count("deliveries", 11))
+    monkeypatch.setattr(pg_memory, "parked_audits_count", count("audits", 12))
+    monkeypatch.setattr(pg_documents, "parked_count", count("documents", 13))
+    monkeypatch.setattr(pg_mirrors, "parked_count", count("mirrors", 14))
+    monkeypatch.setattr(health, "_backlog", backlog)
+    auth_on = caller != "auth off"
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: auth_on)
+    figures = health._figures_shown(caller == "a platform admin")
+    block = asyncio.run(health._postgres_block(figures=figures))
+    if caller == "anyone":
+        assert block == {
+            "standby": "sync",
+            "backlog": {"memory": {"oldest_age_s": 1.5, "reading_age_s": 0.2}},
+            "figures": "withheld",
+        }
+        assert counted == []
+    else:
+        assert block["backlog"]["memory"]["pending"] == 417  # type: ignore[index]
+        assert [block[f"parked_{k}"] for k in ("deliveries", "audits")] == [11, 12]
+        assert "figures" not in block
+
+
 def test_a_polled_failure_is_logged_once_a_minute(caplog: pytest.LogCaptureFixture) -> None:
     """Any caller can poll `/v1/health`: the driver's text is not logged per poll."""
     with caplog.at_level("WARNING", logger="server.health"):

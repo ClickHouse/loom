@@ -28,16 +28,23 @@ async def ping(*, ch: _CHClient | None = None) -> bool:
 
 
 async def active_parts_by_table(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """The 20 loom tables with the most active parts, with their row counts."""
+    """The 20 loom tables with the most active parts in one partition
+    (`partition_parts`, the count ClickHouse compares with parts_to_throw_insert), each
+    with its active parts and rows in all. A table partitioned by org or namespace holds
+    at least one part per partition, so its total parts count them too."""
     ch = ch or _default_client()
     return list(
         await ch.query_all(
             """
-            SELECT table, count() AS parts, sum(rows) AS rows
-            FROM system.parts
-            WHERE active AND database = currentDatabase()
+            SELECT table, max(n) AS partition_parts, sum(n) AS parts, sum(r) AS rows
+            FROM (
+                SELECT table, partition_id, count() AS n, sum(rows) AS r
+                FROM system.parts
+                WHERE active AND database = currentDatabase()
+                GROUP BY table, partition_id
+            )
             GROUP BY table
-            ORDER BY parts DESC
+            ORDER BY partition_parts DESC, table
             LIMIT 20
             """
         )

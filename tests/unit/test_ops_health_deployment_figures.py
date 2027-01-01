@@ -1,10 +1,13 @@
 """ops.health's figures that count every org's rows: the capacity class's vectors,
-documents and namespaces, each table's rows in `clickhouse_parts` and each worker's
-outcome. An org admin of one org among several reads none of them, and gets each check's
-status, a detail that names no such figure, and `data.figures` `withheld`. A platform
-admin, a caller every org of the namespace directory admits (`every_org_admits`, as
-`/v1/admin/workers.status` decides its pass text) and a request with auth off read them
-as before. While the orgs or one org's decision cannot be read, they are withheld."""
+documents and namespaces, each table's parts and rows in `clickhouse_parts` (a table
+partitioned by org or namespace holds a part per partition) and each worker's outcome.
+An org admin of one org among several reads none of them, and gets each check's status,
+a detail that names no such figure, and `data.figures` `withheld`. So does a caller that
+reads part of its org, where the figures of a deployment with one org are that org's. A
+platform admin, a caller that reads its org whole and that every org of the namespace
+directory admits (`every_org_admits`, as `/v1/admin/workers.status` decides its pass
+text) and any request with auth off read them. While the org's reach, the orgs or one
+org's decision cannot be read, they are withheld."""
 
 from __future__ import annotations
 
@@ -12,10 +15,11 @@ import asyncio
 import json
 import logging
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import login, scim
+from server.auth import authz, login, scim
 from server.auth.jwt import AuthInfo
 from server.core import capacity_class as cc
 from server.insights.api.models_ops import OpsHealthInput, OpsHealthOutput
@@ -30,17 +34,39 @@ ACME, GLOBEX = "acme", "globex"
 # Figures no other test number or bound spells, so a search of the answer finds only them.
 DOCUMENTS, NAMESPACES, TABLE_ROWS, EMBEDDED = 412_893, 2_371, 2_750_023, 48_611
 NEAR, WITHIN = 8_512_347, 5_127_389
+# `chunk_vectors` is partitioned by (org, namespace, embedding_model): a part for each
+# namespace that holds documents, past the insert limit in all and 2 in its fullest one.
+CHUNK_PARTS, CHUNK_ROWS = 2_819, 7_340_117
 
 
 class _CH:
-    """Answers the class reading and the parts read; every other statement is empty."""
+    """Answers the class reading and the parts read, whose fullest partition holds `hot`
+    parts; every other statement is empty."""
 
-    def __init__(self, vectors: int) -> None:
+    def __init__(self, vectors: int, hot: int = 12) -> None:
         self.vectors = vectors
+        self.hot = hot
+
+    def parts(self) -> list[dict[str, Any]]:
+        """The parts read's rows, the fullest partition first."""
+        return [
+            {
+                "table": "memory_embeddings",
+                "partition_parts": self.hot,
+                "parts": self.hot,
+                "rows": TABLE_ROWS,
+            },
+            {
+                "table": "chunk_vectors",
+                "partition_parts": 2,
+                "parts": CHUNK_PARTS,
+                "rows": CHUNK_ROWS,
+            },
+        ]
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         if "FROM system.parts" in sql and "GROUP BY table" in sql:
-            return [{"table": "memory_embeddings", "parts": 12, "rows": TABLE_ROWS}]
+            return self.parts()
         return []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
@@ -55,14 +81,11 @@ class _CH:
 
 @pytest.fixture(autouse=True)
 def _deployment(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Two orgs, a class of 10m, one worker that counted and one with a failure streak;
-    the org's own counts are out of this file's scope, so they are not counted."""
+    """Two orgs, a class of 10m, a caller that reads its org whole, one worker that
+    counted and one with a failure streak."""
     import server.core.ch as _ch
 
-    async def not_counted(org: str) -> tuple[str, str]:
-        return "not_permitted", ""
-
-    monkeypatch.setattr(ops_mod, "org_whole_read", not_counted)
+    _reach(monkeypatch, "read")
     monkeypatch.setattr(settings, "capacity_class", "10m")
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(_ch, "get_client", lambda: _CH(NEAR))
@@ -75,6 +98,18 @@ def _deployment(monkeypatch: pytest.MonkeyPatch) -> Any:
     registry.record_failure("knowledge_gaps", duration_ms=3, exc=RuntimeError("away"))
     yield
     registry.reset()
+
+
+def _reach(monkeypatch: pytest.MonkeyPatch, read: str) -> list[str]:
+    """`org_whole_read` answering `read`; the orgs it is asked of."""
+    asked: list[str] = []
+
+    async def whole(org: str) -> tuple[str, str]:
+        asked.append(org)
+        return read, ""
+
+    monkeypatch.setattr(ops_mod, "org_whole_read", whole)
+    return asked
 
 
 def _orgs(
@@ -108,14 +143,15 @@ def _platform_admin() -> AuthInfo:
     return principal(Role.PLATFORM_ADMIN, org="ops", namespaces=("*",), service_account=False)
 
 
-def _health(auth: AuthInfo | None) -> OpsHealthOutput:
+def _health(auth: AuthInfo | None, namespace: str | None = None) -> OpsHealthOutput:
     with acting_as(auth):
-        return asyncio.run(ops_mod.handle_ops_health(OpsHealthInput(org=ACME)))
+        inp = OpsHealthInput(org=ACME, namespace=namespace)
+        return asyncio.run(ops_mod.handle_ops_health(inp))
 
 
-def _auth_off(monkeypatch: pytest.MonkeyPatch) -> OpsHealthOutput:
+def _auth_off(monkeypatch: pytest.MonkeyPatch, auth: AuthInfo | None = None) -> OpsHealthOutput:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
-    out = _health(None)
+    out = _health(auth)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     return out
 
@@ -135,8 +171,8 @@ def _assert_withheld(out: OpsHealthOutput, vectors: int) -> None:
     cap, parts, workers = checks["capacity_class"], checks["clickhouse_parts"], checks["workers"]
     text = json.dumps([cap.model_dump(), parts.model_dump(), workers.model_dump()])
     assert j.share is not None
-    figures = [vectors, DOCUMENTS, NAMESPACES, TABLE_ROWS, round(j.share, 4)]
-    for figure in figures:
+    figures = [vectors, DOCUMENTS, NAMESPACES, TABLE_ROWS, CHUNK_PARTS, CHUNK_ROWS]
+    for figure in [*figures, round(j.share, 4)]:
         assert str(figure) not in text and f"{figure:,}" not in text, figure
     assert f"{cc.percent(j.share)}%" not in text
 
@@ -153,9 +189,12 @@ def _assert_withheld(out: OpsHealthOutput, vectors: int) -> None:
     if warns:
         assert cc.warning(j) in cap.detail
 
-    assert parts.status == "ok" and parts.data["figures"] == "withheld"
-    assert parts.data["top_tables"] == [{"table": "memory_embeddings", "parts": 12}]
-    assert "withheld" in parts.detail
+    assert parts.status == "ok" and parts.repair == ""
+    assert parts.data == {"failed_merges": [], "part_log": "read", "figures": "withheld"}
+    assert parts.detail == (
+        "every partition holds fewer than half of the 3000 active parts at which inserts are "
+        f"refused; {ops_mod.FIGURES_WITHHELD}"
+    )
 
     assert workers.status == "warn" and "withheld" in workers.detail
     assert workers.data == {"failed_workers": ["knowledge_gaps"], "figures": "withheld"}
@@ -170,8 +209,9 @@ def test_an_org_admin_of_one_org_among_several_reads_no_figure_of_the_others(
     monkeypatch: pytest.MonkeyPatch, vectors: int
 ) -> None:
     """Fails when an org admin of one org, in a deployment that holds another, reads the
-    deployment's vectors, documents or namespaces, a table's rows or a worker's outcome,
-    or when the withheld answer changes a check's status."""
+    deployment's vectors, documents or namespaces, a table's parts or rows (an
+    org-partitioned table's parts count its namespaces) or a worker's outcome, or when the
+    withheld answer changes a check's status."""
     import server.core.ch as _ch
 
     monkeypatch.setattr(_ch, "get_client", lambda: _CH(vectors))
@@ -182,12 +222,32 @@ def test_an_org_admin_of_one_org_among_several_reads_no_figure_of_the_others(
     assert out.overall == whole.overall
 
 
+@pytest.mark.parametrize(("hot", "status"), [(1_611, "warn"), (2_803, "fail")])
+def test_a_withheld_parts_check_keeps_its_status_and_repair_and_names_no_count(
+    monkeypatch: pytest.MonkeyPatch, hot: int, status: str
+) -> None:
+    """Fails when a partition near the insert limit changes the withheld check's status or
+    repair, or when its detail or data names a part count."""
+    import server.core.ch as _ch
+
+    monkeypatch.setattr(_ch, "get_client", lambda: _CH(NEAR, hot=hot))
+    parts = next(c for c in _health(_org_admin()).checks if c.name == "clickhouse_parts")
+    shown = _figures(_auth_off(monkeypatch))["clickhouse_parts"]
+    assert parts.status == shown["status"] == status
+    assert parts.repair == shown["repair"] != ""
+    assert str(hot) in shown["detail"]
+    assert parts.data == {"failed_merges": [], "part_log": "read", "figures": "withheld"}
+    assert "loom.memory_embeddings" in parts.detail and "withheld" in parts.detail
+    for figure in (hot, CHUNK_PARTS, TABLE_ROWS):
+        assert str(figure) not in parts.detail
+
+
 @pytest.mark.parametrize("caller", ["org admin of the one org", "platform admin"])
 def test_a_caller_every_org_admits_or_a_platform_admin_reads_every_figure(
     monkeypatch: pytest.MonkeyPatch, caller: str
 ) -> None:
-    """Fails when the figures are cut for an org admin in a deployment of its org alone,
-    or for a platform admin that an org refuses."""
+    """Fails when the figures are cut for an org admin that reads the whole of the one org
+    of the deployment, or for a platform admin that an org refuses."""
     if caller == "platform admin":
         _orgs(monkeypatch, ACME, GLOBEX, refused=(GLOBEX,))
         auth = _platform_admin()
@@ -195,6 +255,21 @@ def test_a_caller_every_org_admits_or_a_platform_admin_reads_every_figure(
         _orgs(monkeypatch, ACME)
         auth = _org_admin()
     assert _figures(_health(auth)) == _figures(_auth_off(monkeypatch))
+
+
+@pytest.mark.parametrize("read", ["not_permitted", "unread"])
+@pytest.mark.parametrize("namespace", [None, "team"])
+def test_a_caller_that_reads_part_of_the_one_org_reads_no_figure(
+    monkeypatch: pytest.MonkeyPatch, read: str, namespace: str | None
+) -> None:
+    """Fails when an org admin of the one org that a restricted namespace is hidden from, or
+    whose reach could not be read, reads the org's totals, from which it could subtract the
+    namespaces it reads; with a namespace named, the org's reach is read all the same."""
+    _orgs(monkeypatch, ACME)
+    asked = _reach(monkeypatch, read)
+    monkeypatch.setattr(authz, "check_authorized", AsyncMock())
+    _assert_withheld(_health(_org_admin(), namespace), NEAR)
+    assert asked == [ACME]
 
 
 def test_with_auth_off_the_answer_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -208,12 +283,27 @@ def test_with_auth_off_the_answer_is_unchanged(monkeypatch: pytest.MonkeyPatch) 
     j = cc.judge("10m", cc.Observed(NEAR, DOCUMENTS, NAMESPACES))
     cap = out["capacity_class"]
     assert (cap["detail"], cap["data"]) == (cc.detail(j), cc.summary(j))
-    assert out["clickhouse_parts"]["data"]["top_tables"] == [
-        {"table": "memory_embeddings", "parts": 12, "rows": TABLE_ROWS}
-    ]
+    parts = out["clickhouse_parts"]
+    assert parts["data"]["top_tables"] == _CH(NEAR).parts()
+    # An org-partitioned table past the insert limit in all, with no partition near it.
+    assert parts["status"] == "ok"
+    assert parts["detail"] == "max active parts in one partition of a loom table = 12"
     assert out["workers"]["data"] == {"failed_workers": ["knowledge_gaps"]}
     embedded = out["worker_status"]["embedding_worker"]["last_outcome"]
     assert embedded == {"embedded": EMBEDDED, "idle": False}
+
+
+def test_with_auth_off_a_token_reads_every_figure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when auth off judges the token a request sends: an org admin of one org among
+    several reads what a request without a token reads, and no directory is read."""
+
+    async def unread(**_: Any) -> list[str]:
+        raise AssertionError("the directory is not read with auth off")
+
+    monkeypatch.setattr(admin_routes.admin_repo, "directory_orgs", unread)
+    with_token = _figures(_auth_off(monkeypatch, _org_admin()))
+    assert with_token == _figures(_auth_off(monkeypatch))
+    assert "figures" not in with_token["capacity_class"]["data"]
 
 
 @pytest.mark.parametrize("unread", ["the directory", "one decision"])

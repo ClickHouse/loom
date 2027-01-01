@@ -518,7 +518,10 @@ Loom counts. Loom's sessions do not read the server's own `timezone`.
 (each source's pending and parked deliveries, `task_outbox`'s task events among them,
 counted up to `LOOM_PG_BACKLOG_COUNT_CAP`, `capped` past it, the oldest one's age and the
 reading's, [pipeline SLOs](monitoring.md#pipeline-slos)), statements left out of the
-default answer. `pg_ok` is false when a query on the request pool got no
+default answer. The counts cover every org's deliveries, so they go to a platform admin's
+token and, with auth off, to every caller; any other caller gets `standby`, each source's
+`oldest_age_s` and `reading_age_s`, and `figures` `withheld`, and no parked count is read
+for it. `pg_ok` is false when a query on the request pool got no
 answer within two seconds, every pooled connection busy included. `/v1/health/ready` does
 not wait for Postgres: a replica that cannot reach it still serves the planes that do not
 use it. It answers 503 `POSTGRES_UNAVAILABLE` for memory ops, for every knowledge op that

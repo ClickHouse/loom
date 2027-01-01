@@ -4291,7 +4291,8 @@ version.
 - The second statement does not see a write that made no request event. Run the third
   over the whole time before `fixed_since` to include the server's own proposing steps.
 - Under the Postgres memory authority the statements read ClickHouse's copy of the
-  committed rows. Run them when `/v1/health?include=postgres` reports no parked delivery:
+  committed rows. Run them when `/v1/health?include=postgres`, read with a platform
+  admin's token, reports no parked delivery:
   a parked revision is missing from the copy ([Postgres](./postgres.md)).
 
 ### What to do with each row

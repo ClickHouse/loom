@@ -380,11 +380,17 @@ def _ratelimit_block() -> dict[str, Any]:
         return {"error": _shown_error(e, "the rate limiter's status")}
 
 
+def _figures_shown(platform_admin: bool) -> bool:
+    """Whether the answer carries figures that count every org's rows (a worker's outcome,
+    the Postgres delivery backlog): to a platform admin, and to anyone with auth off.
+    `/v1/health` serves no other token more than an anonymous caller."""
+    return platform_admin or not settings.auth_actually_required()
+
+
 def _workers_blocks(*, platform_admin: bool) -> dict[str, object]:
     """This process's supervisor rows and its workers lease. A pass runs for every org: its
     text and an outcome's strings can name another org, so no caller reads them, and an
-    outcome's numbers count every org's rows, so only a platform admin reads them while
-    auth is on (`/v1/health` serves no other token more than an anonymous caller)."""
+    outcome's numbers count every org's rows (`_figures_shown`)."""
     from server.workers import leader as _leader
 
     out: dict[str, object] = {}
@@ -393,7 +399,7 @@ def _workers_blocks(*, platform_admin: bool) -> dict[str, object]:
         from server.workers.status import figureless_worker_row, shown_worker_row
 
         rows = [shown_worker_row(r) for r in _workers_child.current_runner().status()]
-        if platform_admin or not settings.auth_actually_required():
+        if _figures_shown(platform_admin):
             out["workers"] = rows
         else:
             out["workers"] = [figureless_worker_row(r) for r in rows]
@@ -610,7 +616,7 @@ async def health(
         out["pg_ok"] = await _pg_ok()
         # The detail is opt-in: the default answer stays one ping for a monitor that polls it.
         if out["pg_ok"] and "postgres" in requested:
-            out["postgres"] = await _postgres_block()
+            out["postgres"] = await _postgres_block(figures=_figures_shown(platform_admin))
     out["deployment_config"] = _deployment_config_block(platform_admin)
     if ch_error:
         out["ch_error"] = ch_error
@@ -701,15 +707,32 @@ async def _pg_ok() -> bool:
     return bool(await _bounded(pg.answers(), False))
 
 
-async def _postgres_block() -> dict[str, object]:
+async def _postgres_block(*, figures: bool) -> dict[str, object]:
     """How commits are acknowledged (`pg_profile.standby_now`); the deliveries, audit
     rows, knowledge document deliveries and security mirror deliveries ClickHouse kept
     refusing past the attempt cap; and each source's backlog (`_backlog`); each None
-    when unread."""
+    when unread. The counts cover every org's rows, so with `figures` false
+    (`_figures_shown`) the block carries the acknowledgement and each source's ages alone,
+    with `figures: "withheld"`, and reads no parked count."""
     from server.core import pg_mirrors, pg_profile
     from server.knowledge.store import pg_documents
     from server.memory.store import pg_memory
 
+    if not figures:
+        standby, backlog = await asyncio.gather(
+            _bounded(pg_profile.standby_now(), None), _bounded(_backlog(), None)
+        )
+        ages = ("oldest_age_s", "reading_age_s")
+        return {
+            "standby": standby,
+            "backlog": None
+            if backlog is None
+            else {
+                source: {k: v for k, v in reading.items() if k in ages}
+                for source, reading in backlog.items()
+            },
+            "figures": "withheld",
+        }
     standby, deliveries, audits, documents, mirrors, backlog = await asyncio.gather(
         _bounded(pg_profile.standby_now(), None),
         _bounded(pg_memory.parked_count(), None),

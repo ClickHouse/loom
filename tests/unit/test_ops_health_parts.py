@@ -4,8 +4,9 @@ When every merge on a table fails (for example on a skip index the server
 cannot build), parts pile to the insert limit and every INSERT is refused,
 while a part count alone only says "warn". The check reads system.part_log
 for failed merges and fails
-on them, or on a table within 10 % of parts_to_throw_insert, naming the
-repair (exclude_materialize_skip_indexes_on_merge).
+on them, or on a partition within 10 % of parts_to_throw_insert, which ClickHouse
+applies to each partition, naming the repair
+(exclude_materialize_skip_indexes_on_merge).
 """
 
 from __future__ import annotations
@@ -71,7 +72,15 @@ def test_failed_merges_fail_the_check_and_name_the_error_code_and_the_repair(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = _CH(
-        parts=[{"table": "memory_embeddings", "parts": 3001, "rows": 2_750_023}], failed=[_FAILURE]
+        parts=[
+            {
+                "table": "memory_embeddings",
+                "partition_parts": 3001,
+                "parts": 3001,
+                "rows": 2_750_023,
+            }
+        ],
+        failed=[_FAILURE],
     )
     c = _parts_check(monkeypatch, ch)
     assert c.status == "fail"
@@ -94,7 +103,12 @@ def test_a_table_near_the_insert_limit_fails_even_when_merges_are_clean(
 ) -> None:
     c = _parts_check(
         monkeypatch,
-        _CH(parts=[{"table": "memory_embeddings", "parts": 2700, "rows": 1}], failed=[]),
+        _CH(
+            parts=[
+                {"table": "memory_embeddings", "partition_parts": 2700, "parts": 2700, "rows": 1}
+            ],
+            failed=[],
+        ),
     )
     assert c.status == "fail"
     assert "2700 active parts" in c.detail and "3000" in c.detail
@@ -105,22 +119,50 @@ def test_half_way_to_the_limit_without_failures_is_a_warning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     c = _parts_check(
-        monkeypatch, _CH(parts=[{"table": "otel_traces", "parts": 1600, "rows": 1}], failed=[])
+        monkeypatch,
+        _CH(
+            parts=[{"table": "otel_traces", "partition_parts": 1600, "parts": 1600, "rows": 1}],
+            failed=[],
+        ),
     )
     assert c.status == "warn"
-    assert "max active parts per loom table = 1600" in c.detail
+    assert "max active parts in one partition of a loom table = 1600" in c.detail
     assert "batching" in c.repair and "part_log" in c.repair
     assert ops_mod.PARTS_WARN_AT == 1500
     # Below half-way is ordinary.
     c = _parts_check(
-        monkeypatch, _CH(parts=[{"table": "otel_traces", "parts": 1200, "rows": 1}], failed=[])
+        monkeypatch,
+        _CH(
+            parts=[{"table": "otel_traces", "partition_parts": 1200, "parts": 1200, "rows": 1}],
+            failed=[],
+        ),
     )
     assert c.status == "ok"
 
 
+def test_the_insert_limit_is_judged_per_partition(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a table partitioned by namespace, with a part in each of thousands of
+    partitions and none near the limit, reads as inserts refused: ClickHouse applies
+    parts_to_throw_insert to each partition, so the check compares the fullest one."""
+    many = {"table": "chunk_vectors", "partition_parts": 2, "parts": 2_900, "rows": 1}
+    ch = _CH(parts=[many], failed=[])
+    c = _parts_check(monkeypatch, ch)
+    assert c.status == "ok" and c.repair == ""
+    assert c.detail == "max active parts in one partition of a loom table = 2"
+    sql = next(q for q in ch.sqls if "FROM system.parts" in q and "part_log" not in q)
+    assert "GROUP BY table, partition_id" in sql and "max(n) AS partition_parts" in sql
+    full = {"table": "chunk_vectors", "partition_parts": 2_750, "parts": 2_900, "rows": 1}
+    c = _parts_check(monkeypatch, _CH(parts=[full], failed=[]))
+    assert c.status == "fail"
+    assert c.detail == (
+        "loom.chunk_vectors has 2750 active parts in one partition (inserts refused at 3000)"
+    )
+
+
 def test_a_quiet_store_is_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     c = _parts_check(
-        monkeypatch, _CH(parts=[{"table": "memory", "parts": 25, "rows": 1}], failed=[])
+        monkeypatch,
+        _CH(parts=[{"table": "memory", "partition_parts": 25, "parts": 25, "rows": 1}], failed=[]),
     )
     assert c.status == "ok" and c.repair == "" and c.data["failed_merges"] == []
 
@@ -131,13 +173,21 @@ def test_a_fresh_server_without_part_log_is_not_a_failure(monkeypatch: pytest.Mo
         "Code: 60. DB::Exception: Unknown table expression identifier 'system.part_log'"
     )
     c = _parts_check(
-        monkeypatch, _CH(parts=[{"table": "memory", "parts": 25, "rows": 1}], failed=absent)
+        monkeypatch,
+        _CH(
+            parts=[{"table": "memory", "partition_parts": 25, "parts": 25, "rows": 1}],
+            failed=absent,
+        ),
     )
     assert c.status == "ok" and c.data["failed_merges"] == []
     assert c.data["part_log"] == "absent: RuntimeError"  # the driver's text is logged
     # …and the parts thresholds still apply without it.
     c = _parts_check(
-        monkeypatch, _CH(parts=[{"table": "memory", "parts": 2800, "rows": 1}], failed=absent)
+        monkeypatch,
+        _CH(
+            parts=[{"table": "memory", "partition_parts": 2800, "parts": 2800, "rows": 1}],
+            failed=absent,
+        ),
     )
     assert c.status == "fail" and "2800 active parts" in c.detail
 
