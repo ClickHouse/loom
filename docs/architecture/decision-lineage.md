@@ -774,12 +774,17 @@ The derived rows are read and purged as follows.
   tombstone leaves the key's procedure runs to the purge. `decision_purge.purge_derived`
   then removes them ([the decision purge](#the-decision-purge)), one call for the rows
   under each name. Every other row found at the keys, under either name, is kept: one not
-  derived, one past the pass's budget, one that did not leave reads. A write records a
-  row's procedure runs, learning candidates, suggestions and corrections under the
-  namespace's name whichever name holds the row: the learning candidates, the runs of a
-  key taken whole and the suggestions go first, once for the rows of both names
-  (`decision_purge.purge_key_derived`), and each call takes the row's other runs and its
-  corrections there; a row kept under either name keeps what it shares. The copies of a
+  derived, one past the pass's budget, one that did not leave reads. An identity whose
+  head under a name is the tombstone a move left (the history a labelled write left under
+  the namespace's name when it stored the row in the shadow) serves nothing there and is
+  not kept, and it is not purged either unless it was written since the decision's head.
+  A write records a row's procedure runs, learning candidates, suggestions and
+  corrections, and an ask its cached answers and precedents, under the namespace's name
+  whichever name holds the row: the cached answers and precedents citing the keys, the
+  learning candidates, the runs of a key taken whole and the suggestions go first, once
+  for the rows of both names (`decision_purge.purge_key_derived`), and each call takes
+  the row's other runs and its corrections there; a row kept under either name keeps what
+  it shares. The copies of a
   row, its transcript chunk links among them (a labelled capture stores its chunks and
   their links in the shadow), go under the name that holds it, beside the rows kept
   there. A purged procedure's runs go by its agent and session, unless a kept row at the
@@ -812,11 +817,11 @@ The derived rows are read and purged as follows.
   several and the last writer taken may give only its first keys; the rest wait with
   their decisions. The suggestions and the key tables go once a pass, before the calls,
   each statement binding as many keys as one form field holds. The mutations of the rows
-  of every writer go once per call, after its groups and their residue checks, so however many writers derived rows from a decision, the pass
-  after the one that deleted them finds none once the history's mutation is done, and
-  one whose ids hold entity rows a pass later, since its history waits for their
-  mutation: the decision is purged on that pass. A table running another mutation
-  defers it a pass more.
+  of every writer go once per call, after its groups and their residue checks, so however
+  many writers derived rows from a decision, the pass after the one that deleted them
+  finds none once the history's mutation is done, and one whose ids hold entity rows a
+  pass later, since its history waits for their mutation: the decision is purged on that
+  pass. A table running another mutation defers it a pass more.
   The pass's stop is checked before each row leaves reads, before those
   statements and between groups. A row whose tombstone or demote is contended waits
   quietly for the next pass, and one whose step or group fails is logged and noted
@@ -1406,21 +1411,24 @@ reaches:
 - the key alone, for a promoted row (identity `_shared`, `-`, `-`): `loom.shared` and its
   history, and under Postgres the authority's shared head by its own id;
 - the key alone where no writer is named: the key links and graph rows for the keys no
-  other identity holds live, and the cached answers and precedents citing a key. Once a
-  pass, before the calls, for the rows of both names (`decision_purge.purge_key_derived`):
-  the learning candidates of a key taken whole (no row the pass keeps is there, under
-  either name), with every procedure run there, as a procedure's own delete takes its
-  key's ledger; and every version of a suggestion of a purged row whose identity no kept
-  row has, or naming a key taken whole at either end or as the target, with that
-  suggestion's rejections, by fingerprint.
+  other identity holds live, and the cached answers and precedents citing a key (for a
+  derived row, in the step below). Once a pass, before the calls, for the rows of both
+  names (`decision_purge.purge_key_derived`): the cached answers and precedents citing a
+  key of a purged row, under the namespace's name, where an ask stores them; the learning
+  candidates of a key taken whole (no row the pass keeps is there, under either name),
+  with every procedure run there, as a procedure's own delete takes its key's ledger; and
+  every version of a suggestion of a purged row whose identity no kept row has, or naming
+  a key taken whole at either end or as the target, with that suggestion's rejections, by
+  fingerprint.
 
 A call under the derived shadow's name binds that name for the rows and their copies,
 beside the rows kept there: a long value's chunks, the document statistics, the
 reinforcement and folded rows, and a labelled capture's transcript chunk links are stored
 under the name that holds the row, and a labelled row projects no entity rows. It binds
 the namespace's name for the procedure runs and corrections, and the key step binds it for
-the learning candidates and suggestions: a write records those there whichever name
-holds its row, so a row kept under either name keeps what it shares.
+the cached answers and precedents, the learning candidates and the suggestions: a write or
+an ask records those there whichever name holds its row, so a row kept under either name
+keeps what it shares.
 
 Its groups send no mutation. Once they ran, the call sends the mutations of the rows they
 left in one fence over them, one statement a table for the rows of every writer: a table

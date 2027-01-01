@@ -36261,10 +36261,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       a later confirmation on N judges by the namespace's key, and which a preview on N
       lists and counts once with a record of the same decision under the namespace's key.
       The terms cascade reads the rows derived from a decision under both names, takes the
-      learning candidates, key runs and suggestions once for both names under the
-      namespace's name, and purges each name's rows in a call of their own, with their
-      copies under that name and their other runs and corrections under the namespace's
-      name, keeping what a row kept under either name shares. N-1 reads the namespace's
+      cached answers and precedents citing them, the learning candidates, key runs and
+      suggestions once for both names under the namespace's name, and purges each name's
+      rows in a call of their own, with their copies under that name and their other runs
+      and corrections under the namespace's name, keeping what a row kept under either name
+      shares; an identity whose head under a name is a move's tombstone keeps nothing
+      there. N-1 reads the namespace's
       name alone: its people clear leaves the person's tags on a row in the shadow, its
       census passes with them, its judge never finds a decision stored in the shadow, its
       scrub leaves a kept decision's versions there, and its terms cascade leaves a
@@ -36300,10 +36302,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_name`) and
       `tests/unit/test_decision_purge.py`
       (`test_the_key_tables_go_once_for_both_names_under_the_namespaces_name`,
-      `test_a_labelled_captures_chunk_links_go_with_its_row_in_the_shadow`) check N's
-      side; the world of `tests/unit/speaker_world.py` fails a judgement or text read of
-      the saga or the outside path without `apart`. The mixed-version gate does not check
-      this rule.
+      `test_a_labelled_captures_chunk_links_go_with_its_row_in_the_shadow`,
+      `test_a_cached_answer_citing_a_row_stored_only_in_the_shadow_goes_under_the_name`)
+      check N's side; the world of `tests/unit/speaker_world.py` answers the texts and
+      versions of a decision stored in the shadow only to a read with `apart`, as the
+      erasure reads. The mixed-version gate does not check this rule.
 
 1365. **A source read answers its governance counts only to a caller whose labels hide no
       document of the namespace, and in an org that may hold a labelled row a change waits

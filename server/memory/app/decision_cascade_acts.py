@@ -1219,9 +1219,12 @@ async def purge_derived_of(
     promoted row included), under the namespace's name or its derived shadow's, where a
     labelled write stores it while its edge stays under the namespace's name: it is taken
     out of every read, then purged under the name that holds it, and the other rows at its
-    key under either name stay with what serves them. It is audited on the pass whose purge
-    deleted its head; a later pass that finds it again by its history while that history's
-    mutation runs purges it again, unaudited. One hop: an edge into a derived row is not
+    key under either name stay with what serves them, but for an identity whose head under
+    a name is a move's tombstone (`Held.moved`), which serves nothing there and keeps
+    nothing it shares: the history a move left under the namespace's name when the derived
+    row went into the shadow. It is audited on the pass whose purge deleted its head; a
+    later pass that finds it again by its history while that history's mutation runs
+    purges it again, unaudited. One hop: an edge into a derived row is not
     followed, nor a `depends_on` edge or a run reflection's. The extractor's row at a key of
     `purging` is its own decision's, and one whose own edges carry a provider's terms mark
     is left to its own cascade, which purges what was derived from it first: the decisions
@@ -1263,8 +1266,9 @@ async def purge_derived_of(
     # One purge a name: a labelled write stores a derived row in the derived shadow. What a
     # write records under the namespace's name beside a row of either name goes first, once;
     # each purge keeps what a row staying under either name shares, and audits the heads it
-    # deleted, so a later call that fails loses none of them.
-    kept = set(found) - set(ready)
+    # deleted, so a later call that fails loses none of them. A move's tombstone stays with
+    # the history before it and keeps nothing: the memory lives on under the other name.
+    kept = {i for i in set(found) - set(ready) if not found[i].moved}
     if ready:
         await decision_purge.purge_key_derived(batch.org, batch.namespace, ready, kept=kept)
     for name in key_names(batch.namespace):

@@ -959,17 +959,16 @@ records under the namespace's name and leaves a move's tombstone there
 (`speaker_saga._judged_decisions`, which the hold release and the judge of a mining after
 the erasure share) reads such a decision's row under the shadow's name where the
 namespace's row is a move's tombstone or gone (`speaker_decisions.find_decisions` with
-`apart`, through `decision_purge.heads_under_other_name`, the read the cascade judges by), so it
-finds, records and purges it, the purge taking its rows under both names. Its row where
-it is stored (`speaker_decisions.stored_rows`) serves it and gives its name and label set
-there, and its texts are read from its records and edges under the namespace's name. Its
-memory versions are read under both names, where the judgement reads them and where the
-scrub of a kept decision names, redacts and counts them (`decision_purge.version_ids`,
-`decision_purge.scrub_left`). One the step leaves outside its reach is recorded with its
-key naming the shadow and its row's label set ([copies left
-outside](#copies-left-outside)). The preview reads the
-namespace's rows alone and lists no such decision, as a read of the namespace serves
-none.
+`apart`, through `decision_purge.heads_under_other_name`, the read the cascade judges by),
+so it finds, records and purges it, the purge taking its rows under both names. Its row
+where it is stored (`speaker_decisions.stored_rows`) serves it and gives its name and
+label set there, and its texts are read from its records and edges under the namespace's
+name. Its memory versions are read under both names, where the judgement reads them and
+where the scrub of a kept decision names, redacts and counts them
+(`decision_purge.version_ids`, `decision_purge.scrub_left`). One the step leaves outside
+its reach is recorded with its key naming the shadow and its row's label set ([copies left
+outside](#copies-left-outside)). The preview reads the namespace's rows alone and lists no
+such decision, as a read of the namespace serves none.
 The person's keys are the entity person keys of the scope's emails, which the saga draws
 from the stored email hashes once the entity key is loaded, and those of the records the
 person's upstream ids name in the identity stream of each searched source of their kind,
@@ -1432,22 +1431,21 @@ was left is judged on the words it held then. A decision a labelled write stored
 namespace's derived shadow is recorded under the namespace with its key naming the shadow
 and its row's label set, as a shadow row is: a preview lists it only where its caller
 reads every namespace of that label set, and counts it in `outside_rows_more` otherwise,
-as it counts a shadow row. A decision recorded under the namespace's key before a
-labelled write moved it, and under the shadow's after, is listed and counted once, listed
-only under the shadow's label sets, and a later confirmation judges it once by the
-namespace's key. The table
-holds keys, bases, label set ids
-and hashes, never text, and keeps no TTL: an unjudged row stays findable by the person's
-hashes it keeps until a later confirmation judges it. A stored scope names the person by
-at least one identifier, so every row keeps a hash that a later preview by the same
-identifiers looks it up by, an upstream id where one of its blocks matches it. The erasure
-id is part of the key, so two erasures of different people that leave the same row each
-keep their own hashes. The table has no agent, user or session column, the one departure
-from the identity tuple here: no principal acts on a row, as on a suppression entry, and
-its namespace is the row's own. A decision's or memory's key holds its agent, user and
-session, so a user erasure deletes the rows whose key names the user, as it deletes the
-user's memories (`speaker_outside_rows.delete`); a session erasure keeps the memories
-written in the session, and these rows with them. Each row is recorded in the saga's items
+as it counts a shadow row. A decision recorded under the namespace's key before a labelled
+write moved it, and under the shadow's after, is listed and counted once, listed only
+under the shadow's label sets, and a later confirmation judges it once by the namespace's
+key. The table holds keys, bases, label set ids and hashes, never text, and keeps no TTL:
+an unjudged row stays findable by the person's hashes it keeps until a later confirmation
+judges it. A stored scope names the person by at least one identifier, so every row keeps
+a hash that a later preview by the same identifiers looks it up by, an upstream id where
+one of its blocks matches it. The erasure id is part of the key, so two erasures of
+different people that leave the same row each keep their own hashes. The table has no
+agent, user or session column, the one departure from the identity tuple here: no
+principal acts on a row, as on a suppression entry, and its namespace is the row's own. A
+decision's or memory's key holds its agent, user and session, so a user erasure deletes
+the rows whose key names the user, as it deletes the user's memories
+(`speaker_outside_rows.delete`); a session erasure keeps the memories written in the
+session, and these rows with them. Each row is recorded in the saga's items
 (`outside_left`), which both stores keep, before the table. A resume that records a row
 again and the replay after a restore of ClickHouse write it at the version its item holds,
 the one first written, below any later confirmation's mark.

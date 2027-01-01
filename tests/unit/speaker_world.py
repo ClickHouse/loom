@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import sys
 import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
@@ -76,27 +75,6 @@ ANA = Participant("Ana Ruiz", EMAIL, "")
 BEN = Participant("Ben Ode", "ben@acme.com", "")
 SHIP = "We ship the export on Friday after the review is done"
 DEMO = "Then the demo moves to Monday morning for everyone"
-# The modules whose judgement of a decision is an erasure's: it reads the decision where a
-# labelled write stored it, and its versions under both names (`apart=True`). Any other
-# caller, the preview among them, reads what its caller is served.
-_ERASURE_READERS = frozenset(
-    {"server.erasure.app.speaker_saga", "server.erasure.app.speaker_outside"}
-)
-
-
-def _reads_apart(fn: str, kw: Mapping[str, Any]) -> None:
-    """Fail a read of `fn` whose `apart` is not its caller's: True from the saga and the
-    outside path, never from another caller. The caller is the nearest frame above the
-    fake outside the tests, whose wrappers pass a call through."""
-    frame = sys._getframe(2)
-    while frame.f_back is not None and str(frame.f_globals.get("__name__", "")).startswith(
-        "tests."
-    ):
-        frame = frame.f_back
-    caller = str(frame.f_globals.get("__name__", ""))
-    apart = kw.get("apart", False)
-    if (caller in _ERASURE_READERS) != (apart is True):
-        raise AssertionError(f"{caller}.{frame.f_code.co_name} calls {fn} with apart={apart!r}")
 
 
 def meeting(
@@ -435,8 +413,8 @@ class World:
     # key -> the texts of a served decision, as `texts_of` answers them
     decision_texts: dict[MemoryKey, list[str]] = field(default_factory=dict)
     # key -> (the namespace its served row is stored in, that row's label set) of a
-    # decision a labelled write stored in the derived shadow; any other is stored under
-    # its own namespace with none
+    # decision a labelled write stored in the derived shadow, whose texts and versions only
+    # a read with `apart` reaches; any other is stored under its own namespace with none
     decision_stored: dict[MemoryKey, tuple[str, int]] = field(default_factory=dict)
     # key -> its judgement over its versions; otherwise judged over `decision_versions`,
     # else as its pages found it, else as a decision with no record version
@@ -956,12 +934,17 @@ class World:
             ]
             return out
 
+        def reached(k: MemoryKey, kw: Mapping[str, Any]) -> bool:
+            """Whether a read reaches the decision's rows: one a labelled write stored in
+            the derived shadow only with `apart`, as the erasure reads, not as the
+            namespace's reader is served."""
+            return kw.get("apart") is True or w.decision_stored.get(k, (k[0], 0))[0] == k[0]
+
         async def judge_keys(
             org: str, keys: Any, quoted_of: Any, **kw: Any
         ) -> dict[MemoryKey, Judged]:
-            _reads_apart("judge_keys", kw)
             w.calls.append("judge_keys")
-            read = {k: w.decision_versions.get(k, []) for k in keys}
+            read = {k: w.decision_versions.get(k, []) if reached(k, kw) else [] for k in keys}
             quoted = set(await quoted_of(read))
             found = [f for fs in w.quoting.values() for f in fs]
             found += [f for mined in w.mined.values() for f, _r, _t in mined]
@@ -1124,8 +1107,7 @@ class World:
         async def texts_of(
             org: str, keys: Sequence[MemoryKey], **kw: Any
         ) -> dict[MemoryKey, list[str]]:
-            _reads_apart("texts_of", kw)
-            return texts(keys)
+            return texts([k for k in keys if reached(k, kw)])
 
         async def every_text_of(
             org: str, rows: Mapping[MemoryKey, Any]

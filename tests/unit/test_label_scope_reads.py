@@ -1586,7 +1586,8 @@ PLAIN_SCOPE: dict[str, str] = {
         "with `every_name` alone: a person erasure judges and scrubs every version of a "
         "decision it reaches under both names of the namespace, since a labelled write "
         "stores versions in the derived shadow and one left unread keeps the person's text; "
-        "it returns version numbers alone"
+        "it returns each version's writer, key, number, content hash and actor, never its "
+        "text, to the erasure alone"
     ),
     "server.memory.domain.search_sql:label_of": (
         "only with no loader installed or bound (unit tests, the CLI), where "

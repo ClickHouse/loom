@@ -44,6 +44,7 @@ from server.memory.domain.decision_people import key_tags
 from server.memory.domain.decision_rederive import PENDING as REDERIVE_PENDING
 from server.memory.domain.decision_schema import REF_FIELDS, SCRUBBED_FIELDS
 from server.memory.domain.delete_marks import CASCADE_PRIVACY_TRACE
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT, MemoryKey
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
@@ -74,12 +75,16 @@ def writer_key_of(ident: IdentityKey) -> KeyInNamespace:
 
 
 class Held(NamedTuple):
-    """One writer's rows at a key as the derived purge finds them: the time of its last
-    write that is no other hand's delete (UTC; `UNIX_EPOCH` when none is), and its newest
-    version's `memory_id` ('' for the promoted row, whose own id is no memory row's)."""
+    """One writer's rows at a key under one name as the derived purge finds them: the time
+    of its last write that is no other hand's delete (UTC; `UNIX_EPOCH` when none is), its
+    newest version's `memory_id` ('' for the promoted row, whose own id is no memory
+    row's), and `moved`: that newest version is the tombstone a move left
+    (`labels.SUPERSEDED_TRACE`), so the memory lives on under the key's other name and
+    the rows here serve nothing."""
 
     written_at: datetime
     memory_id: str
+    moved: bool = False
 
 
 # Every table that holds an extractor decision's text, a copy of it, or what opens it,
@@ -367,6 +372,14 @@ _LINKS: Final = (
     "loom.memory_categories",
     "loom.derived_facts",
 )
+# The caches that cite a key, stored under the namespace that asked, never a shadow.
+_CACHES: Final = (
+    ("loom.code_answers", _NS + " AND hasAny(memory_keys, {keys:Array(String)})"),
+    (
+        "loom.memory_ask_precedents",
+        _NS + " AND hasAny(arrayConcat(window_keys, cited_keys), {keys:Array(String)})",
+    ),
+)
 # The deletes after the graph: the extractor's entity vectors, by-id refs, the caches
 # that cite a purged key, the keys' proposals, and their pending re-derivation rows,
 # which would mark a later decision under the key as being stated again and name memory
@@ -378,11 +391,7 @@ _AFTER_GRAPH: Final = (
     ("loom.memory_change_requests", _IDS),
     ("loom.memory_instruction_refs", _IDS),
     ("loom.memory_belief_sources", _IDS),
-    ("loom.code_answers", _NS + " AND hasAny(memory_keys, {keys:Array(String)})"),
-    (
-        "loom.memory_ask_precedents",
-        _NS + " AND hasAny(arrayConcat(window_keys, cited_keys), {keys:Array(String)})",
-    ),
+    *_CACHES,
     ("loom.decision_proposals", _MINE),
     ("loom.decision_rederivations", _MINE + f" AND state = '{REDERIVE_PENDING}'"),
 )
@@ -483,13 +492,14 @@ _SUGGESTION_TABLES: Final = ("loom.memory_suggestions", "loom.memory_suggestion_
 _IDENTITIES_AT: Final = (
     "SELECT namespace, agent, user_id, session_id, memory_key,"
     " maxIf(updated_at, tombstoned_at IS NULL OR startsWith(source_trace, {cascaded:String}))"
-    " AS written_at, argMax(toString(memory_id), version) AS memory_id FROM ("
-    "SELECT namespace, agent, user_id, session_id, memory_key, updated_at, tombstoned_at,"
+    " AS written_at, argMax(toString(memory_id), version) AS memory_id,"
+    " argMax(tombstoned_at IS NOT NULL AND source_trace = {moved:String}, version) AS moved"
+    " FROM (SELECT namespace, agent, user_id, session_id, memory_key, updated_at, tombstoned_at,"
     f" source_trace, memory_id, version FROM loom.memory WHERE {_NAMES}{_KEYS} UNION ALL"
     " SELECT namespace, agent, user_id, session_id, memory_key, updated_at, tombstoned_at,"
     f" source_trace, memory_id, version FROM loom.memory_versions WHERE {_NAMES}{_KEYS})"
     " GROUP BY namespace, agent, user_id, session_id, memory_key"
-    " UNION ALL SELECT namespace, {shared:String}, '-', '-', memory_key, max(promoted_at), ''"
+    " UNION ALL SELECT namespace, {shared:String}, '-', '-', memory_key, max(promoted_at), '', 0"
     f" FROM (SELECT namespace, memory_key, promoted_at FROM loom.shared WHERE {_NS}{_KEYS}"
     " UNION ALL SELECT namespace, memory_key, promoted_at FROM loom.shared_versions"
     f" WHERE {_NS}{_KEYS}) GROUP BY namespace, memory_key"
@@ -650,13 +660,14 @@ async def identities_at(
     included, and the shared identity at each key `loom.shared` or its history holds under
     the namespace's name (`_IDENTITIES_AT`): one keyed statement a slice of the keys at a
     time. A row a labelled write stored in the derived shadow is answered under the
-    shadow's name."""
+    shadow's name, and whether its newest version there is a move's tombstone."""
     params = {
         "org": org,
         "ns": target_of(namespace),
         "names": key_names(namespace),
         "shared": SHARED_AGENT,
         "cascaded": CASCADE_PRIVACY_TRACE,
+        "moved": SUPERSEDED_TRACE,
         "keys": sorted(set(keys)),
     }
     with sequential_reads(), decision_reads():
@@ -671,7 +682,7 @@ async def identities_at(
             str(r["session_id"]),
             str(r["memory_key"]),
         )
-        out[ident] = Held(as_aware_utc(r["written_at"]), str(r["memory_id"]))
+        out[ident] = Held(as_aware_utc(r["written_at"]), str(r["memory_id"]), bool(r["moved"]))
     return out
 
 
@@ -969,11 +980,13 @@ async def delete_after_graph(
     *,
     identity: Identity = EXTRACTOR,
     kept: Collection[KeyInNamespace] = (),
+    caches: bool = True,
     ch: _CHClient | None = None,
 ) -> int:
     """The identity's entity vectors, the by-id refs, the cached answers and precedents
-    citing a key, the keys' proposals and their pending re-derivation rows. Answers the
-    statements sent."""
+    citing a key (not with `caches` False: the derived purge's key step takes those,
+    `delete_key_derived`), the keys' proposals and their pending re-derivation rows.
+    Answers the statements sent."""
     client = ch or _default_client()
     params = {
         **_scope(org, namespace, keys, identity),
@@ -982,7 +995,7 @@ async def delete_after_graph(
     }
     sent = 0
     for table, where in _AFTER_GRAPH:
-        if _reaches_none(where, params):
+        if _reaches_none(where, params) or (not caches and (table, where) in _CACHES):
             continue
         await mutate_org([org], f"DELETE FROM {table} WHERE {where}{_SYNC}", params, client=client)
         sent += 1
@@ -995,8 +1008,8 @@ async def delete_derived(
     keys: Sequence[str],
     *,
     identity: Identity,
-    kept: Collection[KeyInNamespace] = (),
-    side_kept: Collection[KeyInNamespace] | None = None,
+    kept: Collection[KeyInNamespace],
+    side_kept: Collection[KeyInNamespace],
     ch: _CHClient | None = None,
 ) -> int:
     """The tables only a derived row fills, by its identity and the keys of `namespace`,
@@ -1005,18 +1018,16 @@ async def delete_derived(
     where a row of `kept` (under `namespace`) shares what it binds, then its procedure
     runs and corrections under the namespace's name (`naming.target_of`), where a write
     records them whichever name holds the row, each leaving a key where a row of
-    `side_kept` (under either name; `kept` when None) shares what it binds. Answers the
-    statements sent."""
+    `side_kept` (under either name) shares what it binds. Answers the statements sent."""
     client = ch or _default_client()
     if identity == SHARED:
         scope = _scope(org, namespace, keys, identity)
         deletes = [(t, _NS + _KEYS, scope) for t in _SHARED_TABLES]
     else:
         here = {**_scope(org, namespace, keys, identity), **_partial_keys(keys, identity, kept)}
-        beside = kept if side_kept is None else side_kept
         target = {
             **_scope(org, target_of(namespace), keys, identity),
-            **_partial_keys(keys, identity, beside),
+            **_partial_keys(keys, identity, side_kept),
         }
         deletes = [(t, w, here) for t, w in _DERIVED_DELETES]
         deletes += [(t, w, target) for t, w in _TARGET_DELETES]
@@ -1059,18 +1070,30 @@ async def delete_key_derived(
     whole: Sequence[str],
     rows: Sequence[tuple[str, str, str, str]],
     *,
+    cited: Sequence[str],
     ch: _CHClient | None = None,
 ) -> int:
     """Once a terms pass, before its derived purge calls, under the namespace's name,
-    where a write records them whichever name holds its row: the learning candidates and
-    procedure runs at the keys of `whole`, where the pass keeps no row under either name,
-    and every version of each suggestion `suggestion_prints` finds, with its rejections,
-    by fingerprint (a version names only the row of its own write, so deleting the
-    matching versions alone would let FINAL serve an older one again). Each list is bound
-    a part that fits one form field at a time. Answers the statements sent."""
+    where a write or an ask records them whichever name holds its row: the cached answers
+    and precedents citing a key of `cited`, the keys of every row the pass purges,
+    whatever is kept there (`_CACHES`); the learning candidates and procedure runs at the
+    keys of `whole`, where the pass keeps no row under either name; and every version of
+    each suggestion `suggestion_prints` finds, with its rejections, by fingerprint (a
+    version names only the row of its own write, so deleting the matching versions alone
+    would let FINAL serve an older one again). Each list is bound a part that fits one
+    form field at a time. Answers the statements sent."""
     client = ch or _default_client()
-    keys = sorted(set(whole))
     sent = 0
+    for part in ch_params.chunks(sorted(set(cited))):
+        for table, where in _CACHES:
+            await mutate_org(
+                [org],
+                f"DELETE FROM {table} WHERE {where}{_SYNC}",
+                {"org": org, "ns": namespace, "keys": part},
+                client=client,
+            )
+            sent += 1
+    keys = sorted(set(whole))
     for part in ch_params.chunks(keys):
         for table in _KEY_TABLES:
             await mutate_org(
