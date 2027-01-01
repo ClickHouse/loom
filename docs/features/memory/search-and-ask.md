@@ -1319,26 +1319,32 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
   memory authority a search scores the writes the publication lanes have not sent, parked
   ones included, beside what ClickHouse holds, so it waits for none while its namespace has
   at most `LOOM_PG_SEARCH_OVERLAY_ROWS` of them; past that it waits for the publication of
-  those not parked. A labelled write is stored in its namespace's derived shadow, which
-  the search does not score from Postgres: it waits for the publication of the caller's
-  own labelled writes there, not another writer's, and answers 503 `PROJECTION_BEHIND`
-  when they are not published within `LOOM_PG_PROJECTION_WAIT_MS` ([waiting for
-  publication](../../architecture/labels.md#waiting-for-publication)). Once the
-  lanes publish the row of an ordinary new memory that answered
-  at its commit, a search neither scores nor waits for it until the step after its answer
-  stores its search document ([after the
-  answer](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)). On self-managed
-  replicas a sent write that no confirm has yet seen on every replica is scored from
-  Postgres too, and counts toward that cap; the search waits for its confirm only when it
-  cannot score it ([confirmed
-  publication](../../architecture/storage-authority.md#confirmed-publication)). A write
-  ClickHouse kept refusing waits, parked, until an operator retries it ([Postgres
-  operations](../../operations/postgres.md#what-the-boot-checks)). A search reads without a
-  parked write when it has a time field, when its namespace is past that cap, or when the
-  write left no vectors to score, and names `memory.search: writes_parked` in `degraded`:
-  with no time field while the write is its key's current version, with one until ClickHouse
-  holds it. The note is the namespace's, so a search narrowed to one user or agent names
-  another's parked write too.
+  those not parked. A search whose read scope is `own_user` or `own_session` counts and
+  waits for its user's or session's writes alone, while its namespace holds fewer than 1,000
+  pending writes of a kind ([search](../../architecture/storage-authority.md#search)), with
+  three exceptions: on self-managed replicas another user's direct write still makes it
+  wait for the confirm of the namespace's sent writes, a search with a time field waits for
+  every writer's writes, and in a derived shadow it waits for its writer's own labelled
+  writes, whatever their session. A labelled write is stored in its namespace's derived
+  shadow, which the search does not score from Postgres: it waits for the publication of
+  the caller's own labelled writes there, not another writer's, and answers 503
+  `PROJECTION_BEHIND` when they are not published within `LOOM_PG_PROJECTION_WAIT_MS`
+  ([waiting for publication](../../architecture/labels.md#waiting-for-publication)). Once
+  the lanes publish the row of an ordinary new memory that answered at its commit, a search
+  neither scores nor waits for it until the step after its answer stores its search document
+  ([after the answer](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)). On
+  self-managed replicas a sent write that no confirm has yet seen on every replica is scored
+  from Postgres too, and counts toward that cap; the search waits for its confirm only when
+  it cannot score it
+  ([confirmed publication](../../architecture/storage-authority.md#confirmed-publication)).
+  A write ClickHouse kept refusing waits, parked, until an operator retries it
+  ([Postgres operations](../../operations/postgres.md#what-the-boot-checks)). A search reads
+  without a parked write when it has a time field, when its namespace is past that cap, or
+  when the write left no vectors to score, and names `memory.search: writes_parked` in
+  `degraded`: with no time field while the write is its key's current version, with one
+  until ClickHouse holds it. The note is the namespace's, so a search filtered to one user
+  or agent names another's parked write too; one whose read scope is `own_user` or
+  `own_session` names only its user's or session's, unless it has a time field.
 - **A `reviewed_only` page can be short.** The pool is widened by a fixed multiplier and
   no further, so where rows a service account attested fill it, the page holds fewer
   than `top_k` rows.
