@@ -1221,7 +1221,8 @@ async def stale_of_served(
         WHERE l.inputs_hash = m.inputs_now
           AND (l.state NOT IN {{stale:Array(String)}}
                OR if(l.changed_at > toDateTime(0), l.changed_at, l.checked_at) > m.cleared_until)
-        ORDER BY l.checked_at DESC, l.memory_key, l.path, l.qualified_name
+        ORDER BY l.checked_at DESC, l.memory_key, l.path, l.qualified_name, l.code_namespace,
+            l.namespace, l.agent, l.user_id, l.session_id, l.memory_id
         LIMIT 1 BY l.memory_id
         LIMIT {{lim:UInt32}}
         """,

@@ -53,16 +53,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Collection, Mapping
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
 from server.auth import context as auth_context
 from server.core import label_scope, request_work
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.label_scope import LabelScope
 from server.core.tenant_pool import TenantPool, current_key
@@ -115,7 +117,7 @@ from server.memory.domain.provenance import CURATOR_ACTOR
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
 from server.memory.store import reminders as reminder_store
-from server.memory.store.reads import statuses_by_ids
+from server.memory.store.reads import RowKey, statuses_by_ids
 from server.memory.store.rows import KeyInNamespace, key_in_namespace
 from server.observability import degradations
 from server.observability.budget import budget_snapshot
@@ -150,6 +152,41 @@ class _Listed:
 
 
 @dataclass(frozen=True, slots=True)
+class _Reasons:
+    """What the `stale` section read, in the order it lists it: the stale code links and
+    the tagged rows, at most `depth` of each, then the cited documents and the links to
+    gone memories, which are read whole. `width` is how many facts the next read of
+    revisions covers."""
+
+    links: list[_Listed]
+    tagged: list[_Listed]
+    whole: list[_Listed]
+    depth: int
+    width: int
+
+    def ordered(self) -> tuple[list[_Listed], bool]:
+        """The reasons in the section's order as far as that order is known, and whether
+        it stops at a read that came back full: what comes after it there is read only by
+        asking that read for more."""
+        known: list[_Listed] = []
+        for read in (self.links, self.tagged):
+            known += read
+            if len(read) >= self.depth:
+                return known, True
+        return known + self.whole, False
+
+    def window(self) -> tuple[_Listed, ...]:
+        """The first of `ordered`, as far as it names `width` facts."""
+        known, _ = self.ordered()
+        facts: set[str] = set()
+        for end, found in enumerate(known):
+            facts.add(found.memory_id)
+            if len(facts) > self.width:
+                return tuple(known[:end])
+        return tuple(known)
+
+
+@dataclass(frozen=True, slots=True)
 class _Section:
     """The facts a section lists, cut to its limit, or why it lists none. `partial` is
     the code of what a listed section leaves out, and `citing_unavailable` why the
@@ -163,12 +200,14 @@ class _Section:
     citing_unavailable: str = ""
     links_unavailable: str = ""
     reports: CuratorReports | None = None
-    # A source change can have several candidate rows until we read its revision.
-    reason_count: int | None = None
+    # The `stale` section's alone: what it may list, and what it read, of which `listed`
+    # is the first part. Which reason still stands is known once its revision is read.
+    limit: int | None = None
+    reasons: _Reasons | None = None
 
     @property
     def count(self) -> int:
-        return len(self.listed) if self.reason_count is None else self.reason_count
+        return len(self.listed) if self.limit is None else self.limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,17 +325,14 @@ async def _status(input: CuratorStatusInput, *, served: _Served) -> CuratorStatu
     # for opinions and the newest correction on each reported fact's report.
     lists = (flagged, stale, pin, unpin)
     shown = {f.memory_id for s in lists if s is not None for f in s.listed}
+    cite = functools.partial(_cited_revisions, org, ns, for_update=True)
     revisions, request, links = await asyncio.gather(
-        revisions_for(
-            org,
-            ns,
-            [{"memory_id": i} for i in sorted(shown)],
-            scope=request_scope(),
-            for_update=True,
-        ),
+        cite(shown),
         newest_request(org, ns) if codes.OPINIONS in wanted else _not_asked(),
         _corrections(org, ns, flagged),
     )
+    if stale is not None:
+        stale, revisions = await _filled(org, ns, stale, revisions, cite, asked=shown)
     if opinions is not None:
         newest = _request_shown(request, served.request_figures)
         opinions = opinions.model_copy(update={"request": newest})
@@ -633,10 +669,13 @@ async def count_sections(
     if unpin is not None:
         found["unpin"] = unpin
     # No write is offered: neither the write targets of an id nor a hash is read.
-    shown = sorted({f.memory_id for s in found.values() for f in s.listed})
-    revisions = await revisions_for(
-        org, ns, [{"memory_id": i} for i in shown], scope=request_scope(), hashes=False
-    )
+    shown = {f.memory_id for s in found.values() for f in s.listed}
+    cite = functools.partial(_cited_revisions, org, ns, hashes=False)
+    revisions = await cite(shown)
+    if "stale" in found:
+        found["stale"], revisions = await _filled(
+            org, ns, found["stale"], revisions, cite, asked=shown
+        )
     for name, section in found.items():
         out[name] = (len(_shown(ns, section, revisions)), section.unavailable)
     return out
@@ -803,35 +842,16 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
     of the third kind are all listed or none: where they were not all judged the
     section says why and keeps the other kinds. Last, under the same rule, the facts with
     a link to a memory that is gone, in key order; such a fact is listed beside any other
-    reason it has."""
+    reason it has. The first two are read `limit` at a time, and further where a reason
+    proves obsolete (`_filled`)."""
+    # Never past the cap, so no limit settles a list a smaller one could not.
+    depth = min(limit, store.SCAN_CAP + 1)
     links, tagged, (citing, citing_unavailable, gone, links_unavailable) = await asyncio.gather(
-        stale_links(org, ns, limit=limit),
-        store.rows_tagged(org, ns, SOURCE_CHANGED_TAG, statuses=SERVED_STATUSES, limit=limit),
+        _code_linked(org, ns, depth),
+        _source_tagged(org, ns, depth),
         _citing_then_linked(org, ns),
     )
-    listed = [
-        _Listed(
-            str(a["memory_id"]),
-            codes.STALE_LINK,
-            ref=codes.link_ref(str(a["path"]), str(a["qualified_name"])),
-            at_key=key_in_namespace(a),
-            version=int(a["version"]),
-            stored_namespace=a.get("stored_namespace"),
-        )
-        for a in links
-    ]
-    listed += [
-        _Listed(
-            str(r["id"]),
-            codes.SOURCE_CHANGED,
-            at_key=key_in_namespace(r),
-            version=int(r["version"]),
-            stored_namespace=str(r["namespace"]),
-        )
-        for r in tagged
-    ]
-
-    listed += [
+    whole = [
         _Listed(
             f.memory_id,
             f.code,
@@ -842,21 +862,7 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
         )
         for f in citing
     ]
-    # Resolve all reasons for the same ID before the limit. A tag on a
-    # different copy must not displace a citation of the selected record.
-    # Each code link counts once. A tag and a citation share one source change.
-    reasons = [str(link["memory_id"]) for link in links]
-    reasons.extend(dict.fromkeys(item.memory_id for item in listed[len(links) :]))
-    # A reason can prove obsolete only when the revisions are read (`_shown`), so the
-    # candidates reach past the cut: the picked IDs first, then the next `limit` IDs of
-    # those reasons, then the first `limit` linked IDs in key order, whatever was picked
-    # for another reason. `reason_count` cuts what is shown.
-    selected = set(reasons[:limit])
-    spare = set([i for i in dict.fromkeys(reasons) if i not in selected][:limit])
-    linked = set(list(dict.fromkeys(f.memory_id for f in gone))[:limit])
-    candidates = [item for item in listed if item.memory_id in selected]
-    candidates += [item for item in listed if item.memory_id in spare]
-    candidates += [
+    whole += [
         _Listed(
             f.memory_id,
             codes.DANGLING_LINK,
@@ -865,14 +871,106 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
             at_key=f.at_key,
         )
         for f in gone
-        if f.memory_id in linked
     ]
+    reasons = _Reasons(links, tagged, whole, depth=depth, width=2 * limit)
     return _Section(
-        tuple(candidates),
+        reasons.window(),
         citing_unavailable=citing_unavailable,
         links_unavailable=links_unavailable,
-        reason_count=min(limit, len(reasons) + len(gone)),
+        limit=limit,
+        reasons=reasons,
     )
+
+
+async def _code_linked(org: str, ns: str, depth: int) -> list[_Listed]:
+    return [
+        _Listed(
+            str(a["memory_id"]),
+            codes.STALE_LINK,
+            ref=codes.link_ref(str(a["path"]), str(a["qualified_name"])),
+            at_key=key_in_namespace(a),
+            version=int(a["version"]),
+            stored_namespace=a.get("stored_namespace"),
+        )
+        for a in await stale_links(org, ns, limit=depth)
+    ]
+
+
+async def _source_tagged(org: str, ns: str, depth: int) -> list[_Listed]:
+    rows = await store.rows_tagged(
+        org, ns, SOURCE_CHANGED_TAG, statuses=SERVED_STATUSES, limit=depth
+    )
+    return [
+        _Listed(
+            str(r["id"]),
+            codes.SOURCE_CHANGED,
+            at_key=key_in_namespace(r),
+            version=int(r["version"]),
+            stored_namespace=str(r["namespace"]),
+        )
+        for r in rows
+    ]
+
+
+async def _cited_revisions(
+    org: str, ns: str, ids: set[str], **how: Any
+) -> dict[str | RowKey, dict[str, Any]]:
+    """The live revision of each of `ids` the caller is served, read `how` the caller of
+    `revisions_for` asks, the ids bound a field at a time (`chunks`)."""
+    found: dict[str | RowKey, dict[str, Any]] = {}
+    for part in list(chunks(sorted(ids))) or [[]]:
+        samples = [{"memory_id": i} for i in part]
+        found |= await revisions_for(org, ns, samples, scope=request_scope(), **how)
+    return found
+
+
+async def _filled(
+    org: str,
+    ns: str,
+    section: _Section,
+    revisions: dict[str | RowKey, dict[str, Any]],
+    cite: Callable[[set[str]], Awaitable[dict[str | RowKey, dict[str, Any]]]],
+    *,
+    asked: set[str],
+) -> tuple[_Section, dict[str | RowKey, dict[str, Any]]]:
+    """The `stale` section with enough read that it lists the first `limit` of what it
+    would list with no limit, and the revisions that decide it. `asked` names the ids
+    `revisions` were read for, the other sections' among them: none is read again. A
+    reason proves obsolete only when its fact's revision is read (`_shown`). While the
+    list is short, the next reasons are cited, then a read that came back full is asked
+    for twice as many, and only then does a later reason take a place. Where `SCAN_CAP`
+    rows of such a read do not settle it, the section answers `too_large` with no item. A
+    full list, and one whose reasons were all cited, takes no read here."""
+    reasons = section.reasons
+    cited = set(asked)
+    while reasons is not None and len(_shown(ns, section, revisions)) < section.count:
+        known, full = reasons.ordered()
+        if len(section.listed) < len(known):
+            reasons = replace(reasons, width=2 * reasons.width)
+        elif not full:
+            break
+        elif reasons.depth <= store.SCAN_CAP:
+            reasons = await _deeper(org, ns, reasons)
+        else:
+            # Which reason comes next is not known: a list that could be cut is absent.
+            return replace(section, listed=(), unavailable=codes.TOO_LARGE), revisions
+        section = replace(section, listed=reasons.window())
+        if new := {f.memory_id for f in section.listed} - cited:
+            cited |= new
+            revisions = {**revisions, **await cite(new)}
+    return section, revisions
+
+
+async def _deeper(org: str, ns: str, reasons: _Reasons) -> _Reasons:
+    """`reasons` with each read that came back full asked for twice as many, `SCAN_CAP`
+    and one at the most."""
+    depth = min(2 * reasons.depth, store.SCAN_CAP + 1)
+    links, tagged = reasons.links, reasons.tagged
+    if len(links) >= reasons.depth:
+        links = await _code_linked(org, ns, depth)
+    if len(tagged) >= reasons.depth:
+        tagged = await _source_tagged(org, ns, depth)
+    return replace(reasons, links=links, tagged=tagged, depth=depth)
 
 
 async def _citing_then_linked(

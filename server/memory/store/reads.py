@@ -5138,7 +5138,8 @@ async def _served_hashes(
     keys = [_row_key(r) for r in revisions]
     params: dict[str, Any] = {"org": org, "keys": keys, "cap": len(keys), "max": max_bytes}
     in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
-    rows = await ch.query_all(
+    rows = await query_all_sliced(
+        ch,
         f"""
         SELECT namespace, agent, user_id, session_id, memory_key, version, id, redacted, value
         FROM (
@@ -5155,7 +5156,8 @@ async def _served_hashes(
         WHERE sensitivity != 'high' AND value_len <= {{max:UInt32}}
         LIMIT {{cap:UInt32}}
         """,
-        params=params,
+        params,
+        "keys",
     )
     # Decoded as memory.get decodes it: a string value is stored raw, not as JSON.
     return {_revision_key(r): served_content_sha256(parse_memory_value(r["value"])) for r in rows}

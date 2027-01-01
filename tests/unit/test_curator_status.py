@@ -18,7 +18,9 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import itertools
 import json
+import random
 import re
 import uuid
 from collections import Counter
@@ -36,6 +38,7 @@ from server.auth import reach
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.core import audit_label, label_scope, naming, tenant_pool
+from server.core.ch_params import FIELD_BYTES, chunks, rendered_width
 from server.core.errors import BackendUnavailableError
 from server.core.field_classes import MASKED, Declaration
 from server.core.hashing import served_content_sha256
@@ -4704,6 +4707,40 @@ async def test_failed_keys_count_the_runs_whose_grade_is_fail_now() -> None:
     ]
 
 
+@pytest.mark.parametrize(("writers", "statements"), [(20, 1), (2, 2)])
+async def test_the_dangling_fact_read_sends_no_slice_past_the_scan_cap(
+    monkeypatch: pytest.MonkeyPatch, writers: int, statements: int
+) -> None:
+    """Fails when each slice of a long list of keys is asked for the whole cap: the rows
+    loaded then grow with the number of slices, not with the cap."""
+    from tests.unit.ch_fake import RecordingCH
+
+    cap = 600
+    keys = [f"{n:03d}" + "x" * 240 for n in range(cap)]
+    assert len(list(chunks(keys))) > 2
+
+    async def ends(org: str, ns: str, **_: Any) -> list[tuple[str, str]]:
+        return [(key, "gone") for key in keys]
+
+    async def unserved(org: str, ns: str, read: set[str]) -> set[str]:
+        return set()
+
+    loaded = []
+
+    def held(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = [{"memory_key": key} for key in params["keys"]] * writers
+        loaded.append(len(rows[: params["lim"]]))
+        return rows[: params["lim"]]
+
+    monkeypatch.setattr(curator_links.integrity, "dangling_link_ends", ends)
+    monkeypatch.setattr(curator_links, "unserved_ends", unserved)
+    ch = RecordingCH().on("FROM loom.memory", held)
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+
+    assert await curator_links.dangling(ORG, NS, cap) == ([], True)
+    assert (len(loaded), sum(loaded)) == (statements, cap + 1)
+
+
 @needs_clickhouse
 async def test_rows_present_at_a_key_leave_out_an_expired_one_before_the_limit() -> None:
     """A row whose expiry only demotes it is still served, so it is present."""
@@ -7542,3 +7579,349 @@ def test_the_rolling_upgrades_page_states_the_rewritten_draft_rule() -> None:
     assert "counts it under `rewritten_30d` and not under `rejected_30d`" in text
     assert "under the caller's own token" in text
     assert "After a rollback" in text
+
+
+async def test_an_obsolete_tag_is_refilled_before_a_linked_fact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the tag read stops at the limit, loses a row to the revision read and a
+    gone memory's link takes the place of the tag behind it."""
+    stale_c = _row(3, "c") | {"version": 2}
+    current_b = _row(2, "b")
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), current_b, stale_c | {"version": 3}],
+        tagged=[stale_c, current_b],
+        dangling=[("a", "gone")],
+    )
+    both = [("b", "source_changed"), ("a", "dangling_link")]
+    for limit in (1, 2, 20):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert [(i.memory_key, i.code) for i in stale.items] == both[:limit]
+        counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+        assert counted == {"stale": (len(both[:limit]), "")}
+
+
+def _reason_layout(rng: random.Random) -> dict[str, Any]:
+    """Facts with any of the four reasons, several on one fact, among reads the revision
+    read does not bear out: an older version, a kept copy, another writer's row, and a
+    fact that expired since its source was read. Some links have an end the request is
+    not served."""
+    rows: list[dict[str, Any]] = []
+    tagged: list[dict[str, Any]] = []
+    links: list[dict[str, Any]] = []
+    citing: list[dict[str, Any]] = []
+    dangling: list[tuple[str, str]] = []
+    obsolete = rng.choice((0.1, 0.5, 0.9))
+    for n in range(1, rng.randint(2, 60)):
+        key = f"k{n:02d}"
+        fact = _row(n, key)
+        if rng.random() >= obsolete / 4:
+            rows.append(fact | {"version": 2})
+
+        def read(row: dict[str, Any]) -> dict[str, Any]:
+            chance = rng.random()
+            if chance < obsolete * 0.7:
+                return row | {"version": 1}
+            if chance < obsolete:
+                return row | {"version": 2, "user_id": "other"}
+            return row | {"version": 2}
+
+        if rng.random() < 0.45:
+            tagged.append(read(fact))
+            if rng.random() < 0.3:
+                kept = fact | {"version": 2, "namespace": f"{NS}#kept"}
+                tagged.insert(len(tagged) - rng.randint(0, 1), kept)
+        if rng.random() < 0.3:
+            links.append(read(_link(n, key, "src/app.py")))
+        if rng.random() < 0.25:
+            version = read(fact)["version"]
+            citing.append(_cites(n, ("docs/gone", _sha(n)), version=version))
+        if rng.random() < 0.35:
+            dangling.append((key, rng.choice(("gone", "gone", "hidden"))))
+            if rng.random() < 0.2:
+                dangling.append((key, "gone"))
+    rng.shuffle(links)
+    rng.shuffle(citing)
+    if rng.random() < 0.5:
+        rng.shuffle(tagged)
+    return {
+        "rows": rows,
+        "tagged": tagged,
+        "links": links,
+        "citing": citing,
+        "dangling": sorted(set(dangling)),
+        "unserved": ("hidden",),
+    }
+
+
+def _expected(layout: dict[str, Any]) -> list[tuple[str, str]]:
+    """What the section lists of `layout` with no limit: each kind in its order, without
+    a reason the live revision does not bear out, one source change a fact, and the
+    linked facts in key order."""
+    names = {r["id"]: r["memory_key"] for r in layout["rows"]}
+
+    def stands(read: dict[str, Any], memory_id: str) -> bool:
+        return (
+            memory_id in names
+            and read["version"] == 2
+            and read.get("user_id", "-") == "-"
+            and "namespace" not in read
+        )
+
+    found = [(x["memory_key"], "stale_link") for x in layout["links"] if stands(x, x["memory_id"])]
+    sourced: set[str] = set()
+    for code, found_by in (("source_changed", layout["tagged"]), ("source_gone", layout["citing"])):
+        for read in found_by:
+            if stands(read, read["id"]) and names[read["id"]] not in sourced:
+                sourced.add(names[read["id"]])
+                found.append((names[read["id"]], code))
+    linked = {key for key, gone in layout["dangling"] if gone == "gone" and key in names.values()}
+    return found + [(key, "dangling_link") for key in sorted(linked)]
+
+
+def _assert_bounded(reads: dict[str, Any], limit: int) -> None:
+    """A paged source is asked for `limit`, then twice as many each time, and never for
+    more than one past the scan cap; no fact's revision is read twice."""
+    for source in ("rows_tagged", "stale_links"):
+        asked = reads[source]
+        assert asked[0] == min(limit, store.SCAN_CAP + 1), (source, asked)
+        for before, after in zip(asked, asked[1:], strict=False):
+            assert after == min(2 * before, store.SCAN_CAP + 1), (source, asked)
+    cited = [memory_id for ids in reads["cited"] for memory_id in ids]
+    assert len(cited) == len(set(cited)), reads["cited"]
+
+
+def _assert_limits_agree(served: dict[int, list[tuple[str, str]] | None], setup: int) -> None:
+    """Of two limits that both list, the shorter list starts the longer; above a limit that
+    answers `too_large` (None), every limit does."""
+    for short, long in itertools.combinations(sorted(served), 2):
+        first, second = served[short], served[long]
+        if first is None:
+            assert second is None, (setup, short, long)
+        elif second is not None:
+            assert first == second[:short], (setup, short, long)
+
+
+async def test_a_shorter_list_is_the_start_of_the_whole_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a limit changes which finding comes first: whatever reason is obsolete,
+    a list of `limit` is the first `limit` of the list with none, and the pass counts it.
+    Under a scan cap the tag and link reads pass, the section may answer `too_large`."""
+    rng = random.Random(7730)
+    stopped_short = 0
+    for setup in range(500):
+        layout = _reason_layout(rng)
+        expected = _expected(layout)
+        capped = setup % 5 == 4
+        with monkeypatch.context() as patch:
+            _store(patch, **layout)
+            if capped:
+                # The kinds listed whole stay under it, so only the paged reads can pass it.
+                patch.setattr(
+                    store, "SCAN_CAP", max(len(layout["citing"]), len(layout["dangling"]), 1)
+                )
+            reads = _counted_reads(patch)
+            served: dict[int, list[tuple[str, str]] | None] = {}
+            for limit in (*range(1, 21), 50):
+                reads.clear()
+                stale = (await _status(sections=["stale"], limit=limit)).stale
+                assert stale is not None
+                _assert_bounded(reads, limit)
+                got = [(i.memory_key, i.code) for i in stale.items]
+                if stale.unavailable:
+                    stopped_short += 1
+                    assert capped and (stale.unavailable, got) == ("too_large", []), (setup, limit)
+                else:
+                    assert got == expected[:limit], (setup, limit)
+                served[limit] = None if stale.unavailable else got
+                reads.clear()
+                counted = await curator_status.count_sections(ORG, NS, ["stale"], limit)
+                _assert_bounded(reads, limit)
+                assert counted == {"stale": (len(got), stale.unavailable)}, (setup, limit)
+            _assert_limits_agree(served, setup)
+    assert stopped_short, "no layout reached the scan cap"
+
+
+async def test_a_list_with_nothing_obsolete_reads_no_source_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a list with every reason current asks a source, or the revisions, again."""
+    rows = [_row(n, f"k{n}") for n in range(1, 10)]
+    _store(
+        monkeypatch, rows=rows, tagged=rows[:6], dangling=[(r["memory_key"], "gone") for r in rows]
+    )
+    reads = _counted_reads(monkeypatch)
+    for limit in (1, 3, 6, 20):
+        reads.clear()
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None and len(stale.items) == min(limit, 15)
+        assert (reads["rows_tagged"], reads["stale_links"], len(reads["cited"])) == (
+            [limit],
+            [limit],
+            1,
+        )
+
+
+async def test_obsolete_rows_take_doubling_reads_up_to_the_scan_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source whose rows are all obsolete is read without a bound, or when a
+    later kind takes a place behind rows that were not all read."""
+    rows = [_row(n, f"k{n:02d}") | {"version": 2} for n in range(1, 40)]
+    old = [r | {"version": 1} for r in rows[1:]]
+    _store(monkeypatch, rows=rows, tagged=old, dangling=[("k01", "gone")])
+    reads = _counted_reads(monkeypatch)
+    stale = (await _status(sections=["stale"], limit=1)).stale
+    assert stale is not None
+    assert [(i.memory_key, i.code) for i in stale.items] == [("k01", "dangling_link")]
+    assert reads["rows_tagged"] == [1, 2, 4, 8, 16, 32, 64]
+    monkeypatch.setattr(store, "SCAN_CAP", 20)
+    reads.clear()
+    stale = (await _status(sections=["stale"], limit=1)).stale
+    assert stale is not None
+    assert (stale.unavailable, stale.items) == ("too_large", [])
+    assert reads["rows_tagged"] == [1, 2, 4, 8, 16, 21]
+    counted = await curator_status.count_sections(ORG, NS, ["stale"], 1)
+    assert counted == {"stale": (0, "too_large")}
+
+
+def _counted_reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The limits the two paged sources are asked for, and the ids of each revision read."""
+    reads: dict[str, Any] = {}
+    tagged = store.rows_tagged
+    linked = curator_status.stale_links
+    cited = curator_status.revisions_for
+
+    async def rows_tagged(*args: Any, limit: int, **kw: Any) -> Any:
+        reads.setdefault("rows_tagged", []).append(limit)
+        return await tagged(*args, limit=limit, **kw)
+
+    async def stale_links(*args: Any, limit: int, **kw: Any) -> Any:
+        reads.setdefault("stale_links", []).append(limit)
+        return await linked(*args, limit=limit, **kw)
+
+    async def revisions_for(org: str, ns: str, samples: Any, **kw: Any) -> Any:
+        samples = list(samples)
+        reads.setdefault("cited", []).append([x["memory_id"] for x in samples])
+        return await cited(org, ns, samples, **kw)
+
+    monkeypatch.setattr(store, "rows_tagged", rows_tagged)
+    monkeypatch.setattr(curator_status, "stale_links", stale_links)
+    monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
+    return reads
+
+
+async def test_a_limit_over_the_scan_cap_reads_no_further_than_a_smaller_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a large limit reads past the cap and lists what a smaller one calls too
+    large."""
+    rows = [_row(n, f"k{n:02d}") | {"version": 2} for n in range(1, 9)]
+    old = [r | {"version": 1} for r in rows[:6]]
+    _store(monkeypatch, rows=rows, tagged=old + rows[6:])
+    monkeypatch.setattr(store, "SCAN_CAP", 4)
+    for limit in (1, 2, 5, 8, 20):
+        stale = (await _status(sections=["stale"], limit=limit)).stale
+        assert stale is not None
+        assert (stale.unavailable, stale.items) == ("too_large", []), limit
+
+
+async def test_the_revision_reads_of_a_long_refill_fit_their_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the ids or the keys of a long refill are bound as one list: past one
+    field's size ClickHouse refuses the statement."""
+    from tests.unit.ch_fake import RecordingCH
+
+    keys = {_id(n): f"{n:04d}" + "k" * 236 for n in range(1, 5001)}
+    own = {"agent": "writer", "user_id": "-", "session_id": "-", "namespace": NS}
+
+    def revisions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            own
+            | {"id": i, "memory_key": keys[i], "version": 1, "redacted": 0}
+            | {"sensitivity": "normal", "value_len": 2, "memory_type": "fact"}
+            | {"source_class": "", "updated_at": None, "status": "active", "ambiguous_id": 0}
+            for i in params["ids"]
+        ]
+
+    def values(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        asked = {key[3] for key in params["keys"]}
+        return [
+            own | {"id": i, "memory_key": k, "version": 1, "redacted": 0, "value": "v"}
+            for i, k in keys.items()
+            if k in asked
+        ]
+
+    ch = RecordingCH().on("{keys:Array(", values).on("{ids:Array(", revisions)
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    cited = await curator_status._cited_revisions(ORG, NS, set(keys))
+    assert {i for i in keys if cited[i]["content_sha256"]} == set(keys)
+    for sent in ch.calls:
+        for name in ("ids", "keys"):
+            assert sum(map(rendered_width, sent.params.get(name, []))) <= FIELD_BYTES, name
+
+
+async def test_a_revision_another_section_read_is_not_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the refill of `stale` reads again a revision the call already read for
+    another section."""
+    stale_c = _row(3, "c") | {"version": 2}
+    current_b = _row(2, "b")
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), current_b, stale_c | {"version": 3}],
+        tagged=[stale_c, current_b],
+        dangling=[("a", "gone")],
+        harmed=[(2, 1)],
+    )
+    reads_made = _counted_reads(monkeypatch)
+    result = await _status(sections=["flagged", "stale"], limit=1)
+    assert result.stale is not None
+    assert [(i.memory_key, i.code) for i in result.stale.items] == [("b", "source_changed")]
+    _assert_bounded(reads_made, 1)
+    reads_made.clear()
+    counted = await curator_status.count_sections(ORG, NS, ["flagged", "stale"], 1)
+    assert counted["stale"] == (1, "")
+    _assert_bounded(reads_made, 1)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("newer", [{"version": 2}, {}], ids=["a later version", "written later"])
+async def test_a_kept_copy_counts_once_toward_the_scan_cap(
+    monkeypatch: pytest.MonkeyPatch, newer: dict[str, int]
+) -> None:
+    """Fails when the tag read counts a person's kept copy beside the shared row: two facts
+    then run past a cap of two rows and the section answers `too_large`. Fails too when the
+    copy it keeps is not the one the revision read serves, which at one version is the row
+    written later: the fact is then left out."""
+    _scoped(monkeypatch, _READS_SET)
+    tags = ["source-changed"]
+    ch = LocalCH(
+        *MEMORY,
+        _fact(1, "a", age_days=1, tags=tags),
+        _fact(1, "a", ns=_SHADOW, label=7, tags=tags, **newer),
+        _fact(2, "b", age_days=1, tags=tags),
+        _fact(2, "b", ns=_SHADOW, label=7, tags=tags, **newer),
+    )
+    read = store.rows_tagged
+    _store(monkeypatch)
+
+    async def rows_tagged(*args: Any, **kw: Any) -> Any:
+        return await read(*args, **kw, ch=ch)
+
+    async def revisions_for(org: str, ns: str, samples: Any, **kw: Any) -> Any:
+        return await finding_evidence.revisions_for(org, ns, samples, ch=ch, **kw)
+
+    monkeypatch.setattr(store, "rows_tagged", rows_tagged)
+    monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
+    monkeypatch.setattr(store, "SCAN_CAP", 2)
+    stale = (await _status(sections=["stale"], limit=5)).stale
+    assert stale is not None
+    assert (stale.unavailable, [i.memory_key for i in stale.items]) == ("", ["a", "b"])
+    counted = await curator_status.count_sections(ORG, NS, ["stale"], 5)
+    assert counted == {"stale": (2, "")}
