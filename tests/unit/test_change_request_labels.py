@@ -21,7 +21,7 @@ import dataclasses
 import hashlib
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -601,9 +601,9 @@ async def test_a_change_the_caller_is_not_shown_takes_no_place_in_a_read_of_the_
 ) -> None:
     """Fails when a change with an ask the caller is not served takes a place in a read of
     the open changes: six of them, newer than the two it is shown, would fill two reads of
-    3, so the statements the list and the limit send, and what they cost, would turn on
+    3, so the reads the list and the limit make, and what they answer, would turn on
     changes neither answers anything of. The read judges the asks' labels in its
-    statement, so both send as many statements with those changes as without them."""
+    statements, so both make as many reads with those changes as without them."""
     monkeypatch.setattr(change_store, "OPEN_READ_MAX", 3)
     memory_id = await _pinned(store)
     await _asks(table, store, memory_id, n=2, prefix="shown", at=1)
@@ -627,6 +627,56 @@ async def test_a_change_the_caller_is_not_shown_takes_no_place_in_a_read_of_the_
     alone = await read()
     await _asks(table, store, memory_id, n=6, prefix="hidden", at=10, labelled=True)
     assert await read() == alone == (1, 2, [2, 2])
+
+
+async def test_a_read_cut_into_slices_answers_as_one_read_whatever_rows_it_hides(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when what a read of the open changes answers turns on how it cuts the
+    namespace's rows into slices, which follow the rows its caller is not shown too: four
+    memories' changes, two each the caller is shown, asked at the same moments, are read
+    in one slice and in slices of 3 rows, then beside 6 hidden changes of each memory,
+    newer than the rest, which cut the rows into more slices. Every list page, its cursor,
+    the count the limit reads and the worklist's entries stay the same."""
+    monkeypatch.setattr(change_store, "OPEN_READ_MAX", 3)
+    keys = [f"rule-{i}" for i in range(4)]
+    memories = {key: await _pinned(store, key=key) for key in keys}
+    for key, memory_id in memories.items():
+        await _asks(table, store, memory_id, key=key, n=2, prefix=f"{key}-shown-", at=1)
+    _bot_reads(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    slices: list[int] = []
+    cut = change_store._slices
+
+    def counted(memory: str, cuts: Sequence[Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+        slices.append(len(cuts) + 1)
+        return cut(memory, cuts)
+
+    monkeypatch.setattr(change_store, "_slices", counted)
+
+    async def read(rows: int) -> tuple[list[dict[str, Any]], int, list[Any]]:
+        monkeypatch.setattr(change_store, "OPEN_READ_SLICE", rows)
+        slices.clear()
+        pages, cursor = [], ""
+        while True:
+            asked = ChangeRequestsInput(org=ORG, namespace=NS, limit=1, cursor=cursor)
+            page = await app.list_cards(asked)
+            pages.append(page.model_dump())
+            if not (cursor := page.next_cursor):
+                break
+        _, _, entries = await app.waiting_for_worklist(ORG, NS, 10, None)  # type: ignore[arg-type]
+        return pages, await app._shown_total(ORG, NS), entries
+
+    whole = await read(1_000)
+    assert (len(whole[0]), whole[1], max(slices)) == (4, 8, 1)
+    assert await read(3) == whole
+    alone = max(slices)
+    for key, memory_id in memories.items():
+        await _asks(
+            table, store, memory_id, key=key, n=6, prefix=f"{key}-hidden-", at=10, labelled=True
+        )
+    assert await read(3) == whole
+    assert max(slices) > alone > 1
 
 
 @pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "unlabelled"])

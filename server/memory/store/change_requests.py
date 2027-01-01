@@ -9,10 +9,15 @@ read that serves an ask returns its label with it. The erasure statements are
 
 from __future__ import annotations
 
+import heapq
 import json
 from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime
+from itertools import pairwise
 from typing import Any, Final, NamedTuple
+
+from clickhouse_connect.driver.external import ExternalData
 
 from server.core import label_scope, naming
 from server.core.ch import statement_ceilings
@@ -35,13 +40,30 @@ from server.memory.domain.protection import RefusedChange
 from server.memory.store import refusals
 from server.memory.store.rows import KeyInNamespace, next_version
 
-# not a setting: the open changes one statement returns, the last asked first. A caller that
-# needs more reads the next ones below the last it was given (`open_changes`'s `below`).
+# not a setting: the open changes one read returns, the last asked first. A caller that needs
+# more reads the next ones below the last it was given (`open_changes`'s `below`).
 OPEN_READ_MAX: Final = 5_000
-# not a setting: the memory an open read may hold, past which it is refused, not served
-# (`_open_read`). FINAL holds a block of each part of the table it merges, so what the read
-# holds follows the parts the namespace's change rows lie in: at 100,000 open changes
-# 23 MiB on a merged table, and 95 MiB over 300 parts that merges did not join.
+# not a setting: the namespace's change rows, about, that one statement of an open read
+# groups. The read cuts the rows by memory id into slices of this many (`_cuts_sql`) and
+# groups each in a statement of its own (`_waiting_sql`), so what a statement holds follows
+# its slice, neither the namespace's rows nor the table's parts: at most 69 MiB from 20,000
+# to 1,000,000 open changes over 1 to 900 parts, with texts and reasons of 16,000 and 1,000
+# characters. One statement that grouped the whole namespace with no FINAL, its groups
+# spilled to disk past 16 MiB, held 68 MiB at 20,000 and 93 MiB at 300,000 but 233 MiB at
+# 1,000,000, as each file it spills holds a buffer while they merge; the FINAL statement,
+# which holds a block of each part it merges, 231 to 310 MiB from 20,000 to 300,000 and
+# 847 MiB at 1,000,000.
+OPEN_READ_SLICE: Final = 200_000
+# not a setting: the memory ids an open read samples to cut the namespace's rows
+_CUT_SAMPLE: Final = 65_536
+# The changes an open read reads whole, sent as an external table, and the settings of each
+# statement it groups by.
+_KEPT: Final = "(SELECT memory_id, fingerprint FROM kept)"
+_ONE_THREAD: Final = "\n    SETTINGS max_threads = 1"
+# not a setting: the memory one statement of an open read may hold, past which it is
+# refused, not served (`_ceiling`). A statement holds what its slice holds, far less
+# (`OPEN_READ_SLICE`), so the ceiling catches a fault, or a memory with more change rows
+# than fit under it, whose rows no cut splits.
 OPEN_READ_MEMORY: Final = 256 << 20
 # The reason of the 503 an open read past `OPEN_READ_MEMORY` answers.
 OPEN_READ_REFUSED: Final = "open_changes_past_ceiling"
@@ -81,6 +103,17 @@ _SHOWN: Final = {
                       "user_id", "session_id", "asked_by", "asked_agent", "version")},
 }  # fmt: skip
 _ORDER: Final = "last_asked DESC, memory_id DESC, fingerprint DESC"
+# What the read of the open changes takes of each row of a change it returns, by name: what
+# it shows, and what counts, dates and labels the change.
+_WHOLE: Final = {
+    **_SHOWN, **{c: c for c in ("asked_at", "state", "decided_at", *_LABEL_FIELDS)}
+}  # fmt: skip
+# What the read of the texts takes of each row of a change.
+_ASKED_TEXT: Final = {
+    c: c
+    for c in ("suggested_value", "reason", "asked_at", "version", "user_id", "session_id",
+              *_LABEL_FIELDS)
+}  # fmt: skip
 
 
 def _newest(column: str) -> str:
@@ -88,36 +121,74 @@ def _newest(column: str) -> str:
     return f"argMaxIf({column}, (asked_at, version), {_ASKED}) AS last_{column}"
 
 
-def _open_sql(where: str, asked: str, *, served: str = "", below: str = "") -> str:
-    """Up to `{limit}` changes that wait, the last asked first, of the rows `where` keeps,
-    each counted, dated, shown and judged open by the asks `asked` keeps and every decision
-    on it, with the label of every ask of it, of the groups `served` and, past a change
-    read before, `below` keep. The inner read groups every change of those rows by the
-    narrow columns that say whether it waits, and only the changes it keeps are read
-    whole, over the same rows of each. One FINAL stream in the table's key order lets each
-    read group a change as its rows pass (`optimize_aggregation_in_order`), so neither
-    holds the group of a change it does not answer: on several streams ClickHouse merges
-    their groups whole. FINAL itself holds a block of each part it merges
-    (`OPEN_READ_MEMORY`)."""
+def _newest_rows(columns: Mapping[str, str], where: str) -> str:
+    """Each row `where` keeps at its newest version, as FINAL reads it, with `columns` by
+    name, each the expression of the row it is read from: a row's key is grouped alone and
+    its columns taken by `argMax` of the version, so no read merges the table's parts."""
+    taken = ", ".join(columns.values())
+    named = ", ".join(f"newest.{i} AS {name}" for i, name in enumerate(columns, start=1))
+    return f"""(
+      SELECT memory_id, fingerprint, requester, {named}
+      FROM (
+        SELECT memory_id, fingerprint, requester, argMax(({taken}), version) AS newest
+        FROM loom.memory_change_requests
+        WHERE {where}
+        GROUP BY memory_id, fingerprint, requester))"""
+
+
+def _cuts_sql(rows: str) -> str:
+    """The memory ids that cut the change rows of the namespace `rows` keeps into slices of
+    about `{slice}` rows, in the order of the table's key: of a sample of their ids sorted
+    in that order, one every `{slice}` rows, each once. The read holds the sample alone."""
+    return f"""
+    SELECT arrayDistinct(arrayMap(j -> ids[intDiv(j * length(ids), k) + 1], range(1, k))) AS cuts
+    FROM (
+      SELECT arraySort(groupArraySample({_CUT_SAMPLE}, 1)(memory_id)) AS ids,
+        toUInt32(ceil(count() / {{slice:UInt32}})) AS k
+      FROM loom.memory_change_requests
+      WHERE {_NS}{rows})
+    SETTINGS max_threads = 1"""
+
+
+def _waiting_sql(where: str, asked: str, *, unserved: str = "", below: str = "") -> str:
+    """Up to `{limit}` changes that wait of the rows `where` keeps, the last asked first,
+    each judged open by the asks `asked` keeps and every decision on it, of those with no
+    ask `unserved` holds and, past a change read before, those `below` keeps. Each row is
+    read at its newest version, as FINAL reads it: its key is grouped alone and what
+    judges it taken by `argMax` of the version, so no read merges the table's parts. It
+    holds the rows `where` keeps: a slice of 200,000 held 51 to 69 MiB, the most any
+    statement of an open read held (`OPEN_READ_SLICE`)."""
+    flag, held = (f", toUInt8({unserved})", " AND countIf(newest.5) = 0") if unserved else ("", "")
+    return f"""
+    SELECT memory_id, fingerprint,
+      countIf(newest.4) AS asked, maxIf(newest.1, newest.4) AS last_asked,
+      anyIf(newest.3, {_DECIDED}) AS decision, maxIf(newest.2, {_DECIDED}) AS decided
+    FROM (
+      SELECT memory_id, fingerprint, requester,
+        argMax((asked_at, decided_at, state, toUInt8({asked}){flag}), version) AS newest
+      FROM loom.memory_change_requests
+      WHERE {_NS}{where}
+      GROUP BY memory_id, fingerprint, requester)
+    GROUP BY memory_id, fingerprint
+    HAVING {OPEN}{held}{below}
+    ORDER BY {_ORDER}
+    LIMIT {{limit:UInt32}}"""
+
+
+def _open_sql(kept: str, asked: str) -> str:
+    """The changes whose (memory id, fingerprint) is in `kept`, each counted, dated and
+    shown by the asks `asked` keeps and every decision on it, with the label of every ask
+    of it, each row at its newest version (`_newest_rows`). It holds the rows of those
+    changes alone, at most `OPEN_READ_MAX` of them."""
     shown = ", ".join(f"last.{i} AS last_{name}" for i, name in enumerate(_SHOWN, start=1))
     return f"""
-    WITH argMaxIf(({", ".join(_SHOWN.values())}), (asked_at, version), {asked}) AS last
+    WITH argMaxIf(({", ".join(_SHOWN)}), (asked_at, version), {asked}) AS last
     SELECT toString(memory_id) AS mid, fingerprint AS fp, {shown},
       uniqExactIf(asked_agent, {asked}) AS agents, {_open_columns(asked)},
       arrayDistinct(groupArrayIf(({_LABEL}), {LABELLED_ASK})) AS labels
-    FROM loom.memory_change_requests FINAL
-    WHERE {_NS} AND (memory_id, fingerprint) IN (
-      SELECT memory_id, fingerprint FROM (
-        SELECT memory_id, fingerprint, {_open_columns(asked)}
-        FROM loom.memory_change_requests FINAL
-        WHERE {_NS}{where}
-        GROUP BY memory_id, fingerprint
-        HAVING {OPEN}{served}{below}
-        ORDER BY {_ORDER}
-        LIMIT {{limit:UInt32}}))
+    FROM {_newest_rows(_WHOLE, f"{_NS} AND (memory_id, fingerprint) IN {kept}")}
     GROUP BY memory_id, fingerprint
-    ORDER BY {_ORDER}
-    SETTINGS optimize_aggregation_in_order = 1, max_final_threads = 1"""
+    SETTINGS max_threads = 1"""
 
 
 def _scoped(read: ReadFilters, params: dict[str, Any]) -> str:
@@ -126,16 +197,15 @@ def _scoped(read: ReadFilters, params: dict[str, Any]) -> str:
     return " AND ".join([_ASKED, *scope_where(read, params)])
 
 
-def _served_sql(namespace: str, label: label_scope.LabelScope, params: dict[str, Any]) -> str:
-    """The groups with no ask whose label `label` leaves out, each ask judged as a row of
-    its label in the memory's namespace, under the name such a row is stored under, the
-    derived shadow for one with a label set (`audit_label.label_of`), by the condition
-    every label-scoped read applies (`label_scope.namespaces_sql`), each value bound in
-    `params`."""
+def _unserved_sql(namespace: str, label: label_scope.LabelScope, params: dict[str, Any]) -> str:
+    """An ask whose label `label` leaves out, judged as a row of its label in the memory's
+    namespace, under the name such a row is stored under, the derived shadow for one with
+    a label set (`audit_label.label_of`), by the condition every label-scoped read applies
+    (`label_scope.namespaces_sql`), each value bound in `params`."""
     params["cr_shadow"] = naming.shadow_of(naming.target_of(namespace))
     stored = "if(label_set_id != 0, {cr_shadow:String}, namespace)"
     served = label_scope.namespaces_sql(label, params, column=stored, prefix="cl")
-    return f" AND countIf({LABELLED_ASK} AND NOT {served}) = 0"
+    return f"{LABELLED_ASK} AND NOT {served}"
 
 
 def label_columns(label: LabelSet) -> dict[str, Any]:
@@ -366,39 +436,89 @@ async def open_changes(
     below: Group | None = None,
     ch: _CHClient | None = None,
 ) -> list[Group]:
-    """Up to `OPEN_READ_MAX` open changes, the last asked first, grouped by one statement:
-    with `memory_ids`, those memories' alone, and with `below`, those after it in that
-    order, so a read of more takes the next ones below the last it was given. Under a read
-    scope bound to a user or a session, the changes asked of its memories
-    (`read_scope.scope_where`), each counted, shown and judged open by its asks there and
-    every decision on it: an ask carries the identity of the memory it was asked of, and a
-    decision is read whichever copy of the memory its identity names, so a change decided
-    is decided for each copy. Only the changes with no ask whose label `label` leaves out
-    (`_served_sql`), whatever copy each ask names, so a change its caller is not shown
-    takes no place in a read."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": OPEN_READ_MAX}
-    memory, below_sql = "", ""
+    """Up to `OPEN_READ_MAX` open changes, the last asked first: with `memory_ids`, those
+    memories' alone, and with `below`, those after it in that order, so a read of more
+    takes the next ones below the last it was given. Under a read scope bound to a user or
+    a session, the changes asked of its memories (`read_scope.scope_where`), each counted,
+    shown and judged open by its asks there and every decision on it: an ask carries the
+    identity of the memory it was asked of, and a decision is read whichever copy of the
+    memory its identity names, so a change decided is decided for each copy. Only the
+    changes with no ask whose label `label` leaves out (`_unserved_sql`), whatever copy
+    each ask names, so a change its caller is not shown takes no place in a read. The rows
+    are judged a slice of memory ids at a time (`OPEN_READ_SLICE`), cut by the asks of the
+    read scope for a caller kept to a user or a session, the first changes of every slice
+    kept, and the first of those read whole: a statement for the cut, one a slice and one
+    for the changes kept, so the number of statements follows the namespace's rows, those
+    its caller is not shown too, which each caller's request holds back with its store
+    figures."""
+    client = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org, "ns": namespace, "limit": OPEN_READ_MAX, "slice": OPEN_READ_SLICE
+    }  # fmt: skip
+    memory = ""
     if memory_ids:
         memory = " AND memory_id IN {mids:Array(UUID)}"
         params["mids"] = sorted(memory_ids)
-    where, asked = memory, _scoped(read, params)
-    if read.narrowed:
-        where += (
-            f" AND (memory_id, fingerprint) IN (SELECT memory_id, fingerprint"
-            f" FROM loom.memory_change_requests WHERE {_NS}{memory} AND {asked})"
+    asked = _scoped(read, params)
+    unserved, below_sql = _unserved_sql(namespace, label, params), _below_sql(below, params)
+    cut = f"{memory} AND {asked}" if read.narrowed else memory
+    with _ceiling():
+        cuts = (await client.query_all(_cuts_sql(cut), params=params))[0]["cuts"]
+        kept: list[tuple[Any, ...]] = []
+        for j, (sliced, bounds) in enumerate(_slices(memory, cuts)):
+            where = sliced + (_asked_there(sliced, asked) if read.narrowed else "")
+            sql = _waiting_sql(where, asked, unserved=unserved, below=below_sql)
+            rows = await client.query_all(f"{sql}{_ONE_THREAD}", params=params | bounds)
+            ranked = (
+                (r["last_asked"], j, -i, str(r["memory_id"]), hash_text(r["fingerprint"]))
+                for i, r in enumerate(rows)
+            )
+            kept = heapq.nlargest(OPEN_READ_MAX, [*kept, *ranked])
+        order = {(mid, fp): i for i, (*_, mid, fp) in enumerate(kept)}
+        sent = ExternalData(
+            file_name="kept",
+            data="\n".join(f"{mid}\t{fp}" for mid, fp in order).encode(),
+            fmt="TSV",
+            structure=["memory_id UUID", "fingerprint FixedString(64)"],
         )
-    if below is not None:
-        below_sql = (
-            " AND (last_asked, memory_id, fingerprint)"
-            " < ({below_at:DateTime64(3)}, {below_mid:UUID}, {below_fp:FixedString(64)})"
-        )
-        params |= {
-            "below_at": below.last_asked,
-            "below_mid": below.memory_id,
-            "below_fp": below.fingerprint,
-        }
-    served = _served_sql(namespace, label, params)
-    return await _open_read(_open_sql(where, asked, served=served, below=below_sql), params, ch)
+        rows = await client.query_all(_open_sql(_KEPT, asked), params, external_data=sent)
+    return sorted(map(_group, rows), key=lambda g: order[(g.memory_id, g.fingerprint)])
+
+
+def _slices(memory: str, cuts: Sequence[Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+    """The rows `memory` keeps cut at the memory ids `cuts`, in the order of the table's
+    key, the lowest first: each slice's condition and the bounds it binds."""
+    for lo, hi in pairwise([None, *(str(c) for c in cuts), None]):
+        sliced, bounds = memory, {}
+        if lo is not None:
+            sliced, bounds["lo"] = f"{sliced} AND memory_id >= {{lo:UUID}}", lo
+        if hi is not None:
+            sliced, bounds["hi"] = f"{sliced} AND memory_id < {{hi:UUID}}", hi
+        yield sliced, bounds
+
+
+def _asked_there(memory: str, asked: str) -> str:
+    """The changes of the memories `memory` keeps with an ask `asked` keeps."""
+    return (
+        f" AND (memory_id, fingerprint) IN (SELECT memory_id, fingerprint"
+        f" FROM loom.memory_change_requests WHERE {_NS}{memory} AND {asked})"
+    )
+
+
+def _below_sql(below: Group | None, params: dict[str, Any]) -> str:
+    """The changes after `below` in the order of the open ones, its values bound in
+    `params`; every change without it."""
+    if below is None:
+        return ""
+    params |= {
+        "below_at": below.last_asked,
+        "below_mid": below.memory_id,
+        "below_fp": below.fingerprint,
+    }
+    return (
+        " AND (last_asked, memory_id, fingerprint)"
+        " < ({below_at:DateTime64(3)}, {below_mid:UUID}, {below_fp:FixedString(64)})"
+    )
 
 
 async def open_change(
@@ -414,34 +534,40 @@ async def open_change(
     groups it: under a read scope bound to a user or a session, counted, shown and judged
     open by its asks of a memory of the scope (`read_scope.scope_where`), so one with none
     there is not read; and with the label of every ask of it, whichever copy of the memory
-    each names, since a decision decides it for every asker."""
+    each names, since a decision decides it for every asker. One statement, which groups
+    the rows of the one change."""
     params: dict[str, Any] = {
         "org": org, "ns": namespace, "mid": memory_id, "fp": fingerprint, "limit": 1
     }  # fmt: skip
+    asked = _scoped(read, params)
     where = " AND memory_id = {mid:UUID} AND fingerprint = {fp:FixedString(64)}"
-    groups = await _open_read(_open_sql(where, _scoped(read, params)), params, ch)
-    return groups[0] if groups else None
+    kept = f"(SELECT memory_id, fingerprint FROM ({_waiting_sql(where, asked)}))"
+    with _ceiling():
+        rows = await (ch or _default_client()).query_all(_open_sql(kept, asked), params=params)
+    return _group(rows[0]) if rows else None
 
 
-async def _open_read(sql: str, params: dict[str, Any], ch: _CHClient | None) -> list[Group]:
-    """The changes an open read `sql` answers, read at or under `OPEN_READ_MEMORY`. Past it
-    nothing is answered: a 503 `OPEN_READ_REFUSED` that is not retryable, since the same
-    read holds as much again until the table's parts merge. The client answers the server
+@contextmanager
+def _ceiling() -> Iterator[None]:
+    """Each statement of an open read at or under `OPEN_READ_MEMORY`. Past it nothing is
+    answered: a 503 `OPEN_READ_REFUSED`, not retryable and classed `configuration`, so no
+    SDK resends it, since the same read holds as much again. The client answers the server
     or the user running short of memory as an overload, so a 241 that reaches the read is
     its own ceiling's."""
     try:
         with statement_ceilings(max_memory_usage=OPEN_READ_MEMORY):
-            rows = await (ch or _default_client()).query_all(sql, params=params)
+            yield
     except Exception as e:  # narrowed to the read's own memory ceiling, re-raised otherwise
         if error_code(e) != MEMORY_LIMIT_EXCEEDED_CODE:
             raise
-        raise BackendUnavailableError(
+        refused = BackendUnavailableError(
             "the open changes of the namespace need more memory than one read may hold",
             retry_after_s=None,
             reason=OPEN_READ_REFUSED,
             retryable=False,
-        ) from e
-    return [_group(r) for r in rows]
+        )
+        refused.extra["category"] = "configuration"
+        raise refused from e
 
 
 async def texts(
@@ -455,18 +581,21 @@ async def texts(
     """The last ask of each (memory id, fingerprint): its suggested text (JSON), its reason
     and its label, read together, so the label is that of the text. Under a read scope
     bound to a user or a session, the last of its asks there (`read_scope.scope_where`),
-    as `open_changes` groups them."""
+    as `open_changes` groups them. Each row at its newest version (`_newest_rows`), so the
+    read holds the texts of those changes' rows and no block of each part of the table."""
     newest = ", ".join(_newest(c) for c in _LABEL_FIELDS)
     params: dict[str, Any] = {"org": org, "ns": namespace, "pairs": sorted(changes)}
-    scope = "".join(f" AND {p}" for p in scope_where(read, params))
+    scope = " AND ".join(scope_where(read, params))
+    asked = f"{_NS} AND (memory_id, fingerprint) IN {{pairs:Array(Tuple(UUID, String))}}"
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
         SELECT toString(memory_id) AS mid, fingerprint AS fp,
           {_newest("suggested_value")}, {_newest("reason")}, {newest}
-        FROM loom.memory_change_requests FINAL
-        WHERE {_NS} AND (memory_id, fingerprint) IN {{pairs:Array(Tuple(UUID, String))}}{scope}
+        FROM {_newest_rows(_ASKED_TEXT, asked)}
+        {f"WHERE {scope}" if scope else ""}
         GROUP BY memory_id, fingerprint
+        SETTINGS max_threads = 1
         """,
         params,
         "pairs",

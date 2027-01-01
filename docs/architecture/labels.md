@@ -4298,22 +4298,28 @@ agent asks again. A reader is shown a change, its count and its history, in
 when their label scope admits every ask's label as it admits a row of that label in the
 memory's namespace; any other reader is answered as for a change that nobody asked for.
 So is the limit on open changes a new ask meets: it counts those the caller is shown. The
-open changes are read 5,000 a statement, the last asked first, and while one comes back
-full the next reads those below its last. The statement judges each ask's label by the
-condition every label-scoped read applies (`label_scope.namespaces_sql`), over the ask's
-label columns under the name a row of its label is stored under, so a change with an ask
-the caller is not served takes no place in it; each change it reads is judged again
-(`label_scope.admits`), and one the statement let in and the scope does not admit is left
-out. What each statement reads still grows with the changes it groups, those the caller
-is not shown among them, and the answer leaves out its store figures. It groups them by
-the few columns that say whether a change waits, a change at a time in the table's key
-order, and reads whole only the changes it answers (`store.change_requests._open_sql`),
-but FINAL holds a block of each part of the table it merges: what the statement holds
-grows with the namespace while its change rows lie in many small parts, and past 256 MiB
-the statement is refused, whoever calls (`open_changes_past_ceiling`). The list, the
-limit and a decision judge every ask's label, one under another copy of the memory than
-the caller's read scope keeps too, and count, date and show a change by its asks in that
-scope, so a change asked only of another copy answers as one nobody asked for. An
+open changes are read 5,000 a read, the last asked first, and while one comes back full
+the next reads those below its last. A read judges each ask's label by the condition every
+label-scoped read applies (`label_scope.namespaces_sql`), over the ask's label columns
+under the name a row of its label is stored under, so a change with an ask the caller is
+not served takes no place in it; each change it reads is judged again
+(`label_scope.admits`), and one the read let in and the scope does not admit is left out.
+What a read reads still grows with the changes it groups, those the caller is not shown
+among them, and so does the number of its statements: it cuts the namespace's change rows
+by memory id into ranges of about 200,000 rows (`store.change_requests.OPEN_READ_SLICE`),
+groups each in a statement of its own with no FINAL, each row at its newest version by
+`argMax` of the version, and reads whole only the changes it keeps
+(`store.change_requests._open_sql`). The answer leaves out the store figures of all of
+them. A statement holds what its range holds, at most 69 MiB from 20,000 to 1,000,000 open
+changes over 1 to 900 parts, where a FINAL statement, which holds a block of each part it
+merges, held up to 847 MiB, and one grouping of the whole namespace with its groups
+spilled to disk 233 MiB, each file it spilled holding a buffer while they merged. So the
+256 MiB ceiling past which a statement is refused (`open_changes_past_ceiling`) catches a
+fault, or a memory with more change rows than fit under it, whose rows no cut splits. The
+list, the limit and a decision judge every ask's label, one under another copy of the
+memory than the caller's read scope keeps too, and count, date and show a change by its
+asks in that scope, so a change asked only of another copy answers as one nobody asked
+for. An
 ask whose label the agent's own label scope does not admit, as after a grant removed since
 its run read, is refused 422 `label_too_wide` with cause `unheld`, `limit` 0 and no
 namespace: its own list would not show it. That check judges the ask's label as a write

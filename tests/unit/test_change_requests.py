@@ -1621,26 +1621,34 @@ async def test_a_rejected_change_names_a_memory_carrying_a_removal_only_to_its_r
 
 
 async def test_a_read_of_open_changes_runs_under_a_memory_ceiling() -> None:
-    """Fails when a read of the open changes, the queue's or the one a decision names, runs
-    with no memory ceiling: a read that holds more than the changes it answers would take
-    the replica's memory instead of failing one request."""
+    """Fails when a statement of a read of the open changes, the queue's or the one a
+    decision names, runs with no memory ceiling: its cut of the namespace, the judging of
+    each slice, the read of the changes kept. A statement that held more than its slice
+    would take the replica's memory instead of failing one request."""
     ceilings: list[Any] = []
 
     class Recording:
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
             ceilings.append(core_ch._ceilings_var.get())
-            return []
+            if " AS cuts" in sql:
+                return [{"cuts": [_MID]}]
+            if "groupArrayIf" in sql:
+                return []
+            return [
+                {"memory_id": _MID, "fingerprint": "f" * 64, "last_asked": datetime(2026, 1, 1)}
+            ]
 
     await store.open_changes("o", "n", label=LabelScope(("n",)), ch=Recording())
     await store.open_change("o", "n", _MID, "f" * 64, ch=Recording())
-    assert ceilings == [{"max_memory_usage": store.OPEN_READ_MEMORY}] * 2
+    assert ceilings == [{"max_memory_usage": store.OPEN_READ_MEMORY}] * 5
 
 
 async def test_a_read_of_open_changes_past_its_memory_ceiling_is_refused_for_good() -> None:
     """Fails when a read of the open changes that meets its own memory ceiling answers a
-    bare ClickHouse error, or a refusal an SDK resends: the same read holds as much again
-    until the table's parts merge. It answers a 503 that names it, with no retry hint and
-    `retryable` false; any other error of the read is its own."""
+    bare ClickHouse error, or a refusal an SDK resends: the same read holds as much again.
+    It answers a 503 that names it, with no retry hint, `retryable` false and of the
+    `configuration` category, which no SDK resends; any other error of the read is its
+    own."""
 
     class Refusing:
         def __init__(self, text: str) -> None:
@@ -1666,6 +1674,7 @@ async def test_a_read_of_open_changes_past_its_memory_ceiling_is_refused_for_goo
             "outcome_unknown": False,
             "reason": "open_changes_past_ceiling",
             "retryable": False,
+            "category": "configuration",
         }
         assert isinstance(refused.value.__cause__, DatabaseError)
     timed = Refusing("Code: 159. DB::Exception: Timeout exceeded. (TIMEOUT_EXCEEDED)")

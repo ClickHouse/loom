@@ -630,24 +630,28 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   200 for each session it writes in. An agent's own ask counts toward its own limit only
   while every ask of that change is one it is shown.
 - **What a read of the queue costs.** The list, the worklist and the limit read the open
-  changes of the caller's slice of the queue, the last asked first, 5,000 a statement: a
-  caller kept to a user or a session groups only the changes asked of its memories, with
-  every decision on them, and a caller of the whole namespace groups the namespace's. A
-  statement leaves out each change with an ask the caller's labels do not admit. The heads
-  of the memories of the changes read are read 400 changes at a time, and while a
-  statement comes back full the next reads the 5,000 below its last: the limit stops once
-  it has counted 200 shown changes, and the list and the worklist once more than 1,000
-  memories have a card, then read the older changes of the memories they hold. A caller
-  shown fewer than 200 changes reads its whole slice on each request. Each statement reads
-  the namespace's change rows whoever calls, so the changes the caller is not shown add to
-  what each statement reads and to nothing a read answers, and the answer leaves out its
-  store figures. It groups a change at a time of those rows, and holds a block of each
-  part of the table they lie in: at 100,000 open changes 23 MiB on a merged table and
-  95 MiB over 300 parts that merges did not join, where it grows with the namespace.
-  Past 256 MiB it is refused whoever calls, 503 `open_changes_past_ceiling` with
-  `retryable` false, until the parts merge. A change of a memory the caller may not read
-  is left out once its head is read, so one whose memory was labelled after its asks were
-  filed still takes a place in a statement.
+  changes of the caller's slice of the queue, the last asked first, 5,000 a read: a caller
+  kept to a user or a session groups only the changes asked of its memories, with every
+  decision on them, and a caller of the whole namespace groups the namespace's. A read
+  leaves out each change with an ask the caller's labels do not admit. The heads of the
+  memories of the changes read are read 400 changes at a time, and while a read comes back
+  full the next reads the 5,000 below its last: the limit stops once it has counted 200
+  shown changes, and the list and the worklist once more than 1,000 memories have a card,
+  then read the older changes of the memories they hold. A caller shown fewer than 200
+  changes reads its whole slice on each request. A read groups the namespace's change rows
+  whoever calls, so the changes the caller is not shown add to what it reads and to
+  nothing it answers, and the answer leaves out its store figures. It cuts those rows by
+  memory id into ranges of about 200,000 rows and groups each in a statement of its own,
+  then reads whole the 5,000 changes it keeps, so the number of its statements grows with
+  the namespace's rows too. A statement holds what its range holds, at most 69 MiB from
+  20,000 to 1,000,000 open changes and over 1 to 900 parts of the table, where one
+  statement grouping the whole namespace held up to 847 MiB, and 233 MiB even with its
+  groups spilled to disk. Past 256 MiB a statement is refused, 503
+  `open_changes_past_ceiling`, `retryable` false and of the `configuration` category: that
+  is a fault, or a memory with more change rows than fit under it, since no cut splits one
+  memory's rows. A change of a memory the caller may not read is left out once its head is
+  read, so one whose memory was labelled after its asks were filed still takes a place in
+  a read.
 - **What the agent read.** A request records the
   [label](../../architecture/labels.md#revisions) the agent's own `memory.update_by_id` of
   the memory would take from what its run read, and is refused as that write is: 422
