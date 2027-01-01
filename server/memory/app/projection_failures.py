@@ -183,6 +183,10 @@ UNREAD_SESSION = "unread_session"
 # Why a retry gives up a belief-source failure that names no row it can link
 # (`_retry_belief_sources`).
 NO_ROWS_NAMED = "no_rows_named"
+# Why a retry gives up a failed chunk write of turns stored apart whose label an erasure
+# replaced since, or whose label set its shadow holds no more: no reader holds the chunks
+# (`labels.set_erased_since`).
+LABEL_ERASED = "label_erased"
 
 
 def projection_failure_row(
@@ -1535,7 +1539,9 @@ async def _retry_memory_chunks(
     held whole by its chunks' rows. The turns are read, and the chunks stored, under the
     capture's session. With no session read (`_failure_session`) nothing is read or
     written: under a session guessed from part of the source name (`proj` for `proj:42`)
-    the read finds none of the capture's turns, or another capture's."""
+    the read finds none of the capture's turns, or another capture's. Chunks stored apart
+    whose label an erasure replaced since the failed write, or whose label set the shadow
+    holds no more, are given up as `LABEL_ERASED`, nothing stored."""
     session_id = _failure_session(failure)
     if session_id is None:
         return UNREAD_SESSION
@@ -1592,6 +1598,7 @@ async def _retry_memory_chunks(
         users = {str(row.get("user_id") or "-") for row in rows}
         user_id = users.pop() if len(users) == 1 else "-"
 
+    from server.memory.app import labels
     from server.memory.app.chunk_projection import write_memory_chunks
 
     retry_input = type(
@@ -1609,17 +1616,21 @@ async def _retry_memory_chunks(
     label = label_scope.carried(failure.payload, label_scope.DEPENDENT_COLUMNS) if apart else None
     with customer.attributed(replace(customer.attribution(), user_id=user_id)):
         # Each message's evidence row, so the links name the turns a chunk copies, as the
-        # first write's do.
-        await write_memory_chunks(
-            retry_input,
-            msgs,
-            parent_memory_keys=failure.memory_keys,
-            evidence_ids=[str(row.get("evidence_id") or "") for row in turns],
-            label=label,
-            source_class=probation.class_of_turns(
-                *(str(row.get("source_class") or "") for row in turns)
-            ),
-        )
+        # first write's do. Chunks stored apart are checked against their label set's
+        # entries right before their insert.
+        try:
+            await write_memory_chunks(
+                retry_input,
+                msgs,
+                parent_memory_keys=failure.memory_keys,
+                evidence_ids=[str(row.get("evidence_id") or "") for row in turns],
+                label=label,
+                source_class=probation.class_of_turns(
+                    *(str(row.get("source_class") or "") for row in turns)
+                ),
+            )
+        except labels.LabelErased:
+            return LABEL_ERASED
     return ""
 
 

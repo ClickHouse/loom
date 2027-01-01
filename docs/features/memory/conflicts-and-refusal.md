@@ -33,18 +33,23 @@ reads and is compared with that user's rows only, so its verdict never merges it
 marks it a duplicate of, or retires or flags another user's row or a shared row (`user_id`
 `-`); another user's or a shared pinned row still refuses it ([pinned facts](#pinned-facts)).
 Same-key supersession under `newest_wins` and the value-update pass read the request's
-scope, so under a namespace-wide token they can retire another user's row. A write that
-runs after its request, the replay of a queued `memory.set_from_messages` (`defer`, or an
-agent on the operator's `extraction_defer_agents` list) and the observe worker's
-extraction, is judged in the [label scope](../../architecture/labels.md#reading-labelled-rows)
-of whoever asked for it, as a write in a request is judged in its caller's. The queue keeps
-the claims of the token that queued the request and the replay reads the grants and label
-removals when it runs, so one revoked since applies. A request an older build queued, a
-token that would be refused when the replay runs (expired, revoked, its person
-deprovisioned), a request whose audience narrowed what it read, and the observe worker,
-which keeps no token, are judged as a reader that holds no lapsed removal: beside the rows
-every reader of the namespace reads. A write is
-compared only with rows of its own scope ([scoped
+scope, so under a namespace-wide token they can retire another user's row. In a write
+made in a request, same-key supersession never retires or flags a row a
+[label removal](../../architecture/labels.md#reading-labelled-rows) hides from the caller,
+and its records never name one: such a row stays live beside the write. The replay of a
+queued `memory.set_from_messages` (`defer`, or an agent on the operator's
+`extraction_defer_agents` list) runs after its request and is judged, its conflict check
+and same-key supersession alike, in the label scope of the token that queued it, as a
+write in a request is judged in its caller's. The queue keeps that token's claims and the
+replay reads the grants and label removals when it runs, so a grant revoked since
+applies; `memory.extraction_retry_mine` stores the claims of the token that retries. A
+request an older build queued, a token that would be refused when the replay runs
+(expired, revoked, its person deprovisioned or their consent withdrawn), an end user's
+token, a request whose audience narrowed what it read, and the observe worker's
+extraction, which keeps no token, are judged as a reader that holds no lapsed removal:
+beside the rows every reader of the namespace reads.
+
+A write is compared only with rows of its own scope ([scoped
 memories](../../architecture/memory-architecture.md#scoped-memories)): a write kept for
 one session is compared with that session's rows, one kept for a branch with that
 branch's rows, and a write that applies everywhere with the rows that apply everywhere,

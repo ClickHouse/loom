@@ -16,18 +16,19 @@ ends its versions again; the queue rows the drain settled after the backup stay 
 its next pass sends nothing and leaves the replaced shard out; a queue row the replay puts
 back beside a parked row under its model is deleted and the parked row kept; a namespace a
 drop took after the run read it is refused, and one whose row was deleted since is left out;
-a whole shard's restore ends each flipped move off it, and deletes what a move copied onto
-it before a flip, the move's row there or not; a move does not flip onto it while it runs,
-and after it a move whose target it replaced, unflipped or with its drop claimed, ends and
-the namespace moves again; a restore of one org on a move's target, from a backup older than
-the flip, keeps the namespace's rows there once a whole restore of the source ended the move
-before its drop's claim, and a whole restore of the target takes that backup and names the
-namespace; a set-back refuses a source that is not `active`, one that does not answer,
-naming its whole restore, or one whose whole restore started while it replayed, and the
-target's restore run again ends the move and keeps the namespace; restores of one org, or
-whole ones, on two shards whose moves cross both end, whole ones whether or not the lost
-shards answer and without what only the sources' backups held; and a restore of the source
-from a backup taken before a set-back replays the namespace from the flip."""
+a whole shard's restore ends each flipped move off it, and each claimed move onto it whose
+namespace an erasure renumbered, and deletes what a move copied onto it before a flip, the
+move's row there or not; a move does not flip onto it while it runs, and after it a move
+whose target it replaced, unflipped or with its drop claimed, ends and the namespace moves
+again; a restore of one org on a move's target, from a backup older than the flip, keeps the
+namespace's rows there once a whole restore of the source ended the move before its drop's
+claim, and a whole restore of the target takes that backup and names the namespace; a
+set-back refuses a source that is not `active`, one that does not answer, naming its whole
+restore, or one whose whole restore started while it replayed, and the target's restore run
+again ends the move and keeps the namespace; restores of one org, or whole ones, on two
+shards whose moves cross both end, whole ones whether or not the lost shards answer and
+without what only the sources' backups held; and a restore of the source from a backup taken
+before a set-back replays the namespace from the flip."""
 
 from __future__ import annotations
 
@@ -1147,6 +1148,57 @@ async def test_a_move_whose_drop_was_claimed_ends_after_a_whole_restore_of_its_t
             ("dropped", report.target, True),
             ("copied", source, False),
         ]
+    finally:
+        await cw.shut_down()
+        await _drop(report.target)
+
+
+async def test_a_claimed_move_whose_namespace_was_renumbered_ends_with_a_whole_restore(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move flipped onto the lost shard and claimed its drop, then stopped, and an erasure
+    gave its namespace a fresh id. The transaction that sets the lost shard `replaced` ends
+    the move `dropped`, as its next run would, so it holds the namespace no longer, and
+    neither the dry run nor the report names it."""
+    monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 0.2)
+    monkeypatch.setattr(org_lists, "start_check", lambda _entry: None)
+    org = unique_org("cr-renumbered")
+    lost, source = shards.pooled
+    entry = await directory_cases.place(org, "moved", source)
+    assert await cw.submit(entry, [_write(entry, FIRST, "first notes")]) == [None]
+
+    async def backed_up(_run: Any, _backup: str) -> str:
+        return ""
+
+    claim = content_move._claim_drop
+
+    async def claimed_then_stopped(run: Any) -> str:
+        assert await claim(run) == ""
+        raise ConnectionError("the run stopped after its claim")
+
+    monkeypatch.setattr(content_move, "_backed_up", backed_up)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(content_move, "_claim_drop", claimed_then_stopped)
+        with pytest.raises(ConnectionError):
+            await content_move.move(org, "moved", lost)
+    # The backup the claim waited for, taken since the flip.
+    await _backed_up(monkeypatch, lost)
+
+    async def mark(_conn: Any) -> None:
+        return None
+
+    assert await content_erasure.drop_namespaces(org, ["moved"], mark=mark) == 1
+    assert (await content_directory.read_for_write(org, "moved")).ns_id != entry.ns_id
+    assert await _moves(org) == {"moved": ("dropping", False)}
+    assert (await content_restore.plan(lost))["moves_to_finish"] == []
+
+    report = await content_restore.restore_shard(lost)
+
+    try:
+        assert report.moves_to_finish == []
+        assert await _moves(org) == {"moved": ("dropped", True)}
+        # The ended move holds the namespace no longer: its next move starts anew.
+        assert await content_moves.open_move(org, "moved") is None
     finally:
         await cw.shut_down()
         await _drop(report.target)

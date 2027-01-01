@@ -660,8 +660,8 @@ async def _write_pg(
     async def settle(head: dict[str, Any] | None) -> None:
         over = await _stored_over(input, head, label, keeps_text=keeps_text, ctx=ctx)
         if over.attributed:
-            # The row's own transaction stores the label set (`pg_working_memory.write`).
-            await labels.record_items(input.org, over)
+            # Its item set and removal entries: the row's own transaction stores the label
+            # set (`pg_working_memory.write`).
             await labels.record_removals(
                 input.org, input.namespace, over, actor=writer_actor() or ""
             )
