@@ -11,6 +11,7 @@ from loom.context import ContextClient
 
 from server.memory.api.models_context import ContextPackInput
 from server.memory.app.context_pack import handle_context_pack
+from server.transport.lean_results import mcp_op_result
 from tests.unit.test_context_pack_decisions import (
     _DECISION,
     _FACT,
@@ -57,6 +58,18 @@ def test_omitting_prints_neither_section_and_keeps_the_verdict(pack: Any) -> Non
         meta = out.section_meta[name]
         assert (meta["abstain"], meta["abstain_reason"]) == (True, "low_confidence")
         assert (meta["citations"], meta["char_count"]) == ([], 0)
+
+
+def test_mcp_keeps_the_verdict_of_a_bundle_the_omission_left_empty(pack: Any) -> None:
+    out = pack(abstain=True, omit_abstained=True)
+    assert out.rendered == ""
+    answer = out.model_dump(mode="json")
+    sent = mcp_op_result("context.pack", answer, {"omit_abstained": True}, None)
+    assert sent == {
+        "rendered": "",
+        "abstain": True,
+        "retrieval_risk": out.section_meta["memories"]["retrieval_risk"],
+    }
 
 
 def test_omitting_changes_nothing_when_the_search_answers(pack: Any) -> None:
