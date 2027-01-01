@@ -4690,6 +4690,7 @@ _NAMESPACE_LIST = '{"namespaces":["a","b"]}'
             ["code_answers.delete"],
             "in_progress",
         ),
+        ("namespace", "a", ["ask_precedents.delete"], [], "in_progress"),
         # The row an earlier run of the reconcile left pending.
         ("namespace", "a", _NAMESPACE_ANSWERS, [], "failed"),
     ],
@@ -4740,12 +4741,12 @@ def test_a_clickhouse_replay_of_a_namespace_erasure_runs_the_stored_answer_steps
 def test_a_clickhouse_replay_leaves_out_every_other_step_its_restored_checkpoint_names(
     monkeypatch: pytest.MonkeyPatch, entry: dict[str, str], runs: list[str]
 ) -> None:
-    """Over a restored checkpoint that names every step of a replay, the replay runs the
-    steps it runs whatever the checkpoint names and no other, in saga order: a namespace
-    erasure's `ask_precedents.delete` and `llm_response_cache.delete`, a user erasure's
-    `llm_response_cache.delete` and name rewrite. Its pending row lists every other
-    step. Fails when a third step joins a namespace erasure's two, or
-    `ask_precedents.delete` a user erasure's."""
+    """Over a restored checkpoint that names every step of a replay, the replay runs, of
+    the steps of its step table, those it runs whatever the checkpoint names and no
+    other, in saga order: a namespace erasure's `ask_precedents.delete` and
+    `llm_response_cache.delete`, a user erasure's `llm_response_cache.delete` and name
+    rewrite. Its pending row lists every other step. Fails when a third step joins a
+    namespace erasure's two, or `ask_precedents.delete` a user erasure's."""
     scope_type = entry.get("scope_type", "user_id")
     names = _names(replay._replayed(scope_type, "clickhouse"))
     order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=sorted(names), **entry)
