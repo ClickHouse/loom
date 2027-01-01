@@ -5432,45 +5432,71 @@ _SERVABLE = (
 )
 
 
+Writer = tuple[str, str, str, str]
+
+
 async def chunk_heads(
-    org: str, ids: Sequence[tuple[str, str, str, str]], *, servable: bool = True
-) -> dict[tuple[str, str, str, str], list[tuple[Any, str]]]:
+    org: str, ids: Sequence[Writer], *, servable: bool = True
+) -> tuple[dict[Writer, list[tuple[Any, str]]], set[Writer]]:
     """For these (namespace, agent, user_id, memory_key), the (value, memory_type) of each
     live head under any session: what a chunk of that writer is checked by. By default only
-    the heads search serves: unexpired, servable, and inside the request's label scope; a
-    redaction (`servable` False) reads every live head, whatever its caller may read."""
+    the heads search serves: unexpired, servable, and inside the request's label scope,
+    and apart the writers that hold a head under some session the scope leaves out,
+    whatever it holds, deleted or expired too, as `live_versions` reports a document's:
+    what a passage whose row its hit does not name is judged by
+    (`pg_validation.stale_flags`). A redaction (`servable` False) reads every live head,
+    whatever its caller may read, and reports none apart."""
     if not ids:
-        return {}
+        return {}, set()
     args: list[Any] = [org, *[[i[k] for i in ids] for k in range(4)]]
+    writer = (
+        "c.org = $1 AND c.namespace = h.namespace AND c.memory_key = h.memory_key "
+        "AND c.agent = h.agent AND c.user_id = h.user_id"
+    )
     if servable:
-        live = _live_sql(include_tombstoned=False, include_expired=False) + _SERVABLE
         targets = {target_of(i[0]) for i in ids}
-        live += " AND " + await label_scope.where_pg(
+        in_label = await label_scope.where_pg(
             args, org=org, targets=targets, alias="c", table="loom.memory"
         )
+        live = _live_sql(include_tombstoned=False, include_expired=False) + _SERVABLE
+        live += f" AND {in_label}"
+        # Whether the writer holds a head the scope leaves out: one index probe a writer,
+        # which stops at the first, and which LIMIT 1 keeps from turning into a join.
+        apart_sql = (
+            "LEFT JOIN LATERAL (SELECT true AS hidden FROM loom.memory_current c "
+            f"WHERE {writer} AND NOT coalesce({in_label}, false) LIMIT 1) w ON true "
+        )
+        hidden = "coalesce(w.hidden, false)"
     else:
         live = _live_sql(include_tombstoned=False, include_expired=True)
+        apart_sql, hidden = "", "false"
     rows = await pg.fetch(
         "SELECT h.namespace, h.agent, h.user_id, h.memory_key, head.content, "
-        "head.content_key, head.memory_type "
-        "FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
-        "AS h(namespace, agent, user_id, memory_key) "
+        "head.content_key, head.memory_type, h.hidden "
+        # The writers with their probe, apart from their heads: OFFSET 0 keeps the planner
+        # from joining the heads first and probing once a head.
+        "FROM (SELECT h.namespace, h.agent, h.user_id, h.memory_key, "
+        f"{hidden} AS hidden FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
+        f"AS h(namespace, agent, user_id, memory_key) {apart_sql}OFFSET 0) h "
         # Each writer's heads by index: a plain join may hash every head of the org.
         # OFFSET 0 keeps the planner from turning the probe back into that join.
-        f"CROSS JOIN LATERAL (SELECT {fields_sql('c', ('value',))} AS content, "
+        f"LEFT JOIN LATERAL (SELECT {fields_sql('c', ('value',))} AS content, "
         f"{key_sql('c')} AS content_key, c.row->>'memory_type' AS memory_type "
-        "FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = h.namespace "
-        "AND c.memory_key = h.memory_key AND c.agent = h.agent AND c.user_id = h.user_id"
-        f"{live} OFFSET 0) head",
+        f"FROM loom.memory_current c WHERE {writer}{live} OFFSET 0) head ON true",
         *args,
     )
-    out: dict[tuple[str, str, str, str], list[tuple[Any, str]]] = {}
+    out: dict[Writer, list[tuple[Any, str]]] = {}
+    apart: set[Writer] = set()
     for r in rows:
         key = (r["namespace"], r["agent"], r["user_id"], r["memory_key"])
+        if r["hidden"]:
+            apart.add(key)
+        if r["content"] is None:
+            continue  # the writer holds no head this read serves
         # As the writer cut it into chunks.
         value = parse_memory_value(open_row(r["content"], r["content_key"]).get("value"))
         out.setdefault(key, []).append((value, str(r["memory_type"] or "")))
-    return out
+    return out, apart
 
 
 @dataclass(frozen=True)
@@ -5682,9 +5708,10 @@ GROUP BY c.namespace, c.memory_key"""
     ]
 
 
-async def live_versions(
-    org: str, ids: Sequence[tuple[str, str, str, str, str, str, int, str]]
-) -> set[tuple[str, str, str, str, str, str, int, str]]:
+Doc = tuple[str, str, str, str, str, str, int, str]
+
+
+async def live_versions(org: str, ids: Sequence[Doc]) -> tuple[set[Doc], set[Doc]]:
     """Of these (namespace, agent, user_id, session_id, memory_key, memory_type, version,
     content_sha256) of search documents, the ones whose key has a live head of that type
     ('': any) showing the document's content: the head is at or below the document's
@@ -5702,10 +5729,12 @@ async def live_versions(
     no longer tells its content: a later content change publishes a document of its own,
     which replaces it in ClickHouse.
 
-    A head the request's label scope leaves out shows no document, so a document of an
-    older revision that holds its content does not stand in for it."""
+    Apart, the documents whose head the request's label scope leaves out, whatever that
+    head holds: such a key answers as one with no head, as a read by key answers it
+    (`head_by_key`), so a document of an older revision does not stand in for it, and its
+    caller is not told what the head holds."""
     if not ids:
-        return set()
+        return set(), set()
     args: list[Any] = [
         org,
         *[[i[k] for i in ids] for k in range(6)],
@@ -5719,45 +5748,51 @@ async def live_versions(
     rows = await pg.fetch(
         "SELECT h.namespace, h.agent, h.user_id, h.session_id, h.memory_key, h.memory_type, "
         "h.version, h.content_sha256, head.memory_id, head.version AS head_version, "
-        "head.content_sha256 AS head_sha FROM unnest($2::text[], $3::text[], $4::text[], "
-        "$5::text[], $6::text[], $7::text[], $8::bigint[], $9::text[]) AS h(namespace, agent, "
-        "user_id, session_id, memory_key, memory_type, version, content_sha256) "
+        "head.content_sha256 AS head_sha, head.admitted FROM unnest($2::text[], $3::text[], "
+        "$4::text[], $5::text[], $6::text[], $7::text[], $8::bigint[], $9::text[]) "
+        "AS h(namespace, agent, user_id, session_id, memory_key, memory_type, version, "
+        "content_sha256) "
         # One index probe a document for its head (the six columns are the primary key): a
         # plain join may hash every head of the org, and LIMIT 1 keeps the planner from
-        # turning the probe back into that join.
-        "CROSS JOIN LATERAL (SELECT c.memory_id, c.version, c.content_sha256 "
+        # turning the probe back into that join. The head is read whatever it holds, so a
+        # hidden one is told apart from one that shows no document.
+        "CROSS JOIN LATERAL (SELECT c.memory_id, c.version, c.content_sha256, "
+        f"coalesce({in_label}, false) AS admitted, coalesce(TRUE"
+        f"{_live_sql(include_tombstoned=False, include_expired=False)}{_SERVABLE} "
+        "AND (h.memory_type = '' OR c.row->>'memory_type' = h.memory_type) "
+        "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256), false) AS shows "
         "FROM loom.memory_current c "
         "WHERE c.org = $1 AND c.namespace = h.namespace "
         "AND c.agent = h.agent AND c.user_id = h.user_id AND c.session_id = h.session_id "
-        "AND c.memory_key = h.memory_key"
-        f"{_live_sql(include_tombstoned=False, include_expired=False)}{_SERVABLE} "
-        f"AND {in_label} "
-        "AND (h.memory_type = '' OR c.row->>'memory_type' = h.memory_type) "
-        "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256) "
-        "LIMIT 1) head WHERE h.version > 0",
+        "AND c.memory_key = h.memory_key "
+        "LIMIT 1) head WHERE h.version > 0 AND (head.shows OR NOT head.admitted)",
         *args,
     )
-    live, older = [], []
+    live, older, hidden = [], [], []
     for r in rows:
-        if int(r["head_version"]) <= int(r["version"]) or r["content_sha256"]:
+        if not r["admitted"]:
+            hidden.append(r)
+        elif int(r["head_version"]) <= int(r["version"]) or r["content_sha256"]:
             live.append(r)  # the head is the newest revision at or below it, or its content
         else:
             older.append(r)
     if older:
         live += await _same_content_below(org, older)
-    return {
-        (
-            r["namespace"],
-            r["agent"],
-            r["user_id"],
-            r["session_id"],
-            r["memory_key"],
-            r["memory_type"],
-            int(r["version"]),
-            r["content_sha256"],
-        )
-        for r in live
-    }
+    return {_doc(r) for r in live}, {_doc(r) for r in hidden}
+
+
+def _doc(r: Mapping[str, Any]) -> Doc:
+    """The search document a `live_versions` row answers for."""
+    return (
+        r["namespace"],
+        r["agent"],
+        r["user_id"],
+        r["session_id"],
+        r["memory_key"],
+        r["memory_type"],
+        int(r["version"]),
+        r["content_sha256"],
+    )
 
 
 async def _same_content_below(org: str, docs: Sequence[Mapping[str, Any]]) -> list[Any]:

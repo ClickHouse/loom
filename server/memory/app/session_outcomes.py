@@ -42,6 +42,7 @@ from server.core.naming import named, names_session
 from server.llm import customer
 from server.llm.identity import reads_writer
 from server.memory.api.models_crud import MemorySetInput
+from server.memory.domain import fact_scope
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import subject_of
 from server.memory.store.reads import (
@@ -49,6 +50,7 @@ from server.memory.store.reads import (
     key_holds_established_fact,
     session_writers,
 )
+from server.memory.store.rows import Identity
 from server.memory.store.session_outcomes import RunIdentity, insert_outcomes, session_runs
 from server.observability.genai import llm_stage
 from server.settings import settings
@@ -60,6 +62,12 @@ OUTCOMES = ("unclear", "positive", "negative")
 JUDGED_SOURCE = "judged_v2"
 SEEDING_SOURCES = ("client", JUDGED_SOURCE)
 REFLECTION_KEY_PREFIX = "reflection:contrast:"
+# The contrast pass's actor, and the run it writes every reflection under. A reflection that
+# restates word for word an accepted row of another key, written under another run or none,
+# is stored at the session's own key as that row's duplicate
+# (`conflicts.merge_or_run_duplicate`). Merged into that row, it would leave no row at the
+# key, and the pick would send the session to the model again on every pass.
+CONTRAST_PROCESS = "process:session_contrast"
 
 _JUDGE_SYSTEM = """You read a short digest of one agent session and decide how it ended.
 Answer with JSON only:
@@ -136,7 +144,8 @@ class DistillResult:
     contrast_candidates: int = 0
     reflections_written: int = 0
     unpaired: int = 0
-    # Failed sessions whose key holds an accepted fact the write's fact guard reads.
+    # Failed sessions whose key holds an accepted fact beside which the write is refused: one
+    # its fact guard reads, or a pinned one its pin guard reads (`_key_holds_fact`).
     keys_holding_facts: int = 0
     failures: list[str] = field(default_factory=list)
 
@@ -505,6 +514,18 @@ _NEAREST_POSITIVE_SQL = """
 """
 
 
+def _tags(neg_session: str, pos_session: str) -> list[str]:
+    """A contrast reflection's tags. None of them names a scope (`fact_scope.scope_key`):
+    the reflection applies everywhere, whichever sessions it names."""
+    return [
+        "reflection",
+        "contrast",
+        f"session:{neg_session}",
+        f"session:{pos_session}",
+        "status:failed",
+    ]
+
+
 async def write_contrast_reflection(
     *,
     org: str,
@@ -520,10 +541,10 @@ async def write_contrast_reflection(
 ) -> str:
     """One `reflection` memory per contrasted failed session, through the
     normal memory.set path (blacklist, embedding, provenance) under the
-    session's identity. Returns the memory_key. The pass runs in no request:
-    the proposal is judged in the label scope of no principal
-    (`namespace_labels.unattended_loader`), beside only the rows every reader
-    of the namespace reads."""
+    session's identity and the pass's run (`CONTRAST_PROCESS`). Returns the
+    memory_key. The pass runs in no request: the proposal is judged in the label
+    scope of no principal (`namespace_labels.unattended_loader`), beside only the
+    rows every reader of the namespace reads."""
     from server.auth import namespace_labels
     from server.core import label_scope
     from server.memory.app.write import handle_memory_set
@@ -540,7 +561,7 @@ async def write_contrast_reflection(
     from server.memory.domain.provenance import pipeline_actor
 
     with (
-        pipeline_actor("process:session_contrast"),
+        pipeline_actor(CONTRAST_PROCESS),
         label_scope.judged_as(namespace_labels.unattended_loader()),
     ):
         await handle_memory_set(
@@ -550,18 +571,13 @@ async def write_contrast_reflection(
                 agent=agent or "-",
                 user_id=user_id or "-",
                 session_id=neg_session,
+                run_id=CONTRAST_PROCESS,
                 memory_key=key,
                 memory_type="reflection",
                 proposed=True,
                 source_class="derived",
                 value=value,
-                tags=[
-                    "reflection",
-                    "contrast",
-                    f"session:{neg_session}",
-                    f"session:{pos_session}",
-                    "status:failed",
-                ],
+                tags=_tags(neg_session, pos_session),
                 confidence=float(max(0.0, min(1.0, confidence))),
                 source_trace=f"contrast:{neg_session}<{pos_session}",
             )
@@ -628,19 +644,51 @@ async def distil_contrasts(
 
 
 async def _key_holds_fact(ch: Any, neg: Any) -> bool:
-    """Whether the failed session's key holds an accepted fact beside which the write's fact
-    guard refuses the pass's proposal (`write._refuse_proposal_over_fact`): the guard's own
-    read, in the label scope the write is judged in, that of no principal
-    (`namespace_labels.unattended_loader`). It runs for each picked session, whatever its key
-    holds, before the pair's reads and model call: a session beside a fact whose removal entry
-    still holds is not sent to the model on each pass only to have its write refused, and a
-    fact whose removal lapsed for some reader skips nothing, as it refuses no write."""
+    """Whether the failed session's key holds an accepted fact beside which the write of its
+    reflection is refused, asked for each picked session before the pair's reads and model
+    call, so a session the write would be refused for is not sent to the model on every
+    pass. Both guards' own reads, in the label scope the write is judged in, that of no
+    principal (`namespace_labels.unattended_loader`):
+
+    - the fact guard's (`write._refuse_proposal_over_fact`,
+      `reads.key_holds_established_fact`): an accepted fact of any identity that scope
+      reads. One whose removal lapsed for some reader is not read, and refuses no write.
+    - the pin guard's (`write._key_holder`, `conflict_candidates.pinned_key_holders`): a
+      pinned `active` or `conflicted` row of the key in the reflection's scope, under the
+      session's user or none. One that scope reads is also a fact the first read finds. One
+      it leaves out (its removal lapsed, or the org's removals are unread) refuses the
+      write whatever it says and names no row (`pin_guard.refuses`), so the pass learns of
+      it only that the write would be refused.
+
+    Both are sent whatever the first answers: the statements of a pass do not tell which
+    guard holds a key."""
     from server.auth import namespace_labels
     from server.core import label_scope
+    from server.memory.app import pin_guard
+    from server.memory.store import conflict_candidates
 
-    key = f"{REFLECTION_KEY_PREFIX}{neg.get('session_id') or ''}"
+    org, namespace = str(neg["org"]), str(neg["namespace"])
+    sid = str(neg.get("session_id") or "")
+    key = f"{REFLECTION_KEY_PREFIX}{sid}"
+    scope = fact_scope.scope_id(_tags(sid, ""), sid)
+    writer = Identity(
+        org=org,
+        namespace=namespace,
+        agent=str(neg.get("agent") or "-"),
+        user_id=str(neg.get("user_id") or "-"),
+        session_id=sid,
+    )
     with label_scope.judged_as(namespace_labels.unattended_loader()):
-        return await key_holds_established_fact(str(neg["org"]), str(neg["namespace"]), key, ch=ch)
+        fact = await key_holds_established_fact(org, namespace, key, ch=ch)
+        pinned = await conflict_candidates.pinned_key_holders(
+            ch,
+            writer,
+            [key],
+            [scope],
+            written=pin_guard.written_label(None),
+            held_now=pin_guard.entries_held,
+        )
+    return fact or (key, scope) in pinned
 
 
 async def _contrast_pair(ch: Any, llm: Any, cfg: DistillConfig, neg: Any, writer: Any) -> bool:
@@ -726,6 +774,7 @@ async def run_distillation(
 
 
 __all__ = [
+    "CONTRAST_PROCESS",
     "OUTCOMES",
     "REFLECTION_KEY_PREFIX",
     "DistillConfig",

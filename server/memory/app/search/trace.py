@@ -116,7 +116,7 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
             )
         )
 
-    fresh = await _served(input, hits)
+    fresh, stale = await _served(input, hits)
     # The check memory.search makes, so a trace serves no withheld definition either.
     served = await without_withheld_definitions(input.org, input.namespace, fresh)
     for h in served:
@@ -144,17 +144,17 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
         entity_filter=entity_filter_lower,
         query_spellings=spellings or {},
         query_spellings_skipped=spellings is None,
-        stale_dropped=len(hits) - len(fresh),
+        stale_dropped=stale,
     )
 
 
-async def _served(input: MemorySearchTraceInput, hits: list[Any]) -> list[Any]:
+async def _served(input: MemorySearchTraceInput, hits: list[Any]) -> tuple[list[Any], int]:
     """The hits the Postgres authority still serves, checked as memory.search checks its
     own (`pg_validation`); all of them under the ClickHouse authority. The probes carry
     only what the check reads: source, namespace, key, type, version, identity and the
     row's content hash."""
     if not pg.enabled():
-        return hits
+        return hits, 0
     probes = [
         _stamp_row_fields(
             h,
@@ -169,8 +169,9 @@ async def _served(input: MemorySearchTraceInput, hits: list[Any]) -> list[Any]:
         )
         for h in hits
     ]
-    stale = await pg_validation.stale_flags(input.org, input.namespace, probes)
-    return [h for h, s in zip(hits, stale, strict=True) if not s]
+    verdicts = await pg_validation.stale_flags(input.org, input.namespace, probes)
+    fresh = [h for h, v in zip(hits, verdicts, strict=True) if not v]
+    return fresh, sum(v == pg_validation.Verdict.STALE for v in verdicts)
 
 
 async def reader_actors(org: str, me: str) -> list[str]:
