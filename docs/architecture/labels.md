@@ -836,13 +836,41 @@ neither takes one of these writes in nor refuses it as a close pinned peer. Thei
 guards still read a pinned row that holds the write's key under another agent, user or
 session whatever it carries, and hide from them one that scope leaves out, as from a
 request that cannot read it (`label_scope.judging`): such a row refuses the write whether
-it states the row's text or another, and the refusal names no row. Other writes with no
-caller, such as the decision extractor's and the code link worker's, judge with the plain
-filter and bind no scope: some of them rewrite a row they read, held to its hash, which
-that scope would read as missing where the row carries a lapsed entry. In the scope of no
-principal, a read whose scope was never loaded is refused, as under an installed loader
-(`label_scope.scoped`). A serving replica reports not ready until the loader is
-installed.
+it states the row's text or another, and the refusal names no row.
+
+The writes below run in no request too, but rewrite a row they read, held to its hash, so
+they take that scope for their peers alone (`label_scope.peers_judged_as`): the conflict
+check's candidates (the rows a write may merge into, be stored as a duplicate of, be
+refused by, flag in conflict or refine), the other rows of its key, a pinned row that
+holds its key under another agent, user or session, the rows a restored row was a
+duplicate of or in conflict with, and the frozen decisions under other keys that the
+extractor reads a candidate as a restatement of (`label_scope.judging_peers`). Every
+other read, of the write's own row among them, takes the plain filter, as a read with no
+caller does, so a row of their own that carries a lapsed entry is still found and
+rewritten, where the whole scope would answer it as missing and refuse or skip the
+write.
+
+- The decision extractor: the `decision_mining` and `code_pr_decisions` workers,
+  `loom decisions extract` and `loom decisions extract-pr`
+  ([mined decisions](#mined-decisions)).
+- The decision cascade and the re-derivation worker
+  ([the cascade](decision-lineage.md#the-cascade),
+  [re-derivation](decision-lineage.md#re-derivation)).
+- The split of a narrowed source's decisions the retirement worker runs
+  ([narrowing a source](decision-lineage.md#narrowing-a-source)).
+- The code link worker's revision of a memory's text to a rename its links followed.
+- The close that submits a correction the curator prepared, which revises the reported
+  fact ([prepared corrections](curator.md#prepared-corrections)).
+
+So no row whose removal lapsed is their peer either: it takes none of their writes in,
+refuses none as a close pinned peer, is flagged in conflict with none, and keeps no
+candidate of the extractor unwritten as one it restates. Their pin guards hide a pinned
+row under another agent, user or session that scope leaves out, as the pin guards of the
+writes above do (`conflict_candidates.pinned_key_holders`): such a row refuses the write
+whether it states the row's text or another, and the refusal names no row. The write's
+own pinned row is read as outside. In the scope of no principal, a read whose scope was
+never loaded is refused, as under an installed loader (`label_scope.scoped`). A serving
+replica reports not ready until the loader is installed.
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the
 fact leg's head test (`fact_sql.head_test_sql`), at the outer level of an `argMax` read, or
@@ -1732,6 +1760,52 @@ for a slice judged only in part, and the candidates' scopes note nothing on the 
 run's record. Inspect's repository totals take every candidate the caller reads, with no such
 judgement.
 
+Each other table that stores a shadow's rows beside its target's sorts them the same way,
+under a key that starts with `(org, namespace)`: the documents with their chunks, copies,
+parses, marks and links, the conversation turns and their vectors, the records and their
+fields, and the evidence turns. So each scan of those tables by namespace name, with no key
+or id to find, decides the same way before its first statement, or before it builds the
+condition a statement takes: under the scope it loads (`request_work.decided_scope`,
+`decided_terms`), under a scope it narrows first (`request_work.withhold_store_parts_under`),
+or by the org where it binds the names with no scope (`request_work.withhold_store_parts_in`).
+A scope over the targets alone (`label_scope.without_shadows`) reads no label set, so it
+holds by the org check. The reads of threads and sessions
+([conversation turns](#a-conversation-turn-drawn-from-per-item-reads)), a record query and
+its history, the review queue's key pages, the curator's sections and the list, folder,
+stale-page and repository reads above decide as their own paragraphs of this page say. In
+knowledge: the condition the filtered reads share (`documents.documents_term`), the counts
+(`own_document_counts`, `shared_document_exists`, `shared_document_count`,
+`current_document_counts`, `_current_where`), the duplicate checks of `knowledge.add` and
+`knowledge.dedup_list` (`chunks.find_doc_by_content_sha256`, `count_matching_chunk_hashes`,
+`find_doc_duplicate_clusters`, `find_chunk_duplicate_clusters`), each leg of
+`knowledge.search` (`search._common_where`, `vector_copy.candidates`), `knowledge.inspect`
+(`inspect._docs`, `_live_chunks`, `_retired_chunks`), `knowledge.grep`
+(`document_grep.grep_keys`), the tuning and near-duplicate reads (`tune._live`,
+`near_duplicates._compared`, `section_counts`, `other_model_documents`), the past-time
+reads (`past_time.retired_in_second`, `holds_imported`), the link reads
+(`documents.live_uris_by_link`, `source_documents.uris_by_link`,
+`document_links.gone_sources`, `item_links.witness_candidates`, `link_checks._filled`),
+the parse, mark and stratum reads (`document_parses._scoped`, the other reads of
+`document_marks` by namespace, `decision_strata._names`), a source's copies
+(`sources.source_documents`, `count_documents`, `count_items`, `sample_source_uris`,
+`documents.shared_items`, `held_items`, `item_addresses`, `uris_at_address_sha256`,
+`discussion_turns.precision_counts`) and the protection reads (`documents.protected_in`,
+`holds_protected`). In conversations: the reads of an import's turns in
+`conversation.undo_import` and the evidence recall (`evidence_recall.recall_page`). In
+records: the counts and probes (`record_query.active_record_tally`, `shared_record_count`,
+`records.any_decision_record`, `decision_orphans`), the assessed fields
+(`records.assessed_fields`) and the precedents' record classes
+(`ask_precedents.record_classes`). These scans of `loom.memory` decide the same way: the
+namespace tuning reads (`namespace_tune._label`, `row_identities`), `namespace.taxonomy`'s
+counts, `namespace.summary`'s type counts, which it reads before its served sum decides
+(`served.read_sum`), a run's derivations (`runs.written_keys`, `observation_count`) and the
+precedents' evidence (`ask_precedents.evidence_for`).
+`loom.skills`, `loom.session_briefs` with its revisions and `loom.knowledge_reports` hold
+no labelled row and no shadow's row: no write path stores one there
+(`declassify.NOT_REWRITTEN`), each row is written under the namespace its request names,
+and a request cannot name a shadow (`naming.SHADOW_REFUSED`). No hidden row sorts beside a
+target's rows there, so their scans keep their figures.
+
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by
 type, digests and profile, and the rule scans of `namespace.audit` and `namespace.validate`
@@ -1739,11 +1813,12 @@ decide under the scope they load (`request_work.scope_and_withhold`), and their 
 count only the rows the condition admits. The audit's scan-ceiling check counts every vector
 row of the namespace, as the write's flag does, so under a scope that leaves rows of the
 namespace out it does not run and is named in `skipped` as `label_scoped`. In
-`curator.status`, the setup checks' read of the namespace's documents and the `stale`
-section's read of code links (`code_links.stale_of_served`) read labelled rows by the names
-and hold nothing on their own; the queue's counts and the rows `opinions` lists hold by the
-scope, as the curator store's reads do. The scope and the org decide the store figures
-once, before the first read, whichever sections a call asks for
+`curator.status`, the setup checks' read of the namespace's documents
+(`documents.shared_document_exists`) decides on its own, as the document scans above do; the
+`stale` section's read of code links (`code_links.stale_of_served`) reads labelled rows by
+the names and holds nothing on its own; the queue's counts and the rows `opinions` lists
+hold by the scope, as the curator store's reads do. The scope and the org decide the store
+figures once, before the first read, whichever sections a call asks for
 (`curator_status.handle_curator_status`).
 `curator.opinions_request` reads the chosen proposals under the scope with `FINAL` across
 the namespace and decides the same way before its first read
@@ -4323,6 +4398,17 @@ person. Who reads such a decision is the current list of the item it governs fro
   finds stated by the document's quotes. Joining them would pass the removals a decision
   took from its other sources on to every decision of the document, and keep each of its
   candidates off every decision that lacks them.
+- **Verdicts.** The run writes in no request and judges the peers of each decision it
+  writes in the scope of no principal ([reading labelled rows](#reading-labelled-rows)),
+  as the cascade, re-derivation and a narrowing's split do: a decision that carries a
+  removal entry whose rule lapsed flags none of the run's decisions `conflicted`, and,
+  pinned or attested under another key, keeps no candidate unwritten as `already_recorded`
+  (`decision_extract._frozen_restatement`). A key whose rows all carry such an entry takes
+  none of the places that check reads, but the search that proposes the keys is a plain
+  read and still counts its rows in its fetch: where several such decisions rank above the
+  conflict threshold, a frozen decision every reader reads that ranks past the fetch is not
+  read. The run's own rows, the placement search and the comparisons above read with the
+  plain filter, as a read with no caller does.
 - **Refusals.** When the label names a namespace (the document's own label does, or the
   decisions go to another namespace whose readers do not all read the document's),
   nothing is mined and the run reports why: a decision's record is kept only beside its
@@ -4500,6 +4586,15 @@ carry its head's label:
   label field a `resolves_source` table holds, which the counts read as a row's columns
   under that name. A worker that derives from summaries (the reflection distiller, the
   period digest) takes only a summary whose every source is a plain row with no removals.
+  The reflection distiller passes over a failed session whose key holds, in the namespace
+  itself, the session's own reflection, whatever removal entries it carries, which its
+  write would rewrite, or a reflection of another session of the same agent and user, or an
+  accepted fact of any identity, with no removals. Before the model call for any other
+  session it picks, it asks the write's fact guard, judged as no principal, and skips the
+  session when the guard finds an accepted fact. Any other row there, such as a proposal
+  that carries a removal entry, an accepted fact whose removal lapsed, or a row in the
+  shadow, does not stop it
+  ([reflections](../features/memory/procedures-and-learnings.md#reflections)).
   The entity graph of a namespace comes from rows of the namespace itself, never of its
   shadow, so a reader whose scope leaves out none of those rows reads every source of the
   graph, and the graph is withheld from any other reader, as below.

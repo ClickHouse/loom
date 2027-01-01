@@ -593,43 +593,40 @@ async def _standing(row: MemoryRow, was: str, *, ch: Any) -> str:
     now: a duplicate whose original is no longer served, and a conflicted row no peer
     still in conflict lists back, come back `active`. The original and the peers are read
     as the request reads them, under the row's target and its shadow through the label
-    scope: a row its caller is not served decides nothing, and a row of the other name
-    counts as one of its own."""
+    scope, and as no principal reads them for a restore with no caller that judges its
+    peers so (`label_scope.peers_judged_as`): a row its caller is not served decides
+    nothing, and a row of the other name counts as one of its own."""
     import server.memory.store as memory_repo
 
     target = naming.target_of(row.namespace)
+
+    async def peer(memory_id: str) -> MemoryRow | None:
+        with label_scope.judging_peers():
+            return await memory_repo.get_by_id(
+                memory_id,
+                org=row.org,
+                namespace=target,
+                ch=ch,
+                scope=WHOLE_NAMESPACE,
+                fresh=True,
+                strong=True,
+            )
 
     if was == "duplicate":
         if not row.duplicate_of:
             return "active"
         # Still hidden behind the row it repeats, unless that one is gone.
-        original = await memory_repo.get_by_id(
-            row.duplicate_of,
-            org=row.org,
-            namespace=target,
-            ch=ch,
-            scope=WHOLE_NAMESPACE,
-            fresh=True,
-            strong=True,
-        )
+        original = await peer(row.duplicate_of)
         # Reads only stand the original in for it while it is served and not ended.
         return "duplicate" if original is not None and served_now(original) else "active"
     if was != "conflicted":
         return was
     # A peer deleted or resolved while this row was away leaves nothing to review.
     for peer_id in row.conflict_with:
-        peer = await memory_repo.get_by_id(
-            peer_id,
-            org=row.org,
-            namespace=target,
-            ch=ch,
-            scope=WHOLE_NAMESPACE,
-            fresh=True,
-            strong=True,
-        )
-        if peer is None or peer.status != "conflicted":
+        other = await peer(peer_id)
+        if other is None or other.status != "conflicted":
             continue
-        if str(row.memory_id) in peer.conflict_with:
+        if str(row.memory_id) in other.conflict_with:
             return "conflicted"
     return "active"
 

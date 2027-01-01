@@ -285,9 +285,20 @@ async def test_inserts_inside_read_ahead_take_its_stamps_and_send_by(
     assert await retention_stamps.stamp_rows(None, "loom.memory", after) == 300 + cap
 
 
-def test_the_stamped_tables_are_the_managed_tables_but_the_audit_log() -> None:
+def test_the_stamped_tables_are_the_managed_tables_but_two() -> None:
+    """The documents' label heads carry no stamps either. Only a deployment with Postgres
+    reads stamps, and there a namespace's retention does not reach them."""
     managed = {t.table for t in retention_overrides.TARGETS if t.per_namespace}
-    assert retention_stamps.STAMPED_TABLES == managed - {"loom.audit_log"}
+    unstamped = {"loom.audit_log", "loom.document_label_heads"}
+    assert retention_stamps.STAMPED_TABLES == managed - unstamped
+
+
+def test_no_clause_reads_a_stamp_of_the_label_heads_under_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = "loom.document_label_heads"
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert retention_overrides.stamp_targets(table, frozenset({table})) == frozenset()
 
 
 async def test_the_usage_events_take_no_stamps(monkeypatch: pytest.MonkeyPatch) -> None:
