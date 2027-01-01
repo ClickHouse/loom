@@ -407,10 +407,10 @@ What run `run_id`, or the one request `request_id`, was served, at which revisio
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `found` | `bool` | False when the namespace holds no run with this id, or no receipt of the request id that is the caller's to list; `items` is then empty. |
+| `found` | `bool` | False when the namespace holds no run with this id, or no receipt of the request id that is the caller's to list and that `items` may list; `items` is then empty. |
 | `items` | `list[RunRelianceItem]` | One entry per item: `returned` (served, not reported), `reported` (the client's claim, for an item the record holds), `reported_and_served` (the claim names a version the record holds for the item), `not_recorded` (reported, no record: not… |
-| `truncated` | `bool` | True when the answer is cut: it keeps every reported item, then the items served most recently, 500 recorded items in all (200 with `include_content`), and 32 recorded (content hash, version) pairs of each: those of the version its report… |
-| `coverage` | `Coverage \| None` | What the answer covers and every reason it may be incomplete: a run with no receipt is never `complete`, so an empty list is not read as "nothing was served". |
+| `truncated` | `bool` | True when the answer is cut: it keeps every reported item, then the items served most recently, of those it lists, 500 recorded items in all (200 with `include_content`), and 32 recorded (content hash, version) pairs of each: those of the… |
+| `coverage` | `Coverage \| None` | What the answer covers and every reason it may be incomplete: a run with no receipt is never `complete`, so an empty list is not read as "nothing was served", and an answer whose memory items are unread names the gap `access_unchecked`. |
 
 ## `run.retract_credit`
 

@@ -907,7 +907,11 @@ async def test_reliance_over_a_hundred_namespaces_reads_only_the_runs_receipts(c
     set_query_tag(tag)
     try:
         label = runs_store.run_label(run, (now - timedelta(hours=1), now))
-        served, cut = await runs_store.receipted_items(ch, org, "aa-home", label, [], others=named)
+        served, cut = runs_store.cut_receipts(
+            await runs_store.receipted_items(
+                ch, org, "aa-home", label, [], others=named, memory_in=["aa-home", *named]
+            )
+        )
     finally:
         set_query_tag("")
 
@@ -946,7 +950,13 @@ async def test_reliance_over_the_ceiling_says_what_narrows_it(
 
     with pytest.raises(ValidationError) as refused:
         await runs_store.receipted_items(
-            ch, org, "aa-home", runs_store.run_label(run, window), [], others=["kb-0", "kb-1"]
+            ch,
+            org,
+            "aa-home",
+            runs_store.run_label(run, window),
+            [],
+            others=["kb-0", "kb-1"],
+            memory_in=["aa-home", "kb-0", "kb-1"],
         )
 
     assert refused.value.status_code == 422

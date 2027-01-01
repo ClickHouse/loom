@@ -457,7 +457,13 @@ async def test_a_failed_link_of_rows_stored_apart_links_each_while_its_head_stan
             raise ConnectionError("the authority is unreachable")
         return {
             i: SimpleNamespace(
-                memory_key=f"k-{i}", version=heads[i][0], label_set_id=heads[i][1], reach_removed=[]
+                memory_key=f"k-{i}",
+                version=heads[i][0],
+                label_set_id=heads[i][1],
+                reach_removed=[],
+                agent="a",
+                user_id="-",
+                session_id="-",
             )
             for i in ids
             if i in heads

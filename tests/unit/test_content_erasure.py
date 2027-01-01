@@ -51,6 +51,7 @@ TEAM = Directory(
 )
 FRESH = Directory(**{**TEAM.__dict__, "ns_id": 12, "generation": 1})
 FOREVER = float("inf")
+RESTORE_REFUSAL_ENDS = "is being restored: the erasure runs again once the restore ends"
 
 
 class _Fakes:
@@ -638,10 +639,34 @@ async def test_a_move_that_flipped_while_the_step_waited_for_the_leases_drops_th
 async def test_a_namespace_restored_meanwhile_is_dropped_on_a_later_run(
     fakes: _Fakes,
 ) -> None:
+    """The refusal does not count the saga's attempt: a restore of any length never abandons
+    the erasure."""
     fakes.entries = [Directory(**{**TEAM.__dict__, "state": "restoring"})]
     with pytest.raises(BackendUnavailableError) as e:
         await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes))
-    assert e.value.extra["reason"] == "namespace_restoring"
+    assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == ("namespace_restoring", 30)
+    assert e.value.message.endswith(RESTORE_REFUSAL_ENDS)
+    assert saga._gives_back_attempt(saga_steps.ErasureStepError("content_shards.drop", e.value))
+    assert fakes.calls == []
+
+
+async def test_a_move_started_since_the_abort_refuses_the_namespace_step(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move that starts between the abort and the step's check refuses the step before it
+    takes a lease, and the saga runs it again, counting the attempt: its next run aborts the
+    move."""
+    moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": (ShardRange(0, 1, 2),)})
+
+    async def stop_move(_entry: Directory) -> Directory:
+        return moving
+
+    monkeypatch.setattr(ce, "stop_move", stop_move)
+    with pytest.raises(BackendUnavailableError) as e:
+        await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes))
+    assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == ("namespace_moving", 30)
+    assert e.value.message.endswith("is moving: the erasure runs again")
+    assert not saga._gives_back_attempt(saga_steps.ErasureStepError("content_shards.drop", e.value))
     assert fakes.calls == []
 
 
@@ -816,8 +841,9 @@ async def test_a_user_step_that_a_flip_or_a_restore_changed_since_its_read_write
     target, or one a hold names there. Fails too when a page writes after a restore of its
     namespace started: the restore keeps the shards and the generation until it ends, and
     its leases would refuse the writes at the writer, after their waits and with a reason
-    that does not name the restore. A move started since, on the same shards, and a row an
-    erasure renumbered since leave the page to write."""
+    that does not name the restore. The restore's refusal counts no saga attempt, a flip's
+    does. A move started since, on the same shards, and a row an erasure renumbered since
+    leave the page to write."""
     sent: list[list[cb.Entry]] = []
     flipped = Directory(**{**TEAM.__dict__, "shards": (ShardRange(0, 1, 2),), "generation": 4})
     moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": flipped.shards})
@@ -835,15 +861,18 @@ async def test_a_user_step_that_a_flip_or_a_restore_changed_since_its_read_write
 
     monkeypatch.setattr(shard_erasure, "naming", naming)
     monkeypatch.setattr(content_writer, "submit", submit)
-    for since, reason, retry in (
-        (flipped, "namespace_moved", 1),
-        (restoring, "namespace_restoring", 30),
+    for since, reason, retry, ending in (
+        (flipped, "namespace_moved", 1, "read it: the erasure runs again"),
+        (restoring, "namespace_restoring", 30, RESTORE_REFUSAL_ENDS),
     ):
         now[:] = [since]
         fakes.entries, fakes.holds = [TEAM], [0]
         with pytest.raises(BackendUnavailableError) as e:
             await ce.erase_user("acme", "ann", ["ann"])
         assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == (reason, retry)
+        assert e.value.message.endswith(ending)
+        step = saga_steps.ErasureStepError("content_shards.erase_by_user", e.value)
+        assert saga._gives_back_attempt(step) is (since is restoring)
     assert sent == []
     for since in (moving, FRESH):
         now[:] = [since]
@@ -859,6 +888,9 @@ async def test_a_user_step_waits_out_a_restore_of_any_namespace_of_the_org(
     with pytest.raises(BackendUnavailableError) as e:
         await ce.erase_user("acme", "ann", ["ann"])
     assert e.value.extra["reason"] == "namespace_restoring"
+    assert e.value.message.endswith(RESTORE_REFUSAL_ENDS)
+    step = saga_steps.ErasureStepError("content_shards.erase_by_user", e.value)
+    assert saga._gives_back_attempt(step)
 
 
 # -- the saga ------------------------------------------------------------------------------
