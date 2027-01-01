@@ -17,13 +17,13 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
+from server.auth import fail_closed
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.clients import _vendor, connected_oauth
 from server.clients._checked_access import CheckedAccess
 from server.clients._vendor import CredentialRefused
 from server.core import ch, grant_cache, request_work, secrets_at_rest
-from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.secrets_at_rest import seal, unseal
 from server.erasure.app import ledger_reads
@@ -681,15 +681,15 @@ async def test_source_deleted_during_rotation_withholds_delivery_and_keeps_owner
     assert retained.connected_at is not None and len(state.refresh_requests) == 1
 
 
-@pytest.mark.parametrize("call", ("check", "update", "add_probe", "live_read"))
-async def test_a_checkout_whose_grant_could_not_be_read_marks_the_request(
+@pytest.mark.parametrize("call", ("check", "update", "live_read"))
+async def test_a_checkout_whose_grant_could_not_be_read_marks_only_an_act_on_the_account(
     world, monkeypatch: pytest.MonkeyPatch, call: str
 ) -> None:
-    """Fails when private work drops the mark of a connected source's grant check: the person
-    is refused because their grant could not be read, and the request's ledger row counts the
-    refusal as theirs. A check and an update run whole as private work; an add runs its
-    probe's checkout in its own, and a live search leg and a fresh re-read of a copy run
-    theirs in the private work around them."""
+    """A check and an update of a connected source run whole as private work, and a person
+    refused there because their grant could not be read makes the refusal the server's. A
+    live read's checkout (a live search leg, a fresh re-read of a copy) answers unavailable
+    and marks nothing, as the reach check ahead of it does, even inside a block that keeps
+    its checks' marks (`fail_closed.private_answer`)."""
     state, _http = world
     source = state.source
     assert source is not None
@@ -706,13 +706,10 @@ async def test_a_checkout_whose_grant_could_not_be_read_marks_the_request(
             )
             await connected_sources.update(source, update)
         else:
-            with private_work():
-                if call == "add_probe":
-                    await accounts.checked_for(source, deadline=time.monotonic() + 60, pending=True)
-                else:
-                    await _resolve()
-    # The owner's probe and draft check at writer, a checkout for a read or an update at viewer.
-    role = Role.WRITER if call in ("check", "add_probe") else Role.VIEWER
+            with fail_closed.private_answer():
+                await _resolve()
+    # The owner's probe checks at writer, a checkout for a read or an update at viewer.
+    role = Role.WRITER if call == "check" else Role.VIEWER
     reach.assert_awaited_once_with("team", "shared-space", role)
-    assert bag.answered_unverified
+    assert bag.answered_unverified is (call != "live_read")
     assert state.refresh_requests == [] and state.writes == []

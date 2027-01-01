@@ -1469,6 +1469,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                     "private_candidates_visible",
                     "private_candidates_visible_in",
                     "reach",
+                    "require_worker_setup_admin",
                     "reviews_for",
                     "writes_target",
                 }:
@@ -1813,11 +1814,18 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # dropped as one the caller cannot read, as `_reach` drops it: a row the caller may
         # not read marks nothing of the request.
         ("server/knowledge/app/link_targets.py", "_held_check", never),
-        # A member's worker unlink that names themselves answers `ok` either way: the
-        # administrator check (`hides_answer=False`, which only `_unlinker` passes, and only
-        # then) picks whether every verified spelling of theirs is unlinked or only their
-        # own sign-in subject. Every other source worker caller check marks.
-        ("server/knowledge/app/mcp_worker_approval.py", "_require_caller", never),
+        # A worker unlink that names a reader whose verified spellings hold the caller's own
+        # sign-in subject answers `ok` either way: the administrator check picks whether the
+        # named reader's verified spellings, which may include another account tied by the
+        # same email, are unlinked or only the caller's own subject. Naming another reader,
+        # the check refuses the call and marks it, as every other source worker caller
+        # check does.
+        ("server/knowledge/app/mcp_worker_setup_link.py", "_unlinker", cond),
+        # A connected source's checkout for a live read (a live search leg, a fresh read)
+        # answers the read unavailable, as the reach check ahead of it (`reach._read`) does,
+        # and the other legs answer. An act on the account (a check, an update, a probe)
+        # marks.
+        ("server/knowledge/app/connected_accounts.py", "_grant_in_scope", cond),
         # A document is served either way; this picks what a writer reads of its drafts:
         # the other authors' drafts, the marks an open draft clears and what publishing
         # the named draft does. An unread writer check marks where it alone withholds the

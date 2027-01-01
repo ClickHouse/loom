@@ -303,7 +303,7 @@ class _Caller:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.roles: list[Role] = []
 
-        async def in_scope(org, namespace, role):
+        async def in_scope(org, namespace, role, *, hides_answer=True):
             self.roles.append(role)
             return True
 

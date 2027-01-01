@@ -35716,32 +35716,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_rows_private.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1350. **A connected source's checkout and a source worker's live read mark the answer the
-      server's when the caller's grant could not be read inside private work** (no
-      migration, no setting, no stored form, no wire field; `connected_accounts.in_scope`,
-      `mcp_worker_protected._ProtectedRead.standing`, `mcp_worker_setup_link._unlinker`).
-      - On N, a connected source's checkout keeps the mark of its grant check whatever
-        private work runs it. A live search leg over a connected source
-        (`live_search._connected_runner`) that drops, or a fresh re-read of a connected
-        source's copy (`read_item.read_once`) that answers it unavailable, because the
-        caller's grant could not be read counts its request as the server's failure in the
-        ledger row's `status_class` (the deployment's event views). N-1 drops the mark
-        inside that private work and counts the request as answered.
-      - On N, a source worker's live read (`knowledge.source.live`) whose reader check
-        could not verify counts its `denied` as the server's failure. N-1 drops the mark
-        inside the op's private work and counts it as the caller's refusal.
-      - A member's `knowledge.source.worker_unlink` that names themselves makes no mark
-        when its administrator check could not verify (`hides_answer` false), unlike the
-        other worker setup calls on N: that check only narrows what the unlink ends, and it
-        answers `ok`. N-1 drops the mark inside the op's private work, so both builds count
-        it as answered.
-
-      A request of the first two kinds is marked as a mirror's and stays out of the SLOs on
-      both builds. Both builds answer the caller the same and write the same data rows;
-      only the ledger row's `status_class` differs by the replica while both serve. A
-      rollback needs no step. `tests/unit/test_mcp_worker_live_privacy.py`,
-      `tests/unit/test_mcp_worker_setup_link.py` and
-      `tests/unit/test_connected_source_authority.py` check N's side; the mixed-version gate
+1350. **A source worker's live read marks the answer the server's when the reader's grant
+      could not be read** (no migration, no setting, no stored form, no wire field;
+      `mcp_worker_protected._ProtectedRead.standing`, `fail_closed.keeping_unverified`,
+      `mcp_worker_setup_link._unlinker`). On N, `knowledge.source.live`, which runs whole as
+      private work, keeps the mark of its reader check: a read refused because the reader's
+      grant could not be read counts its `denied` as the server's failure in the ledger
+      row's `status_class` (the deployment's event views). N-1 drops the mark inside the
+      op's private work and counts the refusal as the caller's. The request is marked as a
+      mirror's, so it stays out of the SLOs on both builds. For a
+      `knowledge.source.worker_unlink` that names a reader whose verified spellings hold the
+      caller's own sign-in subject, this rule takes the place of the rule **A request's
+      answer run as private work keeps the marks of its checks** where the two differ: on N
+      its administrator check makes no mark when it could not verify (`hides_answer`
+      false), since refused it still ends the link under the caller's own subject and
+      answers `ok`. That rule keeps its text. Both builds answer the caller the same and
+      write the same data rows; only the ledger row's `status_class` differs by the replica
+      while both serve. A rollback needs no step.
+      `tests/unit/test_mcp_worker_live_privacy.py` and
+      `tests/unit/test_mcp_worker_setup_link.py` check N's side; the mixed-version gate
       does not check this rule.
 
 ## What checks them

@@ -117,11 +117,7 @@ async def _require_caller(
         # caller an answer with less (`hides_answer` false), which marks nothing.
         with keeping_unverified():
             await session_admission.require(auth)
-            if hides_answer:
-                in_scope = await authz.row_in_scope(org, namespace, role)
-            else:
-                in_scope = await authz.row_in_scope(org, namespace, role, hides_answer=False)
-            if not in_scope:
+            if not await authz.row_in_scope(org, namespace, role, hides_answer=hides_answer):
                 raise WorkerSetupRefused()
             owner_org, subject = await connected_accounts.own_subject(auth)
     except (SessionProtectionRequiredError, AuthInsufficientError):

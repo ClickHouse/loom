@@ -778,15 +778,19 @@ mirrored copies (`consolidate._mirror_reads`), a decision evidence check's read 
 mirrored copy's turns and an assigned source's switch preview over its mirror. The MCP
 source worker's setup, approval and authorization handlers keep the mark of their caller
 check (`mcp_worker_approval._require_caller`): a caller whose grant could not be read is
-refused as the server's failure. The administrator check of a member's
-`knowledge.source.worker_unlink` that names the member themselves is the one that makes no
-mark (`hides_answer` false): refused, it ends only the link under the member's own sign-in
-subject and answers `ok`, while an unlink of another reader it refuses is marked. The
-authorization routes (`POST /v1/worker-connect/start` and `finish`) file no ledger row, so
-nothing counts their mark. The worker's live read (`knowledge.source.live`) keeps the mark
-of its reader check, and a connected source's checkout keeps the mark of its grant check
-wherever it runs, a live search leg and a fresh re-read of a copy included
-(`connected_accounts.in_scope`). Every grant the source viewer of `knowledge.source.list`
+refused as the server's failure. The administrator check of a
+`knowledge.source.worker_unlink` that names a reader whose verified spellings hold the
+caller's own sign-in subject makes no mark (`hides_answer` false): refused, it ends the link
+under the caller's own subject alone, leaving the named reader's other verified spellings,
+which may include another account tied by the same email, linked, and answers `ok`. An
+unlink of another reader that it refuses is marked. The authorization routes
+(`POST /v1/worker-connect/start` and `finish`) file no ledger row, so nothing counts their
+mark. The worker's live read (`knowledge.source.live`) keeps the mark of its reader check
+(`mcp_worker_protected._ProtectedRead.standing`). A connected source's checkout for a live
+read, a live search leg or a fresh re-read of a copy, follows the leg rule instead: a grant
+it could not read answers the read unavailable and marks nothing
+(`connected_accounts._grant_in_scope`), as the reach check ahead of it does
+(`LiveReach._read`), so one outage lands in one status class. Every grant the source viewer of `knowledge.source.list`
 and `knowledge.source.inspect` reads, the caller's administrator grant and, on a worker
 registration the caller owns, its writer grant, keeps its mark
 (`sources._WorkerViewer._role`, through `fail_closed.keeping_unverified`): a grant it
