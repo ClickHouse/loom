@@ -654,8 +654,9 @@ class LabelTooWideError(ValidationError):
     worker's copy, which is stored in its namespace, names one (`limit` 0); `record`, a
     typed record, which is stored in its namespace too, names a namespace or a person, or
     removes a namespace its writer's memory row does not, or a decision's or another kind's
-    row, stored beside its record, would be stored apart from its namespace (`limit` 0).
-    Not retryable."""
+    row, stored beside its record, would be stored apart from its namespace (`limit` 0);
+    `unheld`, a change request's label names what its asker's labels no longer read, so its
+    own list would not show the request (`limit` 0). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(

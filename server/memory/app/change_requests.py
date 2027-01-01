@@ -22,12 +22,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable, Collection, Hashable, Iterable, Mapping
-from contextlib import nullcontext, suppress
+from collections.abc import AsyncGenerator, Callable, Collection, Iterable, Mapping
+from contextlib import aclosing, nullcontext, suppress
 from dataclasses import replace
 from datetime import date
 from typing import Any, Final
 
+from server.auth import namespace_labels
 from server.auth.authz import row_reach
 from server.auth.machines import require_fleet_cached
 from server.auth.single_user import single_user_person
@@ -39,7 +40,9 @@ from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     ChangeRequestLimitError,
+    LabelTooWideError,
     MemoryMovedError,
     NotFoundError,
     NotProtectedError,
@@ -114,9 +117,9 @@ log = logging.getLogger(__name__)
 
 # not a setting: a full queue empties at a person's pace, so a count of one this old still
 # holds. A count below the limit is never kept: the next change filed makes it wrong. Kept
-# by namespace and what the caller reads (`_view`): each caller counts what it is shown.
+# by namespace and what the caller reads (`_shown_total`): each counts what it is shown.
 _TOTAL_TTL_S: Final = 10.0
-_TOTALS: TtlCache[tuple[str, str, Hashable], int] = TtlCache(
+_TOTALS: TtlCache[tuple[str, str, tuple[Any, ...], str | None, str | None], int] = TtlCache(
     _TOTAL_TTL_S, name="memory.change_request_totals"
 )
 
@@ -371,21 +374,34 @@ async def _bases(
 async def _open_changes(
     org: str, namespace: str, *, memory_id: str = ""
 ) -> tuple[list[Group], dict[str, list[MemoryRow]]]:
-    """The changes that wait, newest first, and the shared heads of each memory named under
-    each name of the namespace's key, whoever may read them, newest first
-    (`reads.settling_heads_by_ids`). Every page is read: settled ones never hide an open
-    one."""
+    """The changes that wait in the caller's read scope, newest first, and the shared heads
+    of each memory named under each name of the namespace's key, whoever may read them,
+    newest first (`reads.settling_heads_by_ids`): every page of `_open_pages`."""
     waiting: list[Group] = []
     heads: dict[str, list[MemoryRow]] = {}
+    async for page in _open_pages(org, namespace, heads, memory_id=memory_id):
+        waiting += page
+    return waiting, heads
+
+
+async def _open_pages(
+    org: str, namespace: str, heads: dict[str, list[MemoryRow]], *, memory_id: str = ""
+) -> AsyncGenerator[list[Group]]:
+    """Each page of the changes that wait, newest first, as `_open_changes` returns them,
+    with the heads of its memories added to `heads` first. A page holds only the changes
+    asked of a memory in the caller's read scope (`store.open_page`), so a caller bound to
+    one user or session reads its own; settled ones are left out, never hiding an open
+    one."""
     after: Group | None = None
+    read = request_scope()
     while True:
-        page = await store.open_page(org, namespace, after=after, memory_id=memory_id)
+        page = await store.open_page(org, namespace, after=after, memory_id=memory_id, read=read)
         settled = await _settled(org, namespace, page, heads)
-        waiting += [g for g in page if g not in settled]
         if settled:
             create_deferred_task(_close(org, namespace, settled), name="change_requests.close")
+        yield [g for g in page if g not in settled]
         if len(page) < store.PAGE:
-            return waiting, heads
+            return
         after = page[-1]
 
 
@@ -434,26 +450,34 @@ async def _close(org: str, namespace: str, groups: Collection[Group]) -> None:
 
 
 async def _shown_total(org: str, namespace: str) -> int:
-    """How many changes of the namespace wait of those the caller is shown: of the memories
-    it may read, with every ask served to it (`_cards`), so a refusal at the limit tells it
-    nothing of a change it cannot list. It serves none of their memories, so it notes none
-    for the request's audit rows (`audit_label.unnoted`)."""
-    key = (org, namespace, await _view(org, namespace))
+    """How many changes of the namespace wait of those the caller is shown, up to
+    `MAX_OPEN`: of the memories it may read, with every ask served to it, as `_cards` shows
+    them, so a refusal at the limit tells it nothing of a change it cannot list. It reads
+    pages until it has counted `MAX_OPEN`, which refuses whatever the rest holds. It serves
+    none of their memories, so it notes none for the request's audit rows
+    (`audit_label.unnoted`). A count at the limit is kept by what decides the changes the
+    caller is shown: its label scope (`LabelScope.cache_key`) and the user and session its
+    read scope keeps rows to (`row_in_read_scope`)."""
+    label, read = await label_scope.scope(org, [target_of(namespace)]), request_scope()
+    user = read.user_id if read.narrowed else None
+    session = read.session_id if read.scope == "own_session" else None
+    key = (org, namespace, label.cache_key, user, session)
     if (held := _TOTALS.get(key)) is not None:
         return held
+    readable, total = await _readable(org, namespace), 0
+    heads: dict[str, list[MemoryRow]] = {}
     with audit_label.unnoted():
-        total = sum(len(c.groups) for c in await _cards(org, namespace))
-    if total >= MAX_OPEN:
-        _TOTALS.put(key, total)
+        async with aclosing(_open_pages(org, namespace, heads)) as pages:
+            async for waiting in pages:
+                ids = {g.memory_id for g in waiting}
+                shown = _newest_readable({m: h for m, h in heads.items() if m in ids}, readable)
+                for g in waiting:
+                    if g.memory_id in shown and await _served(org, namespace, g.labels):
+                        total += 1
+                if total >= MAX_OPEN:
+                    _TOTALS.put(key, total)
+                    break
     return total
-
-
-async def _view(org: str, namespace: str) -> Hashable:
-    """What decides the changes the caller is shown: its label scope over the namespace
-    (`LabelScope.cache_key`) and its token's read scope, as `_readable` and `_served` read
-    them."""
-    label = await label_scope.scope(org, [target_of(namespace)])
-    return label.cache_key, request_scope()
 
 
 async def _cards(org: str, namespace: str) -> list[Card]:
@@ -507,6 +531,7 @@ async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
             raise ChangeRequestLimitError(f"{MAX_OPEN} changes wait for a person already.")
     actor, agent = writer_actor(), named(input.agent) or ""
     label = await _asker_label(input.org, head, actor)
+    await _refuse_unserved(input.org, input.namespace, label)
     asker = requester(actor, input.session_id, input.run_id, request_id_var.get() or "")
     await store.put(
         [
@@ -566,6 +591,39 @@ async def _asker_label(org: str, head: MemoryRow, actor: str) -> LabelSet:
         await require_fleet_cached(LABEL_MIGRATION)
         await labels.record_write(org, target_of(head.namespace), label, actor=actor)
     return label
+
+
+async def _refuse_unserved(org: str, namespace: str, label: LabelSet) -> None:
+    """Refuse an ask of `label` that its asker is not served (`_served`): what its runs
+    read names a namespace, a removal or an item its labels do not read now, as after a
+    grant removed since the read. Its own list would not show the change, nor its limit
+    count it, so it is refused, 422 `label_too_wide` with cause `unheld`; 503
+    `label_state_unavailable` where its label scope could not read the label state. The
+    scope is built again (`namespace_labels.scopes_apart`): the request's was built before
+    `_asker_label` stored the label's set."""
+    ask = AskLabel.of(store.label_columns(label))
+    if _ask_entry(namespace, ask) is None:
+        return
+    with namespace_labels.scopes_apart():
+        if await _served(org, namespace, [ask]):
+            return
+        scope = await label_scope.scope(org, [target_of(namespace)])
+    unread = scope.shadows_unread or scope.summary_unread or scope.removals_unverified
+    if unread or scope.items_unchecked:
+        raise BackendUnavailableError(
+            _LABEL_STATE_UNREAD, retry_after_s=5, reason="label_state_unavailable"
+        )
+    raise LabelTooWideError(_UNHELD, namespaces=[], limit=0, cause="unheld")
+
+
+_UNHELD: Final = (
+    "This run read something your labels do not let you read now, so your own list of "
+    "change requests would not show this one; nothing was filed. Ask from a run that read "
+    "only what you can read."
+)
+_LABEL_STATE_UNREAD: Final = (
+    "Whether you can read what this run read could not be checked; nothing was filed. Retry."
+)
 
 
 async def _base_read(input: SuggestChangeInput, head: MemoryRow) -> MemoryRow | None:

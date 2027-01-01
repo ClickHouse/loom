@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -32,6 +33,7 @@ from server.core import instances, label_scope, naming, request_work
 from server.core.errors import LabelTooWideError, OverloadedError, ValidationError
 from server.erasure.store import predicates, steps_labels, steps_memory
 from server.erasure.store.census import _CENSUS
+from server.identity.domain.read_scope import ReadFilters
 from server.memory import store as mr
 from server.memory.api.models_change_requests import (
     ChangeRequestDecideInput,
@@ -289,6 +291,66 @@ def _asked_by_an_older_build(memory_id: str, version: int) -> dict[str, Any]:
     }
 
 
+async def test_an_ask_of_what_its_asker_no_longer_reads_is_refused(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an agent files a change with the label of what its run read after its
+    labels stopped reading it, as after a grant removed since the read: its own list would
+    not show the change and its limit would not count it, so it could file any number. The
+    ask is refused, 422 `label_too_wide` with cause `unheld`, naming nothing, and nothing is
+    stored; once its labels read the set again, the same ask is filed."""
+    memory_id = await _pinned(store)
+    _bot_reads(monkeypatch, READ_S)
+    _scope(monkeypatch, reads_asked=False)
+    with pytest.raises(LabelTooWideError) as refused:
+        await _suggest(memory_id)
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"], detail["cause"]) == (
+        422,
+        "label_too_wide",
+        "unheld",
+    )
+    assert (detail["limit"], detail["namespaces"]) == (0, [])
+    assert await _rows(table, "requester") == []
+    _scope(monkeypatch, reads_asked=True)
+    assert (await _suggest(memory_id)).recorded
+    assert len(await _rows(table, "requester")) == 1
+
+
+@pytest.mark.parametrize(
+    ("read", "shown"),
+    [
+        (
+            ReadFilters(scope="namespace", user_id=None, session_id="s2"),
+            ["m-u1-s1", "m-u1-s2", "m-u2-s1"],
+        ),
+        (ReadFilters(scope="own_user", user_id="u1", session_id=None), ["m-u1-s1", "m-u1-s2"]),
+        (ReadFilters(scope="own_session", user_id="u1", session_id="s2"), ["m-u1-s2"]),
+    ],
+    ids=["namespace", "own_user", "own_session"],
+)
+async def test_the_open_page_holds_the_changes_of_the_callers_read_scope(
+    table: KeptCH, read: ReadFilters, shown: list[str]
+) -> None:
+    """Fails when the open page of a caller bound to one user or session holds a change
+    asked of another's memory, which it would read and drop, when a caller of the whole
+    namespace is kept to the session its body names, or when a rejected change is open."""
+    ids = {name: str(uuid.uuid5(uuid.NAMESPACE_URL, name)) for name in
+           ("m-u1-s1", "m-u1-s2", "m-u2-s1", "m-decided")}  # fmt: skip
+    rows = []
+    for name, mid in ids.items():
+        _, user, session = name.split("-") if name != "m-decided" else ("m", "u1", "s2")
+        ask = {**_asked_by_an_older_build(mid, 1), "user_id": user, "session_id": session}
+        rows.append(ask)
+        if name == "m-decided":
+            rows.append({**ask, "requester": "", "state": "rejected",
+                         "decided_at": datetime(2026, 12, 2, 9, 0), "decided_by": "human:p"})  # fmt: skip
+    await table.insert("loom.memory_change_requests", rows)
+    page = await change_store.open_page(ORG, NS, read=read)
+    names = {mid: name for name, mid in ids.items()}
+    assert sorted(names[g.memory_id] for g in page) == shown
+
+
 async def test_a_change_asked_by_a_build_that_records_no_label_is_not_accepted(
     store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -381,9 +443,9 @@ async def test_a_decision_on_a_hidden_change_sends_the_store_figures_of_one_on_n
         with request_work.bind(request_work.RequestWork()):
             await listed
             assert request_work.store_parts_withheld()
-    _bot_reads(monkeypatch, READ_S)
+    _bot_reads(monkeypatch)
     with request_work.bind(request_work.RequestWork()):
-        await _suggest(asked)
+        assert (await _suggest(asked)).recorded
         assert request_work.store_parts_withheld()
 
 

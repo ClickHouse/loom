@@ -17,6 +17,7 @@ from typing import Any, Final
 from server.core.ch_writes import committed_insert_settings
 from server.core.hashing import canonical_json, hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.domain.change_requests import (
     DECISION,
     TABLE,
@@ -59,10 +60,10 @@ def _newest(column: str, name: str = "") -> str:
     return f"argMaxIf({column}, (asked_at, version), {_ASKED}) AS {name or 'last_' + column}"
 
 
-def _open_sql(*, one_memory: bool) -> str:
+def _open_sql(*, one_memory: bool, scope: str = "") -> str:
     """The changes that wait, each with every ask of it counted: those on the memory `mid`, or
-    on every memory. The text itself stays in the store: its hash is what a memory's own is
-    compared with."""
+    on every memory, of the rows `scope` keeps. The text itself stays in the store: its hash
+    is what a memory's own is compared with."""
     memory = " AND memory_id = {mid:UUID}" if one_memory else ""
     return f"""
     SELECT toString(memory_id) AS mid, fingerprint AS fp,
@@ -74,7 +75,7 @@ def _open_sql(*, one_memory: bool) -> str:
       uniqExactIf(asked_agent, {_ASKED}) AS agents, {OPEN_COLUMNS},
       arrayDistinct(groupArrayIf(({_LABEL}), {LABELLED_ASK})) AS labels
     FROM loom.memory_change_requests FINAL
-    WHERE {_NS}{memory}
+    WHERE {_NS}{memory}{scope}
     GROUP BY memory_id, fingerprint
     HAVING {OPEN}"""
 
@@ -265,12 +266,15 @@ async def open_page(
     *,
     after: Group | None = None,
     memory_id: str = "",
+    read: ReadFilters = WHOLE_NAMESPACE,
     ch: _CHClient | None = None,
 ) -> list[Group]:
     """Up to `PAGE` open changes, the last asked first, below `after`, the last of the page
-    before. With `memory_id`, that memory's alone."""
+    before. With `memory_id`, that memory's alone. Under a read scope bound to a user or a
+    session, only the changes of its memories (`read_scope.scope_and`): an ask carries the
+    identity of the memory it was asked of, and a decision that of its change."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "page": PAGE}
-    statement = _open_sql(one_memory=bool(memory_id))
+    statement = _open_sql(one_memory=bool(memory_id), scope=scope_and(read, params))
     if memory_id:
         params["mid"] = memory_id
     if after is not None:

@@ -28,7 +28,8 @@ CHANGE_REQUESTS_MIGRATION: Final = 375
 # readers and accepts it under the person's label alone.
 LABEL_MIGRATION: Final = 558
 
-# not a setting: the open requests one namespace holds, past which a new one is refused
+# not a setting: the open changes of a namespace one caller is shown, past which its new one
+# is refused: a bound on the queue of what it reads (its label sets, user and session)
 MAX_OPEN: Final = 200
 # not a setting: the wire contract's bound of a reason, in characters
 MAX_REASON: Final = 1_000

@@ -620,10 +620,16 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   (422, `reason: "forgotten"`), and one that reads as a secret or that would replace the
   text of a `high` memory (422, `reason: "high_sensitivity"`). A new change answers 429
   `CHANGE_REQUEST_LIMIT` while 200 open changes wait of those `memory.change_requests`
-  shows the caller: a change it is not shown is not counted, so the refusal says nothing
-  of it, and in a namespace whose readers are shown different changes each of them can
-  fill the queue to 200 of what it is shown. Requests sent at the same moment can pass the
-  limit together.
+  shows the caller. A change it is not shown is not counted, so the refusal says nothing
+  of it. Requests sent at the same moment can pass the limit together.
+- **The limit is per view.** A caller is shown the changes of the memories its label sets,
+  user and session read, so the limit holds 200 open changes for each such view, not for
+  the namespace. A namespace whose readers read different label sets, or whose tokens are
+  kept to one user or one session, holds up to 200 for each, and a writer kept to one
+  session holds up to 200 for each session it writes in. A caller kept to a user or a
+  session reads only the changes of its memories. A caller of the whole namespace reads
+  every open change of it for a list or the worklist, so that read grows with the
+  namespace's queue; the limit stops reading once it has counted 200.
 - **What the agent read.** A request records the
   [label](../../architecture/labels.md#revisions) the agent's own `memory.update_by_id` of
   the memory would take from what its run read, and is refused as that write is: 422
@@ -631,7 +637,10 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   and for a decision or another record whose label only a row stored apart could carry,
   422 `label_too_wide`, cause `record`; 503 `derivation_pending`. A label that names a
   namespace, a removal or an item waits for every replica to read it (503 `OVERLOADED`,
-  `reason: "rollout_incomplete"`).
+  `reason: "rollout_incomplete"`). A label the agent's own labels no longer read, as after
+  a grant removed since its run read, is refused, 422 `label_too_wide` with cause
+  `unheld`: its own list would not show the request, and its limit would not count it. 503
+  `label_state_unavailable` answers where its labels could not be read.
 - **Asks are counted.** Requests for the same text on one memory, whatever their spacing,
   are one change with `asked` (sessions) and `agents`. A session that asks twice counts
   once.
