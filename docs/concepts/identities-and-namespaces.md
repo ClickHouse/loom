@@ -518,11 +518,11 @@ other namespaces, which is served only to a reader of all of them, or one that c
 removal ([labels](../architecture/labels.md)), is not promoted (422
 `LABELLED_COPY_REFUSED`): the shared layer carries no label. A row past its `expires_at`
 answers as a missing key (404 `RESOURCE_NOT_FOUND`), as `memory.get` answers it. A
-redacted row is not promoted (422 `VALIDATION_FAILED`): it holds no text to share. A row
-that carries an `expires_at` ahead whose `on_expire` is `anonymize` is not promoted
-either (422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry.
-`memory.cross_promote` copies a row into another namespace, with provenance and a label
-computed from the row, for a caller who is admin on both.
+redacted row is not promoted (422 `VALIDATION_FAILED`, `reason` `redacted`): it holds no
+text to share. A row that carries an `expires_at` ahead whose `on_expire` is `anonymize`
+is not promoted either (422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer
+carries no expiry. `memory.cross_promote` copies a row into another namespace, with
+provenance and a label computed from the row, for a caller who is admin on both.
 
 A `definition` is promoted only:
 

@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -215,21 +214,26 @@ async def test_promote_of_a_row_past_its_expiry_answers_as_a_missing_key(
     lock refuses the touch too, until it is lifted."""
     from loom.errors import Locked
 
+    from tests.integration._eventually import eventually
+
     key = f"short_lived_{on_expire}"
     await detector.memory.set(
         key,
         {"note": "kept for a moment"},
         memory_type="semantic",
         labels=[],
-        ttl_seconds=1,
+        ttl_seconds=3,  # the lock below lands while the row is still served
         on_expire=on_expire,
     )
     held = await detector.memory.lock(key, reason="kept from the sweep", mode=lock_mode)
     assert held["locked"]
-    deadline = time.monotonic() + 30
-    while await detector.memory.get(key):
-        assert time.monotonic() < deadline, "the row was still served 30 s after its expiry"
-        await asyncio.sleep(0.5)
+
+    async def hidden() -> bool:
+        return not await detector.memory.get(key)
+
+    await eventually(
+        hidden, max_wait=30.0, interval=0.5, description="the row past its expiry is hidden"
+    )
     with pytest.raises(Exception) as ei:
         await detector.memory.promote(key)
     assert "RESOURCE_NOT_FOUND" in str(ei.value)
@@ -250,8 +254,10 @@ async def test_promote_of_a_row_past_its_expiry_answers_as_a_missing_key(
 @pytest.mark.asyncio
 async def test_promote_refuses_the_marker_an_anonymize_expiry_leaves(detector, ch_client) -> None:
     """Once the sweep has anonymized a row, the row holds the expiry's marker in place of
-    its text and carries no expiry: its promotion is refused as a redacted row's, and no
-    shared row is written."""
+    its text and carries no expiry: its promotion is refused as a redacted row's, with
+    the reason `redacted`, and no shared row is written."""
+    from loom.errors import ValidationError
+
     from tests.integration._eventually import eventually
 
     await detector.memory.set(
@@ -272,10 +278,9 @@ async def test_promote_refuses_the_marker_an_anonymize_expiry_leaves(detector, c
     await eventually(
         anonymized, max_wait=30.0, interval=1.0, description="the expiry anonymized the row"
     )
-    with pytest.raises(Exception) as ei:
+    with pytest.raises(ValidationError) as ei:
         await detector.memory.promote("marked_note")
-    assert "VALIDATION_FAILED" in str(ei.value)
-    assert "a redacted memory holds no text to promote" in str(ei.value)
+    assert (ei.value.code, ei.value.reason) == ("VALIDATION_FAILED", "redacted")
     written = ch_client.query(
         "SELECT count() FROM loom.shared WHERE org = 'clickhouse' AND namespace = {ns:String}",
         parameters={"ns": detector.namespace},

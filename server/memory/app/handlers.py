@@ -772,7 +772,7 @@ async def live_row_by_id(org: str, namespace: str, memory_id: str) -> Any | None
     row = await memory_repo.get_by_id(
         memory_id, org=org, namespace=namespace, fresh=True, scope=request_scope()
     )
-    if row is None or protection.expired(row, naive_utc_now()):
+    if row is None or protection.expired(row):
         return None
     return row
 
@@ -3736,9 +3736,7 @@ async def handle_memory_get_by_id(
     # A row past its expiry is served to nobody, as memory.get serves its key to nobody.
     # The id lookup may have checked the reviewer without marking the answer for the
     # documents the row used.
-    if protection.expired(row, naive_utc_now()) or not await per_item_marks.served(
-        input.org, namespace, [row]
-    ):
+    if protection.expired(row) or not await per_item_marks.served(input.org, namespace, [row]):
         return _not_served()
     await gate_row("memory.get_by_id")
     high = str(getattr(row, "sensitivity", "") or "") == "high"

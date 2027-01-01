@@ -78,8 +78,8 @@ from tests.unit.test_ledger_row_handler_namespace import (
     _MID,
     _THEN,
     _UNHELD,
+    _a_high_row_past_its_expiry,
     _a_key_first_written_after_the_time_asked,
-    _a_row_past_its_retention,
     _another_users_row,
     _Directory,
     _held_row,
@@ -633,7 +633,7 @@ _NOT_THERE: list[tuple[str, str, Callable[..., Any]]] = [
     *((*case, _on_a_namespace_out_of_reach) for case in _over(sorted(set(_CALLS) - set(_COPIES)))),
     *((*case, _head_gone) for case in _over(_HEAD_READERS)),
     *((*case, _another_users_row) for case in _over(["memory.get_by_id"])),
-    *((*case, _a_row_past_its_retention) for case in _over(["memory.get_by_id"])),
+    *((*case, _a_high_row_past_its_expiry) for case in _over(["memory.get_by_id"])),
 ]
 
 

@@ -859,7 +859,9 @@ def _another_users_row(read: _ReadById, monkeypatch: pytest.MonkeyPatch) -> dict
     return {}
 
 
-def _a_row_past_its_retention(read: _ReadById, _monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def _a_high_row_past_its_expiry(
+    read: _ReadById, _monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
     """A `high` row whose expiry has passed."""
     read.held = _held_row(sensitivity="high", expires_at=datetime(2000, 1, 2))
     return {}
@@ -1029,7 +1031,7 @@ def _an_id_its_lookup_checks_and_finds_in_no_namespace_at_a_past_time(
     "not_there",
     [
         _another_users_row,
-        _a_row_past_its_retention,
+        _a_high_row_past_its_expiry,
         _an_unlabelled_row_past_its_expiry,
         _a_medium_row_past_its_expiry,
         _a_row_its_read_checks_and_does_not_serve,

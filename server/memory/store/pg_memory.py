@@ -4815,7 +4815,7 @@ async def live_versions_by_ids(
     the id, in one statement. An id with no head, whose head is past its expiry, or
     whose head the request's label scope leaves out, is absent: a read by id serves none
     of them, and an older copy of the id under another key does not stand in for the
-    lapsed head, nor does its shadow's head at the version of the namespace's own
+    expired head, nor does its shadow's head at the version of the namespace's own
     (`head_by_id`'s order)."""
     ids = [UUID(mid) for mid in memory_ids]
     if not ids or pg.unstorable(org) or pg.unstorable(namespace):
@@ -4827,11 +4827,11 @@ async def live_versions_by_ids(
     )
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
     rows = await pg.fetch(
-        f"SELECT DISTINCT ON (memory_id) memory_id, version, {_EXPIRED} AS lapsed "
+        f"SELECT DISTINCT ON (memory_id) memory_id, version, {_EXPIRED} AS expired "
         f"FROM loom.memory_current WHERE {where} ORDER BY memory_id, version DESC, namespace",
         *args,
     )
-    return {str(r["memory_id"]): int(r["version"]) for r in rows if not r["lapsed"]}
+    return {str(r["memory_id"]): int(r["version"]) for r in rows if not r["expired"]}
 
 
 async def _newest_in_scope(

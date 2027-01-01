@@ -1901,9 +1901,9 @@ async def test_a_decision_is_listed_only_while_its_sampled_row_is_live(
     assert task_store["labelled"] == [[("policies", "doc://a"), ("policies", "doc://c")]]
 
 
-@pytest.mark.parametrize("level", ["high", "expires"])
+@pytest.mark.parametrize("timer", ["high", "expires"], ids=["high", "no-level"])
 async def test_a_decision_whose_row_is_past_its_expiry_is_hidden(
-    task_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, level: str
+    task_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, timer: str
 ) -> None:
     """Fails when a precision item is listed while its sampled decision is a row past
     its expiry, `high` or of no level, which `memory.get_by_id` does not serve: the reply
@@ -1920,7 +1920,7 @@ async def test_a_decision_whose_row_is_past_its_expiry_is_hidden(
 
     monkeypatch.setattr(app.store, "items_page", items_page)
     now = datetime.now(UTC).replace(tzinfo=None)
-    task_store[level] |= {
+    task_store[timer] |= {
         "decision:lapsed": now - timedelta(minutes=1),
         "decision:held": now + timedelta(days=1),
     }

@@ -1579,9 +1579,9 @@ def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_expiry() -> 
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             asked.append((sql, params))
             return [
-                {"id": ids[0], "newest": 7, "deleted": 0, "lapsed": 0},
-                {"id": ids[1], "newest": 9, "deleted": 1, "lapsed": 0},
-                {"id": ids[2], "newest": 4, "deleted": 0, "lapsed": 1},
+                {"id": ids[0], "newest": 7, "deleted": 0, "expired": 0},
+                {"id": ids[1], "newest": 9, "deleted": 1, "expired": 0},
+                {"id": ids[2], "newest": 4, "deleted": 0, "expired": 1},
             ]
 
     found = asyncio.run(reads.versions_by_ids(ORG, NS, ids, scope=WHOLE_NAMESPACE, ch=_Ch()))
@@ -1589,7 +1589,7 @@ def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_expiry() -> 
     assert found == {ids[0]: 7}
     ((sql, params),) = asked
     # The expiry alone decides, whatever the row's level.
-    assert "argMax(ifNull(expires_at <= now(), 0), version) AS lapsed" in " ".join(sql.split())
+    assert "argMax(ifNull(expires_at <= now(), 0), version) AS expired" in " ".join(sql.split())
     assert "FINAL" not in sql and "select_sequential_consistency = 1" in sql
     assert (params["org"], params["lk_n"], params["ids"]) == (ORG, [NS], ids)
     assert params["ls_t0"] == NS and "HAVING (namespace = {ls_t0:String})" in sql
@@ -1617,7 +1617,7 @@ def test_the_live_versions_send_no_postgres_statement_on_clickhouse_alone(
 
     class _Ch:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            return [{"id": mid, "newest": 7, "deleted": 0, "lapsed": 0}]
+            return [{"id": mid, "newest": 7, "deleted": 0, "expired": 0}]
 
     assert not pg.enabled()
     found = asyncio.run(reads.versions_by_ids(ORG, NS, [mid], scope=WHOLE_NAMESPACE, ch=_Ch()))
@@ -1659,12 +1659,12 @@ def test_a_stage_read_from_postgres_is_unchanged_when_clickhouse_lags(
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         return [
-            {"memory_id": uuid.UUID(m), "version": v, "lapsed": False} for m, v in newest.items()
+            {"memory_id": uuid.UUID(m), "version": v, "expired": False} for m, v in newest.items()
         ]
 
     class _Lagging:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            return [{"id": mid, "newest": 7, "deleted": 0, "lapsed": 0}]
+            return [{"id": mid, "newest": 7, "deleted": 0, "expired": 0}]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetchrow", fetchrow)

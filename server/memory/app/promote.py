@@ -320,10 +320,11 @@ async def _approved_definition_names(
         raise DefinitionPromotionRefusedError(
             "a definition is promoted under its own definition/ key (no other target_key)"
         )
+    # No expiry is judged: the source read finds no row past its own (`_promotion_source`).
     not_live = liveness_lapse(
         status=src.status,
         invalid_at=src.invalid_at,
-        expires_at=to_naive_utc(src.expires_at),
+        expires_at=None,
         valid_to=to_naive_utc(src.valid_to),
         now=naive_utc_now(),
     )
@@ -355,8 +356,9 @@ async def _approved_definition_names(
 
 def _refuse_unshareable(src: MemoryRow) -> None:
     """Refuse a row the shared layer cannot carry: a labelled row (stored in a derived
-    shadow, or carrying a label or a removal), an unreviewed proposal, a redacted row, a
-    block row or a 'high' one. The source was read under the caller's label scope, so the
+    shadow, or carrying a label or a removal), an unreviewed proposal, a block row or a
+    'high' one, then a redacted row, so a redacted row of one of those classes answers the
+    refusal of its class. The source was read under the caller's label scope, so the
     refusal names nothing it cannot read."""
     from server.memory.domain.proposal_review import pending_review
 
@@ -365,10 +367,6 @@ def _refuse_unshareable(src: MemoryRow) -> None:
     refuse_labelled_copy(src, "memory.promote", into=None)
     if pending_review(src):
         raise AuthInsufficientError("An unreviewed proposal cannot be promoted")
-    # A redaction, and the shell an `anonymize` expiry leaves, hold a marker in place of
-    # the row's text: a copy would share the marker as the namespace's knowledge.
-    if src.redacted_at is not None:
-        raise ValidationError("a redacted memory holds no text to promote")
     # Block rows are per-agent working memory; loom.shared has no char_limit,
     # so promoting one would silently drop its overflow cap. Refuse.
     if src.memory_type == "profile":
@@ -402,6 +400,10 @@ def _refuse_unshareable(src: MemoryRow) -> None:
                 ),
             },
         )
+    # A redaction, and the shell an `anonymize` expiry leaves, hold a marker in place of
+    # the row's text: a copy would share the marker as the namespace's knowledge.
+    if src.redacted_at is not None:
+        raise ValidationError("a redacted memory holds no text to promote", reason="redacted")
 
 
 def _refuse_anonymize_expiry(src: MemoryRow) -> None:

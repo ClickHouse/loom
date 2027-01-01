@@ -563,7 +563,7 @@ async def statuses_by_ids(
 
 
 # `_STATUSES_SQL`'s read for the newest version alone: the same groups in the same
-# order (`_PICKED_FIRST`), cut to the same one entry an id. `lapsed` is a row past
+# order (`_PICKED_FIRST`), cut to the same one entry an id. `expired` is a row past
 # its expiry, which a read by id serves to nobody.
 _LIVE_VERSIONS_SQL = (
     """
@@ -571,7 +571,7 @@ _LIVE_VERSIONS_SQL = (
                max(version) AS newest,
                argMax(tombstoned_at IS NOT NULL, version) AS deleted,
                argMax(ifNull(expires_at <= now(), 0), version)
-                   AS lapsed/*newest_label*//*newest_writer*/"""
+                   AS expired/*newest_label*//*newest_writer*/"""
     + _NEWEST_BY_IDS_TAIL
 )
 
@@ -597,12 +597,12 @@ async def versions_by_ids(
     params: dict[str, Any] = {"org": org, "ids": ids}
     sql = _newest_by_ids_sql(_LIVE_VERSIONS_SQL, label, scope, params)
     # One row an id, the entry the statement picks (`_PICKED_FIRST`): a deleted one
-    # where the id has no undeleted entry, a lapsed one where a read by id picks a
-    # lapsed row. Either leaves the id out, with no other entry to answer for it.
+    # where the id has no undeleted entry, an expired one where a read by id picks an
+    # expired row. Either leaves the id out, with no other entry to answer for it.
     return {
         str(r["id"]): int(r["newest"])
         for r in await query_all_sliced(ch, sql, params, "ids")
-        if not (r["deleted"] or r["lapsed"])
+        if not (r["deleted"] or r["expired"])
     }
 
 

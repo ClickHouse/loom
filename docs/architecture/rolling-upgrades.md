@@ -39305,25 +39305,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1457. **`memory.promote` answers a row past its expiry as missing and refuses a redacted
       row, and `memory.get_by_id` serves no row past its expiry** (no migration, no
-      setting, no wire field; no stored row changes shape; `handle_memory_promote` and
+      setting, no wire field; no stored row changes shape; `_promotion_source` and
       `_refuse_unshareable` in `server/memory/app/promote.py`, `handle_memory_get_by_id`
       in `server/memory/app/handlers.py`, `reads.versions_by_ids`,
       `pg_memory.live_versions_by_ids`). On N, `memory.promote` answers 404
       `RESOURCE_NOT_FOUND` for a row past its `expires_at`, whatever its `on_expire`, as
-      for a missing key, and 422 `VALIDATION_FAILED` for a redacted row, the marker an
-      `anonymize` expiry leaves among them, after the label and review refusals and before
-      it reads the shared layer or writes anything. `memory.get_by_id` answers a row of
-      any sensitivity past its `expires_at` as missing (`found=false`), as `memory.get`
-      answers its key, and the reads by id a correction, a report reference, a removal
-      request and a decision item make (`handlers.live_row_by_id`,
+      for a missing key, and 422 `VALIDATION_FAILED` with `reason` `redacted` for a
+      redacted row, including the marker an `anonymize` expiry leaves, after the refusal
+      of each class the shared layer cannot carry (a labelled row, an unreviewed proposal,
+      a block row, a `high` row) and before it reads the shared layer or writes anything.
+      A `learnings.review` that promotes a supporter's row answers the same 404 and 422,
+      and `knowledge.corrections.apply` records them as a `refused` outcome. This rule
+      narrows rule 1442's refusal to an expiry that is ahead: on N a row whose `anonymize`
+      expiry has passed answers the 404. `memory.get_by_id` without a time field answers a
+      row of any sensitivity past its `expires_at` as missing (`found=false`), as
+      `memory.get` answers its key, and the reads by id a correction, a report reference,
+      a removal request and a decision item make (`handlers.live_row_by_id`,
       `handlers.live_versions_by_ids`, `decision_sample.served_decisions`) find no such
       row. `memory.touch` and `memory.update_by_id` with `revive` reach a row past its
       expiry on both builds (`tests/unit/test_memory_touch_expiry.py`,
-      `tests/unit/test_memory_expiry.py`), and `memory.list` and `memory.bulk_get` read as
-      on N-1. N-1 promotes a row past its expiry and a redacted row, and serves by id a
-      row past its expiry unless the row is labelled `high`, so while both builds serve, a
-      call gets the answer of the build that serves it. Both builds read and write the
-      same rows, so no operator step is needed and a rollback needs none.
+      `tests/unit/test_memory_expiry.py`). N-1 promotes a row past its expiry unless its
+      `on_expire` is `anonymize` (422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`, rule 1442) or
+      it is a definition (422 `DEFINITION_PROMOTION_REFUSED`), and promotes a redacted row
+      that its label, review, block and `high` refusals pass; it serves by id a row past
+      its expiry unless the row is labelled `high`. While both builds serve, a call gets
+      the answer of the build that serves it. Both builds read and write the same rows, so
+      no operator step is needed and a rollback needs none. A copy N-1 writes in that time
+      stays shared on both builds until `memory.demote` retires it.
       `tests/unit/test_promote_refuses_anonymize_timer.py`,
       `tests/unit/test_promote_definition.py`, `tests/unit/test_memory_protection.py`,
       `tests/unit/test_ledger_row_handler_namespace.py`, `tests/unit/test_corrections.py`,

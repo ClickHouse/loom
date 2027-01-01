@@ -488,7 +488,9 @@ class ValidationError(LoomServerError):
     again in Loom's shape: with `procedure.add` when a name makes its key, with
     `memory.set` of the value otherwise, and a copied row by the import that copied it. A
     procedure of more than 256 steps or nodes is written again as several, each within
-    the bound, and a `graph` of more than 66,560 edges without its repeated transitions."""
+    the bound, and a `graph` of more than 66,560 edges without its repeated transitions.
+    `memory.promote` answers it with `reason` `redacted` for a redacted row, which holds
+    no text to share; nothing was written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422

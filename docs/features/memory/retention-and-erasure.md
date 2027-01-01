@@ -216,11 +216,12 @@ audit trail, use [`memory.redact`](./history-and-provenance.md#scrubbing-history
 
 ### Writer-set expiry
 
-A row is hidden from reads the moment its `expires_at` passes. `memory.get_by_id` answers
-it as missing (`found=false`), whatever its sensitivity, as `memory.get` answers its key.
-The read that compares a stored `memory.ask` answer with the rows of its window leaves the
-row out from that moment as well ([stored answers](search-and-ask.md#memoryask)). The
-`memory_expiry_sweep` worker then applies the writer's `on_expire` as a new version:
+A row is hidden from reads the moment its `expires_at` passes. `memory.get_by_id` without
+a time field answers it as missing (`found=false`), whatever its sensitivity, as
+`memory.get` answers its key. The read that compares a stored `memory.ask` answer with the
+rows of its window leaves the row out from that moment as well
+([stored answers](search-and-ask.md#memoryask)). The `memory_expiry_sweep` worker then
+applies the writer's `on_expire` as a new version:
 
 | `on_expire`           | Effect                                                                                                                                                                                    |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -244,9 +245,10 @@ brings the row back before a promote, unless a `read_only` lock holds it; a row 
 expiry anonymizes it is brought back with `clear_expiry`, or with a new `ttl_seconds` and
 another `on_expire`. A row that carries an expiry ahead whose `on_expire` is `anonymize`
 is refused (422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry.
-A redacted row is refused too (422 `VALIDATION_FAILED`), the marker an `anonymize` expiry
-leaves as one `memory.redact` leaves: it holds no text to share. A shared copy is a row of
-its own, and an expiry set on its source later leaves the copy's row as it is.
+A redacted row is refused too (422 `VALIDATION_FAILED`, `reason` `redacted`), whether
+`memory.redact` or an `anonymize` expiry left its marker: it holds no text to share. A
+shared copy is a row of its own, and an expiry set on its source later leaves the copy's
+row as it is.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
