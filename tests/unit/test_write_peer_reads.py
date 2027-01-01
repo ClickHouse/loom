@@ -586,6 +586,7 @@ async def test_a_set_fact_with_an_end_and_no_start_is_dated_by_its_end(
             new_sha="s",
             serialized_value="Checkout uses the legacy payment flow until the cutover",
             embedding=[0.1, 0.2],
+            label=None,
             peer_rows=None,
         )
         # The row the write built from `inp` before its verdict, as far as it reads it.
