@@ -30047,8 +30047,9 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     monkeypatch.setattr(search_store, "candidates", candidates)
 
     async def search(org: str, **kw: Any) -> Any:
-        """The first answer that ran out of time in no part: on a busy machine a search
-        can send the shard no statement, or one without its lexical leg."""
+        """The first answer that ran out of time in no part, or the last one after 60 s: on
+        a busy machine a search can send the shard no statement, or one without its lexical
+        leg. What each try read and sent is checked as the last one's is."""
         deadline = time.monotonic() + 60
         while True:
             asked.clear()
@@ -30063,6 +30064,9 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
                 glossary=True,
                 **kw,
             )
+            assert set(asked) <= {(org, "docs")}, asked
+            assert org == b or not any("x_names" in p for p in sent), sent
+            assert org == b or answer.glossary.status != "expanded"
             late = not sent or any(c.reason == "deadline" for c in answer.coverage)
             if not late or time.monotonic() > deadline:
                 return answer
@@ -30074,7 +30078,8 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     assert sent and all("x_terms" in p and "x_names" not in p for p in sent)
     own = await search(b)
     assert own.glossary.status == "expanded"
-    assert [p["x_sought"] for p in sent] == [[[term_id("phoenix")]]]
+    # A shard slow to answer can be sent the statement twice.
+    assert sent and all(p["x_sought"] == [[term_id("phoenix")]] for p in sent)
     # A compared namespace the token cannot read: refused before anything is read.
     viewer = AuthInfo(
         subject="ana", org=a, namespaces=["docs"], roles=[Role.VIEWER], is_service_account=False
