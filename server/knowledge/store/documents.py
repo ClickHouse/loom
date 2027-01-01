@@ -3069,11 +3069,11 @@ async def deleted_heads_and(
     part. The shadow's rows are read only at the addresses of the namespace's deleted rows,
     and the namespace's rows at the addresses whose shadow row is deleted and hidden. The
     rows' own removal entries are the read's to test (`label_scope.removals_and`). '' where
-    no shadow row can outrank a tombstone (`_judges_deleted_heads`: a reserved name, an org
+    no shadow row can outrank a tombstone (`judges_deleted_heads`: a reserved name, an org
     that holds no labelled row), so the statement is decided by the name and the org's
     label state, never by a row. Its values are set in `params`, beside `org`, under names
     that start with `jd` and `dh`."""
-    if not await _judges_deleted_heads(org, namespace):
+    if not await judges_deleted_heads(org, namespace):
         return ""
     target, params["jd_shadow"] = key_names(namespace)
     params["jd_target"] = target
