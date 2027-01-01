@@ -35929,7 +35929,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       such an entry, as before the upgrade, where N judges the same write beside no such
       row, leaves that procedure live and writes a fact over a key whose live version
       carries a lapsed entry alone, not with the batch. A row N-1 judged so keeps its status
-      and links after the upgrade. In a namespace with a lapsed entry, N's replay reads its
+      and links after the upgrade. The statement of the rule on same-key supersession in a
+      request that a write run with no caller bound judges over every row of the key on both
+      builds holds for N-1 alone. In a namespace with a lapsed entry, N's replay reads its
       peers under the removal condition, so it scans rather than asks the namespace's graph
       or clusters for keys, as a request does. Neither build stores anything new, so a
       rollback needs no step. `tests/unit/test_queued_write_label_scope.py` checks N's side;

@@ -1900,16 +1900,19 @@ asked for the write (`label_scope.judged_as`, `namespace_labels.unattended_loade
 in the workers process, which installs no label loader. Every read of theirs that takes
 the request's label scope, the conflict check's, the existing memories the extractor is
 shown, the batch's read of its keys' versions (`labels.key_pairs`), same-key
-supersession's and the read of the session's earlier procedures among them, reads only
-the rows every reader of the namespace reads, and while the removals are unread no row
-that carries one. So neither retires, flags, supersedes or names a row whose removal
-lapsed. An enqueuer that holds such an entry gets no more from
-its queued write: the write is judged beside, and supersedes, only the rows every reader
-reads, and a fact over a key whose live version carries the entry is written alone under
-its label scope, where the holder's own request could send it with the batch. The queue
-stores no identity for the replay to read by: none can widen it, and a token expired,
-revoked or signed by a key the operator has since removed cannot matter. With auth off
-every caller reads every row, and so does the replay.
+supersession's and the read of the session's earlier procedures among them, reads only the
+rows every reader of the namespace reads, and while the removals are unread no row that
+carries one. So neither write is merged into, stored as a duplicate of, refused by or
+flagged beside a peer whose removal lapsed, nor under `newest_wins` retires or names
+another such row of its key, and the distillation retires no such earlier procedure. A
+fact at a key whose own live version carries a lapsed entry is written alone under its
+label scope: like a request's write at the key, it replaces that version, or is refused by
+its pin. An enqueuer that holds such an entry gets no more from its queued write: the
+write is judged beside, and supersedes, only the peers and other rows of its key that
+every reader reads, and its fact at such a key goes alone, where the holder's own request
+could send it with the batch. The queue stores no identity for the replay to read by: none
+can widen it, and a token expired, revoked or signed by a key the operator has since
+removed cannot matter. With auth off every caller reads every row, and so does the replay.
 
 An `observe.record` that requests `demote_after_capture` schedules one confidence
 change after `capture_demote_days` from receipt. The observation can arrive after

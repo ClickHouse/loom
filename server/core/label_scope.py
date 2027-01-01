@@ -2601,10 +2601,6 @@ def install(loader: Loader, labels_possible: LabelsPossible = _every_org) -> Non
     _loader, _labels_possible = loader, labels_possible
 
 
-def installed() -> bool:
-    return _loader is not None
-
-
 # The loader of a write no request carries, bound by `judged_as`; None elsewhere.
 _judged: ContextVar[Loader | None] = ContextVar("loom_label_judged", default=None)
 
@@ -2648,7 +2644,7 @@ async def may_hold_labelled_rows(org: str) -> bool:
 def readiness_check() -> readiness.CheckResult:
     """A process that serves requests has its loader: without one, every read would take
     the plain namespace filter and serve rows whose removal lapsed."""
-    return readiness.result(installed(), "the label scope loader is not installed")
+    return readiness.result(_loader is not None, "the label scope loader is not installed")
 
 
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:

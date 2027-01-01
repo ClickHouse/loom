@@ -34,6 +34,7 @@ from server.memory.app import extraction_queue
 from server.memory.app import write as write_mod
 from server.memory.app.extract import handler
 from server.settings import settings
+from tests.unit import clickhouse_local
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_write_verdict_readable_peers import _CASES, LAPSED, NS, STANDING, _set
 
@@ -605,3 +606,73 @@ async def test_the_observe_worker_reads_what_every_reader_of_the_namespace_reads
     await _distilled(monkeypatch, replay)
     assert len(seen) == 3
     assert not any(_reads_hidden(scope) for scope in seen)
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("earlier", "retired"),
+    [({"lapsed": LAPSED}, []), ({"lapsed": LAPSED, "plain": ""}, ["procedure:plain"])],
+    ids=["lapsed", "lapsed_and_plain"],
+)
+async def test_the_observe_worker_retires_no_earlier_procedure_some_reader_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, earlier: dict[str, str], retired: list[str]
+) -> None:
+    """A pass that mines the session's procedure retires the session's earlier ones
+    (`trajectory_notes.supersede_session_procedures`), reading them on clickhouse-local as
+    the server sends the statement. One that carries the lapsed entry is left live and not
+    counted; one that carries no entry is retired beside it. Fails when the read runs
+    outside the binding, where it takes every earlier procedure."""
+    import server.memory.app.handlers as handlers
+    import server.memory.app.procedure as procedure
+    from server.memory.app import trajectory_notes
+    from server.memory.workers import observe_extract
+
+    tag = trajectory_notes.session_tag(_SESSION["session_id"])
+    values = ", ".join(
+        f"('{ORG}', '{NS}', 'cursor', '-', 's', 'procedure:{name}', 'procedural', 'steps', "
+        f"['{tag}'], 1, {[removed] if removed else []})"
+        for name, removed in earlier.items()
+    )
+    local = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, tags, version, reach_removed) VALUES {values}",
+    )
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
+            return await local.query_all(sql, params) if "'procedural'" in sql else []
+
+        async def query_one(self, *_: Any, **__: Any) -> None:
+            return None
+
+    async def added(request: Any) -> Any:
+        return SimpleNamespace(memory_key="procedure:new")
+
+    deleted: list[str] = []
+
+    async def delete(request: Any) -> None:
+        deleted.append(request.memory_key)
+
+    results: list[Any] = []
+    extras = observe_extract._distill_extras
+
+    async def kept(*args: Any, **kwargs: Any) -> Any:
+        results.append(await extras(*args, **kwargs))
+        return results[-1]
+
+    steps = ["read the failing test", "edit", "pytest -q"]
+    reply = json.dumps(
+        {"procedure": {"name": "Fix and re-test", "situation": "a test fails", "steps": steps}}
+    )
+    monkeypatch.setattr(settings, "observe_extract_notes_min_observations", 0)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    monkeypatch.setattr("server.llm.client.get_llm_client", lambda: _Notes(reply))
+    monkeypatch.setattr(procedure, "handle_procedure_add", added)
+    monkeypatch.setattr(handlers, "handle_memory_delete", delete)
+    monkeypatch.setattr(observe_extract, "_distill_extras", kept)
+    await _distilled(monkeypatch, _no_facts)
+    (res,) = results
+    assert (res.procedure_written, res.failures) == (True, [])
+    assert res.procedures_superseded == len(retired)
+    assert deleted == retired

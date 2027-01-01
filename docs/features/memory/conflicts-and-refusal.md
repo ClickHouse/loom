@@ -43,7 +43,9 @@ facts, transition events, hint and procedure) run in no request and are judged, 
 conflict check and same-key supersession alike, as a reader that holds no lapsed removal:
 beside the rows every reader of the namespace reads, whoever asked for the write. An
 enqueuer that holds a lapsed entry gets no more from a queued write than any other reader:
-the write is judged beside, and supersedes, only the rows every reader reads.
+the write is judged beside, and supersedes, only the peers and other rows of its key that
+every reader reads. A fact at a key whose own live version carries such an entry replaces
+that version, or is refused by its pin, as the same write made in a request does.
 
 A write is compared only with rows of its own scope ([scoped
 memories](../../architecture/memory-architecture.md#scoped-memories)): a write kept for

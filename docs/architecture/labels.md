@@ -819,8 +819,8 @@ worker, auth off) has no reader to hide a row from and reads the plain filter; s
 process with no loader, such as the CLI. Two writes that run in no request, the replay of
 a queued `memory.set_from_messages` and the observe worker's distillation of a session
 (its facts, transition events, hint and procedure), read in the scope of no principal
-whoever asked for them, in the workers process too
-(`label_scope.judged_as`, `namespace_labels.unattended_loader`, [deferred and ambient
+whoever asked for them, in the workers process too (`label_scope.judged_as`,
+`namespace_labels.unattended_loader`, [deferred and ambient
 extraction](memory-architecture.md#deferred-and-ambient-extraction)): only the rows every
 reader of the namespace reads. A read there whose scope was never loaded is refused, as
 under an installed loader (`label_scope.scoped`). A serving replica reports not ready
