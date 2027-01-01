@@ -124,14 +124,17 @@ The independent verifier provides the executable issue grade.
 The launcher automates dependencies, isolated services, indexes, historical memory and
 native Harbor jobs. Coding, control solutions, indexing, builds and grading have no
 execution deadline. `run --attempt-budget-usd` caps each coding session, and the
-required `run --max-spend-usd` stops the run between attempts; [the
+required `run --max-spend-usd` stops the run before an attempt or blind judgment that
+could pass it; [the
 architecture](../../docs/architecture/software-factory-evaluation.md) says what each
 cap stops and what stays uncapped. The commands here set `--max-spend-usd` to the
 plan's attempts and blind judgments at the $3.60 planning figure, rounded up to the
-next $10. That leaves $8.40 for setup in a pilot and $5.60 in the full matrix: when
-setup stays within that and no attempt or judgment costs more than $3.60, every one
-runs. Harbor does not retry failed trials. Explicit resume preserves frozen inputs and
-refuses interrupted paid requests that need reconciliation:
+next $10. That leaves $8.40 in a pilot and $5.60 in the full matrix for the spend
+outside them: setup, and Loom requests between them, where one still in flight at a
+check counts at its reservation. When that spend stays within what is left and no
+attempt or judgment costs more than $3.60, every one runs. Harbor does not retry
+failed trials. Explicit resume preserves frozen inputs and refuses interrupted paid
+requests that need reconciliation:
 
 ```bash
 ANTHROPIC_API_KEY=... python3 -m examples.software_factory resume --output ./factory-run
