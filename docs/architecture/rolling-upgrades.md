@@ -36980,7 +36980,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_queued_write_label_scope.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1387. **`run.reliance` lists a document or a skill only while a read of it finds it for the
+1391. **`run.reliance` lists a document or a skill only while a read of it finds it for the
       caller** (no migration, no setting, no wire field). N judges each document and skill a
       run's receipts name by the rule a read of it takes: a document while a head, a deleted
       one included, under the namespace or a derived shadow the caller reads is one its
