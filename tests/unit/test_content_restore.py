@@ -557,12 +557,12 @@ async def test_the_hold_rule_follows_the_epochs_and_the_recount_the_rebuilt_bitm
 
 class _Steps:
     """A restore's namespaces brought back with every step faked, passed as the shard
-    client: each replay and each range read of a recount is a statement, which `running`
-    counts while it runs (`most`, the most at once). Statements can be held on an event
-    (`holds`, by statement and namespace), and the nth of a namespace's can fail (`failing`,
-    by statement, namespace and n). `log` records the statements, the recounts' inserts,
-    each namespace's term statistics and when it serves, in order. A namespace has `ranges`
-    term ranges, 1 by default, and each range writes one correction."""
+    client: each replay, each recount's plan and each of its range reads is a statement,
+    which `running` counts while it runs (`most`, the most at once). Statements can be held
+    on an event (`holds`, by statement and namespace), and the nth of a namespace's can fail
+    (`failing`, by statement, namespace and n). `log` records the statements, the recounts'
+    inserts, each namespace's term statistics and when it serves, in order. A namespace has
+    `ranges` term ranges, 1 by default, and each range writes one correction."""
 
     def __init__(self, entries: Sequence[Entry]) -> None:
         self.names = {e.ns_id: e.namespace for e in entries}
@@ -590,6 +590,7 @@ class _Steps:
             self.running -= 1
 
     async def plan(self, org_id: int, ns_id: int, span: int) -> postings_store.Plan:
+        await self.statement("plan", self.names[ns_id])
         return postings_store.Plan(self.ranges.get(self.names[ns_id], 1) * span, {})
 
     async def recount(
@@ -689,8 +690,7 @@ async def test_the_namespaces_of_a_restore_share_one_bound_of_statements(
     monkeypatch: pytest.MonkeyPatch, held: str, concurrency: int, pool: int, at_once: int
 ) -> None:
     """A shard of 10 namespaces of one range each runs as many statements at once as the
-    setting, within a bounded pool: their recounts' range reads, or their replays, the other
-    steps holding the same slots."""
+    setting, within a bounded pool: their recounts' range reads, or their replays."""
     steps, entries, leases = _at_once(monkeypatch, 10, concurrency, pool)
     release = asyncio.Event()
     steps.holds = {(held, e.namespace): release for e in entries}
@@ -703,6 +703,34 @@ async def test_the_namespaces_of_a_restore_share_one_bound_of_statements(
     assert steps.most == at_once
     assert sorted(steps.seen("serves")) == sorted(e.namespace for e in entries)
     assert sorted(steps.seen("insert")) == sorted(steps.seen("read")) and leases.held == {}
+
+
+@pytest.mark.parametrize(
+    ("concurrency", "ranges", "held", "at_once"),
+    [
+        # 5 with n1's and n2's steps outside the slots.
+        (3, 3, "replay", 3),
+        # 3 with n1's plan outside them.
+        (2, 2, "plan", 2),
+    ],
+)
+async def test_a_namespaces_steps_hold_slots_another_namespaces_ranges_wait_for(
+    monkeypatch: pytest.MonkeyPatch, concurrency: int, ranges: int, held: str, at_once: int
+) -> None:
+    """With as many namespaces as slots, n0's held range reads get only the one slot that
+    the others' held replays, or n1's held plan, leave, so the run never sends more
+    statements at once than the setting."""
+    steps, entries, leases = _at_once(monkeypatch, concurrency, concurrency)
+    steps.ranges["n0"] = ranges
+    release = asyncio.Event()
+    steps.holds = {("read", "n0"): release} | {(held, e.namespace): release for e in entries[1:]}
+    run = _bring_back_all(steps, entries, leases)
+    await _settle()
+    assert steps.running == at_once and steps.seen("read") == ["n0"]
+    release.set()
+    await run
+    assert steps.most == at_once and steps.seen("read").count("n0") == ranges
+    assert sorted(steps.seen("serves")) == sorted(e.namespace for e in entries)
 
 
 async def test_a_namespace_serves_once_its_own_steps_end_while_others_go_on(
@@ -737,8 +765,8 @@ async def test_a_failed_step_fails_only_its_own_namespace(
     with caplog.at_level(logging.WARNING, logger=restore.__name__):
         with pytest.raises(RuntimeError, match="MEMORY_LIMIT_EXCEEDED"):
             await _bring_back_all(steps, entries, leases)
-    [logged] = [r.getMessage() for r in caplog.records if "stays restoring" in r.getMessage()]
-    assert logged == "content restore: 'acme/n1' stays restoring: MEMORY_LIMIT_EXCEEDED"
+    [logged] = [r.getMessage() for r in caplog.records if "failed" in r.getMessage()]
+    assert logged == "content restore: 'acme/n1' failed: MEMORY_LIMIT_EXCEEDED"
     failed = steps.log.index(("failed", "n1"))
     assert ("read", "n1") not in steps.log[failed:]
     assert "n1" not in steps.seen("term_stats") + steps.seen("serves")

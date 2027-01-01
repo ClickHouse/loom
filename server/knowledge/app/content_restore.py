@@ -68,9 +68,10 @@ would bring the moved buckets back from the backup in place of the copy a set-ba
    deleted and its counts of chunks without a vector recounted from its chunks; its count of
    live documents is recounted from its heads; its term statistics are written whole; then
    it is `active` two generations above the one it was restored at, on the new shard after a
-   whole shard's restore, and its leases go back. The namespaces' steps and the ranges of
-   their recounts share one bound (`content_recount.now_concurrency`), each namespace serves
-   once its own steps end, and one that fails stays `restoring` while the others go on.
+   whole shard's restore, and its leases go back. The namespaces' steps and the statements
+   of their recounts share one bound (`content_recount.now_concurrency`), each namespace
+   serves once its own steps end, and one that fails before it serves stays `restoring`
+   while the others go on.
 
 The shards a run restores or restores into are not backed up while it runs, and no backup
 of them that started before it ended is restored (`content_restores.restores`). A whole
@@ -832,7 +833,7 @@ async def _bring_back(
     """Replay `entry`'s buckets on shard `lost` onto shard `into` (behind `c`), make its
     derived rows whole, and set it `active` on `into`, two generations above the one it was
     restored at: its fence took the one above. Its steps hold a slot of `slots`, the bound
-    the run's namespaces share, but for its recount, whose ranges take a slot each
+    the run's namespaces share, but for its recount, whose plan and ranges take a slot each
     (`content_recount.recount_now`). The recount comes after the bitmaps are rebuilt, since
     it reads which chunks the namespace-wide bitmap holds. A `set_back` places the namespace
     on its source copy only while the source serves and no whole restore of it runs
@@ -883,10 +884,10 @@ async def _bring_back_all(
     into: int,
 ) -> None:
     """Each of `entries` brought back, smallest first, several at once: their steps and
-    their recounts' ranges share one bound of `content_recount.now_concurrency()` at a time
-    (`_bring_back`), and each serves once its own steps end. One that fails is logged and
-    stays `restoring` while the others go on, and the first failed one's error is raised
-    once every namespace has ended."""
+    their recounts' statements share one bound of `content_recount.now_concurrency()` at a
+    time (`_bring_back`), and each serves once its own steps end. One that fails is logged
+    as it fails while the others go on, and stays `restoring` if it failed before it was set
+    `active`; the first failed one's error is raised once every namespace has ended."""
     sizes = await store.sizes(c, {(e.org_id, e.ns_id) for e in entries})
     ordered = sorted(entries, key=lambda e: (sizes.get((e.org_id, e.ns_id), 0), e.ns_id))
     at_once = content_recount.now_concurrency()
@@ -897,7 +898,7 @@ async def _bring_back_all(
             await _bring_back(c, run, entry, leases, report, lost=lost, into=into, slots=slots)
         except Exception as e:
             # Logged as it fails: the run raises it only once the others have ended.
-            log.warning("content restore: %s stays restoring: %s", entry.quoted(), e)
+            log.warning("content restore: %s failed: %s", entry.quoted(), e)
             raise
 
     # No more namespaces under way than slots, so each one's steps wait behind few others'.

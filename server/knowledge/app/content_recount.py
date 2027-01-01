@@ -502,8 +502,8 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
 
 def now_concurrency() -> int:
     """The statements a recount now reads at once, and a restore's namespaces together:
-    `knowledge_content_recount_now_concurrency`, at most a bounded `ch_pool_maxsize`. A
-    statement past the pool waits for a slot and is refused, failing the run."""
+    `knowledge_content_recount_now_concurrency`, at most a bounded `ch_pool_maxsize`: past
+    the pool a statement would wait for a slot and be refused."""
     at_once = settings.knowledge_content_recount_now_concurrency
     if settings.ch_pool_maxsize > 0:
         at_once = min(at_once, settings.ch_pool_maxsize)
@@ -520,12 +520,14 @@ async def recount_now(
     """Recount one namespace's `term_df` from its live postings now: each step read and its
     corrections written as soon as read, with no settle and no mark, up to
     `now_concurrency()` steps at once, or each holding one of `slots`, a bound shared with
-    the other namespaces of a restore; the first failure cancels the rest and is raised.
-    Only for a namespace no batch writes meanwhile: a restore's, a split's or a cutover's.
-    `run` names the run in the corrections' deduplication tokens. The corrections
-    written."""
+    the other namespaces of a restore; the statement that plans the steps holds one too. The
+    first failure cancels the rest and is raised. Only for a namespace no batch writes
+    meanwhile: a restore's, a split's or a cutover's. `run` names the run in the
+    corrections' deduplication tokens. The corrections written."""
     span = settings.knowledge_content_recount_range_postings
-    found = await store.plan(c, org_id, ns_id, span)
+    gate = slots if slots is not None else asyncio.Semaphore(now_concurrency())
+    async with gate:
+        found = await store.plan(c, org_id, ns_id, span)
 
     async def one(step: RecountStep) -> int:
         corrections = await _corrections(c, org_id, ns_id, step, math.inf)
@@ -541,7 +543,6 @@ async def recount_now(
         return len(rows)
 
     steps = recount_steps(found.postings, found.heavy, span, 0, LAST_TERM)
-    gate = slots if slots is not None else now_concurrency()
     return sum(await bounded_gather(gate, (one(step) for step in steps)))
 
 
