@@ -12,8 +12,10 @@ entry whose rule lapsed is served only to a reader the gate admits to the remove
 namespace. Both are judged as no principal (`namespace_labels.unattended_loader`), whoever
 asked for the write, so neither retires, flags, supersedes or names such a row, nor
 answers the asker's row `conflicted` beside it, whether the asker holds the entry or not.
-No identity is stored for the replay, so none can widen it. With auth off every caller
-reads every row, and so does the replay.
+No identity is stored for the replay, so none can widen it. Their pin guards hide a pinned
+row that scope leaves out (`label_scope.judging`), so such a row refuses a write of its own
+text as of another and no refusal names it. With auth off every caller reads every row,
+and so does the replay.
 """
 
 from __future__ import annotations
@@ -676,3 +678,181 @@ async def test_the_observe_worker_retires_no_earlier_procedure_some_reader_is_no
     assert (res.procedure_written, res.failures) == (True, [])
     assert res.procedures_superseded == len(retired)
     assert deleted == retired
+
+
+# --- the pinned row that holds the key under another agent, user or session ---------------
+
+_HELD = "The deploy window is Tuesday"  # the text of the pinned row
+_OTHER = "The deploy window is Friday"
+_HOLDER_ID = "00000000-0000-0000-0000-0000000000d7"
+
+
+def _holding(
+    monkeypatch: pytest.MonkeyPatch, ch: Any, key: str, removed: str | None, held: str
+) -> None:
+    """`ch` answers the pin guard's read (`conflict_candidates.pinned_key_holders`) with a
+    pinned row of `key` under another agent of the shared user, in the scope every session
+    reads, holding `held` and carrying `removed` (None: no such row), as the statement
+    reads it. The guard judges the row as it finds it."""
+    from server.core.hashing import sha256_value
+
+    plain = ch.query_all
+    row = {
+        "memory_id": _HOLDER_ID,
+        "memory_key": key,
+        "namespace": NS,
+        "user_id": "-",
+        "session_id": "-",
+        "content_sha256": sha256_value(held),
+        "reach_removed": [removed] if removed else [],
+        "label_set_id": 0,
+        "input_namespaces": [],
+        "version": 1,
+        "sensitivity": "",
+        "pinned": 1,
+        "pinned_by": "",
+        "verified_by": "",
+        "verified_sha256": "",
+        "verified_via": "",
+        "scope_id": "everywhere",
+        "own": 0,
+    }
+
+    async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        if "AS own" in sql and "pinned = 1" in sql:
+            asked = key in params["keys"] and "everywhere" in params["scope_ids"]
+            return [row] if removed is not None and asked else []
+        rows: list[dict[str, Any]] = await plain(sql, params, **kw)
+        return rows
+
+    monkeypatch.setattr(ch, "query_all", query_all)
+
+
+def _answer(out: Any) -> tuple[Any, ...]:
+    """What a write left: its verdict and status, or its refusal's type and text."""
+    if isinstance(out, Exception):
+        return ("refused", type(out).__name__, str(out))
+    return ("written", out.conflict_verdict, out.status)
+
+
+async def _replayed_beside(
+    monkeypatch: pytest.MonkeyPatch, auth: Any, value: str, removed: str | None
+) -> tuple[Any, ...]:
+    """What a fact worded `value`, written alone (`memory.set`) by the replay of a capture
+    `auth` queued, leaves beside the pinned row `_holding` puts at its key carrying
+    `removed`: the real guard over the real read of the row."""
+    from server.memory.domain.conflicts import ConflictResult
+    from tests.unit.test_memory_set_verdict import _input, _wire
+
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _holding(monkeypatch, ch, "deploy_day", removed, _HELD)
+    left: list[Any] = []
+
+    async def replay(request: Any, **_: Any) -> Any:
+        try:
+            left.append(await _HANDLE_SET(_input(memory_key="deploy_day", value=value)))
+        except Exception as e:  # noqa: BLE001 — a refusal is what the write leaves
+            left.append(e)
+        return SimpleNamespace(written=[])
+
+    row = _queued(auth)
+    monkeypatch.setattr(handler, "replay_extraction", replay)
+    await extraction_queue.replay_row(row)
+    (out,) = left
+    return _answer(out)
+
+
+@pytest.mark.pinned_holders  # the real guard over its read
+@pytest.mark.parametrize("enqueuer", list(ENQUEUERS))
+async def test_a_replayed_write_beside_a_pinned_row_some_reader_is_not_served_is_refused_whatever_its_text(
+    monkeypatch: pytest.MonkeyPatch, enqueuer: str
+) -> None:
+    """Two worlds for a fact the replay writes alone, worded as the text of a pinned row of
+    its key under another agent, which carries an entry lapsed for some of the namespace's
+    readers, and worded otherwise: the guard refuses both the same way and names no row,
+    whoever queued the capture, as it refuses a request that cannot read the row. Fails
+    when the replay's guard reads that row as one it may be told of: the holder's own text
+    would land and another text would be refused naming the row, so an enqueuer could test
+    a guess of a text it cannot read."""
+    auth = ENQUEUERS[enqueuer]
+    held = await _replayed_beside(monkeypatch, auth, _HELD, LAPSED)
+    other = await _replayed_beside(monkeypatch, auth, _OTHER, LAPSED)
+    assert held == other
+    assert held[0] == "refused" and "PINNED_CONFLICT" in held[2]
+    assert _HOLDER_ID not in held[2]
+
+
+@pytest.mark.pinned_holders  # the real guard over its read
+async def test_a_pinned_row_every_reader_reads_still_holds_its_key_against_a_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the replay's guard hides a pinned row every reader of the namespace reads,
+    or stops reading it: its own text passes beside it, and another text is refused naming
+    it."""
+    held = await _replayed_beside(monkeypatch, LACKING, _HELD, STANDING)
+    other = await _replayed_beside(monkeypatch, LACKING, _OTHER, STANDING)
+    assert held[0] == "written"
+    assert other[0] == "refused" and _HOLDER_ID in other[2]
+
+
+@pytest.mark.pinned_holders  # the real guard over its read
+async def test_with_auth_off_a_replay_is_told_of_every_pinned_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With auth off every caller reads every row and the replay binds no scope: beside the
+    row that carries the lapsed entry, the holder's own text passes and another text is
+    refused naming it. Fails when the guard hides a row outside the binding."""
+    monkeypatch.setattr(settings, "auth_required", False)
+    held = await _replayed_beside(monkeypatch, None, _HELD, LAPSED)
+    other = await _replayed_beside(monkeypatch, None, _OTHER, LAPSED)
+    assert held[0] == "written"
+    assert other[0] == "refused" and _HOLDER_ID in other[2]
+
+
+async def _noted_beside(
+    monkeypatch: pytest.MonkeyPatch, value: str, removed: str | None
+) -> tuple[Any, ...]:
+    """What the session hint the observe worker writes after a session's facts, worded as
+    `value` (`_note`), leaves beside the pinned row `_holding` puts at the hint's key,
+    holding the hint's text for `_HELD` and carrying `removed`."""
+    from server.memory.app.trajectory_notes import hint_memory_key
+    from server.memory.domain.conflicts import ConflictResult
+    from tests.unit.test_memory_set_verdict import _wire
+
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    title, content = _HELD.rsplit(" ", 1)
+    _holding(monkeypatch, ch, hint_memory_key("s"), removed, f"{title}\n{content}")
+    monkeypatch.setattr(settings, "observe_extract_notes_min_observations", 0)
+    left: list[Any] = []
+
+    async def handle(request: Any) -> Any:
+        try:
+            left.append(await _HANDLE_SET(request))
+        except Exception as e:  # a refusal is what the note leaves
+            left.append(e)
+            raise
+        return left[-1]
+
+    reply = _note("hint", value)
+    monkeypatch.setattr(write_mod, "handle_memory_set", handle)
+    monkeypatch.setattr("server.llm.client.get_llm_client", lambda: _Notes(reply))
+    await _distilled(monkeypatch, _no_facts)
+    (out,) = left
+    return _answer(out)
+
+
+@pytest.mark.pinned_holders  # the real guard over its read
+async def test_an_observed_note_beside_a_pinned_row_some_reader_is_not_served_is_refused_whatever_its_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two worlds for the session hint the observe worker writes, worded as the text of a
+    pinned row of its key under another agent, which carries an entry lapsed for some of
+    the namespace's readers, and worded otherwise: the guard refuses both the same way and
+    names no row. Fails when the worker's guard reads that row as one it may be told of.
+    Beside such a row every reader reads, the hint's own text passes."""
+    held = await _noted_beside(monkeypatch, _HELD, LAPSED)
+    other = await _noted_beside(monkeypatch, _OTHER, LAPSED)
+    assert held == other
+    assert held[0] == "refused" and "PINNED_CONFLICT" in held[2]
+    assert _HOLDER_ID not in held[2]
+    assert (await _noted_beside(monkeypatch, _HELD, STANDING))[0] == "written"

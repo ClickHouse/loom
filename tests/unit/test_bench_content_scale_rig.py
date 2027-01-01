@@ -4,24 +4,37 @@ the IVF records probing only under a query's best coarse lists, each query's pro
 the records made from it with or without a reach, the code records with equal scores by row,
 the term counts and weights as the writer's postings hold them, and the streamed exact
 hybrid truth against a direct score of every row, namespace-wide chunks read by every reader
-and counted alone, equal scores at the fusion depth's cut kept by key. Pure: no server."""
+and counted alone, equal scores at the fusion depth's cut kept by key, and the transitions:
+a cluster absent at training under the target at its calibrated probes and at the probes
+the recall check raises them to, which a raise to every list restores, the raise's growth up
+to every list, a row added since listed as the writer lists it, of the ways a transition
+goes the one with the lowest `after` taken, every transition written when every input is
+given, and one whose input is not left out for the gate to fail as not measured; a
+document's rows placed on one shard, a slice over shards against the same slice lone, and a
+slice whose inserts land far from its centres drifting past the gate's bound, its inserts
+short of the growth that makes a training due. Pure: no server."""
 
 from __future__ import annotations
 
 import hashlib
+import json
+from dataclasses import asdict
 
 import numpy as np
 import pytest
 
+from bench import content_scale as cli
 from bench import content_scale_corpus as corpus
 from bench import content_scale_fit as fits
+from bench import content_scale_gates as gates
 from bench import content_scale_rig as rig
-from server.core import bm25
+from server.core import bm25, content_directory
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import content_search
 from server.knowledge.app.search_legs import read_fusion
 from server.knowledge.domain import content_postings, content_vectors, vector_lists
 from server.knowledge.domain import content_search as search_domain
+from server.knowledge.domain.content_seal import doc_address
 from server.settings import settings
 from server.settings.catalog import parse_probe_table
 
@@ -417,3 +430,240 @@ def test_recall_at_reads_the_first_ten() -> None:
     assert rig.recall_at(truth, truth) == 1.0
     assert rig.recall_at([*range(5), *range(100, 105)], truth) == 0.5
     assert rig.recall_at([], []) == 1.0
+
+
+def _unit(x: np.ndarray) -> np.ndarray:
+    return (x / np.linalg.norm(x, axis=-1, keepdims=True)).astype(np.float32)
+
+
+def _planted(rng: np.random.Generator, dims: int = 16) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """24 tight clusters of 120 rows and a looser one of 300 far from them all, the last
+    rows; 25 queries about the tight ones and 25 about the loose one."""
+    centres = _unit(rng.normal(size=(24, dims)))
+    far = _unit(rng.normal(size=dims))
+    rows = [_unit(c + 0.1 * rng.normal(size=(120, dims))) for c in centres]
+    rows.append(_unit(far + 0.3 * rng.normal(size=(300, dims))))
+    asked = _unit(centres[rng.integers(0, 24, 25)] + 0.1 * rng.normal(size=(25, dims)))
+    queries = np.concatenate([asked, _unit(far + 0.3 * rng.normal(size=(25, dims)))])
+    return np.concatenate(rows), np.arange(24 * 120), queries
+
+
+def test_a_cluster_absent_at_training_stays_under_the_target_once_the_recall_check_raised(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "content_list_rows", 40)
+    monkeypatch.setattr(settings, "content_list_min_rows", 4)
+    vectors, trained, queries = _planted(np.random.default_rng(1))
+    real = rig.Slice(*corpus.int8_rows(vectors))
+    every = np.arange(len(vectors))
+    kept = rig._kept(trained, every)
+
+    found = rig.transition(real.rows(trained), real, kept, queries, seed=0)
+
+    # Its rows joined the nearest of lists trained without them, centres far from them: the
+    # recall check's raise covers more of them, not enough, and the gate fails it.
+    assert found.before < found.after < gates.RECALL
+    assert found.p_calibrated >= 1
+    section = {"transitions": {name: asdict(found) for name in gates.TRANSITIONS}}
+    assert gates.transitions(section, gates.Model()).verdict == "fail"
+    # The added rows scan more at the probes calibrated without them.
+    assert found.rows_scanned_over_trained > 1.0
+    # A raise to every list covers every row of the exact top 10.
+    monkeypatch.setattr(settings, "content_recall_probe_growth", 1e6)
+    every_list = rig.transition(real.rows(trained), real, kept, queries, seed=0)
+    assert (every_list.before, every_list.after) == (found.before, 1.0)
+    # Calibrated: the lists the probes of the training reach cover the target there.
+    lone = real.rows(trained)
+    again = rig.transition(lone, lone, np.arange(len(trained)), queries, seed=0)
+    assert again.before >= gates.RECALL and again.rows_scanned_over_trained == 1.0
+
+
+def test_the_recall_check_raises_a_slices_probes_by_its_growth_up_to_every_list(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "content_recall_probe_growth", 1.5)
+
+    assert [rig.raised(p, 70) for p in (1, 4, 5, 50, 69, 70)] == [2, 6, 8, 70, 70, 70]
+
+
+def test_a_row_added_after_a_training_joins_its_nearest_stored_centre(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "content_list_rows", 40)
+    monkeypatch.setattr(settings, "content_list_min_rows", 4)
+    vectors, _, _ = _planted(np.random.default_rng(2))
+    values, _ = corpus.int8_rows(vectors)
+    lists = rig.train_lists(values[:2000], seed=0)
+
+    found = rig.listed(lists, values[2000:])
+
+    scores = values[2000:].astype(np.float64) @ lists.centres.astype(np.float64).T
+    assert list(found) == [int(lists.ids[i]) for i in scores.argmax(axis=1)]
+    # A training's own rows sit on the lists it assigned them.
+    assert (rig.listed(lists, values[:2000]) == lists.rows).mean() > 0.95
+
+
+def test_of_the_ways_a_transition_goes_the_worst_is_the_one_with_the_lowest_after(
+    monkeypatch,
+) -> None:
+    # Tenfold growth in write order, then in random order: the first way has the lower
+    # `before`, the second the lower `after`, which alone fails the gate.
+    ways = iter([rig.Transition(0.90, 0.97, 3, 1.0), rig.Transition(0.93, 0.94, 3, 1.0)])
+
+    def transition(trained, now, kept, queries, *, seed):
+        return next(ways, rig.Transition(0.96, 0.99, 1, 1.0))
+
+    monkeypatch.setattr(rig, "transition", transition)
+    real = rig.Slice(np.zeros((160, 4), dtype=np.int8), np.ones(160, dtype=np.float32))
+
+    found = rig.transitions(real, np.zeros((1, 4)), seed=0)
+
+    assert found[rig.TENFOLD] == rig.Transition(0.93, 0.94, 3, 1.0)
+    section = {"transitions": {name: asdict(t) for name, t in found.items()}}
+    checks = {c.name: c for c in gates.transitions(section, gates.Model()).checks}
+    assert checks[rig.TENFOLD].verdict == "fail"
+    assert checks[rig.FIRST_HOUR].verdict == "pass"
+
+
+def test_kept_names_each_held_rows_place_in_the_training() -> None:
+    trained = np.asarray([2, 5, 7])
+
+    assert list(rig._kept(trained, np.asarray([1, 2, 5, 6, 7, 9]))) == [-1, 0, 1, -1, 2, -1]
+
+
+def _inputs(tmp_path, rng: np.random.Generator, n: int = 1600, dims: int = 16) -> list[str]:
+    """The transitions command's arguments for `n` rows of 100 documents, a language label
+    a row, the same rows at 24 dimensions and 40 renamed chunks."""
+    vectors, _, queries = _planted(rng, dims)
+    vectors = vectors[rng.permutation(len(vectors))[:n]]
+    wide = np.concatenate([vectors, _unit(rng.normal(size=(n, 8))) * 0.1], axis=1)
+    files = {
+        "vectors": vectors,
+        "real-queries": queries,
+        "real-documents": np.arange(n) // (n // 100),
+        "languages": (rng.random(n) < 0.05).astype(np.int64),
+        "wide-vectors": _unit(wide),
+        "wide-queries": _unit(rng.normal(size=(len(queries), dims + 8))),
+    }
+    argv = ["transitions"]
+    for name, array in files.items():
+        path = tmp_path / f"{name}.npy"
+        np.save(path, array)
+        argv += [f"--{name}", str(path)]
+    renamed = tmp_path / "renamed.npz"
+    np.savez(renamed, rows=np.arange(0, n, n // 40), vectors=_unit(rng.normal(size=(40, dims))))
+    return [*argv, "--renamed", str(renamed), "--queries", "20"]
+
+
+def test_the_transitions_command_writes_each_transition_whose_input_is_given(tmp_path) -> None:
+    argv = _inputs(tmp_path, np.random.default_rng(3))
+    out = tmp_path / "transitions.json"
+
+    assert cli.main([*argv, "--out", str(out)]) == 0
+
+    section = json.loads(out.read_text())["transitions"]
+    assert list(section) == list(gates.TRANSITIONS)
+    for figures in section.values():
+        assert set(figures) == {"before", "after", "p_calibrated", "rows_scanned_over_trained"}
+        assert 0.0 <= figures["before"] <= figures["after"] <= 1.0
+        assert figures["p_calibrated"] >= 1
+    # The section is what the gate reads.
+    found = gates.transitions(json.loads(out.read_text()), gates.Model())
+    assert {c.name for c in found.checks} == set(gates.TRANSITIONS)
+    assert "not measured" not in {c.detail for c in found.checks}
+
+    # Without a language label a row, that transition is left out, and the gate fails it.
+    at = argv.index("--languages")
+    assert cli.main([*argv[:at], *argv[at + 2 :], "--out", str(out)]) == 0
+    section = json.loads(out.read_text())["transitions"]
+    assert rig.LANGUAGES not in section and len(section) == len(gates.TRANSITIONS) - 1
+    found = gates.transitions({"transitions": section}, gates.Model())
+    languages = next(c for c in found.checks if c.name == rig.LANGUAGES)
+    assert (found.verdict, languages.verdict, languages.detail) == ("fail", "fail", "not measured")
+
+
+@pytest.mark.parametrize(
+    ("flag", "array", "why"),
+    [
+        ("--real-documents", np.arange(5), "holds 5 documents, the vectors 1,600 rows"),
+        ("--languages", np.zeros(7), "holds 7 labels, the vectors 1,600 rows"),
+        ("--real-queries", np.zeros((3, 9)), "are 9 wide, their vectors 16"),
+    ],
+)
+def test_the_transitions_command_refuses_inputs_of_another_shape(tmp_path, flag, array, why):
+    argv = _inputs(tmp_path, np.random.default_rng(4))
+    bad = tmp_path / "bad.npy"
+    np.save(bad, array)
+    argv[argv.index(flag) + 1] = str(bad)
+
+    with pytest.raises(SystemExit, match=why):
+        cli.main([*argv, "--out", str(tmp_path / "out.json")])
+    at = argv.index("--wide-queries")
+    with pytest.raises(SystemExit, match="go together"):
+        cli.main([*argv[:at], *argv[at + 2 :], "--out", str(tmp_path / "out.json")])
+
+
+def test_a_documents_rows_share_the_shard_its_key_places_it_on() -> None:
+    documents = np.repeat(np.arange(60), 3)
+
+    shards = rig.placed(documents, 3)
+
+    want = [content_directory.doc_bucket(doc_address(str(d)), 3) for d in range(60)]
+    assert list(shards) == [w for w in want for _ in range(3)]
+    assert set(shards.tolist()) == {0, 1, 2}
+
+
+def test_a_slice_over_shards_is_judged_against_the_same_slice_lone(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "content_list_rows", 40)
+    monkeypatch.setattr(settings, "content_list_min_rows", 4)
+    monkeypatch.setattr(fits, "RESAMPLES", 50)
+    vectors, _, queries = _planted(np.random.default_rng(5))
+    real = rig.Slice(*corpus.int8_rows(vectors))
+
+    spread = rig.across_shards(real, rig.placed(np.arange(len(vectors)), 3), queries, seed=0)
+
+    assert 0.0 < spread.recall <= 1.0 and spread.lone >= gates.RECALL
+    assert spread.interval[0] <= spread.interval[1]
+    # On one shard the slice is the lone one, trained and probed alike.
+    one = rig.across_shards(real, np.zeros(len(vectors), dtype=np.int64), queries, seed=0)
+    assert one.recall == pytest.approx(one.lone) and one.lone == spread.lone
+    assert one.interval == pytest.approx((0.0, 0.0), abs=1e-6)
+
+
+def test_a_slice_whose_added_rows_land_far_from_its_centres_drifts(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "content_list_rows", 40)
+    monkeypatch.setattr(settings, "content_list_min_rows", 4)
+    vectors, _, queries = _planted(np.random.default_rng(1))
+    real = rig.Slice(*corpus.int8_rows(vectors))
+
+    # The last 300 rows, the loose cluster far from the rest, are the inserts.
+    found = rig.drift(real, queries, 300, seed=0)
+
+    assert found.fresh - found.after_30_days > gates.DRIFT_MAX
+    section = {"vector_growth": {"drift": asdict(found)}}
+    checks = {c.name: c for c in gates.vector_growth(section, gates.Model()).checks}
+    assert checks["recall after 30 days"].verdict == "fail"
+    # With no inserts the centres are the fresh ones.
+    none = rig.drift(real, queries, 0, seed=0)
+    assert none.fresh == none.after_30_days
+
+
+def test_the_drift_inserts_stop_short_of_the_growth_that_makes_a_training_due(
+    monkeypatch,
+) -> None:
+    trained: list[int] = []
+
+    def transition(before, now, kept, queries, *, seed):
+        trained.append(len(before.values))
+        return rig.Transition(0.96, 0.99, 1, 1.0)
+
+    monkeypatch.setattr(rig, "transition", transition)
+    monkeypatch.setattr(rig, "fresh", lambda slice_, queries, *, seed: 0.97)
+    real = rig.Slice(np.zeros((1001, 4), dtype=np.int8), np.ones(1001, dtype=np.float32))
+
+    assert rig.drift(real, np.zeros((1, 4)), 1e9, seed=0) == rig.Drift(0.97, 0.96)
+    rig.drift(real, np.zeros((1, 4)), 120.7, seed=0)
+    monkeypatch.setattr(settings, "content_retrain_growth", 4.0)
+    rig.drift(real, np.zeros((1, 4)), 1e9, seed=0)
+
+    # At growth 2 the 1,001 rows hold 501 trained and 500 inserted, short of the 1,002 rows
+    # that make a training due.
+    assert trained == [501, 881, 251]
