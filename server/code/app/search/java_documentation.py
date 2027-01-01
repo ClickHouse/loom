@@ -17,7 +17,7 @@ from server.code.app.search.java_context import (
     _production,
     _receiver,
 )
-from server.code.app.search.java_members import _INERT, _LITERAL, _owners, _request
+from server.code.app.search.java_members import _INERT, _LITERAL, _outcome, _owners, _request
 from server.code.app.search.java_wrapper import _assignment_types
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import asks_for_implementation
@@ -474,6 +474,53 @@ def _group(
     return ()
 
 
+def _receiver_pair(
+    ranked: list[CodeUnit], duplicates: list[CodeUnit], text: str, request: str, calls: set[str]
+) -> tuple[int, ...]:
+    """A typed receiver and one ranked method can identify the second operation."""
+    if len(calls) != 2 or not _outcome(request) or not asks_for_implementation(request):
+        return ()
+    sites = re.findall(r"(?<![\w$.])([a-z]\w*)\.([a-z]\w*) *\(", request)
+    if (
+        len(sites) != request.count("(")
+        or len({obj for obj, _ in sites}) != 1
+        or {name for _, name in sites} != calls
+        or not (root := _method(0, ranked[0]))
+        or root.name not in calls
+    ):
+        return ()
+    receiver = sites[0][0]
+    # A word resembling the class name is insufficient. Require one
+    # explicit declaration, with no later assignment to this variable.
+    if (
+        not re.search(rf"(?<![\w$.]){root.owner} +{receiver} *=(?!=)", text)
+        or len(re.findall(rf"\b{receiver} *=(?!=)", text)) != 1
+        or _variable_type(text, receiver) != root.owner
+    ):
+        return ()
+    owner = ranked[0].symbol.rpartition(".")[0]
+    selected = [
+        i
+        for i, u in enumerate(ranked[:_POOL_KEEP])
+        if u.path == ranked[0].path
+        and u.symbol.rpartition(".")[0] == owner
+        and u.symbol.rpartition(".")[2] in calls
+    ]
+    if len(selected) != 2 or selected[1] < _FIRST_PAGE:
+        return ()
+    pool = ranked + duplicates
+    for i in selected:
+        method = _method(i, ranked[i])
+        if (
+            not method
+            or (i and method.name == root.name)
+            or not re.search(r"\bpublic\b", method.declaration)
+            or not _accepts_calls(method, text, pool)
+        ):
+            return ()
+    return tuple(selected)
+
+
 def select_documentation(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit], reserved: tuple[int, ...]
 ) -> tuple[tuple[int, ...], str]:
@@ -485,16 +532,25 @@ def select_documentation(
     if (
         len(page) < _FIRST_PAGE
         or len(ranked) + len(duplicates) > 3 * _POOL
-        or page[0].kind != "class_skeleton"
+        or page[0].kind not in ("class_skeleton", "function")
         or not _production(page[0].path)
         or len(query) > MAX_BODY_CHARS
         or not query.endswith("?")
-        or not asks_for_implementation(query)
+        or (page[0].kind == "class_skeleton" and not asks_for_implementation(query))
         or not asks_for_behavior_source(query)
     ):
         return (), ""
     text = _LITERAL.sub(lambda m: m[0][0] * 2, query)
     request = _request(text)
+    if page[0].kind == "function":
+        # A factory in an introductory declaration supplies the input.
+        # Keep the original text for receiver and overload checks.
+        request = re.sub(
+            r"^(?i:given|with) (?:final )?[A-Z]\w* [a-z]\w* *= *\w+\.\w+\([^()]*\), +"
+            r"(?=(?i:what|which|how|does|will)\b)",
+            "",
+            request,
+        )
     calls = called_names(request)
     if not calls or len(calls) > 3:
         return (), ""
@@ -504,7 +560,11 @@ def select_documentation(
             u.path.endswith(".java") and paths.get(u.path.rsplit("/", 1)[-1], u.path) != u.path
         ):
             return (), ""
-    selected = _group(ranked, duplicates, reserved, text, request, calls)
+    selected = (
+        _receiver_pair(ranked, duplicates, text, request, calls)
+        if page[0].kind == "function"
+        else _group(ranked, duplicates, reserved, text, request, calls)
+    )
     if not selected:
         return (), ""
     ids = tuple(ranked[i].unit_id for i in selected)
