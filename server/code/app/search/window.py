@@ -4,6 +4,8 @@ seen-set, per-symbol diversity and per-file saturation."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
+from itertools import chain
 
 from server.code.api.models_search import CodeDeliveredRange
 from server.code.app import fan_in as code_fan_in
@@ -141,8 +143,9 @@ async def _order_window(
             query=query,
             head=distinct if refillable else ranked[:top_k],
         )
-        fixed = 1 + max((i for i, u in enumerate(ranked) if u.unit_id in st.reranked), default=-1)
-        if not skip and fixed and fixed == len(ranked):
+        # A reranked repeat fixes every distinct hit even before a later page includes it.
+        fixed = _fixed_prefix(st.reranked, chain(distinct, duplicates) if refillable else ranked)
+        if not skip and fixed and fixed >= len(ranked):
             skip = "reranked"
         if skip:
             saturation_explain = f"saturation=skipped({skip})"
@@ -213,7 +216,7 @@ async def _focus_window(
             )
         ):
             ranked = await place_python_behavior(repo, org, ns, st, ranked, query, duplicates)
-        ranked = place_forwarded(st, ranked, query)
+        ranked = place_forwarded(st, ranked, query, duplicates)
         if refillable:
             # On a wider retry the same prefix can acquire a tail of repeated
             # symbols. Only reorder that prefix, without adding or reading hits.
@@ -372,6 +375,13 @@ def _saturation_skip_reason(
     ):
         return "named_symbol"
     return ""
+
+
+def _fixed_prefix(reranked: frozenset[str], pool: Iterable[CodeUnit]) -> int:
+    """Keep every hit up to the last position the reranker assigned."""
+    if not reranked:
+        return 0
+    return max((i for i, u in enumerate(pool, 1) if u.unit_id in reranked), default=0)
 
 
 def _saturate_files(

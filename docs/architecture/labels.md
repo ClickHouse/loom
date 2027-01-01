@@ -6766,7 +6766,8 @@ reads that serve a request its rows note each labelled row they serve, a writer'
 shadow row (`own_actor`) among them: the memory store's `get_by_key`,
 `get_by_id`, `heads_by_ids` and `kind_heads`, under either authority, the version a key
 pair serves (`labels.split_key`), the head `memory.evidence` serves under a `*` user or
-session (`evidence_reads._key_head`), the documents `document_pair`, `served_document`,
+session (`evidence_reads._key_head`) and the source memories it serves for a derived row
+(`evidence_reads._source_memories`), the documents `document_pair`, `served_document`,
 `served_documents` and `served_heads` serve, and the chunk read `knowledge.synthesize`
 serves. So an op that acts on a row it read there and writes nothing files an audit row that
 carries the row's entry: `memory.unlock` of a row with no lock, `memory.unpin` of one with
@@ -7969,14 +7970,20 @@ user or session too (`evidence_reads._key_head`, `pg_memory.heads_for_identity`)
 may not hold a revision committed there yet, and would serve a reader whom the revision's
 label leaves out the older version and the turns its id links. That open-axis read takes the
 head on `loom.memory`'s rules on either authority, with no version an open publication
-request lets in. Search's source passages and `memory.ask`'s deep pass read a hit's memory
-under the name it is stored in, under the caller's label condition, and its links under that
-name and, for a shadow, the target, whose links they follow by the memory's id alone: a fact
-revised under a label keeps its id in the shadow and the links and turns of its earlier
-versions in the target. A link joins a turn stored under its own name and, for a link of the
-shadow, under the target: a capture no per-item read attributes that restates a key whose
-live version is labelled stores the fact and its link in the shadow and its turns in the
-target. A link of the target joins only a turn of the target (`payload._source_passages`,
+request lets in. The source memories a derived row's links cite are read by id under the
+namespace and its shadow, on `loom.memory`'s rules with no requested version either, the
+newer head of an id held under both names served, and under the Postgres authority from the
+authority's heads (`pg_memory.source_heads_by_ids`), whose deletion or `high` mark
+ClickHouse may not hold yet. A source the caller's label scope leaves out answers as one
+with no row, in the same statement. Search's source passages and `memory.ask`'s deep pass
+read a hit's memory under the name it is stored in, under the caller's label condition, and
+its links under that name and, for a shadow, the target, whose links they follow by the
+memory's id alone: a fact revised under a label keeps its id in the shadow and the links and
+turns of its earlier versions in the target. A link joins a turn stored under its own name
+and, for a link of the shadow, under the target: a capture no per-item read attributes that
+restates a key whose live version is labelled stores the fact and its link in the shadow and
+its turns in the target. A link of the target joins only a turn of the target
+(`payload._source_passages`,
 `deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
 its reader is served, never through a fact of the namespace that links it. Each of these
 reads judges such a turn by the label of the fact's version whose link it follows, so a
