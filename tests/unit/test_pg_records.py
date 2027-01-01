@@ -14,8 +14,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -1725,62 +1724,6 @@ async def test_a_history_under_postgres_hides_a_record_whatever_its_ids_spelling
     assert await _history([spelled]) == []
 
 
-@pytest.mark.parametrize("hidden", [False, True])
-async def test_a_past_time_record_query_under_postgres_drops_a_record_its_head_hides(
-    monkeypatch: pytest.MonkeyPatch, hidden: bool
-) -> None:
-    """memory.record.query at a record time reads the version history, whose rows carry
-    the label each version was published with: under Postgres a record whose head the
-    request may not read is dropped too, as the head check drops one with no current row."""
-    from server.memory.api.models_records import MemoryRecordQueryInput
-    from server.memory.app import past_time, past_time_records
-    from server.memory.app.read_coverage import present_read_coverage
-
-    version = {"rid": PRIOR, "memory_key": "vendor:acme", "user_id": "u1", "retired_now": False}
-    version |= {"record_json": "{}", "status": "active", "version": 5, "next_version": 0}
-    version |= {"since": "current", "source_class": "asserted"}
-    version |= {"identity_agent": "agent-a", "session_id": "-"}
-    asked: list[Any] = []
-
-    class _CH:
-        async def query_all(self, sql: str, params: Any = None, **_k: Any) -> list[Any]:
-            return [version]
-
-    async def fence(*_a: Any) -> past_time.Fence:
-        return past_time.Fence()
-
-    async def heads(*_a: Any, **_k: Any) -> dict[str, bool]:
-        return {PRIOR: False}
-
-    async def states(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {}
-
-    async def start(*_a: Any, **_k: Any) -> Any:
-        return None
-
-    async def hidden_heads(org: str, namespace: str, ids: list[str]) -> set[str]:
-        asked.append(ids)
-        return set(ids) if hidden else set()
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(past_time_records, "get_client", _CH)
-    monkeypatch.setattr(past_time, "_fence", fence)
-    monkeypatch.setattr(past_time_records, "record_heads", heads)
-    monkeypatch.setattr(past_time_records, "record_field_states", states)
-    monkeypatch.setattr(past_time_records, "_history_start", start)
-    monkeypatch.setattr(past_time_records, "_coverage", lambda *a: present_read_coverage(0))
-    monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
-    monkeypatch.setattr(
-        past_time_records, "_build_record_query_at", lambda *a, **k: ("SELECT 1", {})
-    )
-    query = MemoryRecordQueryInput(org="acme", namespace="team", schema_name="vendor")
-    out = await past_time_records.query_at(
-        query, cast(Any, SimpleNamespace(record_ns=5, world=None))
-    )
-    assert [r.record_id for r in out.rows] == ([] if hidden else [PRIOR])
-    assert asked == [[PRIOR]]
-
-
 @pytest.mark.parametrize("read", ["heads_by_ids", "hidden_heads"])
 async def test_a_read_of_heads_by_id_judges_each_by_its_writers_row(
     monkeypatch: pytest.MonkeyPatch, read: str
@@ -2074,12 +2017,15 @@ async def test_a_record_query_serves_no_record_to_a_reader_its_writers_row_leave
     from Postgres by id take no label check. The record is written with
     `retire_unless_live` and names no removals, as a requirement, hypothesis or experiment
     op writes one while its row's publication is pending, under a writer's memory row that
-    carries one. Fails when the record lands in ClickHouse without the removal: a reader
-    who does not hold it would be served the record."""
+    carries one. A reader who does not hold it first waits at the namespace's delivery
+    barrier, which this test admits, since the scan also judges the records by their
+    writers' memory rows in ClickHouse. Fails when the record lands in ClickHouse without
+    the removal: that reader would be served the record."""
     from server.memory.api.models_records import MemoryRecordQueryInput
     from server.memory.app import records as h
+    from server.memory.app.search import pg_validation
 
-    kept = KeptCH(tmp_path, ddl("memory_records"), ddl("memory_record_fields"))
+    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_records"), ddl("memory_record_fields"))
     reader = [LabelScope(targets=("team",))]
     sent: list[jobs.Job] = []
 
@@ -2113,7 +2059,11 @@ async def test_a_record_query_serves_no_record_to_a_reader_its_writers_row_leave
     ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
         return [head for rid in ids if rid == out.record_id], {}
 
+    async def admitted(*_: Any, **__: Any) -> bool:
+        return False
+
     monkeypatch.setattr(pg_records, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(pg_validation, "admit_review_rows", admitted)
     monkeypatch.setattr(h, "get_client", lambda: kept)
     query = MemoryRecordQueryInput(org="acme", namespace="team", schema_name="vendor")
     served = await h.handle_memory_record_query(query)

@@ -110,8 +110,8 @@ async def test_no_one_administers_a_personal_collection_but_its_owner(org, name)
 
 @pytest.mark.parametrize("name", ["grants.create", "grants.revoke", "grants.invite"])
 async def test_a_name_no_collection_holds_takes_no_grant(org, name):
-    """A `col-` name deleted or never created admits no one but a platform admin
-    (`sharing.check`): a grant row there would squat the name for `collection.create`."""
+    """A `col-` name deleted or never created admits no one (`sharing.check`): a grant
+    row there would squat the name for `collection.create`."""
     with pytest.raises(PermissionError):
         await _gate(_org_admin(), name, "col-never-made")
 

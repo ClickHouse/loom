@@ -1204,13 +1204,18 @@ def test_retitle_cuts_a_long_note(w: GovWorld) -> None:
 # ---- audit ----
 
 
+async def _audited(body: KnowledgeSourceSetRulesInput) -> tuple[Any, dict[str, Any]]:
+    """The op's answer and its audit subject, built after it as the transport does."""
+    out = await op.handle_knowledge_source_set_rules(body)
+    return out, op.set_rules_audit_subject(body, out.model_dump(mode="json"))
+
+
 def test_the_audit_subject_names_ids_kinds_and_counts_only(w: GovWorld) -> None:
     _drive(w)
     body = KnowledgeSourceSetRulesInput(
         org=ORG, namespace="legal", name=NAME, add=[_title("salary")], dry_run=True
     )
-    dry = asyncio.run(op.handle_knowledge_source_set_rules(body))
-    subject = op.set_rules_audit_subject(body, dry.model_dump(mode="json"))
+    dry, subject = asyncio.run(_audited(body))
     assert (subject["action"], subject["dry_run"], subject["matches"]) == ("preview", True, 2)
     assert subject["added"] == [{"index": 0, "rule_id": "", "kind": "title_contains"}]
     assert "salary" not in json.dumps(subject)
@@ -1221,8 +1226,7 @@ def test_the_audit_subject_names_ids_kinds_and_counts_only(w: GovWorld) -> None:
             "preview_sha256": dry.would_delete.preview_sha256,
         }
     )
-    out = asyncio.run(op.handle_knowledge_source_set_rules(confirm))
-    subject = op.set_rules_audit_subject(confirm, out.model_dump(mode="json"))
+    out, subject = asyncio.run(_audited(confirm))
     assert (subject["action"], subject["dry_run"], subject["change_ids"]) == (
         "add",
         False,
