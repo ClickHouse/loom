@@ -75,6 +75,45 @@ def _bound(
     return declarations == 1 and (line is None or calls == 1)
 
 
+def _method(source: ScriptCalls, root: CodeUnit) -> bool:
+    """Require a class method with no other use that could replace it or its owner."""
+    parts = root.symbol.split("::")
+    if len(parts) != 3:
+        return False
+    _, owner, name = parts
+    methods = source._occurrences(name.encode())
+    owners = source._occurrences(owner.encode())
+    if not owners or not methods or len(methods) != 1:
+        return False
+    method = methods[0].parent
+    if (
+        method.type != "method_definition"
+        or method.child_by_field_name("name") != methods[0]
+        or method.start_point[0] + 1 != root.start_line
+        or method.end_point[0] + 1 != root.end_line
+        or method.parent.type != "class_body"
+    ):
+        return False
+    cls = method.parent.parent
+    declaration = cls.child_by_field_name("name")
+    if cls.type != "class_declaration" or declaration not in owners:
+        return False
+    item = cls.parent if cls.parent.type == "export_statement" else cls
+    if item.parent.type != "program":
+        return False
+    for node in owners:
+        if node == declaration:
+            continue
+        if node.type == "type_identifier" and node.parent.type != "class_declaration":
+            continue
+        if (
+            node.parent.type != "new_expression"
+            or node.parent.child_by_field_name("constructor") != node
+        ):
+            return False
+    return True
+
+
 def _matches(sources: dict[str, bytes], chain: list[CodeUnit], lines: list[int]) -> bool:
     modules = {}
     for path, data in sources.items():
@@ -93,7 +132,10 @@ def _matches(sources: dict[str, bytes], chain: list[CodeUnit], lines: list[int])
         if not excerpt or "".join(excerpt).removesuffix("\n") != "\n".join(actual):
             return False
     root = chain[0]
-    if root.symbol.count("::") == 1 and not _bound(modules[root.path], root, root, None, body=True):
+    if root.symbol.count("::") == 1:
+        if not _bound(modules[root.path], root, root, None, body=True):
+            return False
+    elif not _method(modules[root.path], root):
         return False
     for (caller, helper), line in zip(pairwise(chain), lines, strict=True):
         local = caller.path == helper.path

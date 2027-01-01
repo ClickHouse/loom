@@ -353,6 +353,22 @@ async def test_two_index_tiers_count_each_site_once(count: int) -> None:
     assert repo.scip_stale_paths.await_count == int(count == 12)
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "Queue.prototype.process = newProcess;",
+        "Queue.prototype['process'] = newProcess;",
+        "Object.defineProperty(Queue.prototype, 'process', desc);",
+        "Queue = Other;",
+    ],
+)
+async def test_a_replaced_script_method_must_not_promote_its_helper(change: str) -> None:
+    repo = _callback()
+    repo.suffix = change
+    result = await _find(repo, _CALLBACK)
+    assert not result.retrieval_work.get("called_helpers")
+
+
 async def test_the_last_read_must_have_room_for_an_oversize_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
