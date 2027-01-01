@@ -156,10 +156,10 @@ async def gather_pair_or_cancel[A, B](first: Awaitable[A], second: Awaitable[B])
 
 
 async def eager_gather(coros: Iterable[Coroutine[Any, Any, object]]) -> None:
-    """Run each of `coros` as a task that starts before this waits, where a plain gather's
-    starts at the loop's next turn: one that fails or hangs leaves none of the others
-    unstarted, and a cut, even one already due, reaches each at its first wait. The first
-    failure is raised once every one has ended."""
+    """Await every coroutine of `coros` as a task that runs to its first wait before this
+    waits, so a cut already due still reaches each one there (a plain gather's task is
+    cancelled before its first line). Once every one has ended, the first failure in `coros`
+    order is raised; a cut of the caller raises its cancellation instead."""
     loop = asyncio.get_running_loop()
     tasks = [asyncio.eager_task_factory(loop, coro) for coro in coros]
     for ended in await asyncio.gather(*tasks, return_exceptions=True):

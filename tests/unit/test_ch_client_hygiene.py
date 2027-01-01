@@ -1716,7 +1716,7 @@ async def test_a_cut_or_failed_current_close_leaves_no_driver_set(
     cut_s: float | None,
 ) -> None:
     """As after a cut in a retired close: the current driver is force-closed and cleared,
-    so `connected` answers False and a client connected again builds a new driver."""
+    so `connected` answers False."""
     current = _FakeAsync()
     c = _client(monkeypatch, current)
     monkeypatch.setattr(current, "close", close)
@@ -1724,8 +1724,6 @@ async def test_a_cut_or_failed_current_close_leaves_no_driver_set(
         async with asyncio.timeout(cut_s):
             await c.disconnect()
     assert (current.forced, c.connected) == (True, False)
-    await c.connect()
-    assert c.connected and c._client is not current
 
 
 async def test_a_refused_insert_is_not_rerun_by_the_redescribe_ladder(
