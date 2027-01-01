@@ -296,7 +296,8 @@ class CuratorOpinion(BaseModel):
 
     # The proposal's stable id, the one `memory.proposals` lists it under.
     memory_id: str
-    # The proposal's key.
+    # The key of the copy of the proposal that was judged: of an id held at several
+    # keys, its newest row the caller reads under the namespace's own name.
     memory_key: str
     # `fits`, `does_not_fit` or `unclear`.
     verdict: CuratorCode
@@ -314,7 +315,7 @@ class CuratorWithheldOpinion(BaseModel):
 
     # The proposal's stable id, the one `memory.proposals` lists it under.
     memory_id: str
-    # The proposal's key.
+    # The key of the copy of the proposal that was judged, as in `CuratorOpinion`.
     memory_key: str
     # `proposal_changed` when the proposal holds other text than the model read, also
     # when the guide changed as well; `evidence_changed` when the text is the one the
@@ -364,7 +365,9 @@ class CuratorOpinions(BaseModel):
     # session has none.
     items: list[CuratorOpinion] = Field(default_factory=list)
     # One for each pending proposal with a stored opinion and none on its content now at
-    # the guide's revision now, in the order of `items`.
+    # the guide's revision now, in the order of `items`. A caller not served the pass's
+    # figures is listed no `proposal_changed` entry: the other text can be a copy of the
+    # proposal it does not read.
     withheld: list[CuratorWithheldOpinion] = Field(default_factory=list)
     # `too_large` when more proposals are pending than one listing reads
     # (`memory_proposals_scan_cap`): both lists are empty because a cut list would read
