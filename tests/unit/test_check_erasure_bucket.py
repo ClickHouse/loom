@@ -201,6 +201,9 @@ def test_nothing_left_passes_and_a_check_before_the_bound_waits(
         {"residue": 0, "note": "not_versioned"},
         # No expiry, and the census found no earlier version to wait for.
         {"residue": 0, "note": "no_noncurrent_expiry"},
+        # The same, as a caller with a principal reads it: its counts withheld.
+        {"residue": None, "rows": None, "note": "no_noncurrent_expiry"},
+        {"residue": None, "rows": None, "note": "not_versioned"},
     ],
 )
 def test_a_bucket_that_keeps_no_earlier_version_is_bound_by_the_completion(

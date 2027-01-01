@@ -89,7 +89,7 @@ const EMPTY =
 const MEMORIES_UNREAD = "This list leaves out the memories: they could not be checked against your access this time.";
 const MEMORIES_RETRY = `${MEMORIES_UNREAD} Try again in a moment.`;
 // The gap a coverage names when the memories were not judged, and the sentence that says it.
-const UNREAD_GAP = { kind: "memory", reason: "stored_keys_unread" } as const;
+const UNREAD_GAP = { kind: "memory", reason: "access_unchecked" } as const;
 const UNREAD_SUMMARY =
   "Receipts as recorded now in namespace team: incomplete: memory items are left out, as they could not be checked against access.";
 const SESSION_NOTE =

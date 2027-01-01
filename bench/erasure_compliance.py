@@ -687,6 +687,23 @@ def erase(
     )
 
 
+def ledger_residue(
+    ch: tuple[str, str, str], erasure_id: str, database: str = "loom"
+) -> tuple[int, dict[str, int]]:
+    """The residue count and each store's residue the erasure's latest ledger row keeps:
+    the harness's token is answered a namespace-list or user erasure's receipt without
+    them (`counts_withheld`)."""
+    raw = _ch(
+        *ch,
+        "SELECT argMax(residue_count, version) AS n, argMax(residue, version) AS residue"
+        f" FROM {database}.erasure_requests WHERE id = {{id:UUID}} FORMAT JSONEachRow",
+        {"id": erasure_id},
+    )
+    row = json.loads(raw)
+    residue = json.loads(row["residue"]) if str(row["residue"]).strip() else {}
+    return int(row["n"]), {str(t): int(n) for t, n in residue.items()}
+
+
 def walk_read_ops(
     base: str,
     token: str,
@@ -830,6 +847,13 @@ def run_scope(
         "steps": len(out.get("steps") or []),
         "residue": {t: n for t, n in (out.get("residue") or {}).items() if n},
     }
+    if out.get("counts_withheld") and out.get("erasure_id"):
+        try:
+            count, left = ledger_residue(ch, str(out["erasure_id"]), args.ch_database)
+            rep.erasure["residue_count"] = count
+            rep.erasure["residue"] = {t: n for t, n in left.items() if n}
+        except Exception as e:  # noqa: BLE001 — the report keeps the answer's figures
+            print(f"  ledger residue unread: {str(e)[:120]}", file=sys.stderr)
     print(
         f"  erasure {rep.erasure['status']} steps={rep.erasure['steps']} "
         f"residue={rep.erasure['residue']} {rep.erasure['failure_reason'][:120]}"

@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from typing import NamedTuple
 
 from server.code.app import stable_head
-from server.code.app.search.priors import asks_for_implementation, is_orientation_query
+from server.code.app.search.priors import is_orientation_query, package_lookup_allowed
 from server.code.app.search.state import _SearchState
 from server.code.domain.extract.lang_typescript import IMPORT_EXTS
 from server.code.domain.extract.lang_typescript_imports import (
@@ -42,10 +42,11 @@ _CACHE: TtlCache[tuple[str, str, str, str], _Paths] = TtlCache(
 )
 _MANIFESTS = 40  # Leave room for the root and name matches in one 50-path read.
 _HOPS = 12
+# not a setting: the part of the call's own budget left to the steps after this read
 _PAGE_RESERVE_MS = 50
 
 
-def _repo_name(org: str, ns: str) -> str:
+def repository_name(org: str, ns: str) -> str:
     cfg = repo_for_namespace(org, ns)
     return cfg.repo.rsplit("/", 1)[-1] if cfg else ""
 
@@ -81,7 +82,7 @@ async def entry_prior(
     """Read ranking hints once. Only a repository tour can add units to the pool. A read
     the deadline cut is left in `st.entries_cut`: the search names it once it has ranked,
     since a partial answer turns off steps that need nothing of this read."""
-    if not asks_for_implementation(query) or st.result.partial or not st.model:
+    if not package_lookup_allowed(query) or st.result.partial or not st.model:
         return EntryPrior()
     tour = is_orientation_query(query)
     if not tour and not any(unit.path.endswith(IMPORT_EXTS) for unit in ranked):
@@ -129,10 +130,19 @@ async def _indexed_entries(repo: CodeRepo, org: str, ns: str, model: str) -> _Pa
 
 
 async def _load(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
+    entries = await declared_entries(repo, org, ns, model)
+    if not entries:
+        return (), frozenset()
+    hops = await _hops(repo, org, ns, model, entries)
+    return tuple(entries), frozenset(entries).union(hops)
+
+
+async def declared_entries(repo: CodeRepo, org: str, ns: str, model: str) -> list[str]:
+    """Resolve source entries inside the caller's stable-head read."""
     listed = await repo.live_paths_named(org, ns, "package.json", limit=_MANIFESTS)
     if not listed:
-        return (), frozenset()
-    preferred = _repo_name(org, ns)
+        return []
+    preferred = repository_name(org, ns)
     paths = lead_manifest_paths(listed, preferred)
     rows = await repo.chunks_for_paths(org, ns, model, paths, per_path=8)
     parts: dict[str, list[str]] = defaultdict(list)
@@ -144,7 +154,7 @@ async def _load(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
     manifests = [(path, "\n".join(text)) for path, text in parts.items()]
     groups = ordered_lead_groups(manifests, preferred=preferred)
     if not groups:
-        return (), frozenset()
+        return []
     candidates = [path for _, group in groups for path in group]
     present = await repo.live_paths_present(org, ns, candidates)
     entries: list[str] = []
@@ -152,10 +162,7 @@ async def _load(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
         match = next((path for path in group if path in present), None)
         if match and match not in entries:
             entries.append(match)
-    if not entries:
-        return (), frozenset()
-    hops = await _hops(repo, org, ns, model, entries)
-    return tuple(entries), frozenset(entries).union(hops)
+    return entries
 
 
 async def _hops(repo: CodeRepo, org: str, ns: str, model: str, entries: list[str]) -> list[str]:

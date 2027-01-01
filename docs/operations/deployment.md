@@ -345,7 +345,13 @@ back.
   the `kid` in their header until `loom signing-key retire <kid>`. No env change or
   restart is needed ([tokens and grants](../guides/tokens-and-grants.md#revoke-and-rotate)).
   Replacing `LOOM_JWT_SECRET` itself re-keys the tokens it signed (kid `default`), which
-  stop verifying: mint new ones. No stored value is under it, so nothing else changes.
+  stop verifying: mint new ones. It also re-keys every keyed hash an audit row holds (a
+  document's address, a requester, an alias, a suite's and a crawl's hashes), so a check
+  by document matches no removal row written before the replacement. The audit row of a
+  source removal, a retention change or an exclusion rule names the removal entries its
+  counts were decided under by such hashes: one written before the replacement that
+  names one answers its counts null with `counts_withheld: true` to every caller with a
+  token. No sealed value is under it.
   The order: put the new root in `LOOM_JWT_SECRET` in `.env`; in a container with that env
   run `loom signing-key record-root && loom deployment publish --yes`; and recreate the
   containers.
@@ -415,8 +421,10 @@ back.
     `LOOM_ENV_FILE=<dir>/loom.env` set, start Lite again and post the claim before it
     expires. With Lite running, a platform admin's `org.update` issues the claim.
   - **With a router:** `org.create` of the first org answers its claim.
-  - **Postgres with no router:** it keeps no org admins; its platform admins are its
-    org-wide authority.
+  - **Postgres with no router:** it keeps no org admin rows. An org admin holds `org_admin`
+    on a token the host mints for them,
+    `loom mint-token --org <org> --subject <subject> --namespaces '*' --roles org_admin`,
+    audited in the org.
 
 ### Public URL and clients
 
@@ -1452,6 +1460,12 @@ so a job can run on Claude while the rest run on GPT, as long as both keys are s
 job naming `LOOM_LLM_MODEL` itself, or a name with no provider prefix, runs on
 `LOOM_LLM_PROVIDER`. An empty value uses `LOOM_LLM_MODEL`.
 
+`LOOM_MEMORY_EXTRACT_MODEL` selects the model that extracts facts from messages.
+The coding-session durability check keeps its own models. Before saving the **Memory
+extraction** override in **Models & keys**, upgrade every replica. Older replicas
+reject the saved configuration if it contains this key. Clear the override and save
+before rolling back.
+
 The calls of a job whose model has no key are refused; the job does not move to the main
 model. Only the session brief does. `/v1/health` lists each such job as
 `job_model_key_missing:<setting>`, with what stops and the ways out. The conflict
@@ -1461,7 +1475,8 @@ on its own model
 
 | Job                                   | Setting                                 | Default           |
 | ------------------------------------- | --------------------------------------- | ----------------- |
-| Extraction, rerank, entities          | `LOOM_LLM_MODEL`                        | provider default  |
+| Rerank, entities                      | `LOOM_LLM_MODEL`                        | provider default  |
+| Memory extraction                     | `LOOM_MEMORY_EXTRACT_MODEL`             | `LOOM_LLM_MODEL`  |
 | Conflict resolver                     | `LOOM_CONFLICT_RESOLVER_MODEL`          | `gpt-6.1-sol`     |
 | Answer when the primary keeps failing | `LOOM_LLM_FALLBACK_MODEL`               | off               |
 | Embeddings                            | `LOOM_EMBEDDING_MODEL`                  | `fake-ngram-3072` |

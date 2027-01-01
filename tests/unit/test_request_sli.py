@@ -1424,7 +1424,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     `reach_among`, `restricted_verdict` or `readable_among` call outside `authz`, or a
     `CachedGate.verdict` or `verdict_without_reach` call in a module that names
     `CachedGate`, marks nothing unless its function calls `note_answered_unverified`, on
-    some path."""
+    some path. A read held apart (`fail_closed.noting_unverified` with `apart`) keeps every
+    check inside it from marking the request, so its function is pinned too. The label step inside the check still marks a label it could not verify at
+    each of them, and a check keeps that mark through the private work a mirrored request
+    runs its page reads in when its namespace is one the caller is served or names, or
+    when the answer already notes the same unverified check
+    (`fail_closed.keeping_unverified`, `test_gate_label_marks_kept.py`)."""
     import ast
 
     from server.core.paths import REPO_ROOT
@@ -1447,6 +1452,14 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
             marks = any(_name(c) == "note_answered_unverified" for c in calls)
             for call in calls:
                 name = _name(call)
+                if name == "noting_unverified":
+                    if any(
+                        kw.arg == "apart"
+                        and not (isinstance(kw.value, ast.Constant) and kw.value.value is False)
+                        for kw in call.keywords
+                    ):
+                        unmarked.add((rel, fn.name, "apart"))
+                    continue
                 if name in three_way:
                     if rel != "server/auth/authz.py":  # where they are defined and wrapped
                         unmarked.add((rel, fn.name, "conditional" if marks else "never"))
@@ -1478,8 +1491,33 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                         unmarked.add((rel, fn.name, "conditional"))
                     elif kw.value.value is not (True if kw.arg == "hides_answer" else None):
                         unmarked.add((rel, fn.name, "never"))  # True and None mark
-    never, cond = "never", "conditional"
+    never, cond, apart = "never", "conditional", "apart"
     assert unmarked == {
+        # Held apart: a check inside marks nothing of the request.
+        # The wrapper for a check whose mark private work drops by design; outside private
+        # work it marks the request as any check does.
+        ("server/auth/fail_closed.py", "unkept_in_private_work", apart),
+        # A citation's label scope: a check it could not verify refuses the citation itself
+        # (`LabelStateUnavailable`).
+        ("server/auth/namespace_labels.py", "_cited_scope", apart),
+        # A count that serves no row, whose caller refuses its answer for itself.
+        ("server/auth/namespace_labels.py", "scope_apart", apart),
+        # A count of the answer's cut: one a check it could not verify may have shortened
+        # counts nothing.
+        ("server/knowledge/app/coverage_tally.py", "apart", apart),
+        ("server/knowledge/app/coverage_tally.py", "isolated", apart),
+        # A document's marks read beside its row: the answer that serves them notes the
+        # check they could not verify (`_MarksApart.note`).
+        ("server/knowledge/app/document_reads.py", "_marks_apart", apart),
+        # The heads of holders the caller may not reach: a mark would follow them, and the
+        # scope the request reads the heads under was read before, counted.
+        ("server/memory/app/id_namespace.py", "apart_read", apart),
+        # A member's unlink naming a reader whose verified spellings, which may include
+        # another account tied by the same email, hold their own sign-in subject: refused
+        # by the administrator check, it ends that subject's link alone and answers `ok`.
+        # When the handler's two caller checks disagree and either could not verify, it
+        # marks the request (`handle_worker_unlink`).
+        ("server/knowledge/app/mcp_worker_setup_link.py", "_unlinker", apart),
         # The observed sources the caller may present to, listed over the org's: a
         # collection whose grant cannot be read is left out, and `degraded` notes
         # `identity: presentable sources`, naming no collection.
@@ -1661,6 +1699,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An erasure's status is served either way; this picks whether its legal hold
         # fields are shown.
         ("server/erasure/app/hold_waits.py", "admin_namespaces", never),
+        # An erasure's receipt is served either way; this picks whether an org admin is
+        # told its counts of the erased namespaces' own rows, and `counts_withheld` says
+        # whether they are.
+        ("server/erasure/app/count_state.py", "_reads_each", never),
         # A hit, a source's card or a namespace's settings are served either way; this
         # picks which of an archive's replacements are named.
         ("server/identity/app/namespace_lifecycle.py", "reaches", never),
@@ -1722,6 +1764,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A namespace's label settings are served either way; this picks which namespaces
         # of its default label are named and which only counted.
         ("server/identity/app/label_settings.py", "settings_out_of", never),
+        # A consent to the org's embedding route is its namespace's own admin's to give: a
+        # role that cannot be read refuses the write with a 503 (BACKEND_UNAVAILABLE), which
+        # the request's row already counts as the server's.
+        ("server/identity/app/embedding_route_opt_in.py", "admit", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
         # A repository group is listed either way; this picks whether its maintainer
@@ -1797,9 +1843,15 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # address is shown. An unread grant keeps a frontmatter link's stored edge or warns,
         # and a write field's check answers a retryable 503 (`verified`).
         ("server/knowledge/app/link_targets.py", "_reach", never),
-        # A worker registration the op's gate admitted the caller to read: list and
-        # inspect show it either way; this picks whether its binding is shown.
-        ("server/knowledge/app/sources.py", "_role", never),
+        # A row a links read found (`readable_rows`) whose check could not be verified is
+        # dropped as one the caller cannot read, as `_reach` drops it: a row the caller may
+        # not read marks nothing of the request.
+        ("server/knowledge/app/link_targets.py", "_held_check", never),
+        # A connected source's checkout for a live read (a live search leg, a fresh read)
+        # answers the read unavailable, as the reach check ahead of it (`reach._read`) does,
+        # and the other legs answer. An act on the account (a check, an update, a probe)
+        # marks.
+        ("server/knowledge/app/connected_accounts.py", "_grant_in_scope", cond),
         # A document is served either way; this picks what a writer reads of its drafts:
         # the other authors' drafts, the marks an open draft clears and what publishing
         # the named draft does. An unread writer check marks where it alone withholds the
@@ -1859,7 +1911,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/snapshot_rows.py", "_by_version", never),
         # A source is listed either way; this picks whether its pending changes and
         # exclusion rules are shown, which only an admin of the namespace sees; a card
-        # write is stored either way, and this picks the view of its answer.
+        # write is stored either way, and this picks the view of its answer and of the
+        # refusal of its mail fields.
         ("server/knowledge/app/source_controls.py", "is_admin", never),
         # A document is listed and restored either way; this picks which of the decisions
         # mined from it, in namespaces Loom finds on its own, are counted.
@@ -1918,14 +1971,16 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An answer served either way; the gate picks an optional part of it: a listed
         # namespace's review counts, a skill's publishing hint, its approval flags, the
         # original of a fork, its evidence (`evidence_withheld` counts what is left out), a
-        # usage report's fork codes (an unread original counted), a suite case's origins, a
-        # memory lineage's candidate and whether a proposal's learning source is available.
+        # usage report's fork codes (an unread original counted) and the positions of its
+        # changed evidence (every changed entry counted), a suite case's origins, a memory
+        # lineage's candidate and whether a proposal's learning source is available.
         ("server/identity/app/namespace_membership.py", "_say_review_counts", never),
         ("server/identity/app/skill_publishers.py", "publishing_of", never),
         ("server/identity/app/skills.py", "_team_get", never),
         ("server/identity/app/skills.py", "_lineage_fields", never),
         ("server/identity/app/skills.py", "_evidence_fields", never),
         ("server/identity/app/skill_usage.py", "_fork_codes", never),
+        ("server/identity/app/skill_usage.py", "_evidence_checks", never),
         ("server/knowledge/app/suites.py", "_served_origins", never),
         ("server/memory/app/dedup.py", "_lineage_from_memory_tags", never),
         ("server/memory/app/dedup.py", "handle_memory_lineage", never),

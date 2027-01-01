@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,7 +22,7 @@ from clickhouse_connect.driver.binding import format_bind_value
 
 import server.erasure.app.saga as h
 import server.memory.store as memory_repo
-from server.core.ch_params import FIELD_BYTES
+from server.core.ch_params import FIELD_BYTES, folded_names, spelled
 from server.core.naming import shadow_of
 from server.erasure.app import owner_notices
 from server.erasure.app.saga_steps import (
@@ -222,7 +223,11 @@ def test_registry_gives_the_three_tables_a_user_predicate_and_an_owner() -> None
     assert _LISTED_KEYS == (
         f"arrayFlatten(arrayMap(k -> [k, concat('observation:', k)], {_QUOTED_KEYS}))"
     )
-    assert by_table["loom.llm_response_cache"].user_pred == f"hasAny(window_keys, {_LISTED_KEYS})"
+    # the cache by key, or by an empty list stored up to the recorded second
+    assert by_table["loom.llm_response_cache"].user_pred == (
+        f"(hasAny(window_keys, {_LISTED_KEYS}) OR "
+        "(empty(window_keys) AND created_at <= {recorded_at:DateTime}))"
+    )
     assert by_table["loom.memory_ask_precedents"].user_pred == (
         f"hasAny(arrayConcat(window_keys, cited_keys), {_LISTED_KEYS})"
     )
@@ -235,15 +240,15 @@ def test_registry_gives_the_three_tables_a_user_predicate_and_an_owner() -> None
 def test_cache_and_precedent_user_deletes_match_by_window_key_within_the_org() -> None:
     ch = _RecCH(count=3, keys=["k1", "k2"])
     n = asyncio.run(graph_steps.delete_llm_response_cache_by_user("o", "alice", ch=ch))
-    assert n == 3
+    assert n == 6  # three by key, then three that list none
     # the keys are read with the census's own subquery, then bound
     ((read_sql, read_params),) = ch.reads
     assert read_sql == f"SELECT {_LISTED_KEYS} AS keys" and read_params == {
         "org": "o",
         "uid": "alice",
     }
-    ((count_sql, count_params),) = ch.queries
-    ((mut_sql, mut_params),) = ch.commands
+    (count_sql, count_params), _ = ch.queries
+    (mut_sql, mut_params), _ = ch.commands
     assert count_sql == (
         "SELECT count() AS n FROM loom.llm_response_cache WHERE org = {org:String} "
         "AND hasAny(window_keys, {keys:Array(String)})"
@@ -271,6 +276,48 @@ def test_cache_and_precedent_user_deletes_match_by_window_key_within_the_org() -
     ch = _RecCH(count=1, keys=["k1"])
     asyncio.run(graph_steps.delete_code_answers_by_user("o", "alice", ch=ch))
     assert ch.reads == [(f"SELECT {_QUOTED_KEYS} AS keys", {"org": "o", "uid": "alice"})]
+
+
+def test_a_user_erasure_deletes_the_orgs_cached_responses_that_list_no_key_after_those_it_deletes_by_key() -> (
+    None
+):
+    """Fails when the cache step of a user erasure sends no delete of the org's cached
+    responses that list no key, sends it before its deletes by key or once a slice of
+    keys, sends it only for a user who has a key, or bounds it by the recorded second."""
+    count = "SELECT count() AS n FROM loom.llm_response_cache WHERE org = {org:String} AND "
+    delete = "ALTER TABLE loom.llm_response_cache DELETE WHERE (org = {org:String} AND "
+    by_key, no_key = "hasAny(window_keys, {keys:Array(String)})", "empty(window_keys)"
+
+    def sent_for_no_key(sql: str, params: dict[str, Any]) -> None:
+        # the command goes on with the tag term and the settings, and binds the tag
+        assert sql.startswith(f"{delete}{no_key})")
+        assert params["org"] == "org-a" and not {"keys", "recorded_at"} & set(params)
+
+    ch = _RecCH(count=2, keys=["k1"])
+    assert asyncio.run(graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch)) == 4
+    assert ch.queries == [
+        (count + by_key, {"org": "org-a", "keys": ["k1"]}),
+        (count + no_key, {"org": "org-a"}),
+    ]
+    (keyed_sql, keyed_params), last = ch.commands
+    assert keyed_sql.startswith(f"{delete}{by_key})") and keyed_params["keys"] == ["k1"]
+    sent_for_no_key(*last)
+    # a user with no key: the one statement
+    ch = _RecCH(count=2)
+    assert asyncio.run(graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch)) == 2
+    assert ch.queries == [(count + no_key, {"org": "org-a"})]
+    (only,) = ch.commands
+    sent_for_no_key(*only)
+    # keys that take two slices: a delete by key for each slice, then the one statement
+    long_keys = ["k" * (FIELD_BYTES // 2), "m" * (FIELD_BYTES // 2)]
+    ch = _RecCH(count=2, keys=long_keys)
+    assert asyncio.run(graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch)) == 6
+    assert [sql for sql, _ in ch.queries] == [count + by_key, count + by_key, count + no_key]
+    assert [p.get("keys") for _, p in ch.queries] == [[long_keys[0]], [long_keys[1]], None]
+    *keyed, last = ch.commands
+    assert all(sql.startswith(f"{delete}{by_key})") for sql, _ in keyed)
+    assert [p["keys"] for _, p in keyed] == [[long_keys[0]], [long_keys[1]]]
+    sent_for_no_key(*last)
 
 
 def test_communities_leave_when_only_the_users_memories_linked_the_entity() -> None:
@@ -309,8 +356,15 @@ def test_census_user_scope_counts_the_three_tables_with_the_step_predicates() ->
         )
     )
     by_table = {sql.split("FROM ")[1].split()[0]: sql for sql, _ in ch.queries}
+    bound = {sql.split("FROM ")[1].split()[0]: params for sql, params in ch.queries}
     assert out["loom.llm_response_cache"] == 0
     assert "hasAny(window_keys," in by_table["loom.llm_response_cache"]
+    # the responses that list no key count up to the second the erasure was recorded in
+    assert (
+        "empty(window_keys) AND created_at <= {recorded_at:DateTime}"
+        in by_table["loom.llm_response_cache"]
+    )
+    assert "recorded_at" in bound["loom.llm_response_cache"]
     assert "hasAny(arrayConcat(window_keys, cited_keys)," in by_table["loom.memory_ask_precedents"]
     assert (
         "(namespace, entity) IN (SELECT namespace, entity FROM ("
@@ -323,6 +377,7 @@ def test_census_user_scope_counts_the_three_tables_with_the_step_predicates() ->
     assert (
         "namespace = {ns:String}" in by_table["loom.llm_response_cache"]
         and "hasAny" not in by_table["loom.llm_response_cache"]
+        and "empty(" not in by_table["loom.llm_response_cache"]
     )
 
 
@@ -368,7 +423,19 @@ def test_redact_by_key_statements_are_org_scoped_has_lookups() -> None:
 _MEMORY = "11111111-1111-1111-1111-111111111111"
 
 
-async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("target_sha", "head_sha"),
+    [("c" * 64, "d" * 64), ("c" * 64, "c" * 64), ("0", "0")],
+    ids=["other-text", "same-text", "no-hashes"],
+)
+async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
+    monkeypatch, target_sha: str, head_sha: str
+) -> None:
+    """The live head holds other text, or (after a pin or a touch) the text of the version
+    redacted, or both were stored without a content hash and hold the same placeholder
+    for one. Fails when the operands, the suggestions or the drafts go while the head
+    still serves their text, or stay because two placeholders compare equal: those name
+    no text."""
     from server.memory.app import curation as cur
 
     target = {
@@ -379,7 +446,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         "memory_key": "user_employer",
         "version": 7,
         "tombstoned_at": None,
-        "content_sha256": "c" * 64,
+        "content_sha256": target_sha,
     }
 
     async def _find(org, mid, _version):
@@ -395,13 +462,17 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         events.append("read")
         return SimpleNamespace(
             memory_id=_MEMORY,
+            namespace="n",
             version=9,
             pinned=False,
             locked_until=None,
             lock_mode="",
             redacted_at=None,
-            content_sha256="d" * 64,
+            content_sha256=head_sha,
         )
+
+    async def _heads(identity, key, *, scope, strong):
+        return [await _head(identity, key)]  # the key's head under its own name alone
 
     async def _scope(org, ns, role, *, hides_answer=True, files_row=False):
         return True
@@ -420,6 +491,12 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
 
     deleted: list[tuple[str, str, str]] = []
     counted_in: list[str] = []  # the namespace whose rows each delete counts
+    facts: list[tuple[Any, ...]] = []
+
+    async def _facts(key, sha, *, ch=None):
+        # with the versions stamped and the deletes made before it
+        facts.append((key, sha, len(redacted) + len(deleted)))
+        return 1
 
     async def _cache(org, key, *, namespace, ch=None):
         deleted.append(("cache", org, key))
@@ -437,6 +514,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         return 3
 
     monkeypatch.setattr(memory_repo, "find_history_target", _find)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", _heads)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", _head)
 
     scrubbed: list[tuple[Any, ...]] = []
@@ -467,12 +545,16 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     async def _no_shared_copies(org, namespace, source):
         return []
 
+    suggested: list[tuple[str, ...]] = []
+
     async def _no_suggestions(org, namespace, key, memory_id, sha):
+        suggested.append((org, namespace, key, memory_id, sha))
         return 0
 
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", _profiles)
     monkeypatch.setattr(memory_repo, "shared_copies", _no_shared_copies)
     monkeypatch.setattr(memory_repo, "redact_versions", _redact_versions)
+    monkeypatch.setattr(memory_repo, "purge_derived_facts", _facts)
     monkeypatch.setattr(memory_repo, "copy_traces", _copy_traces)
     monkeypatch.setattr(memory_repo, "next_version", _stamp)
     announced: list[tuple[str, int]] = []
@@ -491,10 +573,10 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     monkeypatch.setattr(memory_repo, "delete_ask_precedents_by_key", _prec)
     monkeypatch.setattr(memory_repo, "delete_code_answers_by_key", _code)
     monkeypatch.setattr("server.memory.app.link_suggestions.scrub_redacted", _no_suggestions)
-    purged: list[tuple[str, str, list[tuple[str, str, str, str]]]] = []
+    purged: list[tuple[str, list[str], list[tuple[str, str, str, str]]]] = []
 
-    async def _purge_requests(org, namespace, keys, *, ch=None):
-        purged.append((org, namespace, list(keys)))
+    async def _purge_requests(org, namespaces, keys, *, ch=None):
+        purged.append((org, list(namespaces), list(keys)))
 
     monkeypatch.setattr("server.memory.store.change_requests.purge_keys", _purge_requests)
     inp = SimpleNamespace(
@@ -513,14 +595,25 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     # transaction to recheck.
     key = ("o", "n", "a", "u", "s", "user_employer")
     assert redacted == [(key, inp.memory_id, 7, (_MEMORY, 9))]
-    assert traced == [(key, inp.memory_id, 12, 12)]  # the copy's trace, for a plan item
+    # The operands stated beside the redacted text at the key go too, by the hash of the
+    # version redacted. They go first, before a version is stamped and before the
+    # deletes of what quotes the key. A head that still holds the text keeps them: they
+    # are its operands. So do the suggestions bound to the version.
+    same_text = target_sha == head_sha == "c" * 64
+    assert facts == ([] if same_text else [(key, target_sha, 0)])
+    bound = ("o", "n", "user_employer", inp.memory_id, target_sha)
+    assert suggested == ([] if same_text else [bound])
+    # The copy's trace, for a plan item: not read while the head holds the redacted
+    # version's text, whose drafts stay too. Two versions stored without a content hash
+    # hold no common text.
+    assert traced == ([] if same_text else [(key, inp.memory_id, 12, 12)])
     assert announced == [("memory.redacted", 7), ("memory.redacted", 12)]
     # The stamp that bounds the search-row purge is taken before the head is read.
     assert events[:2] == ["stamp", "read"]
     # The key's derived rows are scrubbed too; the head is live, so its text stays.
     # The redacted version's hash goes too: its search rows go whatever their stamp.
     assert scrubbed == [
-        ("o", "n", "a", "u", "s", "user_employer", True, "head-inputs", "c" * 64, "d" * 64)
+        ("o", "n", "a", "u", "s", "user_employer", True, "head-inputs", target_sha, head_sha)
     ]
     assert deleted == [
         ("cache", "o", "user_employer"),
@@ -528,7 +621,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         ("prec", "o", "user_employer"),
     ]
     # The requests agents made to change the key go too: one may quote the redacted text.
-    assert purged == [("o", "n", [("a", "u", "s", "user_employer")])]
+    assert purged == [("o", ["n", "n~derived"], [("a", "u", "s", "user_employer")])]
 
 
 # ---------------------------------------------------------------------------
@@ -548,18 +641,16 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     # A gateway's end user is named by its subject too, and a call answered to the user by
     # its audience, under any of their spellings.
     audience = (
-        "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
+        f"has(arrayMap(s -> concat('user:', s), {folded_names('spellings')}), lowerUTF8(audience))"
     )
     # A call made with a token whose `subject` is a spelling of the entry list, or carried
     # for them, is named by that `subject`, which does not start with `user:`, and a call
     # their token carried by its `impersonated_by`, on a row whose `subject` is the user's
     # own `user:<id>` or no end user's.
-    by_subject = (
-        "(NOT startsWith(subject, 'user:') AND has({naming:Array(String)}, lowerUTF8(subject)))"
-    )
+    by_subject = f"(NOT startsWith(subject, 'user:') AND {spelled('subject', 'naming')})"
     carried_by = (
         "((subject = {p:String} OR NOT startsWith(subject, 'user:')) "
-        "AND has({naming:Array(String)}, lowerUTF8(impersonated_by)))"
+        f"AND {spelled('impersonated_by', 'naming')})"
     )
     by_column = (
         f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {audience} "
@@ -567,11 +658,9 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     )
     # An entry of a call of another caller names the user alone or after `user:`, under a
     # spelling of the entry list, which is bound apart from the user's spellings, whole or
-    # as the ledger stored it cut.
-    forms = (
-        "arrayConcat({naming:Array(String)}, "
-        "arrayMap(s -> concat('user:', s), {naming:Array(String)}))"
-    )
+    # as the ledger stored it cut, folded as the entry is.
+    listed = folded_names("naming")
+    forms = f"arrayConcat({listed}, arrayMap(s -> concat('user:', s), {listed}))"
     entry = (
         "k IN ('out_read_user_id', 'out_subject', 'read_user_id', 'subject') AND "
         f"has(arrayConcat({forms}, arrayMap(f -> if(lengthUTF8(f) > 200, "
@@ -1103,6 +1192,68 @@ async def test_the_keys_read_from_a_users_rows_select_the_answers_that_list_them
     # the keys the answer steps bind select the row that lists the observation
     assert await graph_steps.delete_answers_listing("org-a", listed, ch=ch) == 2
     assert await left() == ("hijl", "hijl")
+
+
+# (the row's marker, its org, its namespace, the keys it lists, when it was stored): the
+# times are read from the clock of the run, since the table drops a row a week old.
+_AN_HOUR_AGO, _NOW = "now() - INTERVAL 1 HOUR", "now()"
+_CACHED = [
+    ("a", "org-a", "a", ["k1"], _AN_HOUR_AGO),
+    ("b", "org-a", "a", [], _AN_HOUR_AGO),
+    ("c", "org-a", "b", [], _AN_HOUR_AGO),
+    ("d", "org-b", "a", [], _AN_HOUR_AGO),
+    ("e", "org-a", "a", ["k2"], _AN_HOUR_AGO),
+    ("f", "org-a", "a", [], _NOW),
+]
+
+
+def _cached(marker: str, org: str, namespace: str, keys: list[str], stored: str) -> str:
+    return (
+        f"INSERT INTO {_CACHE} (model, key, org, namespace, text, window_keys, created_at)"
+        f" VALUES ('m', '{marker}', '{org}', '{namespace}', 'x', {keys!r}, {stored})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_user_step_and_its_census_select_the_orgs_cached_responses_that_list_no_key(
+    tmp_path: Path,
+) -> None:
+    """The cache step of a user erasure and the census entry of its table as real SQL,
+    for an erasure recorded half an hour before the run. Fails when the step leaves a
+    cached response of the org that lists no key, whenever it was stored, or deletes one
+    of another org or one that lists a key of another user; and when the census counts a
+    response that lists no key stored after the recorded second, or counts none the step
+    selects among those stored up to it."""
+    ch = KeptCH(
+        tmp_path,
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("llm_response_cache"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, memory_key, version)"
+        " VALUES ('org-a', 'a', 'ci', 'u1', 'k1', 1)",
+        *(_cached(*row) for row in _CACHED),
+    )
+    entry = next(s for s in erasure_census._CENSUS if s.table == _CACHE)
+
+    async def counted() -> int:
+        row = await ch.query_one(
+            f"SELECT count() AS n FROM {_CACHE} WHERE org = {{org:String}} AND {entry.user_pred}",
+            {"org": "org-a", "uid": "u1", "recorded_at": erasure_mutations.recorded_at()},
+        )
+        return int(row["n"])
+
+    async def left() -> str:
+        rows = await ch.query_all(f"SELECT key AS k FROM {_CACHE} ORDER BY k")
+        return "".join(r["k"] for r in rows)
+
+    with erasure_mutations.recorded_scope(datetime.now(UTC) - timedelta(minutes=30)):
+        # the one that lists k1 and the two of org-a that list none, stored by then
+        assert await counted() == 3
+        # those three and the one stored since
+        assert await graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch) == 4
+        assert await left() == "de"
+        assert await counted() == 0
+        assert await graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch) == 0
 
 
 # ---------------------------------------------------------------------------

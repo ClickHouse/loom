@@ -102,7 +102,13 @@ from server.tasks.api.models_run import (
     RunRow,
 )
 from server.tasks.app import per_item, run_as_served, run_text
-from server.tasks.app.run_privacy import STORE_WRITES, hide_store_writes, stamp_store_writes
+from server.tasks.app.run_privacy import (
+    STORE_WRITES,
+    decide_pass_figures,
+    hide_store_writes,
+    stamp_store_writes,
+    withhold_pass_figures,
+)
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reliance, Reported, Served, reliance, reported_entries
 from server.tasks.domain.run_summary import (
@@ -123,6 +129,7 @@ from server.tasks.domain.session_runs import (
     REQUEST_GOAL,
     SESSION_RUN,
     is_curator_run_id,
+    is_pass_run_id,
     is_request_run_id,
     is_reserved_run_id,
     pass_run_id,
@@ -207,8 +214,8 @@ STORED_KEYS_JUDGED_MAX: Final = 5_000  # not a setting: a scale bound
 # after another took about 230 ms, past what the budget leaves, and side by side about
 # 80 ms. The cost: up to this many of one request's statements in flight on the ClickHouse
 # pool, and under the Postgres authority each judgment's read of the live label sets
-# (`namespace_labels.live_set_ids`) holds a Postgres connection too, so up to 8 of the
-# default 20 (`pg_pool_max_size`).
+# (`namespace_labels.live_set_ids`) holds a Postgres connection too, so up to this many of
+# the default 20 (`pg_pool_max_size`).
 _JUDGED_AT_ONCE: Final = 8  # not a setting: a bound on one request's share of the pool
 # How long an answer waits for a person's private notes to be credited, or for the credit to
 # be taken back.
@@ -634,11 +641,15 @@ async def _keys_served(
 
 async def _keys_judged_in(org: str, namespaces: Sequence[str]) -> list[str]:
     """Of `namespaces`, those where the caller may be served a stored key: its label scope
-    hides no row of the namespace and its shadow (`LabelScope.hides_none_of`). Elsewhere a
+    hides no row of the namespace and its shadow (`label_scope.keeps_every_row`). Elsewhere a
     stored key answers as one never stored, and none is judged. The scope of each is taken
     on the request, before any deadline."""
     scopes = [await label_scope.scope(org, [namespace]) for namespace in namespaces]
-    return [n for n, label in zip(namespaces, scopes, strict=True) if label.hides_none_of(n)]
+    return [
+        n
+        for n, label in zip(namespaces, scopes, strict=True)
+        if label_scope.keeps_every_row(label, n)
+    ]
 
 
 async def _page_served(input: RunListInput, keys: Collection[str], published: bool) -> set[str]:
@@ -2572,6 +2583,15 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     # missing.
     if is_request_run_id(input.run_id):
         return RunGetOutput(found=False)
+    # Whether a pass's figures are served is decided by the id's shape and the caller's
+    # label state, before the row is read. The read of any other id holds its store
+    # figures back where the org may hold a labelled row: its granule can hold a request
+    # row, whose metadata the read takes before it drops the row.
+    if is_pass_run_id(input.run_id):
+        withheld = not await decide_pass_figures(input.org, input.namespace)
+    else:
+        withheld = False
+        await request_work.withhold_store_parts_in(input.org)
     ch = get_client()
     existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
     if existing is None:
@@ -2582,6 +2602,8 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     (existing,) = await per_item.lines_as_read(input.org, [existing], per_item.RUN_TEXT)
     run = _row_to_model(existing)
     await hide_store_writes([run], input.org, input.namespace)
+    if withheld:
+        withhold_pass_figures([run])
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
     # The traced keys and the stored ones are judged together, the stored ones kept in
@@ -2615,7 +2637,8 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     if stashed:
         recalled = _merge_recalled(recalled, stashed)
     since, until = _run_window(existing)
-    elapsed = max(0, int((until - since).total_seconds()))
+    # A withheld pass's close is not served, nor the time it took.
+    elapsed = 0 if withheld else max(0, int((until - since).total_seconds()))
     turns, unpriced, cost = 0, 0, 0.0
     if names_session(run.session_id):
         turns, unpriced, cost = await runs_store.run_cost(
@@ -2679,7 +2702,8 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     entries and flags of those keys are judged, as only their items are listed. After one
     wait for Postgres (`_stored_keys_published`), every run found and every request id;
     when it fails, or the keys answer unread, no memory item and no reported key is
-    listed, and `degraded` and the coverage's gaps name `stored_keys_unread`."""
+    listed, `degraded` names `stored_keys_unread` and the coverage's gaps name
+    `access_unchecked`."""
     started_s = int(time.time())
     # Each named namespace is checked as a read of its own before the run row is read,
     # so a refusal does not depend on whether the run exists.
@@ -2732,10 +2756,11 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         receipts = await _served_receipts(
             input, namespaces, label, reported, stored_keys, judged=judged, keys=input.keys
         )
-        served, truncated, served_keys = receipts.items, receipts.truncated, receipts.keys
+        served, truncated, served_keys = receipts.items, receipts.truncated, receipts.served_keys
         unread = receipts.unread or not published
         if input.request_id and not served:
-            found, unread = await _request_found(input, namespaces, label, judged, unread)
+            found, every_unread = await _request_found(input, namespaces, label, judged)
+            unread = unread or every_unread
             if not found:
                 if unverified:
                     note_answered_unverified()  # an outage of the grants is no missing request
@@ -2773,20 +2798,19 @@ async def _request_found(
     namespaces: Sequence[str],
     label: runs_store.ReceiptLabel,
     judged: Sequence[str],
-    unread: bool,
 ) -> tuple[bool, bool]:
     """For a request id whose receipts under the call's `keys` list no item the caller is
-    served, whether the request holds one without them, and whether the memory items
-    answer unread: `unread`, or that read's own. A request id of another namespace, one
+    served, whether the request holds one without them, and whether that read's memory
+    items answer unread (neither without `keys`). A request id of another namespace, one
     that never was, one whose receipts are not the caller's to list, and one whose every
     receipt is of a key the caller is not served hold no receipt here. A request whose
     items the named keys leave out is still found: the label holds who may list it."""
     if not input.keys:
-        return False, unread
+        return False, False
     every = await _served_receipts(
         input, namespaces, label, [], frozenset(), judged=judged, keys=()
     )
-    return bool(every.items), unread or every.unread
+    return bool(every.items), every.unread
 
 
 def _served_marks(
@@ -2807,7 +2831,7 @@ class _ServedReceipts(NamedTuple):
     # Whether the cut left any out.
     truncated: bool
     # Of the keys the run's row stores, those the caller is served in its namespace.
-    keys: set[str]
+    served_keys: set[str]
     # Whether the memory items and the stored keys answer unread.
     unread: bool
 
@@ -2934,8 +2958,9 @@ def _reliance_item(item: Reliance, content: run_as_served.Content | None) -> Run
     )
 
 
-# The field a `run.list` row carries whatever `fields` names.
-_RUN_LIST_ALWAYS: Final = frozenset({"run_id"})
+# The fields a `run.list` row carries whatever `fields` names: its id, and on a curator
+# pass whose figures are withheld the mark that says the zeros are not counted.
+_RUN_LIST_ALWAYS: Final = frozenset({"run_id", "counts_withheld"})
 
 
 def _run_list_filters(input: RunListInput, *, unserved: bool) -> tuple[list[str], dict[str, Any]]:
@@ -2987,6 +3012,8 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     than `STORED_KEYS_JUDGED_MAX` distinct keys, they answer empty and `degraded` names
     `stored_keys_unread`, never unjudged. While the wait fails, `memory_activity` and the
     relied-on orders read every run's lists as empty, with the same note."""
+    # Decided before the first read, whatever the page holds: it orders the page too.
+    pass_figures = await decide_pass_figures(input.org, input.namespace)
     # The stored lists the fields serve, as `resolve` below projects them: it adds no list.
     lists = _served_lists(frozenset(input.fields) if input.fields else None)
     # One wait for Postgres serves the fold's check and the page's judgment alike, held
@@ -3024,6 +3051,7 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
             limit=limit,
             offset=offset,
             order_by=order_by,
+            pass_figures=pass_figures,
         )
         # The count reads the namespace's runs under FINAL, so it runs only where the page
         # cannot tell the total. The first page counts beside the page, even when the page
@@ -3048,6 +3076,8 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
         read = await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT, shown=shown)
         runs = [_row_to_model(r) for r in read]
         await hide_store_writes(runs, input.org, input.namespace)
+        if not pass_figures:
+            withhold_pass_figures(runs)
         # A row leaves out its recalled keys: nothing reads them from run.list, and up to
         # 500 a run would add up to 100,000 keys to the page's judgment below. run.get
         # serves a run's, judged.
@@ -3187,19 +3217,21 @@ def _curator_row(
     }
 
 
-async def close_pass(row: RunLedgerRow, *, failed: bool, metadata: dict[str, Any]) -> None:
+async def close_pass(
+    row: RunLedgerRow, *, failed: bool, metadata: dict[str, Any], duration_ms: int
+) -> None:
     """Write the closing version of the pass row `row`, as `open_pass` returned it or
-    `pass_rows` read it: `failed` or `completed`, with `metadata` in place of the row's
-    and the time since its start."""
-    now = _now()
+    `pass_rows` read it: `failed` or `completed`, with `metadata` in place of the row's,
+    `duration_ms` as the time it ran and its start plus that time as its end. A pass
+    starts at its tick's start, so the clock at the close would also count the work
+    the tick did before the pass."""
+    duration_ms = max(0, duration_ms)
     closed = RunLedgerRow(**row)
     closed.update(
         {
             "status": "failed" if failed else "completed",
-            "completed_at": now,
-            "duration_ms": max(
-                0, int((now - to_naive_utc(row["started_at"])).total_seconds() * 1000)
-            ),
+            "completed_at": to_naive_utc(row["started_at"]) + timedelta(milliseconds=duration_ms),
+            "duration_ms": duration_ms,
             "metadata": _dumps(metadata),
             "version": PASS_VERSION_BASE + time.time_ns(),
         }
@@ -3248,8 +3280,12 @@ async def take_request(row: RunLedgerRow, taken_s: int) -> RunLedgerRow:
 
 async def close_request(row: RunLedgerRow, *, failed: bool, metadata: dict[str, Any]) -> None:
     """Write the closing version of the request row `row`, as `close_pass` closes a
-    pass's: `failed` or `completed`, with `metadata` in place of the row's."""
-    await close_pass(row, failed=failed, metadata=metadata)
+    pass's: `failed` or `completed`, with `metadata` in place of the row's and the time
+    since its filing. No read of runs serves a request's row."""
+    ran = _now() - to_naive_utc(row["started_at"])
+    await close_pass(
+        row, failed=failed, metadata=metadata, duration_ms=int(ran.total_seconds() * 1000)
+    )
 
 
 async def run_tally(org: str, namespace: str) -> tuple[int, datetime | None]:

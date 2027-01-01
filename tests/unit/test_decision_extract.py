@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from server.cli import decisions as cli
+from server.core import naming
 from server.core.errors import DerivationPendingError
 from server.knowledge.app import discussion_reads, mining_notice
 from server.knowledge.app.document_reads import CitedCopy
@@ -28,6 +29,7 @@ from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.rolling import ATTESTATION_KEY, Recorded, Rolling, rolling_of
+from server.knowledge.store import documents as documents_repo
 from server.memory.app import decision_extract as de
 from server.memory.app import decision_lineage
 from server.memory.app import decision_lineage_write as placing
@@ -51,6 +53,7 @@ from server.memory.store import WriterRecord, decision_sources
 from server.memory.store.records import RecordHistory
 from server.observability import degradations
 from server.observability.audit import audit_row
+from tests.unit._audit_served import served_with_and_without
 
 DOC = (
     "# Spilling\n\n"
@@ -293,6 +296,9 @@ class _World:
         self.refuse_record: Any = None
         # Every document ever ingested in the namespace; the first is the one extracted.
         self.docs = {"doc.md"}
+        # The namespace of each read of a document's head in a derived shadow, which holds
+        # none here: a run reads one only when its own read found no document.
+        self.shadow_reads: list[str] = []
         self.writer_reads: list[str] = []
         # Keys rewritten between the run's read and its delete.
         self.moved_on: set[str] = set()
@@ -470,7 +476,7 @@ class _World:
 
     def _patch(self, mp: pytest.MonkeyPatch) -> None:
         from server.code.app import symbol as code_symbol
-        from server.knowledge.app import document_reads
+        from server.knowledge.app import copy_freshness, document_reads
         from server.llm import client as llm_client
         from server.memory.app import (
             conflicts,
@@ -617,7 +623,16 @@ class _World:
             return 0.85, 0.15
 
         async def decision_record(
-            inp, *, provenance, entities, people, label=None, key=None, scope=None, origin_item=""
+            inp,
+            *,
+            provenance,
+            entities,
+            people,
+            label=None,
+            key=None,
+            scope=None,
+            origin_item="",
+            on_row=None,
         ):
             # The extractor's decision answers no question, whatever transport runs it, and
             # takes the key its scope derives, or the disambiguated form it holds.
@@ -634,6 +649,15 @@ class _World:
             world.labels_sent.append(label)
             world.entities[key] = entities
             world.people.append(people)
+            if on_row is not None:
+                # As the write stores it: the label sent joined with what the extractor's
+                # row it writes over carries.
+                over = [
+                    r for r in world.rows if (r.namespace, r.memory_key) == (inp.namespace, key)
+                ]
+                sent = label.reach_removed if label is not None else ()
+                removed = sorted({*sent, *(e for r in over for e in r.reach_removed)})
+                on_row({"namespace": inp.namespace, "label_set_id": 0, "reach_removed": removed})
             # A new decision whose key the collection's other store holds takes another.
             key = world.moved.get(key, key)
             if world.keep_written:
@@ -697,6 +721,16 @@ class _World:
         mp.setattr(llm_client, "get_llm_client", lambda: _LLM())
         _serve(mp, knowledge_get)
         mp.setattr(document_reads, "document_chunks", chunks)
+
+        async def head_columns(org, ns, uris, columns, *, deleted, own_write=False, ch=None):
+            world.shadow_reads.append(ns)
+            return {}
+
+        async def not_hidden(org, ns, uri, **_):
+            return False
+
+        mp.setattr(documents_repo, "head_columns", head_columns)
+        mp.setattr(copy_freshness, "hidden", not_hidden)
 
         async def copy_window_ends(org, copies):
             world.copy_reads.append(set(copies))
@@ -2654,6 +2688,108 @@ async def test_a_missing_document_or_one_without_chunks_writes_nothing(monkeypat
     assert world.recorded == [] and world.deletes == [] and world.prompts == []
 
 
+# The refusal of a document stored in the namespace's derived shadow alone: it names the
+# address the run was asked for and nothing of the document's label.
+_STORED_APART = (
+    "'doc.md' is stored apart from 'o/ns', in its derived shadow, under a label that names "
+    "another namespace or a person, or carries items: a decision is recorded only where "
+    "every reader of its namespace may read it, so it is not mined"
+)
+
+
+@pytest.mark.asyncio
+async def test_a_document_stored_apart_alone_is_refused_as_stored_apart(monkeypatch) -> None:
+    """Fails when a run asked for an address whose only live document is stored in the
+    namespace's derived shadow, under a label that names a namespace or a person, or
+    carries items, answers as for an address that holds nothing: a run with no caller
+    reads the namespace's own documents alone, so the refusal such a label earns is never
+    reached and nothing says why the document yields no decision. The refusal names the
+    address alone, nothing of the label, and comes before any chunk read or model call; an
+    address that holds nothing under either name still answers as none. The store holds
+    the row in the shadow, and the run's own read of the document runs."""
+    from server.knowledge.app import copy_freshness, document_reads
+
+    read, row = document_reads.ordinary_read, document_reads.ordinary_row
+    heads = documents_repo.head_columns
+    world = _World(monkeypatch, [_candidate()])
+    chunk_reads: list[str] = []
+
+    async def chunks(org: str, ns: str, uri: str) -> list[CorpusChunk]:
+        chunk_reads.append(uri)
+        return []
+
+    async def newest(org: str, namespace: str, uris: list[str], *_: Any, **__: Any) -> Any:
+        stored = namespace == naming.shadow_of("ns")
+        live = {"version": 9, "superseded_at": None}
+        return {u: {"source_uri": u, **live} for u in uris if stored and u == "doc.md"}
+
+    async def not_hidden(org: str, namespace: str, uri: str, **_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(document_reads, "ordinary_read", read)
+    monkeypatch.setattr(document_reads, "ordinary_row", row)
+    monkeypatch.setattr(document_reads, "document_chunks", chunks)
+    monkeypatch.setattr(documents_repo, "head_columns", heads)
+    monkeypatch.setattr(documents_repo, "_newest", newest)
+    monkeypatch.setattr(copy_freshness, "hidden", not_hidden)
+    report = await _run()
+    assert report.error == _STORED_APART
+    assert (report.label_wait, report.windows) == ("", 0)
+    assert world.prompts == [] and world.recorded == [] and chunk_reads == []
+    report = await _run(uri="missing.md")
+    assert report.error == "no live document 'missing.md' in o/ns"
+
+
+@pytest.mark.asyncio
+async def test_a_caller_learns_nothing_of_a_document_stored_apart(monkeypatch) -> None:
+    """Fails when the check of a document stored apart reads the shadow under a caller,
+    whose labels may hide the row there: its answer would tell the caller of a row it
+    is not served. A mirror, which has no derived shadow, is not read either, nor is the
+    shadow of a copy the bound withholds, which the run's own read answers as none."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput
+    from server.knowledge.app import copy_freshness, document_reads
+    from tests.unit.principals import acting_as, principal
+
+    reads: list[str] = []
+
+    async def head_columns(org: str, ns: str, uris: list[str], *_: Any, **__: Any) -> Any:
+        reads.append(ns)
+        return {u: {"source_uri": u, "version": 1, "superseded_at": None} for u in uris}
+
+    hidden: set[str] = set()
+
+    async def withheld(org: str, namespace: str, uri: str, **_: Any) -> bool:
+        return uri in hidden
+
+    monkeypatch.setattr(documents_repo, "head_columns", head_columns)
+    monkeypatch.setattr(copy_freshness, "hidden", withheld)
+    address = KnowledgeGetInput(org="o", namespace="ns", source_uri="doc.md")
+    assert await document_reads.stored_apart(address)
+    assert reads == [naming.shadow_of("ns")]
+    mirror = address.model_copy(update={"namespace": naming.new_mirror_name()})
+    assert not await document_reads.stored_apart(mirror)
+    with acting_as(principal("viewer", org="o", namespaces=["ns"])):
+        assert not await document_reads.stored_apart(address)
+    # A copy the bound withholds is none to the run's own read, and none here either.
+    hidden.add("doc.md")
+    assert not await document_reads.stored_apart(address)
+    assert reads == [naming.shadow_of("ns")]
+
+
+@pytest.mark.asyncio
+async def test_a_document_the_namespace_serves_reads_no_shadow(monkeypatch) -> None:
+    """Fails when a run whose own read found the namespace's document reads its derived
+    shadow too: the shadow is read only to say why an address that read found empty is
+    not mined."""
+    world = _World(monkeypatch, [_candidate()])
+    report = await _run()
+    assert report.error == "" and world.recorded
+    assert world.shadow_reads == []
+    report = await _run(uri="missing.md")
+    assert report.error == "no live document 'missing.md' in o/ns"
+    assert world.shadow_reads == [naming.shadow_of("ns")]
+
+
 @pytest.mark.asyncio
 async def test_an_unreadable_reply_is_reported(monkeypatch) -> None:
     from server.llm import client as llm_client
@@ -2860,14 +2996,15 @@ async def test_a_decision_at_its_disambiguated_key_is_reconciled_there(monkeypat
 
 def _revised_by(monkeypatch: pytest.MonkeyPatch, revised_keys: Any) -> list[Any]:
     """`revised_keys` in place of the store's read, in a collection with a mirror, whose
-    decisions may take a disambiguated key: the scopes `other_stores` was asked for."""
+    decisions may take a disambiguated key: the scopes `may_be_disambiguated` was asked
+    for."""
     asked: list[Any] = []
 
-    async def other_stores(org: str, at: Any) -> list[str]:
+    async def may_be_disambiguated(org: str, at: Any) -> bool:
         asked.append(at)
-        return [_MIRROR]
+        return True
 
-    monkeypatch.setattr(de, "other_stores", other_stores)
+    monkeypatch.setattr(de, "may_be_disambiguated", may_be_disambiguated)
     monkeypatch.setattr(de, "revised_keys", revised_keys)
     return asked
 
@@ -2912,14 +3049,14 @@ async def test_a_run_in_a_collection_with_no_other_store_reads_no_key(monkeypatc
     _chunks(monkeypatch, (BODY, ("Spilling", "One")), (BODY, ("Spilling", "Two")))
     asked: list[Any] = []
 
-    async def other_stores(org: str, at: Any) -> list[str]:
+    async def may_be_disambiguated(org: str, at: Any) -> bool:
         asked.append(at)
-        return []
+        return False
 
     async def revised_keys(org: str, keys: Any, at: Any) -> set[str]:
         raise AssertionError("no key is read")
 
-    monkeypatch.setattr(de, "other_stores", other_stores)
+    monkeypatch.setattr(de, "may_be_disambiguated", may_be_disambiguated)
     monkeypatch.setattr(de, "revised_keys", revised_keys)
     report = await _run(window_chars=len(BODY) + 1)
     assert report.windows == 2 and asked == [scope_of("ns")]
@@ -3728,6 +3865,34 @@ async def test_an_attested_row_the_document_contradicts_is_tagged_not_revised(mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["contradicted", "said-again", "gone"])
+async def test_each_tag_write_carries_the_label_derived_from_its_document(
+    monkeypatch, step: str
+) -> None:
+    """Fails when a tag the run writes on one of its rows (a `source-changed` flag set on
+    an attested row the document contradicts or on a pinned row it no longer states, or
+    one cleared on a row it states again) is written with no label: the tag is drawn from
+    the document, so the revision takes the label derived from it, joined with the row's
+    by the revision path, as the run's decision.record of the row takes it."""
+    c = _candidate()
+    world = _World(monkeypatch, [c] if step != "gone" else [])
+    world.label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    removals = list(world.label.reach_removed)
+    if step == "contradicted":
+        fields = {**_same_fields(c), "reasoning": "We keep a hash set."}
+        world.record(_key(c), fields, reach_removed=removals, **_ATTESTED)
+    elif step == "said-again":
+        tags = ["decision", "source-changed"]
+        world.record(
+            _key(c), _same_fields(c), files=[HEADER], pinned=True, tags=tags, reach_removed=removals
+        )
+    else:
+        world.record("decision:gone", {"reasoning": "gone"}, pinned=True)
+    await _run()
+    assert [u._label for u in world.updates] == [world.label]
+
+
+@pytest.mark.asyncio
 async def test_an_attested_row_found_gone_is_tagged_not_deleted(monkeypatch) -> None:
     world = _World(monkeypatch, [])
     world.record("decision:gone", {"reasoning": "gone"}, **_ATTESTED)
@@ -3815,6 +3980,64 @@ async def test_each_write_leaves_the_audit_row_the_transport_would(monkeypatch) 
     # log is not erased and a hash of a short text confirms a guess of it.
     assert set(record_subject["scenario"]) == {"chars"}
     assert len(world.updates) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_runs_audit_rows_are_served_only_to_a_reader_of_the_decision(monkeypatch) -> None:
+    """A decision recorded with its document's removal entry, and a decision whose row
+    carries one deleted once its document stopped stating it, in a run outside any request
+    or worker pass, which notes nothing. Fails when the `decision.record` or the
+    `memory.delete_version` row carries no label of its decision: every reader of the
+    namespace would be served the decision's key and what the run did to it, a reader the
+    removal hides included. A reader that holds the entry is served each."""
+    removal = "k#3:default_label"
+    world = _World(monkeypatch, [_candidate()])
+    world.label = LabelSet((), (removal,), "bot", "workload")
+    world.record("decision:gone", {"reasoning": "gone"}, reach_removed=[removal])
+    await _run()
+    rows = [(e, s) for e, _, s in world.audits if e in ("decision.record", "memory.delete_version")]
+    assert sorted(e for e, _ in rows) == ["decision.record", "memory.delete_version"]
+    for event, subject in rows:
+        served = await served_with_and_without(monkeypatch, event, "o", "ns", subject, removal)
+        assert served == [True, False], event
+
+
+@pytest.mark.asyncio
+async def test_a_decision_recorded_again_keeps_its_rows_label_on_its_audit_row(monkeypatch) -> None:
+    """A decision whose row carries a removal its document no longer passes on, recorded
+    again with the removal its document passes on now. Fails when the `decision.record`
+    row carries only the label derived from the document: the revision keeps the removal
+    its row carries, so a reader that removal hides would be served the row."""
+    kept = "n#0:everyone"
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    world.record(_key(c), _same_fields(c), files=[HEADER], reach_removed=[kept])
+    report = await _run()
+    assert report.records[0].action == "revised"
+    (subject,) = [s for e, _, s in world.audits if e == "decision.record"]
+    served = await served_with_and_without(monkeypatch, "decision.record", "o", "ns", subject, kept)
+    assert served == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_a_first_record_over_a_row_with_no_record_carries_that_rows_label(
+    monkeypatch,
+) -> None:
+    """A decision recorded for the first time over the extractor's row at its key that
+    holds no record (a write stopped between the row and its record), which carries a
+    removal its document no longer passes on. Fails when the `decision.record` row carries
+    only the label derived from the document: the write keeps the removal the row carries,
+    so a reader that removal hides would be served the row."""
+    kept = "n#0:everyone"
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    world.add(_key(c), reach_removed=[kept])
+    await _run()
+    (subject,) = [s for e, _, s in world.audits if e == "decision.record"]
+    served = await served_with_and_without(monkeypatch, "decision.record", "o", "ns", subject, kept)
+    assert served == [True, False]
 
 
 @pytest.mark.asyncio
@@ -8248,7 +8471,7 @@ def _pr_edge(key: str, memory_id: str, **over: Any) -> lineage.LineageEdge:
 
 def _history(cand: dict[str, Any], *, user_id: str = "-") -> RecordHistory:
     fields = _same_fields(cand)
-    return RecordHistory(1, json.dumps(fields), datetime(2026, 9, 1), user_id, "-", 3)
+    return RecordHistory(1, json.dumps(fields), datetime(2026, 9, 1), user_id, "-", 3, False)
 
 
 def _held_ids(state: Any) -> set[str]:
@@ -8970,7 +9193,7 @@ def _versions(
         )
     retired: list[list[str]] = []
 
-    async def retire(org, ns, k, rids, *, move_row=True):
+    async def retire(org, ns, k, rids, *, move_row=True, row=None):
         retired.append(sorted(rids))
         return "v1"
 
@@ -9561,7 +9784,7 @@ async def test_a_failed_version_retire_keeps_the_edge_for_the_next_run(monkeypat
     _versions(monkeypatch, "decision:old", [("v1", "superseded", 1), ("v2", "active", 2)])
     _statements(monkeypatch, "decision:old", {"v2": "spill at half the limit"})
 
-    async def refused(org, ns, key, rids, *, move_row=True):
+    async def refused(org, ns, key, rids, *, move_row=True, row=None):
         raise PreconditionFailedError("the decision changed while its versions were settled")
 
     monkeypatch.setattr(decision_current, "retire_versions", refused)
@@ -9589,14 +9812,46 @@ async def test_a_row_left_on_a_retired_version_states_the_current_one_on_the_nex
 
     settle = decision_current.retire_versions
 
-    async def retire(org, ns, k, rids, *, move_row=True):
+    async def retire(org, ns, k, rids, *, move_row=True, row=None):
         moved.append(move_row)
-        return await settle(org, ns, k, rids, move_row=move_row)
+        return await settle(org, ns, k, rids, move_row=move_row, row=row)
 
     monkeypatch.setattr(decision_current, "retire_versions", retire)
     report = await _run()
     assert retired == [[]] and moved == [True] and report.retired_sources == ["decision:old"]
     assert [e.source_uri for e in world.edge_drops] == ["doc.md"] and world.deletes == []
+
+
+@pytest.mark.asyncio
+async def test_the_settle_of_a_decision_its_document_stopped_stating_takes_its_row(
+    monkeypatch,
+) -> None:
+    """Fails when the retire step settles a decision's versions without the decision's row
+    it read: the settle's `decision.version` audit row then carries no label
+    (`decision_current.audit_version`), and under `loom decisions extract`, which notes
+    nothing, every reader of the namespace would be served a row about a decision its
+    removal entry hides from some of them."""
+    from server.core import audit_label
+    from server.memory.app import decision_current
+
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"reasoning": "gone"}, reach_removed=["docs#2:default_label"])
+    row = world.rows[-1]
+    world.edges = [_edge(row, record_ids=("v1",)), _edge(row, "other.md", record_ids=("v1",))]
+    world.gone_keys = {"decision:old"}
+    _versions(monkeypatch, "decision:old", [("v1", "active", 1)])
+    _statements(monkeypatch, "decision:old", {"v1": "spill at half the limit"})
+    given: list[Any] = []
+
+    async def retire(org, ns, k, rids, *, move_row=True, row=None):
+        given.append(row)
+        return "v1"
+
+    monkeypatch.setattr(decision_current, "retire_versions", retire)
+    report = await _run()
+    assert report.retired_sources == ["decision:old"]
+    label = audit_label.label_of(row)
+    assert label is not None and [audit_label.label_of(g) for g in given] == [label]
 
 
 @pytest.mark.asyncio
@@ -9745,7 +10000,7 @@ async def test_a_decision_placed_onto_and_left_with_no_version_drops_every_live_
     ]
     _placed_change(monkeypatch, world, "proposal", "p2")
 
-    async def none_left(org, ns, k, rids, *, move_row=True):
+    async def none_left(org, ns, k, rids, *, move_row=True, row=None):
         return None
 
     monkeypatch.setattr(decision_current, "retire_versions", none_left)

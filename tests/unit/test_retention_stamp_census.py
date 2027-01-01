@@ -62,6 +62,12 @@ COMPUTED_TARGETS = {
         "a move's copy of an org's rows from another cell, each with the stamps that cell gave it"
     ),
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
+    ("server/knowledge/store/content_moves.py", "copy_sql"): (
+        "a content shard table outside namespace retention, copied column for column in a range"
+    ),
+    ("server/knowledge/store/content_moves.py", "whole_sql"): (
+        "a content shard table outside namespace retention, copied within one namespace"
+    ),
     ("server/knowledge/store/content_restores.py", "copy_sql"): (
         "a content shard table, outside namespace retention: a restore's rows as the "
         "backup held them"
@@ -146,9 +152,24 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/discussion_turns.py", "<module>"): (
         "a recording link change copies the turn map in the same namespace"
     ),
+    ("server/knowledge/store/document_label_heads.py", "rewrite"): (
+        "the label heads, which carry no retention stamps (the retention reconcile gives the "
+        "table the documents' TTL on the copied `ingested_at`): an address's newest rows of "
+        "`loom.documents`, copied within one (org, namespace)"
+    ),
+    ("server/knowledge/store/document_label_heads.py", "_fill_copy"): (
+        "the label heads, which carry no retention stamps: the rows `loom.documents` held "
+        "before the view, each copied within its own (org, namespace)"
+    ),
+    ("server/knowledge/store/document_label_heads.py", "<module>"): (
+        "the label heads' fill marker (`org = ''`), which carries no retention stamps"
+    ),
     ("server/knowledge/store/held_items.py", "carry_decisions"): (
         "held-item decisions, outside namespace retention: each copied within its "
         "(org, namespace) at its document's floor revision"
+    ),
+    ("server/knowledge/store/held_items.py", "relabel"): (
+        "held-item decisions outside namespace retention, relabelled within the same namespace"
     ),
     ("server/knowledge/store/item_links.py", "<module>"): (
         "a source removal's retraction into the link, alias and derivation tables, outside "

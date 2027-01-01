@@ -164,6 +164,7 @@ REQUIRED_SCHEMA_COLUMNS: dict[str, tuple[str, ...]] = {
         "session_id",
         "confidence",
         "created_at",
+        "content_sha256",
     ),
     "categories": (
         "org",

@@ -1021,6 +1021,10 @@ class RunRow(ProjectedRow):
     # The budget run.begin set; 0 = none.
     budget_usd: float = 0.0
     budget_seconds: int = 0
+    # True on a curator pass's row when your labels may hide a row of the namespace: the
+    # pass reads every row, so `completed_at` is "", `duration_ms` 0 and `metadata` holds
+    # only `mode`, not what the pass did. Absent on every other row.
+    counts_withheld: bool = Field(default=False, exclude_if=operator.not_)
 
 
 class RunGradeInput(BaseModel):
@@ -1170,7 +1174,7 @@ class RunGetOutput(HoldsPrivateNotes, AudienceEcho):
     # Summed model cost in USD of those turns; 0 as for `turns`.
     cost_usd: float = 0.0
     # Seconds from started_at to completed_at (to now while active), on the
-    # server's clock; not duration_ms.
+    # server's clock; not duration_ms. 0 on a curator pass whose `counts_withheld` is true.
     elapsed_seconds: int = 0
     # The budgets the run has gone past: `cost` (cost_usd > budget_usd) and
     # `time` (elapsed_seconds > budget_seconds). Empty when within budget or
@@ -1577,8 +1581,8 @@ class RunRelianceOutput(AudienceEcho):
     # lagged behind Postgres past the request's wait or the wait found Postgres down or
     # busy, the judgment of the keys did not end within the op's budget or read more
     # rows than its keys' ceiling, or the receipts hold more than 5,000 items or name,
-    # with the report, more than 5,000 keys (`degraded` and the coverage's gaps name
-    # `stored_keys_unread`).
+    # with the report, more than 5,000 keys (`degraded` names `stored_keys_unread`, and
+    # the coverage's gaps name `access_unchecked`).
     items: list[RunRelianceItem] = Field(default_factory=list)
     # True when the answer is cut: it keeps every reported item, then the items served
     # most recently, of those it lists, 500 recorded items in all (200 with
@@ -1590,7 +1594,7 @@ class RunRelianceOutput(AudienceEcho):
     truncated: bool = False
     # What the answer covers and every reason it may be incomplete: a run with no
     # receipt is never `complete`, so an empty list is not read as "nothing was served",
-    # and an answer whose memory items are unread names the gap `stored_keys_unread`.
+    # and an answer whose memory items are unread names the gap `access_unchecked`.
     # An id that is not found carries one too, never complete. Null only from a build
     # that does not send it.
     coverage: Coverage | None = None

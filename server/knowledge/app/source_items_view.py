@@ -12,9 +12,11 @@ it reads, counted over every copy; a followed channel whose copies a source of p
 channels does not keep (waiting for its notice, left out by the follow limit before it was
 read, read by an older source, stopped) is private. The items and the follow block name
 channels too: a channel item is projected as its channel is, and the follow item and the
-channel names of the follow block of a source of private channels go only to an admin. A
-channel a propose item offered, until a turn reads it, goes only to an admin of the
-namespace, by name and state alone: an offer is an admin's to confirm.
+channel names of the follow block of a source of private channels go only to an admin. An
+add's or an update's audit row, which any viewer of the namespace reads, names that follow
+item, and each channel or team item of a source of member access, only by its type
+(`audit_items`). A channel a propose item offered, until a turn reads it, goes only to an
+admin of the namespace, by name and state alone: an offer is an admin's to confirm.
 
 A tracker team is judged as a channel is: a team of a mirrored source in full to a
 reader its copies admit, counted over those copies, by name and state alone
@@ -24,7 +26,9 @@ private one it reads for them, in full to every reader, counted as its last turn
 it, and a private team it withholds or no longer sees (`linear.team_held`) by name to a
 namespace admin alone. A team item is
 projected as its team is, and on a mirrored source one whose team no turn listed as a
-team whose copies admit no one.
+team whose copies admit no one. An update narrowed to an audience answers a mirrored
+source's team items as to a reader no copy admits: none (`update_team_items`), and its
+probe, as the probe of a recording source in the mirror, empty (`update_probe`).
 
 A mirrored source's counts live in its namespace's mirror. They are read as the catalogue
 reads them (`catalog.read_mirrored`): once the request's mirror plan is prepared, which
@@ -43,7 +47,11 @@ from server.auth import reach
 from server.auth.context import current_auth
 from server.core.diagnostics import private_work
 from server.core.request_work import mark_mirrored
-from server.knowledge.api.models_sources import KnowledgeSourceChannel, KnowledgeSourceTeam
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceChannel,
+    KnowledgeSourceProbe,
+    KnowledgeSourceTeam,
+)
 from server.knowledge.app import source_access
 from server.knowledge.app.source_access import AccessSet, ReadPlan
 from server.knowledge.domain import listing_visibility, slack_follow
@@ -59,10 +67,15 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.kinds.linear import team_held
 from server.knowledge.domain.sources import (
     CHAT_KIND,
+    ITEM_FIELDS,
     NAMESPACE_ACCESS,
+    PRIVATE_OPTION,
     KnowledgeSource,
     channel_items,
     linear_mirrored,
+    mirror_synced,
+    names_teams,
+    private_access,
     private_slack,
     propose_item,
     reads_issues,
@@ -239,6 +252,18 @@ def item_channels(items: Iterable[Mapping[str, Any]]) -> list[KnowledgeSourceCha
     return [KnowledgeSourceChannel(id=str(i["id"])) for i in channel_items(items)]
 
 
+def refusal_channels(
+    sent: Sequence[Mapping[str, Any]], beside: Sequence[Mapping[str, Any]] = ()
+) -> list[dict[str, Any]]:
+    """The `channels` a refusal of an update names: `beside`, the channels the source
+    reads that the call did not send, then `sent`, each as given. On a request narrowed
+    to an audience each of `sent` alone, by its id and, where the entry has one, the
+    `reason` that id is refused for."""
+    if not reach.narrowed():
+        return [dict(c) for c in (*beside, *sent)]
+    return [{k: c[k] for k in ("id", "reason") if k in c} for c in sent]
+
+
 def apply_channels(
     channels: Sequence[KnowledgeSourceChannel], view: ItemsView
 ) -> list[KnowledgeSourceChannel]:
@@ -255,15 +280,23 @@ def apply_channels(
     return out
 
 
+def audience_ids(ids: Iterable[str], view: ItemsView) -> list[str]:
+    """The channel `ids` an update's answer names, in the order given: on a request
+    narrowed to an audience those of the channels `view` shows in full, and every one
+    otherwise."""
+    if not reach.narrowed():
+        return list(ids)
+    return [i for i in ids if view.visibility.get(i, "hidden") == "full"]
+
+
 def audience_channels(
     channels: Sequence[KnowledgeSourceChannel], view: ItemsView
 ) -> list[KnowledgeSourceChannel]:
     """The `channels` an update's probe names and its mining hint counts: on a request
     narrowed to an audience those `view` shows in full, each as given, and every one
-    otherwise."""
-    if not reach.narrowed():
-        return list(channels)
-    return [c for c in channels if view.visibility.get(c.id, "hidden") == "full"]
+    otherwise (`audience_ids`)."""
+    named = set(audience_ids((c.id for c in channels), view))
+    return [c for c in channels if c.id in named]
 
 
 def apply_teams(teams: Sequence[KnowledgeSourceTeam], view: ItemsView) -> list[KnowledgeSourceTeam]:
@@ -297,6 +330,33 @@ def apply_team_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> lis
     return out
 
 
+def update_team_items(
+    src: KnowledgeSource, items: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """`items` of `src`, or the items an update of it added or removed, as that update
+    answers them. A request that is not narrowed is answered them whole. An update
+    narrowed to an audience answers them as a list shows them to a reader who is no admin
+    and whom no copy admits, over no team a turn has listed (`Seen.team_view`): no team
+    item of a mirrored source, and every other item whole. It reads nothing and marks no
+    request."""
+    if not reach.narrowed():
+        return [dict(item) for item in items]
+    view = Seen(frozenset(), "knowledge.source.update").team_view(src, [])
+    return apply_team_items(items, view)
+
+
+def update_probe(src: KnowledgeSource, probe: KnowledgeSourceProbe) -> KnowledgeSourceProbe:
+    """What the probe of an update of `src` found, as that update answers it: whole on a
+    request that is not narrowed and for a source its namespace reads. An update
+    narrowed to an audience answers the probe of a mirrored source the tail of
+    `sources._update` serves, a tracker or a recording one, as it answers its team items
+    (`update_team_items`), as to a reader no copy admits: empty. It reads nothing and
+    marks no request."""
+    if reach.narrowed() and mirror_synced(src):
+        return KnowledgeSourceProbe()
+    return probe
+
+
 def apply_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> list[dict[str, Any]]:
     """A chat source's `items` as `view`'s caller is shown them: each channel item as its
     channel is, and the follow item, whose patterns name channels, only where
@@ -311,6 +371,40 @@ def apply_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> list[dic
         if (shown := listing_visibility.project_item(item, visibility)) is not None:
             out.append(shown)
     return out
+
+
+# Every item type of the chat kind but the channel item (`domain.sources.ITEM_FIELDS`): one
+# the kind takes later is in the set until its author decides how a row names it.
+_PATTERN_ITEMS = frozenset(ITEM_FIELDS[CHAT_KIND]) - {"channel"}
+# The item types that name one container, which a list shows of a source of member
+# access only to the readers its copies admit and to a namespace admin: a chat channel,
+# a tracker team.
+_CONTAINER_ITEMS = frozenset({"channel", "team"})
+
+
+def audit_items(answer: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
+    """The items an add's or an update's dumped `answer` names under `key`, as its audit
+    row names them. Any viewer of the namespace reads the row (`audit.list`). A list
+    shows a channel or a team of a source of member access only to the readers its copies
+    admit and to a namespace admin (`Seen.view`, `Seen.team_view`), so the row names its
+    channel and team items by their type; the patterns of a follow item of a source of
+    private channels go to a namespace admin alone, so the row names that item by its
+    type, and a propose item with it. The row of an answer that states no `kind_options`
+    names all four by their type, and one whose `items` name no team and no workspace,
+    which states none of the team options (`kinds.items_take`), a team item. Every other
+    item is named as the answer names it."""
+    options = answer.get("kind_options")
+    by_type: set[str] = set()
+    if options is None or private_access(CHAT_KIND, options):
+        by_type |= _PATTERN_ITEMS
+    if options is None or any(private_access(k, options) == "members" for k in PRIVATE_OPTION):
+        by_type |= _CONTAINER_ITEMS
+    if not names_teams(answer.get("items") or ()):
+        by_type.add("team")
+    return [
+        {"type": item["type"]} if item.get("type") in by_type else dict(item)
+        for item in answer[key]
+    ]
 
 
 def _held(c: KnowledgeSourceChannel) -> bool:

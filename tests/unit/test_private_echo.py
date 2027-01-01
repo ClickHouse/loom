@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from server.memory.domain import private_echo
 from server.memory.domain.private_echo import NoteText, cut, index, named, restates
+from tests.unit.code_fixtures import untraced
 
 PASSWORD = "The staging database password is hunter2-xyz."
 RACE = (
@@ -250,6 +251,9 @@ def test_cost_of_5000_notes(letters: dict[int, str]) -> None:
     rng = random.Random(7)
     notes = index(_corpus(rng, 5000, 20_000, letters))
     turns = _corpus(rng, 2000, 20_000, letters)
-    started = time.process_time()
-    cut(turns, notes)
-    assert time.process_time() - started < 1.0
+    # Keep coverage tracing and collection of earlier tests' objects outside the budget.
+    with untraced():
+        started = time.process_time()
+        cut(turns, notes)
+        spent = time.process_time() - started
+    assert spent < 1.0

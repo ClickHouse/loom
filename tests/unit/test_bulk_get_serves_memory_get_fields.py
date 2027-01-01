@@ -105,6 +105,27 @@ async def test_bulk_get_serves_sensitivity_and_usage_and_audits_high_rows(served
 
 
 @pytest.mark.asyncio
+async def test_bulk_get_serves_the_people_tags_of_a_high_row_with_its_value(
+    served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read by key serves a `high` row's value in a read that is audited, so it serves
+    the row's tags whole, a decision's people tags among them. Fails when the read drops
+    a people tag of the row, or serves the row without its audit row."""
+    tags = ["deploy", "decision:owner:ka", "decision:maker:kb"]
+    rows = [_row("secret", sensitivity="high", tags=tags)]
+
+    async def _rows(*_a: Any, **_k: Any) -> list[Any]:
+        return rows
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", _rows)
+    out = await query.handle_memory_bulk_get(
+        MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["secret"])
+    )
+    assert (out.results["secret"].value, out.results["secret"].tags) == ("v", tags)
+    assert served["audits"] == [("memory.sensitive_read", ["secret"])]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("key", "shape"), [("secret", "audited"), ("plain", "")])
 async def test_bulk_get_is_held_to_the_audited_budget_only_when_it_audits(
     served, key: str, shape: str

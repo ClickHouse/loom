@@ -633,12 +633,13 @@ REFUSALS: dict[str, str] = {
         "it. Read it again (knowledge.get), redo your edit on it and send it without "
         "expected_revision."
     ),
-    # A guarded write whose revision is the one a read serves, at an address whose head
-    # ClickHouse does not hold (`write_outcome.Settled.unpublished`).
+    # A guarded write, metadata edit or delete, or a bulk add's guarded entry, stopped by a
+    # head ClickHouse does not hold (`write_outcome.Settled.unpublished`), worded for any
+    # of those calls as `pg_documents.HeadUnpublished` is.
     "conflict_unpublished": (
-        "Not written: {uri} has a newer version that a read of the document does not "
-        "serve until an operator's reconcile publishes or deletes it. Reading it again "
-        "and sending this write again changes nothing until then."
+        "Not done: {uri} has a newer version that a read of the document does not serve "
+        "until an operator's reconcile publishes or deletes it. Reading it again and "
+        "sending this call again changes nothing until then."
     ),
     # A text write to a repository's document by anyone but the mirror (423).
     "mirrored_from_repository": (
@@ -942,6 +943,13 @@ REFUSALS: dict[str, str] = {
     "draft_live": (
         "Revision {revision} already holds what this draft proposes; there is nothing to "
         "publish. Reject it with a note."
+    ),
+    # A publish of a draft that records no label, which a build that records none
+    # stored (409).
+    "draft_label_unknown": (
+        "This draft does not record what its author read, so publishing it could show it "
+        "to readers the author's own write would not reach. Reject it, or ask its author "
+        "to send the same text again."
     ),
     # An agent's new draft past the limits (409).
     "author_drafts_max": (

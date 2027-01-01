@@ -251,10 +251,12 @@ class KnowledgeSourceWorkerClaimInput(BaseModel):
         "turn names; `qualify_revision` qualifies a revision of a source's spec it holds "
         "beside the assigned one; `mail_members` reports each mailbox's members in the "
         "last commit and sends each thread of a mirrored mail source with its mailbox's "
-        "list once the claim answers `mail_terms`. While every live process runs the member "
-        "check, a mirrored mail source's thread of a turn whose claim listed `mail_members` "
-        "is written only when its list hashes to its mailbox's latest report, when that "
-        "listing was complete. A word this server does not know is ignored.",
+        "list once the claim answers `mail_terms`; `batch_past_refusals` reads a put_batch "
+        "answer that goes on past an entry refused for its own document. While every live "
+        "process runs the member check, a mirrored mail source's thread of a turn whose "
+        "claim listed `mail_members` is written only when its list hashes to its mailbox's "
+        "latest report, when that listing was complete. A word this server does not know is "
+        "ignored.",
     )
     kinds: list[TurnKind] = Field(
         default=["documents"],
@@ -1668,20 +1670,24 @@ class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
     part's status and keeps the parts before it, one the call's unfurl deadline defers at
     a later part answers `not_attempted` with every entry after it and keeps the parts
     already written, and `stored` lists either not current until it is sent again. The
-    call stops at the first entry that fails: `results` holds one status per entry, in
-    order. The statuses are put's (`stored`, `unchanged`, `too_large`, `over_cap`,
-    `over_budget`, `access_missing`, `invalid_format` for an issue or email thread's
-    record, which is written alone, in its place, and `mailbox_refused` for an email
-    thread from a mailbox the source's guard does not admit), `no_extractor` (no
-    extractor of the deployment converts the document type, or the one it goes to
-    refuses the server's credential) and `extraction_failed` (with the extractor's code
-    as `reason`) for a document type, `failed` for the entry that stopped the batch,
-    with `error_code` (the code a put of it alone would be refused with; `BATCH_SPLIT`
-    when the embedder refused a window of several entries as too long, or when the texts
-    of the entries up to it pass 32,000,000 bytes: send it and the rest in smaller
-    batches; and a dependency's code (the extractor, the embedder or a store) with
-    `retry_after_s`) and, but for `BATCH_SPLIT`, the class of that failure in `category`
-    and `retryable`, and `not_attempted` for every entry after it, which nothing wrote. A
+    call stops at the first entry that fails; in a turn whose claim listed
+    `batch_past_refusals` among its `features`, it goes on past an entry refused for its
+    own document (`VALIDATION_FAILED`, `SOURCE_ADDRESS_TAKEN` or `CHECKS_REQUIRED`) before
+    the bulk write's own checks, which answers `failed` and takes none of the source's
+    room. `results` holds one status per entry, in order. The statuses are put's
+    (`stored`, `unchanged`, `too_large`, `over_cap`, `over_budget`, `access_missing`,
+    `invalid_format` for an issue or email thread's record, which is written alone, in its
+    place, and `mailbox_refused` for an email thread from a mailbox the source's guard
+    does not admit), `no_extractor` (no extractor of the deployment converts the document
+    type, or the one it goes to refuses the server's credential) and `extraction_failed`
+    (with the extractor's code as `reason`) for a document type, `failed` for the entry
+    that stopped the batch or one refused for its own document, with `error_code` (the
+    code a put of it alone would be refused with; `BATCH_SPLIT` when the embedder refused
+    a window of several entries as too long, or when the texts of the entries up to it
+    pass 32,000,000 bytes: send it and the rest in smaller batches; and a dependency's
+    code (the extractor, the embedder or a store) with `retry_after_s`) and, but for
+    `BATCH_SPLIT`, the class of that failure in `category` and `retryable`, and
+    `not_attempted` for every entry after the one that stopped it, which nothing wrote. A
     copy that holds the entry's text under another revision or `partition`, or a list due
     a refresh, is written whole and answers `stored`, where a put rewrites its row alone
     and answers `unchanged`; an issue or email thread's copy is written as its put writes
@@ -1719,7 +1725,8 @@ class KnowledgeSourceWorkerBatchResult(BaseModel):
     # `access_missing`; an issue or email thread's `invalid_format`; an email thread's
     # `mailbox_refused`; a document type's
     # `no_extractor` or `extraction_failed`; `failed` for the entry that ended the batch,
-    # and `not_attempted` for each entry after it.
+    # or one refused for its own document in a turn whose claim listed
+    # `batch_past_refusals`, and `not_attempted` for each entry after the one that ended it.
     status: str
     # With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror.
     source_uri: str = ""

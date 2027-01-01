@@ -27,6 +27,7 @@ from server.identity.domain.read_scope import (
     bind_request_read_filters,
     request_read_filters,
 )
+from server.llm import cache as llm_cache
 from server.observability import consumer, ledger, run_context, traffic_class
 from server.transport import mcp, mcp_call, mcp_outcome, mcp_primer
 from tests.unit.nesting_transports import IDENT, probe, tool, wire
@@ -160,7 +161,7 @@ def test_a_connection_row_names_its_own_token_and_no_earlier_entrys_state(
         row.run_id,
         row.user_id,
     ) == (operation, "alice@example.com", "sa:gateway", "user", None, "", "", "-")
-    own = (f"{operation} {row.request_id}", row.request_id)
+    own = (f"{operation} {row.request_id} {row.call_tag}", row.request_id)
     assert read_under == [("", None) if entry == "initialize" else own]
 
 
@@ -277,6 +278,102 @@ def test_a_later_entrys_steps_before_its_dispatch_take_no_earlier_entrys_state()
     assert seen == [("", None, None, "")]
 
 
+def test_a_later_entry_starts_with_none_of_the_memory_keys_an_earlier_entry_published() -> None:
+    """A cached model response lists the memory keys its context has published
+    (`llm.cache.current_window_keys`), and a `memory.ask` publishes those of its window. A
+    batch's later entry starts with none, so a model response it caches lists the keys of
+    its own entry alone."""
+    seen: list[tuple[str, ...]] = []
+
+    async def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
+        if req["id"] == 1:
+            # What a served `memory.ask` whose window lists `k2` leaves on the task.
+            llm_cache.set_window_keys(["k2"])
+        else:
+            # What a model response the entry caches lists.
+            seen.append(llm_cache.current_window_keys())
+        return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
+
+    get = {"name": "loom_memory_get", "arguments": {"memory_key": "k"}}
+    entries = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": get} for i in (1, 2)]
+    asyncio.run(mcp._dispatch_batch(entries, dispatch))
+    assert seen == [()]
+
+
+# The question of each switch and the reply the model gives it: a count whose list holds
+# three items that qualify under an answer of two, and a suggestion.
+_SWITCH_ASKS = {
+    "recount": (
+        "what is the total number of antiques I own",
+        "ITEMS:\n- vase [m0] — qualifies\n- clock [m0] — qualifies\n- lamp [m0] — qualifies\n"
+        "ANSWER: 2 antiques [m0]",
+    ),
+    "personalize": ("can you suggest a restaurant for dinner", "Try the noodle bar [m0]."),
+}
+
+
+@pytest.mark.parametrize("switch", sorted(_SWITCH_ASKS))
+def test_a_later_entrys_ask_with_a_time_field_reads_the_recount_and_personalize_of_its_own_request(
+    monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    """A batch's later entry that is a `memory.ask` with a time field and names neither
+    `recount` nor `personalize` reads both as on, after an entry whose ask sent both as
+    `false`: the server recounts its count answer, and its recommendation question gets
+    the instruction to answer from the user's recorded preferences first. An ask that
+    names a switch itself is a case of `tests/unit/test_memory_ask.py`."""
+    from server.memory.api.models_ask import MemoryAskInput
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.ask import handler, past_time, state
+
+    question, reply = _SWITCH_ASKS[switch]
+    hit = _MemorySearchHit(
+        memory_key="m0",
+        memory_type="semantic",
+        content_excerpt="a vase, a clock and a lamp",
+        distance=0.2,
+        similarity=0.8,
+    )
+    # The instructions the model was sent, and the first line of the ask's answer.
+    instructions: list[str] = []
+    answered: list[str] = []
+
+    class _Model:
+        provider, model = "fake", "fake-llm"
+
+        async def complete(self, system: str, user: str, **_k: Any) -> Any:
+            instructions.append(system)
+            return SimpleNamespace(text=reply)
+
+    async def search_at(*_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(results=[hit], abstain_reason="", coverage=None)
+
+    async def clients(*_a: Any, **_k: Any) -> tuple[Any, ...]:
+        return _Model(), None, None, None, False, 0.0
+
+    monkeypatch.setattr(past_time, "search_at", search_at)
+    monkeypatch.setattr(handler, "_ask_clients", clients)
+
+    async def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
+        if req["id"] == 1:
+            # What a served `memory.ask` that sent `recount: false` and
+            # `personalize: false` leaves on the task.
+            state._set_request_overrides(False, False)
+        else:
+            asked = MemoryAskInput(
+                org="o", namespace="ns", query=question, known_as_of="2026-01-01T00:00:00Z"
+            )
+            answered.append((await handler.handle_memory_ask(asked)).answer.splitlines()[0])
+        return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
+
+    ask = {"name": "loom_memory_ask", "arguments": {"query": question}}
+    entries = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": ask} for i in (1, 2)]
+    asyncio.run(mcp._dispatch_batch(entries, dispatch))
+    if switch == "recount":
+        assert answered == ["3 antiques [m0] (recounted from the listed items)"]
+    else:
+        assert "RECOMMENDATION question" in instructions[0]
+
+
 class _Addressed(BaseModel):
     org: str
     namespace: str
@@ -311,6 +408,41 @@ def test_a_batch_entrys_screen_behind_mcp_takes_no_earlier_entrys_tag_or_request
     entries = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": call} for i in (1, 2)]
     answers = wired.http.post("/mcp", json=entries).json()
     assert [a["result"]["isError"] for a in answers] == [False, False], answers
-    (first_tag, first_id), _ = served
-    assert first_tag == f"{op.name} {first_id}"
+    (first_tag, first_id), (second_tag, second_id) = served
+    # Each entry's statements carry its own request id and call tag.
+    first_words, second_words = first_tag.split(" "), second_tag.split(" ")
+    assert first_words[:2] == [op.name, first_id] and second_words[:2] == [op.name, second_id]
+    assert len(first_words[2]) == len(second_words[2]) == 32
+    assert first_words[2] != second_words[2]
     assert screened == [("", None), ("", None)]
+
+
+def test_a_batch_entrys_handler_behind_mcp_starts_with_no_memory_key_an_earlier_one_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A two-entry batch sent to `POST /mcp`, each entry a served tool call. The first
+    handler publishes a memory key, as a `memory.ask` publishes those of its window; the
+    second handler starts with none, so a model response it caches lists no key of the
+    first entry."""
+    # The memory keys the second handler started with.
+    started_with: list[tuple[str, ...]] = []
+
+    async def _publishes(_inp: Any) -> _Ran:
+        llm_cache.set_window_keys(["k2"])
+        return _Ran()
+
+    async def _reads(_inp: Any) -> _Ran:
+        started_with.append(llm_cache.current_window_keys())
+        return _Ran()
+
+    first = probe("test.batch_publishes", _Addressed, _Ran, _publishes, writes=False)
+    second = probe("test.batch_reads", _Addressed, _Ran, _reads, writes=False)
+    wired = wire(monkeypatch, [first, second])
+    calls = [{"name": tool(op), "arguments": IDENT} for op in (first, second)]
+    entries = [
+        {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": call}
+        for i, call in enumerate(calls, start=1)
+    ]
+    answers = wired.http.post("/mcp", json=entries).json()
+    assert [a["result"]["isError"] for a in answers] == [False, False], answers
+    assert started_with == [()]

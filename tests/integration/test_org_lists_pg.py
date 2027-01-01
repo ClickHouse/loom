@@ -9,21 +9,28 @@ though a run subtracted them before and its delete did not follow; a row written
 set is complete joins a list and adds nothing, and moves to the nearest list that keeps a
 member once every member of its own was written over; a namespace placed once the set is
 complete is re-listed by the next check and covered by the next masking run; a namespace
-that stops serving the model leaves the sums exactly, with its rows and records; a restore
-of the cell's ClickHouse drops every set; and the statements that bind a default page of
-keys, lists or namespaces answer on the server."""
+that stops serving the model leaves the sums exactly, with its rows and records; the set of
+a model no namespace serves any more stays through a drop a failed shard delete cut short,
+and the next check deletes its rows, though a namespace on another shard serves the model
+again; a restore of the cell's ClickHouse drops every set; a restore of an org's rows on a
+content shard deletes its rows there and the restored namespaces' on their other shards; and
+the statements that bind a default page of keys, lists or namespaces answer on the
+server."""
 
 from __future__ import annotations
 
 import dataclasses
 from collections import defaultdict
 from collections.abc import AsyncIterator, Mapping, Sequence
+from typing import Any
 
 import numpy as np
 import pytest
+from clickhouse_connect.driver.exceptions import OperationalError
 
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, content_directory, rmt_carry
+from server.core.content_directory import ShardRange
 from server.erasure.app import content_masking
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app import org_lists, vector_leg
@@ -324,6 +331,83 @@ async def test_an_orgs_lists_are_trained_summed_searched_and_kept_exact(shards: 
     assert await org_lists.search_lists(org_id, model, query, readable_rows=1, share=1.0) is None
 
 
+@pytest.mark.parametrize("served_again", [False, True])
+async def test_a_model_drop_cut_short_keeps_its_set_until_the_next_check_deletes_its_rows(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, served_again: bool
+) -> None:
+    """The org's one namespace comes to serve another model, so the check drops the set of
+    the old one. A shard delete that fails cuts the drop short: the set's rows other than
+    its own stay on the cell, the next check finds the model there and deletes its rows on
+    the shard, also when a namespace placed on the other shard serves the model by then."""
+    org = unique_org("org-lists-model-drop")
+    a, b = shards.pooled
+    docs = await directory_cases.place(org, "docs", a)
+    org_id, model = docs.org_id, docs.models[0]
+    await _docs(docs, 0, 16)
+    await org_lists.check(org, org_id)
+    assert (await _mask(a)).summed > 0
+    assert len(await _org_rows(a, org_id)) == 16
+
+    # No row is coded under the new model, so no set is trained for it.
+    async with content_directory.writing() as w:
+        assert await content_directory.set_models(w, docs, ("other",), ()) is not None
+    drop_other = store.drop_other
+
+    async def failing(*args: Any) -> None:
+        monkeypatch.setattr(store, "drop_other", drop_other)
+        raise OperationalError("the shard did not answer")
+
+    monkeypatch.setattr(store, "drop_other", failing)
+    with pytest.raises(OperationalError):
+        await org_lists.check(org, org_id)
+    assert (model, 1) in await store.present(org_id)
+    assert (model, 1) not in (await store.state(org_id)).generations
+    assert len(await _org_rows(a, org_id)) == 16
+
+    if served_again:
+        more = await directory_cases.place(org, "more", b)
+        assert more.models[:1] == (model,)
+    await org_lists.check(org, org_id)
+    assert await _org_rows(a, org_id) == {}
+    assert all(m != model for m, _ in await store.present(org_id))
+
+
+async def test_a_shard_restore_deletes_the_restored_namespaces_rows_on_each_of_their_shards(
+    shards: Shards,
+) -> None:
+    """A restore of an org's rows on shard a deletes every org list row of the org there,
+    and on shard b those of the restored namespace spread over both; another namespace of
+    the org on b, which serves, keeps its rows, and so does another org."""
+    org = unique_org("org-lists-restore")
+    a, b = shards.pooled
+    docs = await directory_cases.place(org, "docs", a)
+    notes = await directory_cases.place(org, "notes", b)
+    other = await directory_cases.place(unique_org("org-lists-other"), "docs", a)
+    spread = dataclasses.replace(
+        docs,
+        shards=(ShardRange(0, 0, a), ShardRange(1, 1, b)),
+        state="restoring",
+        writer_buckets=2,
+    )
+
+    def row(entry: content_directory.Entry, i: int) -> dict[str, Any]:
+        key = (doc_address(_uri(i)), 1, 0)
+        values = np.ones(4, dtype=np.int8)
+        list_ = domain.list_id(1, 0)
+        return store.code_row(
+            entry.org_id, entry.ns_id, entry.models[0], key, values, list_=list_, group_index=0
+        )
+
+    ca = await content_directory.writer_client(a)
+    cb = await content_directory.writer_client(b)
+    await ca.insert(store.SHARD_TABLE, [row(docs, 0), row(other, 1)])
+    await cb.insert(store.SHARD_TABLE, [row(docs, 2), row(notes, 3), row(other, 4)])
+    await org_lists.after_shard_restore({docs.org_id: org}, ca, a, [spread])
+    assert await _org_rows(a, docs.org_id) == {}
+    assert {key[0] for key, _ in await _org_rows(b, docs.org_id)} == {notes.ns_id}
+    assert len(await _org_rows(a, other.org_id)) == len(await _org_rows(b, other.org_id)) == 1
+
+
 async def test_a_default_page_of_keys_lists_and_namespaces_binds_on_the_server(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -377,5 +461,6 @@ async def test_a_default_page_of_keys_lists_and_namespaces_binds_on_the_server(
     await store.drop_relisted(c, org_id, model, 1, others)
     await store.drop_namespace_model(c, org_id, others, model)
     await store.forget_namespaces(org, org_id, model, a, others)
+    await store.drop_restored_namespaces(c, org_id, others)
     assert await _org_rows(a, org_id) == rows
     assert (await store.state(org_id)).generations[(model, 1)].covered == {(a, ns_id)}

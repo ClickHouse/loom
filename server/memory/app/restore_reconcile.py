@@ -10,10 +10,11 @@ after it less the margin; every head too when the journal may lack some of those
 (`covers`). Then each redaction made after the point is run again (`replay_redaction`),
 which scrubs what ClickHouse restored and the caches and precedents quoting it. After a
 Postgres restore each redaction ClickHouse records after the point is run again on the
-restored copy, and each removal entry a ClickHouse row carries that the restored summary
-lacks is stored again (`record_carried_removals`). After either, once every erasure and
-redaction ran again, the shared copies' projection is made to follow their heads
-(`shared_follow_heads`).
+restored copy, that of a version an `anonymize` expiry stamped only where a redaction
+scrubbed it and with no reason and no actor, and each removal entry a ClickHouse row
+carries that the restored summary lacks is stored again (`record_carried_removals`). After
+either, once every erasure and redaction ran again, the shared copies' projection is made
+to follow their heads (`shared_follow_heads`).
 """
 
 from __future__ import annotations
@@ -24,11 +25,15 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core import mode_steps, naming, pg
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.store import label_sets, pg_journal, pg_memory, pg_shared, restore_backlog
 from server.memory.store import redaction as redaction_store
 
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
+
+# What `memory.redact` stores for a call that names no reason and no actor.
+_NO_REASON = "|"
 
 
 async def covers(after: datetime) -> bool:
@@ -54,7 +59,8 @@ async def republish(after: datetime, ch: Any) -> restore_backlog.Republished:
 
 async def redactions_lost_by(restored: Restored, after: datetime) -> list[dict[str, Any]]:
     """The redactions a restore of `restored` to `after` may have lost, from the other
-    store: (org, memory_id, version, redaction_reason), oldest first."""
+    store: (org, memory_id, version, redaction_reason), oldest first. ClickHouse lists a
+    version an `anonymize` expiry stamped only where a redaction scrubbed it."""
     if restored == "clickhouse":
         return await pg_memory.redacted_since(after)
     return await redaction_store.redacted_since(after)
@@ -70,23 +76,29 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     redacted: only a rewrite or delete of the key lets it run. After a Postgres restore the
     version may be the restored copy's live head again (the write that replaced it was
     lost): it is scrubbed in place, so its text is not served, and so is the plan item of
-    the correction that published it, which the restored copy may hold. That scrub runs
-    inside the removal path `memory.redact` (`curation.redaction_removal`), which writes
-    its record first, as the scrub of a version below the head does. A person erasure's
-    scrub of a version of a decision it keeps, and the decision cascade's of a version a
-    source removal purged, purge only the typed records that state the redacted text, as
-    when they were made: each judged every record of the decision by its own texts and
-    keeps the others as written. Their reasons are ones `memory.redact` refuses from a
-    caller; a caller's redaction stored with one by an earlier build, whose
-    `memory.redact` took them, is replayed by that rule too."""
+    the correction that published it, which the restored copy may hold; the operands of
+    its text are deleted. That scrub runs inside the removal path `memory.redact`
+    (`curation.redaction_removal`), which writes its record first, as the scrub of a
+    version below the head does. A person erasure's scrub of a version of a decision it
+    keeps, and the decision cascade's of a version a source removal purged, purge only the
+    typed records that state the redacted text, as when they were made: each judged every
+    record of the decision by its own texts and keeps the others as written. Their reasons
+    are ones `memory.redact` refuses from a caller; a caller's redaction stored with one by
+    an earlier build, whose `memory.redact` took them, is replayed by that rule too. An
+    entry whose stored reason starts with the marker of an `anonymize` expiry is run again
+    with no reason and no actor: each row the expiry stamped keeps its reason."""
     import server.memory.store as memory_repo
     from server.core.datetimes import naive_utc_now
-    from server.memory.app.curation import redact_version, redaction_removal
+    from server.memory.app.curation import purge_operands, redact_version, redaction_removal
     from server.memory.domain.delete_marks import correction_of
     from server.memory.domain.redaction_lineage import STATED_ONLY_REASONS
 
     org, memory_id, version = entry["org"], str(entry["memory_id"]), int(entry["version"])
     blob = str(entry.get("redaction_reason") or "")
+    if blob.startswith(ANONYMIZED_REASON):
+        # An expiry's stamp names no call: the rows it stamped keep it, and a row this
+        # call scrubs that no expiry stamped stores no reason and no actor.
+        blob = _NO_REASON
     reason, _, by = blob.rpartition("|")
     target = await memory_repo.find_history_target(org, memory_id, version)
     if target is None:
@@ -121,6 +133,9 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
         org, target.namespace, target.user_id, memory_id
     )
     async with redaction_removal(org, target, memory_id, version):
+        # The operands stated beside the head's text at the key: `memory.redact` refuses
+        # a live head, so this path deletes them, first, as the version scrub does.
+        await purge_operands(key, target.content_sha256, memory_id, version)
         await memory_repo.redact_versions(
             key,
             memory_id,
@@ -152,7 +167,9 @@ async def record_carried_removals(*, actor: str) -> int:
     for org, namespace, entry in await label_sets.carried_removals():
         by_target[(org, naming.target_of(namespace))].add(entry)
     for (org, target), entries in sorted(by_target.items()):
-        await labels.record_write(org, target, snapshot_rows.removals(entries), actor=actor)
+        # Stored rows carry them, an earlier incarnation's too.
+        label = snapshot_rows.removals(entries)
+        await labels.record_write(org, target, label, actor=actor, as_stored=True)
     return sum(len(entries) for entries in by_target.values())
 
 

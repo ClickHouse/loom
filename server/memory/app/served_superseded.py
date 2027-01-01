@@ -74,6 +74,15 @@ def _is_superseded_fact(h: Any) -> bool:
     )
 
 
+def named_successor(m: Any) -> str:
+    """The row that replaced a superseded hit, as the hit carries it (`superseded_by`): what
+    its line names (`superseded_label`). '' for a hit that is not superseded and for one
+    that names none."""
+    if str(getattr(m, "status", "") or "") != "superseded":
+        return ""
+    return str(getattr(m, "superseded_by", "") or "")
+
+
 def superseded_label(m: Any, *, label: Callable[[str], str] = str) -> str:
     """The inline note a superseded memory line carries so a reader states
     the value as history, never as current: `[superseded <date>; replaced by
@@ -88,7 +97,7 @@ def superseded_label(m: Any, *, label: Callable[[str], str] = str) -> str:
     if str(getattr(m, "status", "") or "") != "superseded":
         return ""
     at = "" if getattr(m, "matched_on", None) else str(getattr(m, "superseded_at", "") or "")[:10]
-    by = str(getattr(m, "superseded_by", "") or "")
+    by = named_successor(m)
     parts = ["superseded" + (f" {at}" if at else "")]
     if by:
         parts.append(f"replaced by {label(by)}")

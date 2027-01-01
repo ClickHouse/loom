@@ -24,7 +24,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth import authz
-from server.auth.context import current_auth, current_caller
+from server.auth.context import caller_in, current_auth
 from server.auth.grant_claims import accounts_change, source_change, to_its_end_within_claims
 from server.auth.single_user import acting_subject
 from server.core import governance_journal, naming, pg, pg_registry
@@ -1219,7 +1219,7 @@ async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
         if not ok:
             if ok is None:
                 note_answered_unverified()
-            subject, _ = current_caller()
+            subject = caller_in(org)
             raise AuthInsufficientError(
                 f"principal {quoted_name(subject)} does not administer read namespace"
                 f" {quoted_name(ns)}"
@@ -2140,16 +2140,19 @@ async def _authority(org: str, name: str, need: Need) -> tuple[str, DbSource]:
     key = _key(org, name)
     if sources.source_origin(key) == "config":
         raise ValidationError(
-            f"{name!r} comes from the deployment's configuration; change it there and swap",
+            f"{quoted_name(name)} comes from the deployment's configuration; change it there "
+            "and swap",
             code="SOURCE_FROM_CONFIG",
         )
     src = _registered(org, name)
     auth = current_auth()
     if auth is None:
         return key, src  # auth off: dev mode
-    subject, _ = current_caller()
+    subject = subject_in(auth, org)
     # Names no namespace: the caller may not see them all.
-    refusal = f"principal {subject!r} does not administer tracker source {name!r}"
+    refusal = (
+        f"principal {quoted_name(subject)} does not administer tracker source {quoted_name(name)}"
+    )
     if not src.namespaces:
         # A row whose namespaces did not parse names none, and nobody
         # administers none (`all([])` would admit it).
@@ -2278,7 +2281,7 @@ async def _require_admin(auth: AuthInfo, org: str, namespace: str) -> None:
     reset()  # this decision's own reads, not an earlier one's in the request
     if not await _admits(auth, org, namespace, flagged=True):
         refused_unverified()
-        subject, _ = current_caller()
+        subject = subject_in(auth, org)
         raise AuthInsufficientError(
             f"principal {quoted_name(subject)} does not administer tracker namespace "
             f"{quoted_name(namespace)}"

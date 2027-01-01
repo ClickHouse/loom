@@ -24,6 +24,7 @@ from bench.models_used import (
 )
 from server.llm.job_models import JOBS
 from server.settings import catalog
+from tests._inner_run import run_inner
 
 M = "claude-sonnet-5-5"
 REPO = Path(__file__).resolve().parents[2]
@@ -46,14 +47,8 @@ def _cli(*args: str, env_file: Path) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
     env["PYTHONPATH"] = str(REPO)
     env["LOOM_ENV_FILE"] = str(env_file)
-    return subprocess.run(
-        [sys.executable, "-m", "bench.models_used", *args],
-        cwd=env_file.parent,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=60,
-        check=False,
+    return run_inner(
+        [sys.executable, "-m", "bench.models_used", *args], cwd=env_file.parent, env=env
     )
 
 

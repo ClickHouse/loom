@@ -940,7 +940,7 @@ def _skip_cause(monkeypatch: pytest.MonkeyPatch) -> None:
     """The real skip cause, over a namespace whose memories name no repository."""
     from server.memory.store import event_refs
 
-    async def code_namespaces_of(org: str, ns: str, *, limit: int) -> list[str]:
+    async def code_namespaces_of(org: str, ns: str, *, scope: Any, limit: int) -> list[str]:
         return []
 
     monkeypatch.setattr(event_ref_reads, "event_stale_skip_cause", _SKIP_CAUSE)

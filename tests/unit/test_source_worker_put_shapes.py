@@ -42,6 +42,7 @@ from tests.unit import test_worker_unfurl_writes as unfurls
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
+from tests.unit.test_source_worker_ops import suite as suite  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 from tests.unit.test_source_worker_put_batch import lane as lane  # the fixture
 from tests.unit.test_worker_unfurl_writes import pages as pages  # the fixture
@@ -446,6 +447,53 @@ def test_a_thread_after_the_entry_that_ended_the_batch_is_not_attempted(
         ("not_attempted", ""),
     ]
     assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-1")]
+    assert maps == {}
+
+
+@pytest.mark.suite_gate
+@pytest.mark.parametrize(
+    ("refusal", "code"), [("address", "SOURCE_ADDRESS_TAKEN"), ("suite", "CHECKS_REQUIRED")]
+)
+def test_a_thread_its_own_write_refuses_is_answered_past_in_a_turn_that_lists_the_word(
+    world: ops._World,
+    lane: ops._Library,
+    maps: dict[str, TurnMap],
+    suite: Any,
+    refusal: str,
+    code: str,
+) -> None:
+    """Fails when a batch of a turn whose claim listed `batch_past_refusals` ends at a
+    thread its own write refuses for its own document (another writer holds its address,
+    or a required suite holds it), answers that thread otherwise than its put is refused,
+    writes it, or leaves the entry after it unwritten."""
+    src = world.assign()
+    _open(world)
+    entries = [batches._entry("page-1"), _thread(document_id="page-2"), batches._entry("page-3")]
+    suite.passed = {ops._sha(entries[0]), ops._sha(entries[2])}
+    if refusal == "address":
+        taken = assigned_uri(src.source_id, "page-2")
+        lane.docs[taken] = dict(
+            documents_repo.build_document_row(
+                prior=None,
+                org=ops.ORG,
+                namespace=ops.HOME,
+                source_uri=taken,
+                content="A member's own.",
+                actor="human:wes",
+                version=1,
+            )
+        )
+    claim = ops._claim(features=[turns.PAST_REFUSALS_FEATURE]).claim
+    answer = batches._batch(claim, *entries)
+    assert [(r.status, r.error_code) for r in answer.results] == [
+        ("stored", ""),
+        ("failed", code),
+        ("stored", ""),
+    ]
+    assert lane.copies(src.source_id) == [
+        assigned_uri(src.source_id, "page-1"),
+        assigned_uri(src.source_id, "page-3"),
+    ]
     assert maps == {}
 
 

@@ -419,7 +419,7 @@ async def _handle_prepared_ask(
         _record_contradiction(input, res)
         _schedule_deferred_consistency(input, res)
 
-    _grounding = _grounding_for(res, retrieval_query, input)
+    _grounding = _grounding_for(res.memory_keys, res.results, retrieval_query, input)
     out = MemoryAskOutput(
         answer=res.answer,
         source_class=_served_class(res),
@@ -498,15 +498,17 @@ def _upstream_changed_keys(res: MemoryAskResult) -> list[str]:
     return [k for k in res.memory_keys if k in flagged]
 
 
-def _grounding_for(res: MemoryAskResult, retrieval_query: str, input: MemoryAskInput) -> Any:
-    """Score the citations (sessions, window consistency)."""
+def _grounding_for(
+    keys: list[str], hits: list[Any], retrieval_query: str, input: MemoryAskInput
+) -> Any:
+    """Score the citations `keys` over `hits` (sessions, window consistency)."""
     from server.memory.domain.answer_grounding import Grounding, grounding_of
     from server.memory.domain.question_window import resolve_time_window
 
     try:
         return grounding_of(
-            list(res.memory_keys or []),
-            list(res.results or []),
+            list(keys),
+            list(hits),
             window=resolve_time_window(retrieval_query, input.observation_date),
         )
     except Exception as e:  # noqa: BLE001 - telemetry, never blocks the answer
@@ -886,6 +888,11 @@ async def ask_shape_sha256(
     # ask read rows beside its searches outside the bounds of the read may have written
     # one from a row this ask does not read, and a stored answer names no row it read.
     shape["side_reads_in_bounds"] = True
+    # Always set, so no precedent keyed by a shape without it matches: a build that
+    # reads the rows of a window alone against the scopes of the key may have stored one
+    # for an ask that ranked, outside its window, a row those scopes leave out, and a
+    # precedent lists such a row by namespace and key, with no label.
+    shape["ranked_rows_in_scope"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
-from server.core import audit_label, label_scope, usage_counters, write_deadline
+from server.core import audit_label, label_scope, request_work, usage_counters, write_deadline
 from server.core.ch import own_write_reads
 from server.core.datetimes import end_of_second, naive_utc_now
 from server.core.errors import RequestDeadlineError, SelfLinkError, ValidationError
@@ -22,6 +22,7 @@ from server.embedding.documents import document_vectors
 from server.embedding.outage import refused_text
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.llm.embedding_route import Stored
 from server.memory.api.models_admin import (
     MemoryAgentsListInput,
     MemoryAgentsListOutput,
@@ -443,7 +444,7 @@ def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
 
 
 async def _page_vectors(
-    embedder: Any, texts: list[tuple[str, str, str]]
+    embedder: Any, texts: list[tuple[str, str, str]], stored: Stored
 ) -> list[tuple[list[float], list[float]] | None]:
     """Each row's (vector, key-axis vector) of a reindex page, from its `_reindex_texts`:
     one batch of the value texts, then the key texts that exist (memory.set embeds both),
@@ -471,7 +472,10 @@ async def _page_vectors(
         keyed = [i for i, (_e, _t, key) in enumerate(part) if key]
         try:
             got = await document_vectors(
-                embedder, [t for _e, t, _k in part] + [part[i][2] for i in keyed], path="memory"
+                embedder,
+                [t for _e, t, _k in part] + [part[i][2] for i in keyed],
+                path="memory",
+                stored=stored,
             )
         except Exception as e:  # only a refused text is split out; anything else fails the call
             if not (why := refused_text(e)):
@@ -480,7 +484,7 @@ async def _page_vectors(
             if not probed and not isinstance(e, EmbedderInputTooLarge):
                 probed = True
                 word = "".join(secrets.choice(string.ascii_lowercase) for _ in range(8))
-                await document_vectors(embedder, [word], path="memory")
+                await document_vectors(embedder, [word], path="memory", stored=stored)
             if len(part) == 1:
                 out.append(None)
                 return
@@ -516,7 +520,14 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     """Re-embed a namespace's memories with no vector of the current model (all of them with
     `force`), then the memories and shared copies whose search text holds JSON escapes, a page
     a call. Such an escape is a non-ASCII character as `\\uXXXX`. A memory without a vector of
-    the model holds another model's, or a stub waiting or marked failed."""
+    the model holds another model's, or a stub waiting or marked failed.
+
+    It walks the namespace's own rows the caller is served, so its counts take no other
+    row; a page's end and `next_cursor` can still follow a vector row of a hidden key that
+    does not carry the key's removal, such as an older version until its merge
+    (`sweeps.find_memories_to_reindex`). Its reads prune by the namespace's name and apply
+    the caller's removal entries to the rows they read: the store figures are held back
+    first, by the scope and the org (`request_work.withhold_store_parts_under`)."""
     import server.memory.store as memory_repo
     from server.core.ch import get_client
     from server.embedding import get_embedder
@@ -524,6 +535,8 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     embedder = get_embedder()
     ch = get_client()
     target_model = embedder.model_name
+    label = label_scope.without_requested(await label_scope.scope(input.org, [input.namespace]))
+    await request_work.withhold_store_parts_under(input.org, label)
     # A walk reads under one `force`: a cursor read back under the other would skip rows.
     scope = ("memory.reindex", input.org, input.namespace, "force" if input.force else "fill")
     rows, position = await memory_repo.find_memories_to_reindex(
@@ -532,6 +545,7 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
         embedding_model=target_model,
         force=input.force,
         limit=input.limit,
+        label=label,
         after=_reindex_position(input.cursor, scope) if input.cursor else None,
         ch=ch,
     )
@@ -553,7 +567,9 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
             target_dim=embedder.dim,
         )
 
-    paired = await _page_vectors(embedder, texts)
+    # Every row of the page is stored in the namespace, each under its label's removals.
+    removals = [e for r in rows for e in r.get("reach_removed") or ()]
+    paired = await _page_vectors(embedder, texts, Stored(input.org, input.namespace, removals))
     if not paired:
         raise RequestDeadlineError(
             "memory.reindex neither embedded nor left out a memory before the request's "
@@ -926,18 +942,19 @@ async def _recalled_rows(
     """The namespace's own live rows at `keys`, any identity's, or with `ids` only the rows
     of those memories, with their label columns, that the request's label scope reads
     (`without_shadows`): each id an outcome is recorded for. A row the caller may not read
-    takes no credit, nor does a labelled row, stored in the derived shadow: the outcome is
-    recorded under the namespace named, where the usage fold finds no memory of the
-    shadow's. `ids` that name no memory, no statement."""
+    takes no credit, nor does a labelled row, stored in the derived shadow. The read prunes
+    by the name alone and judges the rows after the merge, so the rows and bytes it reads
+    grow with a row at a key the caller is not served: the request holds its store figures
+    back under that scope (`request_work.withhold_store_parts_under`), decided before the
+    read."""
     params: dict[str, Any] = {"org": input.org, "keys": keys}
     of_ids = ""
     if ids is not None:
         params["ids"] = sorted({str(u) for i in ids if (u := as_uuid(i)) is not None})
-        if not params["ids"]:
-            return []
         # The stored id, named by its table: a bare `memory_id` reads the alias selected.
         of_ids = " AND memory.memory_id IN {ids:Array(UUID)}"
     own = label_scope.without_shadows(await label_scope.scope(input.org, [input.namespace]))
+    await request_work.withhold_store_parts_under(input.org, own)
     names = label_scope.namespaces_sql(own, params, table="loom.memory")
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
