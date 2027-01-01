@@ -5039,3 +5039,94 @@ async def test_a_split_backup_s_search_rows_of_the_other_name_s_deleted_version_
         statuses.append(line.split(": ", 1)[1])
     rows = f"only {restore_carry._OTHER_ROWS}; skipped: deleted in the copy"
     assert statuses == [f"would issue, {rows}", f"issued, {rows}", "skipped: deleted in the copy"]
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["whole backup", "split backup"])
+async def test_a_version_a_delete_served_nobody_is_named_or_its_search_rows_go(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    split: bool,
+) -> None:
+    """A delete of a version its caller is not served, as `memory.delete_unreadable` makes,
+    records no refusal and its call names no key. A copy from before it serves the key
+    again: each apply names it and exits 3, until the operator deletes it. A backup that
+    copied the search rows before the delete and the memory tables after holds the store's
+    tombstone beside them: the apply retires them, as the delete did."""
+    import server.memory.store as memory_repo
+    from server.cli import restore_carry
+    from server.core import ch as core_ch
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.app import handlers
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"unserved-{uuid.uuid4().hex[:8]}"
+    await o.set("u", key, _DELETED)
+    searched = (
+        "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
+        "AND namespace = {ns:String} AND memory_key = {k:String} AND tombstoned_at IS NULL"
+    )
+    assert _count(ch_client, searched, o.org, ns=o.ns, k=key)
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    before = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+    identity = (o.org, o.ns, "a", "u", "-", key)
+    monkeypatch.setattr(core_ch, "get_client", lambda: store)
+    monkeypatch.setattr(handlers, "get_client", lambda: store)
+    (row,) = (await memory_repo.memory_rows_by_identity_keys([identity], ch=store)).values()
+    assert await handlers.delete_unread_row(row)
+    assert _live_names(ch_client, o.org, key) == []
+    assert not _count(ch_client, searched, o.org, ns=o.ns, k=key)
+    kept = {"memory_embeddings"} if split else set(before)
+    backup = {t: before[t] if t in kept else _rows(ch_client, o.org, t) for t in before}
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    entries = [json.loads(x) for x in record.read_text().splitlines()[1:-1]]
+    ((kind, named),) = ((e["kind"], e["memory_key"]) for e in entries)
+    assert (kind, named) == (restore_carry.UNSERVED, key)
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert _live_names(ch_client, o.org, key) == ([] if split else [o.ns])
+    assert _count(ch_client, searched, o.org, ns=o.ns, k=key)
+
+    async def applied(*, apply: bool = True) -> tuple[int, str]:
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        (line,) = [x for x in out.splitlines() if f"{restore_carry.UNSERVED} {o.org}/" in x]
+        return rc, line.split(": ", 1)[1]
+
+    done = (0, "skipped: deleted in the copy")
+    if split:
+        rows = restore_carry._DELETED_ROWS
+        assert await applied(apply=False) == (0, f"would issue, {rows}")
+        assert _count(ch_client, searched, o.org, ns=o.ns, k=key)
+        assert await applied() == (0, f"issued, {rows}")
+    else:
+        for apply in (False, True):
+            rc, status = await applied(apply=apply)
+            assert rc == 3, status
+            assert status.startswith("not carried: a delete removed this version"), status
+            assert await o.served("u", key)
+        k = {"agent": "a", "user_id": "u", "memory_key": key}
+        assert (await o.call("memory.delete", k))["tombstoned"]
+    assert not _count(ch_client, searched, o.org, ns=o.ns, k=key)
+    assert await applied() == done
