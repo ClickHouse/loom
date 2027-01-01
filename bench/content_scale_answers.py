@@ -20,9 +20,9 @@ written into it in an access group of its own (`SET_GROUP`).
   (`self_hosted_row`).
 - agents: tasks from the sets' test queries, each run by `--agent-command` under the agent
   command contract once with a search tool over the distractor namespace that this process
-  serves (`shard_tool`), and once with today's `knowledge.search` at `--today-url`, paired
-  by task (`bench/content_scale_agents.py`). Each reply's model dollars join the results'
-  spend as they arrive.
+  serves (`shard_tool`), and once with today's `knowledge.search` at `--today-url`, which
+  this process relays, paired by task (`bench/content_scale_agents.py`). Each reply's model
+  dollars join the results' spend as they arrive.
 """
 
 from __future__ import annotations
@@ -39,11 +39,12 @@ import shlex
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import fmean
 from typing import Any, Literal
 
+import httpx
 import numpy as np
 
 from bench import beir_knowledge as beir
@@ -114,19 +115,23 @@ Kind = Literal["document", "query"]
 
 @dataclass(frozen=True)
 class BeirSet:
-    """A set as today's path searched it: its namespace, its documents, its test queries
-    with their whitespace collapsed, as a search embeds them, their judgements and each
-    query's nDCG@10 on today's path, with the instrument today's report recorded, and
-    each document's title by its source_uri, which today's search serves with its hits."""
+    """A set as today's path searched it: its namespace, its test queries with their
+    whitespace collapsed, as a search embeds them, their judgements and each query's nDCG@10
+    on today's path, with the instrument today's report recorded, and each of its documents'
+    title by its source_uri, which today's search serves with its hits."""
 
     name: str
     namespace: str
-    documents: frozenset[str]
     queries: dict[str, str]
     qrels: dict[str, dict[str, int]]
     today: dict[str, float]
     instrument: dict[str, Any]
-    titles: dict[str, str] = field(default_factory=dict)
+    titles: dict[str, str]
+
+    @property
+    def documents(self) -> frozenset[str]:
+        """Its documents' source_uri."""
+        return frozenset(self.titles)
 
 
 def read_set(name: str, report: Path, data_dir: Path) -> BeirSet:
@@ -147,7 +152,6 @@ def read_set(name: str, report: Path, data_dir: Path) -> BeirSet:
     return BeirSet(
         name=name,
         namespace=f"{beir.PREFIX}{name}",
-        documents=frozenset(d["source_uri"] for d in docs),
         queries={q: query_text(t) for q, t in queries.items()},
         qrels=qrels,
         today={r["id"]: float(r["metrics"]["ndcg@10"]) for r in found["queries"]},
@@ -563,12 +567,12 @@ def h1_services(args: argparse.Namespace) -> suites.Kept:
     return services
 
 
-def earlier_spend(out: Path) -> list[dict[str, Any]]:
-    """The spend entries a run before this one saved in `out`: a run writes the file whole,
-    so a rerun keeps them, and the model dollars they hold stay counted."""
-    if not out.exists():
-        return []
-    return list(json.loads(out.read_text()).get("spend") or [])
+def start_results(out: Path) -> dict[str, Any]:
+    """The results a run of rung H1's answers starts from: no answers yet, and the spend
+    entries a run before this one saved in `out`. A run writes the file whole, so a rerun
+    keeps them, and the model dollars they hold stay counted."""
+    earlier = json.loads(out.read_text()).get("spend") if out.exists() else None
+    return {"answers": {}, "spend": list(earlier or [])}
 
 
 def set_documents(name: str, docs: Sequence[corpus.Document]) -> list[corpus.Document]:
@@ -833,7 +837,7 @@ async def run_h1(args: argparse.Namespace, services: suites.Kept) -> dict[str, A
     today = agents.Served(args.today_url.rstrip("/"), os.environ[agents.TOKEN])
     asked = {s.namespace: next(iter(s.queries.values())) for s in sets}
     await agents.today_probe(today, args.org, asked)
-    spend = earlier_spend(args.out)
+    results = start_results(args.out)
     store = Vectors(args.vectors)
     save = saver(args.out)
     await pg.open_pool()
@@ -852,8 +856,7 @@ async def run_h1(args: argparse.Namespace, services: suites.Kept) -> dict[str, A
         placed = await h1_sets(sets, entry, cell, store, embedder, args)
         await load.term_statistics(shard)
         await readers_of(placed, entry, np.random.default_rng(args.seed))
-        section = h1_section(args, entry, sets)
-        results = {"answers": section, "spend": spend}
+        section = results["answers"] = h1_section(args, entry, sets)
         with hosted.uncut() if args.uncut else contextlib.nullcontext():
             for name, p in placed.items():
                 section[ANSWER_DISTRACTOR][name] = await distractor_row(name, p, entry)
@@ -947,9 +950,11 @@ async def h1_agents(
     results: dict[str, Any],
     save: Callable[[dict[str, Any]], None],
 ) -> None:
-    """The agents' tasks, the shard path's tool served on this process and `today`'s
-    knowledge.search, their model dollars an entry of the results' spend saved as each
-    reply arrives. No row is written when no agent searched the shard path's tool."""
+    """The agents' tasks, with the shard path's tool served on this process and `today`'s
+    knowledge.search relayed by it, their model dollars an entry of the results' spend saved
+    as each reply arrives. No row is written when no agent searched the shard path's tool,
+    or when today's server left a call unanswered (`agents.relay_app`), as a task whose run
+    found today's path down would count as a failure of today's."""
     dollars: dict[str, Any] = {
         "what": f"rung H1's answers, run {args.run}: the agents' model calls",
         "hours": 0.0,
@@ -964,19 +969,29 @@ async def h1_agents(
     token = secrets.token_urlsafe(24)
     tool = agents.tool_app(shard_tool(entry, placed), token)
     tasks = agent_tasks([p.s for p in placed.values()], args.seed)
+    todays = httpx.AsyncClient(base_url=today.base_url, timeout=args.agent_seconds)
+    relay = agents.relay_app(todays)
     # The setting at its least, so each search fuses what knowledge.search fuses for its
     # page (`content_search.fusion_depth`), whatever top_k the agent sends.
     with hosted.overridden("knowledge_content_fusion_depth", 1):
-        async with agents.serving(tool) as url:
-            served = {"shard": agents.Served(url, token), "today": today}
+        async with todays, agents.serving(tool) as url, agents.serving(relay) as relayed:
+            served = {
+                "shard": agents.Served(url, token),
+                "today": agents.Served(relayed, today.token),
+            }
             try:
-                row = await agents.agents(tasks, args.agent_tasks, served, args, spent)
+                row = await agents.paired_runs(tasks, args.agent_tasks, served, args, spent)
             except agents.Unpriced as e:
                 raise SystemExit(str(e)) from e
             finally:
                 save(results)
     if not tool.state.searches:
         raise SystemExit("no agent searched the shard path's tool: the tasks measured nothing")
+    if relay.state.failed:
+        raise SystemExit(
+            f"today's knowledge.search at {today.base_url} left {relay.state.failed} of the "
+            f"agents' {relay.state.calls} calls unanswered: today's path was not measured"
+        )
     results["answers"][ANSWER_AGENTS] = row
     save(results)
     print(f"agents: {row['detail']}", flush=True)

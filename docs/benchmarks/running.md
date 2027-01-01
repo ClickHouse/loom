@@ -2773,19 +2773,21 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     run by `--agent-command` under the [agent command contract](#run-an-agent-as-a-command)
     once on each path, with `knowledge.search` as its one tool at a page of 10: on the shard
     path a tool this process serves over the distractor namespace as the set's reader, which
-    serves each set document's title and the `top_k` the agent sends as today's does, and
-    today's on `--today-url` with the token in `LOOM_ANSWERS_AGENT_TOKEN`. Today's is
-    searched once in each set's namespace before anything is written, and an error or an
-    empty page refuses the run. The two runs of a task get the same request but for the
-    tool's address. A task succeeds when a document the reply relies on is among the
-    query's relevant ones; a run past its budget fails, and a task whose run broke on either
-    path is left out and replaced by the next test query, while the broken tasks stay within
-    a tenth of those asked. No row is written when no agent searched the shard path's tool.
-    The verdict passes when the paired bootstrap's lower bound of the shard path's success
-    minus today's stays above -3 points over 300 tasks or more. Each reply's model dollars,
-    priced from its usage, are saved in the results' spend as they arrive, beside the spend
-    an earlier run saved in `--out`; a reply whose usage has no price, or whose usage by
-    model holds fewer tokens than its totals, stops the run.
+    reads the call's body as the op does and serves each set document's title, and today's
+    on `--today-url` with the token in `LOOM_ANSWERS_AGENT_TOKEN`, whose calls this process
+    relays. Today's is searched once in each set's namespace before anything is written, and
+    an error or an empty page refuses the run. The two runs of a task get the same request
+    but for the tool's address. A task succeeds when a document the reply relies on is among
+    the query's relevant ones; a run past its budget fails, and a task whose run broke on
+    either path is left out and replaced by the next test query, while the broken tasks stay
+    within a tenth of those asked. No row is written when no agent searched the shard path's
+    tool, or when today's server left a relayed call with no reply, a server error or a 429:
+    an agent whose search failed still replies, and its task would count as a failure of
+    today's path. The verdict passes when the paired bootstrap's lower bound of the shard
+    path's success minus today's stays above -3 points over 300 tasks or more. Each reply's
+    model dollars, priced from its usage, are saved in the results' spend as they arrive,
+    beside the spend an earlier run saved in `--out`; a reply whose usage has no price, or
+    whose usage by model holds fewer tokens than its totals, stops the run.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings

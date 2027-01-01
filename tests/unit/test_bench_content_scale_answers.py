@@ -8,12 +8,14 @@ import dataclasses
 import json
 import math
 import shlex
+import socket
 import sys
 from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import numpy as np
 import pytest
 
@@ -95,11 +97,11 @@ def _set() -> answers.BeirSet:
     return answers.BeirSet(
         name="toy",
         namespace="beir-toy",
-        documents=frozenset({"beir:d0", "beir:d1"}),
         queries={"q1": "first query", "d1": "second query"},
         qrels={"q1": {"d1": 2, "d0": 0}, "d1": {"d0": 1}},
         today={"q1": 0.0, "d1": 1.0},
         instrument={"corpus": "beir:tag", "chunks": 2},
+        titles={"beir:d0": "", "beir:d1": ""},
     )
 
 
@@ -400,11 +402,11 @@ def _toy(documents: int) -> answers.BeirSet:
     return answers.BeirSet(
         name="toy",
         namespace="beir-toy",
-        documents=frozenset(w["source_uri"] for w in windows),
         queries={"q1": "first query"},
         qrels={"q1": {"d01": 1}},
         today={"q1": 0.5},
         instrument={"corpus": "beir:tag", "chunks": len(windows)},
+        titles={w["source_uri"]: w["context"] for w in windows},
     )
 
 
@@ -714,14 +716,15 @@ async def test_an_h1_run_whose_todays_search_finds_nothing_refuses_before_it_wri
     ]
 
 
-def test_a_rerun_keeps_the_spend_an_earlier_run_saved(tmp_path) -> None:
+def test_a_rerun_starts_from_the_spend_an_earlier_run_saved(tmp_path) -> None:
     out = tmp_path / "h1-answers.json"
-    assert answers.earlier_spend(out) == []
-    out.write_text(json.dumps({"answers": {}}))
-    assert answers.earlier_spend(out) == []
+    assert answers.start_results(out) == {"answers": {}, "spend": []}
+    out.write_text(json.dumps({"answers": {"agents": {}}}))
+    assert answers.start_results(out) == {"answers": {}, "spend": []}
     spent = [{"what": "rung H1's answers, run r0: the agents' model calls", "dollars": 3.5}]
-    out.write_text(json.dumps({"answers": {}, "spend": spent}))
-    assert answers.earlier_spend(out) == spent
+    out.write_text(json.dumps({"answers": {"agents": {}}, "spend": spent}))
+    # The earlier run's answers are measured again; its dollars stay counted.
+    assert answers.start_results(out) == {"answers": {}, "spend": spent}
 
 
 def _principal(n: int) -> bytes:
@@ -1042,7 +1045,7 @@ async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_t
         spent(0.25)
         return {"verdict": "pass", "detail": "no task searched"}
 
-    monkeypatch.setattr(agents, "agents", ran)
+    monkeypatch.setattr(agents, "paired_runs", ran)
     reader = answers.Reader(frozenset({b"r" * 16}), 1, 0.3)
     placed = {"arguana": answers.H1Set(_set(), [], [], {}, reader=reader)}
     results: dict[str, Any] = {"answers": {}, "spend": []}
@@ -1054,6 +1057,45 @@ async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_t
             _agent_args(), _placed_entry(3, "ns6", 60), placed, today, results, saved.append
         )
 
+    assert gates.ANSWER_AGENTS not in results["answers"]
+    assert [s["dollars"] for s in saved[-1]["spend"]] == [0.25]
+
+
+async def test_no_agents_row_is_written_when_todays_server_left_a_call_unanswered(
+    monkeypatch,
+) -> None:
+    replies: list[int] = []
+
+    async def search(org, namespaces, query, principals, *, limit, lexical_weight) -> Any:
+        return SimpleNamespace(hits=[])
+
+    async def ran(tasks, want, served, args, spent) -> dict[str, Any]:
+        # A task's two runs, each searching once, while today's server is down.
+        body = {"org": "bench", "namespace": "beir-arguana", "query": "a query"}
+        for path in agents.PATHS:
+            at = served[path]
+            async with httpx.AsyncClient(base_url=at.base_url) as client:
+                bearer = {"Authorization": f"Bearer {at.token}"}
+                got = await client.post("/v1/knowledge.search", json=body, headers=bearer)
+            replies.append(got.status_code)
+        spent(0.25)
+        return {"verdict": "pass", "detail": "today's path failed every task"}
+
+    monkeypatch.setattr(content_search, "search", search)
+    monkeypatch.setattr(agents, "paired_runs", ran)
+    reader = answers.Reader(frozenset({b"r" * 16}), 1, 0.3)
+    placed = {"arguana": answers.H1Set(_set(), [], [], {}, reader=reader)}
+    results: dict[str, Any] = {"answers": {}, "spend": []}
+    saved: list[dict[str, Any]] = []
+    with socket.create_server(("127.0.0.1", 0)) as gone:
+        today = agents.Served(f"http://127.0.0.1:{gone.getsockname()[1]}", "today-token")
+
+    with pytest.raises(SystemExit, match="left 1 of the agents' 1 calls unanswered"):
+        await answers.h1_agents(
+            _agent_args(), _placed_entry(3, "ns6", 60), placed, today, results, saved.append
+        )
+
+    assert replies == [200, 502]
     assert gates.ANSWER_AGENTS not in results["answers"]
     assert [s["dollars"] for s in saved[-1]["spend"]] == [0.25]
 

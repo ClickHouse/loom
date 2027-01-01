@@ -1,9 +1,10 @@
 """The agents' tasks in rung H1's answers (`bench/content_scale_answers.py --rung H1`): each
 task run by an agent command under the agent command contract (`bench/agent_command.py`)
-once with its one search tool on each path, and the verdict of the pairs (`agents`). The
-shard path's tool is served by this process (`tool_app`, `serving`); today's
-`knowledge.search` is asked once before anything is written (`today_probe`). Each reply's
-model dollars are priced from its usage (`reply_usd`).
+once with its one search tool on each path, and the verdict of the pairs (`paired_runs`).
+The shard path's tool is served by this process (`tool_app`, `serving`). Today's
+`knowledge.search` is asked once before anything is written (`today_probe`), and this
+process relays the agents' calls to it, counting the ones it left unanswered (`relay_app`).
+Each reply's model dollars are priced from its usage (`reply_usd`).
 """
 
 from __future__ import annotations
@@ -20,9 +21,10 @@ from typing import Any
 
 import httpx
 import uvicorn
+from pydantic import ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from bench import agent_command
@@ -30,6 +32,7 @@ from bench import beir_knowledge as beir
 from bench import content_scale_load as load
 from bench.bootstrap import paired_bootstrap
 from bench.content_scale_gates import ANSWER_MARGIN, ANSWER_QUERIES
+from server.core.numbers import FROM_THE_WIRE
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.observability import cost_accumulator
 from server.settings import settings
@@ -175,7 +178,7 @@ async def agent_run(
     )
 
 
-async def agents(
+async def paired_runs(
     tasks: Sequence[Task],
     want: int,
     served: Mapping[str, Served],
@@ -224,38 +227,66 @@ async def agents(
 
 def tool_app(search: Search, token: str) -> Starlette:
     """An agent's search tool: `POST /v1/knowledge.search` with `token` as its bearer,
-    answered by `search` in knowledge.search's shape, with `top_k` as knowledge.search takes
-    it (1 to `search_top_k_max`, the op's default when left out). The app's
-    `state.searches` counts the searches it answered."""
-    default_top_k = KnowledgeSearchInput.model_fields["top_k"].default
+    answered by `search` in knowledge.search's shape. The body is read as the op reads a
+    call's (`KnowledgeSearchInput` from the wire), so a `top_k` of "10" is 10 on both paths,
+    and `top_k` is refused past `search_top_k_max`. The app's `state.searches` counts the
+    searches it answered."""
 
-    def refused(status: int, code: str, message: str) -> JSONResponse:
-        return JSONResponse({"detail": {"code": code, "message": message}}, status_code=status)
+    def refused(status: int, code: str, message: str, **more: Any) -> JSONResponse:
+        detail = {"code": code, "message": message, **more}
+        return JSONResponse({"detail": detail}, status_code=status)
 
     async def knowledge_search(request: Request) -> JSONResponse:
         if request.headers.get("authorization") != f"Bearer {token}":
             return refused(401, "unauthenticated", "not this run's agent token")
         try:
-            body = await request.json()
+            asked = KnowledgeSearchInput.model_validate(await request.json(), context=FROM_THE_WIRE)
+        except ValidationError as e:
+            errors = e.errors(include_url=False, include_input=False, include_context=False)
+            return refused(422, "VALIDATION_FAILED", "Input validation failed", errors=errors)
         except ValueError:
-            body = None
-        if not isinstance(body, dict):
             return refused(422, "invalid_request", "knowledge.search takes a JSON object")
-        query, namespace = body.get("query"), body.get("namespace")
-        if not isinstance(query, str) or not query.strip() or not isinstance(namespace, str):
-            return refused(422, "invalid_request", "knowledge.search takes a query and a namespace")
-        top_k, most = body.get("top_k", default_top_k), settings.search_top_k_max
-        if type(top_k) is not int or not 1 <= top_k <= most:
-            return refused(422, "invalid_request", f"top_k is an integer from 1 to {most}")
+        if not asked.query.strip():
+            return refused(422, "invalid_request", "knowledge.search takes a query")
+        if asked.top_k > (most := settings.search_top_k_max):
+            message = f"top_k: {asked.top_k} sent, at most {most} (setting search_top_k_max)."
+            return refused(422, "VALIDATION_FAILED", message)
         try:
-            results = await search(namespace, query, top_k)
+            results = await search(asked.namespace, asked.query, asked.top_k)
         except KeyError:
-            return refused(404, "not_found", f"no namespace {namespace!r}")
+            return refused(404, "not_found", f"no namespace {asked.namespace!r}")
         app.state.searches += 1
         return JSONResponse({"results": results})
 
     app = Starlette(routes=[Route("/v1/knowledge.search", knowledge_search, methods=["POST"])])
     app.state.searches = 0
+    return app
+
+
+def relay_app(today: httpx.AsyncClient) -> Starlette:
+    """Today's `knowledge.search` as an agent's tool: each call sent on as the agent sent it
+    through `today`, a client of today's server, and answered with today's reply. The app's
+    `state.calls` counts the calls, and `state.failed` the ones today's server left
+    unanswered: no reply, a server error or a 429. Any other 4xx is the op refusing the
+    call, as the shard path's tool does."""
+
+    async def knowledge_search(request: Request) -> Response:
+        app.state.calls += 1
+        sent = {k: v for k, v in request.headers.items() if k in ("authorization", "content-type")}
+        try:
+            got = await today.post(
+                "/v1/knowledge.search", content=await request.body(), headers=sent
+            )
+        except httpx.HTTPError as e:
+            app.state.failed += 1
+            detail = {"code": "unavailable", "message": f"today's knowledge.search: {e}"}
+            return JSONResponse({"detail": detail}, status_code=502)
+        if got.status_code >= 500 or got.status_code == 429:
+            app.state.failed += 1
+        return Response(got.content, got.status_code, media_type=got.headers.get("content-type"))
+
+    app = Starlette(routes=[Route("/v1/knowledge.search", knowledge_search, methods=["POST"])])
+    app.state.calls = app.state.failed = 0
     return app
 
 
