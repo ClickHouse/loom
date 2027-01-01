@@ -1491,10 +1491,22 @@ shows served memories and no recall. `served_7d` is that figure: one for each me
 agent's read returned from the namespace on today and the six days before it (UTC),
 context packs included. A read by the dashboard or the assistant, a lookup by key and an
 evaluation read are not counted, and the figure does not follow `activity_seconds`. It
-names no reader and no memory. A namespace that served nothing answers 0; `null` means
-the read failed or passed its two-second limit, which the answer's `degraded` list names
-as `served_7d: unread`, and the other figures still answer. Each namespace row of the
-dashboard's Flow page shows the same number.
+names no reader and no memory. It counts the reads of the rows of the namespace and its
+derived shadow that the caller may read, as `namespace.worklist`'s `served_total` does: a
+read of a row under a removal the caller does not hold, or of a labelled row it does not
+read, adds nothing. A caller who reads every row of the namespace and none of its shadow,
+as every caller does in an org with no label and no removal, is summed from the served
+rows alone, so the reads of rows since erased or purged count too; any other caller's
+reads are matched to the stored rows, so that call is held to the larger latency budget of
+the `matched_served` shape. A namespace that served nothing answers 0; `null`
+means the read failed or passed its two-second limit, which the answer's `degraded` list
+names as `served_7d: unread`, and the other figures still answer. Each namespace row of
+the dashboard's Flow page (`/v1/me/sharing-summary`) shows the same number: each
+namespace is summed or matched as its own `namespace.summary` call does it, whatever the
+caller's other namespaces hold, in one read for the page, so only the namespaces with a
+label or a removal that reaches the caller pay the matched read. The page lists no
+namespace whose default label the caller does not hold, as `namespace.list_mine` lists
+none, and counts nothing of it.
 
 Every `namespace.audit` and `namespace.validate` finding carries the same evidence fields,
 so the CLI, the dashboard and an MCP client read one shape:

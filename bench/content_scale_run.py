@@ -1,7 +1,9 @@
 """Rung L's run (`bench/content_scale.py run`): the corpus, drawn from the generator the rig
-calibrated and checked, loaded onto a stack of the ladder's own, the exact hybrid truth
-computed from the same stream, then every class and readable share searched warm, cold-data
-and fully cold.
+calibrated, loaded onto a stack of the ladder's own, the exact hybrid truth computed from
+the same stream, then every class and readable share searched warm, cold-data and fully
+cold. The generator is load, not evidence: the run takes it whether the rig's check passed
+or not, and its results' generator section holds the spec with the rig's checks, marked as
+load (`rig_generator`).
 
 The stack keeps the shards' parts on an object store behind a filesystem cache, as
 ClickHouse Cloud does, and the run refuses one that does not and records which object store
@@ -55,6 +57,7 @@ import argparse
 import asyncio
 import contextlib
 import itertools
+import json
 import multiprocessing
 import queue
 import secrets
@@ -66,6 +69,7 @@ from dataclasses import asdict, dataclass, field, replace
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
+from pathlib import Path
 from typing import Any, NamedTuple
 from unittest import mock
 
@@ -478,37 +482,40 @@ def reached_rate(landed: Mapping[int, BatchLanded], batch: int, rate: float) -> 
 async def write_until(
     job: Ingest, tell: Callable[[Told], None], stopped: Callable[[], bool]
 ) -> None:
-    """The writer process's work: its own Postgres pool and ClickHouse clients, the INGEST
-    namespace's writer leases taken and given up (`load.writing`), and `ingest` run until
-    `stopped`, and `timed_writes` beside it. It tells each landed batch, each timed write
-    (`timed_chain`), and the error that stopped it."""
+    """The writer process's work: `writes` on a Postgres pool and ClickHouse clients of its
+    own. It tells the error that stopped it."""
     await pg.open_pool()
     cell = ch.get_client()
     try:
         await cell.connect()
-        async with load.writing():
-            entry = (await content_directory.resolve(load.ORG, [INGEST])).placed[INGEST]
-            with timed_chain(tell):
-                tasks = [
-                    asyncio.create_task(ingest(entry, job, tell)),
-                    asyncio.create_task(timed_writes(entry, job)),
-                ]
-                while not stopped() and not any(t.done() for t in tasks):
-                    await asyncio.wait(
-                        tasks, timeout=STOP_POLL_S, return_when=asyncio.FIRST_COMPLETED
-                    )
-                for t in tasks:
-                    t.cancel()
-                # A cancelled task's CancelledError is no Exception.
-                for ended in await asyncio.gather(*tasks, return_exceptions=True):
-                    if isinstance(ended, Exception):
-                        raise ended
+        await writes(job, tell, stopped)
     except Exception as e:  # noqa: BLE001 — a dead writer is told, and the searches go on
         tell(WriterFailed(f"{type(e).__name__}: {e}"))
     finally:
         await ch.disconnect_content_shard_clients()
         await cell.disconnect()
         await pg.close_pool()
+
+
+async def writes(job: Ingest, tell: Callable[[Told], None], stopped: Callable[[], bool]) -> None:
+    """The INGEST namespace's writer leases taken and given up (`load.writing`), and
+    `ingest` run until `stopped`, and `timed_writes` beside it, telling each landed batch
+    and each timed write (`timed_chain`)."""
+    async with load.writing():
+        entry = (await content_directory.resolve(load.ORG, [INGEST])).placed[INGEST]
+        with timed_chain(tell):
+            tasks = [
+                asyncio.create_task(ingest(entry, job, tell)),
+                asyncio.create_task(timed_writes(entry, job)),
+            ]
+            while not stopped() and not any(t.done() for t in tasks):
+                await asyncio.wait(tasks, timeout=STOP_POLL_S, return_when=asyncio.FIRST_COMPLETED)
+            for t in tasks:
+                t.cancel()
+            # A cancelled task's CancelledError is no Exception.
+            for ended in await asyncio.gather(*tasks, return_exceptions=True):
+                if isinstance(ended, Exception):
+                    raise ended
 
 
 def _writer_main(job: Ingest, events: Queue[Told], stop: Event) -> None:
@@ -592,20 +599,23 @@ def start_writer(job: Ingest) -> Writer:
     return Writer(process, events, stop, job.rate, job.batch)
 
 
-class Unchecked(ValueError):
-    """A rig's generator that is not evidence: its check failed or never ran."""
-
-
-def calibrated(found: Mapping[str, Any]) -> corpus.Spec:
-    """The generator spec of a rig's output (`content_scale.py rig`); Unchecked when a
-    corpus drawn from it is not evidence."""
-    checks = found.get("generator_check") or []
-    if not checks:
-        raise Unchecked("the rig ran without real vectors, so its generator is unchecked")
-    failed = [c["name"] for c in checks if c["verdict"] != "pass"]
-    if failed:
-        raise Unchecked(f"the rig's generator check failed on {', '.join(failed)}")
-    return corpus.Spec(**found["spec"])
+def rig_generator(path: str) -> tuple[corpus.Spec, Results]:
+    """The generator of the rig's output at `path` (`content_scale.py rig`): its spec, and
+    its section of a run's results, the spec with the rig's check and filtered check. A
+    check that failed or never ran does not refuse it: a corpus drawn from it is load, not
+    evidence, and its points join no fit unless its check passed (`content_scale_fit.fit`).
+    ValueError when the file names no spec."""
+    found = json.loads(Path(path).read_text())
+    if not found.get("spec"):
+        raise ValueError(f"{path} names no generator spec: --rig takes the rig's output")
+    spec = corpus.Spec(**found["spec"])
+    section = {
+        "spec": asdict(spec),
+        "generator_check": found.get("generator_check") or [],
+        "filtered_check": found.get("filtered_check") or [],
+        "load": True,
+    }
+    return spec, section
 
 
 def drawn(args: argparse.Namespace) -> dict[str, Any]:
@@ -624,13 +634,15 @@ def drawn(args: argparse.Namespace) -> dict[str, Any]:
 async def rung_l(
     args: argparse.Namespace,
     spec: corpus.Spec,
+    generator: Results,
     save: Callable[[Results], None],
     kept: Sequence[Results] = (),
 ) -> Results:
     """Rung L on the ClickHouse and Postgres this process's settings name, both the ladder's
-    own and migrated: content shards live under the Postgres authority. `save` takes the
-    results after each row; `kept` are the rows of the run this one resumes, whose cells are
-    not searched again."""
+    own and migrated: content shards live under the Postgres authority. Its corpus is drawn
+    from the generator at `spec`, whose section (`rig_generator`) the results hold. `save`
+    takes the results after each row; `kept` are the rows of the run this one resumes, whose
+    cells are not searched again."""
     if not pg.enabled():
         raise SystemExit("rung L needs the Postgres authority: set LOOM_PG_DSN")
     await pg.open_pool()
@@ -640,7 +652,7 @@ async def rung_l(
         writer = args.writer or f"{settings.ch_host}:{settings.ch_port}"
         stack = load.Stack(writer, args.search or writer, args.database, args.target_bytes)
         [shard] = await load.register(stack, resume=args.resume)
-        return await _on_stack(args, spec, shard, cell, save, kept)
+        return await _on_stack(args, spec, generator, shard, cell, save, kept)
     finally:
         await ch.disconnect_content_shard_clients()
         await cell.disconnect()
@@ -681,6 +693,7 @@ async def _loaded(
 async def _on_stack(
     args: argparse.Namespace,
     spec: corpus.Spec,
+    generator: Results,
     shard: int,
     cell: Any,
     save: Callable[[Results], None],
@@ -693,7 +706,7 @@ async def _on_stack(
         )
     results: Results = {
         "rung": "L",
-        "spec": asdict(spec),
+        "generator": dict(generator),
         "drawn": drawn(args),
         "object_stores": list(storage.stores),
         "searches": list(kept),

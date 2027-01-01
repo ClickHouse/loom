@@ -10,8 +10,10 @@ A defect these fail on: a rewrite that refuses a key's records for one stored va
 field refuses, in the erasure form, in a rewrite that is no erasure or in a copy; one that
 drops a value a field row holds or keeps one no field row holds; one that stores a text
 holding a number JSON has no token for; one that takes a refused value its change
-brings; and one that writes a field its record stores `unknown` or `rejected` as a
-`value`, or without the evidence its row holds.
+brings; one that writes a field its record stores `unknown` or `rejected` as a
+`value`, or without the evidence its row holds; and one that keeps an `absent` row
+beside a value in the record's text, which a rewrite whose field rows are not written
+leaves.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -31,6 +34,7 @@ from server.memory.domain import decision_schema
 from server.memory.store import decision_purge as purge_store
 from server.memory.store import pg_records, record_rewrites
 from server.memory.store.record_rewrites import StoredField
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 
 ORG, NS, MIRROR = "acme", "team", "acl-0123456789abcdef0123abcd"
 KEY = "decision:" + "a" * 32
@@ -39,6 +43,8 @@ GOOD = "00000000-0000-0000-0000-0000000000a1"
 OTHER = "00000000-0000-0000-0000-0000000000a2"
 EVIDENCE = "00000000-0000-0000-0000-0000000000e1"
 PKEYS = ["pk-ana"]
+# Another person's key, which no erasure here removes.
+BO = "pk-bo"
 NAN, INF = float("nan"), float("inf")
 FIELDS: list[dict[str, Any]] = [
     {
@@ -485,13 +491,16 @@ async def test_a_copy_completes_over_the_stored_values_a_field_refuses(
     assert (state, text, flag) == ("value", "nan", True) and math.isnan(number)
 
 
-def _stated(state: str) -> tuple[dict[str, Any], dict[str, StoredField]]:
-    """A record a write stored with its `run_id` sent in `state` (`unknown` or `rejected`)
-    beside the value `r-7` and an evidence id, and its field rows: the record's text holds
-    the value, and the field's row the state, the evidence and no value."""
-    whole = {**SAID, "run_id": "r-7"}
-    row = StoredField("", state, EVIDENCE, "string", 0.0, False)
-    return whole, _field_rows(SAID) | {"run_id": row}
+def _stated(
+    state: str, name: str = "run_id", value: Any = "r-7", evidence: str | None = EVIDENCE
+) -> tuple[dict[str, Any], dict[str, StoredField]]:
+    """A record stored with its field `name` in `state` beside `value` and the evidence id
+    `evidence`, and its field rows: the record's text holds the value, and the field's row
+    the state, the evidence and no value."""
+    whole = {**SAID, name: value}
+    (kind,) = [str(f["field_type"]) for f in FIELDS if f["field_name"] == name]
+    row = StoredField("", state, evidence, kind, 0.0, False)
+    return whole, _field_rows(SAID) | {name: row}
 
 
 def _evidence(held: _Stores, rid: str, name: str) -> str | None:
@@ -611,6 +620,204 @@ async def test_a_copy_keeps_the_state_a_field_is_stored_in(
     assert held.rows(OTHER)["run_id"] == (state, "", 0.0, False)
     assert _evidence(held, OTHER, "run_id") == EVIDENCE
     assert held.rows(OTHER)["outcome"] == ("value", "ship", 0.0, False)
+
+
+async def _rewrite(held: _Stores, *, scrub: bool) -> dict[str, Any]:
+    """The key's records rewritten in one form: with `scrub` the erasure form, which
+    removes the person's keys, and without it a rewrite that is no erasure, which sets one
+    field of `OTHER`. Answers the keys of `OTHER`'s record the rewrite changes, each with
+    the value it writes."""
+    if scrub:
+        assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+        return {"owner_ref": _ref([])}
+    changes = {OTHER: _reviewed(held, OTHER)}
+    assert await record_app.restamp_records(ORG, NS, "decision", KEY, changes) == 1
+    return {"decision_maker_basis": "reviewed"}
+
+
+@pytest.mark.parametrize("scrub", [False, True], ids=["no-erasure", "erasure-form"])
+async def test_a_field_stored_absent_beside_a_value_is_written_as_that_value(
+    monkeypatch: pytest.MonkeyPatch, scrub: bool
+) -> None:
+    """A record's text holds a value beside an `absent` field row with no evidence, the
+    row a decision write stores for an empty field: what a rewrite leaves when its record
+    row is written and its field rows are not. The next rewrite, in either form, writes
+    the field as a `value` row that holds the text's value, and the text keeps it. Fails
+    when a rewrite keeps the `absent` row, which leaves the value in no field row."""
+    whole, stored = _stated("absent", evidence=None)
+    held = _install(monkeypatch, whole, stored)
+    changed = await _rewrite(held, scrub=scrub)
+    assert held.record(OTHER) == {**whole, **changed}
+    rows = held.rows(OTHER)
+    assert rows["run_id"] == ("value", "r-7", 0.0, False)
+    assert _evidence(held, OTHER, "run_id") is None
+    assert rows["outcome"] == ("value", "ship", 0.0, False)
+
+
+@pytest.mark.parametrize("state", ["unknown", "rejected"])
+@pytest.mark.parametrize("name", decision_schema.REF_FIELDS)
+@pytest.mark.parametrize(
+    ("keys", "left"),
+    [
+        pytest.param([*PKEYS, BO], [BO], id="a-key-left"),
+        pytest.param(PKEYS, [], id="no-key-left"),
+        pytest.param([BO], [BO], id="no-key-removed"),
+    ],
+)
+async def test_the_erasure_form_writes_a_ref_stored_in_another_state_as_its_scrub_leaves_it(
+    monkeypatch: pytest.MonkeyPatch, state: str, name: str, keys: list[str], left: list[str]
+) -> None:
+    """A record stores an owner or decision maker ref `unknown` or `rejected` with the
+    ref in its text. The erasure form removes the person's key from the ref. A ref that
+    held it is a value the change brings, with a key left or with none: the row is a
+    `value` that holds the ref as the scrub leaves it, with no evidence, which the stored
+    row held for its state. A ref that held none of the person's keys is left as stored:
+    the row keeps its state and its evidence with no value, and the text keeps the ref.
+    Fails when a rewrite keeps the person's key, keeps the stored state or its evidence
+    over a ref its scrub changed, or turns a ref it left into a `value`."""
+    whole, stored = _stated(state, name, _ref(keys))
+    held = _install(monkeypatch, whole, stored)
+    assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+    _holds_no_key(held)
+    assert held.record(OTHER) == {**whole, "owner_ref": _ref([]), name: _ref(left)}
+    if keys != left:
+        assert held.rows(OTHER)[name] == ("value", _ref(left), 0.0, False)
+        assert _evidence(held, OTHER, name) is None
+    else:
+        assert held.rows(OTHER)[name] == (state, "", 0.0, False)
+        assert _evidence(held, OTHER, name) == EVIDENCE
+    assert held.rows(OTHER)["outcome"] == ("value", "ship", 0.0, False)
+
+
+@pytest.mark.parametrize("state", ["unknown", "rejected"])
+async def test_the_erasure_form_empties_a_text_stored_in_another_state_in_that_state(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """A record stores its reasoning `unknown` or `rejected` with a text in the record's
+    text, and a scrub empties the record's texts. The reasoning is written again in its
+    state with its evidence and no value, and empty in the text; a text stored as a
+    `value` is written `absent` with no evidence, and the scrub's mark as a `value`.
+    Fails when the scrub keeps the text, or writes the field in another state or without
+    its evidence id."""
+    whole, stored = _stated(state, "reasoning", "it holds the load")
+    held = _install(monkeypatch, whole, stored)
+    assert await sd.restamp_kept(ORG, DECISION, [OTHER], person_keys=PKEYS) == 0
+    _holds_no_key(held)
+    emptied = {"scenario": "", "reasoning": "", "outcome": ""}
+    assert held.record(OTHER) == {**SAID, **emptied, "owner_ref": _ref([]), "scrubbed": True}
+    rows = held.rows(OTHER)
+    assert rows["reasoning"] == (state, "", 0.0, False)
+    assert _evidence(held, OTHER, "reasoning") == EVIDENCE
+    assert rows["outcome"] == ("absent", "", 0.0, False)
+    assert _evidence(held, OTHER, "outcome") is None
+    assert rows["scrubbed"] == ("value", "true", 1.0, True)
+    assert held.deleted == [([OTHER], None), ([GOOD], PKEYS)]
+
+
+@pytest.mark.parametrize("state", ["unknown", "rejected"])
+@pytest.mark.parametrize("scrub", [False, True], ids=["no-erasure", "erasure-form"])
+@pytest.mark.parametrize(("name", "value"), LEFT)
+async def test_a_refused_value_beside_a_stored_state_is_written_null_in_that_state(
+    monkeypatch: pytest.MonkeyPatch, state: str, scrub: bool, name: str, value: Any
+) -> None:
+    """A record stores a field `unknown` or `rejected` with its evidence, and its text
+    holds a value the field refuses. A rewrite, in either form, writes the value null in
+    the text and the field's row again in its state, with its evidence and no value.
+    Fails when the stored value refuses the rewrite or stays in the text, or when the row
+    is written in another state or without its evidence id."""
+    whole, stored = _stated(state, name, value)
+    held = _install(monkeypatch, whole, stored)
+    changed = await _rewrite(held, scrub=scrub)
+    assert held.record(OTHER) == {**SAID, name: None, **changed}
+    rows = held.rows(OTHER)
+    assert rows[name] == (state, "", 0.0, False)
+    assert _evidence(held, OTHER, name) == EVIDENCE
+    assert rows["outcome"] == ("value", "ship", 0.0, False)
+
+
+# The record tables a rewrite in the erasure form reads and writes.
+_TABLES = (
+    "memory_records",
+    "memory_record_versions",
+    "memory_record_fields",
+    "memory_record_conflicts",
+)
+# A field stored in each state a rewrite keeps, with the value the record's text holds.
+_IN_STATE = {
+    "run_id": ("unknown", "r-7"),
+    "question_id": ("rejected", "q-3"),
+}
+_READ_BACK = """
+SELECT field_name, field_type, toString(value_state) AS state, value_string, value_number,
+       value_bool, toString(evidence_id) AS evidence
+FROM loom.memory_record_fields FINAL
+WHERE record_id = {rid:UUID}"""
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite_writes_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the tables as the schema declares them: a record with one field row stored
+    `unknown` and one `rejected`, each with an evidence id and no value, one `absent` with
+    no evidence, the three values in the record's text, and an owner ref that holds the
+    person's key. The erasure form rewrites the record. The rows read back are those of
+    the record's fields, each compared whole: the first two fields in their states with
+    their evidence and no value, the `absent` one and the owner ref without the key as a
+    `value`, and every other field as the `value` its row held, with no evidence. The text
+    holds every value but the key. Fails when a row stored `unknown` or `rejected` is read
+    back as a `value` or holds no evidence, when the `absent` row is kept beside its
+    value, or when a row is read back with another type, value or evidence id."""
+    ch = KeptCH(tmp_path, *(ddl(t) for t in _TABLES), view("memory_record_versions_mv"))
+    whole = {**SAID, "addressed_to": "human:bo"}
+    whole |= {name: value for name, (_state, value) in _IN_STATE.items()}
+    record = {k: v for k, v in _row(OTHER, _text(whole), "active").items() if v is not None}
+    await ch.insert("loom.memory_records", [record])
+    of = {"org": ORG, "namespace": NS, "schema_name": "decision", "record_id": OTHER}
+    of |= {"field_type": "string", "version": 2}
+    await ch.insert(
+        "loom.memory_record_fields",
+        [of | {"field_name": name, "value_string": str(value)} for name, value in SAID.items()]
+        + [of | {"field_name": "addressed_to", "value_state": "absent"}]
+        + [
+            of | {"field_name": name, "value_state": state, "evidence_id": EVIDENCE}
+            for name, (state, _value) in _IN_STATE.items()
+        ],
+    )
+
+    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
+        return "sid", FIELDS, {str(f["field_name"]): f for f in FIELDS}, ""
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(record_app, "_active_schema", schema)
+    monkeypatch.setattr(record_app, "get_client", lambda: ch)
+    monkeypatch.setattr(record_rewrites, "_default_client", lambda: ch)
+    monkeypatch.setattr(purge_store, "_default_client", lambda: ch)
+    assert await sd.restamp_kept(ORG, DECISION, [], person_keys=PKEYS) == 0
+    read = await ch.query_all(_READ_BACK, {"rid": OTHER})
+    rows = {
+        r["field_name"]: (
+            r["field_type"],
+            r["state"],
+            r["value_string"],
+            r["value_number"],
+            r["value_bool"],
+        )
+        for r in read
+    }
+    # Every field of the record is a text field: a row holds no number and no boolean.
+    written = {name: ("value", str(value)) for name, value in whole.items()}
+    written |= {"owner_ref": ("value", _ref([]))}
+    written |= {name: (state, "") for name, (state, _value) in _IN_STATE.items()}
+    assert rows == {name: ("string", *row, 0.0, False) for name, row in written.items()}
+    assert {r["field_name"]: r["evidence"] for r in read} == {
+        name: EVIDENCE if name in _IN_STATE else None for name in whole
+    }
+    (stored,) = await ch.query_all(
+        "SELECT record_json FROM loom.memory_records FINAL WHERE record_id = {rid:UUID}",
+        {"rid": OTHER},
+    )
+    assert _strict(stored["record_json"]) == {**whole, "owner_ref": _ref([])}
 
 
 def test_a_record_text_holds_a_number_json_has_no_token_for_as_its_text() -> None:
