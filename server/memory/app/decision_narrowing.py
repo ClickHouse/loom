@@ -1547,22 +1547,29 @@ async def _remove_moved(change: _Change, read: _Read, keys: Collection[str], fou
     purge, its copy's removal not confirmed (`decision_moves.remove_moved`), whose purge
     names the decision in the collection again in each link to the key: never at a key of
     another decision's leftovers, whose links' holders would then name this decision.
-    Where another decision's row stands, only the decision's own edges there go. '' once
-    none is left; `busy` while one is, or `refused` for one a write made at its key since
-    keeps."""
-    copy_of = (change.collection, read.memory_key, str(read.head.memory_id))
+    Where another decision's row stands, only the decision's own edges there go. A change
+    request filed on a copy a whole purge takes is carried to the collection with the stamp
+    the move stored (`decision_moves.move_stamp`), read once before any key is cleared, so
+    a removal here that deletes the stamp leaves each whole purge after it the same one;
+    the stamp is deleted once every key is clear. '' once none is left; `busy` while one
+    is, or `refused` for one a write made at its key since keeps."""
+    org, memory_id = change.org, str(read.head.memory_id)
+    copy_of = (change.collection, read.memory_key, memory_id)
+    since: int | None = None
+    if any(at in found.other for at in keys):
+        since = await decision_moves.move_stamp(org, memory_id, from_store=change.collection)
     for at in sorted(keys):
         if at in found.other:
-            there = (await decision_moves.extractor_heads(change.org, change.mirror, [at])).get(at)
+            there = (await decision_moves.extractor_heads(org, change.mirror, [at])).get(at)
             if there is None or str(there.memory_id) in found.mine:
                 left = await decision_moves.purge_left(
-                    change.org, change.mirror, at, found.every[at], copy_of=copy_of
+                    org, change.mirror, at, found.every[at], copy_of=copy_of, since=since
                 )
                 if left:
                     return left
                 continue
         left = await decision_moves.remove_moved(
-            change.org,
+            org,
             read.memory_key,
             from_store=change.collection,
             to_store=change.mirror,
@@ -1570,6 +1577,8 @@ async def _remove_moved(change: _Change, read: _Read, keys: Collection[str], fou
         )
         if left:
             return left
+    if since is not None:
+        await decision_moves.drop_move_stamp(org, memory_id, since, from_store=change.collection)
     return ""
 
 

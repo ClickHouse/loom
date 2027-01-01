@@ -14,16 +14,15 @@ or the removal of a move's copy the check that the store the decision moves to o
 every change request of theirs written since the move's stamp (`AsksLeft`), and then every other
 ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too, and
 only for the keys with nothing left, once each one's lineage links are deleted under the review
-lease of the row it held
-(`decision_lineage_links.erase_purged`, which also sends the set of each decision that links to it
-without that link, or with the link naming the namespace that holds it once its rows here are
-gone), are the lineage edges written `deleted`, each keeping the label it recorded. A key whose
-rows are still readable (a running mutation, a fence that was busy, a delivery that landed during
-the deletes) or whose links were not deleted keeps its edges and is answered unconfirmed, for the
-caller's next call, as is the group while a content send of its namespace may still land. No
-content refusal is recorded: a purged decision is not refused. Under Postgres the keys' content
-keys go with their rows and mark the org owed a retirement: they are unreadable after its next
-one, which no edge waits for.
+lease of the row it held (`decision_lineage_links.erase_purged`, which also sends the set of each
+decision that links to it without that link, or with the link naming the namespace that holds it
+once its rows here are gone), are the lineage edges written `deleted`, each keeping the label it
+recorded. A key whose rows are still readable (a running mutation, a fence that was busy, a
+delivery that landed during the deletes) or whose links were not deleted keeps its edges and is
+answered unconfirmed, for the caller's next call, as is the group while a content send of its
+namespace may still land. No content refusal is recorded: a purged decision is not refused. Under
+Postgres the keys' content keys go with their rows and mark the org owed a retirement: they are
+unreadable after its next one, which no edge waits for.
 
 `purge_derived` runs the same group steps over the rows any writer derived from a decision
 a provider's terms purge (`removals.TERMS_CAUSES`), each group one identity's keys, with

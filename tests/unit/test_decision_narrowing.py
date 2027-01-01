@@ -1469,11 +1469,14 @@ def _theirs_at(
         return ""
 
     async def purge_left(
-        _org: str, namespace: str, key: str, memory_ids: Any, *, copy_of: Any
+        _org: str, namespace: str, key: str, memory_ids: Any, *, copy_of: Any, since: Any
     ) -> str:
-        assert (namespace, copy_of) == (MIRROR, (COLLECTION, KEY, "m-1"))
+        assert (namespace, copy_of, since) == (MIRROR, (COLLECTION, KEY, "m-1"), None)
         asked.append(f"purge {key} {sorted(memory_ids)}")
         return purged
+
+    async def move_stamp(*_a: Any, **_k: Any) -> None:
+        return None
 
     async def move(_org: str, _key: str, **kw: Any) -> Any:
         asked.append(f"move {kw['to_key']}")
@@ -1492,6 +1495,7 @@ def _theirs_at(
     monkeypatch.setattr(dn, "active_record", active_record)
     monkeypatch.setattr(dn.decision_moves, "remove_moved", remove_moved)
     monkeypatch.setattr(dn.decision_moves, "purge_left", purge_left)
+    monkeypatch.setattr(dn.decision_moves, "move_stamp", move_stamp)
     monkeypatch.setattr(dn.decision_moves, "move", move)
     monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)
     return asked
@@ -1583,6 +1587,65 @@ async def test_a_keeper_purges_what_another_decision_left_at_its_key_then_moves(
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
     assert await _move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == purged
     assert asked == [f"purge {at} {ids}"] + ([] if purged else [f"move {at}"])
+
+
+@pytest.mark.parametrize(
+    ("stamp", "last", "beside"),
+    [(70, "", True), (70, "busy", True), (None, "", True), (70, "", False)],
+    ids=["a stamp, every key clear", "a stamp, a key left", "no stamp", "no key beside"],
+)
+async def test_the_copies_a_move_left_are_cleared_with_its_stamp_read_once_and_dropped_last(
+    monkeypatch: pytest.MonkeyPatch, stamp: int | None, last: str, beside: bool
+) -> None:
+    """Moves of the decision whole stopped and left copies at three keys of the mirror, two
+    beside another decision's leftovers, purged whole (`decision_moves.purge_left`), and one
+    of its own between them, removed (`decision_moves.remove_moved`, which deletes the
+    move's stamp once its copy is gone). Fails when a whole purge reads or deletes the
+    stamp itself: one that deletes it, or a removal before it, leaves the next purge none,
+    which then carries no ask filed on its copy and leaves the decision `busy`. The stamp
+    is read once before any key is cleared, passed to each whole purge, and deleted, as
+    read, only once every key is clear; it stays while a key is left, and none is read
+    where no key holds another decision's leftovers."""
+    first, own, second = "decision:a", "decision:b", "decision:c"
+    keys = [first, own, second] if beside else [own]
+    other = {first: {"m-x"}, second: {"m-y"}} if beside else {}
+    found = dn._AtKeys(set(keys), other, {"m-1"}, {k: {"m-1", *other.get(k, ())} for k in keys})
+    steps: list[tuple[Any, ...]] = []
+
+    async def heads(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    async def move_stamp(_org: str, memory_id: str, *, from_store: str) -> int | None:
+        steps.append(("stamp", memory_id, from_store))
+        return stamp
+
+    async def purge_left(
+        _org: str, namespace: str, key: str, ids: Any, *, copy_of: Any, since: Any
+    ) -> str:
+        assert (namespace, copy_of) == (MIRROR, (COLLECTION, KEY, "m-1"))
+        steps.append(("purge", key, since))
+        return last if key == second else ""
+
+    async def remove_moved(_org: str, _key: str, **kw: Any) -> str:
+        steps.append(("remove", kw["to_key"]))
+        return ""
+
+    async def drop_move_stamp(_org: str, memory_id: str, since: int, *, from_store: str) -> None:
+        steps.append(("drop", memory_id, since, from_store))
+
+    monkeypatch.setattr(dn.decision_moves, "extractor_heads", heads)
+    monkeypatch.setattr(dn.decision_moves, "move_stamp", move_stamp)
+    monkeypatch.setattr(dn.decision_moves, "purge_left", purge_left)
+    monkeypatch.setattr(dn.decision_moves, "remove_moved", remove_moved)
+    monkeypatch.setattr(dn.decision_moves, "drop_move_stamp", drop_move_stamp)
+    read = _read(SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a"))
+    assert await dn._remove_moved(CHANGE, read, keys, found) == last
+    if not beside:
+        assert steps == [("remove", own)]
+        return
+    cleared = [("purge", first, stamp), ("remove", own), ("purge", second, stamp)]
+    dropped = [("drop", "m-1", stamp, COLLECTION)] if stamp is not None and not last else []
+    assert steps == [("stamp", "m-1", COLLECTION), *cleared, *dropped]
 
 
 @pytest.mark.parametrize(

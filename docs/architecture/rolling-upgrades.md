@@ -37570,29 +37570,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_org_deletion.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1408. **A purge that removes a decision move's copy with no store taking its links deletes
-      no change request filed on the copy** (no migration, no setting, no wire field). On N
-      a narrowing's purge of a key where such a copy stands beside other decisions'
-      leftovers (`decision_moves.purge_left`), and the removal of a copy whose source
-      another writer deleted since (`_finish_gone`), run their ClickHouse deletes only
-      while the store the decision stays in holds, at a version as new, every change
-      request of the copy's memory ids written since the stamp that move stored, but a
-      `closed` decision. One filed on the copy is copied there first, each labelled ask's
-      label recorded there, and the stamp is deleted once the purge is confirmed, while it
-      is the one the call used; the requests of the other decisions' ids go with the key.
-      With no stamp stored, as for a copy an N-1 move made, N checks every request of those
-      ids and copies none, and leaves the key `busy`, or the copy `purging`, while that
-      store lacks one. N-1 deletes every request of the key's ids with the key or the copy,
-      and reads no stamp. So while N-1 serves, a request filed on such a copy still goes
-      when an N-1 process runs the purge or the removal; N leaves `busy` or `purging` a key
-      or a copy N-1 purges or removes when no stamp is stored and the store the decision
-      stays in lacks a request of the copy's ids; and a stamp N stored whose copy an N-1
-      call purged stays in the control state until a later move of the decision on N stores
-      its own or N deletes the org. The copied requests are rows of
-      `loom.memory_change_requests` as a move's copy writes them, which N-1 reads as its
-      own, and a rollback needs no step. `tests/unit/test_decision_moves.py` and
-      `tests/unit/test_decision_purge.py` check N's side; the mixed-version gate does not
-      check this rule.
+1408. **A narrowing's purge of a key where a decision move's copy stands beside other
+      decisions' leftovers deletes no change request filed on the copy** (no migration, no
+      setting, no wire field). On N that purge (`decision_moves.purge_left`) runs its
+      ClickHouse deletes only while the collection, where the decision stays, holds at a
+      version as new every change request of the copy's memory ids written since the stamp
+      that move stored, but a `closed` decision. One filed on the copy is copied there
+      first, each labelled ask's label recorded there; the requests of the other decisions'
+      ids go with the key. The narrowing reads the stamp once before it clears any key of
+      the decision and deletes it, while it is the one read, once every key is clear. With
+      no stamp stored, as for a copy an N-1 move made, N checks every request of those ids
+      and copies none, and leaves the key `busy` while the collection lacks one. N-1
+      deletes every request of the key's ids with the key and reads no stamp. So while N-1
+      serves, a request filed on such a copy still goes when an N-1 process runs the purge;
+      N leaves `busy` a key N-1 purges when no stamp is stored and the collection lacks a
+      request of the copy's ids; and a stamp N stored whose copy an N-1 call purged stays in
+      the control state until a later move of the decision on N stores its own or N deletes
+      the org. The removal of a copy whose source another writer deleted since
+      (`_finish_gone`) checks and carries no request on either build: no store holds the
+      decision any more, and its requests go with its last copy. The copied requests are
+      rows of `loom.memory_change_requests` as a move's copy writes them, which N-1 reads as
+      its own, and a rollback needs no step. `tests/unit/test_decision_moves.py`,
+      `tests/unit/test_decision_narrowing.py` and `tests/unit/test_decision_purge.py` check
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

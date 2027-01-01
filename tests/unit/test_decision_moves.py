@@ -1787,52 +1787,39 @@ def test_edges_a_removed_copy_left_are_no_landed_copy(world: _World) -> None:
     assert world.log == [("undo", [KEY])]
 
 
-@pytest.mark.parametrize(("stamped", "left"), [(True, "gone"), (False, "purging")])
+@pytest.mark.parametrize("stamped", [True, False], ids=["stamp stored", "no stamp stored"])
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
-def test_an_ask_filed_on_a_copy_whose_source_went_is_carried_to_the_source(
-    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str, stamped: bool, left: str
+def test_a_copy_whose_source_went_is_removed_with_the_asks_filed_on_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str, stamped: bool
 ) -> None:
     """A move wrote the decision's head and edges at another key of the target and stopped
-    before its records, an agent filed an ask on the copy, whose head serves it there, and
-    another writer's purge then took the source's rows and their change requests. Fails
-    when the removal of that copy (`_finish_gone`) deletes the ask, which its purge takes
-    with every request of the copy's memory ids. The ask is carried to the source's key
-    first, its label recorded there, with the stamp the move stored, and the copy is
-    removed with the links to it dropped, the stamp deleted; a request the copy brought,
-    written before the stamp, is not carried back. With no stamp stored (a move of an older
-    build stores none) nothing is carried, and the copy stays `purging`, the ask in place."""
+    before its records, an agent filed an ask on the copy, and the decision purge then
+    took the source's rows and their change requests, so no store holds the decision any
+    more. Fails when the removal of that copy (`_finish_gone`) carries the ask to the
+    source, where it would lie under a memory id with no head, closed by its next reader
+    and its text kept after the purge, or when it checks the requests and leaves a copy
+    with no stamp `purging` for good: nothing there changes again. The copy goes with its
+    requests, the links to it dropped, and the move's stamp is deleted."""
     world.pg = authority == "postgres"
     world.head, world.target_edges, world.there = None, True, _row(namespace=COLLECTION)
     world.asks = {MIRROR: {}, COLLECTION: {"asked before": BEFORE, "asked on the copy": AFTER}}
-    world.labelled = {"asked on the copy": AskLabel(("q#5",), 9)}
     if stamped:
         key = f"decision_move_stamp:{ORG}/{ID}"
         body = {"from": MIRROR, "since": STAMP}
         world.control.keys[key] = control_state.Versioned(key, 1, "g", "", body)
-    carried = _labels_carried(monkeypatch, world, held_in=COLLECTION)
     asked: list[tuple[Any, ...]] = []
     purge = decision_moves.decision_purge.purge_keys
 
     async def recorded(org: str, keys: list[Any], **kw: Any) -> list[Any]:
-        asked.append((kw["moved_to"], kw.get("asks_in"), kw.get("asks_of"), kw.get("asks_since")))
+        asked.append((kw["moved_to"], kw.get("asks_in"), kw.get("asks_since")))
         return await purge(org, keys, **kw)
 
     monkeypatch.setattr(decision_moves.decision_purge, "purge_keys", recorded)
-    assert _move(NEW_KEY) == decision_moves.Moved(KEY, left)
-    if stamped:
-        assert _asks(world) == {MIRROR: {"asked on the copy"}, COLLECTION: set()}
-        assert world.log == [
-            ("asks left", COLLECTION),
-            ("label", MIRROR),
-            ("asks", COLLECTION, MIRROR, KEY, [ID]),
-            ("undo", [NEW_KEY]),
-        ]
-        assert carried == [(MIRROR, 9)]
-        assert (world.target_edges, world.control.keys) == (False, {})
-    else:
-        assert _asks(world) == {MIRROR: set(), COLLECTION: {"asked before", "asked on the copy"}}
-        assert (world.log, world.target_edges) == ([("asks left", COLLECTION)], True)
-    assert asked[0] == (None, MIRROR, {NEW_KEY: {ID}}, STAMP if stamped else 0)
+    assert _move(NEW_KEY) == decision_moves.Moved(KEY, "gone")
+    assert _asks(world) == {MIRROR: set(), COLLECTION: set()}
+    assert world.log == [("undo", [NEW_KEY])]
+    assert asked == [(None, None, 0)]
+    assert (world.target_edges, world.control.keys) == (False, {})
 
 
 @dataclass
@@ -3114,11 +3101,12 @@ async def test_an_ask_filed_on_the_copy_a_purged_key_held_is_carried_to_where_it
     while its head served it. Fails when the purge of the key (`purge_left`), which takes
     every change request of the key's memory ids, deletes that ask. The ask is carried to
     the collection, where the decision stays, at its key there, with the stamp the move
-    stored, before the key's deletes run; the links to the key are dropped all the same,
-    and the stamp is deleted once the purge is confirmed. Only the copy's memory ids are
-    checked: a request of the other decision's leftovers goes with the key, as one the
-    copy brought there, written before the stamp, does. With no stamp stored nothing is
-    carried and the key stays `busy`, every request in place."""
+    stored (`since`, which the caller read), before the key's deletes run; the links to
+    the key are dropped all the same, and the stamp is left for the caller to delete once
+    every copy is cleared. Only the copy's memory ids are checked: a request of the other
+    decision's leftovers goes with the key, as one the copy brought there, written before
+    the stamp, does. With no stamp stored nothing is carried and the key stays `busy`,
+    every request in place."""
     done = _purging_left(monkeypatch, head=SimpleNamespace(memory_id=ID, version=7))
     asks: dict[str, dict[tuple[str, str], int]] = {
         MIRROR: {
@@ -3128,10 +3116,9 @@ async def test_an_ask_filed_on_the_copy_a_purged_key_held_is_carried_to_where_it
         },
         COLLECTION: {("copied", ID): BEFORE},
     }
-    if stamped:
-        key = f"decision_move_stamp:{ORG}/{ID}"
-        body = {"from": COLLECTION, "since": STAMP}
-        control.keys[key] = control_state.Versioned(key, 1, "g", "", body)
+    key = f"decision_move_stamp:{ORG}/{ID}"
+    body = {"from": COLLECTION, "since": STAMP}
+    control.keys[key] = stored = control_state.Versioned(key, 1, "g", "", body)
     copies: list[tuple[Any, ...]] = []
 
     async def copied_head(_org: str, row: Any, *of: str) -> bool:
@@ -3171,15 +3158,19 @@ async def test_an_ask_filed_on_the_copy_a_purged_key_held_is_carried_to_where_it
     monkeypatch.setattr(decision_moves.store, "copy_change_requests", copy_asks)
     monkeypatch.setattr(decision_moves.change_requests, "labelled_asks", no_labels)
     source = (COLLECTION, KEY, ID)
-    got = await decision_moves.purge_left(ORG, MIRROR, OTHER_KEY, {ID, OTHER_ID}, copy_of=source)
+    since = STAMP if stamped else None
+    got = await decision_moves.purge_left(
+        ORG, MIRROR, OTHER_KEY, {ID, OTHER_ID}, copy_of=source, since=since
+    )
     assert got == left
+    assert control.keys == {key: stored}
     if stamped:
         assert asks == {
             MIRROR: {},
             COLLECTION: {("copied", ID): BEFORE, ("asked on the copy", ID): AFTER},
         }
         assert copies == [(MIRROR, COLLECTION, KEY, [ID], STAMP)]
-        assert (done.deleted, control.keys) == ([OTHER_KEY], {})
+        assert done.deleted == [OTHER_KEY]
     else:
         assert ("asked on the copy", ID) in asks[MIRROR]
         assert (copies, done.deleted, len(done.purges)) == ([], [], 1)
