@@ -83746,6 +83746,195 @@
           }
          ]
         },
+        "warehouse": {
+         "prog": "loom content warehouse",
+         "usage": null,
+         "description": "Change what the content directory records of a registered warehouse.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "content_warehouse_cmd"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "content_warehouse_cmd",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": "COMMAND",
+           "subcommands": {
+            "set": {
+             "prog": "loom content warehouse set",
+             "usage": null,
+             "description": "Record how many replicas warehouse --warehouse's writer service runs: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "dry_run": true,
+              "apply_gated": true,
+              "func": "server.cli.content:_cmd_warehouse_set"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "warehouse",
+                "writer_replicas",
+                "dry_run",
+                "dry_run"
+               ]
+              }
+             ],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "dry_run",
+                "dry_run"
+               ]
+              }
+             ],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--warehouse"
+               ],
+               "dest": "warehouse",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the registered warehouse",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--writer-replicas"
+               ],
+               "dest": "writer_replicas",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": true,
+               "help": "the replicas the warehouse's writer service runs, 1 or more",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--apply"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreFalseAction",
+               "default": true,
+               "const": false,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "record the writer service's replicas (default: dry run)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--dry-run"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreTrueAction",
+               "default": true,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "report what --apply would write, write nothing (the default)",
+               "metavar": null
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "set": "loom content warehouse set"
+           },
+           "choices_help": [
+            {
+             "dest": "set",
+             "help": "Record how many replicas warehouse --warehouse's writer service runs: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
+             "metavar": "set"
+            }
+           ]
+          }
+         ]
+        },
         "status": {
          "prog": "loom content status",
          "usage": null,
@@ -83797,6 +83986,7 @@
         "move": "loom content move",
         "buckets": "loom content buckets",
         "shard": "loom content shard",
+        "warehouse": "loom content warehouse",
         "status": "loom content status"
        },
        "choices_help": [
@@ -83819,6 +84009,11 @@
          "dest": "shard",
          "help": "Register content shards.",
          "metavar": "shard"
+        },
+        {
+         "dest": "warehouse",
+         "help": "Change what the content directory records of a registered warehouse.",
+         "metavar": "warehouse"
         },
         {
          "dest": "status",

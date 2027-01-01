@@ -43,3 +43,56 @@ def identity_check(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> boo
         and any(isinstance(side, ast.Name) and side.id == name for side in (n.left, *n.comparators))
         for n in nodes
     )
+
+
+def namespace_access(node: ast.AST) -> bool:
+    # A later write through a dictionary alias leaves no binding to check.
+    match node:
+        # Storing an unbound instance setter is different from calling it.
+        case ast.Call(func=ast.Attribute(attr=name) | ast.Name(id=name)):
+            return name in {"__getattr__", "__getattribute__", "__setattr__", "__delattr__"}
+        # Replacing an entry in the module table replaces every export.
+        case ast.Attribute(attr="modules") | ast.alias(name="modules"):
+            return True
+        case (
+            ast.Name(id=name, ctx=ast.Load())
+            | ast.Attribute(attr=name, ctx=ast.Load())
+            | ast.alias(name=name)
+        ):
+            return name in {
+                "globals",
+                "locals",
+                "vars",
+                "exec",
+                "eval",
+                "__dict__",
+                "__globals__",
+                "__builtins__",
+                "f_globals",
+                "f_locals",
+                "getattr",
+                "setattr",
+                "delattr",
+            }
+    return False
+
+
+def writes_attribute(nodes: Iterable[ast.AST], names: set[str], *, dynamic: bool = True) -> bool:
+    """Detect explicit writes and, when required, setters with computed names."""
+    for node in nodes:
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, (ast.Store, ast.Del))
+            and node.attr in names
+        ):
+            return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, (ast.Name, ast.Attribute))
+            and (node.func.id if isinstance(node.func, ast.Name) else node.func.attr)
+            in ("setattr", "delattr")
+            and len(node.args) >= 2
+            and (node.args[1].value in names if isinstance(node.args[1], ast.Constant) else dynamic)
+        ):
+            return True
+    return False

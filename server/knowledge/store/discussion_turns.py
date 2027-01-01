@@ -30,7 +30,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple, Protocol, TypedDict, cast
 
-from server.core import ch_params
+from server.core import ch_params, request_work
 from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.discussion import (
@@ -661,7 +661,10 @@ async def precision_counts(
     org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """The source's live meeting and chat documents (`tag`) by their map's precision:
-    `turn`, `marker`, `section`, and `pending` for a revision with no map."""
+    `turn`, `marker`, `section`, and `pending` for a revision with no map. The count scans
+    the namespace by name, so it holds the request's store figures back where the org may
+    hold a labelled row (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(org)
     row = await (ch or _default_client()).query_one(
         "SELECT countIf(t.time_precision = 'turn') AS turn, "
         "countIf(t.time_precision = 'marker') AS marker, "

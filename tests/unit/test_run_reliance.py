@@ -50,6 +50,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 from tests.unit.test_run_ledger import (
     T0,
     _FakeCH,
+    _items_stored,
     _none_hidden,
     _run_row,
     _shadow_holds_no_label_set,  # noqa: F401 — autouse: the shadow's live sets, none
@@ -966,10 +967,12 @@ async def test_a_reliance_read_through_another_party_masks_its_passages(
 @pytest.fixture(autouse=True)
 def _caller_reads_every_row(monkeypatch: pytest.MonkeyPatch) -> None:
     """The keys of a run's report and of the memory items its receipts name take run.get's
-    judgment: the caller reads every row at each, unless a case says otherwise."""
+    judgment: the caller reads every row at each, unless a case says otherwise. Every
+    document and skill its receipts name is stored and read."""
     from server.memory import store as memory_repo
 
     monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
+    _items_stored(monkeypatch)
 
 
 @pytest.fixture
