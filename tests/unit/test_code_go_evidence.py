@@ -108,6 +108,11 @@ def test_ambiguous_calls_leave_the_order_alone(query: str) -> None:
         "func(t, v, w []Other) { t.size() }(a, b, c)",
         "func(t, v *pkg.Tree) { t.size() }(other, other)",
         "if ok { var t, v Other; t.size() }",
+        "if t == nil { var t = new(Shrub); return t.size() }",
+        "if ok { var t, v = next(); return t.size() }",
+        "if ok { var (u, t = next()); return t.size() }",
+        "if ok { const t = Shrub(0); return t.size() }",
+        "if ok { t = new(Tree); return t.size() }",
         "size := func() int { return 1 }; size()",
         "t.size(",
     ],
@@ -118,6 +123,15 @@ def test_only_a_call_on_the_known_receiver_counts(body: str) -> None:
     local = _unit("size", 17, "func size() int { return 3 }")
     assert select_go([root, _FILLER, _SIZE], _ASK) == ()
     assert select_go([root, _FILLER, local], _ASK) == ()
+
+
+def test_a_comparison_does_not_replace_the_receiver() -> None:
+    root = _unit(
+        "Tree::Count",
+        5,
+        "func (t *Tree) Count() int { if t == nil { return 0 }; return t.size() }",
+    )
+    assert select_go([root, _FILLER, _SIZE], _ASK) == (0, 2)
 
 
 def test_an_ambiguous_or_incomplete_declaration_is_no_evidence() -> None:
