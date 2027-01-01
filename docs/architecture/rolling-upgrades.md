@@ -39504,7 +39504,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ops_health_label_counts_local_ch.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1462. **A decision move's purge deletes no change request the other store lacks** (no
+1463. **A decision move's purge deletes no change request the other store lacks** (no
       migration, no setting, no wire field). On N a move draws a version stamp before its
       copy, once no change request of its source at or below the stamp can still land:
       inside the fence a forget takes over the source under ClickHouse alone, and under
