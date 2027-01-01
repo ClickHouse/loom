@@ -37163,6 +37163,148 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_code_links_pg.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1396. **A read of memory at a past time judges a key's history under each name by the
+      versions its caller may read** (no migration, no setting, no wire field;
+      `past_time.bounds_and_heads`, `past_time.heads_behind`, `past_time.keys_at`,
+      `past_time.judge`, `past_time.history_guard`, `domain.past_time.decide`, the change
+      statement of `memory.changes`, `past_time_search.as_of_set`,
+      `run_as_served._ended_by`). Under each name a key is held under, N takes the key's
+      newest version, newest delete, next version above the record time, the newest
+      version's content and status, its first write and, under two names, the deletes that
+      ended the key from the versions the caller's labels admit. N-1 takes them from every
+      version under the name, less another person's kept versions. The builds answer
+      differently where a name holds a version the caller may not read beside versions it
+      may, such as one written under a removal the caller does not hold. `since` and
+      `superseded_at` can differ, and a key with no version at the record time answers
+      `no_recorded_assertion` on N where N-1 can answer `not_retained` for a hidden
+      version first written before it. N dates a status by the version below among the
+      versions the caller may read, so `status_dated` can be true on N where N-1 answers
+      false, and lifts a version's start to a bounded correction's span end only when the
+      correction is one the caller may read, so about a world time N can serve the version
+      above a hidden correction where N-1 serves the one below it. `memory.changes` on N
+      judges a head by its name's newest version and newest delete the caller may read, so
+      a key whose history holds, after the window, a hidden version above a readable head
+      the history lacks has no entry on N where N-1 lists it. N places each name's turns
+      in `memory.changes` only at versions the caller may read: a key whose readable
+      delete under one name came while the other name held such a version that is no
+      delete counts `revised` on N, where N-1, placing a hidden version of the other name
+      stamped before that delete, counts it `restored`; and N dates a change to another
+      name's version (`changed_at`, through `took_effect`) from that name's readable
+      turns, so it can date it later than N-1, which ends the stretch that version was
+      picked in at a hidden version of that name. A search at a past time on N judges the
+      deletes that ended a key the same way, so it returns a key N-1 leaves out: for a
+      caller that reads a shadow, for a hidden delete after the record time under either
+      name, for a hidden version before a readable delete under the other name, and for a
+      hidden version counted at the record time under the other name stamped above a
+      version there the caller may read that counts after it
+      (`domain.past_time.overtaken`); for any other caller whose labels read label
+      columns, for a hidden delete after the record time. `run.reliance` on N dates a
+      revision's `superseded_at` by the versions above it the caller may read, as a read
+      by key at that version does, where N-1 dates it at a hidden version above it under
+      its name, and lets a hidden version under the other name overtake a version there
+      the caller may read that counts after its stamp, as a judged retirement does, so N-1
+      can date it later. On `memory.list`, N's statement that reads the heads the history
+      lacks also counts, as `pending` or `retention_window`, a key the naming statement
+      leaves out for a hidden version that decides at the record time under a name, where
+      no other name passes the key and a namespace without the hidden versions lists it,
+      by the head a read by key serves today under any name, a deleted one too, whenever
+      it was first written, or, where the head check serves that head, once as `pending`
+      by another name's head the history lacks, whose life began by the record time. With
+      `known_as_of` alone and a tag filter that names a people tag it counts no such key
+      that is `high` in any version, as the naming statement names none. It drops such a
+      key under a user erasure when a consolidation wrote a version of it under any name,
+      hidden or not, but for another person's kept version: every version at or below the
+      record time, where a read by key judges its 256 newest under each name. A key with
+      no readable history row keeps the judgement of a namespace without the hidden
+      versions under the fence. A read by key answers the same for that key on both
+      builds. N-1 counts no gap for it, so `complete`, the gap counts and the coverage
+      sentence of a list page can differ between builds. N holds the store figures of a
+      list page back under a scope that can leave a row out, and in an org that may hold a
+      labelled row, a page that names no key too, where N-1 reports that page's `ch` part
+      of `Server-Timing` and its ledger row's store figures. The statements keep their
+      names, and a cursor holds the same key position on both builds. The bounds
+      statement's text changes for every caller, as each of its aggregates takes the label
+      condition, and so does the change statement's. The search's as-of statement's text
+      changes for a caller that reads a shadow, whose turns take the condition and which
+      reads each name's newest readable version at the record time, and for any other
+      caller whose labels read label columns, whose newest delete takes it. For a caller
+      that reads a shadow, that statement holds up to 194 MB more memory over 3,000,000
+      keys of four versions, one in ten of them holding a hidden version, and spills up to
+      66 MB more, so a search near the limit on memory with the spill off that N-1 answers
+      can get its 422 on N. For any other caller whose labels read label columns it reads
+      the columns its newest delete tests: over the same keys, for a caller that lacks a
+      removal, the same rows, up to 87 MB (7 percent) more bytes and about the same
+      memory. For a caller whose labels read label columns, the heads statement of a list
+      on N binds parameters N-1's does not (the head filter's `served`, `mt`, `st` and tag
+      parameters, the `uk_` parameters of another person's kept sets, `w_s`, `w_days` and
+      `now_s`), runs with the query condition cache off, reads the history's range up to
+      three times and the heads twice, groups by name and key the keys holding a hidden
+      version counted at the record time and returns every readable head of the keys it
+      reads for one, with more rows, bytes, memory and time than on N-1, so a scope near a
+      caller-shaped limit (rows or time; memory with the spill off) that N-1 answers can
+      get its 422 on N ([past-time reads](../features/memory/past-time-reads.md)).
+      `memory.history` on N checks a version below a hidden delete alone against every
+      refusal, as a version of the key's live history, where N-1 checks it against
+      erasures alone, so N can withhold a text a writer's deletion matches that N-1
+      serves. The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_past_time_list_hidden_keys.py`, `tests/unit/test_memory_changes.py`
+      and `tests/unit/test_past_time_name_lines.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1397. **The decision extractor, the decision cascade, the re-derivation worker, a narrowed
+      source's split, the code link worker's revisions and the close of a correction the
+      curator prepared judge their peers beside only the rows every reader of the
+      namespace reads** (no migration, no setting, no stored form, no wire field;
+      `label_scope.peers_judged_as`, `label_scope.judging_peers`,
+      `namespace_labels.unattended_loader`, `decision_extract._frozen_restatement`,
+      `conflict_candidates.pinned_key_holders`). N binds the label scope of no principal
+      around each of these writes for the reads of its peers alone: the conflict check's
+      candidates, the other rows of the key, a pinned row that holds the key under another
+      agent, user or session, a restored row's duplicate original and conflict peers, and
+      the frozen decisions the extractor reads a candidate as a restatement of. Both builds
+      read the writes' own rows with the plain filter. N-1 judges the peers with the plain
+      filter too, and weighs every row, one that carries a removal entry whose rule lapsed
+      included. While both serve, a decision that N-1's extractor, cascade or
+      re-derivation writes, restores or revises, or that a split N-1 runs rewrites, can be
+      flagged `conflicted` beside such a row, and flag it; N-1's extractor can leave a
+      candidate unwritten as `already_recorded` by a pinned or attested decision that
+      carries one; a revision N-1's code link worker makes can be refused beside one, and
+      the memory keeps its old name; and a correction N-1's curator prepares can be
+      cancelled `already_stated` or `pinned_conflict`, where N judges each as beside no
+      such row. Beside a pinned row of the key under another agent, user or session that
+      carries one, a write of these writers that N-1 makes of the row's own text lands, and
+      one of another text is refused naming the row, where N refuses both and names no
+      row. A row N-1 judged so keeps its status and links after the upgrade. Neither build
+      stores anything new, so a rollback needs no step.
+      `tests/unit/test_peer_judged_writes.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1398. **`reflection_distill` passes over a failed session for its own reflection, for a
+      reflection or an accepted fact with no removal entry at its key, and for a fact the
+      write's guard reads there** (no migration, no setting, no stored form, no wire field;
+      the pick in `session_outcomes._NEGATIVE_SQL` and the point check
+      `session_outcomes._key_holds_fact`). N leaves out a session whose key, in the namespace
+      itself, holds the session's own reflection whatever removal entries it carries, a
+      reflection of the same agent and user whose `reach_removed` is empty, or an accepted
+      fact of any agent, user, session or type whose `reach_removed` is empty
+      (`reads.ESTABLISHED_FACT_SQL`, the condition of the write's fact guard). For each
+      session it picks, N then asks the write's fact guard
+      (`reads.key_holds_established_fact`) in the label scope of no principal before the
+      model call, and skips the session when it finds an accepted fact, counted
+      `keys_holding_facts` in the pass's outcome. N-1 leaves out a session whose key holds
+      any live reflection of the same agent and user, and asks no guard before the model
+      call. While both serve, a pass N-1 runs still leaves out a session whose key holds
+      only a reflection of another session of that agent and user that carries a removal
+      entry, where N writes the session its reflection beside it unless it is an accepted
+      fact the guard reads; and N-1 still picks a session whose key holds an accepted fact
+      of another agent, user or type that the write's guard reads, makes its model call and
+      meets the write's 409, where N leaves it out or skips it. Once N has
+      written a session's reflection, both builds find it at the session's identity and
+      leave the session out. A worker status row of a pass N-1 ran has no
+      `keys_holding_facts`. Neither build stores anything else new, so a rollback needs no
+      step; a reflection N wrote stays. `tests/unit/test_reflection_pick_label_scope.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

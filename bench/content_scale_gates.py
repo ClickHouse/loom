@@ -145,6 +145,30 @@ COST_COMPONENTS = (
     "extra rescoring rounds",
 )
 SCANNED_BYTES_BAND = 0.10
+# Rung H2's cost leg (`content_scale_hosted.cost`) prices a PB-month at this mix of `MIXES`,
+# for a reader of this share of each namespace read whole, as the cost model does.
+COST_MIX = "E6"
+COST_SHARE = 0.3
+# The model's `cost_rates`, the rates and prices the cost leg prices what it measured at:
+# searches and ingested chunks a PB-second at the reference mix, chunks a PB, the shares of
+# chunks searched within the warm window and of searches into data no cache holds, vCPU
+# provisioned a busy vCPU, warehouses a PB, the times a day replica starts and recoveries
+# read a PB's whole warm set in again, and the published prices of a vCPU-hour, a GET, a GB
+# transferred and a GB-month of cache.
+COST_RATES = (
+    "searches_a_pb_second",
+    "ingest_chunks_a_pb_second",
+    "chunks_a_pb",
+    "active_share",
+    "cold_share",
+    "vcpu_a_busy_vcpu",
+    "warehouses_a_pb",
+    "warm_refills_a_day",
+    "vcpu_hour_usd",
+    "get_usd",
+    "transfer_gb_usd",
+    "cache_gb_month_usd",
+)
 ANSWER_WAYS = ("exhaustive path", "lists across 16 slices")
 ANSWER_MARGIN = -3.0  # nDCG@10 points: the paired lower bound stays above it
 ANSWER_QUERIES = 300
@@ -152,7 +176,10 @@ THREADS = (1, 2, 4)
 # The hosted rungs' lines.
 HOSTED_THREADS = (1, 2, 4, 8, 16, 32)
 # The legs of each hosted rung this harness runs (`content_scale_hosted`).
-LEGS = {"H1": ("growth", "filtered", "latency"), "H2": ("growth", "filtered", "org", "latency")}
+LEGS = {
+    "H1": ("growth", "filtered", "latency", "exhaustive"),
+    "H2": ("growth", "filtered", "org", "latency", "cost"),
+}
 THREAD_EFFICIENCY = 0.5  # the model's speed-up a thread, which the measured one replaces
 ROUND_SLACK = 2.0  # a keyed round's cold p99 on Cloud within this many times the rig's
 # The share of a burst's answers its p99 leaves above it: a class whose answers lost a part,
@@ -248,9 +275,10 @@ class Model:
     """The lines measured or priced before this harness, read from the model file: none has
     a default, so a gate whose line is missing fails rather than judge against a guess.
     `cost_lines` are the cost model's lines a PB-month beside the components the ladder
-    measures (storage and the rest), in dollars; `ingest_docs_per_s` the reference mix's
-    ingest rate at the rung's size, which the searches' writer must reach. The rest are the
-    hosted rungs' lines."""
+    measures (storage and the rest), in dollars, and `cost_rates` what rung H2's cost leg
+    prices those components at; `ingest_docs_per_s` the reference mix's ingest rate at the
+    rung's size, which the searches' writer must reach. The rest are the hosted rungs'
+    lines."""
 
     planning: PlanningLine | None = None
     scoped_p99_ms: float | None = None  # the vector leg's scoped p99
@@ -259,6 +287,7 @@ class Model:
     statements: Mapping[str, int] = field(default_factory=dict)  # each op's most
     scanned_bytes_a_chunk: float | None = None
     cost_lines: Mapping[str, float] = field(default_factory=dict)
+    cost_rates: Mapping[str, float] = field(default_factory=dict)  # `COST_RATES`
     ingest_docs_per_s: float | None = None
     # The filtered rows scanned for recall 0.95 the model predicts at each share, and the
     # draws rung L's spread gives at the narrowest.
@@ -305,6 +334,7 @@ class Model:
             statements=dict(d.get("statements") or {}),
             scanned_bytes_a_chunk=d.get("scanned_bytes_a_chunk"),
             cost_lines={k: float(v) for k, v in (d.get("cost_lines") or {}).items()},
+            cost_rates={k: float(v) for k, v in (d.get("cost_rates") or {}).items()},
             ingest_docs_per_s=d.get("ingest_docs_per_s"),
             filtered_rows={float(k): float(v) for k, v in (d.get("filtered_rows") or {}).items()},
             narrowest_draws=d.get("narrowest_draws"),
@@ -810,7 +840,8 @@ def exhaustive_rows(sweep: Sequence[Mapping[str, Any]], scoped_p99_ms: float) ->
 
 def exhaustive(results: Results, model: Model) -> GateResult:
     """The threshold sweep: both paths on the same slices, and `content_exhaustive_rows`
-    at the largest count the rule gives."""
+    at the largest count the rule gives, once a larger count was measured that does not
+    fit."""
     section = results.get("exhaustive") or {}
     sweep = section.get("sweep") or []
     if not sweep:
@@ -832,6 +863,13 @@ def exhaustive(results: Results, model: Model) -> GateResult:
     if chosen is None:
         checks.append(Check("the threshold", "fail", "no exhaustive count fits"))
         return outcome("exhaustive", checks, ["the exhaustive path rescores more rounds"])
+    # Without a larger count that does not fit, the rule's count may be too small.
+    sizes = [int(r["rows"]) for r in sweep if r["path"] == "exhaustive"]
+    above = [n for n in sizes if n > chosen]
+    if not above:
+        checks.append(Check("a larger count", "fail", f"none above {chosen:,} rows measured"))
+        return outcome("exhaustive", checks, [f"sweep the exhaustive path past {chosen:,} rows"])
+    checks.append(Check("a larger count", "pass", f"{min(above):,} rows do not fit"))
     checks.append(
         _check("the threshold", setting == chosen, f"{chosen:,} rows; in force {setting}")
     )

@@ -46,14 +46,14 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.auth import machines
+from server.auth import machines, namespace_labels
 from server.code.app.index.pass_budget import PassBudget
-from server.core import ch_params, governance_journal, leases, pg
+from server.core import ch_params, governance_journal, label_scope, leases, pg
 from server.core.ch import get_client, query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
@@ -581,6 +581,13 @@ def _narrowed_by(item: queue.Retirement, current: KnowledgeSource | None) -> Kno
     return current if current.access == MIRRORED_ACCESS else None
 
 
+def _peers_unattended() -> AbstractContextManager[None]:
+    """The binding a narrowing's split takes in this worker, which runs in no request: each
+    decision it writes judges its peers as no principal (`label_scope.peers_judged_as`),
+    and reads the decision's own row, held to its hash, as it would outside."""
+    return label_scope.peers_judged_as(namespace_labels.unattended_loader())
+
+
 async def _decisions_split(
     src: KnowledgeSource, item: queue.Retirement, run: source_sync.Pass, found: Expired
 ) -> bool:
@@ -601,7 +608,8 @@ async def _decisions_split(
     entry, or at once by a build whose retirement runs no split."""
     rerun = True  # a run that raised waits as one that left a decision a rerun may split
     try:
-        out = await source_narrowing.split_decisions(src, item.queued_at, run.budget.exhausted)
+        with _peers_unattended():
+            out = await source_narrowing.split_decisions(src, item.queued_at, run.budget.exhausted)
     except Exception:  # noqa: BLE001 — the entry waits for the next pass's split
         _failure()
     else:
@@ -650,6 +658,7 @@ async def _split_owed(
             with (
                 customer.for_org(row.org, namespace=row.namespace),
                 pipeline_actor(SYNC_WORKER_ACTOR),
+                _peers_unattended(),
             ):
                 set_worker_identity(WORKER, org=row.org, namespace=row.namespace)
                 out = await source_narrowing.split_decisions(src, queued_at, budget.exhausted)

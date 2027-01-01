@@ -1049,6 +1049,56 @@ async def test_a_head_whose_history_holds_only_a_kept_version_is_behind(served_b
     assert (found, sent) == await behind(_store((), (SHARED,)))
 
 
+async def test_a_list_counts_a_key_it_reads_for_a_hidden_version_as_if_the_kept_version_were_absent(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the shadow, a version the reader reads, another person's kept version above
+    it that is `high`, a version of a set the reader does not read above that, the
+    version there at the time asked, and today's head, which the reader reads and the
+    history holds; under the namespace an older head the reader reads, first written by
+    that time, of which the history holds no row; both heads past their own expiry. The
+    list leaves the key out for its hidden version and counts it once as `pending`, as
+    where the kept version was never written: the key is not `high`, so the head check
+    serves the shadow's head, which a read by key serves today as the newer, and the
+    namespace's head is above that name's history. A read of the key by its key holds it
+    not `high` and adds `pending` too. Fails when the heads statement counts the kept
+    version toward the key's `high`: the head check drops the shadow's head past its
+    expiry, and the page counts no gap."""
+    monkeypatch.setattr(past_time, "utc_now", lambda: START + timedelta(days=1))
+    # The shadow's versions but the kept one, one of them of a set the reader does not read.
+    history = (
+        _row(SHADOW, V1, "A", label=LABELLED),
+        _row(SHADOW, V3, "D", label=OTHER),
+        _row(SHADOW, V4, "E", label=LABELLED, expires=V4),
+    )
+    kept = _row(SHADOW, V2, "B", label=KEPT, high=True)
+    heads = (history[-1], _row(NS, V2, "C", expires=V4))
+    query = ScopeQuery(ORG, NS, "*", "*", "*", head=HeadFilters(served=SERVED))
+
+    async def page(ch: _Local) -> tuple[past_time.PastPage, list[Any]]:
+        served_by(ch, READER)
+        read = await past_time.read_scope(
+            query,
+            _at(V3),
+            after=None,
+            limit=10,
+            stated_dates_only=False,
+            rule=ReadRule(SERVED, SERVED, expiry_applies=False),
+            lists=lambda answer: answer.found,
+        )
+        return read, ch.sent
+
+    with_kept, sent = await page(_store((*history, kept), heads))
+    absent, sent_absent = await page(_store(history, heads))
+    assert absent.listed == ()
+    assert [sorted(answer.gaps) for answer in absent.behind] == [["pending"]]
+    assert with_kept == absent
+    assert sent == sent_absent
+    served_by(_store((*history, kept), heads), READER)
+    answer = (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V3))).answers[KEY]
+    assert not answer.high and "pending" in answer.gaps
+
+
 async def test_retained_history_starts_at_the_readers_oldest_version(served_by: Any) -> None:
     """Where the history starts, for a reader who does not read the kept set, is its
     oldest version that is not another person's kept version: a time before it is before
