@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from unittest.mock import Mock
+
 import pytest
 
 from server.code.app.search.related_methods import place_related
 from server.code.app.search.script_evidence import select_script
+from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import CodeSearchResult, _SearchState
-from server.code.domain.units import CodeUnit
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 
 
 def _unit(path: str, symbol: str, body: str) -> CodeUnit:
@@ -172,6 +175,67 @@ _ACTION = _unit(
 }""",
 )
 _TOGGLE_QUERY = "I call Job.notify(true). What happens if the job is already complete?"
+
+
+async def test_a_tight_page_can_keep_one_whole_assignment_with_its_guard() -> None:
+    lead = _TOGGLE.model_copy(update={"via": "both", "score": 1.0})
+    guard = _GUARD.model_copy(update={"start_line": 9, "end_line": 13, "score": 0.4})
+    body = _ACTION.body.replace(
+        "    deliver(job, job.priority);",
+        '    if (job) {\n      deliver(job, "}"); // delimiters { in a comment\n    }',
+    ).replace(
+        "  return api;",
+        "  api.unrelated = function() {\n" + "    emit();\n" * 120 + "  };\n  return api;",
+    )
+    factory = _unit(_ACTION.path, _ACTION.symbol, body)
+    factory.score = 0.6
+    rows = [lead, factory, guard]
+    expected = factory.model_copy(
+        update={
+            "start_line": 9,
+            "end_line": 13,
+            "body": "\n".join(body.splitlines()[2:7]) + "\n",
+            "granularity": "window",
+        }
+    )
+    page = [lead, expected, guard]
+    cap = sum(map(estimate_unit_tokens, page))
+    assert budget_units(rows, cap)[0][1].elided
+    for limit in [cap, cap - 1, 0]:
+        st = _SearchState(
+            CodeSearchResult(),
+            {},
+            "m",
+            None,
+            False,
+            "issue",
+            "hybrid",
+            True,
+            True,
+            fusion_signals=True,
+        )
+        order = place_related(st, rows, _TOGGLE_QUERY, [])
+        assert st.body_group == tuple(u.unit_id for u in rows)
+        await _serve_page(
+            Mock(spec_set=[]),
+            "o",
+            "ns",
+            st,
+            order,
+            top_k=3,
+            token_budget=limit,
+            bodies="auto",
+            track_path="",
+            embedder=None,
+            question=_TOGGLE_QUERY,
+        )
+        if limit == cap:
+            assert st.result.units == page
+            assert st.result.tokens_returned == cap
+        else:
+            assert (st.result.units, st.result.tokens_returned) == budget_units(rows, limit)
+        assert order == rows
+        assert factory.body == body
 
 
 @pytest.mark.parametrize("case", ["chain", "split", "gap", "overlap", "another", "duplicate"])

@@ -12,7 +12,7 @@ from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.symbol_body import retained_source_lines
-from server.code.domain.units import CodeUnit
+from server.code.domain.units import CodeUnit, budget_units
 
 _MAX_UNITS = 512
 _MAX_BODY = 8192
@@ -245,3 +245,66 @@ def select_script(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
     if len(matches) != 1:
         return ()
     return (index, matches[0]) if site.via is None else (index, matches[0], site.via)
+
+
+def _assignment_window(unit: CodeUnit, name: str) -> CodeUnit | None:
+    """A complete assigned method can fit where the enclosing factory cannot."""
+    lines = retained_source_lines(
+        dict(content=unit.body, start_line=unit.start_line, end_line=unit.end_line)
+    )
+    if not lines:
+        return None
+    original = "".join(lines)
+    # Index offsets must still refer to the original physical lines.
+    code = _NON_CODE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), original)
+    head = re.search(
+        rf"(?m)^[ \t]*\w+\.{re.escape(name)}\s*=\s*(?:async\s+)?function(?:\s+\w+)?"
+        r"\s*\([^()]*\)\s*\{",
+        code,
+    )
+    if not head:
+        return None
+    depth = 1
+    for pos in range(head.end(), len(code)):
+        if code[pos] == "{":
+            depth += 1
+        elif code[pos] == "}":
+            depth -= 1
+        if depth:
+            continue
+        if not re.fullmatch(r"};[ \t\r]*", original[pos:].partition("\n")[0]):
+            return None
+        first = code.count("\n", 0, head.start())
+        last = code.count("\n", 0, pos)
+        return unit.model_copy(
+            update={
+                "body": "".join(lines[first : last + 1]),
+                "start_line": unit.start_line + first,
+                "end_line": unit.start_line + last,
+                "signature": "",
+                "description": "",
+                "granularity": "window",
+            }
+        )
+    return None
+
+
+def fit_factory(
+    page: list[CodeUnit], group: tuple[int, ...], budget: int
+) -> tuple[list[CodeUnit], int] | None:
+    """If the method, its caller and the guard all fit, keep that exact source."""
+    lead, factory, guard = (page[i] for i in group)
+    if not lead.path.endswith(_SCRIPT) or factory.symbol.count("::") != 1:
+        return None
+    site = _site(lead, [lead, factory, guard], _method(lead))
+    if not site or site.via != 2 or not _implements(factory, site):
+        return None
+    window = _assignment_window(factory, site.name)
+    if not window:
+        return None
+    trial = page.copy()
+    trial[group[1]] = window
+    units, tokens = budget_units(trial, budget, body_group=group)
+    if len(units) == len(page) and all(units[i].body and not units[i].elided for i in group):
+        return units, tokens
+    return None
