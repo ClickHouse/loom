@@ -717,11 +717,14 @@ store](../../operations/backup-and-recovery.md#restoring-one-store)).
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
 that list a row of it or of its derived namespace (a memory row of their window, or a
 ranked row their window leaves out), and the cached `memory.ask` answers asked in it. A
-`user_id` and a `namespace` erasure each move the org's write mark before their first step
-and again once the steps that delete what an answer can quote have run, so an answer
-stored before then is served only after a fresh retrieval
-([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed write of
-one is logged and does not fail the erasure.
+replay of the erasure after a ClickHouse restore runs the two steps that delete them
+(`ask_precedents.delete`, `llm_response_cache.delete`) whatever the restored checkpoint
+names ([restoring one
+store](../../operations/backup-and-recovery.md#restoring-one-store)). A `user_id` and a
+`namespace` erasure each move the org's write mark before their first step and again once
+the steps that delete what an answer can quote have run, so an answer stored before then
+is served only after a fresh retrieval ([stored answers](search-and-ask.md#memoryask)). A
+mark is best effort: a failed write of one is logged and does not fail the erasure.
 
 ### Removing a person
 

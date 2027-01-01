@@ -543,8 +543,11 @@ A source's own retention is not a table TTL, and is the setting to use beside ho
 Every hold op needs the admin role on the hold's namespace. `knowledge.get`,
 `knowledge.list`, `knowledge.source.list` and `knowledge.source.inspect` add `on_hold`,
 `hold_ids` and, for a source, `documents_on_hold` to a namespace admin's answer, and leave
-them out of anyone else's. A read
-[narrowed to an audience](sharing.md#reading-for-an-audience) carries none of them, nor a
+them out of anyone else's. The holds a source's revocation purge names
+(`revocation.hold_ids`) follow the same rule, and go only to a request that reads every copy
+besides
+([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)). A
+read [narrowed to an audience](sharing.md#reading-for-an-audience) carries none of them, nor a
 source's `deferred_deletions` or the holds its revocation purge names, whoever the caller
 and the audience are, as the hold ops answer no such request. In any other answer to an
 admin, a held document's `knowledge.list` row carries `on_hold` and `hold_ids` whatever
