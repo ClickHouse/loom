@@ -1488,18 +1488,17 @@ named namespaces, which `served_heads_by_ids` finds the pair of `memory.dedup_re
 hold the request's store figures back by the scope they read under
 (`request_work.withhold_store_parts_under`): always when its condition reads a label column
 (`LabelScope.reads_labels`), and under any other scope in an org that may hold a labelled
-row (`request_work.withhold_store_parts_in`). The scope of a derived shadow's own name keeps
-every row there. The plain filter of a target names no shadow, but a table sorts by
-namespace name, byte by byte, so once its parts merge, a granule at the edge of a
-namespace's rows can hold rows of a derived shadow sorted beside it, its own or another
-namespace's (`team` sorts between `tea` and `tea~derived`), and a read at a key there reads
-them too, their values' bytes included, whatever key it asks: no condition prunes inside a
-granule. In an org that holds no labelled row no shadow holds a row, and these reads keep
-their figures. Under either memory authority such a `memory.get`, `memory.get_by_id`,
-`memory.bulk_get`, `memory.statuses` or `memory.dedup_resolve` carries no `ch` or `pg` part
-in `Server-Timing`, and its ledger row no statement count, rows or bytes read; an operator
-reads its statements in `system.query_log` by the request id. The scope and the org decide
-before the read, whatever it finds.
+row (`request_work.withhold_store_parts_in`). The plain filter of a target names no shadow,
+but a table sorts by namespace name, byte by byte, so once its parts merge, a granule at the
+edge of a namespace's rows can hold rows of a derived shadow sorted beside it, its own or
+another namespace's (`team` sorts between `tea` and `tea~derived`), and a read at a key
+there reads them too, their values' bytes included, whatever key it asks: no condition
+prunes inside a granule. In an org that holds no labelled row no shadow holds a row, and
+these reads keep their figures. Under either memory authority such a `memory.get`,
+`memory.get_by_id`, `memory.bulk_get`, `memory.statuses` or `memory.dedup_resolve` carries
+no `ch` or `pg` part in `Server-Timing`, and its ledger row no statement count, rows or
+bytes read; an operator reads its statements in `system.query_log` by the request id. The
+scope and the org decide before the read, whatever it finds.
 
 The other reads at keys, ids or a block's identity that prune by the names alone and judge
 what they read after decide the same way under the request's scope
@@ -5861,13 +5860,11 @@ read at their identities, such as those a code answer's path hint, a code read's
 and an instructions plan read (`code_links.path_hint_heads`, `heads_by_identity`,
 `served_heads`). The addresses a decision sample admits its items at
 (`documents.admitted_at`) are judged as `documents.known_uris` judges them, a shadow's head
-under its target's scope. A scope built for a shadow's own name holds none of its label
-sets, since the loader reads none for a reserved name, and its plain filter admits every
-row of the shadow. The stored names bind the
-addresses and the chunk retirements alone, so a row rewritten under a set the reader does
-not hold after the legs admitted it, or one whose set the reader lost since its page was
-parked, answers as missing, and a request whose label sets could not be read is served no
-shadow row.
+under its target's scope. Each target's scope reads the target with its readable shadow,
+whichever of the two names the addresses hold. The stored names bind the addresses and the
+chunk retirements alone, so a row rewritten under a set the reader does not hold after the
+legs admitted it, or one whose set the reader lost since its page was parked, answers as
+missing, and a request whose label sets could not be read is served no shadow row.
 
 The derived-from listing (`document_links.gone_sources`), the parse reports
 (`document_parses.parse_coverage`, `over_budget` and the reads through `current_of_live`,
@@ -6248,9 +6245,8 @@ such row by the name it is stored under, a shadow's included, so the head they r
 of the row served. A decision's edges, re-derivations and active record are stored under its
 namespace's key whichever name holds its row, and are read there
 (`decision_trust._stored_key`), as `decision.review` reads them (`decision_review._key_of`),
-the record under the namespace's label scope: a scope built for a shadow's own name would
-admit every record stored there. A decision's people and its people lead come from that
-record, and a person's kept version, its person's own, waits for no review kind
+the record under the namespace's label scope. A decision's people and its people lead come
+from that record, and a person's kept version, its person's own, waits for no review kind
 (`decision_trust._kept`). A live row under each name takes its edges, re-derivations and
 record, save one that waits for its shared row: a kept version, or a row in the shadow that
 carries no label entries, as a listed row does, which takes them only as one head read finds

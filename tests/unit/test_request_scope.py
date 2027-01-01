@@ -832,9 +832,10 @@ async def test_a_scope_over_a_shadow_and_another_namespace_reads_each_as_asked(
 ) -> None:
     """A caller's scope over `q` and `t`'s shadow reads `q` with its readable shadow and
     `t`'s shadow alone; one over a shadow and its target reads the target's whole scope;
-    and one over a shadow's shadow, which no row is stored under, reads no row. Fails when
-    a target's own rows are read where only its shadow was asked, or a shadow's rows where
-    only their target's sets admit them."""
+    and one over a shadow's shadow, which no row is stored under, reads no row. No label
+    state is read under a reserved name. Fails when a target's own rows are read where only
+    its shadow was asked, a shadow's rows where only their target's sets admit them, or a
+    shadow's name reaches the build as a target."""
     _removals(monkeypatch, LAPSED)
     _reach(monkeypatch, {})
     names = _shadow_reads(monkeypatch)
@@ -847,10 +848,10 @@ async def test_a_scope_over_a_shadow_and_another_namespace_reads_each_as_asked(
     whole = await namespace_labels.request_scope(ORG, ("t", shadow))
     assert whole == await namespace_labels.request_scope(ORG, ("t",))
     deeper = await namespace_labels.request_scope(ORG, (naming.shadow_of(shadow),))
-    assert label_scope.namespaces_sql(deeper, {}) == "(0)"
+    assert deeper.targets == () and label_scope.namespaces_sql(deeper, {}) == "(0)"
     assert not _kept(deeper, namespace=shadow, label_set_id=PLAIN_SET)
     assert not _kept(deeper, namespace=naming.shadow_of(shadow), label_set_id=PLAIN_SET)
-    assert naming.shadow_of(shadow) not in names
+    assert names and not any(naming.is_reserved_name(n) for n in names)
 
 
 async def test_a_request_with_no_caller_reads_a_shadow_target_plain(

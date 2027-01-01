@@ -853,13 +853,14 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     the plain filter. For a caller, a derived shadow's own name among `targets` is read as
     the scope of its target, of the shadow's readable rows alone unless the target is named
     too (`label_scope.shadows_alone`): no label state is read for a reserved name, so a
-    scope built for one would keep every row the shadow holds. A read of the removals that
-    fails hides every row that carries one (`_removals`); a grant that cannot be read
-    raises, and the request fails, as when the org's public grants switch cannot be read
-    (`primitives`). Each read that takes the scope notes the shadows it lets in on the
-    running read (`request_work.note_admitted`), whose reply names their targets, on the
-    open count the labelled rows the audience cut, and for the call the platform grants that
-    admitted the checks its build made and the namespaces the audience cut in them
+    scope built for one would keep every row the shadow holds. A shadow's shadow, under
+    which no row is stored, is read as no target. A read of the removals that fails hides
+    every row that carries one (`_removals`); a grant that cannot be read raises, and the
+    request fails, as when the org's public grants switch cannot be read (`primitives`).
+    Each read that takes the scope notes the shadows it lets in on the running read
+    (`request_work.note_admitted`), whose reply names their targets, on the open count the
+    labelled rows the audience cut, and for the call the platform grants that admitted the
+    checks its build made and the namespaces the audience cut in them
     (`LabelScope.platform_access`, `LabelScope.withheld`, `_note_taken`). A scope taken for
     a check that serves no row (`label_scope.unnoted_scope`) notes none of these; the gate
     checks its build makes still note what they note for the request, the namespaces the
@@ -873,11 +874,13 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         return LabelScope(targets=targets)
     alone: list[str] = []
     if targets is not None and any(naming.is_shadow(t) for t in targets):
-        # A target read for its shadow alone is one whose own name was not asked, or a
-        # shadow's name itself, which only a shadow's shadow maps to: no row is stored there.
+        # A shadow's shadow maps to a shadow's own name, under which no row is stored: it
+        # is dropped, so it reads no row and no reserved name reaches the build. A target
+        # read for its shadow alone is one whose own name was not asked.
         asked = frozenset(targets)
-        targets = tuple(sorted({naming.target_of(t) for t in targets}))
-        alone = [t for t in targets if t not in asked or naming.is_shadow(t)]
+        mapped = {naming.target_of(t) for t in targets}
+        targets = tuple(sorted(t for t in mapped if not naming.is_shadow(t)))
+        alone = [t for t in targets if t not in asked]
     found = await _loaded(auth, org, targets)
     if alone:
         found = label_scope.shadows_alone(found, alone)

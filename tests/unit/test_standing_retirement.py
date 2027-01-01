@@ -557,9 +557,9 @@ async def test_a_labelled_write_retires_a_peer_of_its_set_behind_the_row_it_stor
     `standing.behind` read the row through the store's read by id on clickhouse-local, as
     the request's label scope reads the shadow it is stored in: the writer's own row is
     found whether or not the caller reads set 7, and the peer retires behind it. Fails
-    when that read is refused or finds no row, which takes the successor as one of the
-    lowest standing, so the peer outranks it and stays live, or when a scope is built for
-    the shadow's own name, which holds none of its sets and keeps every row of it."""
+    when that read finds no row, which takes the successor as one of the lowest standing,
+    so the peer outranks it and stays live, or when a scope is built for the shadow's own
+    name, which holds none of its sets and keeps every row of it."""
     from server.auth import namespace_labels
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo

@@ -1641,8 +1641,7 @@ async def test_a_verify_of_a_shadow_stored_decision_reads_its_head_again_as_its_
     shadow the row is stored in, whose scope is the namespace's, narrowed to the shadow.
     It finds the row Ana was served, and her confirmation is projected onto it. Fails when
     the shadow's own name is read under a scope of its own, which keeps Ben's version,
-    answers it as the newest, and so answers the decision as missing, or refuses the
-    request."""
+    answers it as the newest, and so answers the decision as missing."""
     from server.auth import namespace_labels
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory import store as memory_repo

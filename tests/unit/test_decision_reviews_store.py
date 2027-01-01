@@ -214,33 +214,6 @@ async def test_a_shadow_decision_whose_id_is_no_uuid_is_left_out_of_the_version_
     assert [r.review_id for r in read.get(good)] == [f"{good}-0000"]
 
 
-async def test_a_correction_of_a_shadow_decision_is_read_under_its_targets_scope(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A candidate a search served from a derived shadow names the shadow, where its
-    records and versions are stored: its first version is read under the request's scope
-    of the shadow's target, whose names hold the shadow where the scope reads a set of it.
-    Fails when the shadow's own name is asked as a target, which a caller's loader
-    refuses."""
-    (mid,) = _ids(1)
-    asked: list[tuple[str, ...]] = []
-
-    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
-        asked.append(tuple(sorted(set(targets))))
-        return label_scope.LabelScope(targets=asked[-1], shadows={"n~derived": (8,)})
-
-    monkeypatch.setattr(label_scope, "scope", scope)
-    ch = RecordingCH().on("FROM loom.decision_reviews", [{"mid": mid}])
-    found = await store.corrected_in_review(
-        "o", [store.Correction("n~derived", "k", mid, "human:a@x", "s" * 64)], ch=ch
-    )
-    assert asked == [("n",)]
-    (call,) = ch.calls
-    assert call.params["lk_n"] == ["n", "n~derived"]
-    assert call.params["pairs"] == [("n~derived", mid)]
-    assert found == {mid}
-
-
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_records_of_versions_the_caller_does_not_read_count_toward_no_cap(
     tmp_path: Path,

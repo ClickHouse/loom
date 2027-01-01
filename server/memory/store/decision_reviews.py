@@ -15,7 +15,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import ch_params, label_scope, naming
+from server.core import ch_params, label_scope
 from server.core.ch_writes import encodable_row
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
@@ -379,9 +379,7 @@ async def corrected_in_review(
     content, the edit they confirmed in the same review, on a row whose first version an
     actor of `lineage.EXTRACTOR_ACTORS` wrote. A row a person wrote first, such as a
     decision they recorded under the extractor's identity, is never named, and neither is
-    one whose first version history no longer holds. Each id as the candidate names it. A
-    candidate names the namespace its row is stored in, a derived shadow for a labelled
-    row: the versions are read by the names of the request's scope of their targets."""
+    one whose first version history no longer holds. Each id as the candidate names it."""
     named: dict[str, str] = {}
     read: list[Correction] = []
     for c in candidates:
@@ -400,7 +398,7 @@ async def corrected_in_review(
         "extractors": sorted(EXTRACTOR_ACTORS),
         "n": len(quads),
     }
-    targets = {naming.target_of(c.namespace) for c in read}
+    targets = {c.namespace for c in read}
     sql = await label_scope.filled(
         _CORRECTED_SQL, params, org=org, targets=targets, table="loom.memory_versions"
     )

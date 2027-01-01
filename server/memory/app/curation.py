@@ -1383,8 +1383,8 @@ async def redact_version(
         from server.memory.domain import lock as _lock
 
         for locked in heads:
-            # Judged by the caller's scope of the target: a shadow's own plain filter
-            # admits every row of it.
+            # Judged by the caller's scope of the target, which reads the key's head under
+            # either name.
             hidden = await label_scope.hides(org, naming.target_of(target.namespace), locked)
             _lock.assert_unlocked(locked, "delete", op="memory.redact", hidden=hidden)
     # A lock on a profile key built from this memory refuses the redact before
