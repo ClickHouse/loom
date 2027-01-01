@@ -157,7 +157,7 @@ async def erase_label_reached(org: str, namespace: str | Sequence[str]) -> int:
             if is_shadow(n):  # a capture stores its turns apart in a shadow alone
                 turns = await _turns(org, n, r, a, target=_target_reach(passes, n), apply=True)
                 rows[n] += sum(turns.values())
-            erased += await _erase_rows(org, n, r, a, before=rows[n])
+            erased += await _erase_rows(org, n, r, a, taken_rows=rows[n])
         for n, r, a in taking:
             taken, waiting[n] = await _erase_documents_of(org, erasure_id, n, r, a, reference)
             erased += taken
@@ -263,14 +263,15 @@ async def _erase_heads(org: str, n: str, r: labels.Reached, admitted: Sequence[i
 
 
 async def _erase_rows(
-    org: str, n: str, r: labels.Reached, admitted: Sequence[int] | None, *, before: int
+    org: str, n: str, r: labels.Reached, admitted: Sequence[int] | None, *, taken_rows: int
 ) -> int:
     """The ClickHouse rows of `n` `r` reaches that `admitted` admits
-    (`steps_labels.erase_reached`), and once it or the `before` rows of its heads and
+    (`steps_labels.erase_reached`), and once it or the `taken_rows` of its heads and
     turns took one, the purge of the memory index and the memory chunk index, which still
     hold vector copies of them (a memory's family takes its chunks): each built again at
-    its audit. The rows erased, `before` included."""
-    rows = before + await steps_labels.erase_reached(org, n, r.label_set_ids, r.entries, admitted)
+    its audit. The rows erased, `taken_rows` included."""
+    erased = await steps_labels.erase_reached(org, n, r.label_set_ids, r.entries, admitted)
+    rows = taken_rows + erased
     if rows:
         for spec in MEMORY_SPECS:
             await index_state.request_purge(spec, org, n, actor=ERASURE_ACTOR)

@@ -17,17 +17,18 @@ still names, or a turn of the target, or of another capture that chunked the sam
 whose chunk of another capture at the same place keeps a turn, or that deletes that chunk
 with the turn; one that keeps a turn only a held link of a memory it takes, or of one no row
 holds, names; one that leaves a turn only a target memory the same erasure takes links,
-whether a key of the shadow it takes links it too or no row of the shadow names it; one that
-judges a memory by its id alone, so the shared row beside a person's kept version, which
-holds the kept version's id, keeps a turn only the kept version links, or loses one it links
-itself; under the Postgres authority, one that takes a turn a key whose head a revision
-moved off the reach links, or that reads the turns before the heads of every namespace went;
-a step that takes the facts before the turns, or the reached chunks before the turns, so a
-rerun no longer finds them, or the turns before the chunks that copy them, whose user a
-person erasure reads from the turn; one that binds every session of the turns to one
-parameter; a census that misses a turn beside a reached fact stored after the step; a step
-or census that, under a profile that joins with nulls, misses a turn only a reached chunk
-names.
+whether a key of the shadow it takes links it too or, under an org-wide plan, no row of the
+shadow names it, or that takes such a turn under a scoped plan, which reads no label of it;
+one that judges a memory by its id alone, so the shared row beside a person's kept version,
+which holds the kept version's id, keeps a turn only the kept version links, or loses one it
+links itself; under the Postgres authority, one that takes a turn a key whose head a
+revision moved off the reach links, or that reads the turns before the heads of every
+namespace went; a step that takes the facts before the turns, or the reached chunks before
+the turns, so a rerun no longer finds them, or the turns before the chunks that copy them,
+whose user a person erasure reads from the turn; one that binds every session of the turns
+to one parameter; a census that misses a turn beside a reached fact stored after the step; a
+step or census that, under a profile that joins with nulls, misses a turn only a reached
+chunk names.
 """
 
 from __future__ import annotations
@@ -613,6 +614,35 @@ async def test_a_turn_only_a_target_key_the_erasure_takes_links_goes_with_it(
     turns, _chunks = await _left(ch)
     kept = [*_KEPT, *([(SHADOW, 11)] if stays else [])]
     assert turns == sorted(kept, key=lambda t: (t[1], t[0]))
+    assert await _residue(row) == {}
+
+
+async def test_a_scoped_plan_leaves_a_turn_only_a_target_key_it_takes_links(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller administers the target and reads shadow set 7 alone, so the plan admits
+    the target's unlabelled rows and set 7 of the shadow. t2 of the target, which carries
+    a removal naming the erased name, goes, but turn 11, which only t2 links, stays: it was
+    stored apart with a capture whose shadow rows carry another set, which the plan does
+    not admit, and the step reads no label of a turn that no chunk copies. The turns set 7
+    names go, and the census counts none left."""
+    entry = "r#5:everyone"
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, version, reach_removed) VALUES ('o', '{TARGET}', 'a', 'p1', 's1', 't2',"
+        f" '{_id(12)}', 1, ['{entry}'])"
+    )
+    await ch.execute(_links([(TARGET, "t2", 12, 11)]))
+    await ch.execute(_turns([(SHADOW, 11)]))
+    _reach(monkeypatch, {SHADOW: Reached((REACHED,), ()), TARGET: Reached((), (entry,))})
+    row = _row({SHADOW: [REACHED], TARGET: [0]})
+    assert (await _residue(row))["label_reached:loom.memory_evidence"] == 3
+    await _step(row)
+    turns, _chunks = await _left(ch)
+    assert turns == sorted([*_KEPT, (SHADOW, 11)], key=lambda t: (t[1], t[0]))
+    assert not await ch.query_all(
+        f"SELECT 1 FROM loom.memory WHERE namespace = '{TARGET}' AND memory_key = 't2'"
+    )
     assert await _residue(row) == {}
 
 

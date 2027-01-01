@@ -469,15 +469,18 @@ def _target_key_turns(at: str, target_hit: str) -> str:
     """
 
 
-def _reached_turns(hit: str, target_hit: str | None) -> str:
+def _reached_turns(hit: str, target_hit: str | None, *, org_wide: bool) -> str:
     """The turns of the derived shadow `{ns}` the step takes, each with the session and the
     user of a row that names it and the (namespace, memory id) of each memory whose link
     names it.
 
     A turn is named by the links of a memory key whose newest version is a hit (`hit`),
-    which `erase_reached` takes, through every memory id its versions hold, by the links
-    of a key of the target the plan's pass there takes (`_target_key_turns`), and by a
-    raw-turn chunk that is a hit (`_chunk_turns`). A named turn stays while another row
+    which `erase_reached` takes, through every memory id its versions hold, by a raw-turn
+    chunk that is a hit (`_chunk_turns`), and under an `org_wide` plan, which admits every
+    reached row, by the links of a key of the target the plan's pass there takes
+    (`_target_key_turns`). Those links name no label of the turn, which is its
+    capture's shadow label, so a plan that admits some sets of the shadow reads none of
+    them, and the turns only they name stay. A named turn stays while another row
     names it: a link of the shadow or its target (`{target_ns}`) by a memory the step does
     not take in the link's namespace (`_taken_ids`, with the target's keys that the plan's
     pass there takes, `target_hit`, None when the plan does not reach the target), such as
@@ -506,7 +509,7 @@ def _reached_turns(hit: str, target_hit: str | None) -> str:
         INNER JOIN ({taken}) AS t USING (memory_key, memory_id)
         UNION ALL {_chunk_turns(at, chunks)}
     """
-    if target_hit is not None:
+    if org_wide and target_hit is not None:
         named += f" UNION ALL {_target_key_turns(at, target_hit)}"
     named_ids = f"SELECT evidence_id FROM ({named})"
     linked = f"""
@@ -570,14 +573,16 @@ async def reached_turns(
     takes (`loom.memory_evidence` carries no label column), by evidence id, the plan
     admitting each (`_reached_turns`). `target` is the reach of the shadow's target in the
     plan, None when the plan does not reach it: a key there that the plan takes keeps no
-    turn, so the step reads the turns before it deletes the rows of either. One statement,
+    turn, and names those it alone links once `admitted` is None (an org-wide plan), so
+    the step reads the turns before it deletes the rows of either. One statement,
     read before the step takes the rows that name them, so a rerun finds them again.
     Sequentially consistent: a turn this read misses stays. The turns are held in memory,
     as many as the shadow's reached rows name."""
     params, hit, target_hit = _turn_params(org, namespace, sets, entries, admitted, target)
     named: dict[str, NamedTurn] = {}
     with sequential_reads():
-        rows = await (ch or _default_client()).query_all(_reached_turns(hit, target_hit), params)
+        sql = _reached_turns(hit, target_hit, org_wide=admitted is None)
+        rows = await (ch or _default_client()).query_all(sql, params)
     for r in rows:
         turn = named.setdefault(str(r["eid"]), NamedTurn(set(), set()))
         turn.rows.add((str(r["session_id"]), str(r["user_id"])))

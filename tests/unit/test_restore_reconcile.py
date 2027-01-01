@@ -4403,8 +4403,8 @@ def test_a_replayed_namespace_erasure_erases_what_its_reach_plan_admits(
     async def heads(org: str, n: str, r: Any, admitted: Any) -> int:
         return 0
 
-    async def rows(org: str, n: str, r: Any, admitted: Any, *, before: int) -> int:
-        return before
+    async def rows(org: str, n: str, r: Any, admitted: Any, *, taken_rows: int) -> int:
+        return taken_rows
 
     async def documents(
         org: str, erasure_id: str, n: str, r: Any, admitted: Any, reference: str

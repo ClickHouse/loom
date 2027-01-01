@@ -9166,16 +9166,19 @@ moved, until an erasure of its own namespace drops it.
 A capture's turns stored apart go with the facts it stored beside them. Their evidence
 rows (`loom.memory_evidence`) carry no label column, so in a derived shadow the step finds
 them through the rows it takes, before it takes them, in one statement
-(`steps_labels.reached_turns`): the turns that the links of a memory key it takes name, in
-the shadow or in its target, since a capture links the facts it stores in the target to
-the turns it stores apart as well (`loom.memory_belief_sources`, by every memory id the
-key's versions hold in its namespace, the taken ids), and those that a reached raw-turn
-chunk copies (`loom.memory_chunk_sources`, under the chunk's agent) whose evidence row the
-chunk's user holds. A plan that admits none of the shadow's rows reads none of its turns,
-and leaves those the target's keys it takes link. So the turn of another capture that
-chunked the same text under another user or agent stays; two captures of one user and
-agent in a session that chunk the same text share a chunk row, and a reached one names the
-turns of both.
+(`steps_labels.reached_turns`): the turns that the links of a memory key it takes name
+(`loom.memory_belief_sources`, by every memory id the key's versions hold in its
+namespace, the taken ids), and those that a reached raw-turn chunk copies
+(`loom.memory_chunk_sources`, under the chunk's agent) whose evidence row the chunk's user
+holds. So the turn of another capture that chunked the same text under another user or
+agent stays; two captures of one user and agent in a session that chunk the same text
+share a chunk row, and a reached one names the turns of both. A capture links the facts it
+stores in the target to the turns it stores apart as well, so under an org-wide plan the
+links of a key of the target that the plan takes name turns too. Those links tell nothing
+of a turn's label, which is that of its capture's rows in the shadow, so a plan that
+admits some of the shadow's label sets leaves a turn that only the target's keys it takes
+link, and so does a plan that admits none of the shadow's rows, which reads none of its
+turns.
 
 A named turn stays while a row the step leaves names it, so the step takes no turn that a
 memory that stays may cite. The step tells a memory by its namespace and id: a person's
@@ -9217,7 +9220,8 @@ lands, or of a memory deleted since, whose links outlive it, stays, which no rea
 and the census does not count it. So does a turn that a held failure names whose retry,
 once the erasure ends, gives up: one of the target's own rows that finds no row at its
 keys, and one of rows stored apart whose memory is tombstoned, which the retry does not
-link.
+link. So does a turn that only the target's keys the step takes link, under a plan that is
+not org-wide.
 
 The step deletes the turns as a person erasure deletes the turns of a fact it erases
 (`derived_erasure.shadow_turns`): the chunks that copy them first, each bound to the agent
