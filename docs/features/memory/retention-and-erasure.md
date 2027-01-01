@@ -205,8 +205,9 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   document, which takes a pinned copy too. A purge under an `erasure` cause on an
   earlier build deleted the decision's lineage outright, so the cascade finds the copies
   such a purge left there by the erasure's records: a completed person erasure that
-  listed the decision for its purge, whose copy goes whole, a pinned one too, and the
-  cascade's own audit of the purge. A person erasure's records last about 90 days after
+  listed the decision for its purge, whose copy goes whole, a pinned one too, unless it
+  was written after the erasure began on decisions, and the cascade's own audit of the
+  purge. A person erasure's records last about 90 days after
   its request, and an audit row can be missing (its write does not fail the purge, and
   audit retention removes rows), so a copy left by an older purge with neither record
   stays

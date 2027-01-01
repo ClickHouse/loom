@@ -508,21 +508,39 @@ async def open_user_erasures(org: str, *, ch: _CHClient | None = None) -> list[s
 
 async def speaker_erasures(org: str, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """The org's speaker erasures in the live ledger (`LIVE_LEDGER`), each with its id
-    (`eid`), whether it completed (`done`) and when (`completed_s`, Unix seconds, None
-    before), and whether `loom.erasure_reversals` lists a restore of its deletes
-    (`reversed`). What it answers decides what the lineage worker purges, so it is a
-    decision read. The id's alias is not `erasure_id`, the reversals' column its subquery
-    reads."""
+    (`eid`), whether it completed (`done`) and when it was requested (`requested_s`, Unix
+    seconds). What it answers decides what the lineage worker purges, so it is a decision
+    read."""
     ch = ch or _default_client()
     with decision_reads():
         return await ch.query_all(
             "SELECT toString(id) AS eid, status = 'completed' AS done, "
-            "toUnixTimestamp(completed_at) AS completed_s, "
-            "id IN (SELECT erasure_id FROM loom.erasure_reversals WHERE org = {org:String}) "
-            "AS reversed FROM loom.erasure_requests FINAL "
+            "toUnixTimestamp(requested_at) AS requested_s FROM loom.erasure_requests FINAL "
             "WHERE org = {org:String} AND scope_type = 'speaker' AND " + LIVE_LEDGER,
             params={"org": org},
         )
+
+
+async def decisions_started(
+    org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """erasure id -> when its decisions step started (Unix milliseconds), for each of the
+    org's speaker erasures of `erasure_ids` whose row's `detail` records it
+    (`decisions_started_at`, naive UTC or with an ISO offset). The ids bind the table's
+    sort key, so only their rows' `detail` is read. What it answers decides what the
+    lineage worker purges, so it is a decision read."""
+    if not erasure_ids:
+        return {}
+    ch = ch or _default_client()
+    with decision_reads():
+        rows = await ch.query_all(
+            "SELECT toString(id) AS eid, toUnixTimestamp64Milli(parseDateTime64BestEffortOrZero("
+            "JSONExtractString(detail, 'decisions_started_at'), 3, 'UTC')) AS started_ms "
+            "FROM loom.erasure_requests FINAL "
+            "WHERE id IN {ids:Array(UUID)} AND org = {org:String} AND scope_type = 'speaker'",
+            params={"org": org, "ids": list(erasure_ids)},
+        )
+    return {str(r["eid"]): int(r["started_ms"]) for r in rows if int(r["started_ms"]) > 0}
 
 
 async def open_session_sagas(

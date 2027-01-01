@@ -1701,23 +1701,28 @@ while that version is at or before it:
 
 - A completed speaker erasure's `decision` item (`ledger_reads.decisions_erased`): the key
   in the saga's list of the decisions it purges (`loom.speaker_erasure_items`), under an
-  erasure that ClickHouse's ledger (`loom.erasure_requests`, within its live 89 days) holds
-  as a completed speaker erasure, at its completion, and that no restore reversed
-  (`loom.erasure_reversals`). Under the Postgres authority Postgres's ledger
-  (`loom.erasure_ledger`) and its copy of the items are read too: an erasure either ledger
-  holds unfinished counts for none, and of two completions the earlier counts. The key is
-  taken whole, a frozen row too, as the saga's purge takes every version and copy
-  (`speaker_decisions.purge`).
+  erasure that ClickHouse's ledger (`loom.erasure_requests`, within its live 89 days)
+  holds as a completed speaker erasure, at the start of its decisions step, which its
+  row's `detail` records (`decisions_started_at`, `ledger.decisions_started`, read for the
+  erasures that recorded a key of the page; the request's time on a build before the step
+  recorded it). Under the Postgres authority Postgres's ledger (`loom.erasure_ledger`),
+  which keeps no speaker run's `detail`, and its copy of the items are read too: an
+  erasure either ledger holds unfinished counts for none, and one only Postgres's ledger
+  holds counts from its request. Of several erasures that recorded the key, the latest
+  start counts. The key is taken whole, a frozen row too, as the saga's purge takes every
+  version and copy (`speaker_decisions.purge`).
 - The cascade's audit of its purge: a `decision.cascade` row under the namespace, action
   `deleted`, cause `erasure`, naming the memory id of the key's newest version in the
   shadow (`decision_sources.erasure_purges_audited`, which binds the audit's sort key from
-  the oldest such version on). A process remembers each key's read, so its next read of
-  the key starts a day before the last one, and an audit row readable more than a day
-  after its time is found only by a process that had not read the key. The key is judged
-  as a residue key of a privacy cause. The record of a restore went with the edges, so a
-  served row with a version there that neither the extractor nor a worker wrote
-  (`decision_sources.written_by_people`) reads as restored and stays, its history
-  redacted.
+  the oldest such version on). A process keeps, with its turns in the namespace, when its
+  last whole walk through the shadow's pages started and the memory ids the audit named
+  (`decision_residue.AuditMark`): an id named is not read again, and a later walk's read
+  of a key starts a day before the last whole walk did, or at the key's version, the
+  later. An audit row readable more than a day after its time is found only by a process
+  that had not walked the shadow. The key is judged as a residue key of a privacy cause.
+  The record of a restore went with the edges, so a served row with a version there that
+  neither the extractor nor a worker wrote (`decision_sources.written_by_people`) reads as
+  restored and stays, its history redacted.
 
 A key written since its record, one with no record, and one whose head in the shadow is a
 move's tombstone (its line lives under the namespace's name) are left. The records have

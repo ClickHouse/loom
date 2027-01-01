@@ -50,14 +50,15 @@ included, so the key is taken whole; and the cascade's `decision.cascade` audit 
 purge under the erasure cause, naming the memory id of the key's newest version there,
 under which the key is judged as any residue key of a privacy cause, a served row with a
 version a person wrote reading as restored, since the restore's record went with the
-edges. Either record counts only for a newest version at or before it (the erasure's
-completion, the audit's time): a key written since, or with no record, is left. A process
-remembers each key's read of the audit (`_audited`), so after its first reading of a
-namespace a turn reads only the audit rows written since the last, and a day more; an
-audit row readable more than a day after its time is found only by a process that had not
-read the key. A record has limits: a saga's lives as long as the erasure's ledger row,
-about 90 days after the request, and an audit write fails open and the audit's retention
-drops rows.
+edges. Either record counts only for a newest version at or before it (the start of the
+erasure's decisions step, the audit's time): a key written since, or with no record, is
+left. A process keeps, with its turns in a namespace, the start of its last whole walk
+through the shadow's pages and the memory ids the audit named (`AuditMark`), so after its
+first walk a key's read of the audit starts a day before that walk did; an audit row
+readable more than a day after its time is found only by a process that had not walked
+the shadow. A record has limits: a saga's lives as long as the erasure's ledger row, about
+90 days after the request, and an audit write fails open and the audit's retention drops
+rows.
 
 Each row whose head the purge took is audited `deleted` (`decision.cascade`, reason
 `source_removed:<cause>`), carrying the label of the row as the pass read it, and counted
@@ -68,7 +69,7 @@ address. Nothing is written to the edges: they read `deleted` already, or are go
 from __future__ import annotations
 
 import time
-from collections import Counter, OrderedDict
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal, NamedTuple
@@ -100,25 +101,45 @@ PAGE_KEYS: Final = 2000
 # not a setting: how old a row's newest version is before the pass judges it; the
 # extractor writes a row, then its edges (`decision_lineage.record_mined`)
 SETTLE_NS: Final = 3600 * 10**9
-# not a setting: the shadow keys whose read of the cascade's audit a process remembers, the
-# least recently read dropped first (about 400 bytes each, 8 MB in all)
-AUDITED_KEYS: Final = 20_000
-# not a setting: how far before a remembered read of the audit the next read of the same
-# key starts: an audit row is readable a little after its time (an insert's flush, a
-# replica's lag)
+# not a setting: how far before the start of the last whole walk through a shadow's pages
+# the next walk's reads of the audit start: an audit row is readable a little after its
+# time (an insert's flush, a replica's lag, another replica's clock)
 AUDIT_MARGIN_NS: Final = 86400 * 10**9
-# (org, namespace, memory id, version) of a shadow key with no edge → when the audit was
-# read for it, and the time of the cascade's erasure audit of it found then (0: none), in
-# nanoseconds
-_AUDITED: OrderedDict[tuple[str, str, str, int], tuple[int, int]] = OrderedDict()
+
+
+@dataclass(slots=True)
+class AuditMark:
+    """What a process read of the cascade's erasure audit in one namespace's shadow, kept
+    with its turns there (`decision_cascade._Seen`): when its last whole walk through the
+    shadow's pages started (`since`, nanoseconds, 0 before one), when the walk under way
+    started, and the memory ids the audit named, with the audit's time, in the last whole
+    walk (`named`) and in the walk under way (`naming`). A walk's reads each see the audit
+    rows written before it started, so the next walk's read of a key starts
+    `AUDIT_MARGIN_NS` before that; an id the audit named is not read again, and one the
+    walks stop meeting is dropped with its walk's set."""
+
+    since: int = 0
+    started: int = 0
+    named: dict[str, int] = field(default_factory=dict)
+    naming: dict[str, int] = field(default_factory=dict)
+
+    def begin(self, now: int) -> None:
+        """A walk starts at the shadow's first page."""
+        self.started, self.naming = now, {}
+
+    def walked(self) -> None:
+        """The walk read the shadow's last page: every key of the shadow was read after it
+        started."""
+        self.since, self.named = self.started, self.naming
 
 
 class Residue(NamedTuple):
     """The cause of the purge whose confirm left a key's rows in the shadow, and whether a
-    purge of the key kept its row there for a person's restore (`kept_by`), which the row
-    itself cannot show; under the cascade's audit of an erasure's purge, whether a person
-    wrote a version of it there (`erased`). `whole`: a completed speaker erasure recorded
-    the key for its purge, which takes every version and copy, frozen ones included."""
+    purge of the key kept its row there for a person's restore (`restored`): a `kept_by`
+    edge says so, which the row itself cannot show, and under the cascade's audit of an
+    erasure's purge a version a person wrote there does (`erased`). `whole`: a completed
+    speaker erasure recorded the key for its purge, which takes every version and copy,
+    frozen ones included."""
 
     cause: str
     restored: bool
@@ -200,14 +221,23 @@ def _judged(
 
 
 async def sweep(
-    org: str, namespace: str, *, after: str, pass_id: str, counts: Counter[str]
+    org: str,
+    namespace: str,
+    *,
+    after: str,
+    audit_mark: AuditMark,
+    pass_id: str,
+    counts: Counter[str],
 ) -> Swept:
     """One page of `namespace`'s shadow from `after`: its residue keys judged (`_judge`),
     the history of each kept under a privacy cause redacted and the rows derived from each
     taken under a provider's terms purged (`decision_cascade_acts.settle_in_shadow`), then
     the taken keys ready purged there, a group of at most `GROUP_KEYS` keys at a time, and
-    audited. Nothing is sent while the mutation tables are behind
-    (`decision_purge.mutations_behind`)."""
+    audited. The first page starts a walk through the shadow in `audit_mark`, and the last
+    ends it, once the erasure's records of its keys are read. Nothing is sent while the
+    mutation tables are behind (`decision_purge.mutations_behind`)."""
+    if not after:
+        audit_mark.begin(time.time_ns())
     page = await store.shadow_keys(org, namespace, PAGE_KEYS, after=after)
     cut = len(page) >= PAGE_KEYS
     following = page[-1].memory_key if cut else ""
@@ -217,7 +247,10 @@ async def sweep(
         org,
         namespace,
         [k for k in page if not k.purges and not k.standing_edges and k.version < settled],
+        audit_mark,
     )
+    if not cut:
+        audit_mark.walked()
     if not residues:
         return Swept(following, cut, False)
     if await decision_purge.mutations_behind():
@@ -241,71 +274,66 @@ async def sweep(
     return Swept(after if left and not cut else following, cut, left)
 
 
-async def erased(org: str, namespace: str, bare: Sequence[ShadowKey]) -> dict[str, Residue]:
+async def erased(
+    org: str, namespace: str, bare: Sequence[ShadowKey], audit_mark: AuditMark
+) -> dict[str, Residue]:
     """The keys of `bare` (keys of the shadow with no edge under `namespace`, settled) whose
     rows a purge under the erasure cause left there, by its record, each with that cause.
     First those a completed speaker erasure recorded for its purge, taken whole
     (`ledger_reads.decisions_erased`); then those whose memory id the cascade audited
     deleted under that cause (`_audited`), marked restored when a person wrote a version
     of them there (`store.written_by_people`), since the record of a restore went with the
-    edges. A record counts for a key whose newest version there is
-    at or before it: a write since is one the purge never saw."""
+    edges. A record counts for a key whose newest version there is at or before it (the
+    start of the erasure's decisions step, the audit's time): a write since is one the
+    purge never saw."""
     if not bare:
         return {}
-    by_key = {k.memory_key: k for k in bare}
     found: dict[str, Residue] = {}
-    recorded = await ledger_reads.decisions_erased(
-        org, [(namespace, *EXTRACTOR_WRITER, k) for k in by_key]
-    )
-    for key, completed_s in recorded.items():
-        if by_key[key[4]].version <= completed_s * 10**9:
-            found[key[4]] = Residue(ERASURE_CAUSE, restored=False, whole=True)
+    versions = {k.memory_key: k.version for k in bare}
+    recorded = await ledger_reads.decisions_erased(org, namespace, list(versions))
+    for key, purged_from in recorded.items():
+        if versions[key] <= purged_from:
+            found[key] = Residue(ERASURE_CAUSE, restored=False, whole=True)
     rest = [k for k in bare if k.memory_key not in found]
     if not rest:
         return found
-    audited = await _audited(org, namespace, rest)
+    audited = await _audited(org, namespace, rest, audit_mark)
     hits = [k.memory_key for k in rest if k.memory_id in audited]
     people = await store.written_by_people(org, namespace, hits) if hits else set()
     return found | {k: Residue(ERASURE_CAUSE, restored=k in people) for k in hits}
 
 
-async def _audited(org: str, namespace: str, keys: Sequence[ShadowKey]) -> dict[str, int]:
-    """memory id → the time of the cascade's audit of its purge under the erasure cause, at
-    or after the newest version of its key (nanoseconds), for the keys of `keys` the audit
-    names so (`store.erasure_purges_audited`). The audit is appended at each row's time and
-    never rewritten, so the process remembers each key's read (`_AUDITED`): a key the audit
-    named is not read again, and the next read of another starts `AUDIT_MARGIN_NS` before
-    the last one, not at the key's version. So once a namespace's keys were read, a turn
-    reads the audit rows written since the turn before, and a day more; a key whose newest
-    version changed, or that the process dropped or never read, is read from its
-    version."""
-    now = time.time_ns()
-    found: dict[str, int] = {}
-    ask: dict[ShadowKey, int] = {}
+async def _audited(
+    org: str, namespace: str, keys: Sequence[ShadowKey], audit_mark: AuditMark
+) -> set[str]:
+    """The memory ids of `keys` the cascade's audit names deleted under the erasure cause
+    at or after the newest version of their key (`store.erasure_purges_audited`). The
+    audit is appended at each row's time and never rewritten, so an id the walks' mark
+    (`audit_mark`) holds named is not read again, and another key's read starts at its
+    version or `AUDIT_MARGIN_NS` before the last whole walk started, the later: a walk's
+    first read reaches the oldest candidate's version, and each after it the rows written
+    since the walk before, and a day more."""
+    hits: set[str] = set()
+    ask: list[ShadowKey] = []
     for k in keys:
-        seen = _AUDITED.get((org, namespace, k.memory_id, k.version))
-        if seen is None:
-            ask[k] = k.version
-        elif seen[1]:
-            found[k.memory_id] = seen[1]
-            _AUDITED.move_to_end((org, namespace, k.memory_id, k.version))
+        at = audit_mark.naming.get(k.memory_id) or audit_mark.named.get(k.memory_id, 0)
+        if at >= k.version:
+            hits.add(k.memory_id)
+            audit_mark.naming[k.memory_id] = at
         else:
-            ask[k] = max(k.version, seen[0] - AUDIT_MARGIN_NS)
+            ask.append(k)
     if not ask:
-        return found
+        return hits
+    floor = audit_mark.since - AUDIT_MARGIN_NS
     read = await store.erasure_purges_audited(
-        org, namespace, {k.memory_id for k in ask}, min(ask.values())
+        org, namespace, {k.memory_id for k in ask}, min(max(k.version, floor) for k in ask)
     )
     for k in ask:
         at = read.get(k.memory_id, 0)
-        at = at if at >= k.version else 0
-        if at:
-            found[k.memory_id] = at
-        _AUDITED[(org, namespace, k.memory_id, k.version)] = (now, at)
-        _AUDITED.move_to_end((org, namespace, k.memory_id, k.version))
-    while len(_AUDITED) > AUDITED_KEYS:
-        _AUDITED.popitem(last=False)
-    return found
+        if at >= k.version:
+            hits.add(k.memory_id)
+            audit_mark.naming[k.memory_id] = at
+    return hits
 
 
 async def _judge(

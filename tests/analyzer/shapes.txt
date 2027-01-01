@@ -2942,6 +2942,7 @@
 4bc6614240d0	SELECT c.ts AS ts, c.org AS org, c.namespace AS namespace, c.thread_id AS thread_id, c.agent AS agent, c.msg_id AS msg_id, c.writer AS writer, c.user_id AS user_id, c.label_set_id AS label_set_id FROM
 4bcc04f84e04	SELECT agent, user_id, session_id, memory_key, newest, first_write, head_tombstoned_at, head_expires_at, newest_state, namespace, label_set_id, actor, plain, hidden, held, held_delete, consolidated, h
 4bcc327f9556	ALTER TABLE loom.knowledge_gaps DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
+4bd3ce838ee4	SELECT toString(id) AS eid, toUnixTimestamp64Milli(parseDateTime64BestEffortOrZero(JSONExtractString(detail, ?), ?, ?)) AS started_ms FROM loom.erasure_requests FINAL WHERE id IN {ids:Array(UUID)} AND
 4bd6ace40270	SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh
 4be0a8cfd46b	SELECT memory_key, toString(memory_id) AS id, version, memory_type, toString(status) AS status, source_class, agent, user_id, session_id, actor, updated_at, sensitivity, org, namespace, redacted_at FR
 4be7ef885983	SELECT namespace, source_uri, chunk_idx, doc_version, JSONExtractUInt(chunk_metadata, ?) AS revision, cosineDistance(embedding, {q:Array(Float32)}) AS distance, ? AS lexical, arrayIntersect(keys, {key
@@ -3410,7 +3411,6 @@
 571f3bbca041	SELECT namespace, agent, user_id, session_id, memory_key, memory_type, content_excerpt, toString(created_at) AS created_at, toString(valid_at) AS valid_at, version, source_class, verified, label_set_i
 57236d777d52	SELECT count() AS n, if(n = ?, NULL, max(started_at)) AS latest FROM loom.agent_runs FINAL WHERE org = {org:String} AND namespace = {ns:String} AND NOT match(run_id, ?)
 573ee1c0bfeb	SELECT org, namespace, suite, case_id, content, drafted_by, drafted_at FROM loom.knowledge_suite_drafts WHERE org = {org:String} AND namespace = {ns:String} AND id = ? ORDER BY suite, case_id, drafted
-574687b6496d	SELECT toString(id) AS eid, status = ? AS done, toUnixTimestamp(completed_at) AS completed_s, id IN (SELECT erasure_id FROM loom.erasure_reversals WHERE org = {org:String}) AS reversed FROM loom.erasu
 574bca979662	SELECT symbol_id, qualified_name, name, kind, path, tier, start_line FROM loom.code_symbols FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND qualified_name >= {
 574c812e6acb	SELECT count() AS n FROM loom.memory_versions WHERE org = {org:String} AND ((has(arrayMap(u -> lowerUTF8(u), {spellings:Array(String)}), lowerUTF8(replaceRegexpOne(verified_by, ?, ?))) AND verified_at
 5751a69d2eb8	SELECT source_uri, replaceRegexpOne(access_json, ?, ?) != {entries:String} AS moved, ifNull(toUnixTimestamp64Milli(parseDateTime64BestEffortOrNull(JSONExtractString(access_json, ?), ?, ?)), ?) AS chec
@@ -6677,6 +6677,7 @@ abaefd767c16	ALTER TABLE loom.memory_records DELETE WHERE (org = {org:String} AN
 abb747aa5537	SELECT ts, event_type, org, namespace, actor, subject, request_id, row_hash FROM loom.audit_log WHERE org = {org:String} AND namespace = {ns:String} AND event_type = {et:String} AND event_type = ? AND
 abb7ed903d8b	SELECT agent, user_id, session_id, memory_key FROM loom.memory_embeddings WHERE org = {org:String} AND namespace = {ns:String} AND scope IN {scopes:Array(String)} AND embedding_model = {model:String}
 abb7f6ad6964	SELECT count() AS n FROM loom.code_contract_facets WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+abbd596dc28c	SELECT toString(id) AS eid, status = ? AS done, toUnixTimestamp(requested_at) AS requested_s FROM loom.erasure_requests FINAL WHERE org = {org:String} AND scope_type = ? AND requested_at > now() - INT
 abc727fc102d	SELECT test_name, sum(runs) AS runs_in_window, sum(fails) AS fails_in_window, count() OVER () AS matches FROM loom.qa_test_daily FINAL WHERE org = {org:String} AND qa_namespace = {ns:String} AND day >
 abc82dac1289	SELECT memory_key, namespace, label_set_id, input_namespaces, reach_removed FROM loom.memory FINAL WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND memory_key I
 abca79b89314	SELECT cid, count() AS n, avgForEach(arrayMap(x -> x / if(norm > ?, norm, ?), v)) AS mean FROM (SELECT cid, CAST(embedding AS Array(Float32)) AS v, L2Norm(v) AS norm FROM loom.chunk_ivf WHERE org = {o

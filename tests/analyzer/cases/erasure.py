@@ -467,8 +467,9 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_ledger.list_completed_requests(since=datetime(2026, 1, 1), org=ORG, ch=ch)
     await erasure_ledger.list_completed_requests(since=datetime(2026, 1, 1), ch=ch)
     # The org's speaker erasures, whose completed sagas' decision items the lineage
-    # worker's residue pass reads.
+    # worker's residue pass reads, and the start of their decisions step.
     await erasure_ledger.speaker_erasures(ORG, ch=ch)
+    await erasure_ledger.decisions_started(ORG, [_ID], ch=ch)
     await erasure_ledger.list_stuck_in_progress(
         stale_threshold_seconds=300, max_attempts=5, batch_size=10, ch=ch
     )
