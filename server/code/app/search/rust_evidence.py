@@ -105,6 +105,7 @@ class _Pool:
 
     def __init__(self, first: CodeUnit, hits: list[CodeUnit]) -> None:
         self.by_name: dict[str, list[CodeUnit]] = defaultdict(list)
+        self.inline_types: set[str] = set()
         crate = first.path.split("/")
         if "src" not in crate:
             return
@@ -139,12 +140,15 @@ class _Pool:
                 )
             module = paths[path]
             if module and u.symbol.startswith(module):
-                self.by_name[unnumbered(u.symbol[len(module) :])].append(u)
+                name = unnumbered(u.symbol[len(module) :])
+                self.by_name[name].append(u)
+                if u.kind == "class_skeleton" and "::" in name:
+                    self.inline_types.add(name.rpartition("::")[2])
 
     def one(self, name: str, path: str = "") -> CodeUnit | None:
         # Different modules can define different types under one short name.
         owner, sep, _ = name.partition("::")
-        if sep and len(self.by_name.get(owner, ())) > 1:
+        if owner in self.inline_types or (sep and len(self.by_name.get(owner, ())) > 1):
             return None
         hits = [u for u in self.by_name.get(name, ()) if not path or path == u.path]
         return hits[0] if len(hits) == 1 else None
@@ -358,13 +362,14 @@ def _unique_calls(prose: str, calls: list[tuple[str, str]], hits: list[CodeUnit]
         ]
         if len(entries) != 1:
             return False
-        # A type can be declared in a different module from its impl.
+        # The declaration can be in another module, including an inline
+        # module in the same file. A short owner cannot disambiguate them.
         owners = [
             u
             for u in hits
             if u.kind == "class_skeleton"
             and u.path.endswith(".rs")
-            and unnumbered(u.symbol) == f"{module_scope_rust(u.path)}::{typ}"
+            and unnumbered(u.symbol).endswith(f"::{typ}")
         ]
         if owners and (len(owners) > 1 or not _Pool(entries[0], owners).one(typ)):
             return False

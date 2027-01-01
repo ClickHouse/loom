@@ -177,6 +177,20 @@ async def test_a_second_crate_can_supply_the_requested_entry(query: str) -> None
     assert await _order(_state(), split, query) == split
 
 
+@pytest.mark.parametrize("both", [True, False])
+async def test_an_inline_module_can_declare_the_same_short_owner(both: bool) -> None:
+    rows = _forwarded()
+    rows[0].body = rows[0].body.replace("Label::decode", "Self::decode")
+    nested = _unit("legacy::Label", 21, "pub struct Label(u32);", kind="class_skeleton")
+    if both:
+        rows.append(nested)
+    else:
+        rows[3] = nested
+    state = _state()
+    assert await _order(state, rows, _READ) == rows
+    assert not state.body_group
+
+
 @pytest.mark.parametrize("index", [0, 5])
 async def test_library_and_binary_do_not_share_a_crate_root(index: int) -> None:
     rows = _forwarded()
