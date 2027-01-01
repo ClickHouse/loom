@@ -453,11 +453,9 @@ _STORE_CHECK = (
 _COUNTS_WITHHELD = (
     "True when your labels may hide a document of the namespace, or could not be read, so "
     "the counts the source's sync turns, decision mining, retirements, retention, store "
-    "check, exclusion rules and turn maps make over every document are not answered; "
-    "absent otherwise. Of any source whose copies live in the namespace, a worker's "
-    "registration included, inspect answers no retirements. "
-    "retention_pending and retention_unknown_time read 0, excluded_items and an inspect's "
-    "time_precision_counts {}, the store check's error '', and each pending change's "
+    "check, exclusion rules and turn maps make over every document are not answered. The "
+    "entry's retention_pending and retention_unknown_time read 0, excluded_items and an "
+    "inspect's time_precision_counts {}, the store check's error '', and each pending change's "
     "documents and by_type, each rule's removed, excluded and unchecked, the store check's "
     "counts and times and sync.store_deleted_held are null. Of a source with a shared "
     "connection, the sync block keeps only its times, status, holds and health, progress "
@@ -466,7 +464,9 @@ _COUNTS_WITHHELD = (
     "Of a source assigned to a worker subject whose copies live in the namespace, its sync "
     "block's turn counts and held files read 0 or empty, its expiry and last full listing "
     "times empty, its access counts and unread counts are left out, its progress names no "
-    "figure, and the mining view answers 0 and false."
+    "figure, and the mining view answers 0 and false. Of any source whose copies live in "
+    "the namespace, a worker's registration included, inspect answers no retirements. "
+    "Absent otherwise."
 )
 _SECRET_POLICY = (
     "What the source's document writes do with a credential-shaped value: redact, hold or "

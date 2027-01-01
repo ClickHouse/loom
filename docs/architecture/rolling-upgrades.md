@@ -38875,10 +38875,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       side; the mixed-version gate does not check this rule.
 
 1446. **What a shared source's turns, the mining worker, the catalogue's copy counts and
-      a source's retirement records counted goes only to a caller whose labels keep every
-      row of the namespace, and so does an assigned source's mining and catalogue
-      count** (no migration, no setting, no stored form; one wire field, the catalogue
-      card's `counts_withheld`, and the update answer's `counts_withheld` also marks a
+      spend and a source's retirement records counted goes only to a caller whose labels
+      keep every row of the namespace, and so does an assigned source's mining** (no
+      migration, no setting, no stored form; one wire field, the catalogue card's
+      `counts_withheld`, and the update answer's `counts_withheld` also marks a
       re-derivation's, a channel's and a preview's withheld counts;
       `source_passes.counts_decided`, `sources._uncounted`, `sources._retirements_read`).
       To a caller whose label scope may leave out a row of the namespace or of its
@@ -38890,22 +38890,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       or discovery for it, nor for a source assigned to a worker subject whose copies live
       in the namespace. Inspect answers such an admin no `retirements`, with
       `counts_withheld`, for any source whose copies live in the namespace, a worker's
-      registration included. `knowledge.catalog` answers the card of a shared or such an
-      assigned source no `documents` and its items no `documents`, `oldest_at` or
-      `newest_at`, and marks the card `counts_withheld`; it reads the label scope of
-      each namespace with such a source on every call, where N-1 read it only when
-      `progress` was asked. `knowledge.source.list_org`, `knowledge.source.sync_now`'s
-      `requeued`, and in `knowledge.source.update` the channels, a re-derivation's counts
-      and a profile preview's backfill `items` decide the same, and each holds back the
-      request's statement count, rows and bytes read there; an unshare bound the source
-      cannot hold is refused with no page count or `smallest_s`. N-1 answers every reader
-      those figures and reports its store figures. While both builds serve, the same
-      caller can be answered a source's counts and retirements by N-1 and none by N. The
-      dashboard and CLI of N say the counts are not shown in place of N's zeros; those of
-      N-1 show a shared source's withheld zeros as counts, their mining lines print a
-      withheld spend as $0, they show no retirements where N withholds them, and the
-      dashboard's unshare form shows N's refusal by its text alone. A rollback needs no
-      step. `tests/unit/test_shared_turn_counts_labels.py`,
+      registration included. `knowledge.catalog` answers the card of any source whose
+      copies live in the namespace, a source worker's registration included, no
+      `documents` or `cost_30d`, its items no `documents`, `oldest_at` or `newest_at` and
+      its progress no figure, and marks the card `counts_withheld`; it reads the label
+      scope of each namespace with such a source on every call, where N-1 read it only
+      when `progress` was asked of a namespace with a shared or assigned source.
+      `knowledge.source.list_org`, `knowledge.source.sync_now`'s `requeued`, and in
+      `knowledge.source.update` the channels, a re-derivation's counts and a profile
+      preview's backfill `items` decide the same, and each holds back the request's
+      statement count, rows and bytes read there; an update holds such a caller's unshare
+      bound to the sync turns' floor alone and accepts a larger one the source's pages
+      cannot hold. N-1 answers every reader those figures, reports its store figures and
+      refuses that bound. While both builds serve, the same caller can be answered a
+      source's counts, spend and retirements by N-1 and none by N, and the same unshare
+      bound can be refused by N-1 and accepted by N. The dashboard and CLI of N say the
+      counts are not shown in place of N's zeros; those of N-1 show a shared source's
+      withheld zeros as counts, their mining lines print a withheld spend as $0, and they
+      show no retirements where N withholds them. A rollback needs no step.
+      `tests/unit/test_shared_turn_counts_labels.py`,
       `tests/unit/test_source_turn_counts_labels.py`,
       `tests/unit/test_retirement_counts_labels.py`,
       `tests/unit/test_item_derive_pass.py`, `tests/unit/test_source_duplicates.py`,

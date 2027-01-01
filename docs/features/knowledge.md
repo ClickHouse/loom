@@ -3187,11 +3187,13 @@ it to choose where to search.
   whose budget store or ledger did not answer; the answer's `degraded` list then names
   `rate_unread` or `cost_unread`. A word's `reason`, why it is unproven, is shown to a
   namespace admin and is `''` for any other reader.
-- A source with a shared connection, or assigned to a worker subject with namespace
-  access, has its copies counted whole, a copy under a removal entry included. To a caller
-  whose labels may hide a document of the namespace, or could not be read, its card
-  answers `documents` null, each item's `documents`, `oldest_at` and `newest_at` null and
-  `progress` with no figure, and says so with `counts_withheld: true`, left out otherwise
+- A source whose copies live in the namespace (a source with a shared connection, a source
+  worker's registration, or a source assigned to a worker subject with namespace access)
+  has its copies counted whole, a copy under a removal entry included, and its spend books
+  every copy's writes. To a caller whose labels may hide a document of the namespace, or
+  could not be read, its card answers `documents` and `cost_30d` null, each item's
+  `documents`, `oldest_at` and `newest_at` null and `progress` with no figure, and says so
+  with `counts_withheld: true`, left out otherwise
   ([counts over every document](../architecture/labels.md#counts-over-every-document)).
 - `mode_advice` holds the moves of a data set's mode that its reads, live legs and spend
   over a window advise, computed once a day
@@ -5793,11 +5795,12 @@ seconds (70 minutes) at the defaults. An add or update that sets a bound below t
 smallest the source holds is refused with 422 `VALIDATION_FAILED`, reason
 `cadence_unmeetable`, whose `detail.smallest_s` is that smallest bound, rounded up to a
 minute: 5,340 seconds for 100,000 pages at 3 requests a second, and whose `detail.binds`
-says what sets it, `turns` or `rate`. To an administrator whose labels may hide a document
-of the namespace, or could not be read, the refusal names neither, nor the page count,
-which count every page the source stores. A source that grows past its bound after it is
-set keeps its bound, and its passes run as often as the turns and the budget let them. An
-add or update that sends the option answers 503 `OVERLOADED`
+says what sets it, `turns` or `rate`. A source that grows past its bound after it is set
+keeps its bound, and its passes run as often as the turns and the budget let them. So an
+update by an administrator whose labels may hide a document of the namespace, or could
+not be read, is refused only a bound below the turns' floor, with `binds` `turns`, and any
+larger bound is accepted, since the smallest bound the rate sets counts every page the
+source stores. An add or update that sends the option answers 503 `OVERLOADED`
 (`reason: "rollout_incomplete"`, `retry_after_s` 30) until every Loom process runs the
 build that holds the bound ([rolling upgrades](../architecture/rolling-upgrades.md)).
 

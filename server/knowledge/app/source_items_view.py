@@ -235,7 +235,7 @@ async def read(
 
 
 async def update_view(
-    src: KnowledgeSource, channels: Sequence[KnowledgeSourceChannel]
+    src: KnowledgeSource, channels: Sequence[KnowledgeSourceChannel], *, figures: bool = True
 ) -> ItemsView:
     """What the admin who sent an update of `src` is shown of its `channels` and the items
     that name them, as list and inspect show them to an admin (`sources._channel_admin`):
@@ -245,7 +245,9 @@ async def update_view(
     that can be marked. An update narrowed to an audience is shown the channels as a
     reader who is no admin is; a mirrored source's still marks its request. A shared
     source's walk figures go to that admin only where its label scope keeps every row of
-    the namespace (`source_passes.counts_decided`), as list and inspect decide."""
+    the namespace (`source_passes.counts_decided`), as list and inspect decide; an answer
+    that carries none of them (`figures` False, as `apply_items` reads the items'
+    visibility alone) makes no decision, loads no scope and is shown none."""
     narrowed = reach.narrowed()
 
     async def admin(s: KnowledgeSource) -> bool:
@@ -259,8 +261,8 @@ async def update_view(
         return not narrowed  # the update itself asked for the namespace's admin grant
 
     op = "knowledge.source.update"
-    counted = not served(src) or await source_passes.counts_decided(
-        src.org, src.namespace, [src], op=op
+    counted = not served(src) or (
+        figures and await source_passes.counts_decided(src.org, src.namespace, [src], op=op)
     )
     seen = await read(
         src.org, src.namespace, [src], admin=admin, admin_role=admin_role, counted=counted, op=op

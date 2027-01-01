@@ -24,6 +24,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     catalog,
+    served_counts,
     slack_sources,
     source_access,
     source_items_view,
@@ -370,6 +371,33 @@ def test_an_update_and_a_confirmation_mark_the_channel_counts_they_withhold(
     for out in (confirmed, window):
         secret = next(c for c in out.channels if c.id == SECRET)
         assert (out.counts_withheld, secret.documents) == ((True, None) if partial else (False, 4))
+
+
+def test_a_card_update_of_a_shared_chat_source_makes_no_count_decision(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A card update answers a chat source's channel items by their visibility alone
+    (`source_items_view.apply_items`), with no walk figure. Fails when it makes the count
+    decision, which loads the caller's label scope, holds the request's store figures back
+    and notes a scope it cannot read, for an answer that withholds nothing; or when it
+    leaves the channel item out."""
+    decided: list[str] = []
+
+    async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
+        decided.append(namespace)
+        return False
+
+    monkeypatch.setattr(served_counts, "counts_whole", counts_whole)
+    _added(world, NAMESPACE, items=[{"type": "channel", "id": SECRET}])
+    work = request_work.RequestWork()
+
+    async def answer() -> dict[str, Any]:
+        with request_work.bind(work):
+            return await app.card_update_registration(_stored(world))
+
+    items = asyncio.run(answer())["items"]
+    assert [i["id"] for i in items if i.get("type") == "channel"] == [SECRET]
+    assert (decided, work.store_parts_withheld) == ([], False)
 
 
 @pytest.mark.parametrize("options", [MEMBERS, NAMESPACE], ids=["members", "namespace"])

@@ -1983,11 +1983,11 @@ the server authorizes. A namespace admin's role holds no removal entry, so it is
 exception. The decision is made before any read, from the label state, and reads no copy; a
 request makes it once for each namespace it answers that holds such a source
 (`knowledge.source.list_org` once for each namespace on its page), and list and inspect
-make it once with their governance counts. The catalogue's card counts every copy, so it
-answers such a caller no `documents` for such a source, and its progress passes no admitted
-figure. A removal's counts go as [counts over every document](#counts-over-every-document)
-says, and a revocation purge's counts and holds only to a request with no principal whose
-read is not narrowed
+make it once with their governance counts. The catalogue's card counts every copy, and its
+spend books every copy's writes, so it answers such a caller no `documents` or `cost_30d`
+for such a source, and its progress passes no admitted figure. A removal's counts go as
+[counts over every document](#counts-over-every-document) says, and a revocation purge's
+counts and holds only to a request with no principal whose read is not narrowed
 ([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)).
 
 The reports and passes that scan a namespace decide the same way, before their first
@@ -7201,23 +7201,25 @@ caller counts every row. Where the caller's label scope cannot be read,
   before: its own access decides it. The shared source's `status`, `health`, pause,
   revocation and the times it was asked for and synced go to every reader of the
   namespace: they tell whether a turn failed, not what it counted. `knowledge.catalog`
-  and `knowledge.source.list_org` read the label scope once for each namespace with such
-  a source, the catalogue before it reads a card's counts, and answer such a caller no
-  progress or pass counts for it. The catalogue answers no card `documents` and no
-  channel or team item's `documents`, `oldest_at` or `newest_at`, which count every copy,
-  of such a source or of an assigned one whose copies live in the namespace, and marks
-  the card `counts_withheld`; `list_org` answers no `detail`, `failed_counts` or
-  `lagging_container`. A retry by `knowledge.source.sync_now` answers such a caller no
-  `requeued`. An update answers its admin no channel's `documents`, `oldest_seen` or
-  `beyond_api_window`, no lap counts for a re-derivation it cancels or resumes, and in a
-  profile preview no backfill `items`, each with `counts_withheld`. An update that sets a
-  page store source's unshare bound below the smallest it holds is refused
-  `cadence_unmeetable` with neither the page count nor the smallest bound, which count
-  every page it stores. Each request that withholds holds its store figures back.
-- Still open, for such a caller: whether that unshare bound is refused at all moves with
-  the pages the source stores, a hidden page included, so a caller can probe the smallest
-  bound by sending bounds one after another. The bound is what keeps an unshared page
-  from being served past it, and the refusal protects that promise, so it stays.
+  reads the label scope once for each namespace with a source whose copies live in the
+  namespace, before it reads a card's counts, and `knowledge.source.list_org` once for
+  each namespace with such a source; both answer such a caller no progress or pass counts
+  for it. The catalogue counts every copy of any source whose copies live in the
+  namespace, a source worker's registration and an assigned source included, and its
+  ledger books every copy's writes to the source, so of each such source it answers no
+  card `documents` or `cost_30d`, no channel or team item's `documents`, `oldest_at` or
+  `newest_at`, and no progress figure, and marks the card `counts_withheld`; `list_org`
+  answers no `detail`, `failed_counts` or `lagging_container`. A retry by
+  `knowledge.source.sync_now` answers such a caller no `requeued`. An update answers its
+  admin no channel's `documents`, `oldest_seen` or `beyond_api_window`, no lap counts for
+  a re-derivation it cancels or resumes, and in a profile preview no backfill `items`,
+  each with `counts_withheld`; a card update, whose items carry no count, makes no
+  decision. The smallest unshare bound a page store source holds at its rate counts every
+  page it stores, so an update holds such a caller's bound to the sync turns' floor
+  alone, which counts no page, refusing one below it with that floor, and accepts any
+  larger one: a source that grows past its bound keeps it too, its passes running as
+  often as the turns and the budget let them. Each request that withholds holds its store
+  figures back.
 - Every reader of the namespace lists a pending change: in list and inspect, in the
   `change_pending` refusal, in the `pending_change` of an answer that changed nothing,
   and in `rules[].pending_change`. So in an org that may hold a labelled row, or whose

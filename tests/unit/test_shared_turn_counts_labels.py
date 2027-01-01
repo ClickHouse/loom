@@ -68,6 +68,7 @@ from server.knowledge.domain import failures, mining, reference_rules
 from server.knowledge.domain import item_derive as derive_domain
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.kinds import notion as notion_kind
 from server.knowledge.domain.kinds.linear import TEAM_OK, TEAMS_STATE
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import decision_mining as mining_store
@@ -681,20 +682,23 @@ WIKI = KnowledgeSource(
 
 
 @pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
-def test_an_unshare_bound_refusal_names_the_pages_only_to_a_caller_served_every_row(
+def test_an_unshare_bound_is_judged_by_the_pages_only_for_a_caller_served_every_row(
     monkeypatch: pytest.MonkeyPatch, partial: bool
 ) -> None:
-    """An update's unshare bound below the smallest the source holds is refused, and that
-    smallest bound counts every page the source stores, a hidden one's included. Fails
-    when the refusal to a caller whose labels may hide a document of the namespace tells
-    the world with a hidden page from the one without it, by the page count or the
-    smallest bound in its text or detail, or the request keeps its store figures; or the
-    refusal to a caller served every row does not name them."""
+    """The smallest unshare bound a source holds at its rate counts every page it stores, a
+    hidden one's included; the sync turns' floor counts none. Fails when a caller whose
+    labels may hide a document of the namespace is answered a bound above the floor
+    differently in the world with a hidden page than in the one without it, is refused it,
+    is not refused a bound below the floor with the floor named, has the pages counted, or
+    the request keeps its store figures; or when a caller served every row is not refused
+    the bound the pages cannot hold, with the pages named."""
     _install(monkeypatch, partial=partial)
-    pages = iter((100_000, 100_001))  # the world without the hidden page, then with it
+    worlds = (100_000, 100_001)  # the world without the hidden page, then with it
+    counted: list[int] = []
 
     async def count_items(org: str, namespace: str, *_: Any) -> int:
-        return next(pages)
+        counted.append(worlds[len(counted) % 2])
+        return counted[-1]
 
     async def sync_detail(src: KnowledgeSource) -> dict[str, Any]:
         return {}
@@ -702,24 +706,34 @@ def test_an_unshare_bound_refusal_names_the_pages_only_to_a_caller_served_every_
     monkeypatch.setattr(app.store, "count_items", count_items)
     monkeypatch.setattr(app, "sync_detail", sync_detail)
     work = request_work.RequestWork()
-    sent = {"unshare_bound_s": 4800}
+    floor = notion_kind.unshare_turn_floor_s()
 
-    async def refusals() -> list[dict[str, Any]]:
-        out = []
+    async def answers(bound_s: int) -> list[dict[str, Any] | None]:
+        out: list[dict[str, Any] | None] = []
         with request_work.bind(work):
-            for _ in (1, 2):
-                with pytest.raises(LoomServerError) as e:
-                    await app._require_kind_options_settable(WIKI, sent, sent)
-                out.append(e.value.to_detail())
+            for _ in worlds:
+                try:
+                    await app._require_unshare_settable(WIKI, bound_s)
+                    out.append(None)
+                except LoomServerError as e:
+                    out.append(e.to_detail())
         return out
 
-    first, second = asyncio.run(refusals())
-    assert (first["reason"], second["reason"]) == ("cadence_unmeetable",) * 2
+    above = asyncio.run(answers(floor + 60))  # below what the rate holds for 100,000 pages
     if partial:
-        assert first == second
-        assert "smallest_s" not in first and "binds" not in first
-        assert not any(c.isdigit() for c in first["message"])
+        below = asyncio.run(answers(floor - 60))
+        assert above == [None, None]
+        assert below[0] == below[1]
+        assert below[0] is not None
+        assert (below[0]["reason"], below[0]["binds"], below[0]["smallest_s"]) == (
+            "cadence_unmeetable",
+            "turns",
+            floor,
+        )
+        assert counted == []
     else:
+        first, second = above
+        assert first is not None and second is not None
         assert "100,000 pages" in first["message"] and "100,001 pages" in second["message"]
         assert first["binds"] == "rate" and first["smallest_s"] >= 5_340
     assert work.store_parts_withheld == partial

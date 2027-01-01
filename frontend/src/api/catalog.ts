@@ -423,9 +423,10 @@ export interface CatalogCard {
   progress?: KnowledgeSourceProgress | null;
   /** The header of a card an earlier page served, carrying this page's items of it. */
   continued?: boolean;
-  /** Set where the server withheld the copies the card and its items counted from a
-   *  caller whose labels may hide a document of the namespace: `documents`, each item's
-   *  `documents`, `oldest_at` and `newest_at` read null. Absent otherwise. */
+  /** Set where the server withheld the copies the card and its items counted, and the
+   *  spend booked for them, from a caller whose labels may hide a document of the
+   *  namespace: `documents`, `cost_30d`, each item's `documents`, `oldest_at` and
+   *  `newest_at` read null. Absent otherwise. */
   counts_withheld?: boolean;
 }
 

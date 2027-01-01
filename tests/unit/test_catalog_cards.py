@@ -2372,6 +2372,86 @@ def test_a_shared_source_s_card_counts_its_copies_only_where_every_row_is_served
     assert [a[3] for a in answers] == [4, 4]
 
 
+def _assigned() -> KnowledgeSource:
+    """A source assigned to a worker subject with namespace access, whose copies carry
+    their uploads' labels."""
+    config = AssignedSourceConfig(
+        version=1,
+        reader="sitemap",
+        ref="docs-1",
+        generation=1,
+        profile_digest="ab" * 32,
+        selection="listed",
+        changed_since=False,
+        max_documents=100,
+        paused=False,
+    )
+    return encode_assigned_source(
+        org=ORG,
+        namespace=NS,
+        name="docs",
+        source_id="22222222-2222-4333-8444-555555555555",
+        worker_subject="sa:worker",
+        registrant="sa:control",
+        access=NAMESPACE_ACCESS,
+        config=config,
+        items=(AssignedItem(id="site"),),
+    )
+
+
+# A source worker's registration: its copies live in the namespace, counted under ''.
+REGISTRATION = _source("wiki", kind="mcp", credential_mode="worker")
+
+
+@pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
+@pytest.mark.parametrize("kind", ["shared", "registration", "assigned"])
+def test_a_namespace_source_s_card_counts_its_copies_and_spend_only_where_every_row_is_served(
+    monkeypatch: pytest.MonkeyPatch, partial: bool, kind: str
+) -> None:
+    """The count rows of any source whose copies live in the namespace count every copy, a
+    hidden one's included, and the ledger books every copy's writes to it: a source with a
+    shared connection, a source worker's registration, or a source assigned to a worker
+    subject with namespace access. Fails when the catalogue answers an admin whose labels
+    may hide a document of the namespace the card's documents, its progress's documents or
+    its spend that tell the world with a hidden copy, and one more booked ledger row, from
+    the one without it, does not mark the card withheld, or keeps the request's store
+    figures; or does not answer them to one served every row. The mirrored source beside
+    it keeps its spend either way."""
+    from server.core import instances
+
+    async def fleet_at(migration: int) -> bool:
+        return False
+
+    _install(monkeypatch, partial=partial)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at)
+    src = {"shared": FOLDERS, "registration": REGISTRATION, "assigned": _assigned()}[kind]
+    fields: list[Any] = ["items", "cost_30d", "progress"]
+    answers = []
+    for hidden in (0, 1):
+        world = _World({NS: [src, PRIVATE]}, [_count(src, NS, "", 5 + hidden), _clocks(src, NS)])
+        world.admin = {NS}
+        world.costs = {src.source_id: (0.3 + 0.01 * hidden, 0.05), PRIVATE.source_id: (0.01, 0.0)}
+        world.install(monkeypatch)
+        work = request_work.RequestWork()
+
+        async def ask(work: request_work.RequestWork = work) -> KnowledgeCatalogOutput:
+            with request_work.bind(work):
+                body = KnowledgeCatalogInput(org=ORG, namespace=NS, fields=fields)
+                return await catalog.handle_catalog(body)
+
+        out = asyncio.run(ask())
+        card, private = _card(out, src.name), _card(out, "private")
+        progress = card.progress
+        assert progress is not None and private.cost_30d is not None
+        answers.append((card.documents, card.counts_withheld, card.cost_30d, progress.scope))
+        assert work.store_parts_withheld == partial
+    if partial:
+        assert answers == [(None, True, None, "admitted")] * 2
+    else:
+        assert [(a[0], a[1]) for a in answers] == [(5, False), (6, False)]
+        assert answers[0][2] != answers[1][2]
+
+
 @pytest.mark.parametrize(
     ("sources", "asked"),
     [([PRIVATE], []), ([SHARED, PRIVATE], [NS])],
@@ -2407,29 +2487,7 @@ def test_an_assigned_source_s_card_counts_its_listing_only_where_labels_hide_no_
     from server.core.label_scope import LabelScope
     from server.knowledge.domain import source_passes as passes
 
-    config = AssignedSourceConfig(
-        version=1,
-        reader="sitemap",
-        ref="docs-1",
-        generation=1,
-        profile_digest="ab" * 32,
-        selection="listed",
-        changed_since=False,
-        max_documents=100,
-        paused=False,
-    )
-    worker = encode_assigned_source(
-        org=ORG,
-        namespace=NS,
-        name="docs",
-        source_id="22222222-2222-4333-8444-555555555555",
-        worker_subject="sa:worker",
-        registrant="sa:control",
-        access=NAMESPACE_ACCESS,
-        config=config,
-        items=(AssignedItem(id="site"),),
-    )
-    world.sources[NS] = [SHARED, worker]
+    world.sources[NS] = [SHARED, _assigned()]
     listing = passes.ListingProgress((NOW - timedelta(hours=1)).isoformat(), "", None, 40, 120)
     world.states[(NS, "docs")] = {passes.LISTING: listing.stored()}
     unheld = {NS: ("ops#1:everyone",)} if hidden else {}

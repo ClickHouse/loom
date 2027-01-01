@@ -31,9 +31,9 @@ class KnowledgeSourceProgress(BaseModel):
     `items_done` can fall, as when a finished channel's walk starts again, and
     `rate_per_hour` covers the last hour. A source whose counts not every reader of its
     namespace may see shows anyone only the documents they may read (`scope: admitted`),
-    and a source with a shared connection or an assigned one whose copies live in the
-    namespace shows a caller whose labels may hide a document of it no figure, since a pass
-    counts every document."""
+    and a source whose copies live in the namespace, a source worker's registration
+    included, shows a caller whose labels may hide a document of it no figure, since a pass
+    and the catalogue's rows count every document."""
 
     engine: str = Field(
         ..., description="How the source is read: native, worker, mapped, table, push or crawl."
@@ -44,9 +44,9 @@ class KnowledgeSourceProgress(BaseModel):
         "assigned to a worker subject whose copies every reader of the namespace reads; "
         "`admitted`: of any other source (mirrored, connected, crawl or a source worker's "
         "registration), only the documents the caller may read, and every other figure null; "
-        "of a source with a shared connection or an assigned one whose copies live in the "
-        "namespace, where your labels may hide a document of the namespace, or could not be "
-        "read, every figure null.",
+        "of a source whose copies live in the namespace, a registration's included, where "
+        "your labels may hide a document of the namespace, or could not be read, every "
+        "figure null.",
     )
     pages_listed: int | None = Field(
         None,

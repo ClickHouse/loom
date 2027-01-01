@@ -688,10 +688,10 @@ class CatalogCard(BaseModel):
     # were not counted, and where they are withheld (`counts_withheld`).
     documents: int | None = None
     # True where your labels may hide a document of the namespace, or could not be read,
-    # for a source with a shared connection or assigned to a worker subject with namespace
-    # access, whose copies are counted whole, a hidden one's included: `documents` and each
-    # item's `documents`, `oldest_at` and `newest_at` are null, and `progress` names no
-    # figure, as knowledge.source.list answers. Left out when false.
+    # for a source whose copies live in the namespace, which are counted whole, a hidden
+    # one's included: `documents`, each item's `documents`, `oldest_at` and `newest_at`, and
+    # `cost_30d` are null, and `progress` names no figure, as knowledge.source.list answers.
+    # Left out when false.
     counts_withheld: bool = False
     # The tag prefixes the source's copies carry, the facets a search filters on, such as
     # created: and author:; [] for a worker source.
@@ -744,7 +744,8 @@ class CatalogCard(BaseModel):
     # answer.
     rate: KnowledgeSourceRate | None = None
     # The source's spend over the last 30 days, to a namespace admin; null for anyone
-    # else, when `fields` leaves `cost_30d` out, or when the ledger did not answer.
+    # else, when `fields` leaves `cost_30d` out, when the ledger did not answer, or where
+    # the card's counts are withheld (`counts_withheld`): it books every copy's writes.
     cost_30d: CostView | None = None
     # A live source's operations and schema cards; null for every other card.
     live: LiveCardView | None = None

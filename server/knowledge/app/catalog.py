@@ -86,6 +86,7 @@ from server.knowledge.app import (
     contract_view,
     mirrors,
     mode_advice,
+    served_counts,
     source_passes,
     sync_health,
 )
@@ -122,7 +123,6 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import CatalogPosition, Entry, PageTooSmall
 from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.coverage_state import source_state
-from server.knowledge.domain.source_passes import counts_shown
 from server.knowledge.domain.source_worker_schedule import parsed_time
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
@@ -785,9 +785,9 @@ class _Seen:
     """What one card's reader may see of its source's rows; `admin`: whether the reader
     administers the namespace, which shows why a capability word is unproven; `sets_modes`:
     whether it may set a data set's mode, a verified admin grant on the namespace;
-    `counts_withheld`: whether the copies of a source whose counts every reader may see,
+    `counts_withheld`: whether the copies of a source whose copies live in the namespace,
     which its rows count whole, a hidden one's included, are withheld from the reader
-    (`source_passes.counts_decided`), given by every constructor."""
+    (`served_counts.counts_whole`), given by every constructor."""
 
     stats: _Stats | None
     admitted: frozenset[AccessSet]
@@ -1028,11 +1028,11 @@ async def _namespace_cards(
     if not srcs:
         return out
     shared = [s for s in srcs if s.access == NAMESPACE_ACCESS]
-    # One decision for every count over every document of the namespace, each card's and
-    # item's copies and the listing progress, made before any is read: it loads the
-    # caller's label scope only for a namespace with a source whose counts every reader may
-    # see (`source_passes.counts_decided`).
-    counted = await source_passes.counts_decided(org, namespace, srcs, op=OP)
+    # One decision for every count over every document of the namespace, made before any
+    # is read: the rows of a source whose copies live in the namespace count each copy, a
+    # hidden one's included, and its spend books every copy's writes, so the caller's label
+    # scope is loaded only for a namespace with such a source (`served_counts.counts_whole`).
+    counted = not shared or await served_counts.counts_whole(org, namespace, op=OP)
 
     async def admin() -> bool:  # the grants `_viewer` read
         return viewer.admin
@@ -1078,7 +1078,7 @@ async def _namespace_cards(
             item_viewer,
             viewer.admin,
             sets_modes=viewer.namespace_admin,
-            counts_withheld=counts_shown(src) and not counted,
+            counts_withheld=src.access == NAMESPACE_ACCESS and not counted,
         )
         built = _card(
             src,
@@ -1092,7 +1092,8 @@ async def _namespace_cards(
             now=now,
         )
         built.card.rate = (rates or {}).get(src.source_id)
-        built.card.cost_30d = (costs or {}).get(src.source_id)
+        # The spend books every copy's writes: none where the card's counts are withheld.
+        built.card.cost_30d = None if seen.counts_withheld else (costs or {}).get(src.source_id)
         out.cards.append(built.card)
         if built.line is not None:
             out.lines.append(Line(namespace, src.name, built.line))

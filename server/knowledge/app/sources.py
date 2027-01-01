@@ -4134,10 +4134,7 @@ async def _add_admitted(
     if notion_kind.UNSHARE_BOUND.key in options:
         # A new source stores and lists no page yet: its sync turns' floor alone.
         _require_unshare_held(
-            options[notion_kind.UNSHARE_BOUND.key],
-            notion_kind.unshare_turn_floor_s(),
-            0,
-            counted=True,
+            options[notion_kind.UNSHARE_BOUND.key], notion_kind.unshare_turn_floor_s(), 0
         )
     _require_access_options(kind, input.access, options)
     if LISTING_CADENCE.key in options:
@@ -5518,28 +5515,13 @@ async def _require_kind_options_settable(
     src: KnowledgeSource, sent: dict[str, Any], options: dict[str, Any]
 ) -> None:
     """Refuse the kind options an update `sent` that cannot be set: a page store source's
-    unshare bound that it cannot hold at its rate for the pages it stores (counted here, as
-    a turn counts them) and those its last id pass listed (from its sync state), then any
-    option until every process runs the build that reads them, then a github source's
-    board rules while its installation does not read the owners' boards. The value goes
-    first, as on an add; an option only a source of another access takes
-    (`_require_access_options`), and an observed source's listing cadence it cannot list
-    its presenters at. The pages are counted over every copy, a hidden one's included, so
-    the count decision is made first (`source_passes.counts_decided`), and a refusal to a
-    caller it withholds counts from names neither the pages nor the smallest bound."""
+    unshare bound that it cannot hold (`_require_unshare_settable`), then any option until
+    every process runs the build that reads them, then a github source's board rules while
+    its installation does not read the owners' boards. The value goes first, as on an add;
+    an option only a source of another access takes (`_require_access_options`), and an
+    observed source's listing cadence it cannot list its presenters at."""
     if src.kind == "notion" and notion_kind.UNSHARE_BOUND.key in sent:
-        counted = await source_passes.counts_decided(
-            src.org, src.namespace, [src], op="knowledge.source.update"
-        )
-        pages = await store.count_items(src.org, *domain.home(src))
-        last = notion_kind.UnsharePass.of((await sync_detail(src)).get(notion_kind.UNSHARE))
-        rps = source_draw.default_rps(src, notion_client.DOCUMENTED)
-        _require_unshare_held(
-            options[notion_kind.UNSHARE_BOUND.key],
-            notion_kind.unshare_min_bound(pages, last.listed, rps),
-            max(pages, last.listed),
-            counted=counted,
-        )
+        await _require_unshare_settable(src, options[notion_kind.UNSHARE_BOUND.key])
     _require_access_options(src.kind, src.access, sent)
     if LISTING_CADENCE.key in sent:
         await _require_cadence_settable(src, options[LISTING_CADENCE.key])
@@ -5600,17 +5582,35 @@ async def _require_cadence_settable(src: KnowledgeSource, cadence_s: int) -> Non
     await observed_cadence.require_cadence(src, cadence_s)
 
 
-def _require_unshare_held(bound_s: int, smallest: int, listing: int, *, counted: bool) -> None:
+async def _require_unshare_settable(src: KnowledgeSource, bound_s: int) -> None:
+    """Refuse an unshare bound the page store `src` cannot hold at its rate for the pages
+    it stores (counted here, as a turn counts them) and those its last id pass listed (from
+    its sync state). The pages are counted over every copy, a hidden one's included, so the
+    count decision is made first (`source_passes.counts_decided`): a caller it withholds
+    counts from is held to the sync turns' floor alone (`unshare_turn_floor_s`), which
+    counts no page, and any larger bound is accepted for it, as a source that grows past
+    its bound after it is set keeps it, its passes running as often as the turns and the
+    budget let them."""
+    if not await source_passes.counts_decided(
+        src.org, src.namespace, [src], op="knowledge.source.update"
+    ):
+        _require_unshare_held(bound_s, notion_kind.unshare_turn_floor_s(), 0)
+        return
+    pages = await store.count_items(src.org, *domain.home(src))
+    last = notion_kind.UnsharePass.of((await sync_detail(src)).get(notion_kind.UNSHARE))
+    rps = source_draw.default_rps(src, notion_client.DOCUMENTED)
+    _require_unshare_held(
+        bound_s, notion_kind.unshare_min_bound(pages, last.listed, rps), max(pages, last.listed)
+    )
+
+
+def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
     """Refuse a page store source's unshare bound below `smallest`, the smallest it holds
     (`kinds.notion.unshare_min_bound`), saying which binds: its sync turns, which an id
     pass due every half bound waits for, or its rate budget, a quarter of which two passes
-    a bound over `listing` page ids fit in. Where the caller is not answered counts over
-    every document (`counted` False), the refusal names neither: both move with the pages
-    the source stores, a hidden one's included."""
+    a bound over `listing` page ids fit in."""
     if bound_s >= smallest:
         return
-    if not counted:
-        raise ValidationError(_UNSHARE_UNCOUNTED, reason="cadence_unmeetable")
     binds = notion_kind.unshare_binds(smallest)
     if binds == "rate":
         why = (
@@ -5625,15 +5625,6 @@ def _require_unshare_held(bound_s: int, smallest: int, listing: int, *, counted:
             "knowledge_source_sync_max_pass_seconds)"
         )
     raise source_draw.cadence_refusal(smallest, f"unshare_bound_s: {why}", binds=binds)
-
-
-# The refusal of an unshare bound to a caller not answered counts over every document: no
-# smallest bound or page count, which move with the pages a hidden copy adds.
-_UNSHARE_UNCOUNTED: Final = (
-    "unshare_bound_s: the source holds no bound this small for the pages it lists; your "
-    "labels may hide a document of this namespace, or could not be read, so the smallest "
-    "bound, which counts every page, is not shown; set a larger one"
-)
 
 
 def _require_unserved_update(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> None:
@@ -6802,7 +6793,8 @@ async def card_update_registration(src: KnowledgeSource) -> dict[str, Any]:
         return {"repo": src.repo}
     answer = _registration_answer(src, await recording_links_in_force(src))
     if src.kind == domain.CHAT_KIND:
-        view = await source_items_view.update_view(src, source_items_view.item_channels(src.items))
+        channels = source_items_view.item_channels(src.items)
+        view = await source_items_view.update_view(src, channels, figures=False)
         answer["items"] = source_items_view.apply_items(src.items, view)
     return answer
 
