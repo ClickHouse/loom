@@ -38908,23 +38908,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reads and chunk session dates, an ask's credits and the rows it adds beside its
       searches, and the parent rows of a `chunk:` point read stay inside the read's
       bounds** (no migration, no setting; no wire field added or removed; no stored row
-      changes shape). On N, a `memory.search` recall credit and a `memory.ask`
-      `used_cited` credit and `contradicted` mark land on the newest live row of the key
-      inside the request's read scope and the agent, user, session, set of sessions and
-      run the read was bounded to. The key-match arm's pre-check reads the keys of the
-      agent the search names with the shared rows, inside the read's user, session and set
-      of sessions. Under a `run_id` the current-state observation picks among that run's
-      rows, `derived_aggregate` counts a value only while the memory behind it is a row of
-      that run, and the rows and chunks an ask adds beside its searches, with the parent
-      rows that class a chunk it adds, are those of the run. A hit's `include_usage`
-      counters are read from the rows of the read's run and, for a private search that
-      names an agent, of that agent. The session digest that dates a chunk is one stored
-      under the read's agent and user, so a chunk stored under another user than its
-      session's digest, as one a capture keeps for a person when its request named another
-      user or none, takes no date from it in a read bounded to the chunk's user.
-      `memory.get` of a `chunk:` key reads the parent rows that class its passage inside
-      the read's user bound. A search that names `*` as its user or session reads no
-      `recent_first` or `anchor_first` row. A hit whose leg names no row takes its body
+      changes shape; a stored answer's key changes). On N, a `memory.search` recall credit
+      and a `memory.ask` `used_cited` credit and `contradicted` mark land on the newest
+      live row of the key inside the request's read scope and the agent, user, session,
+      set of sessions and run the read was bounded to. The key-match arm's pre-check reads
+      the keys of the agent the search names with the shared rows, inside the read's user,
+      session and set of sessions. Under a `run_id` the current-state observation picks
+      among that run's rows, `derived_aggregate` counts a value only while the memory
+      behind it is a row of that run, and the rows and chunks an ask adds beside its
+      searches, with the parent rows that class a chunk it adds, are those of the run. A
+      hit's `include_usage` counters are read from the rows of the read's run and, for a
+      private search that names an agent, of that agent. The session digest that dates a
+      chunk is one stored under the read's agent and user, so a chunk stored under another
+      user than its session's digest, as one a capture keeps for a person when its request
+      named another user or none, takes no date from it in a read bounded to the chunk's
+      user. `memory.get` of a `chunk:` key reads the parent rows that class its passage
+      inside the read's user bound. A search that names `*` as its user or session reads
+      no `recent_first` or `anchor_first` row. A hit whose leg names no row takes its body
       (`bodies`) from a row of the read's session, from a row written for no session in a
       read bounded to none, and from none under a set of sessions alone. N-1 runs these
       reads and writes these credits with fewer of those bounds or with none, so while

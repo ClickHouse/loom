@@ -189,9 +189,9 @@ async def test_a_chunks_parent_classes_read_the_readers_own_rows(
         session_id=None,
         session_ids=[],
         run_id=None,
-        ch=_CH(),
+        ch=_CH(),  # type: ignore[arg-type]
         agent="*",
-        user_id=None,  # type: ignore[arg-type]
+        user_id=None,
     )
     [(sql, params)] = statements
     assert "FROM loom.memory_embeddings FINAL" in sql and _document_term("") in sql
