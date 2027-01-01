@@ -2824,18 +2824,19 @@ embedded, and the results count them. The cap counts the ladder's own rows, and 
 neighbour orgs' copies of a namespace (below) are on its shard beside them: at the default
 `--neighbour-documents`, the eight neighbours' copies of the first namespace add about 2%
 of a full shard to its shard. It spends as rung `H1` does and takes the same arguments,
-with `--corpus real` only and, for the latency leg, the rate of the 3x peak
-(`--peak-rate`, searches a second), which it refuses below the model's `peak_rate`, and at
-least one held-out query for each neighbour org (`--queries`). It refuses to start until
-the build holds the masking and compaction passes, erasure at petabyte scale and the
-content shards' backup and restore; `plan --rung H2` names what is missing.
+with `--corpus real` only and, for the latency leg, the rate of the 3x peak (`--peak-rate`,
+searches a second), which it refuses below the model's `peak_rate`, at least one held-out
+query for each neighbour org (`--queries`) and, for the lexical leg, a BEIR set's directory
+(`--labelled`). It refuses to start until the build holds the masking and compaction passes,
+erasure at petabyte scale and the content shards' backup and restore; `plan --rung H2` names
+what is missing.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H2 \
     --writer <insert-host:port> --search <search-host:port> --approve-spend \
     --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
     --texts corpus.jsonl --model model.json --peak-rate <3x peak> \
-    --out bench/out/content_scale/h2.json
+    --labelled <beir-set-dir> --out bench/out/content_scale/h2.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
     --results bench/out/content_scale/h2.json --model model.json
 ```
@@ -2875,7 +2876,7 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   (10^6 by default) and keeps `--neighbour-concurrency` whole-org searches running in a
   process of its own, over a share of the held-out queries no other neighbour searches, so
   the victim's searches alone run on the loop that times them.
-- `cost`, after the other legs: each class's queries searched one at a time as the server
+- `cost`, after all but `lexical`: each class's queries searched one at a time as the server
   runs them, over namespaces drawn as the latency leg draws them, by the cost model's
   reference reader, granted 0.3 of a fixed namespace's groups. A pass of searches by that
   reader and by the latency leg's reader, which rescores and pages rows the first never
@@ -2902,6 +2903,56 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   once its metric log no longer holds the load's start, is left out, so the judge fails it
   as not measured. The judge adds the model's other cost lines and needs the total at or
   below 300,000 dollars a PB-month and the scanned bytes a chunk within 10% of the model's.
+- `lexical`, last, after the cost leg, on the first namespace at its full shard's rows
+  (`bench/content_scale_lexical.py`): the labelled set's passages written among its real
+  text as documents of their own, dealt by its layout; one more than half as many namespaces
+  as a statement holds pair reads (`knowledge_content_lexical_pair_reads`) placed on its
+  shard, the labelled set dealt over them in turn, each passage into one; and the shard's
+  term statistics refreshed. At each share the lexical gate reads, a reader granted groups
+  as the filtered leg grants them searches the first `--latency-queries` held-out queries
+  once with the pair reads at their setting and once at 0. Each lexical top 10 is held to
+  the exact BM25 top 10 over what the reader reads, scored on the search service with the
+  IDFs and average length the leg completed with. That top is read from the chunk versions
+  holding a word the leg drew candidates from: the best ten times as many as asked by those
+  words' weights, then every word's weight of them. A word weighs less than its IDF times
+  k1 + 1, so the top is taken when its last score is above what a chunk version left out can
+  score; else it is read from every posting of every word. Then the cost: each query
+  searched by a reader of every group with no query vector, so its candidate statement reads
+  the lexical leg alone, with the pair reads at their setting and at 0, and each arm's mean
+  statement CPU from every replica's query log beside its mean (part, term) ranges, a part
+  of `postings` for each word read and of `pair_postings` for each pair read; and each query
+  word searched alone, the most rows a word's read cut at a level read, less those of a
+  search that draws nothing, beside the parts of `postings`. Then the labelled arms:
+  `--labelled-questions` of the set's questions that have a relevant passage (600 by
+  default), drawn at random and searched by a reader of every group, first of the first
+  namespace alone, then of the namespaces the set is dealt over. There a word whose postings
+  in a namespace's share outrun a read is cut in each, so a question of two pairs or more
+  that holds one needs more pair reads than a statement holds, and the namespaces served
+  last read fewer than all their pairs, each holding passages no other one holds. In each
+  arm: the fused result's nDCG@10 with pairs, without, and with the exact lexical top in the
+  leg's place, as deep as the search fuses the leg, the paired bootstrap of each against
+  that one over the questions, each question's pair reads needed beside those read, and the
+  questions the cap bound on, where a namespace holding a relevant passage read fewer pair
+  reads than it needed. The searches run uncut and unhedged. A query or question whose
+  search failed or lost a part, or whose exact statement failed, is counted and left out,
+  and the section keeps each question's figures, saved every 50 questions. The gate needs
+  recall at f = 1 to 0.03 with pairs and, in both arms, the fused result with pairs within
+  0.01 nDCG@10 of the exact leg's on the interval's lower bound, the check pairs were
+  adopted on. It records the shares below 0.03, the recall and fused results without pairs
+  and the failures, and fails a share no grant of whole groups reads and an arm that
+  measured no question. As not measured it fails a judged share or an arm where more than 5%
+  of the queries or questions failed, since the searches that fail at their bound are the
+  heavy ones, and the dealt arm when the cap bound on none of its questions. A miss of the
+  labelled check is reported as a design amendment; no setting is tuned from it. Each arm's
+  CPU and the rows a word reads are judged against the cost model's lexical lines
+  (`lexical_cpu_ms`, `lexical_rows`); a cost figure the leg did not write fails as not
+  measured.
+- The rule's adopted figures are HotpotQA's, so the labelled set is BEIR's HotpotQA.
+  `bench/beir_knowledge.py --fetch` takes the small sets alone: HotpotQA's archive from the
+  BEIR release is unpacked to the layout it reads, `corpus.jsonl`, `queries.jsonl` and
+  `qrels/test.tsv`. A set with fewer questions that have a relevant passage than
+  `--labelled-questions` is drawn whole, so SciFact's 300 judge the same 0.01 on half the
+  questions, over a wider interval.
 - The restore gate needs a restored service serving within 4 hours (`serving_s`). Its
   `pooled` figures are one pooled shard's restore, run as the [restore
   runbook](../operations/backup-and-recovery.md#under-the-postgres-authority) says: a full

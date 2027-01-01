@@ -53,7 +53,9 @@ reader of the records takes it; the records are read under the request's names a
 row the request's namespace condition reads in `loom.memory_versions` (`_counted`), as
 `decision_reviews.records_of` reads them, so no filter or count rests on a record of a
 version the request may not read. S-Q2 lists a decision only while the request's namespace
-condition keeps its rejected row, so its count names no row the request may not read.
+condition keeps its row, so its count names no row the request may not read; under the
+Postgres authority the condition judges `loom.memory`'s copy (`marked_keys_sql`), so a row
+whose head took a removal still counts until its revision is published.
 
 S-Q1 ignores `loom.memory`'s `memory_key_ngram` index: `m` reads its rows by key prefix,
 which the index never narrows, while checking each key of `n` against each granule's
@@ -72,7 +74,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import label_scope, request_work
+from server.core import label_scope, pg, request_work
 from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.removals import PRIVACY_CAUSES
@@ -645,7 +647,9 @@ async def queue_keys(
     return KeyPage(keys, int(first.get("total") or 0), int(first.get("participant_items") or 0))
 
 
-def marked_keys_sql(names: str, key_names: str, *, memory_key: bool, after: bool) -> str:
+def marked_keys_sql(
+    names: str, key_names: str, *, memory_key: bool, after: bool, mirrored: bool
+) -> str:
     """S-Q2: the decisions with a reject record under the names `key_names` holds (the
     namespace and the derived shadow the request reads, `label_scope.key_sql`), one of the
     shadow only where made on a version of its row `names` reads (`_counted`), whose
@@ -654,9 +658,13 @@ def marked_keys_sql(names: str, key_names: str, *, memory_key: bool, after: bool
     again (`_SETTLED`) unless the `memory_key` filter names one. A record pairs with the
     row of its own name, identity and id, so no other row of that id (a person's kept
     version, which `SHARED_ROW_SQL` leaves out) lends it a mark. The rows are read by the
-    names and identities the records name, a prefix of `loom.memory`'s sort key. A
-    superset: a withdrawn mark is dropped by the handler."""
+    names and identities the records name, a prefix of `loom.memory`'s sort key. With
+    `mirrored`, `loom.memory` is a copy of the Postgres authority's heads that can lag
+    them, so a record pairs with its row whatever status the copy holds, and the handler's
+    read of the heads decides `rejected`. A superset: a withdrawn mark is dropped by the
+    handler."""
     key = _KEY if memory_key else _SETTLED
+    rejected = "" if mirrored else " AND status = 'rejected'"
     reject = "action = 'reject'"
     rejects = f"org = {{org:String}} AND {key_names} AND {reject}"
     counted = _counted(reject, reject).replace("/*names*/", names).replace(_KEY_NAMES, key_names)
@@ -671,7 +679,7 @@ WHERE {counted}{key}
         AND (namespace, agent, user_id, session_id, memory_key)
             IN (SELECT namespace, agent, user_id, session_id, memory_key
                 FROM loom.decision_reviews WHERE {rejects})
-        AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'rejected'
+        AND memory_type = 'decision' AND tombstoned_at IS NULL{rejected}
         AND {SHARED_ROW_SQL}
   )
 GROUP BY memory_id
@@ -703,7 +711,13 @@ async def marked_keys(
     if after is not None:
         params["ct"], params["ck"] = after
     names, key_names = await request_work.decided_terms(params, org=org, targets=[namespace])
-    sql = marked_keys_sql(names, key_names, memory_key=bool(memory_key), after=after is not None)
+    sql = marked_keys_sql(
+        names,
+        key_names,
+        memory_key=bool(memory_key),
+        after=after is not None,
+        mirrored=pg.enabled(),
+    )
     rows = await (ch or _default_client()).query_all(sql, params)
     marked = [MarkedKey(str(r["mid"]), r["marked_at"]) for r in rows]
     return MarkedPage(marked, int(rows[0]["total"]) if rows else 0)

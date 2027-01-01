@@ -86,7 +86,7 @@ The legs (`--leg`, every one of the rung's by default):
   and its recall@10 is counted as the recall check counts it, against each query's exact top
   10 on the shard (`exact_top`). The setting in force is recorded beside the sweep, which
   the gate holds to the largest size its rule picks.
-- cost, at H2, once the other legs are done: each class searched one search at a time as the
+- cost, at H2, after all legs but lexical: each class searched one search at a time as the
   server runs it, deadlines included, its namespaces drawn as the latency leg draws them, by
   a reader of `gates.COST_SHARE` of each namespace read whole. An uncut, unhedged pass by
   that reader and by the latency legs' reader, which rescores and pages rows the first never
@@ -113,6 +113,9 @@ The legs (`--leg`, every one of the rung's by default):
   watermarks moved to the leg's start, one directory document in `ENDED_EVERY` ended,
   half deleted and half superseded, then the masking and compaction passes, the hourly
   masking run and the daily posting step timed apart (`erasure_leg`).
+- lexical, at H2, last, on the first namespace's full shard: the lexical leg's recall and
+  cost with the query's pairs and without, and the labelled check the pairs were adopted
+  on (`content_scale_lexical`).
 A search's reader, the cost leg's reference reader aside, is granted groups 0 to N - 1, N
 the fixed layout's group count or `gates.NARROWEST` of a granted namespace's groups,
 whichever is larger: every group of a fixed namespace and a narrow slice of the proportional
@@ -159,6 +162,7 @@ from unittest import mock
 import httpx
 import numpy as np
 
+from bench import beir_knowledge as beir
 from bench import content_scale_corpus as corpus
 from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
@@ -251,9 +255,9 @@ def refusal(args: argparse.Namespace) -> str | None:
     it runs under, the services it drops and the key it drops them with, the price its
     spend is logged at, its corpus, its legs, for the filtered leg the model file that
     gives rung L's draw count at the narrowest share, for H2's latency leg the model's 3x
-    peak and a query for each neighbour, for the cost leg the model's rates, and for the
-    exhaustive leg a threshold to sweep around. It starts on services of its own, so it
-    never resumes."""
+    peak and a query for each neighbour, for the cost leg the model's rates, for the
+    exhaustive leg a threshold to sweep around, and for the lexical leg a labelled set. It
+    starts on services of its own, so it never resumes."""
     other = [leg for leg in legs(args) if leg not in gates.LEGS[args.rung]]
     if other:
         return f"rung {args.rung} has no {', '.join(other)} leg"
@@ -267,6 +271,8 @@ def refusal(args: argparse.Namespace) -> str | None:
             return f"the cost leg prices at the model's rates: --model with {', '.join(missing)}"
     if "exhaustive" in legs(args) and not settings.content_exhaustive_rows:
         return "the exhaustive leg sweeps sizes around content_exhaustive_rows, which is 0"
+    if "lexical" in legs(args) and (why := labelled_refusal(args)):
+        return why
     if not pg.enabled():
         return "the content shards run under the Postgres authority: set LOOM_PG_DSN"
     if args.resume:
@@ -314,6 +320,19 @@ def peak_refusal(args: argparse.Namespace) -> str | None:
         return f"rung H2's latency leg runs at the model's 3x peak: --peak-rate {line:g}"
     if args.queries < neighbours:
         return f"each neighbour searches a share of the queries: --queries {neighbours} or more"
+    return None
+
+
+def labelled_refusal(args: argparse.Namespace) -> str | None:
+    """Why H2's lexical leg may not start: no labelled set, a directory that holds no BEIR
+    set's corpus, questions and test judgements, or no question to draw from it."""
+    if not args.labelled:
+        return "rung H2's lexical leg writes a labelled set into its slice: --labelled"
+    missing = [name for name in beir.KEPT if not (Path(args.labelled) / name).is_file()]
+    if missing:
+        return f"{args.labelled} holds no labelled set: it lacks {', '.join(missing)}"
+    if args.labelled_questions < 1:
+        return "rung H2's lexical leg draws at least one question: --labelled-questions"
     return None
 
 
@@ -539,6 +558,18 @@ class Run:
                 return
         self.directories[g][directory] += 1
 
+    def count_rows(self, ns: str, docs: Sequence[corpus.Document]) -> None:
+        """Count `docs`, written into `ns`, by the group its layout deals each into, the
+        namespace-wide ones apart."""
+        for d in docs:
+            g = self.layouts[ns].group_of(d.index, d.directory)
+            if g is None:
+                self.wide_rows[ns] += len(d.texts)
+            else:
+                self.group_rows[ns][g] += len(d.texts)
+                if ns == DIRECTORY:
+                    self.count_directory(g, d.directory)
+
     @functools.cached_property
     def caller(self) -> frozenset[bytes]:
         """The latency, org, exhaustive and cost legs' reader: groups 0 to N - 1, N the fixed
@@ -557,8 +588,8 @@ class Run:
 
     @property
     def query_texts(self) -> list[str]:
-        """The timed passes' queries, H1's latency leg's and the org leg's: the first
-        `--latency-queries`."""
+        """The timed passes' queries, H1's latency leg's and the org leg's, and the lexical
+        leg's recall's: the first `--latency-queries`."""
         return [q.text for q in self.source.queries[: self.args.latency_queries]]
 
     @property
@@ -743,7 +774,7 @@ async def _on_stack(
         # Every slice a later leg reads, trained on its rows while the load's writers hold
         # their buckets; then the whole corpus's point, unless the last checkpoint already
         # measured every row.
-        read = {FIXED} if growth else set()
+        read = {FIXED} if growth or "lexical" in chosen else set()
         if "filtered" in chosen:
             read |= set(FILTERED.values())
         if read:
@@ -774,6 +805,11 @@ async def _on_stack(
     if "erasure" in chosen:
         results["erasure_passes"] = await erasure_leg(run)
         save(results)
+    # Last: it writes its labelled set into the first namespace.
+    if "lexical" in chosen:
+        from bench import content_scale_lexical  # it reads this module's run and helpers
+
+        await content_scale_lexical.leg(run, rng)
 
 
 def _by_namespace(docs: Sequence[corpus.Document]) -> dict[str, list[corpus.Document]]:
@@ -823,14 +859,8 @@ async def load_corpus(
         for (ns, written), got in zip(by.items(), found, strict=True):
             done.add(got)
             run.rows[ns] += got.chunks
+            run.count_rows(ns, written)
             for d in written:
-                g = run.layouts[ns].group_of(d.index, d.directory)
-                if g is None:
-                    run.wide_rows[ns] += len(d.texts)
-                else:
-                    run.group_rows[ns][g] += len(d.texts)
-                    if ns == DIRECTORY:
-                        run.count_directory(g, d.directory)
                 if ns == FIXED and len(run.gets) < STATEMENT_CALLS:
                     run.gets.append(d.index)
                 if ns == DIRECTORY and d.index // len(load.DEAL) % ENDED_EVERY == 0:
@@ -1049,7 +1079,7 @@ _STATEMENTS = (
     "ProfileEvents['DiskS3GetObject'] AS gets, "
     "toUnixTimestamp64Micro(query_start_time_microseconds) AS start_us, "
     "(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6 "
-    "AS cpu_s, type = 'ExceptionWhileProcessing' AS failed FROM {log} "
+    "AS cpu_s, type = 'ExceptionWhileProcessing' AS failed, read_rows AS rows FROM {log} "
     "WHERE event_date >= yesterday() AND type IN ('QueryFinish', 'ExceptionWhileProcessing') "
     "AND is_initial_query AND position(log_comment, {{prefix:String}}) > 0"
 )

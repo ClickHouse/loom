@@ -6,15 +6,17 @@ addresses match the query too; a document narrowed to one reader leaves everyone
 at the head check, its stale code and posting rows still in the legs; the search sends one
 candidate statement to the shard; a whole-org search over two shards sends one to each,
 every namespace's lexical reads cut at its own boundary and named, its tag naming the
-namespaces it reads; a candidate statement of both legs over 240 namespaces, every list cut
-or limited and a copy source withheld in each, runs under the server's default parse limits
-at the cut-ranges setting's default and its cap; a hedge's kill of a statement already ended
-is done on one server; and the glossary leg finds a passage that says only another name of a
-governed definition the query names, within the page's quarter and with its name, adds
-nothing for a name two namespaces define differently, never serves a passage the caller
-cannot read, and sends its names in the shard's one candidate statement. The definitions are
-the term leg's match, faked here as it serves them; the cell's glossary tests cover the
-match."""
+namespaces it reads; a candidate statement of both legs over 240 namespaces, a copy source
+withheld in each, runs under the server's default parse limits at the cut-ranges setting's
+default and its cap, with as many words read whole as the plan leaves room for beside its
+pair reads; a hedge's kill of a statement already ended is done on one server; and the
+glossary leg finds a passage that says only another name of a governed definition the query
+names, within the page's quarter and with its name, adds nothing for a name two namespaces
+define differently, never serves a passage the caller cannot read, and sends its names in
+the shard's one candidate statement. The definitions are the term leg's match, faked here as
+it serves them; the cell's glossary tests cover the match.
+A chunk that only the query's pair reaches within the budget is a lexical candidate with
+pairs, and comes first, and none without them."""
 
 from __future__ import annotations
 
@@ -36,7 +38,7 @@ from server.knowledge.app import content_search, glossary_search
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain.access_groups import namespace_group, principals
 from server.knowledge.domain.content_batch import Embedded
-from server.knowledge.domain.content_postings import term_id
+from server.knowledge.domain.content_postings import PAIR_READ_WORDS, STATEMENT_WORDS, term_id
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.store import content_search as store
 from server.memory.app.search.term_leg import NamedDefinitions
@@ -50,7 +52,10 @@ from tests.integration.test_vector_leg_pg import CLUSTERS, _group, _query, _valu
 from tests.unit.test_content_search import (
     LEXICAL,
     WIDEST,
-    cut_ranges_bounds,
+    widest_bounds,
+    widest_glossary,
+    widest_names,
+    widest_pairs,
     widest_reads,
     widest_scope,
 )
@@ -253,24 +258,81 @@ async def test_a_whole_org_search_sends_one_candidate_statement_to_each_shard(
     assert sorted(found) == sorted(held)
 
 
-@pytest.mark.parametrize("ranges", cut_ranges_bounds())
+def _united(i: int) -> str:
+    """Doc 0 says "united states" once; docs 1 to 4 say united three times and docs 5 to 8
+    states, in chunks whose postings outweigh doc 0's."""
+    if i == 0:
+        return "the united states"
+    return f"united united united rivers {i}" if i < 5 else f"states states states lakes {i}"
+
+
+async def test_a_chunk_only_its_pair_reaches_is_a_lexical_candidate_with_pairs_and_comes_first(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "cs-pairs")
+    await _docs(entry, 9, _united)
+    await refresh_term_stats(shards.pooled)
+    # A target of two postings a word, a third less beside the pair: each word's read stops
+    # at its heavier postings, before doc 0's.
+    monkeypatch.setattr(settings, "knowledge_content_lexical_postings_per_term", 1)
+    monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", 1.0)
+
+    async def documents_vector(text: str, model: str, *, reads: Any) -> list[float]:
+        return [float(x) for x in _query(entry, 0, 1)]
+
+    monkeypatch.setattr(content_embedding, "documents_vector", documents_vector)
+    params: list[Any] = []
+    _sent(monkeypatch, params)
+
+    async def search() -> content_search.ContentAnswer:
+        return await content_search.search(
+            entry.org, [entry.namespace], "united states", principals(), limit=5,
+            lexical_weight=LEXICAL,
+        )  # fmt: skip
+
+    answer = await search()
+    top = answer.hits[0]
+    assert (top.source_uri, top.text, top.lexical_rank) == (_uri(0), _united(0), 1)
+    assert params[-1]["x_pair_terms"] == [term_id("united states")]
+    # The words' reads alone, at their whole target, do not reach it.
+    monkeypatch.setattr(settings, "knowledge_content_lexical_pair_reads", 0)
+    answer = await search()
+    assert "x_pair_terms" not in params[-1]
+    assert all(h.lexical_rank is None for h in answer.hits if h.source_uri == _uri(0))
+    assert {h.source_uri for h in answer.hits if h.lexical_rank is not None} <= {
+        _uri(i) for i in range(1, 9)
+    }
+
+
+@pytest.mark.parametrize(("ranges", "pair_reads"), widest_bounds())
 async def test_a_candidate_statement_of_both_legs_over_hundreds_of_namespaces_runs(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch, ranges: int
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, ranges: int, pair_reads: int
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", ranges)
     entry = await _namespace(shards, "cs-wide")
     shard = entry.shard_of_bucket(0)
-    # 240 namespaces on the shard, each a slice, a withheld copy source and five terms, four
-    # cut at a key and one limited: the cut reads take the setting's ranges, at its default
-    # and at its cap, and the statement holds the server's default parse limits.
+    # 240 namespaces on the shard, each a slice, a withheld copy source and five terms, read
+    # whole in the first and in each other four cut at a key and one limited, beside a
+    # definition's names, their words read whole, and the pair reads the plan sends, each
+    # bounded to the keys the shard owns: the pair-reads setting's cap, or one, with as many
+    # words as the plan leaves room for. The cut reads take the setting's ranges, at its
+    # default and at its cap, and the statement holds the server's default parse limits.
     ns_ids = list(range(entry.ns_id, entry.ns_id + WIDEST))
     scope = widest_scope(principals(), ns_ids)
     slices, queries, reads, idfs = widest_reads(ns_ids, _query(entry, 0, 1))
+    names = widest_names(pair_reads)
+    leg, named = widest_glossary(ns_ids, names)
+    pairs = widest_pairs(ns_ids, {r.term for r in named})
     sql, params, run_with = store.candidate_sql(
-        entry.org_id, ns_ids, slices, queries, scope, reads, idfs, 10.0,
-        keep=10, lexical=1600, coarse=8,
+        entry.org_id, ns_ids, slices, queries, scope, [*reads, *named], idfs, 10.0,
+        keep=10, lexical=1600, coarse=8, synonyms=leg, room=5, **pairs,
     )  # fmt: skip
-    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST
+    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST - 1
+    assert len(params["x_sought"]) == len(names)
+    whole = [k for k in params if k.startswith("xt")]
+    assert len(whole) == STATEMENT_WORDS - PAIR_READ_WORDS * pair_reads
+    assert len(params["x_pair_limits"]) == pair_reads
+    assert all(f"x_own_lo{r.ns_id - entry.ns_id}" in params for r in pairs["pair_reads"])
     assert run_with == {}
     client = await content_directory.search_client(shard)
     candidate = store.candidate_settings(threads=4, min_rows=0, query_id="")

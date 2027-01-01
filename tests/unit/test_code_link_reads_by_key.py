@@ -402,8 +402,8 @@ def _memory_ch(*rows: str) -> clickhouse_local.LocalCH:
     )
 
 
-def _named(key: str, mid: str) -> code_links.LinkedMemory:
-    return ("n", "a", "-", "-", key, mid)
+def _named(key: str, mid: str) -> code_links.StoredAt:
+    return code_links.StoredAt("n", "a", "-", "-", key, mid)
 
 
 async def test_a_linked_memory_is_read_by_its_identity_while_it_holds_the_linked_id() -> None:
@@ -437,10 +437,10 @@ async def test_the_heads_read_stays_inside_the_read_scope() -> None:
         _memory("k3", ID["c"], 1, user="u2", session="s1"),
     )
     ch = _memory_ch(*rows)
-    linked: list[code_links.LinkedMemory] = [
-        ("n", "a", "u1", "s1", "k1", ID["a"]),
-        ("n", "a", "u1", "s2", "k2", ID["b"]),
-        ("n", "a", "u2", "s1", "k3", ID["c"]),
+    linked = [
+        code_links.StoredAt("n", "a", "u1", "s1", "k1", ID["a"]),
+        code_links.StoredAt("n", "a", "u1", "s2", "k2", ID["b"]),
+        code_links.StoredAt("n", "a", "u2", "s1", "k3", ID["c"]),
     ]
     own_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     own_session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
@@ -579,7 +579,7 @@ async def test_the_excerpt_read_keeps_the_best_rows_up_to_its_limit() -> None:
     )
     linked = [_named(f"k{n}", ID[c]) for n, c in enumerate("abcde", 1)]
     served = await code_plane_reads.served_excerpts(
-        "o", ["n"], linked, limit=3, changed=[("n", ID["b"])], ch=ch
+        "o", ["n"], linked, limit=3, changed=[_named("k2", ID["b"])], ch=ch
     )
     # code that still matches first, then pinned, then the most confident
     assert [r["memory_key"] for r in served] == ["k3", "k1", "k4"]
