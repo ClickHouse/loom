@@ -356,9 +356,11 @@ async def page(
     """One page of a saga's items of `kind`, in `namespace` (None: every one), after the
     (namespace, key) `after`, in that order: the union of both stores, at least `limit`
     items unless it is the last page. The items one store lacks are written back to it
-    before the answer, so a replay after a restore of either finds them in both; one
-    written back to ClickHouse is stamped at the request, not now, as no purge may follow
-    the read that wrote it back (`recorded_decisions`)."""
+    before the answer, so a replay after a restore of either finds them in both. One
+    written back to ClickHouse where it holds none is stamped at the request, not now, as
+    the read that writes it back may follow the saga's purge of it (`recorded_decisions`);
+    one that replaces another value there is stamped now, so `FINAL` reads it over the
+    value it replaces."""
     client = ch or _default_client()
     ch_rows = await _page_ch(org, erasure_id, kind, namespace, after, limit, client)
     if not pg.enabled():
@@ -368,8 +370,12 @@ async def page(
     if missing := sorted(set(out) - set(pg_rows)):
         await _insert_pg(org, erasure_id, missing)
     if missing := sorted(set(out) - set(ch_rows)):
-        at = int(as_aware_utc(requested_at).timestamp()) * 10**9
-        await _insert_ch(org, erasure_id, requested_at, missing, client, version=at)
+        held = {(ns, key) for _kind, ns, key, _value in ch_rows}
+        if fresh := [r for r in missing if (r[1], r[2]) not in held]:
+            at = int(as_aware_utc(requested_at).timestamp()) * 10**9
+            await _insert_ch(org, erasure_id, requested_at, fresh, client, version=at)
+        if replacing := [r for r in missing if (r[1], r[2]) in held]:
+            await _insert_ch(org, erasure_id, requested_at, replacing, client)
     return out
 
 

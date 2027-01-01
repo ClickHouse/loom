@@ -22,7 +22,7 @@ first step and its end after the last; under the ClickHouse authority they read
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.auth import aliases
 from server.core import pg
@@ -152,24 +152,36 @@ async def _completed_speaker_erasures(org: str) -> dict[str, int]:
     return {eid: at for eid, at in requested.items() if eid not in unfinished}
 
 
+class Erased(NamedTuple):
+    """The bounds of the versions of a decision a completed speaker erasure's purge saw
+    (Unix nanoseconds). `whole`: up to it the purge took every version and copy, frozen
+    ones included. `judged`: up to it, past `whole`, a version is judged as a privacy
+    cause's: the item's record in ClickHouse under the Postgres authority, where a build
+    before this one stamped a copy written back from Postgres at the read that wrote it,
+    which may follow the purge."""
+
+    whole: int
+    judged: int
+
+
 async def decisions_erased(
     org: str, namespace: str, memory_keys: Collection[str]
-) -> dict[str, int]:
+) -> dict[str, Erased]:
     """Each of `memory_keys`, the extractor's decisions under `namespace`, that a completed
     speaker erasure recorded for its decision purge (`speaker_items.decision_item`), with
-    the bound of the versions that purge saw (Unix nanoseconds; of several erasures, the
-    latest): the record of a saga that purged every version and copy of the decision,
-    frozen ones included, which an earlier build ran under the namespace's name alone. The
-    bound is the later of the start of the erasure's decisions step and the item's record
-    in ClickHouse (`speaker_items.recorded_decisions`), since the saga purges a key after
-    it records it, a late extraction it finds after the step started too. Under the
-    Postgres authority a read of the items writes back to ClickHouse those it lacks, and a
-    build before this one stamped that copy at the read, which may follow the purge, so
-    the step's start alone bounds the key there. ClickHouse's
-    ledger row records the step's start in its `detail` (`ledger.decisions_started`),
-    which Postgres's ledger does not keep; an erasure whose row records none (a build
-    before the step recorded it, or a ClickHouse row gone) answers its request's time. An
-    erasure still running and one either ledger holds unfinished record nothing here
+    the bounds of the versions that purge saw (`Erased`; of several erasures, the latest):
+    the record of a saga that purged every version and copy of the decision, frozen ones
+    included, which an earlier build ran under the namespace's name alone. The saga
+    purges a key after it records it, a late extraction it finds after its decisions step
+    started too, so a key's bound is the later of the step's start and the item's record
+    in ClickHouse (`speaker_items.recorded_decisions`). Under the Postgres authority a read
+    of the items writes back to ClickHouse those it lacks, which a build before this one
+    stamped at the read, so there the item's record bounds only the versions judged as a
+    privacy cause's, and the step's start those taken whole. ClickHouse's ledger row
+    records the step's start in its `detail` (`ledger.decisions_started`), which Postgres's
+    ledger does not keep; an erasure whose row records none (a build before the step
+    recorded it, or a ClickHouse row gone) answers its request's time. An erasure still
+    running and one either ledger holds unfinished record nothing here
     (`_completed_speaker_erasures`). Under the Postgres authority both ledgers and both
     copies of the items are read. A record lives as long as its ledger row: about 90 days
     after the request."""
@@ -184,11 +196,13 @@ async def decisions_erased(
         return {}
     started = await ledger.decisions_started(org, sorted({eid for eid, _text in recorded}))
     items_bound = not pg.enabled()
-    found: dict[str, int] = {}
+    found: dict[str, Erased] = {}
     for (eid, text), item_at in recorded.items():
         step_at = started[eid] * 10**6 if eid in started else completed[eid]
-        key = texts[text]
-        found[key] = max(found.get(key, 0), step_at, item_at if items_bound else 0)
+        judged = max(step_at, item_at)
+        old = found.get(texts[text], Erased(0, 0))
+        whole = judged if items_bound else step_at
+        found[texts[text]] = Erased(max(old.whole, whole), max(old.judged, judged))
     return found
 
 
