@@ -384,7 +384,9 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
     current = True
     if pg.enabled():
         names = label_scope.read_names(scope)
-        # Of a name whose rows the scope may leave out, the revisions it admits alone.
+        # Of a name whose rows the scope may leave out, the revisions it admits alone. The
+        # shadow is listed so that another writer's duplicate there holds the list too: a
+        # shadow a read does not list waits for the caller's own revisions alone.
         if await pg_validation.admit_review_rows(input.org, names, check_markers=True, scope=scope):
             # A later rewrite can arrive during the wait. Keep the rows readable,
             # but withhold bulk cleanup until the newer write is confirmed.

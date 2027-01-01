@@ -5,10 +5,11 @@ on a Postgres database of the test's own."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -426,6 +427,365 @@ async def test_a_wait_over_the_revisions_its_caller_reads_reads_and_confirms_tho
         assert [s.id for s in stored] == [marked, later]
     finally:
         await transaction.rollback()
+
+
+async def test_a_wait_for_its_callers_own_writes_reads_that_writers_rows_alone(
+    seeded: tuple[Any, dict[tuple[str, str], int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait a read holds in a derived shadow it does not list
+    (`pg_memory.own_unpublished`). The shadow of "a" owes two revisions of the caller's,
+    one more whose vectors follow, and holds a parked one; another writer owes it twice
+    the bound, with as many markers, and holds a parked one; a revision naming no writer,
+    as an older build leaves it, is owed too. Fails when Postgres refuses the statement,
+    when it takes another writer's row or one naming no writer, leaves out one of the
+    caller's, counts another writer's rows toward its bound or misses the caller's past
+    it, or reads the deliveries or the markers but through the writer's index; rolled
+    back, so the other tests see the seeded rows."""
+    conn, _ = seeded
+    shadow = naming.shadow_of("a")
+    me, other = "agent:me", "agent:other"
+    searched = pg_memory.SEARCHED
+    backlog = 2 * pg_memory.UNPUBLISHED_MAX
+    statements: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        statements.append((sql, args))
+        return list(await conn.fetch(sql, *args))
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    transaction = conn.transaction()
+    await transaction.start()
+    try:
+        # 1 and 2 the caller's, owed; 3 the caller's, its vectors to follow; 4 the
+        # caller's, parked; 5 no one's; 6 another writer's, parked; from 7 its backlog.
+        await conn.execute(
+            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+            "fenced_until, vectors_follow, actor) VALUES "
+            "($1, $2, 1, $3, now() + interval '30 seconds', NULL, false, $4), "
+            "($1, $2, 2, $3, now() + interval '30 seconds', NULL, false, $4), "
+            "($1, $2, 3, $5, now() + interval '30 seconds', NULL, true, $4), "
+            "($1, $2, 4, $3, 'infinity', now(), false, $4), "
+            "($1, $2, 5, $3, now() + interval '30 seconds', NULL, false, ''), "
+            "($1, $2, 6, $3, 'infinity', now(), false, $6)",
+            ORG,
+            shadow,
+            searched,
+            me,
+            pg_memory.SEARCH_DOC,
+            other,
+        )
+        await conn.execute(
+            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+            "actor) SELECT $1, $2, s, $3, now() + interval '30 seconds', $4 "
+            "FROM generate_series(7, $5::bigint + 6) s",
+            ORG,
+            shadow,
+            searched,
+            other,
+            backlog,
+        )
+        # Markers: the caller's of revision 1, a direct write's of no revision, and the
+        # other writer's of each revision of its backlog.
+        mine = await conn.fetchval(
+            "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, seq, "
+            "actor) VALUES ($1, $2, 'memory', '[]', 1, 1, $3), "
+            "($1, $2, 'memory_chunks', '[]', 1, NULL, $3) RETURNING id",
+            ORG,
+            shadow,
+            me,
+        )
+        await conn.execute(
+            "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, seq, "
+            "actor) SELECT $1, $2, 'memory_embeddings', '[]', 1, s, $3 "
+            "FROM generate_series(7, $4::bigint + 6) s",
+            ORG,
+            shadow,
+            other,
+            backlog,
+        )
+        await conn.execute("ANALYZE loom.memory_deliveries")
+        await conn.execute("ANALYZE loom.memory_unconfirmed")
+        owed = [pg_memory.Unpublished(shadow, seq, 0) for seq in (1, 2)]
+        names = ["a", shadow, "c"]
+        for marked in (False, True):
+            found = await pg_memory.own_unpublished(ORG, names, searched, actor=me, marked=marked)
+            assert found is not None and not found.parked
+            assert sorted(found.revisions) == sorted(
+                owed + [pg_memory.Unpublished(shadow, 1, mine)] * marked
+            )
+        # The other writer's backlog is past the bound; a row naming no writer is no one's.
+        found = await pg_memory.own_unpublished(ORG, names, searched, actor=other, marked=False)
+        assert found is None
+        found = await pg_memory.own_unpublished(ORG, names, searched, actor="", marked=True)
+        assert found == pg_memory.Pending([], False)
+        # The caller's parked revision is of no key's head; another writer's parked one
+        # is not the caller's.
+        for kind, held in (("history", True), ("heads", False)):
+            found = await pg_memory.own_unpublished(
+                ORG, [shadow], searched, actor=me, marked=False, parked=kind
+            )
+            assert found is not None and found.parked is held, kind
+        found = await pg_memory.own_unpublished(
+            ORG, [shadow], searched, actor="agent:third", marked=True, parked="history"
+        )
+        assert found == pg_memory.Pending([], False)
+        # Each plan, the one for the caller's values and the generic one, reads the owed
+        # and the parked deliveries and the markers through the writer's indexes alone.
+        await conn.execute(
+            "CREATE FUNCTION pg_temp.generic_json(q text) RETURNS SETOF json "
+            "LANGUAGE plpgsql AS $f$ BEGIN "
+            "RETURN QUERY EXECUTE 'EXPLAIN (GENERIC_PLAN, FORMAT JSON) ' || q; END $f$"
+        )
+        for sql, args in statements:
+            if args[3] != me:
+                continue
+            expected = {"memory_deliveries_owed_writer"}
+            if "NOT isfinite(d.lease_until)" in sql:
+                expected.add("memory_deliveries_parked_writer")
+            custom = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {sql}", *args)
+            generic = await conn.fetchval("SELECT pg_temp.generic_json($1)", sql)
+            for explained in (custom, generic):
+                plan = (json.loads(explained) if isinstance(explained, str) else explained)[0]
+                scans = _scans(plan["Plan"], "memory_deliveries")
+                assert _read_by_writer(scans) == expected, scans
+                if "memory_unconfirmed" in sql:
+                    marks = plan["Plan"]
+                    assert _through(marks, "memory_unconfirmed", "memory_unconfirmed_writer"), plan
+        # The bound counts the caller's rows alone: at a bound of two, its two owed
+        # revisions answer beside another writer's backlog, and a third makes the wait read
+        # again.
+        monkeypatch.setattr(pg_memory, "UNPUBLISHED_MAX", 2)
+        found = await pg_memory.own_unpublished(ORG, [shadow], searched, actor=me, marked=False)
+        assert found is not None and sorted(found.revisions) == owed and not found.parked
+        await conn.execute(
+            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+            "actor) VALUES ($1, $2, $3, $4, now() + interval '30 seconds', $5)",
+            ORG,
+            shadow,
+            backlog + 7,
+            searched,
+            me,
+        )
+        found = await pg_memory.own_unpublished(ORG, [shadow], searched, actor=me, marked=False)
+        assert found is None
+    finally:
+        await transaction.rollback()
+
+
+@contextlib.asynccontextmanager
+async def _committing(monkeypatch: pytest.MonkeyPatch, *, locale: str = "") -> AsyncIterator[None]:
+    """The server's pool under the Postgres authority, on a migrated database of the test's
+    own of `locale` when given, as a commit and a clear on a self-managed replicated
+    ClickHouse need it: the clear writes its markers."""
+    from server.core import mode_steps, pg_code_repos
+    from server.settings import settings
+
+    async with own_database(locale=locale) as dsn:
+        await pg.close_pool()
+        monkeypatch.setattr(settings, "pg_dsn", dsn)
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(settings, "cell", "")
+        # The repository registry's head was copied, as a boot leaves it.
+        monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
+        monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", False, {}))
+        try:
+            yield
+        finally:
+            await pg.close_pool()
+
+
+async def _commit_as(memory_key: str, earlier: str, writer: str) -> tuple[str, str, int]:
+    """Commit, under `writer`, a version of memory `memory_key` of namespace "n" whose row
+    names `earlier` as its writer, as a copy of another writer's memory (a tombstone or a
+    pin) keeps it; its delivery held by the commit (`follow_ups`). Its (org, namespace,
+    seq)."""
+    from server.memory.store import rows
+    from tests.integration._review_rule import rules_off
+
+    value = f"the deploy window of {memory_key} is friday"
+    row = rows.build_first_version_row(
+        {
+            "org": ORG,
+            "namespace": "n",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": memory_key,
+            "memory_type": "semantic",
+            "value": value,
+            "confidence": 0.9,
+            "content_sha256": hashlib.sha256(value.encode()).hexdigest(),
+            "actor": earlier,
+            "source_class": "user",
+            "version": rows.next_version(),
+        },
+        now=datetime.now(UTC),
+    )
+    committed = await pg_memory.commit_versions(
+        [row],
+        [{}],
+        writer=writer,
+        rules=rules_off([row]),
+        protection=frozenset(),
+        follow_ups=True,
+    )
+    [key] = committed.seqs
+    return key
+
+
+async def test_a_commits_delivery_and_its_marker_name_who_committed_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy's row (a tombstone or a pin of another's memory) keeps its earlier writer's
+    `actor`; the commit names its own writer (`commit_versions`' `writer`, the audit row's)
+    in each delivery, and a delivery's clear on a self-managed replicated ClickHouse writes
+    its marker with the writer the delivery names. A wait for its caller's own writes reads
+    them by it (`pg_memory.own_unpublished`). Fails when the delivery or the marker takes
+    the row's writer, so the committer's read misses its own write and the earlier
+    writer's reads wait for another's; when either loses its revision's place in the
+    journal or the delivery a column the commit sets; or when the clear leaves no
+    marker."""
+    from server.settings import settings
+
+    earlier, committer = "human:earlier@loom.test", "human:committer@loom.test"
+    searched = pg_memory.SEARCHED
+    async with _committing(monkeypatch):
+        key = await _commit_as("k", earlier, committer)
+        journal = await pg.fetchrow(
+            "SELECT org, namespace, seq, committed_at, actor, version, user_id "
+            "FROM loom.memory_journal WHERE org = $1",
+            ORG,
+        )
+        assert (journal["org"], journal["namespace"], journal["seq"]) == key
+        assert journal["actor"] == earlier
+        delivery = await pg.fetchrow("SELECT * FROM loom.memory_deliveries WHERE org = $1", ORG)
+        assert dict(delivery) == {
+            "org": ORG,
+            "namespace": "n",
+            "seq": key[2],
+            "committed_at": journal["committed_at"],
+            "targets": pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW,
+            "lease_token": pg_memory.FIRST_TOKEN,
+            # The writer's lease, from the commit's time.
+            "lease_until": journal["committed_at"]
+            + timedelta(seconds=settings.pg_publish_lease_seconds),
+            "attempts": 0,
+            "last_error": "",
+            "held": False,
+            "fenced_until": None,
+            "settled": False,
+            "isolate": False,
+            "silent_sends": 0,
+            "vectors_follow": False,
+            "quiet_token": 0,
+            "actor": committer,
+        }
+        own = await pg_memory.own_unpublished(ORG, ["n"], searched, actor=committer, marked=False)
+        assert own == pg_memory.Pending([pg_memory.Unpublished("n", key[2], 0)], False)
+        assert await pg_memory.own_unpublished(
+            ORG, ["n"], searched, actor=earlier, marked=True
+        ) == pg_memory.Pending([], False)
+
+        # The clear of its memory row leaves the marker, of the writer the delivery names,
+        # and the delivery owes its audit row alone.
+        await pg_memory.complete_each([pg_memory.Clear(key, pg_memory.MEMORY_ROW)])
+        marker = await pg.fetchrow(
+            "SELECT id, org, namespace, tbl, version, user_id, seq, committed_at, actor "
+            "FROM loom.memory_unconfirmed WHERE org = $1",
+            ORG,
+        )
+        assert {k: v for k, v in dict(marker).items() if k != "id"} == {
+            "org": ORG,
+            "namespace": "n",
+            "tbl": "memory",
+            "version": journal["version"],
+            "user_id": journal["user_id"],
+            "seq": key[2],
+            "committed_at": journal["committed_at"],
+            "actor": committer,
+        }
+        own = await pg_memory.own_unpublished(ORG, ["n"], searched, actor=committer, marked=True)
+        assert own == pg_memory.Pending([pg_memory.Unpublished("n", key[2], marker["id"])], False)
+        assert await pg_memory.own_unpublished(
+            ORG, ["n"], searched, actor=earlier, marked=True
+        ) == pg_memory.Pending([], False)
+
+
+async def test_a_user_erasure_rewrites_the_writer_their_deliveries_and_markers_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user, `human:JOSÉ@x.io`, whose commits in the org are copies of another writer's
+    memories: the journal rows keep that writer, and the deliveries and markers alone name
+    the user. One delivery parked, which stays until an operator acts, and one cleared
+    whole, which leaves its marker; another person, `human:JOSÈ@x.io`, committed the same.
+    In a database of the C locale, where Postgres keeps the `É` a fold leaves, the user
+    erasure's census counts the user's delivery and marker for `josé@x.io`, its principal
+    step writes `<erased>` in both, every other column and row of both tables read back
+    as it was, and the census then counts none. Fails when the erasure widens the
+    spellings by the heads' and journal's values alone and misses them, when it rewrites
+    the other person's or any other column, or when the census misses either table."""
+    from server.erasure.domain.scopes import ERASED, WRITER
+    from server.erasure.store import memory_names, steps_pg
+
+    class _NoHistory:
+        """ClickHouse, holding no version of these memories."""
+
+        async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+            return []
+
+    async def wait_out(_leases: list[float]) -> None:
+        return None  # the step's waits for the publishers: none holds these revisions
+
+    spelling, ann = "josé@x.io", "human:ann@x.io"
+    user, other = "human:JOSÉ@x.io", "human:JOSÈ@x.io"
+    census = [f"{WRITER}:pg:loom.memory_deliveries", f"{WRITER}:pg:loom.memory_unconfirmed"]
+    monkeypatch.setattr(memory_names, "_default_client", _NoHistory)
+    monkeypatch.setattr(pg, "wait_out", wait_out)
+    async with _committing(monkeypatch, locale="C"):
+        for n, writer in enumerate((user, other)):
+            parked = await _commit_as(f"parked-{n}", ann, writer)
+            await pg.execute(
+                "UPDATE loom.memory_deliveries SET lease_until = 'infinity', "
+                "fenced_until = now() WHERE (org, namespace, seq) = ($1, $2, $3)",
+                *parked,
+            )
+            cleared = await _commit_as(f"cleared-{n}", ann, writer)
+            await pg_memory.complete_each(
+                [pg_memory.Clear(cleared, pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW)]
+            )
+        # Every column of every delivery and marker of the org (namespace "n"), in key order.
+        tables = {
+            "delivery": "SELECT * FROM loom.memory_deliveries WHERE org = $1 ORDER BY seq",
+            "marker": "SELECT * FROM loom.memory_unconfirmed WHERE org = $1 ORDER BY id",
+        }
+
+        async def written() -> dict[str, list[dict[str, Any]]]:
+            out: dict[str, list[dict[str, Any]]] = {}
+            for kind, sql in tables.items():
+                out[kind] = [dict(r) for r in await pg.fetch(sql, ORG)]
+            return out
+
+        before = await written()
+        stored = sorted((kind, r["actor"]) for kind, rows in before.items() for r in rows)
+        assert stored == sorted(
+            [("delivery", user), ("delivery", other), ("marker", user), ("marker", other)]
+        )
+
+        residue = await steps_pg.pg_residue(ORG, "user_id", "u", spellings=[spelling])
+        assert {k: residue[k] for k in census} == dict.fromkeys(census, 1)
+        # The user wrote no head or journal row: the step counts the memory rows alone.
+        assert await steps_pg.scrub_pg_principals(ORG, [spelling]) == 0
+        # Each row as it was, but for the user's writer.
+        erased = f"human:{ERASED}"
+        assert await written() == {
+            kind: [{**r, "actor": erased} if r["actor"] == user else r for r in rows]
+            for kind, rows in before.items()
+        }
+        # The journal rows keep their writer.
+        journal = await pg.fetch("SELECT actor FROM loom.memory_journal WHERE org = $1", ORG)
+        assert {r["actor"] for r in journal} == {ann}
+        residue = await steps_pg.pg_residue(ORG, "user_id", "u", spellings=[spelling])
+        assert {k: residue[k] for k in census} == dict.fromkeys(census, 0)
 
 
 async def test_a_shadow_row_of_another_set_that_clickhouse_may_lack_is_found(
@@ -1023,6 +1383,12 @@ def _journal_partitions(plan: Any) -> set[str]:
     for child in plan.get("Plans", []):
         found |= _journal_partitions(child)
     return found
+
+
+def _read_by_writer(scans: list[str]) -> set[str]:
+    """The indexes `scans` read through, or a plain scan of the table among them."""
+    plain = {scan for scan in scans if not scan.startswith(("Index", "Bitmap"))}
+    return plain or {s.rsplit(" ", 1)[-1] for s in scans if s.startswith(("Index", "Bitmap I"))}
 
 
 def _reads_the_gap_through_its_indexes(scans: list[str]) -> bool:

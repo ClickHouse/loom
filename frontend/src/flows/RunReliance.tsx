@@ -13,7 +13,7 @@ import {
   type RunRelianceItem,
   type RunRelianceResponse,
   type RunRelianceRevision,
-  relianceMemoriesUnread,
+  relianceItemsUnread,
 } from "../api";
 import { Alert, Chip, ListTime, Loading, Panel, SectionHeading } from "../components/ui";
 import { errorLine } from "../lib/errorWords";
@@ -316,12 +316,12 @@ function Answer({
   sessionReads: boolean;
   reach: Reach;
 }) {
-  // The memories were not judged: an empty or short list says nothing of what the run read
-  // or reported of them. Past a bound another try reads none either.
-  const memories = relianceMemoriesUnread(answer);
-  const unread = memories && (
+  // The memories, documents and skills were not judged: an empty or short list says nothing
+  // of what the run read or reported of them. Past a bound another try reads none either.
+  const left = relianceItemsUnread(answer);
+  const unread = left && (
     <p role="status" className="m-0 text-xs text-text-muted">
-      {memories === "retry" ? `${words.MEMORIES_UNREAD} ${words.MEMORIES_RETRY}` : words.MEMORIES_UNREAD}
+      {left === "retry" ? `${words.ITEMS_UNREAD} ${words.ITEMS_RETRY}` : words.ITEMS_UNREAD}
     </p>
   );
   // One state for a request of another namespace, one that never was, one that served

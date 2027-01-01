@@ -13,7 +13,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence, Sized
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
-from server.core import ch_params, ch_writes, label_scope
+from server.core import ch_params, ch_writes, label_scope, request_work
 from server.core.datetimes import naive_utc_now_ms
 from server.core.key_range import after_key_params, after_key_sql, key_range_where
 from server.core.naming import shadow_name_sql
@@ -737,7 +737,9 @@ async def gone_sources(
     both compare the id as text. A live document the request may not read
     (`label_scope`) has none: an edge is matched to its document by namespace and address,
     so a document the request reads under the target or its shadow lends none of its
-    liveness to the edges of a hidden one at the same address."""
+    liveness to the edges of a hidden one at the same address. The read scans the
+    namespace by its names, so it holds the request's store figures back by its scope
+    (`request_work.decided_scope`)."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
     since = (
         f" AND {after_key_sql(('source_uri', 'toString(edge_id)'), ('String', 'String'))}"
@@ -750,7 +752,7 @@ async def gone_sources(
         "limit": int(limit),
         **after_key_params(after or ()),
     }
-    scope = await label_scope.scope(org, [namespace])
+    scope = await request_work.decided_scope(org, [namespace])
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, edge_id, state FROM {TABLE} FINAL

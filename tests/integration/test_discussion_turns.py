@@ -271,7 +271,9 @@ async def test_erasure_deletes_a_namespaces_maps_and_a_users_whole_keys(ch_clien
         return await turn_steps.delete_by_user(org, [user]), await residue("user", user)
 
     async with stores():
-        assert await by_user() == (2, 0)
+        deleted, left = await by_user()
+    # One row when a merge folded the key's two versions before the erasure counted them.
+    assert deleted in (1, 2) and left == 0
     assert keys() == {(ns, "calls/team.md"), (other, "calls/team.md")}
 
     async def by_namespace() -> tuple[int, int]:
