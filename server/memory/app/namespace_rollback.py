@@ -8,7 +8,9 @@ label's entries, items and a person's kept entry included, so it is read by exac
 readers it was, and nothing of the caller's reads is added to it. An answer names a key of a
 name whose rows the caller may not read, or its hash, only where the caller's label scope
 admits its rows (`readable`): the row's label decides who reads it, not the caller's role on
-the namespace.
+the namespace. A version put back in the shadow under a label that admits more readers than
+the head it replaces first loses its links to the turns a capture stored there
+(`apply_rollback`).
 
 A name whose rows the caller may not read whole (`leaves_out`) is planned as the caller sees
 it: the derived shadow always, whose rows are kept by label set, and the namespace itself
@@ -28,7 +30,9 @@ delete under a live version), makes the batch read its heads again, which leaves
 answer, apart and as private work too, page by page to the last, and nothing the call
 answers, counts or audits for its caller depends on what is checked or found there
 (`roll_back_apart`). Under Postgres the call waits for the publication of what the caller
-reads alone, and the pass for the rest (`wait_published`)."""
+reads alone, and the pass for the rest (`wait_published`). A scope that hides rows the
+caller may read refuses the rollback before any read (`refuse_short_scope`), so every key
+the pass writes is one whose head the caller does not read."""
 
 from __future__ import annotations
 
@@ -48,13 +52,13 @@ import server.memory.store as store
 from server.auth import namespace_labels
 from server.core import audit_label, label_scope, leases, naming, pg, request_work
 from server.core.background import TaskSet
-from server.core.ch import op_named
+from server.core.ch import decision_reads, op_named
 from server.core.datetimes import naive_utc_now
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.past_time import record_bound_ns
-from server.memory.app import graph_write_marks, suite_holds, webhooks
+from server.memory.app import graph_write_marks, labels, suite_holds, webhooks
 from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
@@ -93,6 +97,29 @@ async def leaves_out(org: str, name: str) -> bool:
     return (await reads_scope(org, name)).leaves_out(name)
 
 
+# What a rollback past each bound (`refuse_short_scope`) is refused with: the bound, and
+# what lifts it.
+_PAST_REMOVALS: Final = (
+    "The organization holds more label removal entries than LOOM_LABEL_REMOVALS_MAX, so rows"
+    " the caller may read can be hidden; nothing was planned or written. It is refused again"
+    " until the organization holds fewer entries, or an operator raises"
+    " LOOM_LABEL_REMOVALS_MAX above them."
+)
+_PAST_ITEMS: Final = (
+    "The namespace's derived shadow holds more label sets that carry items than one request"
+    f" checks ({label_scope.SHADOW_IDS_BOUND_MAX:,}), or they hold more item rows"
+    f" ({label_scope.LABEL_ITEM_ROWS_LOADED_MAX:,}), so rows the caller may read can be"
+    " hidden; nothing was planned or written. It is refused again until the shadow holds"
+    " fewer; no setting raises this bound."
+)
+_PAST_SETS: Final = (
+    "The namespace's derived shadow holds more label sets than one read loads"
+    f" ({namespace_labels.SETS_READ_MAX:,}), so rows the caller may read can be hidden;"
+    " nothing was planned or written. It is refused again until the shadow holds fewer; no"
+    " setting raises this bound."
+)
+
+
 async def refuse_short_scope(org: str, namespace: str) -> None:
     """Refuse a rollback, a dry run as an applied one, 503 `label_state_unavailable`, while
     the caller's scope of `namespace` hides rows the caller may read. Either a failure a
@@ -109,9 +136,15 @@ async def refuse_short_scope(org: str, namespace: str) -> None:
     takes, `label_scope.SHADOW_IDS_BOUND_MAX`, or more item rows than it loads,
     `label_scope.LABEL_ITEM_ROWS_LOADED_MAX`). Under such a scope the plan reads a key
     whose version then is one of those rows as one with no version the caller reads, so it
-    would delete a key that a whole read sets back. Decided before any memory row is read,
-    from the label state alone: rows the caller does not read move it only by the label
-    sets they add to a bound's count."""
+    would delete a key that a whole read sets back, and a key whose head is one of them
+    would be the pass's (`roll_back_apart`), set back to a version the caller may not read.
+    Decided before any memory row is read, from the label state alone: rows the caller does
+    not read move it only by the label sets they add to a bound's count. The flags of a
+    short read are read first, so a scope also past a bound is refused as a resend may pass;
+    past a bound the message names the bound and what lifts it. The rollback reads under the
+    `admitted` per-item mode with no clamp and for no audience (no census class, no
+    `include_per_item`, no content in its answer), so no per-item mode, collection limit or
+    audience leaves out a row the caller may read."""
     scope = await reads_scope(org, namespace)
     # Both are raised before the rollback ran, so a resend is safe though it is not idempotent.
     if scope.removals_unverified or scope.shadows_unread or scope.items_unchecked:
@@ -120,13 +153,13 @@ async def refuse_short_scope(org: str, namespace: str) -> None:
             " written.",
             retryable=True,
         )
-    if scope.summary_unread or scope.capped or scope.items_past_bound:
-        raise namespace_labels.LabelSetsPastBound(
-            "The label state of the namespace holds more than one read takes; nothing was"
-            " planned or written. It is refused again until the organization holds less; past"
-            " its removal-entry bound, an operator can raise LOOM_LABEL_REMOVALS_MAX.",
-            retryable=True,
-        )
+    # With the removals read, an unread summary is past `label_removals_max`.
+    if scope.summary_unread:
+        raise namespace_labels.LabelSetsPastBound(_PAST_REMOVALS, retryable=True)
+    if scope.items_past_bound:
+        raise namespace_labels.LabelSetsPastBound(_PAST_ITEMS, retryable=True)
+    if scope.capped:
+        raise namespace_labels.LabelSetsPastBound(_PAST_SETS, retryable=True)
 
 
 async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
@@ -614,7 +647,14 @@ async def apply_rollback(
     (`protection_gate.rejudged`), and in a name the caller reads whole, one deleted since is
     not removed again but is reinstated, unless the deletion refuses the text. `checked` is
     what `refuse_before_writes` answered for a check of this plan beside the others of one
-    rollback, so a refusal comes before any of them writes.
+    rollback, so a refusal comes before any of them writes. A rollback always lands on its
+    key's head, a deleted one included. A version put back in the derived shadow over a
+    deleted head, a head of another id, or a live head under a label that leaves out an
+    entry, a removal or an item of the head's (`labels.landings_wider`, as private work), has
+    its id's links to the turns stored there retired before its batch is written, where a
+    retirement that fails stops the rollback with the batch unwritten, and again once the
+    batch's write was sent (`labels.links_retired`): a capture stored those turns beside a
+    later version, under the label that version carried.
 
     In the pass (`apart`, the keys the caller is not told of, `roll_back_apart`), and in
     the call of a name whose rows the caller may not read whole (`leaves_out`), each move is
@@ -635,6 +675,7 @@ async def apply_rollback(
 
     embedder = get_embedder()
     exact = apart or await leaves_out(org, namespace)
+    shadow = naming.is_shadow(namespace)
     # Empty: the insert gives it the width its coded column takes.
     stub_vector: list[float] = []
 
@@ -731,13 +772,27 @@ async def apply_rollback(
             batch, swept = await _unswept(batch, checked)
         else:
             await _refuse_swept(batch, checked)
-        await _write(
-            batch,
-            ch=ch,
-            landed=_landed(applied, batch, applied.add_reinstated),
-            policy=checked.policy,
-            exact=exact,
-        )
+        # A version put back in the shadow under a label that leaves out an entry, a removal
+        # or an item of the live head it replaces would serve the turns the head's links
+        # name to readers they were not read for (`labels.links_retired`). A deleted head
+        # keeps none: it serves no reader, and one an older build stored may read them wider.
+        # The judgement reads the items of label sets the caller's labels may leave out, so
+        # it is private work.
+        wider: list[dict[str, Any]] = []
+        if shadow:
+            with labels.privately(True):
+                judged = await labels.landings_wider([(p.head, p.row) for p in batch], ch=ch)
+            wider = [p.row for p, w in zip(batch, judged, strict=True) if w]
+        async with labels.links_retired(wider, op="namespace.rollback", ch=ch) as landing:
+            await _write(
+                batch,
+                ch=ch,
+                landed=_landed(applied, batch, applied.add_reinstated),
+                policy=checked.policy,
+                exact=exact,
+                on_send=landing.send,
+                on_commit=landing.confirm,
+            )
         # Counted once the batch landed: a commit refused runs it again from its read.
         applied.reinstate_moved += moved
         applied.reinstate_protected += len(kept)
@@ -906,11 +961,14 @@ async def _write(
     landed: Callable[[int], None],
     policy: Mapping[tuple[str, str], int] | None = None,
     exact: bool,
+    on_send: Callable[[], None] | None = None,
+    on_commit: Callable[[], None] | None = None,
 ) -> None:
     """Commit the batch over its heads; `landed` counts and announces it, `_follow_ups`
     retires and fences (ClickHouse) and inserts its stubs; under Postgres the publish
     retires the vectors and sends the live keys' stubs, and `fenced_once_committed`
-    fences the batch's 'high' rows.
+    fences the batch's 'high' rows. `on_send` runs right before the batch's insert or commit
+    is sent, and `on_commit` once the batch is in.
 
     A head moved since the batch read it refuses the commit: first, on both authorities, a
     live row over a head deleted since with `SourceDeletedError`; then under Postgres any
@@ -960,6 +1018,12 @@ async def _write(
             await store.insert_embedding_rows(stubs, ch=ch)
 
     async with fenced_once_committed(lambda: fence, op="namespace.rollback", ch=ch) as answer:
+
+        def committed() -> None:
+            answer.mark_committed()
+            if on_commit is not None:
+                on_commit()
+
         try:
             await store.insert_versions_over_heads(
                 [p.row for p in batch],
@@ -971,7 +1035,8 @@ async def _write(
                 documents=documents,
                 sources=[p.source for p in batch if p.source is not None],
                 policy=policy,
-                on_commit=answer.mark_committed,
+                on_send=on_send,
+                on_commit=committed,
                 exact=exact,
                 heads_first=exact,
                 # A hypothesis row brought back holds its old version's status tags.
@@ -1007,12 +1072,14 @@ async def _reinstated(
             if (k := (str(h.memory_id), h.version)) in held
             and store.identity_key(held[k]) == store.identity_key(h)
         ]
-    heads = await store.memory_rows_by_identity_keys(
-        [store.identity_key(h) for h in historical],
-        ch=ch,
-        sequential=True,
-        include_tombstoned=True,
-    )
+    # They decide what is put back over what, and whose links are retired.
+    with decision_reads():
+        heads = await store.memory_rows_by_identity_keys(
+            [store.identity_key(h) for h in historical],
+            ch=ch,
+            sequential=True,
+            include_tombstoned=True,
+        )
     return [(h, heads.get(store.identity_key(h))) for h in historical]
 
 

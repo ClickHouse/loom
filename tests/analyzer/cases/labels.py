@@ -1,8 +1,8 @@
 """The reads of labelled tables under a label scope that leaves rows out.
 
-With nothing to leave out a read's namespace condition is the plain namespace filter,
-which every other case renders. A request that does not hold a lapsed removal ("unheld")
-renders a removal test on `reach_removed`, and one whose removal summary could not be read
+With nothing to leave out a read's namespace condition is the plain namespace filter, which
+every other case renders. A request that does not hold a lapsed removal ("unheld") renders
+a removal test on `reach_removed`, and one whose removal summary could not be read
 ("unread") a test that the row carries none; each goes where the statement resolves
 versions. A search under `own` rows whose scope reads a shadow set that carries items
 ("own") reads the caller's own rows of it: by the writer on `loom.memory`, and on its
@@ -12,23 +12,35 @@ duplicate and successor steps, and the lookups and reports beside search do too.
 cases drive the cases that read memory rows again under each form, with the loader
 answering `label_scope.scope` and a leg driven alone reading the same scope
 (`_common.NARROWING`), so the analyzer resolves the label columns in every place a
-statement puts them. A read under a scope an open publication
-request widens renders the requested version's term (`label.requested`), and the counts of
-what an audience withheld for their label read those rows alone (`label.withheld_count`,
-`label.record_audience`). A list's change watermark reads the newest version among a
-shadow's rows under the scope (`label.list_watermark`). The reads of memory at a past time
-run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
-version, bounds and reduction statements leave out the other's rows
-(`label.kept.memory_repo.past_time`). A source's held list and its count keep each held
-row by its document's newest row (`label.held_rows`).
+statement puts them. A read under a scope an open publication request widens renders the
+requested version's term (`label.requested`), and the counts of what an audience withheld
+for their label read those rows alone (`label.withheld_count`, `label.record_audience`). A
+list's change watermark reads the newest version among a shadow's rows under the scope
+(`label.list_watermark`). The Flow summary's served sums over a namespace read plainly
+beside a narrowed one sum the first from the ledger alone and match the second to its rows
+(`label.served_sums_split`). A native withhold's tags read of one document's address
+judges the names whose heads the scope admits, and under the Postgres authority those its
+heads give a say too (`label.served_tags`). The reads of memory at a past time run again
+under a scope that reads one of a shadow's two kept sets ("kept"), so their version,
+bounds and reduction statements leave out the other's rows
+(`label.kept.memory_repo.past_time`), and so does memory.record.query, whose statement at
+a past time, and where its record history starts, take only the namespace's rows and the
+shadow's records of the set read (`label.kept.record_query`). A source's held list and its
+count keep each held row by its document's newest row (`label.held_rows`). The pinned rows
+that hold a write's key are read in the target and, for a labelled write, among the shadow
+rows of its own set (`label.pinned_key_holders`). In an org that may hold a labelled row,
+the decision cascade's counts of a reader every row of the namespace is served to leave
+out a decision the reader is served only a move's tombstone of, and a purge's label that
+names another namespace (`label.cascade_counts`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import patch
 
 from server.core import label_scope, naming, per_item_scope
 from server.core.label_scope import LabelScope
@@ -106,6 +118,7 @@ _BASES = (
     "memory_repo.finders",
     "handlers.namespace_inventory",
     "handlers.namespace_worklist",
+    "served.sums",
     "handlers.memory_curation",
     "handlers.memory_query",
     "handlers.memory_ops",
@@ -279,13 +292,20 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     judges the record by, then that row's label columns: read only under a scope that
     leaves rows out, which no handler case drives the record reads under. A read by id
     alone, and one keyed by the records' schema and keys. Then where the record history
-    starts, which leaves out the versions of the active records those rows hide, and the
+    starts, which leaves out the versions of the active records those rows hide, the
     record conflicts, whose rows quote only records the request reads, of the namespace
     and of a schema's key, then with the records of a user an erasure's fence holds left
     out, under the scope and under one that leaves out no row, and with the decision
     extractor's records left out, as a person erasure's fence leaves them out, under each
-    scope, alone and beside a user's."""
-    from server.memory.api.models_records import MemoryRecordConflictsInput
+    scope, alone and beside a user's; and memory.record.query's page, which leaves out those
+    records before its LIMIT: with no time field, with no predicate and with one, and at a
+    past record time and about a world time."""
+    from server.core.past_time import Instants
+    from server.memory.api.models_records import (
+        MemoryRecordConflictsInput,
+        MemoryRecordQueryInput,
+    )
+    from server.memory.app import past_time_records, records
     from server.memory.store import record_query
 
     await record_query.hidden_records(ORG, NS, [_RECORD_ID], ch=ch)
@@ -309,6 +329,13 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await record_query.record_conflicts(
         conflicts, LabelScope(targets=(NS,)), fenced, fenced_extractor=True, ch=ch
     )
+    query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="vendor")
+    await records._matching(query, label)
+    await records._matching(query.model_copy(update={"filters": {"a": "x"}}), label)
+    record_ns = 1_700_000_000_000_000_000
+    await past_time_records.query_at(query, Instants("record", record_ns))
+    world = datetime(2026, 1, 1, tzinfo=UTC)
+    await past_time_records.query_at(query, Instants("world", record_ns, world=world))
 
 
 async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -323,7 +350,44 @@ async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     await record_store.decision_record_versions(ORG, NS, [("decision:k", _RECORD_ID)], ch=ch)
 
 
+async def _mentor_records(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The insights mentor's count of a namespace's active records, which judges a record by
+    its writer's memory row too: the mentor hands its statements the scope it resolved for
+    its caller, which no handler case drives under a scope that leaves rows out."""
+    from server.insights.store.mentor import ProfileReads
+
+    reads = ProfileReads(
+        ORG,
+        NS,
+        "a",
+        86400,
+        ops=dict.fromkeys(("sets", "gets", "searches", "packs", "reads"), ()),
+        limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
+        scope=await label_scope.scope(ORG, [NS]),
+        ch=ch,
+    )
+    await reads.active_records()
+
+
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"
+
+
+async def _record_label_sets(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.record.query under a scope that reads a label set of the derived shadow and
+    leaves out no removal: with no time field, and at a past record time and about a world
+    time, whose statement serves only the records the request reads now, then, its page
+    empty, where the record history starts, counted over those records alone."""
+    from server.core.past_time import Instants
+    from server.memory.api.models_records import MemoryRecordQueryInput
+    from server.memory.app import past_time_records, records
+
+    label = await label_scope.scope(ORG, [NS])
+    query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="vendor")
+    await records._matching(query, label)
+    record_ns = 1_700_000_000_000_000_000
+    await past_time_records.query_at(query, Instants("record", record_ns))
+    world = datetime(2026, 1, 1, tzinfo=UTC)
+    await past_time_records.query_at(query, Instants("world", record_ns, world=world))
 
 
 async def _record_audience(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -428,11 +492,38 @@ async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _cascade_counts(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The decision cascade's counts of a namespace's edges, of one source's and of
+    several sources' at once, under the scope a count loads (`_served_edges`): the
+    loader's install says every org may hold a labelled row."""
+    from server.memory.store import decision_sources
+
+    scope = label_scope.without_requested(await label_scope.scope(ORG, [NS]))
+    await decision_sources.cascade_counts(ORG, NS, scope=scope, ch=ch)
+    await decision_sources.cascade_counts(ORG, NS, scope=scope, source_name="drive", ch=ch)
+    await decision_sources.cascade_by_sources(ORG, NS, ["drive", "notes"], scope=scope, ch=ch)
+
+
 async def _count_carriers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import label_removals
 
     await label_removals.count_carriers(ORG, NS, ["team#0:everyone"])
     await label_removals.distinct_carried(ORG, NS)
+
+
+async def _served_sums_split(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The Flow summary's served sums over a namespace the request reads plainly beside one
+    whose removal it does not hold: the first summed from the ledger alone, the second
+    matched to its rows, in one statement."""
+    from server.memory.store import served
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        key = None if targets is None else tuple(sorted(set(targets)))
+        unheld = {NS: ("team#0:everyone",)} if NS in (key or ()) else {}
+        return LabelScope(targets=key, unheld=unheld)
+
+    with _installed(load):
+        await served.read_sums(ORG, [NS, "other"], datetime(2026, 1, 1, tzinfo=UTC).date(), ch=ch)
 
 
 async def _carried_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -442,16 +533,86 @@ async def _carried_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The part of a list's change watermark read in its namespace's shadow: the newest
-    version among the rows of the sets a scope reads there, less those a removal entry the
-    request does not hold leaves out, and among the rows of a person's kept sets alone."""
+    """A list's change watermark: the newest version among the namespace's rows a scope
+    reads, less those a removal entry the request does not hold leaves out, and among the
+    rows of the sets it reads in the namespace's shadow and of a person's kept sets alone;
+    each inside a read scope bound to a user's session, and with none."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.memory.store import reads
 
     label = LabelScope(
         targets=(NS,), shadows={naming.shadow_of(NS): (3, 4)}, unheld={NS: ("team#0:everyone",)}
     )
-    await reads.readable_shadow_version(ORG, label, ch=ch)
-    await reads.readable_shadow_version(ORG, label, kept_sets=(3,), ch=ch)
+    session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    for within in (WHOLE_NAMESPACE, session):
+        await reads.namespace_version(ORG, NS, label=label, scope=within, ch=ch)
+        await reads.readable_shadow_version(ORG, label, scope=within, ch=ch)
+        await reads.readable_shadow_version(ORG, label, kept_sets=(3,), scope=within, ch=ch)
+
+
+async def _not_held(_org: str, _entries: Sequence[str]) -> bool:
+    """The gate's answer for an entry the label scope did not find held: not held now
+    (`conflict_candidates.pinned_key_holders`'s `held_now`)."""
+    return False
+
+
+async def _pinned_key_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The pinned rows that hold a write's key, under a scope that reads one set of the
+    target's shadow: an unlabelled write's in the target alone, a labelled one's beside
+    them the rows of its own set (`label_scope.beside_write`). Where the shadow's sets
+    could not be read, a labelled write reads no row and is refused, 503
+    `label_state_unavailable`."""
+    from server.memory.store import conflict_candidates
+    from server.memory.store.rows import Identity
+
+    entries = ("r1#0",)
+    written = conflict_candidates.WrittenLabel(label_scope.label_identity(entries, 0), entries)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        key = None if targets is None else tuple(sorted(set(targets)))
+        read = (written.label_set_id,)
+        return LabelScope(targets=key, shadows={naming.shadow_of(t): read for t in key or (NS,)})
+
+    writer = Identity(org=ORG, namespace=NS, agent="bot", user_id="alice", session_id="s1")
+    with _installed(load):
+        await conflict_candidates.pinned_key_holders(
+            ch,
+            writer,
+            ["k1"],
+            ["everywhere"],
+            written=conflict_candidates.UNLABELLED if c["set"] == "none" else written,
+            held_now=_not_held,
+        )
+
+
+async def _served_tags(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A native withhold's tags read of one document's address under a scope that leaves
+    a row out and reads a shadow set (`documents.served_tags`): under the ClickHouse
+    authority, and under the Postgres authority, whose heads of the target at one address
+    and of the shadow at the other, committed and not published yet, each give their name
+    a say."""
+    from server.core import pg
+    from server.knowledge.store import documents, pg_documents
+
+    shadow = naming.shadow_of(NS)
+    label = LabelScope(targets=(NS,), shadows={shadow: (3,)}, unheld={NS: ("team#0:everyone",)})
+    uris = ["kb://a.md", "kb://b.md"]
+    held = {
+        NS: {"source_uri": uris[0], "namespace": NS, "label_set_id": 0},
+        shadow: {"source_uri": uris[1], "namespace": shadow, "label_set_id": 3},
+    }
+
+    async def heads(
+        org: str, namespace: str, asked: list[str], *, columns: Any = ()
+    ) -> dict[str, pg_documents.Head]:
+        row = {"version": 2, "superseded_at": None, "reach_removed": [], **held[namespace]}
+        return {row["source_uri"]: pg_documents.Head(row, owed=True)}
+
+    with (
+        patch.object(pg, "enabled", return_value=c["authority"] == "postgres"),
+        patch.object(pg_documents, "heads", heads),
+    ):
+        await documents.served_tags(ORG, label, uris, ch=ch)
 
 
 async def _held_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -510,9 +671,25 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "label.kept.record_query",
+            "server.memory.app.past_time_records",
+            _under_forms(_record_label_sets),
+            {"label": ("kept",)},
+        )
+    )
+    out.append(
+        Case(
             "label.decision_records",
             "server.memory.store.records",
             _under_forms(_decision_records),
+            {"label": FORMS},
+        )
+    )
+    out.append(
+        Case(
+            "label.mentor_records",
+            "server.insights.store.mentor",
+            _under_forms(_mentor_records),
             {"label": FORMS},
         )
     )
@@ -525,6 +702,33 @@ def cases() -> list[Case]:
         Case("label.carried_removals", "server.memory.store.label_sets", _carried_removals, {})
     )
     out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
+    out.append(
+        Case(
+            "label.cascade_counts",
+            "server.memory.store.decision_sources",
+            _under_forms(_cascade_counts),
+            {"label": ("", *FORMS)},
+        )
+    )
+    out.append(
+        Case("label.served_sums_split", "server.memory.store.served", _served_sums_split, {})
+    )
+    out.append(
+        Case(
+            "label.pinned_key_holders",
+            "server.memory.store.conflict_candidates",
+            _pinned_key_holders,
+            {"set": ("none", "own")},
+        )
+    )
+    out.append(
+        Case(
+            "label.served_tags",
+            "server.knowledge.store.documents",
+            _served_tags,
+            {"authority": ("clickhouse", "postgres")},
+        )
+    )
     for name in _OWN_BASES:
         base = by_name[name]
         out.append(

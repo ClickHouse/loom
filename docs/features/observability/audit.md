@@ -372,13 +372,27 @@ with its counts, and returned without them as its receipt is ([counts
 withheld](../memory/retention-and-erasure.md#counts-withheld)): `audit.list` and
 `erasure.export`, and the evidence pack through `audit.list`, leave out each step's rows,
 the census, the rows and residue of the stores past the census (`reach_extra`), the
-residue count and a residue failure's counts for a caller with a principal, a completed
-saga's row kept whole only where its scope keeps its counts. A failed or abandoned saga's
-subject names no scope, so such a caller reads it without its counts whatever the scope.
-With auth off both return the row as stored. `namespace.snapshot`'s audit tail leaves the
-counts out for every caller, auth off included, since the file leaves the server. Rows an
-older build wrote are cut the same way. `caller_audit_subject` in the same module makes
-this cut.
+residue count and a residue failure's counts for a caller with a principal or an
+`erasure.export` narrowed to an audience, a completed saga's row kept whole only where its
+scope keeps its counts. A failed or abandoned saga's subject names no scope, so such a
+caller reads it without its counts whatever the scope. With auth off, for the caller
+alone, both return the row as stored (`context.reads_every_copy`). `namespace.snapshot`'s
+audit tail leaves the counts out for every caller, auth off included, since the file
+leaves the server. Rows an older build wrote are cut the same way. `caller_audit_subject`
+in the same module makes this cut.
+
+A source purge's receipt, the `knowledge.source.copies_purged` row a revoked or removed
+source's purge files, is stored whole and cut by the same rule for a caller with a
+principal, a namespace admin included, whatever the source: its `removed`, `purged` and
+`deferred` are `null` and it names no `hold_ids`, since its counts take the source's
+copies at every home, its namespace's mirror among them, whose copies each reader reads
+through its own access list, and a named hold says a copy was deferred. The copies are
+gone by the time the row is read, so no such caller can be judged to read them all
+(`removals.uncounted_receipt`). With auth off, for the caller alone, the row is returned
+as stored, and `namespace.snapshot`'s audit tail leaves the counts and holds out for every
+caller. `knowledge.source.list` and `knowledge.source.inspect` answer the purge's counts
+and holds by the same rule, and a legal hold's `conflicts.revocation_purge` counts the
+copies it defers in the namespace's mirror only for a request that reads every copy.
 
 A legal hold op's `knowledge.legal_hold.place`, `knowledge.legal_hold.update` and
 `knowledge.legal_hold.release` rows are stored with their counts over every document they
@@ -397,13 +411,13 @@ reader.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, an
-erasure's counts, a legal hold op's counts, a copy's source, a label change's
-namespaces, a repository group's members, a trunk access change's branches, a document
-move's other end, a declassification's dropped namespaces, a restore's or a procedure
-fork's source, the namespaces an account or a token holds or a consent covers) answers
-`row_hash` as `''`. A row returned as stored, or without its
-labels alone, answers the hash the row stores. `erasure.export`, `namespace.snapshot` and
-an evidence pack answer no `row_hash`.
+erasure's or a source purge's counts, a legal hold op's counts, a copy's source, a label
+change's namespaces, a repository group's members, a trunk access change's branches, a
+document move's other end, a declassification's dropped namespaces, a restore's or a
+procedure fork's source, the namespaces an account or a token holds or a consent covers)
+answers `row_hash` as `''`. A row returned as stored, or without its labels alone, answers
+the hash the row stores. `erasure.export`, `namespace.snapshot` and an evidence pack answer
+no `row_hash`.
 
 ## Per-row hashes and checkpoints
 

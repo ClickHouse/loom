@@ -1,5 +1,6 @@
 """The turns a capture stored apart beside the facts it stored apart (`extract.handler._turns`),
-as a person erasure that erases a fact deletes them (`derived_erasure.purge_turns`): the
+as a declassification retires a fact's links to them (`retire_links`) and as a person
+erasure that erases a fact deletes them (`derived_erasure.purge_turns`): the
 evidence rows the links of the fact's versions name (`loom.memory_belief_sources`, by memory
 id), and the raw-turn chunks that copy one of those turns (`loom.memory_chunk_sources`),
 whichever fact a chunk names as its parent. A turn another fact of the capture links goes
@@ -21,12 +22,15 @@ whether it is gone, so each is sequential.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_params import chunks as slices
 from server.core.ch_params import chunks_multi, pair_widths
+from server.core.ch_writes import batched_insert_settings
+from server.core.datetimes import naive_utc_now_seconds, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.lineage import MemoryKey
 from server.memory.store.redaction import CHUNKS_PURGE, Scrub
@@ -84,6 +88,31 @@ _COPYING = f"""
         SELECT DISTINCT evidence_id, user_id FROM loom.memory_evidence WHERE {_TURNS_AT}
     ) AS e ON c.evidence_id = e.evidence_id
 """
+# The live links of memories stored in a shadow, by key and id, each as its latest version
+# holds it, with the time that version was written. Liveness is the latest version's:
+# `argMax` skips NULL values, so `argMax(tombstoned_at, ...)` would read a link written
+# again after its tombstone as gone, and no retirement would take it.
+_LIVE_LINKS = """
+    SELECT memory_key AS key, toString(memory_id) AS mid, toString(evidence_id) AS eid,
+           argMax(support_type, created_at) AS support_type,
+           argMax(char_start, created_at) AS char_start,
+           argMax(char_end, created_at) AS char_end,
+           max(created_at) AS at,
+           argMax(tombstoned_at IS NULL, created_at) AS live
+    FROM loom.memory_belief_sources
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND (memory_key, memory_id) IN {rows:Array(Tuple(String, UUID))}
+    GROUP BY memory_key, memory_id, evidence_id
+    HAVING live
+"""
+# Those of the links' evidence ids that name a turn stored in the shadow, in any version.
+# A link carries neither the user nor the session its turn is stored under, so the read
+# goes by the ids alone, through the `evidence_id_bloom` skip index.
+_STORED_TURNS = """
+    SELECT DISTINCT toString(evidence_id) AS eid
+    FROM loom.memory_evidence
+    WHERE org = {org:String} AND namespace = {ns:String} AND evidence_id IN {eids:Array(UUID)}
+"""
 
 
 class Turns(NamedTuple):
@@ -128,6 +157,88 @@ async def linked(
     return out
 
 
+async def retire_links(
+    org: str,
+    shadow: str,
+    memory_key: str,
+    memory_id: str,
+    *,
+    only: Collection[str] | None = None,
+    through: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> None:
+    """Tombstone the live links of the memory `memory_id`, stored in `shadow` under
+    `memory_key`, that name a turn stored in `shadow` (`retire_links_of`). With `only`,
+    just the links to those evidence ids: a capture or repair that links the row retires
+    its own links again when the row's head no longer stands for the version it linked
+    (`evidence.unlink_moved`, `labels.stands_for`)."""
+    await retire_links_of(org, shadow, [(memory_key, memory_id)], only=only, through=through, ch=ch)
+
+
+async def retire_links_of(
+    org: str,
+    shadow: str,
+    rows: Sequence[tuple[str, str]],
+    *,
+    only: Collection[str] | None = None,
+    through: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> None:
+    """Tombstone the live links of the memories `rows`, (memory_key, memory_id) each,
+    stored in `shadow`, that name a turn stored in `shadow`: the turns a capture stored
+    apart beside a row, under the label the row had then. A read judges such a turn by the
+    label of the memory version whose link it follows, so a write that stores a row's id
+    under a label that admits more readers retires them, before its insert and again once
+    the insert is sent (`labels.links_retired`, `labels.retire_narrowed_links`). With
+    `through`, a link whose latest version was written after it stays: the repair of a
+    retirement that failed retires the links written before it, not a later capture's of
+    a version that stands (`projection_failures.LINKS_RETIRE`). A link to a turn of the
+    target, which every reader of the shadow reads, stays, and so does a consolidation's
+    link to a source memory, which names no turn. Each tombstone is written above its
+    link's latest version, in one waited insert; a person erasure still finds the turns
+    through them (`linked` reads every version). One read of the links and one of their
+    turns for as many rows as a parameter carries. The reads decide what readers are
+    served, so they read with sequential consistency and the decision settings."""
+    wanted = sorted({(str(key), str(mid)) for key, mid in rows})
+    if not wanted:
+        return
+    client = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": shadow, "rows": wanted}
+    with sequential_reads(), decision_reads():
+        links = await query_all_sliced(client, _LIVE_LINKS, params, "rows")
+        if only is not None:
+            links = [r for r in links if str(r["eid"]) in only]
+        if through is not None:
+            links = [r for r in links if to_naive_utc(r["at"]) <= through]
+        eids = sorted({str(r["eid"]) for r in links})
+        at = {"org": org, "ns": shadow, "eids": eids}
+        found = await query_all_sliced(client, _STORED_TURNS, at, "eids")
+    stored = {str(r["eid"]) for r in found}
+    now = naive_utc_now_seconds()
+    tombstones = [
+        {
+            "org": org,
+            "namespace": shadow,
+            "memory_key": str(r["key"]),
+            "memory_id": str(r["mid"]),
+            "evidence_id": str(r["eid"]),
+            "support_type": str(r["support_type"]),
+            "char_start": int(r["char_start"]),
+            "char_end": int(r["char_end"]),
+            # Above the link's latest version even within its second, so a read's argMax
+            # and a merge keep the tombstone.
+            "created_at": max(now, to_naive_utc(r["at"]) + timedelta(seconds=1)),
+            "tombstoned_at": now,
+        }
+        for r in links
+        if str(r["eid"]) in stored
+    ]
+    if tombstones:
+        await client.insert(
+            "loom.memory_belief_sources", tombstones, settings=batched_insert_settings()
+        )
+
+
 def scrubs(org: str, found: Mapping[str, Turns]) -> list[Scrub]:
     """The deletes of the turns `found` in each shadow, chunks first, a slice of them as a
     parameter carries to each, each with its count; none for no turn. A chunk delete asks
@@ -147,4 +258,4 @@ def scrubs(org: str, found: Mapping[str, Turns]) -> list[Scrub]:
     return out
 
 
-__all__ = ["Turns", "linked", "scrubs"]
+__all__ = ["Turns", "linked", "retire_links", "retire_links_of", "scrubs"]

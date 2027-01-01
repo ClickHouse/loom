@@ -955,15 +955,18 @@ directly behind the fact that replaced it carries `replaced_lift`, how far that 
 score is above its own.
 
 With `LOOM_SEARCH_TRACE_LOG_ENABLED=true`, every search appends a row to
-`loom.search_trace_log` (keys and scores returned, abstain, risk, latency, run id,
-calling op), kept 180 days and read with `memory.search_trace_log`. The query text is
-stored only when the namespace consents to text capture, and a query Loom composed from
-records only when its composer knows that none of them is a rolling source's copy
-([rolling sources](../../architecture/source-governance.md#rolling-sources)). A non-admin
-sees only its own rows, and an empty answer names its reason in `empty_reason`
-(`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's
-own searches are listed). A row lists only the keys whose rows, chunks, digests or summaries
-the reader's labels read now, and its `result_count` counts those alone
+`loom.search_trace_log` (keys and scores returned, the row each key came from, abstain,
+risk, latency, run id, calling op), kept 180 days and read with `memory.search_trace_log`.
+The query text is stored only when the namespace consents to text capture, and a query Loom
+composed from records only when its composer knows that none of them is a rolling source's
+copy ([rolling sources](../../architecture/source-governance.md#rolling-sources)). A
+non-admin sees only its own rows, and an empty answer names its reason in `empty_reason`
+(`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's own
+searches are listed). Each row lists only the keys whose row the reader's labels read now,
+each with the score that row took; a key it names no row for (a chunk, a digest, a summary,
+a computed figure, a hit whose row the search did not find, a row an older build logged)
+only when the reader's labels hide no row of the namespace, and then, for a key, a chunk or
+a summary, while it is still stored. Its `result_count` counts those alone
 ([labels](../../architecture/labels.md)).
 `run.get` uses this log to report which keys a run was served.
 
@@ -1167,16 +1170,18 @@ carries none of their keys, so a call that prints one runs outside the cache too
 that neither quotes nor restates a memory row (the interval between two event dates, which
 prints the dates alone, and a typed record or a session passage with no parent memory) is
 listed under its own key. A stored answer lists each hit of its window under the hit's own
-key alone, since the read that serves it compares those rows with the fresh window. So an
-answer is not stored when its window holds an entity summary, or a hit that quotes or
-names a memory under another key (a chunk with a parent memory, a digest of memories it
-names, an observation, a derived aggregate, the note on code that moved, changed or went,
-a superseded row that names the row that replaced it) while no hit of the window has that
-memory's key. A stored answer also lists each ranked row its window leaves out, under the
-row's key and the keys of the memories it quotes or names, as a cached response lists it.
-The read that serves a stored answer compares none of those rows. No answer is stored when
-one of them is a row of a namespace the ask does not read, or a labelled row its label
-scope leaves out, as for a row of the window
+key alone, since the read that serves it compares those rows with the fresh window. The
+comparison is by key and content hash, for a superseded row also by the row that replaced
+it and the day it was replaced, and it leaves out a row past its `expires_at` or
+`valid_to`, as a search does. So an answer is not stored when its window holds an entity
+summary, or a hit that quotes or names a memory under another key (a chunk with a parent
+memory, a digest of memories it names, an observation, a derived aggregate, the note on
+code that moved, changed or went, a superseded row that names the row that replaced it)
+while no hit of the window has that memory's key. A stored answer also lists each ranked
+row its window leaves out, under the row's key and the keys of the memories it quotes or
+names, as a cached response lists it. The read that serves a stored answer compares none
+of those rows. No answer is stored when one of them is a row of a namespace the ask does
+not read, or a labelled row its label scope leaves out, as for a row of the window
 ([labels](../../architecture/labels.md#reading-labelled-rows)). A `user_id` erasure and
 `memory.redact` delete a stored answer by their keys, and a `namespace` erasure by the
 namespace such a row is stored in.

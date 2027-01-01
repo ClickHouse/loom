@@ -4,8 +4,10 @@ A synthesized answer is a function of the question, the request shape and the ev
 the synthesizer read. Retrieval is deterministic, so when the same question with the
 same shape retrieves the same window and every memory in it still carries the
 content_sha256 it had when the answer was written, the synthesizer would read
-byte-identical evidence and the earlier answer stands. That is the only condition under
-which a precedent is served; every other case is a miss, and the fresh synthesized
+byte-identical evidence and the earlier answer stands. A superseded row is compared by
+the row that replaced it and the day it was replaced as well, and the read of a window's
+rows leaves out a row past its expiry or its stated validity. That is the only condition
+under which a precedent is served; every other case is a miss, and the fresh synthesized
 answer overwrites the row.
 
 This module is the orchestration memory.ask calls: reuse a precedent, or

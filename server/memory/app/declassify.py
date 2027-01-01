@@ -702,13 +702,22 @@ async def _rewrite(
         )
     actor = writer_actor() or ""
     for _, label in planned:
-        # A set this process stored already is not written again (`record_write`).
-        await labels.record_write(org, target, label, actor=actor)
+        # A set this process stored already is not written again (`record_write`). The
+        # rows keep every entry but the dropped ones as stored, an earlier incarnation's
+        # too, which no reader holds.
+        await labels.record_write(org, target, label, actor=actor, as_stored=True)
     for row, label in planned:
         moved = not label.entries and naming.is_shadow(row.namespace)
         await declassify_places.place(
             org, target, row, label, functools.partial(written.append, _Written(row, moved))
         )
+
+
+def drop_items_label(row: MemoryRow) -> label_rules.LabelSet:
+    """The label `drop_items` stores `row` with: the row's label, written by a person, as a
+    disclosure stores it, with the row's run (`label_rules.disclosed_by_person`)."""
+    entries, removed = label_rules.row_label(row)
+    return label_rules.disclosed_by_person(entries, removed, derived_from_run=row.derived_from_run)
 
 
 async def drop_items(org: str, target: str, row: MemoryRow) -> label_rules.LabelSet | None:
@@ -733,16 +742,7 @@ async def drop_items(org: str, target: str, row: MemoryRow) -> label_rules.Label
         written_at=row.updated_at or row.created_at,
         first_written_at=row.created_at,
     )
-    entries, removed = label_rules.declassified(
-        selected.input_namespaces, selected.reach_removed, (), drop_items=True
-    )
-    label = label_rules.LabelSet(
-        entries=entries,
-        reach_removed=removed,
-        writer_rule="person",
-        writer_kind="person",
-        derived_from_run=selected.run,
-    )
+    label = drop_items_label(row)
     await labels.record_write(org, target, label, actor=writer_actor() or "")
     landed: list[bool] = []
     moved = await declassify_places.place(org, target, selected, label, lambda: landed.append(True))

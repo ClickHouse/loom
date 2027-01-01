@@ -61,7 +61,8 @@ changed, the decisions recorded under it and the questions it asked; then its gr
 memories it used, those that misled it and those it likely used when there are any, your
 own private notes among them marked `(private)`, the memories it wrote, its turns, cost
 and budget, its metadata, and its request, expected outcome and response. A part the
-server does not answer is left out.
+server does not answer is left out. A curator pass whose figures the server withholds
+prints a line that says so and `withheld` as its elapsed time.
 With `--served` it also prints what the run was served, by kind, as `run.reliance` lists
 it: each item's key and state. `loom history run` prints the revisions and the text a
 run was served and what one request served, and with `--fail-incomplete` exits 3 on an
@@ -125,7 +126,7 @@ from typing import Any
 
 from loom import cli_fields, cli_output, cli_run_ref, cli_runs_active
 from loom.cli_apply import add_apply_flags
-from loom.cli_curator import _line, _plural, _session, _session_options
+from loom.cli_curator import _LABELS_MAY_HIDE, _line, _plural, _session, _session_options
 from loom.cli_docs import Stop
 from loom.cli_person import (
     LINK_SOURCE_WORDS,
@@ -167,6 +168,9 @@ LIST_FIELDS = ("run_id", "status", "agent", "started_at", "grade", "goal", "meta
 GOAL_CHARS = 60
 # The most memory keys `show` names on one line.
 KEYS_SHOWN = 20
+# What `show` prints for a curator pass whose figures the server withholds: when it closed,
+# how long it ran and its metadata but its mode.
+WITHHELD = f"withheld: {_LABELS_MAY_HIDE}"
 # The most characters of a metadata value `show` prints.
 VALUE_CHARS = 120
 # The longest source `run.grade` takes.
@@ -415,6 +419,8 @@ def _head_lines(answer: Mapping[str, Any], run: Mapping[str, Any], now: float) -
     scoped = (("session", "session_id"), ("user", "user_id"))
     lines += [_fact(label, run[name]) for label, name in scoped if _names_one(run.get(name))]
     lines.append(_fact("started", run.get("started_at") or "-"))
+    if run.get("counts_withheld"):
+        lines.append(_fact("figures", WITHHELD))
     if run.get("completed_at"):
         timed = _number(run.get("duration_ms")) > 0
         took = f", took {run['duration_ms']} ms" if timed else ""
@@ -637,7 +643,10 @@ def _figure_lines(answer: Mapping[str, Any], run: Mapping[str, Any]) -> list[str
         lines.append(_fact("cost", f"${_number(answer.get('cost_usd')):.4f}"))
     else:
         lines.append(_fact("turns", "no session"))
-    lines.append(_fact("elapsed", f"{_number(answer.get('elapsed_seconds'))} s"))
+    took = (
+        "withheld" if run.get("counts_withheld") else f"{_number(answer.get('elapsed_seconds'))} s"
+    )
+    lines.append(_fact("elapsed", took))
     usd, seconds = _number(run.get("budget_usd")), _number(run.get("budget_seconds"))
     if usd > 0 or seconds > 0:
         lines.append(_fact("budget", f"${usd:.4f}, {seconds} s"))

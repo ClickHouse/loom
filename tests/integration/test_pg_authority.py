@@ -2845,6 +2845,157 @@ async def test_a_redaction_records_each_version_it_reaches_once_wherever_it_is_h
     )
 
 
+@pytest.mark.parametrize("stamped", ["expired:anonymize", "expired:anonymize|retention"])
+async def test_a_redaction_of_an_expirys_version_keeps_the_marker_in_the_journal(
+    own_pg: Any, org: str, stamped: str
+) -> None:
+    """A version an `anonymize` expiry wrote, below the key's live head, is scrubbed with
+    the redaction's time and keeps its stored reason whole in the journal's row, as does
+    the tombstone a delete wrote over it, which carries its stamp; the `memory_redactions`
+    row of each holds the call's reason. A version without the marker takes the call's
+    reason in both."""
+    from server.core import pg
+    from server.core.datetimes import to_naive_utc_second
+    from server.memory.domain.expire_reasons import ANONYMIZED_VALUE
+    from server.memory.store import pg_memory, rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    old = _written(org, ns, "k", "a private note")
+    expired = _written(
+        org,
+        ns,
+        "k",
+        ANONYMIZED_VALUE,
+        redacted_at=to_naive_utc_second(datetime.now(UTC) - timedelta(hours=1)),
+        redaction_reason=stamped,
+    )
+    tombstone = rows.build_memory_version_row(
+        rows.MemoryRow.from_snapshot(expired),
+        version=rows.next_version(),
+        tombstoned_at=datetime.now(UTC),
+    )
+    head = _written(org, ns, "k", "the note was written again")
+    await _committed(own_pg, old, expired, tombstone, head)
+    when = datetime.now(UTC)
+
+    async def redact(row: dict[str, Any]) -> None:
+        await pg_memory.redact(
+            (org, ns, "a", "-", "-", "k"),
+            row["memory_id"],
+            int(row["version"]),
+            when=when,
+            reason_blob="pii|admin",
+            head=(head["memory_id"], int(head["version"])),
+            delivered=[],
+            profiles=[],
+        )
+
+    try:
+        await redact(expired)
+        await redact(old)
+    finally:
+        await pg.close_pool()
+    stamps = await own_pg.fetch(
+        "SELECT j.memory_id::text, j.version, j.payload->'row'->>'redaction_reason' AS reason, "
+        "j.payload->'row'->>'redacted_at' AS at, x.reason AS recorded "
+        "FROM loom.memory_journal j JOIN loom.memory_redactions x "
+        "ON (x.org, x.memory_id, x.version) = (j.org, j.memory_id, j.version) "
+        "WHERE j.org = $1 AND j.namespace = $2",
+        org,
+        ns,
+    )
+    at = to_naive_utc_second(when).isoformat()
+    assert sorted(tuple(r.values()) for r in stamps) == sorted(
+        [
+            (expired["memory_id"], int(expired["version"]), stamped, at, "pii|admin"),
+            (expired["memory_id"], int(tombstone["version"]), stamped, at, "pii|admin"),
+            (old["memory_id"], int(old["version"]), "pii|admin", at, "pii|admin"),
+        ]
+    )
+
+
+async def test_each_redaction_stamps_a_deleted_keys_head_and_a_profile_under_the_marker_anew(
+    own_pg: Any, org: str
+) -> None:
+    """A deleted key's head, the tombstone over the version an `anonymize` expiry wrote,
+    and a profile version built from the memory that the expiry stamped are scrubbed by
+    each redaction of that version: the head and the journal's row of each take the call's
+    time and keep their stored reason whole, and a repeat stamps them with its own."""
+    from server.core import pg
+    from server.core.datetimes import to_naive_utc_second
+    from server.memory.domain.expire_reasons import ANONYMIZED_VALUE
+    from server.memory.store import pg_memory, rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    stamped = "expired:anonymize|retention"
+    stamp = {
+        "redacted_at": to_naive_utc_second(datetime.now(UTC) - timedelta(hours=1)),
+        "redaction_reason": stamped,
+    }
+    expired = _written(org, ns, "k", ANONYMIZED_VALUE, **stamp)
+    tombstone = rows.build_memory_version_row(
+        rows.MemoryRow.from_snapshot(expired),
+        version=rows.next_version(),
+        tombstoned_at=datetime.now(UTC),
+    )
+    profile = _written(
+        org,
+        ns,
+        "structured_profile",
+        ANONYMIZED_VALUE,
+        agent="-",
+        memory_type="profile",
+        source_trace=f"profile.fold:structured_profile:{expired['memory_id']}",
+        **stamp,
+    )
+    await _committed(own_pg, expired, tombstone, profile)
+
+    async def redact(when: datetime) -> None:
+        await pg_memory.redact(
+            (org, ns, "a", "-", "-", "k"),
+            expired["memory_id"],
+            int(expired["version"]),
+            when=when,
+            reason_blob="pii|admin",
+            head=None,
+            delivered=[],
+            profiles=[("-", "structured_profile")],
+        )
+
+    async def stamps() -> list[tuple[Any, ...]]:
+        held = await own_pg.fetch(
+            "SELECT 'head' AS place, memory_key, version, row->>'redaction_reason' AS reason, "
+            "row->>'redacted_at' AS at FROM loom.memory_current "
+            "WHERE org = $1 AND namespace = $2 "
+            "UNION ALL SELECT 'journal', memory_key, version, "
+            "payload->'row'->>'redaction_reason', payload->'row'->>'redacted_at' "
+            "FROM loom.memory_journal WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        return sorted(tuple(r.values()) for r in held)
+
+    first = datetime.now(UTC)
+    again = first + timedelta(seconds=7)
+    try:
+        await redact(first)
+        after_first = await stamps()
+        await redact(again)
+    finally:
+        await pg.close_pool()
+    for when, held in ((first, after_first), (again, await stamps())):
+        at = to_naive_utc_second(when).isoformat()
+        assert held == sorted(
+            [
+                ("head", "k", int(tombstone["version"]), stamped, at),
+                ("head", "structured_profile", int(profile["version"]), stamped, at),
+                ("journal", "k", int(expired["version"]), stamped, at),
+                ("journal", "k", int(tombstone["version"]), stamped, at),
+                ("journal", "structured_profile", int(profile["version"]), stamped, at),
+            ]
+        )
+
+
 @pytest.mark.parametrize("scope_type", ["user_id", "namespace"])
 async def test_an_erasure_finds_a_memory_by_the_redaction_rows_its_journal_rows_left(
     call: Any, pg_conn: Any, org: str, scope_type: str
@@ -4654,6 +4805,7 @@ async def test_a_gap_row_another_process_left_unpublished_is_measured_on_its_sta
     published, gives the same distances. Fails when the measure waits for publication: the
     absorb answers PROJECTION_BEHIND at the deadline."""
     from server.core import pg
+    from server.core.label_scope import LabelScope
     from server.embedding import get_embedder
     from server.memory.app import pg_admission
     from server.memory.domain.fact_scope import EVERYWHERE_KEY
@@ -4703,6 +4855,7 @@ async def test_a_gap_row_another_process_left_unpublished_is_measured_on_its_sta
                     user_id="-",
                     write_scope=EVERYWHERE_KEY,
                     deadline=deadline,
+                    label=LabelScope(targets=(ns,)),
                 )
                 assert out is not None
                 assert [r["memory_key"] for r in out[1]] == ["near"]
@@ -4720,6 +4873,7 @@ async def test_a_gap_row_another_process_left_unpublished_is_measured_on_its_sta
                         entries=[entry],
                         peer_ids=set(),
                         user_id="-",
+                        label=LabelScope(targets=(ns,)),
                         deadline=deadline,
                     )
                     return cleared is not None
@@ -4754,6 +4908,7 @@ async def test_a_restored_key_is_no_peer_on_the_vector_of_the_text_it_replaced(
     clears. Fails when the measure takes the live vector whatever its text: the absorb adds
     the restored row as a near peer and the batch starts over."""
     from server.core import pg
+    from server.core.label_scope import LabelScope
     from server.memory.app import pg_admission
     from server.memory.domain.fact_scope import EVERYWHERE_KEY
 
@@ -4801,6 +4956,7 @@ async def test_a_restored_key_is_no_peer_on_the_vector_of_the_text_it_replaced(
                     user_id="-",
                     write_scope=EVERYWHERE_KEY,
                     deadline=deadline,
+                    label=LabelScope(targets=(ns,)),
                 )
                 assert absorbed == ({**captured, **moved}, [])
                 entry = pg_admission.BatchEntry(
@@ -4814,6 +4970,7 @@ async def test_a_restored_key_is_no_peer_on_the_vector_of_the_text_it_replaced(
                     entries=[entry],
                     peer_ids=set(),
                     user_id="-",
+                    label=LabelScope(targets=(ns,)),
                     deadline=deadline,
                 )
                 assert cleared == {**captured, **moved}
@@ -8832,9 +8989,10 @@ async def test_a_stored_answer_is_filed_under_the_org_its_call_acted_in(
             return await c.post("/v1/memory.set", json=body, headers=headers)
 
     async def _filed() -> list[tuple[str, str]]:
+        # An operator is named in another org by the platform spelling its grants there use.
         rows = await pg_conn.fetch(
             "SELECT org, state FROM loom.idempotency WHERE subject = $1 ORDER BY created_at",
-            subject,
+            f"platform:{subject}",
         )
         return [(r["org"], r["state"]) for r in rows]
 

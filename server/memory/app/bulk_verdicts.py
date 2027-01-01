@@ -41,10 +41,32 @@ class BulkVerdictPlan:
         # id() of a merged row -> the stored row it merged into, as `reinforced` names it.
         # By row, not key: a key written twice can merge twice.
         self.merged_into: dict[int, tuple[str, str]] = {}
+        # `merged` and `rejected_pinned` as the batch's audit row names them (`file`).
+        self.audited_merged: list[str] = []
+        self.audited_rejected_pinned: list[str] = []
+        # By `id()`, the rows merged or refused where the rows read that carry no removal
+        # entry reach another verdict alone (`ConflictResult.unlabelled`). A repeat of one
+        # is filed as it is (`bulk_rows._copy_verdict`).
+        self.decided_apart: set[int] = set()
         self.unchecked: int = 0
 
     def add_refine(self, row: dict[str, Any], key: str, refined: list[Any]) -> None:
         self.refines.append((str(row["memory_id"]), key, refined))
+
+    def file(self, verdict: str, key: str, *, apart: bool) -> None:
+        """An entry of `key` merged (`verdict` `merge`) or refused (`rejected`) into
+        `merged` or `rejected_pinned`, and into the same list as the batch's audit row
+        names it unless the merge or refusal turns on a peer some reader of the namespace
+        may not read (`apart`: the rows read that carry no removal entry reach another
+        verdict alone). No stored row records such an entry, and the audit row is listed
+        to every reader of the namespace."""
+        if verdict == "merge":
+            kept, named = self.merged, self.audited_merged
+        else:
+            kept, named = self.rejected_pinned, self.audited_rejected_pinned
+        kept.append(key)
+        if not apart:
+            named.append(key)
 
 
 # The verdicts that keep an entry's row out of the insert.
@@ -103,6 +125,7 @@ def _fold_verdict(
     row: dict[str, Any],
     v: Any,
     *,
+    apart: bool,
     idx: int,
     drop: set[int],
     dup_idx: set[int],
@@ -110,19 +133,22 @@ def _fold_verdict(
     emb_idx_of: list[int],
 ) -> None:
     """One row's verdict into the plan: a drop, a duplicate stamp, a refine
-    or a conflict to cross-link."""
+    or a conflict to cross-link. `apart`: a merge or a refusal that turns on a peer some
+    reader of the namespace may not read (`decided_apart`)."""
     key = str(row["memory_key"])
     verdict = getattr(v, "verdict", "clear")
+    if apart:
+        plan.decided_apart.add(id(row))
     if verdict == "merge":
         drop.add(idx)
-        plan.merged.append(key)
+        plan.file("merge", key, apart=apart)
         if getattr(v, "existing_memory_id", ""):
             into = (str(v.existing_namespace), str(v.existing_memory_id))
             plan.reinforced.append(into)
             plan.merged_into[id(row)] = into
     elif verdict == "rejected":
         drop.add(idx)
-        plan.rejected_pinned.append(key)
+        plan.file("rejected", key, apart=apart)
     elif verdict == "duplicate":
         row["status"] = "duplicate"
         row["duplicate_of"] = str(getattr(v, "duplicate_of_id", "") or "")
@@ -266,7 +292,10 @@ def apply_bulk_verdicts(
     (`settle_steps`): they land as clear. `landed_rows` are the `id()` of the rows
     that land (`settle_steps`); a peer one of them rewrites is not marked or retired.
     An undecided row or a distilled event disputes nothing: its `conflict` or `refines`
-    lands clear and owes no resolver judgement."""
+    lands clear and owes no resolver judgement.
+    A merge or a refusal where the rows read that carry no removal entry reach another
+    verdict alone (`ConflictResult.unlabelled`) is folded as any other and left out of the
+    batch's audit row (`BulkVerdictPlan.file`)."""
     verdicts = {i: _undisputed(v, memory_rows[i]) for i, v in verdicts.items()}
     plan = BulkVerdictPlan()
     drop: set[int] = set()
@@ -299,10 +328,13 @@ def apply_bulk_verdicts(
             _stamp_result(results[idx], None if replaced else v, str(verdict or ""))
         if replaced:
             continue
+        # A merge or a refusal the rows read that carry no removal entry do not reach alone.
+        alone = getattr(getattr(v, "unlabelled", None), "verdict", verdict)
         _fold_verdict(
             plan,
             memory_rows[idx],
             v,
+            apart=verdict in NOT_LANDING and alone != verdict,
             idx=idx,
             drop=drop,
             dup_idx=dup_idx,

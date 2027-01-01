@@ -255,6 +255,30 @@ def test_status_leads_with_the_state_line(
                 "1500 ms; counted proposals 3, flagged 2",
             ],
         ),
+        # A pass whose figures the server withholds from the caller: its id, start and
+        # status, and why nothing else is printed.
+        (
+            {
+                **RUNNING,
+                "last_pass": {
+                    **RUNNING["last_pass"],
+                    "outcome": "",
+                    "duration_ms": 0,
+                    "counts": {},
+                    "model": "",
+                    "llm_calls": 0,
+                    "spend_usd": 0.0,
+                    "questions": [],
+                    "corrections": [],
+                    "counts_withheld": True,
+                },
+            },
+            [
+                "curator: ok, mode findings; the next run is due 2027-01-16T07:59:00.000Z",
+                "last run: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed; "
+                "its figures are withheld: your labels may hide a row of the namespace",
+            ],
+        ),
         # A state a later server names: the code, with no words of this build's.
         (
             {"mode": "assist", "state": "paused", "next_due_at": None},
@@ -545,6 +569,26 @@ def test_a_mirrored_namespace_prints_the_note_and_the_waiting_line() -> None:
     # A note is the server's text: a control character in it stays on its line.
     broken = {**mirrored, "mirrored_source_note": "one\ntwo", "last_pass": ASSIST["last_pass"]}
     assert _mirrored_lines(broken) == ["one\\ntwo"]
+
+
+def test_a_withheld_pass_says_the_count_of_waiting_questions_is_withheld() -> None:
+    """Fails when the waiting questions of a pass whose figures the server withholds
+    read as none waiting."""
+    withheld = {
+        "run_id": "cur-1800000000",
+        "started_at": "2027-01-15T07:00:00.000Z",
+        "status": "completed",
+        "outcome": "",
+        "mode": "assist",
+        "questions": [],
+        "counts_withheld": True,
+    }
+    mirrored = {**ASSIST, "mirrored_source": True, "mirrored_source_note": NOTE}
+    assert _mirrored_lines({**mirrored, "last_pass": withheld}) == [
+        NOTE,
+        "The count of questions waiting for searches recorded before this rule is withheld:"
+        " your labels may hide a row of the namespace.",
+    ]
 
 
 def _need(code: str, needed_for: str, changed_by: str, met: bool) -> dict[str, Any]:
@@ -2214,6 +2258,13 @@ def test_status_prints_the_newest_request(wire: _Wire, capsys: pytest.CaptureFix
     ]
     # The model's words are for a request that stopped early: all answered prints none.
     assert _request_lines(wire, capsys, _request(model_title=over_cap)) == [DONE]
+    # A request whose figures the server withholds from the caller prints no count and no
+    # spend, and says why.
+    withheld = _request(asked=0, answered=0, calls=0, usd=None, counts_withheld=True)
+    assert _request_lines(wire, capsys, withheld) == [
+        f"request {REQUEST_ID}: done; "
+        "its figures are withheld: labels in this org may hide a proposal the request counted"
+    ]
     # The line follows the opinions lines, and a section that was not computed keeps it.
     wire.reply = {"opinions": {**OPINIONS, "request": _request()}}
     _, out, _ = _status(capsys)

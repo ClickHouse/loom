@@ -990,6 +990,20 @@ async def test_a_set_back_whose_source_answers_with_an_error_fails_with_it(
     assert raised.value is failure
 
 
+async def test_a_set_back_whose_source_endpoint_is_not_host_port_fails_with_it(
+    source_read: list[BaseException],
+) -> None:
+    # A registry row edited by hand to such an endpoint: the source was never asked, so
+    # nothing shows it lost, and a whole restore of it would delete its copy.
+    source = Shard(4, "pooled", "", "w1", "shard_4", "active", 1 << 40)
+    with pytest.raises(BackendUnavailableError) as routed:
+        content_directory.writer_route(source, Warehouse("w1", "no-port", "no-port"))
+    source_read.append(routed.value)
+    with pytest.raises(BackendUnavailableError) as raised:
+        await restore._set_back(_move())
+    assert raised.value is routed.value
+
+
 def test_the_command_refuses_a_replaced_shards_flags_in_a_dry_run_too(
     warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1617,10 +1631,10 @@ async def test_a_shard_both_cells_restored_is_replaced_by_this_cells_own_run(
 class _Admin:
     def __init__(self, answers: list[dict[str, Any] | None]) -> None:
         self.answers = answers
-        self.sent: list[str] = []
+        self.sent: list[tuple[str, Any]] = []
 
-    async def execute(self, sql: str, *_a: Any) -> None:
-        self.sent.append(sql)
+    async def execute(self, sql: str, *, settings: Any) -> None:
+        self.sent.append((sql, settings))
 
     async def query_one(self, _sql: str, _params: Any) -> dict[str, Any] | None:
         return self.answers.pop(0)
@@ -1629,7 +1643,10 @@ class _Admin:
 async def test_a_restore_waits_while_it_runs_and_returns_once_restored() -> None:
     admin = _Admin([{"status": "RESTORING", "error": ""}, {"status": "RESTORED", "error": ""}])
     await store.restore_database(admin, "shard_5", "shard_5_r5", "S3('x')", 0.0)  # type: ignore[arg-type]
-    assert admin.answers == [] and "RESTORE DATABASE" in admin.sent[0]
+    [(sql, sent)] = admin.sent
+    assert admin.answers == [] and "RESTORE DATABASE" in sql
+    # ClickHouse would count the client's read deadline over the whole restore.
+    assert sent == {"max_execution_time": 0}
 
 
 @pytest.mark.parametrize(

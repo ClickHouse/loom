@@ -27,12 +27,9 @@ from server.erasure.store import org_content, org_deletions, org_scope
 from server.erasure.store.org_deletions import CONTENT_KEYS, CONTENT_SHARDS, PG_BATCHES
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
+from tests.integration._resources import REPLICA_DOWN, replica_down_since
 
 pytestmark = pytest.mark.asyncio
-
-# A cluster of this server and a replica that never answers, which CI's ClickHouse lists.
-_REPLICA_DOWN = "loom_replica_down"
-_REPLICA_DOWN_XML = "dev/clickhouse-ci/replica_down_cluster.xml"
 
 
 @pytest.fixture
@@ -240,13 +237,8 @@ async def test_a_cache_drop_with_a_replica_down_fails_once_within_the_time_given
     c = ch.ContentShardClient(settings.ch_host, settings.ch_port, "default")
     await c.connect_once()
     try:
-        [found] = await c.query_all(
-            "SELECT count() AS n, now64(3) AS at FROM system.clusters WHERE cluster = {c:String}",
-            {"c": _REPLICA_DOWN},
-        )
-        if not found["n"]:
-            pytest.skip(f"this ClickHouse has no {_REPLICA_DOWN} cluster ({_REPLICA_DOWN_XML})")
-        monkeypatch.setattr(settings, "ch_cluster", _REPLICA_DOWN)
+        since = await replica_down_since(c)
+        monkeypatch.setattr(settings, "ch_cluster", REPLICA_DOWN)
         monkeypatch.setattr(settings, "ch_timeout_ddl_s", ddl_s)
         started = time.monotonic()
         with pytest.raises(Exception) as dropped:
@@ -259,7 +251,7 @@ async def test_a_cache_drop_with_a_replica_down_fails_once_within_the_time_given
             " AND type != 'QueryStart' AND is_initial_query"
             " AND startsWith(query, '/* content:org_delete_cache_drop */')"
             " AND position(query, {c:String}) > 0",
-            {"at": found["at"], "c": _REPLICA_DOWN},
+            {"at": since, "c": REPLICA_DOWN},
         )
     finally:
         await c.disconnect()

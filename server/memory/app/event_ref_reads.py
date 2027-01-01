@@ -463,6 +463,7 @@ async def out_of_date_slot(org: str, ns: str, *, repo_tag: str) -> OutOfDateSlot
     the caller's grant on the repository could not be read: then no memory leaves the
     pack. Any other failed read raises."""
     from server.auth.authz import row_reach
+    from server.auth.fail_closed import keeping_unverified
     from server.operations.base import Role
 
     if not repo_tag:
@@ -472,7 +473,8 @@ async def out_of_date_slot(org: str, ns: str, *, repo_tag: str) -> OutOfDateSlot
         if cfg is not None:
             # The header is the client's: an entry the caller may not read answers as a
             # repository no entry names, so neither its name nor its host is shown.
-            reach = await row_reach(org, cfg.namespace, Role.VIEWER)
+            with keeping_unverified():
+                reach = await row_reach(org, cfg.namespace, Role.VIEWER)
             if reach is None:  # never a false "not indexed" line for one who may read it
                 degradations.partial("identity", "code_links_unverified")
                 return None

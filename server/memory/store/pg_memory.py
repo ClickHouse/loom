@@ -67,10 +67,11 @@ from server.core.numbers import FLOAT32_MAX, float32
 from server.core.per_item_scope import OwnKept
 from server.core.pg_lease import lease_deadline
 from server.core.seal import SEALED
-from server.identity.domain.read_scope import ReadFilters, pg_scope_and
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, pg_scope_and
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit, other_names
 from server.memory.domain.delete_marks import CASCADE_PRIVACY_TRACE
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON, redacted_reason
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row, typed_over
 from server.memory.domain.memory_types import KIND_TYPES, is_embedded, is_namespace_definition
 from server.memory.domain.pg_followers import (
@@ -3702,6 +3703,64 @@ async def live_ids_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str
     return {identity_key(r): str(r["mid"]) for r in rows}
 
 
+async def _served_at(
+    select: str,
+    org: str,
+    idents: Sequence[tuple[str, str, str, str, str]],
+    label: LabelScope,
+    scope: ReadFilters,
+) -> list[Any]:
+    """`select` of the heads `label` serves at these (namespace, agent, user_id, session_id,
+    memory_key) of `org` (`_EXACT_KEYS`), each namespace the name its head is stored under:
+    not deleted, of a served status (`SERVED_STATUSES`), expired ones included, inside
+    `label` (`label_scope.pg_namespaces`) and inside the read scope `scope`. No statement
+    is sent where no head is served: a name Postgres cannot store holds no head, and a
+    scope that names no target serves none here."""
+    keys = [key for key in ((org, *i) for i in idents) if not pg.unstorable(key)]
+    storable = tuple(ns for ns in label.targets or () if not pg.unstorable(ns))
+    if not keys or not storable:
+        return []
+    args: list[Any] = [*_key_arrays(keys), list(SERVED_STATUSES)]
+    names = label_scope.pg_namespaces(
+        replace(label, targets=storable), label_scope.binder(args), table="loom.memory"
+    )
+    narrowed = pg_scope_and(scope, args)
+    return list(
+        await pg.fetch(
+            f"SELECT {select} {_EXACT_KEYS} WHERE {names} AND row->>'tombstoned_at' IS NULL "
+            f"AND coalesce(row->>'status', 'active') = ANY($7::text[]){narrowed}",
+            *args,
+        )
+    )
+
+
+async def served_ids_at(
+    org: str, idents: Sequence[tuple[str, str, str, str, str]], label: LabelScope
+) -> list[str]:
+    """The memory ids of the heads `label` serves at these identities of `org`
+    (`_served_at`), whoever they are of: the ClickHouse read of the ids binds no read scope
+    either, and the heads read beside it does (`served_heads_at`)."""
+    select = "DISTINCT c.memory_id::text AS mid"
+    rows = await _served_at(select, org, idents, label, WHOLE_NAMESPACE)
+    return sorted(str(r["mid"]) for r in rows)
+
+
+async def served_heads_at(
+    org: str,
+    idents: Sequence[tuple[str, str, str, str, str]],
+    *,
+    label: LabelScope,
+    scope: ReadFilters,
+) -> list[dict[str, Any]]:
+    """The heads `label` serves at these identities of `org` (`_served_at`) that lie inside
+    the read scope `scope`, decoded (`decode_row`) with their typed columns laid over them:
+    each row without its ciphertext and with no content key, so it is not opened and none
+    of a sealed row's content fields (`CONTENT_FIELDS`) holds content."""
+    select = f"{_HEAD_TYPED}, c.row - '{SEALED}' AS row"
+    rows = await _served_at(select, org, idents, label, scope)
+    return [decode_row(typed_over(r["row"], r)) for r in rows]
+
+
 async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
     """The rows of exact keys still in `memory_current` (a deleted head too) and
     `memory_journal`, by table; a table with none is absent."""
@@ -3725,7 +3784,8 @@ async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
 def _holds_text(row: str) -> str:
     """The predicate that the stored row `row` (a jsonb expression) still holds its text:
     it is not redacted. Every stored row holds its content sealed, and a redaction seals the
-    cleared content in its place, so `redacted_at` alone tells which rows hold text."""
+    cleared content in its place. A row an `anonymize` expiry stamped is redacted too and
+    is not counted here."""
     return f"({row}->>'redacted_at' IS NULL)"
 
 
@@ -4081,6 +4141,29 @@ async def heads_by_ids(
         *args,
     )
     return {str(r["memory_id"]): _counted(r) for r in rows}
+
+
+async def heads_of_ids(
+    org: str, namespace: str, memory_ids: Sequence[str], *, include_tombstoned: bool = False
+) -> list[dict[str, Any]]:
+    """Every head that holds one of many canonical ids in the namespace, one per identity
+    and key, in one statement: `heads_by_ids` keeps the newest of an id a restore wrote at
+    another agent, or filed under its person, beside its version there. A deleted head is
+    read too with `include_tombstoned`."""
+    if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
+        return []
+    rows = await pg.fetch(
+        _counted_pick(
+            "SELECT * FROM loom.memory_current "
+            "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3"
+            + _live_sql(include_tombstoned=include_tombstoned, include_expired=True)
+            + " ORDER BY memory_id, agent, user_id, session_id, memory_key"
+        ),
+        [UUID(mid) for mid in memory_ids],
+        org,
+        namespace,
+    )
+    return [_counted(r) for r in rows]
 
 
 async def scoped_heads_by_ids(
@@ -4934,7 +5017,9 @@ async def revisions_at(
 
 def _scrubbed(row: MemoryRow, redaction: Mapping[str, Any]) -> MemoryRow:
     """`row` with the text a redaction clears (`SCRUBBED`) cleared and its set-aside note
-    tag dropped, and the redaction's time and reason from its `memory_redactions` row."""
+    tag dropped, and the redaction's time and reason from its `memory_redactions` row. A
+    row an `anonymize` expiry stamped keeps its stored reason, as the authority's own rows
+    of such a version do (`_scrubbed_row`)."""
     return row.model_copy(
         update={
             **deepcopy(SCRUBBED),
@@ -4942,7 +5027,9 @@ def _scrubbed(row: MemoryRow, redaction: Mapping[str, Any]) -> MemoryRow:
             "value_text": REDACTED_VALUE,
             "tags": [t for t in row.tags if not t.startswith(SET_ASIDE_NOTE)],
             "redacted_at": to_naive_utc_second(redaction["redacted_at"]),
-            "redaction_reason": redaction["redaction_reason"],
+            "redaction_reason": redacted_reason(
+                row.redaction_reason, redaction["redaction_reason"]
+            ),
         }
     )
 
@@ -5222,14 +5309,15 @@ async def usage_rows(
 ) -> list[dict[str, Any]]:
     """`memory.search`'s `include_usage` rows from the heads, by (org, namespace,
     memory_key): for each (namespace, memory_key) with a live head, every live head's
-    memory_id (`mids`) and the greatest `pinned`, `evidence_count` (a head's counter row's
-    when greater) and `reinforcement_count` (`reinforcement_base`) over them. Only the
-    heads of `user_id`, of `session_id` and of the sessions in `session_ids` count when
-    given, inside the request's label scope with no version an open publication request
-    lets in, which no search serves (`label_scope.without_requested`): the copies the
-    reader may see. The three are required, so no caller counts every user's or session's
-    heads by leaving them out. A set none of whose sessions Postgres can store names no
-    head. None of those fields is sealed, so the rows are not opened."""
+    memory_id (`mids`), each head's (agent, user_id, memory_id) (`copies`) and the greatest
+    `pinned`, `evidence_count` (a head's counter row's when greater) and
+    `reinforcement_count` (`reinforcement_base`) over them. Only the heads of `user_id`, of
+    `session_id` and of the sessions in `session_ids` count when given, inside the
+    request's label scope with no version an open publication request lets in, which no
+    search serves (`label_scope.without_requested`): the copies the reader may see. The
+    three are required, so no caller counts every user's or session's heads by leaving
+    them out. A set none of whose sessions Postgres can store names no head. None of those
+    fields is sealed, so the rows are not opened."""
     namespaces = [ns for ns in namespaces if not pg.unstorable(ns)]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     sessions = pg.storable(session_ids)
@@ -5250,6 +5338,7 @@ async def usage_rows(
     # store it as 1 or as true.
     sql = f"""
 SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
+       array_agg(ARRAY[c.agent, c.user_id, c.memory_id::text]) AS copies,
        coalesce(bool_or((c.row->>'pinned')::boolean), false)::int AS pinned,
        max(greatest(coalesce((c.row->>'evidence_count')::bigint, 1), uc.folded_evidence))
          AS evidence_count,
@@ -5257,7 +5346,11 @@ SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
 FROM loom.memory_current c {_COUNTERS}
 WHERE {where}
 GROUP BY c.namespace, c.memory_key"""
-    return [dict(r) for r in await pg.fetch(sql, *args)]
+    # Each copy arrives as one (agent, user_id, memory_id) array of a two-dimensional one.
+    return [
+        {**dict(r), "copies": [tuple(copy) for copy in r["copies"]]}
+        for r in await pg.fetch(sql, *args)
+    ]
 
 
 async def live_versions(
@@ -5801,14 +5894,12 @@ async def live_key_heads(
     *,
     scope: Any,
     status: str = "",
-    pinned: bool = False,
     deleted: bool = False,
 ) -> list[dict[str, Any]]:
     """The live heads of `keys` in `namespace`, of every identity `scope` may read: what a
     write's same-key read decides on, current at the commit, where ClickHouse may not
-    hold a write that answered at it yet. `status` keeps the heads in that status alone,
-    and `pinned` the pinned ones, so a caller that wants those fetches no whole row of
-    another. `deleted` adds the deleted heads."""
+    hold a write that answered at it yet. `status` keeps the heads in that status alone.
+    `deleted` adds the deleted heads."""
     wanted = sorted({k for k in keys if not pg.unstorable(k)})
     if not wanted or pg.unstorable((org, namespace)):
         return []  # no head holds what Postgres cannot store
@@ -5817,8 +5908,6 @@ async def live_key_heads(
     if status:
         args.append(status)
         kept = f" AND coalesce(row->>'status', 'active') = ${len(args)}"
-    if pinned:
-        kept += " AND coalesce((row->>'pinned')::boolean, false)"
     if not deleted:
         kept += " AND row->>'tombstoned_at' IS NULL"
     rows = await pg.fetch(
@@ -5828,6 +5917,29 @@ async def live_key_heads(
         *args,
     )
     return [_counted(r) for r in rows]
+
+
+async def pinned_key_heads(
+    org: str, label: LabelScope, keys: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The live pinned heads of `keys`, of every identity, under the names `label`'s
+    condition reads (`label_scope.pg_namespaces_with_key`): what a write's pin guard reads
+    (`conflict_candidates.pinned_key_holders`), current at the commit, in one statement
+    over the target and its shadow."""
+    wanted = sorted({k for k in keys if not pg.unstorable(k)})
+    if not wanted or pg.unstorable((org, *(label.targets or ()))):
+        return []  # no head holds what Postgres cannot store
+    args: list[Any] = [org, wanted]
+    # With the keys, the names make the read a lookup in `memory_current_by_key` per name.
+    names = label_scope.pg_namespaces_with_key(label, label_scope.binder(args), table="loom.memory")
+    rows = await pg.fetch(
+        f"SELECT {HEAD_COLUMNS} FROM loom.memory_current c "
+        "WHERE org = $1 AND memory_key = ANY($2::text[]) "
+        "AND coalesce((row->>'pinned')::boolean, false) AND row->>'tombstoned_at' IS NULL "
+        f"AND {names}",
+        *args,
+    )
+    return [decode_head(r) for r in rows]
 
 
 # A served head has neither expired (a demoted one still serves) nor passed its validity:
@@ -5883,7 +5995,8 @@ async def readable_key_heads(
 
 
 async def newest_version(org: str, namespace: str) -> int:
-    """`reads.namespace_version` as of the last commit; 0 for a namespace with no memory."""
+    """`reads.namespace_version` of every row (`WHOLE_NAMESPACE`, no label scope), as of the
+    last commit; 0 for a namespace with no memory."""
     newest = await pg.fetchval(
         "SELECT max(version) FROM loom.memory_current WHERE org = $1 AND namespace = $2",
         org,
@@ -6089,6 +6202,7 @@ _HEAD_FIELDS = {
     "memory_type": "row->>'memory_type'",
     "source_trace": "row->>'source_trace'",
     "redacted_at": "row->>'redacted_at'",
+    "redaction_reason": "row->>'redaction_reason'",
 }
 
 
@@ -6103,6 +6217,19 @@ def _profile_built_from(f: Mapping[str, str]) -> str:
     )
 
 
+def _unscrubbed(f: Mapping[str, str]) -> str:
+    """A row a redaction has yet to clear, in the table whose fields are `f`: one not
+    redacted, or one an `anonymize` expiry stamped, whose stored reason starts with the
+    expiry's marker and which holds the columns a redaction clears. A redacted row that
+    stores no reason reads NULL there, and is not one. ClickHouse's test
+    (`redaction._UNSCRUBBED`) also takes a redacted row without the marker whose
+    rejection reason is left; the authority holds no such row."""
+    return (
+        f"({f['redacted_at']} IS NULL "
+        f"OR starts_with({f['redaction_reason']}, '{ANONYMIZED_REASON}'))"
+    )
+
+
 # Every statement of `redact` that reads the key binds a prefix of one layout: $1 org, $2
 # namespace, $3 user_id, $4 memory_id, $5 agent, $6 session_id, $7 memory_key, $8 version,
 # $9 the copies, $10 the redaction's time, $11 its reason, $12 the memories it rewrites, $13
@@ -6114,12 +6241,14 @@ def _redacted_in(f: Mapping[str, str], p: Mapping[str, str], *, scrubbed_too: bo
     fields are `f` (the key arm) and `p` (the profile arm). The named version takes the
     latest call's time and reason; a copy or a profile version already redacted keeps its
     first, and is left out unless `scrubbed_too` (a retry waits out its publishers all the
-    same)."""
+    same). A copy or a profile version an `anonymize` expiry stamped is not left out
+    (`_unscrubbed`): each call clears it and stamps it with its own time, as it does the
+    named version, and its reason stays its stored one (`_scrubbed_row`)."""
     key = (
         f"user_id = $3 AND {f['agent']} = $5 AND {f['session_id']} = $6 AND {f['memory_key']} = $7"
     )
-    unscrubbed = "" if scrubbed_too else f" AND {f['redacted_at']} IS NULL"
-    profile_unscrubbed = "" if scrubbed_too else f" AND {p['redacted_at']} IS NULL"
+    unscrubbed = "" if scrubbed_too else f" AND {_unscrubbed(f)}"
+    profile_unscrubbed = "" if scrubbed_too else f" AND {_unscrubbed(p)}"
     return (
         f"org = $1 AND namespace = $2 AND (({key} AND memory_id = $4::uuid AND (version = $8 "
         f"OR (version = ANY($9::bigint[]){unscrubbed}))) "
@@ -6131,7 +6260,10 @@ _REDACTED_HEADS = _redacted_in(_HEAD_FIELDS, _HEAD_FIELDS)
 # `loom.memory_journal`'s rows: typed key columns, the rest in its payload's row.
 _PAYLOAD_FIELDS = {
     **_HEAD_FIELDS,
-    **{f: f"{_PAYLOAD_ROW}->>'{f}'" for f in ("memory_type", "source_trace", "redacted_at")},
+    **{
+        f: f"{_PAYLOAD_ROW}->>'{f}'"
+        for f in ("memory_type", "source_trace", "redacted_at", "redaction_reason")
+    },
 }
 _REDACTED_PAYLOADS = _redacted_in(_PAYLOAD_FIELDS, _PAYLOAD_FIELDS)
 _REDACTED_EVER = _redacted_in(_PAYLOAD_FIELDS, _PAYLOAD_FIELDS, scrubbed_too=True)
@@ -6171,17 +6303,23 @@ _SCRUBBED_KEYS = (
 def _scrubbed_row(row: str) -> str:
     """`row` with its content replaced by the cleared content sealed under its memory's
     key ($12, $13), its set-aside note tag dropped (`redaction._NOTE_DROPPED`), and the
-    redaction's time and reason ($10, $11)."""
+    redaction's time ($10) and reason: its stored one, whole, on a row an `anonymize`
+    expiry stamped, the call's ($11) on any other (`expire_reasons.redacted_reason`)."""
     kept = (
         "coalesce((SELECT jsonb_agg(t.tag ORDER BY t.at) "
         f"FROM jsonb_array_elements_text({row}->'tags') WITH ORDINALITY AS t(tag, at) "
         f"WHERE NOT starts_with(t.tag, '{SET_ASIDE_NOTE}')), '[]'::jsonb)"
     )
+    # A row that stores no reason reads NULL, which takes the call's.
+    stored = f"{row}->>'redaction_reason'"
+    reason = (
+        f"CASE WHEN starts_with({stored}, '{ANONYMIZED_REASON}') THEN {stored} ELSE $11::text END"
+    )
     return (
         f"{row} || (SELECT s.sealed FROM unnest($12::uuid[], $13::jsonb[]) AS s(id, sealed) "
         "WHERE s.id = memory_id) "
         f"|| jsonb_build_object('tags', {kept}, 'redacted_at', $10::text, "
-        "'redaction_reason', $11::text)"
+        f"'redaction_reason', {reason})"
     )
 
 
@@ -6329,7 +6467,8 @@ async def redact(
         )
         # The redacted version and its later copies wherever they are held, so one only
         # ClickHouse holds (older than the journal's horizon) is recorded too; a copy
-        # recorded before keeps its first time and reason.
+        # recorded before keeps the time and reason its row holds: its first, or this
+        # call's where the statement above scrubbed it again (`_unscrubbed`).
         await conn.execute(
             "WITH held AS (SELECT $1::text AS org, $2::uuid AS memory_id, v AS version, "
             "$3::text AS namespace, $4::text AS agent, $5::text AS user_id, "

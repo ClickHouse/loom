@@ -22,11 +22,11 @@ class PreparedKnowledge:
 
     @contextmanager
     def scope(self) -> Iterator[None]:
-        from server.core.diagnostics import private_work
+        from server.auth.fail_closed import private_answer
         from server.llm.cache import bypass
 
         with (
-            private_work() if self.plan.marked else nullcontext(),
+            private_answer(self.plan.marked),
             bypass() if self.plan.marked else nullcontext(),
         ):
             yield

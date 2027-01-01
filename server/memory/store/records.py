@@ -27,6 +27,7 @@ from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SH
 from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.pr_block_select import KeyRowFacts
 from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT, current_record_sql
+from server.memory.domain.record_writers import writer_hidden
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import key_write_lock, pg_records
@@ -209,21 +210,6 @@ LIMIT {per:UInt32} BY memory_key, identity_agent, user_id, session_id
 LIMIT {lim:UInt32}"""
 # not a setting: the records of one writer at a key the history reads
 KIND_RECORD_HISTORY_PER_WRITER = 200
-
-# Each identity, by namespace and key, whose row there the request's label condition
-# leaves out: the newest version, of any type and deleted or not, judged after FINAL
-# (`/*rows_label*/`) within the names the request reads (`/*rows_key*/`), at the keys a
-# read binds (`_AT_KEYS`) and under the identity terms its records pass (both at
-# `/*rows_at*/`). A read that binds no key reads every row under those names its terms
-# admit: bounding it by the writers and keys of the records there builds a set as large
-# as the records, which costs more than the rows it skips.
-_HIDDEN_WRITERS = """
-    SELECT namespace, memory_key, agent, user_id, session_id
-    FROM loom.memory FINAL
-    WHERE org = {org:String}
-      AND /*rows_key*//*rows_at*/
-      AND NOT /*rows_label*/"""
-_AT_KEYS = "\n      AND memory_key IN {keys:Array(String)}"
 
 # Racing inserts can leave two active ids. Read the newest per key and writer so an
 # edit and its review choose the same record. Break ties as _JUDGED_RECORD_LABELS does.
@@ -487,6 +473,12 @@ WHERE org = {{org:String}}
 _DECISION_ROWS_IN_SCOPE = f"""
 SELECT memory_key, user_id, session_id, actor, version,{_SCOPED_DECISION_ROWS}"""
 
+# The same with where each row is stored and its label columns, which the run's record
+# takes (`ScopedRow`).
+_LABELLED_DECISION_ROWS = f"""
+SELECT memory_key, user_id, session_id, actor, version, namespace, label_set_id,
+  reach_removed,{_SCOPED_DECISION_ROWS}"""
+
 # A slice's rows at most: a PR block reads its runs' keys (50 a run) and those its sent
 # block names, with a row for each identity that wrote one. A slice that reaches it is
 # refused whole (`RowsCutError`), so which rows the bound would keep does not matter.
@@ -620,13 +612,19 @@ class RecordHistory(NamedTuple):
 
 
 class ScopedRow(NamedTuple):
-    """A decision row inside a read scope."""
+    """A decision row inside a read scope. A read `labelled` gives it the namespace it is
+    stored in (a derived shadow's for a labelled row) and its label columns, as the run's
+    record takes a row (`request_work.note_served_row`); any other read leaves them '' and
+    None, which note nothing."""
 
     user_id: str
     session_id: str
     actor: str  # the writer of the row's newest version
     version: int  # that version
     live: bool  # alive now, as the upstream rule reads a row (`upstream.alive`)
+    namespace: str = ""
+    label_set_id: int | None = None
+    reach_removed: tuple[str, ...] | None = None
 
 
 def _writer(identity: tuple[str, str, str] | None) -> dict[str, str]:
@@ -1073,46 +1071,6 @@ async def writer_versions(
     return out
 
 
-def writer_hidden(
-    scope: label_scope.LabelScope,
-    params: dict[str, Any],
-    *,
-    alias: str = "",
-    keyed: bool = True,
-    row_terms: Sequence[str] = (),
-) -> str:
-    """The condition that leaves out an active record of `loom.memory_records` (columns
-    under the table alias `alias`, '' for none) whose writer's memory row at the key
-    `scope` leaves out, its values bound in `params` beside `{org}`, and `{keys}` when
-    `keyed` (a read of keys; otherwise every row under the scope's names); '' when
-    `scope` leaves out no row of its targets (`LabelScope.narrows`). `row_terms` are terms
-    over a memory row's own columns that the writer's row of every record the statement
-    keeps passes, its agent, user and session bounds: they prune the rows read by the sort
-    key and leave the answer as it is. A record is a typed copy of that row and carries
-    the removals the row had when it was written, and a later write of the row alone,
-    such as a `memory.set` under the writer's identity, can add one, so the record is
-    served only with the row: its newest version, of any type and deleted or not, as a
-    Postgres head is judged (`pg_records._hidden`). A record whose writer has no row there
-    is judged by its own label alone."""
-    if not scope.narrows:
-        return ""
-    scope = label_scope.without_requested(scope)
-    names = label_scope.key_sql(scope, params, prefix="lv", table="loom.memory")
-    label = label_scope.namespaces_sql(scope, params, prefix="lh", table="loom.memory")
-    at = (_AT_KEYS if keyed else "") + "".join(f"\n      AND {term}" for term in row_terms)
-    writers = (
-        _HIDDEN_WRITERS.replace("/*rows_at*/", at)
-        .replace("/*rows_key*/", names)
-        .replace("/*rows_label*/", label)
-    )
-    col = f"{alias}." if alias else ""
-    return (
-        f"NOT ({col}status = 'active'\n"
-        f"       AND ({col}namespace, {col}memory_key, {col}identity_agent, {col}user_id, "
-        f"{col}session_id)\n           IN ({writers}))"
-    )
-
-
 def _and_writer_hidden(sql: str, scope: label_scope.LabelScope, params: dict[str, Any]) -> str:
     """`sql` with `writer_hidden` of `scope` at its `/*writer_hidden*/` place, keyed."""
     term = writer_hidden(scope, params)
@@ -1525,23 +1483,33 @@ async def decision_rows_in_scope(
     keys: list[str],
     *,
     scope: ReadFilters,
+    labelled: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[str, list[ScopedRow]]:
     """key -> each decision row at it inside `scope`, deleted ones included, the keys
     bound a slice at a time. A withdrawn or superseded decision stays known to whoever
-    could read its row; an erased one is gone. A key with no row in scope is absent."""
-    sql, params = await _in_scope(_DECISION_ROWS_IN_SCOPE, org, namespace, keys, scope)
+    could read its row; an erased one is gone. A key with no row in scope is absent.
+    `labelled`: each row with where it is stored and its label columns, for a caller that
+    notes them on the run's record (`decision_targets.namespace_hints`); no other read
+    takes those columns."""
+    sql = _LABELLED_DECISION_ROWS if labelled else _DECISION_ROWS_IN_SCOPE
+    sql, params = await _in_scope(sql, org, namespace, keys, scope)
     out: dict[str, list[ScopedRow]] = {}
     for r in await query_all_sliced(ch or _default_client(), sql, params, "keys"):
-        out.setdefault(str(r["memory_key"]), []).append(
-            ScopedRow(
-                str(r["user_id"]),
-                str(r["session_id"]),
-                str(r["actor"] or ""),
-                int(r["version"]),
-                bool(r["live"]),
-            )
+        row = ScopedRow(
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["actor"] or ""),
+            int(r["version"]),
+            bool(r["live"]),
         )
+        if labelled:
+            row = row._replace(
+                namespace=str(r["namespace"]),
+                label_set_id=int(r["label_set_id"] or 0),
+                reach_removed=tuple(str(e) for e in r["reach_removed"] or ()),
+            )
+        out.setdefault(str(r["memory_key"]), []).append(row)
     return out
 
 
@@ -1626,7 +1594,9 @@ async def namespaces_holding(
     org: str, key: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[str]:
     """The namespaces of `org` with an active decision record at `key`, at most `limit`,
-    in name order; under Postgres those holding its head."""
+    in name order; under Postgres those holding its head. The statement reads the records
+    of namespaces the caller cannot reach too, so its caller runs it apart from the
+    request (`decision_targets.namespace_hints`)."""
     if pg.enabled():
         return await pg_records.namespaces_holding(org, SCHEMA_NAME, key, limit=limit)
     params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME, "key": key, "lim": limit}

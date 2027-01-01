@@ -26,7 +26,7 @@ from datetime import datetime
 from typing import Final, Literal, NamedTuple, cast
 
 from server.auth.authz import row_in_scope
-from server.auth.fail_closed import keeping_unverified
+from server.auth.fail_closed import keeping_unverified, noting_unverified_private
 from server.core import request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
@@ -35,6 +35,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.app import decisions as svc
 from server.memory.app import upstream
+from server.memory.app.id_namespace import apart_blocks
 from server.memory.domain.decision_digest import claims_digest, outcome_digest
 from server.memory.domain.decision_schema import Stage, is_decision_key
 from server.memory.domain.upstream import (
@@ -63,6 +64,8 @@ FINGERPRINT_HEX: Final = 16  # not a setting: hex of a key's version fingerprint
 ELSEWHERE_MAX: Final = 3  # not a setting: the other namespaces a bare key's hint names
 _HINT_CANDIDATES: Final = 10  # not a setting: the holders a hint checks per key
 _HINT_KEYS_AT_ONCE: Final = 4  # not a setting: the keys a hint checks concurrently
+# The name the hint passes of a request keep their copies of its memos under.
+_HINTS: Final = "decision_targets.hints"
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,8 +314,9 @@ async def reader_view(
     last record, and only when the identity that wrote it is in the read scope too: a
     key's one active record may be another identity's than the row the reader holds, and
     no older text is served in its place. One read round per namespace, the namespaces
-    concurrently; the records are read whoever wrote them, so a narrowed reader's request
-    holds its store figures back (`_hold_narrowed`)."""
+    concurrently; the records are read whoever wrote them, so a narrowed reader's figures
+    follow other users' records, which its request holds back as the transports admit it
+    (`gates.read_scope`)."""
     wanted = list(dict.fromkeys(refs))
     reader = _caller_scope(scope)
     if reader is None:
@@ -335,7 +339,7 @@ async def reader_states(org: str, refs: Iterable[Ref]) -> dict[Ref, KeyState]:
     key. The record fields (`KeyState`) are read whoever wrote the record: a caller serves
     none of them. A scope that does not resolve, or a namespace without the grant, reads
     nothing. The namespaces concurrently; a narrowed reader's request holds its store
-    figures back, as `reader_view`'s does (`_hold_narrowed`)."""
+    figures back, as `reader_view`'s does."""
     reader = _caller_scope(None)
     if reader is None:
         return {}
@@ -343,7 +347,6 @@ async def reader_states(org: str, refs: Iterable[Ref]) -> dict[Ref, KeyState]:
     async def states(ns: str, keys: list[str]) -> dict[Ref, KeyState]:
         if not await _views(org, ns):
             return {}
-        _hold_narrowed(reader)
         return {(ns, k): s for k, s in (await key_states(org, ns, keys, scope=reader)).items()}
 
     found: dict[Ref, KeyState] = {}
@@ -368,7 +371,6 @@ async def _namespace_view(
 ) -> dict[Ref, ReaderView]:
     if not await _views(org, namespace):
         return {}
-    _hold_narrowed(scope)
     rows, active, history = cast(
         tuple[dict[str, list[ScopedRow]], list[DecisionRecord], dict[str, RecordHistory]],
         await gather_or_cancel(
@@ -394,7 +396,7 @@ def _view(
     """A key with a row in the reader's scope, as that reader sees it. The key's last
     record stands in for an active one only when the key holds none: an active record the
     reader's read of the active records left out (its own label, or its writer's row,
-    `records.writer_hidden`) is the history's newest too, and its text is not served."""
+    `record_writers.writer_hidden`) is the history's newest too, and its text is not served."""
     writer = max(rows, key=lambda r: r.version).actor
     if current is not None:
         raw, (_agent, user_id, session_id) = current.record_json, current.identity
@@ -481,13 +483,13 @@ async def _resolve_in(
     authorities. A key whose writer's rows all left takes its state over those rows alone
     (`key_states` under `scope`), as a reader's is read (`reader_states`): how it left and
     its successor are the writer's, whatever rows outside its scope hold the key. Under a
-    narrowed scope the namespace's read looks up no successor, which no answer takes, and
-    the request holds its store figures back before it (`_hold_narrowed`): it reads every
-    user's rows at the keys, so the ladder's rows and bytes, its state statement and the
-    moves read follow rows the writer does not read. Its result decides the answer and
-    the stored state of a linked key, so it runs as counted work, not private work, which
-    would also hide the request's bag from what the read notes there."""
-    _hold_narrowed(scope)
+    narrowed scope the namespace's read looks up no successor, which no answer takes. It
+    reads every user's rows at the keys, so the ladder's rows and bytes, its state
+    statement and the moves read follow rows the writer does not read: a narrowed writer's
+    request holds its store figures back as the transports admit it (`gates.read_scope`).
+    Its result decides the answer and the stored state of a linked key, so it runs as
+    counted work, not private work, which would also hide the request's bag from what the
+    read notes there."""
     found = await _read(
         org, namespace, keys, scope=WHOLE_NAMESPACE, now=None, successors=not scope.narrowed
     )
@@ -522,29 +524,78 @@ async def namespace_hints(
     caller's read scope (`scope`, else the request's; one that does not resolve hints
     nothing), in name order; () for a key with none. The write answer asks it for its
     writer, a document read for its reader, so a hint never names a namespace the person
-    shown it cannot read."""
+    shown it cannot read.
+
+    The candidates are the namespaces of the org holding an active record at the key
+    (`records.namespaces_holding`), those the caller cannot reach or whose rows lie outside
+    its read scope among them, and each is checked and read in turn. So what the pass
+    reads, the reach checks, label scopes and reads that follow included, grows with
+    records the caller cannot read, and inside a request it runs apart from it, as the
+    lookup of an id's holders does (`id_namespace.apart_blocks`, without `scopes`): none of
+    its statements counts in the request's figures, it reads and fills copies of the
+    request's memos, of those bound to its principal and of its collection limits, so no
+    later read of the request skips a statement for what it learned or fails on a read
+    that failed there, and nothing its scopes let in, count or leave out reaches the run's
+    record or the answer's per-item entry. What its checks note for the caller stays the
+    request's. The reach check the callers pass (`decision_mark_reads.reads_namespace`)
+    counts a grant it could not read as no and marks nothing, so a namespace the caller
+    cannot reach marks nothing; a check the org-wide scope or the scope of a holder the
+    caller reaches could not verify marks the request answered unverified once the pass
+    ends (`fail_closed.noting_unverified_private`). A failed read fails the pass.
+
+    Once the pass ends, the run's record takes what each namespace a hint names rests on,
+    as a read of those rows notes them (`_note_named`): each live row in scope that named
+    it, with its label columns, a derived shadow's row with its label set. A namespace
+    checked and not named notes nothing, as a hidden row answers like a missing one."""
     wanted = sorted({k for k in keys if is_decision_key(k)})
     reader = _caller_scope(scope)
     if reader is None or not wanted:
         return dict.fromkeys(wanted, ())
 
-    async def hint(key: str) -> tuple[str, ...]:
+    async def hint(key: str) -> list[_Named]:
         # One more than the candidates checked: `home_ns` may be among them.
         held = await records.namespaces_holding(org, key, limit=_HINT_CANDIDATES + 1)
         holders = [ns for ns in held if ns != home_ns]
-        found: list[str] = []
+        found: list[_Named] = []
         for ns in holders[:_HINT_CANDIDATES]:
             if not await may_read_ns(ns):
                 continue
-            rows = await records.decision_rows_in_scope(org, ns, [key], scope=reader)
-            if any(r.live for r in rows.get(key, ())):
-                found.append(ns)
+            rows = await records.decision_rows_in_scope(org, ns, [key], scope=reader, labelled=True)
+            if live := tuple(r for r in rows.get(key, ()) if r.live):
+                found.append(_Named(ns, live))
                 if len(found) == ELSEWHERE_MAX:
                     break
-        return tuple(found)
+        return found
 
-    hints = await bounded_gather(_HINT_KEYS_AT_ONCE, (hint(k) for k in wanted))
-    return dict(zip(wanted, hints, strict=True))
+    hints = await noting_unverified_private(
+        bounded_gather(_HINT_KEYS_AT_ONCE, (hint(k) for k in wanted)),
+        *apart_blocks(scopes=False, shared=_HINTS),
+    )
+    for named in hints:
+        for holder in named:
+            _note_named(holder)
+    return {k: tuple(h.namespace for h in named) for k, named in zip(wanted, hints, strict=True)}
+
+
+class _Named(NamedTuple):
+    """A namespace a hint names, with its live rows at the key in the caller's read scope
+    (`records.decision_rows_in_scope`, `labelled`): what made the hint name it. The
+    records the lookup found it by are not among them: that lookup applies neither the
+    read scope nor liveness."""
+
+    namespace: str
+    rows: tuple[ScopedRow, ...]
+
+
+def _note_named(holder: _Named) -> None:
+    """Note on the run's record what a hint naming `holder` rests on, as a read of those
+    rows notes them, beside the rows the reply notes (`request_work.note_served_aside`):
+    each live row with its label columns, its target the named namespace, a derived
+    shadow's row with its label set."""
+    for r in holder.rows:
+        request_work.note_served_aside(
+            r.namespace, label_set_id=r.label_set_id, reach_removed=r.reach_removed
+        )
 
 
 async def changed_since(
@@ -568,17 +619,6 @@ async def lapsed_since(
     return await upstream_reads.decision_lapses_since(
         org, namespace, cursor, until=until, limit=limit
     )
-
-
-def _hold_narrowed(scope: ReadFilters) -> None:
-    """Hold the request's store figures back (`request_work.withhold_store_parts`) before
-    a namespace's decision reads under `scope` when it is narrowed to a user or a session:
-    the key's records are read whoever wrote them, and a write judges liveness over every
-    user's rows, so the rows and bytes read, and the statements a write's moves read sends,
-    follow rows outside the scope. Decided by the scope alone, before the reads, whatever
-    they find; a scope that reads the whole namespace keeps its figures where labels allow."""
-    if scope.narrowed:
-        request_work.withhold_store_parts()
 
 
 def _caller_scope(scope: ReadFilters | None) -> ReadFilters | None:

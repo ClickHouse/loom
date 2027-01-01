@@ -14,17 +14,17 @@ import heapq
 import logging
 import time
 from collections.abc import Collection, Mapping, Sequence
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, suppress
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from server.auth import fanout, namespace_labels, reach, sharing
 from server.auth.context import current_auth
+from server.auth.fail_closed import private_answer
 from server.auth.fanout import AudienceCut, Split
 from server.core import cut_deadline, ifc, leg_work, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import utc_now
-from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.evidence import hit_ref, ordered_matches
 from server.core.read_envelope import (
@@ -245,7 +245,7 @@ class _SearchRenderer:
     ) -> KnowledgeSearchOutput:
         """`edge` is where the reads behind `rows` stopped, for a search ordered by date;
         None for the ordinary pass's own."""
-        with private_work() if self.marked else nullcontext():
+        with private_answer(self.marked):
             return await self._render(rows, dropped, proofs, edge or self.ordinary_edge)
 
     async def _render(
@@ -854,13 +854,13 @@ class CheckedSearch:
 
     async def ordinary(self) -> KnowledgeSearchOutput:
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 return await self._fallback()
 
     async def current(self) -> KnowledgeSearchOutput:
         """Return the renewed reply, rebuilding one ordinary fallback after access loss."""
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 if self._failed:
                     raise LostCorpus()
                 if self.proofs is not None:
@@ -1048,7 +1048,7 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
     # After the glossary's passages, and outside the tally: the linked items move no hit,
     # and the copies their reads leave out count nowhere in the answer. A read of mirrored
     # items reads their links and their credits as private work.
-    with private_work() if request_work.mirror_marked() else nullcontext():
+    with private_answer(request_work.mirror_marked()):
         expanded = await links_expand.decorate(
             input.org, input.namespace, expanding, output.results, op="knowledge.search"
         )
@@ -1143,7 +1143,7 @@ async def _search_with_live_sources(input: KnowledgeSearchInput) -> KnowledgeSea
         )
         source_publication.retain(checked.proofs)
         found = await task
-        with private_work() if request_work.mirror_marked() else nullcontext():
+        with private_answer(request_work.mirror_marked()):
             found = await live_search.publish(found)
         output = checked.output.model_copy(update={"live": _live_section(found)})
         output._live_legs = () if found is None else found.legs
@@ -1567,7 +1567,7 @@ def _reading(request: SearchRequest, plan: ReadPlan) -> Iterator[None]:
     if request.input.org != plan.org:
         raise ValueError("document read scope changed")
     follow_link_plans(request.input, plan)
-    with private_work() if plan.marked else nullcontext(), scan_slots.counting(plan.org):
+    with private_answer(plan.marked), scan_slots.counting(plan.org):
         yield
 
 

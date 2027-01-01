@@ -715,9 +715,13 @@ export class PushSession {
   }
 
   /** Send the buffered entries and commit. A call refused whole, for its size or a field of
-   *  one entry, goes again in halves until the entry at fault goes alone and is counted.
-   *  Each put_batch call answers at least one entry, sends smaller parts again, or throws,
-   *  so the flush ends. */
+   *  one entry, goes again in halves until the entry at fault goes alone and is counted. An
+   *  entry the server deferred at the call's unfurl deadline answers `not_attempted` with
+   *  every entry after it, the call's first entry too when it is an email thread deferred at
+   *  a later part, whose earlier parts are kept: it and the rest go again in the next call,
+   *  which unfurls under a deadline of its own. Each call answers an entry or a thread's
+   *  part, sends smaller parts again, or throws, and none starts with less than
+   *  `DEADLINE_MARGIN_S` of the turn left (`turnCall`), so the flush ends. */
   private async flush(): Promise<void> {
     const entries = this.buffer;
     this.buffer = [];
@@ -752,7 +756,7 @@ export class PushSession {
           break;
         }
         if (status === "not_attempted") {
-          if (i === 0) throw unreadable();
+          // Deferred: it and the rest go again.
           queue.unshift(chunk.slice(i));
           break;
         }

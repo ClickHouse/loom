@@ -1,7 +1,8 @@
 """An erasure receipt names every store its saga reached: each census key with what is
 left there, the server's caches with when they are gone, the mirrors it reached and,
-for a document bucket, its earlier versions. A signed-in caller reads each store without
-its counts (`counts_withheld`), which the ledger row keeps. The status repeats the
+for a document bucket, its earlier versions. A signed-in caller reads no counts of a user
+erasure's stores, and an org admin only those of the stores that hold a namespace
+erasure's own rows (`counts_withheld`); the ledger row keeps them all. The status repeats the
 request's answer, a caller of another org reads no receipt, and a mirror's receipt names
 its stores to no one. A failed erasure and one in progress past a day raise the gauges
 `LoomErasureBehind` reads, until the recovery pass completes them."""
@@ -51,14 +52,13 @@ async def admin(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[A
         yield a
 
 
-def _check_reach(answer: dict[str, Any], ch: Any) -> dict[str, dict[str, Any]]:
+def _check_reach(answer: dict[str, Any], ch: Any, *, told: bool) -> dict[str, dict[str, Any]]:
     """The stores the ledger row records, by key, beside the answer's: the answer, to a
-    caller with a principal, names each store once with its step, note and times and
-    without its counts, and the ledger row has every census key once, each with nothing
-    left."""
+    caller with a principal, names each store once with its step, note and times, and the
+    ledger row has every census key once, each with nothing left. A namespace erasure's
+    (`told`) has the ledger row's counts of each store an org admin is told."""
     erasure_counts.withheld(answer)
     shown = answer["copies_reached"]
-    assert {(r["residue"], r["rows"]) for r in shown} == {(None, None)}
     assert all(r["label"] for r in shown)
     census = erasure_counts.ledger_census(ch, answer["erasure_id"])
     reached = erasure_counts.ledger_reached(ch, answer["erasure_id"])
@@ -67,6 +67,11 @@ def _check_reach(answer: dict[str, Any], ch: Any) -> dict[str, dict[str, Any]]:
     assert [r["store"] for r in shown] == stores
     assert [(r["step"], r["note"]) for r in shown] == [(r["step"], r["note"]) for r in reached]
     by_store = {r["store"]: r for r in reached}
+    for r in shown:
+        kept = by_store[r["store"]]
+        counted = told and erasure_counts.tells(r["step"], r["store"])
+        counts = (kept["residue"], kept["rows"]) if counted else (None, None)
+        assert (r["residue"], r["rows"]) == counts, r
     for key in census:
         assert by_store[key]["residue"] == 0, by_store[key]
     caches = by_store["process_caches"]
@@ -136,7 +141,7 @@ async def test_a_namespace_erasure_names_every_store_it_reached(admin: Any, ch_c
 
     result = await admin.erasure.request_namespace(ns, requester="ops@example.com")
     assert result["status"] == "completed"
-    by_store = _check_reach(result, ch_client)
+    by_store = _check_reach(result, ch_client, told=True)
     assert {"loom.memory", "loom.chunks", "loom.documents", *_ALWAYS_COUNTED} <= set(by_store)
     assert set(erasure_census.census_tables("namespace")) <= set(by_store)
     assert by_store["loom.memory"]["step"]
@@ -156,7 +161,7 @@ async def test_a_user_erasure_names_every_store_it_reached(admin: Any, ch_client
 
     result = await admin.erasure.request_user_id(target, requester="ops@example.com")
     assert result["status"] == "completed"
-    assert "loom.memory" in _check_reach(result, ch_client)
+    assert "loom.memory" in _check_reach(result, ch_client, told=False)
     status = await admin.erasure.status(result["erasure_id"])
     assert status["copies_reached"] == result["copies_reached"]
 

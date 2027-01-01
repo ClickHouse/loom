@@ -19,6 +19,9 @@ export interface RowNavOptions {
   local?: boolean;
   /** A detail panel that takes focus on selection. Its own controls keep their keys. */
   detail?: RefObject<HTMLElement>;
+  /** The view places the focus a row held when it leaves, in an effect of its own: the hook
+   *  hands the row's place on and moves no focus. */
+  viewPlacesFocus?: boolean;
 }
 
 /**
@@ -37,10 +40,28 @@ export interface RowNavOptions {
  * button; every other row's are out of the tab order, and a control that takes the focus
  * (a click) makes its row the current one. The checkboxes are never tab stops: `Space`
  * reaches them.
+ *
+ * A current row that leaves the list while other rows stay hands its place to the row after
+ * it, or to the row before it when it was the last. That row takes the focus too when the
+ * row that left held it and nothing else took it, so the focus does not fall to the page.
+ * Rows that are all replaced, and a row that stays without its open button, start at the
+ * first row with no focus moved: the view that changed them places it. A view that places
+ * the focus of a row that leaves in an effect that waits for a read passes `viewPlacesFocus`:
+ * the effect may run after the hook, and moves only a focus it finds on the page.
  */
-export function useRowNav({ enabled = true, detail, local }: RowNavOptions = {}): (el: HTMLElement | null) => void {
+export function useRowNav({
+  enabled = true,
+  detail,
+  local,
+  viewPlacesFocus = false,
+}: RowNavOptions = {}): (el: HTMLElement | null) => void {
   const [list, setList] = useState<HTMLElement | null>(null);
   const stop = useRef<HTMLElement | null>(null);
+  // Where the current row stands, kept for when it leaves: its row, and every open button
+  // in order.
+  const place = useRef<{ row: Element | null; order: HTMLElement[] }>({ row: null, order: [] });
+  // The focus is on the current row.
+  const held = useRef(false);
 
   const rows = useCallback((): HTMLElement[] => (list ? [...list.querySelectorAll<HTMLElement>(OPEN)] : []), [list]);
 
@@ -52,6 +73,7 @@ export function useRowNav({ enabled = true, detail, local }: RowNavOptions = {})
       const all = rows();
       const current = target && all.includes(target) ? target : all[0];
       stop.current = current ?? null;
+      place.current = { row: current ? rowOf(current) : null, order: all };
       for (const el of all) {
         el.tabIndex = el === current ? 0 : -1;
         for (const c of rowOf(el).querySelectorAll<HTMLElement>(CONTROL)) {
@@ -74,12 +96,47 @@ export function useRowNav({ enabled = true, detail, local }: RowNavOptions = {})
 
   useEffect(() => {
     if (!list) return;
+    held.current = false;
     roveTo(stop.current);
     // Focus on a row's open button or one of its controls makes that row the current one.
     const onFocusIn = (e: FocusEvent) => {
       const at = e.target instanceof Element ? e.target : null;
       const open = at?.closest<HTMLElement>(OPEN) ?? at?.closest(ROW)?.querySelector<HTMLElement>(OPEN);
+      held.current = !!open;
       if (open && open !== stop.current) roveTo(open);
+    };
+    // The focus left the rows, unless it left with its row: a browser may say that the focus
+    // left an element it is taking out, and the element is out of the page once the task ends.
+    // A window that loses the focus keeps the element as the active one.
+    const onFocusOut = (e: FocusEvent) => {
+      const from = e.target;
+      const to = e.relatedTarget;
+      if (!(from instanceof Node) || (to instanceof Node && list.contains(to))) return;
+      queueMicrotask(() => {
+        if (from.isConnected && document.activeElement !== from) held.current = false;
+      });
+    };
+    // The current row left and other rows stay: the nearest of them is current, the one after
+    // it first, and takes the focus the row held unless something else has it or the view
+    // places it. A row that stays without its open button, and rows that are all replaced,
+    // start at the first row.
+    const follow = () => {
+      const was = stop.current;
+      const { row, order } = place.current;
+      const all = rows();
+      if (!was || all.includes(was) || !row || list.contains(row)) {
+        // A control that left a row that stays took the focus off the rows with it.
+        if (!list.contains(document.activeElement)) held.current = false;
+        return roveTo(was);
+      }
+      const stays = (el: HTMLElement) => all.includes(el);
+      const at = order.indexOf(was);
+      const next = order.slice(at + 1).find(stays) ?? order.slice(0, at).reverse().find(stays) ?? null;
+      const fell = !document.activeElement || document.activeElement === document.body;
+      const hand = held.current && fell && !viewPlacesFocus;
+      held.current = false;
+      roveTo(next);
+      if (hand) next?.focus({ preventScroll: true });
     };
     // A button clicks on Space's keyup, so both halves are taken.
     const onSpace = (e: KeyboardEvent) => {
@@ -90,17 +147,19 @@ export function useRowNav({ enabled = true, detail, local }: RowNavOptions = {})
       if (e.type === "keydown" && !e.repeat) box.click();
     };
     list.addEventListener("focusin", onFocusIn);
+    list.addEventListener("focusout", onFocusOut);
     list.addEventListener("keydown", onSpace);
     list.addEventListener("keyup", onSpace);
-    const watch = new MutationObserver(() => roveTo(stop.current));
+    const watch = new MutationObserver(follow);
     watch.observe(list, { childList: true, subtree: true });
     return () => {
       list.removeEventListener("focusin", onFocusIn);
+      list.removeEventListener("focusout", onFocusOut);
       list.removeEventListener("keydown", onSpace);
       list.removeEventListener("keyup", onSpace);
       watch.disconnect();
     };
-  }, [list, roveTo]);
+  }, [list, roveTo, viewPlacesFocus]);
 
   const bindings = useMemo(() => {
     const here = (): HTMLElement | null => {

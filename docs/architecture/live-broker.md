@@ -718,14 +718,77 @@ collection against the soft-deleted namespaces (`id_namespace._live_holders`, in
 `decision_mirror.collection_of_id`). So `knowledge.list`, `knowledge.synthesize`,
 `knowledge.inspect`, a parked page, a search's page, `memory.stack` and `context.pack`
 under a plan that binds a mirror, and a read by id of a per-item decision, count such a
-read as the server's failure too. A
-check whose answer is whole without its namespace marks nothing of its own and keeps
-nothing: the guidance's check of a cited document's namespace (`use_guidance`) and the
-namespace hint's (`decision_mark_reads.reads_namespace`) count a grant they could not read
-as none. The gate's label step still marks such a check, like any gate check
-(`authz.row_reach`), when the caller's reach of a namespace the label names could not be
-read (`namespace_labels.filter_reach`); under private work that mark reaches the request
-only where the check keeps it, as source access's plan preparation does.
+read as the server's failure too. A check whose answer is whole without its namespace
+marks nothing of its own: the namespace hint's check
+(`decision_mark_reads.reads_namespace`) counts a grant it could not read as none. The
+gate's label step still marks such a check, like any gate check (`authz.row_reach`), when
+the caller's reach of a namespace the label names could not be read
+(`namespace_labels.filter_reach`); under private work that mark reaches the request only
+where the check keeps it, as source access's plan preparation does, or where the check runs
+in a request's answer block and does not keep it to itself (`fail_closed.private_answer`,
+below).
+
+A check keeps the marks noted inside it, the label step's among them, through the private
+work a request with a mirror runs its page reads in when its namespace is one the caller
+is served or names, where a failed check leaves part of the answer out: a page's
+repository code, its stored links' targets, its open drafts and legal hold fields, a
+catalogue's composite cards and admin view, a session's `deletable` flag, a live leg's
+reach, a memory read's code links, cited documents and review roles, the guidance on a
+document a served memory cites (`use_guidance`), a session start's out-of-date slot and
+repositories, an archive's named replacements and the linked trackers. So do two checks
+over namespaces the caller names, is served or may read: the check of the namespaces a
+read names or covers, a collection inside the searched one among them (`readable`), and
+the role checks that decide which field classes a read shows (`field_access.held`), at a
+search's hits and facet counts, a list's rows, a synthesis's cited chunks, the items a
+link read's edges are masked under, a served item's text, a query's columns, a live leg's
+rows, the candidates a link graph's neighbour search finds in its own scope, and a query's
+or a calculation's refusal. A check over namespaces Loom finds itself keeps them when the
+answer already notes the same unverified check, so the mark depends on nothing the answer
+does not show: the namespaces that hold a page's marks (`mark_namespaces_unverified`), a
+source's overlaps (`source_overlaps_unverified`), a consolidation's opened sources
+(`source_opens_unverified`), the namespaces of a read's entities
+(`entity_reach_unverified`) and a session start's kept count (`kept_dropped`). Beside the
+label step's mark, three of these keep a mark of their own, as they do outside private
+work: a linked tracker's gate for a grant it could not verify on a tracker the caller
+named (`binding._gated`, `dupcheck_fanout._may_read_tracker`), a pack's repositories for a
+grant it could not verify (`code_refs.readable_repo_ids`), and a session's `deletable`
+flag for the label scope its writers' read builds (`conversations.deletable_sessions`). A
+document's replacers and dependants keep the label step's mark through their callers: each
+runs `link_targets.readable_rows` inside `item_links_read.uncounted`, which keeps every
+mark noted in it. The mark stays dropped at the namespace hint's check, whose namespaces a
+read found holding a key, a person's home, which is not the token's to learn, a live
+call's audience cut, which reads nothing either way, the mentor's code listing, which
+keeps its checks' notes off the request, and a vocabulary's admin check, whose stale count
+hides nothing.
+
+A request whose read plan binds a mirror runs its answer as private work through one
+block, `fail_closed.private_answer`, which keeps the marks of the checks inside it, as the
+same checks mark a request that reads no mirror: one that does not keep its own, such as a
+label condition that rests on a grant that could not be read (`namespace_labels._scope`),
+counts as the server's failure too. A check whose mark private work drops by design keeps
+it to itself inside the block too (`fail_closed.unkept_in_private_work`), and marks a
+request only outside private work: a person's home, the mentor's code listing and a
+vocabulary's admin check run in such a block. `knowledge.list`, `knowledge.search` and its
+pages, `knowledge.synthesize`, `knowledge.inspect`, `knowledge.source.inspect`, parked
+pages, `memory.ask`'s knowledge scope, `insights.query`'s doc sets and the sections of
+`context.pack`, `memory.stack` and `search.query` run in it. So do a connected source's
+add, check and update, the read of a per-item decision's row or key by id
+(`memory.get_by_id`, a point read in the past, a review), a consolidation's reads of
+mirrored copies (`consolidate._mirror_reads`), a decision evidence check's read of a
+mirrored copy's turns and an assigned source's switch preview over its mirror. The MCP
+source worker's setup, approval and authorization handlers keep the mark of their caller
+check (`mcp_worker_approval._require_caller`): a caller whose grant could not be read is
+refused as the server's failure. Every grant the source viewer of `knowledge.source.list`
+and `knowledge.source.inspect` reads, the caller's administrator grant and, on a worker
+registration the caller owns, its writer grant, keeps its mark
+(`sources._WorkerViewer._role`, through `fail_closed.keeping_unverified`): a grant it
+could not verify withholds the fields it gates and counts the request as the server's
+failure. Inside the block, a read over rows the caller is not served keeps its mark to
+itself only when it hears its checks apart (`fail_closed.noting_unverified` with `apart`):
+private work nested in the block does not hold a mark back. Ending what a deleted document
+left at an address a write takes (`document_effects.end_left_behind`) notes nothing: its
+check of a decision's namespace passes `hides_answer` False
+(`decision_mark_reads.reads_namespace`), and no such block encloses it.
 
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
 its failure and breaker log lines are dropped. Its `live.leg` audit row is its only

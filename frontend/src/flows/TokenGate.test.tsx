@@ -119,7 +119,7 @@ describe("TokenGate", () => {
       await userEvent.type(screen.getByLabelText("Pick a name"), "jo");
       await userEvent.type(screen.getByLabelText("Password"), "a-long-password");
       await userEvent.click(screen.getByRole("button", { name: "Sign up" }));
-      // The account is made and signed in; the reopened link waits for its invitation card.
+      // The account is made and signed in; the link stays in the address for its invitation card.
       expect(onLogin).toHaveBeenCalledTimes(1);
       expect(window.location.hash).toBe("#invite=s3cret&org=acme&namespace=alerts");
     } finally {
