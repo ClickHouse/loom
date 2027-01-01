@@ -82,13 +82,15 @@ past.
   finds it taken over.
 - **Release.** A holder that ran no batch under a lease for
   `content_writer_idle_release_seconds` releases it, unless a training check is due or runs
-  under it, and a process releases every lease at shutdown, all at once, within 10 seconds:
-  no batch starts, a training stops, the running batch ends, every unanswered send ends, a
-  batch that did not land is closed ([epochs](#epochs)), the closing record is written while
-  the lease is held (else the next take writes it), and the row goes back to the released
-  form (`WRITER_RELEASE`), so the next take under synchronous durability waits for nothing.
-  A lease not released by then expires. A release that fails stops the renewals all the
-  same: the row expires, and its next take waits the full wait.
+  under it; a lease of an org a move between cells fences goes once its queue is empty, a
+  training check stopped ([moving an org](cells.md#content-shards)); and a process releases
+  every lease at shutdown, all at once, within 10 seconds: no batch starts, a training
+  stops, the running batch ends, every unanswered send ends, a batch that did not land is
+  closed ([epochs](#epochs)), the closing record is written while the lease is held (else
+  the next take writes it), and the row goes back to the released form (`WRITER_RELEASE`),
+  so the next take under synchronous durability waits for nothing. A lease not released by
+  then expires. A release that fails stops the renewals all the same: the row expires, and
+  its next take waits the full wait.
 - **Handover.** An operation that needs a namespace's writers stopped (a move, a restore, a
   change of bucket count, a namespace erasure, the compaction pass's deletion of an
   unreferenced access group) asks each holder over the listener to hand its lease over
@@ -96,24 +98,24 @@ past.
   holder, nonce and address with a new token (`WRITER_HAND_OVER`). Its answer carries what
   is left of its take's wait, which the operation waits before its first insert: none once
   the holder's bucket started. An org deletion's content key step skips that wait and a
-  take's, both of which the org's stop wait has outlasted ([deleting an
-  org](content-shards.md#deleting-an-org)). The operation reads the row each second and asks
-  each holder the row names once, so a write's take that won the row after the operation
-  read it is asked too. A request that arrives while the holder's take of the row runs,
-  after the take committed the row and before it made the bucket, waits for the take, at
-  most half the TTL, then hands over the bucket the take made. A write that waited for the
-  same take writes no batch: the take's end wakes the request first, so the write finds the
-  bucket let go and answers `writer_starting`. A request that arrives once the bucket is
-  made can find a write's epoch started; it closes it as a release does, and the write's
-  batch answers `writer_starting`. A holder that does not answer within the TTL, or whose
-  stop fails and answers an error, is waited out, and the operation takes the lease once the
-  row expires, with the full wait. While an operation holds the lease, a write forwarded to
-  it answers `writer_starting`. An operation that writes rows, a namespace erasure under a
-  legal hold, writes a bucket's as one batch under the lease it holds, in an epoch it opens
-  as a take does (`write_as_operation`). Its hand-back releases the row. An operation
-  cancelled inside its wait stops renewing the lease and lets the row go as a failed take
-  does: released when the row it read was missing or released, else left to expire, keeping
-  the wait.
+  take's for its own leases, both of which the org's stop wait has outlasted ([deleting an
+  org](cells.md#deleting-an-org)), but not for a move's abort. The operation reads the row
+  each second and asks each holder the row names once, so a write's take that won the row
+  after the operation read it is asked too. A request that arrives while the holder's take
+  of the row runs, after the take committed the row and before it made the bucket, waits for
+  the take, at most half the TTL, then hands over the bucket the take made. A write that
+  waited for the same take writes no batch: the take's end wakes the request first, so the
+  write finds the bucket let go and answers `writer_starting`. A request that arrives once
+  the bucket is made can find a write's epoch started; it closes it as a release does, and
+  the write's batch answers `writer_starting`. A holder that does not answer within the TTL,
+  or whose stop fails and answers an error, is waited out, and the operation takes the lease
+  once the row expires, with the full wait. While an operation holds the lease, a write
+  forwarded to it answers `writer_starting`. An operation that writes rows, a namespace
+  erasure under a legal hold, writes a bucket's as one batch under the lease it holds, in an
+  epoch it opens as a take does (`write_as_operation`). Its hand-back releases the row. An
+  operation cancelled inside its wait stops renewing the lease and lets the row go as a
+  failed take does: released when the row it read was missing or released, else left to
+  expire, keeping the wait.
 - **Sweep.** The leader's lease sweep (`ROW_SWEEP`) leaves rows named `content-writer:*`:
   a released row stays until its namespace's deletion deletes it, so a namespace idle for
   hours still takes its lease with no wait.
@@ -315,8 +317,11 @@ next check.
 
 ## A change of bucket count
 
-`content_writer.change_buckets` changes a namespace's writer-bucket count while its writers
-are stopped:
+`content_writer.change_buckets` (`loom content buckets`) changes a namespace's writer-bucket
+count while its writers are stopped. Before it stops any, it refuses a count the namespace's
+shard entries cannot take and a namespace with an unfinished
+[move](content-shards.md#moving-a-namespace) (`content_directory.bucket_plan`), as its dry
+run does:
 
 1. It takes every writer lease of the namespace at once, each by a [handover](#leases) on
    request, or after the full wait from a holder that does not answer or whose stop fails,
@@ -328,8 +333,8 @@ are stopped:
    released lease row for each bucket that has none
    (`content_directory.set_writer_buckets`). A document never changes shard: each shard
    entry's first and last key must fall on a bucket edge of both counts
-   (`content_directory.bucket_change`). Only an `active` namespace changes, and only to
-   another count.
+   (`content_directory.bucket_change`). Only an `active` namespace with no unfinished
+   [move](content-shards.md#moving-a-namespace) changes, and only to another count.
 4. Only then does it release the old buckets' leases.
 
 A bucket's next holder starts above every epoch of its namespace on the shard
@@ -368,9 +373,10 @@ insert (`prev_landed`). A holder that ends an epoch writes a `closing` row with 
 batch's outcome. A replay reads one (namespace, writer bucket) since a time in one statement
 (`batch_logs.since`).
 
-The table carries `(org_id, ns_id)` and no identity strings, the one exception to the
-identity tuple on every row: a batch holds many documents' rows, each with its own identity
-tuple in the payload, as the shard row it replays carries it.
+The table carries `(org_id, ns_id)` and the org's name, and no other identity strings, the
+one exception to the identity tuple on every row: a batch holds many documents' rows, each
+with its own identity tuple in the payload, as the shard row it replays carries it. A move
+of the org between cells finds its rows by `org` ([moving an org](cells.md#content-shards)).
 
 The insert is a waited async insert (`quorum_async_insert_settings`): it returns once the
 part holding the row is written, by a majority of the replicas on a replicated service, and

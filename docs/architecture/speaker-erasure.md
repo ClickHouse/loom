@@ -69,7 +69,12 @@ holds, which the erasure keeps whatever it asks: a quoting one without `scrub_on
 its current version, which quotes the person, as written. The preview judges a decision
 at the head it reads; the erasure also purges one whose quote is the person's turn in an
 older version of a document it reaches (`speaker.decisions`), so the receipt's
-`decisions_purged` may count decisions the preview did not list.
+`decisions_purged` may count decisions the preview did not list. A listed decision
+carries the first 200 characters of its outcome, and none where its row is of sensitivity
+`high`: the preview is no audited read of the row, so it lists such a decision with an
+empty `outcome` and its other fields as for any decision, judges and counts it as any
+other, and leaves its text to `memory.get` or `memory.get_by_id`, which writes a
+`memory.sensitive_read` row.
 
 ## How one person is matched
 
@@ -865,7 +870,7 @@ listed `held` is left out where a wait row of the erasure names it:
 | `loom.decision_sources`                                                                                                                                              | Decisions mined after the decisions step started (on the store's clock, which stamps each edge) from a recorded document at or below the revision the saga read.                                                                                                                                                                                                                                                                                                            | `speaker.decisions`      |
 | `decisions:<table>`                                                                                                                                                  | Rows the recorded decision keys still hold in `loom.memory`, `loom.memory_versions`, `loom.decision_reviews`, and their edges still served in `loom.decision_sources`.                                                                                                                                                                                                                                                                                                      | `speaker.decisions`      |
 | `decisions:pg:<table>`                                                                                                                                               | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_journal`.                                                                                                                                                                                                                                                                                                                                                                            | `speaker.decisions`      |
-| `decision_scrub:<table>`                                                                                                                                             | What a kept decision's scrubbed versions and deleted proposals still hold: a record or field row not scrubbed or below its record's highest version, a conflict row naming one, an edge quote supporting only them, a memory version holding their text not redacted, and a proposal still stored.                                                                                                                                                                          | `speaker.decisions`      |
+| `decision_scrub:<table>`                                                                                                                                             | What a kept decision's scrubbed versions and deleted proposals still hold: a record or field row not scrubbed or below its record's highest version, other than the copy of a record's highest row kept at its first version, a conflict row naming one, an edge quote supporting only them, a memory version holding their text not redacted, and a proposal still stored.                                                                                                 | `speaker.decisions`      |
 | `decision_people:<table>`                                                                                                                                            | The rows of a kept decision, or of a purged decision's key, whose people fields were cleared that still hold one of the person's keys: a live memory row's people tag, a record row of any version, status or writer, an owner or decision maker field row, and an owner or decision maker conflict row either side of which holds one.                                                                                                                                     | `speaker.decisions`      |
 | `decision_scrub:pg:<table>`                                                                                                                                          | Under the Postgres authority, the revisions in `memory_journal` of a kept decision's scrubbed memory versions that still hold their text.                                                                                                                                                                                                                                                                                                                                   | `speaker.decisions`      |
 | `decision_people:pg:memory_current`                                                                                                                                  | Under the Postgres authority, the live heads of a kept decision, or of a purged decision's key, whose people fields were cleared that still hold one of the person's people tags.                                                                                                                                                                                                                                                                                           | `speaker.decisions`      |
@@ -1002,24 +1007,39 @@ A kept decision's changes are recorded in one item (`decision_kept`: each earlie
 that quotes the person with the memory versions holding its text, each proposal
 that quotes or links them, and whether a stored record holds their keys; a later
 judgement adds to the item and never drops what it holds) before the step writes them,
-after the purge:
+after the purge. The writes of one kept decision, and of a purged one's people clear, run
+under the review leases (`decision_review.review_lease`) of every writer's row at its
+memory key, live or deleted, taken in memory-id order (`speaker_decisions.rewrite_lease`):
+they rewrite any writer's records at the memory key and untag any writer's live row there,
+and the decision cascade rewrites the key's records under the extractor's lease, so no
+two rewrites of one record in the erasure form overlap, which would delete each other's
+copy at the record's first version. The writers are those that hold a row at the memory
+key or its history, read whoever asked for the erasure. A lease held past its wait fails
+the step, which runs again.
 
 1. Its records are rewritten once in place, built from storage (`records.restamp_records`
    in its erasure form, which also deletes the lower versions and field rows, which may
-   hold the text or the keys): a scrubbed version's texts are emptied and its record
-   marked `scrubbed`, with every conflict row naming it deleted as a redaction deletes
-   them, and the person's keys leave every record's owner and decision maker refs. A
-   record whose keys alone go loses only its owner and decision maker conflict rows whose
-   side of that record holds one of the keys: a conflict on another field, such as an
-   open one on the outcome, or an owner conflict between two other people, never held
-   the keys and stays. Names, groups, bases, status and said time stay. A record
-   rewritten since its read leaves the step to run again. A run rewrites only the
-   records that hold one of the person's keys or of which an earlier scrub left a row
-   the census counts, so a rerun leaves a settled record alone. A value a record already
-   stores that its field refuses does not stop the rewrite: a field row that holds it is
-   written again as stored, and with no field row the value is written `absent`, null in
-   the record's JSON. A rewritten record's JSON holds an infinity or a NaN as its text,
-   so it stays text the JSON functions read.
+   hold the text or the keys, and keeps a copy of each rewritten row in the record-time
+   history at the version the record was first written at, so a redaction still pairs the
+   record with the memory version it was written with, and takes it only when it names
+   that version ([memory architecture](memory-architecture.md))): a scrubbed version's
+   texts are emptied and its record marked `scrubbed`, with every conflict row naming it
+   deleted as a redaction deletes them, and the person's keys leave every record's owner
+   and decision maker refs. A record whose keys alone go loses only its owner and decision
+   maker conflict rows whose side of that record holds one of the keys: a conflict on
+   another field, such as an open one on the outcome, or an owner conflict between two
+   other people, never held the keys and stays. Names, groups, bases, status and said time
+   stay. A record rewritten since its read leaves the step to run again. A run rewrites
+   only the records that hold one of the person's keys or of which an earlier scrub left a
+   row the census counts, so a rerun leaves a settled record alone. A value a record
+   already stores that its field refuses does not stop the rewrite: a field row that holds
+   it is written again as stored, and with no field row the value is written `absent`,
+   null in the record's JSON. A rewritten record's JSON holds an infinity or a NaN as its
+   text, so it stays text the JSON functions read. A field a record stores `unknown` or
+   `rejected` is written again in that state, with its evidence id, while its value is
+   empty or the stored one; a value the scrub changes is written as a value. A field a
+   record stores `absent` beside a value in its JSON is written as that value, which
+   repairs a rewrite whose record row was written and whose field rows were not.
 2. Each scrubbed version's quotes, and the speaker of an edge left supporting no other
    version, are emptied under the erasure cause, which no later extraction replaces, and
    each memory version holding its text is redacted as `memory.redact` redacts one,
@@ -1100,8 +1120,20 @@ item or a label the request leaves out, is kept. The person's copies behind a mi
 are such items when the request includes their line, and left out when it leaves it.
 
 Every edge naming a page's items is read, a page at a time in the sort key's order, so no
-row is left past a cap. Under the Postgres authority a memory's head is the one Postgres
-holds.
+row is left past a cap. These reads, and those of the shadow rows and links below, compare
+their cursor column by column, so the primary index skips the rows before it. A read of
+`loom.document_link_targets` comes in that table's key order across every item it names,
+so it runs on one thread in blocks of one granule (1,024 rows): it reads the granules
+holding the edges it takes, plus up to four of each part around each item's edges, so the
+reads of an item's edges read them once, plus those granules per read. A read of
+`loom.operator_edges` comes in the order of that table's sort key. The first read of a
+page's items, whose cursor bounds nothing, reads every granule of the org that the
+`to_key` index keeps, on its threads. Each later read runs on one thread in blocks of
+1,024 rows, below that table's granule of 8,192: it reads on from its cursor through those
+granules until it holds 5,000 edges, plus the granules each part's PREWHERE reads ahead.
+On their threads, with the default blocks of about 65,000 rows, each of these reads would
+read every row past its cursor that its key range or index keeps. Under the Postgres
+authority a memory's head is the one Postgres holds.
 
 A row that records only the run that wrote it is not found. Each row found is judged
 against the person's words in the items it records as its sources
@@ -1756,8 +1788,13 @@ version, and one to a decision a person stands behind is a proposal. A decision 
 a version or proposal of which quotes the person is judged over every version and proposal
 at once and kept as `speaker.decisions` keeps one (items 1 to 3 of
 [decisions version by version](#decisions-version-by-version)): those versions are
-scrubbed and those proposals deleted (`speaker_saga._keep_quoting`). A change that a write
-since its read leaves fails the mining try, and the next try finds the decision again.
+scrubbed and those proposals deleted (`speaker_saga._keep_quoting`), under the same review
+leases. A change that a write since its read leaves, or a lease held past its wait, fails
+the mining try, one of the `failures.GIVE_UP_PASSES` failed tries after which mining gives
+the revision up until its document is written again; before that, the next try finds the
+decision again. `loom decisions extract --apply` runs the same purge and scrub after its
+writes, and a failure there fails the command with the decisions already written and no
+report printed.
 
 A namespace keeps at most `erasure_keep_out_max_entries` active entries, a live setting
 from 1,000 to 50,000. A read of the whole list asks for one row more than the setting;
@@ -2099,7 +2136,8 @@ reached the step) answers no derived field.
 Under the Postgres authority a release whose removal the privacy removal funnel refuses
 over a head at a version ClickHouse does not hold fails that call of the runner with
 `SpeakerHeadsUnpublished` ([steps](#steps)), and the rows of the call stay waiting for
-the next pass; the same holds for the release of a row added from the identifier search.
+the next pass; the same holds for the release of a row added from the identifier search
+and of the erasure's own wait rows, for a head written after their runner's own check.
 Under either authority a release whose removal the funnel refuses for a document written
 or deleted after the removal read it fails that call with `SpeakerDocumentsWrittenSince`,
 and its rows stay waiting the same way.
@@ -2199,14 +2237,26 @@ holds; `scope_sentence`, the fixed words of the requester's view and that copies
 it are not exported; and `user_erasure_sentence`, what a user erasure erases besides. The
 sentences are the same bytes whatever the person holds. The person's Loom user ids are
 their emails a Loom principal holds, each as the user id its rows are written under (an
-account's login handle where a verified email ties one). Whether an email is held can
-read the org's whole ledger, so the first page reads them and every cursor it issues
-carries them. The per-user sections (`memory`, `knowledge`, `conversations`,
-`conversation_threads`, `agent_events`, `audit_log`) are in the export only for an
-org-wide admin and a person who is a Loom user, each user's rows in turn; any other export
-holds none, and its `scope.user_ids` is empty. A page of their `knowledge` section refuses
-as any export's does where a field class is hidden from the request in a namespace that
-stores a chunk of the page ([field classes](sharing.md#field-classes)).
+account's login handle where a verified email ties one). An address held only through
+`user:<address>` grants or end-user tokens is not a Loom principal and is no Loom user id
+there. For an org-wide export, an
+account, a grant or a request row anywhere in the org holds an email, and a check that
+finds none reads the org's whole ledger. A namespace admin's export asks what an
+administrator of the exported namespaces can tell: an account, or a grant or a request row
+of those namespaces. The grants and the ledger are read for those namespaces alone, by
+each table's `(org, namespace)` key prefix, and the accounts as private work
+([read cost](sharing.md#read-cost)). So whether the person is a Loom user does not depend
+on another namespace's rows: a grant or a request row of a namespace the requester does
+not administer makes no Loom user of the person. Nor do the `ch` and `pg` parts of
+`Server-Timing`, within one bound: the granule at each end of those namespaces' key range
+in each part can also hold rows of the namespace next to it, and the read counts those
+rows in the `ch` part. The Postgres grant head has no such edge. The first page reads the
+ids and every cursor it issues carries them. The per-user sections (`memory`, `knowledge`,
+`conversations`, `conversation_threads`, `agent_events`, `audit_log`) are in the export
+only for an org-wide admin and a person who is a Loom user, each user's rows in turn; any
+other export holds none, and its `scope.user_ids` is empty. A page of their `knowledge`
+section refuses as any export's does where a field class is hidden from the request in a
+namespace that stores a chunk of the page ([field classes](sharing.md#field-classes)).
 
 Every section pages as any export does
 ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)),

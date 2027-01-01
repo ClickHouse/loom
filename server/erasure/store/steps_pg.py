@@ -2193,7 +2193,7 @@ async def _label_set_names(
 ) -> list[str]:
     """The names a user's label sets are matched by, read on `conn`: the user id and the
     user's spellings (`_person_spellings`), widened by the persons the org's label sets
-    name beyond ASCII, so a person entry matches as ClickHouse-only's lowerUTF8 matches it
+    name beyond ASCII, so a person entry matches as `str.lower()` lowers it
     (`pg_spellings`)."""
     persons = [str(r["v"]) for r in await conn.fetch(_LABEL_SET_WIDE, org)]
     return pg_spellings.widened(_person_spellings(user_id, spellings), persons)
@@ -5662,9 +5662,9 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.permission_feeds": (
         "a mirrored source's permission feed: its namespace and source id, the cursor its "
-        "upstream resumes from, and the times of its last permissions listing, of how far "
-        "it is drained and of a gap; no content. A namespace erasure deletes the rows of "
-        "the content namespaces it drops (`content_shards.drop`)."
+        "upstream resumes from, the times of its last permissions listing, of how far it is "
+        "drained and of a gap, and the page size of its next drain; no content. A namespace "
+        "erasure deletes the rows of the content namespaces it drops (`content_shards.drop`)."
     ),
     "loom.content_moves": (
         "a content namespace's moves between shards: each a move id, the namespace's name and "

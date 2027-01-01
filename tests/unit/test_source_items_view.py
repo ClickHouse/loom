@@ -12,7 +12,14 @@ import pytest
 
 from server.auth import reach
 from server.core import ch
-from server.knowledge.api.models_sources import KnowledgeSourceChannel, KnowledgeSourceTeam
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceChannel,
+    KnowledgeSourceCheck,
+    KnowledgeSourceMissingScope,
+    KnowledgeSourceProbe,
+    KnowledgeSourceRepository,
+    KnowledgeSourceTeam,
+)
 from server.knowledge.app import catalog, mirrors, source_access, source_items_view
 from server.knowledge.app.source_items_view import ItemsView
 from server.knowledge.domain import kinds, listing_visibility
@@ -395,6 +402,35 @@ async def test_an_update_of_a_mirrored_source_narrowed_to_an_audience_marks_its_
     assert narrowed.shows_follow_names is False
 
 
+def test_refusal_channels_names_the_sent_ids_alone_on_a_request_narrowed_to_an_audience() -> None:
+    """Fails when the `channels` of a refusal of an update narrowed to an audience hold
+    more than each channel the call sent by its id, with the `reason` its entry has, or
+    when the caller alone, or an audience that names the person read as, is not answered
+    the channels the source reads beside the call's and then the call's, each as given. An
+    audience that names another person narrows the request too, and so does one that names
+    the person a call by attribution acts for."""
+    kept = [{"id": SECRET, "name": "seeded-private", "status": "ok"}]
+    sent = [
+        {"id": WAITING, "name": "seeded-waiting", "status": PENDING},
+        {"id": QUIET, "name": "seeded-quiet", "reason": "archived"},
+    ]
+    assert source_items_view.refusal_channels(sent, beside=kept) == [*kept, *sent]
+    assert source_items_view.refusal_channels(sent) == sent
+    person = reach.Audience("user", name="u1", sent="user:u1")
+    with reach.bound(reach.Reach(org=ORG, person="u1", audience=person)):
+        assert source_items_view.refusal_channels(sent, beside=kept) == [*kept, *sent]
+    other = reach.Audience("user", name="u2", sent="user:u2")
+    by_id = [{"id": WAITING}, {"id": QUIET, "reason": "archived"}]
+    for narrowed in (
+        reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g")),
+        reach.Reach(org=ORG, person="u1", audience=other),
+        reach.Reach(org=ORG, mode="attribution", person="u1", audience=person),
+    ):
+        with reach.bound(narrowed):
+            assert source_items_view.refusal_channels(sent, beside=kept) == by_id
+            assert source_items_view.refusal_channels([], beside=kept) == []
+
+
 async def test_a_mirrored_count_read_keeps_the_answer_s_query_tag(world) -> None:
     """Fails when the statements an answer runs after judging a member's access lists
     are tagged as the mirror check's rather than the answer's own op."""
@@ -691,6 +727,85 @@ def test_an_audit_row_names_whole_the_items_a_list_shows_a_reader_no_copy_admits
         whole.append(len(shown))
     # Each source is told from the others: no item, one and both shown.
     assert whole == [0, 1, 2, 0, 1, 2, 1]
+
+
+def test_an_update_narrowed_to_an_audience_answers_a_tracker_s_items_as_a_reader_no_copy_admits_is_shown_them() -> (
+    None
+):
+    """A request that is not narrowed is answered a tracker source's items whole, one
+    whose audience names the person read as included. An update narrowed to an audience,
+    a group, a person other than the one read as or any audience of a bot that acts for a
+    person by attribution, answers them as a list shows them to a reader of the namespace
+    whom no copy admits, with no team listed: no team item of a source of member access,
+    its workspace and project items whole, and every item of a source the namespace
+    reads."""
+    teams = [{"type": "team", "id": t, "include": ["issues"]} for t in ("T-SEC", "T-OPS")]
+    workspace = [{"type": "workspace", "include": ["issues"]}]
+    project = {"type": "project", "id": "p1"}
+    items = [*teams, *workspace, project]
+    whole = [dict(i) for i in items]  # a copy: a cut made in place on `items` differs from it
+    reader = source_items_view.Seen(frozenset(), "knowledge.source.list")
+    group = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+    person = reach.Audience("user", name="u1", sent="user:u1")
+    other = reach.Audience("user", name="u2", sent="user:u2")
+    shared = dataclasses.replace(TRACKER, access="namespace", kind_options={})
+    for src, shown in ((TRACKER, [*workspace, project]), (shared, whole)):
+        assert source_items_view.update_team_items(src, items) == whole
+        with reach.bound(group):
+            narrowed = source_items_view.update_team_items(src, items)
+        assert narrowed == shown
+        assert narrowed == source_items_view.apply_team_items(whole, reader.team_view(src, []))
+        with reach.bound(reach.Reach(org=ORG, person="u1", audience=other)):
+            assert source_items_view.update_team_items(src, items) == shown
+        with reach.bound(reach.Reach(org=ORG, mode="attribution", person="u1", audience=person)):
+            assert source_items_view.update_team_items(src, items) == shown
+        with reach.bound(reach.Reach(org=ORG, person="u1", audience=person)):
+            assert source_items_view.update_team_items(src, items) == whole
+
+
+def test_an_update_narrowed_to_an_audience_answers_an_empty_probe_of_a_mirrored_source() -> None:
+    """A request that is not narrowed is answered the probe of its update whole, one whose
+    audience names the person read as included. An update narrowed to an audience, a
+    group, a person other than the one read as or any audience of a bot that acts for a
+    person by attribution, answers an empty probe of a source whose copies live in the
+    mirror, a tracker source of member access and a recording source alike, and the probe
+    whole of a source the namespace reads."""
+    found = KnowledgeSourceProbe(
+        documents=2,
+        more=True,
+        sample=["made-up title one"],
+        checked=1,
+        sampled=True,
+        channels=CHANNELS[:1],
+        participants="unavailable",
+        missing_scope="made-up:scope",
+        missing_scopes=[KnowledgeSourceMissingScope(feature="summaries", scope="made-up:scope")],
+        users=3,
+        users_estimated=True,
+        repositories=[KnowledgeSourceRepository(repository="acme/made-up", id=7, private=True)],
+        checks=[KnowledgeSourceCheck(name="credential", outcome="passed", detail="made-up")],
+    )
+    # Every field holds a value of its own, so an answer that keeps one is not empty.
+    unset = KnowledgeSourceProbe()
+    assert all(getattr(found, name) != getattr(unset, name) for name in type(found).model_fields)
+    person = reach.Audience("user", name="u1", sent="user:u1")
+    narrowed = [
+        reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g")),
+        reach.Reach(
+            org=ORG, person="u1", audience=reach.Audience("user", name="u2", sent="user:u2")
+        ),
+        reach.Reach(org=ORG, mode="attribution", person="u1", audience=person),
+    ]
+    recording = dataclasses.replace(TRACKER, kind="recording", kind_options={})
+    shared = dataclasses.replace(TRACKER, access="namespace", kind_options={})
+    for src, empty in ((TRACKER, True), (recording, True), (shared, False)):
+        assert source_items_view.update_probe(src, found) == found
+        with reach.bound(reach.Reach(org=ORG, person="u1", audience=person)):
+            assert source_items_view.update_probe(src, found) == found
+        for held in narrowed:
+            with reach.bound(held):
+                answered = source_items_view.update_probe(src, found)
+            assert answered == (KnowledgeSourceProbe() if empty else found)
 
 
 async def test_the_mirrored_trackers_own_states_are_read_in_one_statement(world) -> None:

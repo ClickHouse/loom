@@ -172,14 +172,18 @@ def _clickgap_canon_name(name: str) -> str:
     return " ".join((name or "").strip().lower().split())
 
 
-async def _clickgap_embed_texts(embedder: Any, texts: list[str]) -> list[list[float]]:
-    """Memory vectors, each text cut to the embedder's limit, counted."""
+async def _clickgap_embed_texts(
+    embedder: Any, texts: list[str], *, org: str, ns: str
+) -> list[list[float]]:
+    """Memory vectors, each text cut to the embedder's limit, counted. `org` and `ns`: where
+    the texts are stored, which an org's embedding route judges the call by; "" for text of
+    no org's namespace."""
     from server.embedding.documents import fit_inputs
+    from server.llm import embedding_route
 
-    return cast(
-        "list[list[float]]",
-        await embedder.embed_many(await fit_inputs(embedder, texts, path="memory")),
-    )
+    with embedding_route.storing(org, ns):
+        vectors = await embedder.embed_many(await fit_inputs(embedder, texts, path="memory"))
+    return cast("list[list[float]]", vectors)
 
 
 def _clickgap_count_source(sdb: sqlite3.Connection, sqlite_path: str) -> dict[str, int] | None:
@@ -307,7 +311,9 @@ async def _clickgap_dry_run_report(
     try:
         embedder = get_embedder()
         live_model = embedder.model_name
-        probe = await _clickgap_embed_texts(embedder, [str(lesson_rows[0]["text"] or "x")])
+        # A dry run reads no store, the routes included: its probe asks the deployment's
+        # embedder with a fixed text, never one of the org's.
+        probe = await _clickgap_embed_texts(embedder, ["embedder probe"], org="", ns="")
         print(f"  embedder: {live_model} (dim={len(probe[0]) if probe else 0}) — reachable")
     except EmbedderKeyMissing as e:
         # The refusal's own fix names Settings → Models & keys, where the key may already
@@ -451,6 +457,8 @@ async def _clickgap_write_categories(
                 f"{cat_meta_by_loom_id[c]['name']}\n{cat_meta_by_loom_id[c]['description']}".strip()
                 for c in cat_ids
             ],
+            org=org,
+            ns=ns,
         )
         cat_inserts = [
             {
@@ -600,7 +608,9 @@ async def _clickgap_search_documents(
         for row, r in zip(rows, window, strict=True)
         if pg_memory.embedded(row)
     ]
-    vecs = await _clickgap_embed_texts(w.embedder, [excerpt for _, excerpt in searched])
+    vecs = await _clickgap_embed_texts(
+        w.embedder, [excerpt for _, excerpt in searched], org=w.org, ns=w.ns
+    )
     out: list[dict[str, Any]] = []
     for (row, excerpt), vec in zip(searched, vecs, strict=True):
         w.entity_vec_jobs += [(ent, row["memory_key"]) for ent in row["entities"]]
@@ -676,7 +686,7 @@ async def _clickgap_write_entity_vectors(w: _ClickgapWrite) -> None:
         evecs: dict[str, list[float]] = {}
         for start in range(0, len(distinct_entities), batch_size):
             chunk = distinct_entities[start : start + batch_size]
-            done = await _clickgap_embed_texts(embedder, chunk)
+            done = await _clickgap_embed_texts(embedder, chunk, org=org, ns=ns)
             for e, v in zip(chunk, done, strict=False):
                 evecs[e] = v
         ev_batch: list[dict[str, Any]] = []

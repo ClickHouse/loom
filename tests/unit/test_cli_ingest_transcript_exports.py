@@ -227,6 +227,67 @@ def test_chatgpt_active_branch_and_dry_run(
     assert all(r["source_class"] == "imported" for r in server.rows.values())
 
 
+def test_inline_data_is_removed_after_redaction_before_the_export_cut() -> None:
+    text = "before data:text/plain;charset=utf-8;base64," + "A" * 40000 + " after mytoken123"
+    assert redact_head(text, 100, "mytoken123") == (
+        "before data:text/plain;charset=utf-8;base64,[elided] after [redacted]"
+    )
+    plain = "metadata:text/plain;base64,YQ== data:,YQ== data:;base64, data:;base64,[elided] YQ=="
+    assert redact_head(plain, 100) == plain
+
+
+def test_an_export_import_skips_only_the_conversation_whose_sensitivity_would_change(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when one such conversation ends a run that has already stored others."""
+    payload = _claude_export()
+    payload[1]["chat_messages"][0]["text"] = "data:text/plain;base64,4111111111111111"
+    last = {**_claude_export()[1], "uuid": "claude-conv-3", "created_at": "2025-01-01T12:00:00Z"}
+    src = tmp_path / "claude_export.zip"
+    _make_zip(src, [*payload, last])
+    server = _Server()
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
+    assert {thread for thread, _ in server.rows} == {"claude-conv-1", "claude-conv-3"}
+    printed = capsys.readouterr()
+    assert "ingested 3 turns across 2 claude conversation(s)" in printed.out
+    assert "undo: " in printed.out
+    assert "claude-conv-2: skipped: " in printed.err
+
+    _make_zip(src, payload[1:])
+    assert shell._cmd_ingest_transcript(_args(src, select="all")) == 3
+    assert "ingested" not in capsys.readouterr().out
+
+
+def test_a_file_preview_reports_the_skips_and_sizes_of_the_import(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--dry-run` predicts turns that the import then skips."""
+    server = _Server()
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
+    payload = _claude_export()
+    payload[1]["chat_messages"][0]["text"] = "data:text/plain;base64,4111111111111111"
+    src = tmp_path / "claude_export.zip"
+    _make_zip(src, payload)
+    assert shell._cmd_ingest_transcript(_args(src, select="all", dry_run=True)) == 0
+    printed = capsys.readouterr()
+    assert "would ingest 2 turns across 1 claude conversation(s)" in printed.out
+    assert "claude-conv-2" not in printed.out
+    assert "claude-conv-2: skipped: " in printed.err
+    _make_zip(src, payload[1:])
+    assert shell._cmd_ingest_transcript(_args(src, select="all", dry_run=True)) == 3
+    assert "would ingest" not in capsys.readouterr().out
+
+    chat = tmp_path / "chat.md"
+    chat.write_text("# user\ndata:text/plain;base64,YWJj\n", encoding="utf-8")
+    assert shell._cmd_ingest_transcript(_args(chat, dry_run=True)) == 0
+    assert f"[0] {len('data:text/plain;base64,[elided]')} bytes" in capsys.readouterr().out
+    chat.write_text("# user\ndata:text/plain;base64,4111111111111111\n", encoding="utf-8")
+    assert shell._cmd_ingest_transcript(_args(chat, dry_run=True)) == 3
+    assert "would ingest" not in capsys.readouterr().out
+    assert not server.rows
+
+
 def test_client_side_redaction_matches_live_capture(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

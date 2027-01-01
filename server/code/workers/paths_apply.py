@@ -44,7 +44,7 @@ from typing import Literal
 from urllib.parse import quote
 from uuid import UUID
 
-from server.auth.context import current_caller
+from server.auth.context import caller_in
 from server.code.app.index import erasing, history_bound, repo_registry, shards
 from server.code.app.index.paths_apply import apply_batch
 from server.code.app.index.registry import ensure_registered
@@ -317,7 +317,7 @@ async def _apply_owned(
             await repo.write_paths_batch(batch, status="failed", error=_OVERTAKEN)
             result.batches_failed += 1
             continue
-        with customer.for_org(org, namespace=ns, subject=current_caller()[0]):
+        with customer.for_org(org, namespace=ns, subject=caller_in(org)):
             outcome = await apply_batch(repo, cfg, batch, stop_after=stop_after, counters=counters)
         result.batches_applied += outcome == "applied"
         result.batches_failed += outcome == "failed"
@@ -504,7 +504,7 @@ async def _settle(
         await ensure_registered(cfg)
         job_batch = pg_paths_jobs.JobBatches(held, _LEASE_S)
         counters: dict[str, int] = {}
-        with customer.for_org(org, namespace=ns, subject=current_caller()[0]):
+        with customer.for_org(org, namespace=ns, subject=caller_in(org)):
             batch = await job_batch.batch()
             outcome = await apply_batch(
                 job_batch.index,

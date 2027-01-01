@@ -13,8 +13,7 @@ This page sets up a checkout for working on Loom's code. To evaluate Loom withou
   (`sudo apt-get install -y build-essential python3-dev` on Debian/Ubuntu). A plain
   `pip install -e .` needs neither.
 - **JPEG and zlib headers** for `uv sync --locked --extra local-embedder`.
-  Use this command for the local embedder while its Pillow release is unavailable
-  on PyPI. The lockfile builds Pillow from source, so that install needs a C compiler
+  The lockfile builds Pillow from patched source, so that install needs a C compiler
   and Python headers (`build-essential` and `python3-dev` on Debian/Ubuntu,
   `xcode-select --install` on macOS) plus `libjpeg-dev` and `zlib1g-dev` on
   Debian/Ubuntu, or `jpeg-turbo` with Homebrew on macOS.

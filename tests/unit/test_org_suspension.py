@@ -650,14 +650,18 @@ class _Table:
             "delete_receipt_sha256": "",
         }
         self.audited: list[dict[str, Any]] = []
+        self.actions: list[str] = []
 
     @asynccontextmanager
     async def changing(self, org: str) -> Any:
-        yield dict(self.row)
+        yield dict(self.row), []
 
-    async def write(self, row: dict[str, Any], actor: str, action: str, **detail: Any) -> Any:
+    async def write(
+        self, audits: Any, row: dict[str, Any], actor: str, action: str, **detail: Any
+    ) -> Any:
         self.row = dict(row)
         self.audited.append(detail)
+        self.actions.append(action)
         return local_orgs.answer(row)
 
 

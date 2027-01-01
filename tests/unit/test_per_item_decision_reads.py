@@ -23,6 +23,7 @@ from server.core.per_item_scope import CensusClass, RequestFacts, resolve
 from server.memory.app import decision_mirror
 from server.memory.domain.lineage import citation_prefix
 from server.memory.domain.record_identity import KEY_HEX
+from tests.unit.principals import acting_as, principal
 
 ORG, COLLECTION = "acme", "eng"
 MIRROR = "acl-0123456789abcdef01234567"
@@ -44,6 +45,8 @@ SDK_TRUE = resolve(CensusClass.BULK, True, RequestFacts(op="memory.list", transp
 DEFAULT = resolve(CensusClass.BULK, None, RequestFacts(op="memory.list", transport="http"))
 # A read plan whose reads all answered.
 READ = {"failed": False, "unread": False}
+# The person a mirror cursor is issued to.
+MEMBER = principal(org=ORG, subject="x", service_account=False)
 
 
 @pytest.fixture(autouse=True)
@@ -257,6 +260,51 @@ async def test_an_ids_holders_are_read_once_a_request(monkeypatch: pytest.Monkey
         assert await id_namespace.namespace_for_id(ORG, memory_id, strong=False) is None
         assert await decision_mirror.collection_of_id(ORG, memory_id) == (COLLECTION, MIRROR)
     assert reads == [memory_id]
+
+
+async def test_a_collection_whose_directory_went_unread_marks_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`collection_of_id` runs as private work, and the check of the collection drops a
+    namespace when the soft-deleted ones could not be read (`id_namespace._live_holders`),
+    marking the answer. Fails when that private work drops the mark: the id answers as
+    one no namespace holds, so the answer is the server's."""
+    import server.auth.authz as authz
+    import server.memory.store as memory_repo
+    from server.core import request_work
+    from server.core.errors import BackendUnavailableError
+    from server.knowledge.app import mirrors
+    from server.memory.app import id_namespace
+
+    memory_id = "00000000-0000-0000-0000-00000000000a"
+    directory: list[bool] = []
+
+    async def namespaces_of_id(org: str, mid: str, **_: Any) -> list[str]:
+        return [MIRROR]
+
+    async def home_of(org: str, mirror: str) -> str:
+        return COLLECTION
+
+    async def row_reach(org: str, namespace: str, role: Any) -> bool:
+        return namespace == COLLECTION
+
+    async def soft_deleted(org: str) -> frozenset[str]:
+        if directory:  # read by the request's lookup, then unreadable
+            raise BackendUnavailableError("unreadable", operation="kind_map")
+        directory.append(True)
+        return frozenset()
+
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", namespaces_of_id)
+    monkeypatch.setattr(mirrors, "home_of", home_of)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(id_namespace, "soft_deleted", soft_deleted)
+    _mirror_of(monkeypatch)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        assert await id_namespace.namespace_for_id(ORG, memory_id, strong=False) is None
+        assert not bag.answered_unverified
+        assert await decision_mirror.collection_of_id(ORG, memory_id) is None
+    assert bag.answered_unverified
 
 
 async def test_a_mirrors_collection_is_read_once_a_request_as_private_work(
@@ -976,9 +1024,7 @@ async def test_a_page_reads_the_mirror_on_past_refused_decisions_it_took_whole(
     assert _mirror_position(cursor) == position
 
 
-def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters() -> None:
     """Fails when a list's mirror cursor shows its position, in its text or its length, or
     reads back for another caller (an operator of another org that shares a member's name
     included) or under other filters, where the position would tell how many decisions
@@ -989,35 +1035,29 @@ def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters(
     from server.core.errors import ValidationError
     from server.memory.app import query
 
-    monkeypatch.setattr(
-        query, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
-    )
     asked = _list(prefix="decision:", mirror_cursor="")
-    near, far = query._mirror_cursor(asked, 3), query._mirror_cursor(asked, 987_654)
-    assert len(near) == len(far)
-    assert "000000000003" not in base64.urlsafe_b64decode(near).decode()
-    paged = asked.model_copy(update={"mirror_cursor": near, "limit": 7, "offset": 40})
-    assert query._mirror_position(paged) == 3
-    for other in ({"prefix": "notes/"}, {"contains": "acme"}, {"namespace": "ops"}):
+    with acting_as(MEMBER):
+        near, far = query._mirror_cursor(asked, 3), query._mirror_cursor(asked, 987_654)
+        assert len(near) == len(far)
+        assert "000000000003" not in base64.urlsafe_b64decode(near).decode()
+        paged = asked.model_copy(update={"mirror_cursor": near, "limit": 7, "offset": 40})
+        assert query._mirror_position(paged) == 3
+        for other in ({"prefix": "notes/"}, {"contains": "acme"}, {"namespace": "ops"}):
+            with pytest.raises(ValidationError):
+                query._mirror_position(asked.model_copy(update={"mirror_cursor": near, **other}))
         with pytest.raises(ValidationError):
-            query._mirror_position(asked.model_copy(update={"mirror_cursor": near, **other}))
-    with pytest.raises(ValidationError):
-        query._mirror_position(asked.model_copy(update={"mirror_cursor": "not-a-cursor"}))
-    member = SimpleNamespace(subject="r", wields_platform_admin=False)
-    monkeypatch.setattr(query, "current_auth", lambda: member)
-    with pytest.raises(ValidationError):
-        query._mirror_position(paged)
+            query._mirror_position(asked.model_copy(update={"mirror_cursor": "not-a-cursor"}))
+    with acting_as(principal(org=ORG, subject="r", service_account=False)):
+        with pytest.raises(ValidationError):
+            query._mirror_position(paged)
+        shared = asked.model_copy(update={"mirror_cursor": query._mirror_cursor(asked, 3)})
     # In another org an operator is `platform:<subject>`, never the member sharing its name.
-    shared = asked.model_copy(update={"mirror_cursor": query._mirror_cursor(asked, 3)})
-    operator = SimpleNamespace(subject="r", org="ops", wields_platform_admin=True)
-    monkeypatch.setattr(query, "current_auth", lambda: operator)
-    with pytest.raises(ValidationError):
+    operator = principal("platform_admin", org="ops", subject="r", service_account=False)
+    with acting_as(operator), pytest.raises(ValidationError):
         query._mirror_position(shared)
 
 
-def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field() -> None:
     """Fails when a field a later build adds to the list's input with a default changes
     what a mirror cursor is bound to: a pager whose pages land on the two builds of a
     rolling upgrade would be refused `bad_cursor` and start over. A value other than the
@@ -1029,17 +1069,17 @@ def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field(
     class NextBuild(MemoryListInput):
         newer_filter: str = ""
 
-    monkeypatch.setattr(
-        query, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
-    )
     asked = _list(prefix="decision:", mirror_cursor="")
     sent = asked.model_dump(exclude_unset=True)
-    older = query._mirror_cursor(asked, 3)
-    assert query._mirror_position(NextBuild(**sent | {"mirror_cursor": older})) == 3
-    newer = query._mirror_cursor(NextBuild(**sent), 5)
-    assert query._mirror_position(asked.model_copy(update={"mirror_cursor": newer})) == 5
-    with pytest.raises(ValidationError):
-        query._mirror_position(NextBuild(**sent | {"mirror_cursor": older, "newer_filter": "acme"}))
+    with acting_as(MEMBER):
+        older = query._mirror_cursor(asked, 3)
+        assert query._mirror_position(NextBuild(**sent | {"mirror_cursor": older})) == 3
+        newer = query._mirror_cursor(NextBuild(**sent), 5)
+        assert query._mirror_position(asked.model_copy(update={"mirror_cursor": newer})) == 5
+        with pytest.raises(ValidationError):
+            query._mirror_position(
+                NextBuild(**sent | {"mirror_cursor": older, "newer_filter": "acme"})
+            )
 
 
 async def test_a_dashboard_list_without_a_mirror_cursor_names_the_field_in_applied(
