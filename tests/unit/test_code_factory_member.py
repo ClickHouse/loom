@@ -166,6 +166,8 @@ async def test_a_later_import_cannot_prove_the_owner_of_a_split_export(header: s
         "support_public_patch",
         "support_package_patch",
         "support_wrapper_patch",
+        "support_dispatch_hook",
+        "replaced_dispatch_hook",
     ],
 )
 async def test_a_sibling_package_needs_the_export_and_factory_at_one_revision(
@@ -222,6 +224,10 @@ async def test_a_sibling_package_needs_the_export_and_factory_at_one_revision(
         files["src/forms/__init__.py"] += b"from .model import Check\nCheck.__call__ = other\n"
     if case == "support_wrapper_patch":
         files[rows[0].path] += b"from . import model\nmodel.Check = other\n"
+    if case == "support_dispatch_hook":
+        files[rows[0].path] += b"from .model import Check, Setting\nCheck.__new__ = other\n"
+    if case == "replaced_dispatch_hook":
+        files[rows[0].path] += b"from .model import Check, Setting\nSetting.__new__ = other\n"
     head = "c" * 40
     index: Any = SimpleNamespace(
         get_state=AsyncMock(return_value=head),
@@ -366,19 +372,43 @@ async def test_nested_arguments_can_belong_to_a_direct_factory_call() -> None:
 
 
 @pytest.mark.parametrize("module", ["__init__", "api"])
-@pytest.mark.parametrize("target", ["Setting.check", "model.compose", "Check.__call__"])
+@pytest.mark.parametrize(
+    "target",
+    [
+        "Setting.check",
+        "model.compose",
+        "Check.__call__",
+        "Setting.__new__",
+        "model.Setting.__init__",
+        "Check.__new__",
+        "model.Check.__getattribute__",
+    ],
+)
 async def test_a_visible_assignment_in_an_importer_shortens_the_verified_chain(
     module: str, target: str
 ) -> None:
     rows, hidden = _rows()
-    patch = _row("", 63, f"{target} = other", module=module)
+    patch = _row("", 63, f"from .model import Check, Setting\n{target} = other", module=module)
     patch.symbol, patch.kind = "", "other"
     rows.append(patch)
     result = await _place(rows, hidden)
-    if target == "Setting.check":
+    if "Setting." in target:
         assert result is rows
     else:
         assert result == [rows[0], rows[5], *rows[1:5], *rows[6:]]
+
+
+async def test_an_import_alias_can_replace_dispatch() -> None:
+    rows, hidden = _rows()
+    patch = _row(
+        "",
+        63,
+        "from .model import Setting as Form\nsetattr(Form, '__new__', other)",
+        module="api",
+    )
+    patch.symbol, patch.kind = "", "other"
+    rows.append(patch)
+    assert await _place(rows, hidden) is rows
 
 
 @pytest.mark.parametrize("replacement", [False, True])

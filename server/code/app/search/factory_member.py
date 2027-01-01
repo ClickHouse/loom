@@ -27,6 +27,7 @@ from server.code.domain.units import CodeUnit
 VerifyFactory = Callable[
     [str, CodeUnit, CodeUnit | None, CodeUnit, tuple[CodeUnit, ...]], Awaitable[str | None]
 ]
+_DISPATCH = {"__init__", "__new__", "__getattribute__", "__setattr__", "__bases__", "__class__"}
 
 _DECORATOR = re.compile(r"(?<![\w.])@(\w+)\.(\w+)\b(?!\s*(?:\(|\.\w))")
 _CALL = re.compile(r"\s*(\w+)\.(\w+)\s*\(")
@@ -183,9 +184,7 @@ def _creates(fn: ast.FunctionDef, member: str) -> str:
         and isinstance(last.value.func, ast.Name)
         and sum(isinstance(x, ast.Return) for x in ast.walk(fn)) == 1
         and not binding_counts(ast.walk(fn))[last.value.func.id]
-        and not writes_attribute(
-            ast.walk(fn), {member, "__new__", "__init__", "__getattribute__", "__setattr__"}
-        )
+        and not writes_attribute(ast.walk(fn), _DISPATCH | {member})
     ):
         return last.value.func.id
     return ""
@@ -297,9 +296,20 @@ def _available(
     return True
 
 
+def _target_name(node: ast.AST) -> str:
+    match node:
+        case ast.Attribute(value=target) | ast.Call(args=[target, *_]):
+            if isinstance(target, ast.Name):
+                return target.id
+            if isinstance(target, ast.Attribute):
+                return target.attr
+    return ""
+
+
 def importer_overrides(texts: Iterable[str], *units: CodeUnit) -> bool:
     """A module importing a factory can replace a helper in the defining module."""
     names = {name for u in units for name in u.symbol.split("::")[1:]}
+    owner = units[-1].symbol.split("::")[-2]
     for text in texts:
         if not any(n in text for n in names):
             continue
@@ -307,7 +317,16 @@ def importer_overrides(texts: Iterable[str], *units: CodeUnit) -> bool:
             tree = ast.parse(text)
         except (SyntaxError, ValueError, RecursionError):
             return True
-        if writes_attribute(ast.walk(tree), names):
+        aliases = {owner} | {
+            alias.asname
+            for stmt in tree.body
+            if isinstance(stmt, ast.ImportFrom)
+            for alias in stmt.names
+            if alias.name == owner and alias.asname
+        }
+        # A hook on the composite can invalidate just the supporting hits.
+        targets = (n for n in ast.walk(tree) if _target_name(n) in aliases)
+        if writes_attribute(ast.walk(tree), names) or writes_attribute(targets, _DISPATCH):
             return True
     return False
 

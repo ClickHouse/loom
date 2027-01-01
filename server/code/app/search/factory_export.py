@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 
 from server.code.app.search import callable_factory, public_import
-from server.code.app.search.factory_member import importer_overrides
+from server.code.app.search.factory_member import _DISPATCH, _target_name, importer_overrides
 from server.code.app.search.python_bindings import (
     binding_counts,
     namespace_access,
@@ -17,8 +17,6 @@ from server.code.domain.extract import py_member_reads
 from server.code.domain.extract.lang_python import first_present_candidate
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
-
-_DISPATCH = {"__init__", "__new__", "__getattribute__", "__setattr__", "__bases__", "__class__"}
 
 
 def _returns_class(fn: ast.FunctionDef, member: str) -> bool:
@@ -86,13 +84,6 @@ def _declares(body: list[ast.stmt], unit: CodeUnit) -> bool:
     )
 
 
-def _targets_class(node: ast.AST, owner: str) -> bool:
-    match node:
-        case ast.Attribute(value=ast.Name(id=name)) | ast.Call(args=[ast.Name(id=name), *_]):
-            return name == owner
-    return False
-
-
 def _verified_method(
     text: str, factory: CodeUnit, method: CodeUnit, names: set[str], support: tuple[CodeUnit, ...]
 ) -> str | None:
@@ -114,7 +105,7 @@ def _verified_method(
         # Another class can install its own hooks. Check import-time writes
         # and explicit references to this receiver inside functions.
         or writes_attribute(public_import._import_scope(statements), _DISPATCH)
-        or writes_attribute((n for n in ast.walk(tree) if _targets_class(n, owner)), _DISPATCH)
+        or writes_attribute((n for n in ast.walk(tree) if _target_name(n) == owner), _DISPATCH)
     ):
         return None
     cls = classes[0]
@@ -204,7 +195,7 @@ async def binds_factory(
     def match(texts: dict[str, str]) -> str | None:
         packages = {path: texts[path] for path in plan.packages}
         target = public_import.imported_function(
-            plan.entry, plan.name, packages, {unit.path}, related=frozenset(names | _DISPATCH)
+            plan.entry, plan.name, packages, {unit.path}, related=frozenset(names)
         )
         if target != unit.path:
             return None
@@ -215,11 +206,13 @@ async def binds_factory(
             return None
         if factory.path != unit.path:
             spec = public_import._explicit_module(
-                unit.path, source, bare_name(factory.symbol), names | _DISPATCH
+                unit.path, source, bare_name(factory.symbol), names
             )
             if not spec or first_present_candidate(unit.path, spec, set(texts)) != factory.path:
                 return None
-        importers = (text for path, text in texts.items() if path != factory.path)
+        importers = [text for path, text in texts.items() if path != factory.path]
+        if importer_overrides(importers, method):
+            return None
         candidates = () if support and importer_overrides(importers, *support) else support
         return _verified_method(texts[factory.path], factory, method, names, candidates)
 
