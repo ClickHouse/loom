@@ -2773,8 +2773,8 @@ async def label_heads_left(
     one namespace only the heads of the rows a label reach reached and its plan admits
     there, as the step takes them (`steps_labels.reached_where`): what such a build's
     label reach left in a namespace it reached, and no more. Read as a decision,
-    sequentially consistent: a replica behind a document written since would count its
-    head, and the delete would take it."""
+    sequentially consistent, which matters only for a row stamped before the census that
+    landed late: a replica behind it would count its head, and the delete would take it."""
     client = ch or _default_client()
     where, params = _heads_scope(scope_type, scope, reach)
     with sequential_reads(), decision_reads():
@@ -2805,10 +2805,11 @@ async def delete_label_heads_left(
     end whatever a delete takes. Both reads take the legal hold filter the run is under
     (`beside_holds`), as the delete does: a run of a held scope's pages lists only the
     rows it may delete, and under one page's filter the rows that stay are that page's
-    alone. Every statement is a decision, its reads sequentially consistent. A row stamped
-    before the census that lands after the read, as a publication the Postgres authority
-    makes late, loses its head until its next write, which keeps its held values out. The
-    rows deleted."""
+    alone. Every statement is a decision, its reads sequentially consistent. The one
+    delete takes the head of a row stamped before the census that lands between its read
+    of the rows that stay and the delete, as a publication the Postgres authority makes
+    late: that row has no head until its next write, which keeps its held values out. A
+    page's delete takes only the keys its read found left. The rows deleted."""
     client = ch or _default_client()
     where, params = _heads_scope(scope_type, scope, reach)
     params = {**params, "cut": before}

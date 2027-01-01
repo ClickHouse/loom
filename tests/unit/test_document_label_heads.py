@@ -20,7 +20,7 @@ import ast
 import asyncio
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -211,6 +211,32 @@ async def _census_time(ch: clickhouse_local.KeptCH) -> datetime:
     return cast(datetime, row["t"])
 
 
+async def _write_at(
+    ch: clickhouse_local.KeptCH, rows: tuple[tuple[str, int, str], ...], at: datetime
+) -> None:
+    """`_write`, each row stamped (`ingested_at`) `at`."""
+    for uri, version, user in rows:
+        await ch.execute(
+            "INSERT INTO loom.documents (org, namespace, source_uri, version, user_id,"
+            f" ingested_at) VALUES ('acme', 'team', '{uri}', {version}, '{user}',"
+            " {at:DateTime})",
+            {"at": at},
+        )
+
+
+async def _left_by_census(ch: clickhouse_local.KeptCH) -> datetime:
+    """A namespace erasure whose documents step ran before its census, five seconds ago
+    by the store's clock: the heads of `doc://a`, `doc://b` and `doc://c` are left, and
+    `doc://d`, written before the census, holds its row. The census."""
+    census = await _census_time(ch) - timedelta(seconds=5)
+    stamp = census - timedelta(seconds=5)
+    await _write_at(ch, _WRITERS, stamp)
+    await _merged(ch)
+    await steps_memory.delete_documents_by_namespace("acme", ["team"], ch=ch)
+    await _write_at(ch, (("doc://d", 11, "u1"),), stamp)
+    return census
+
+
 async def _census(ch: clickhouse_local.KeptCH, scope_type: str, params: dict[str, Any]) -> int:
     """The heads' rows the erasure census counts in the scope, by its own predicates."""
     (sub,) = [s for s in census._CENSUS if s.table == HEADS]
@@ -391,39 +417,6 @@ def test_re_verify_deletes_the_heads_a_saga_completed_without_their_step_left(
     assert f"deleted {found}; left 0" in out
 
 
-@_LOCAL
-def test_the_delete_of_the_heads_left_keeps_a_head_stamped_after_the_census(
-    tmp_path: Path,
-) -> None:
-    """Fails when the delete of the label heads a namespace erasure left, which binds the
-    keys of the heads stamped by the census that stay, takes the head of a document
-    written after the census: `doc://e`, stamped the second after it and written before
-    the delete's read, keeps its head beside `doc://d`'s, written before the census, and
-    the erased documents' heads go."""
-
-    async def scenario() -> tuple[int, list[dict[str, Any]]]:
-        ch = _client(tmp_path)
-        await _write(ch, _WRITERS)
-        await _merged(ch)
-        await steps_memory.delete_documents_by_namespace("acme", ["team"], ch=ch)
-        await _write(ch, (("doc://d", 11, "u1"),))
-        cut = await _census_time(ch)
-        await ch.execute(
-            "INSERT INTO loom.documents (org, namespace, source_uri, version, user_id,"
-            " ingested_at) VALUES ('acme', 'team', 'doc://e', 3, 'u3',"
-            " {cut:DateTime} + INTERVAL 1 SECOND)",
-            {"cut": cut},
-        )
-        deleted = await steps_memory.delete_label_heads_left(
-            "acme", "namespace", ["team"], before=cut, ch=ch
-        )
-        return deleted, await ch.query_all(_STORED)
-
-    deleted, heads = asyncio.run(scenario())
-    assert heads == _stored(("doc://d", 11, "u1"), ("doc://e", 3, "u3"))
-    assert deleted == 3
-
-
 class _PageReads:
     """`ch`, counting the page reads of the paged delete of the label heads left."""
 
@@ -436,6 +429,87 @@ class _PageReads:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.ch, name)
+
+
+@_LOCAL
+@pytest.mark.parametrize("paged", [False, True], ids=["kept bound", "paged"])
+def test_the_heads_left_leave_out_a_head_stamped_after_the_census_whose_row_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, paged: bool
+) -> None:
+    """Fails when the count of the label heads a namespace erasure left, a page read of
+    them or a delete of them takes a head stamped after the census: `doc://e` and
+    `doc://c`, each written the second after the census and its row deleted since, hold
+    no row of their document, and `doc://c`'s, at the version the erasure took, shares
+    the key of the head the erasure left there. The count finds the three heads the
+    erasure left; the delete, binding the rows that stay or a page at a time, takes those
+    three and keeps the two, and its page reads, one key a page, list only the three."""
+    if paged:
+        monkeypatch.setattr(steps_memory, "LABEL_HEADS_KEPT_MAX", 0)
+        monkeypatch.setattr(steps_memory, "LABEL_HEADS_LEFT_PAGE", 1)
+
+    async def scenario() -> tuple[int, int, int, list[dict[str, Any]]]:
+        ch = _client(tmp_path)
+        cut = await _left_by_census(ch)
+        # no merge joins `doc://c`'s two heads at version 7
+        await ch.execute(
+            f"ALTER TABLE {HEADS} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
+        )
+        late = (("doc://c", 7, "u3"), ("doc://e", 3, "u3"))
+        await _write_at(ch, late, cut + timedelta(seconds=1))
+        await ch.execute("DELETE FROM loom.documents WHERE source_uri IN ('doc://c', 'doc://e')")
+        counted = await steps_memory.label_heads_left(
+            "acme", "namespace", ["team"], before=cut, ch=ch
+        )
+        reads = _PageReads(ch)
+        deleted = await steps_memory.delete_label_heads_left(
+            "acme", "namespace", ["team"], before=cut, ch=cast(Any, reads)
+        )
+        return counted, deleted, reads.pages, await ch.query_all(_STORED)
+
+    counted, deleted, pages, heads = asyncio.run(scenario())
+    assert (counted, deleted, pages) == (3, 3, 4 if paged else 0)
+    assert heads == _stored(("doc://c", 7, "u3"), ("doc://d", 11, "u1"), ("doc://e", 3, "u3"))
+
+
+class _LandsAfterTheRead:
+    """`ch`, where `doc://f`, stamped `at`, lands just after the first read."""
+
+    def __init__(self, ch: clickhouse_local.KeptCH, at: datetime) -> None:
+        self.ch, self.at, self.landed = ch, at, False
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        rows = await self.ch.query_all(sql, params, **kw)
+        if not self.landed:
+            self.landed = True
+            await _write_at(self.ch, (("doc://f", 5, "u3"),), self.at)
+        return rows
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.ch, name)
+
+
+@_LOCAL
+def test_the_delete_of_the_heads_left_keeps_a_head_stamped_after_the_census_that_lands_late(
+    tmp_path: Path,
+) -> None:
+    """Fails when the delete of the label heads a namespace erasure left, which binds the
+    keys of the heads that stay, takes the head of a document stamped after the census
+    that lands after that read: `doc://f`, stamped the second after a census five seconds
+    past, so before the read, lands after it with its row. A bound at the time of the
+    read would take its head; the census keeps it, and the erased documents' heads go."""
+
+    async def scenario() -> tuple[int, list[dict[str, Any]]]:
+        ch = _client(tmp_path)
+        cut = await _left_by_census(ch)
+        late = _LandsAfterTheRead(ch, cut + timedelta(seconds=1))
+        deleted = await steps_memory.delete_label_heads_left(
+            "acme", "namespace", ["team"], before=cut, ch=cast(Any, late)
+        )
+        return deleted, await ch.query_all(_STORED)
+
+    deleted, heads = asyncio.run(scenario())
+    assert heads == _stored(("doc://d", 11, "u1"), ("doc://f", 5, "u3"))
+    assert deleted == 3
 
 
 @_LOCAL
@@ -650,7 +724,8 @@ def test_re_verify_deletes_the_heads_a_label_reach_left_in_the_namespaces_it_rea
         await ch.execute(
             "DELETE FROM loom.documents WHERE source_uri IN ('doc://a', 'doc://g', 'doc://x')"
         )
-        cut, legal = await _census_time(ch), ["legal"]
+        cut = await _census_time(ch)
+        legal = ["legal"]
         with erasure_mutations.recorded_scope(at):
             none = await hygiene._label_heads_left(ch, plain, "namespace", legal, cut, resume=True)
             counted = await hygiene._label_heads_left(
@@ -702,7 +777,8 @@ def test_re_verify_takes_no_head_of_a_label_set_the_reachs_plan_does_not_admit(
         await ch.execute(
             "DELETE FROM loom.documents WHERE source_uri IN ('doc://a', 'doc://g', 'doc://x')"
         )
-        cut, legal = await _census_time(ch), ["legal"]
+        cut = await _census_time(ch)
+        legal = ["legal"]
         with erasure_mutations.recorded_scope(datetime(2026, 12, 3, 9, 30, 5)):
             counted = await hygiene._label_heads_left(
                 ch, row, "namespace", legal, cut, resume=False

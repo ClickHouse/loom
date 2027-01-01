@@ -2110,11 +2110,12 @@ one of these. A held value whose document has no row there is left out of both, 
 fails closed: under the Postgres authority a document not yet published to
 `loom.documents`; the user's erasure above; a document the copy left out because its
 address's hash matched another address held at a later version, until its next write;
-and a document whose row was stamped (`ingested_at`) before an erasure's census but lands
-only while `loom erasure-re-verify --resume` deletes the head rows that erasure left, as
-a publication the Postgres authority makes late: the delete, binding the rows it read as
-staying, takes only heads stamped by the census, so it can take that one with them,
-while a document written after the census keeps its head.
+and a document whose row was stamped (`ingested_at`) before an erasure's census but lands,
+as a publication the Postgres authority makes late, between the read of the rows that stay
+and the single delete `loom erasure-re-verify --resume` sends of the head rows that
+erasure left: that delete takes only heads stamped by the census, so it can take that one
+with them, while a document written after the census keeps its head. The paged delete
+takes only the keys each page's read found left.
 
 Each of these reads takes that scope, and holds the store figures back by it and the org
 (`documents.judged_scope`), before its first read of the held rows: a release or a purge

@@ -35361,10 +35361,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       census of its scope, and of the rows the label reach reached whose label set its
       plan admitted, found from the label state at the erasure's incarnation as a rerun of
       the step finds them; and those at the released addresses (a user's alone for a
-      user's erasure); beside the documents a
-      legal hold keeps. Without `--resume` it counts them. An address with no row there
-      keeps none of its held values for a reader whose labels hide rows of the namespace,
-      which fails closed. Once no N-1 process runs, take the setting out of the
+      user's erasure); beside the documents a legal hold keeps. Without `--resume` it
+      counts them. One gap is known. Where a saga's census ran during the rollout, a
+      write after it carries the erased name's label, and a rerun of `label_reached.erase`
+      by N-1's `loom erasure-re-verify --completed-since --resume` in that window takes
+      that document whole, N's check neither counts nor deletes its head, stamped after
+      the census, which stays until the address's next write. An address with no row
+      there keeps none of its held values for a reader whose labels hide rows of the
+      namespace, which fails closed. Once no N-1 process runs, take the setting out of the
       environment and the settings file, and clear a stored override with
       `loom settings reset knowledge_source_held_max_rows_to_read`, which either build's
       CLI runs. A rollback leaves the table and its view in place; the view keeps writing

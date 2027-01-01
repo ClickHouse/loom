@@ -240,6 +240,8 @@ async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
 
     org = unique_org("erasure-repl")
     _seed(raw, db, org)
+    # the census of a saga run after the seed, whose head rows took `ingested_at` from now()
+    census = (await ch.query_one("SELECT now() AS t"))["t"]
 
     # the user's chunk and the summary's
     assert await steps_memory.delete_memory_chunks_by_user(org, USER, ch=ch) == 2
@@ -256,8 +258,10 @@ async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
     # the user's head row, which their deleted document row left: as the re-verify of a saga
     # without the head step counts and deletes it, the keys of the rows that stay bound,
     # then the step itself
-    assert await steps_memory.label_heads_left(org, "user_id", USER, ch=ch) == 1
-    assert await steps_memory.delete_label_heads_left(org, "user_id", USER, ch=ch) == 1
+    assert await steps_memory.label_heads_left(org, "user_id", USER, before=census, ch=ch) == 1
+    assert (
+        await steps_memory.delete_label_heads_left(org, "user_id", USER, before=census, ch=ch) == 1
+    )
     assert await steps_memory.delete_label_heads_by_user(org, USER, ch=ch) == 0
     counts = await bulk_tombstone_scope(org=org, namespace=NS, user_id=USER, ch=ch)
     assert counts == {

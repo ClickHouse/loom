@@ -752,16 +752,18 @@ async def _label_heads_left(
     """The label heads (`loom.document_label_heads`) an erasure left as a build that had no
     `LABEL_HEADS_STEP` left them: for a saga that completed without that step, the
     scope's head rows whose document holds no row at that version; and for a namespace
-    saga whose steps name `label_reach.STEP`, whichever build ran that step, the same
-    rows among those it reached in other namespaces of a label set its plan admits there,
-    which such a build took whole through the document steps without their heads
-    (`label_reach.admitted_reach`: from the label state at the incarnation of the
-    erasure's recorded time, which outlives the rows the erasure deleted, as a rerun of
-    the step finds them, so the check is never wider than the step). Only heads stamped
-    at or before `cut`, the saga's census, which those that erasure left were: a document
-    written since the census keeps its head, as one a legal hold keeps, which holds its
-    row, does. Counted, and with `resume` deleted, beside the documents a legal hold
-    covers, under the heads' step's own name. How many are left."""
+    saga whose steps name `label_reach.STEP`, the same rows among those it reached in
+    other namespaces of a label set its plan admits there, which such a build took whole
+    through the document steps without their heads (`label_reach.admitted_reach`: from
+    the label state at the incarnation of the erasure's recorded time, which outlives the
+    rows the erasure deleted, as a rerun of the step finds them, so the check is never
+    wider than the step). Only heads stamped at or before `cut`, the saga's census. A
+    document written after the census keeps its head; so does one a legal hold keeps,
+    which holds its row. A rerun of the step after the census by such a build's own
+    `--resume` of this command takes whole a document written since with the erased
+    name's label and leaves its head, which this check neither counts nor deletes.
+    Counted, and with `resume` deleted, beside the documents a legal hold covers, under
+    the heads' step's own name. How many are left."""
     from server.core.ch import decision_reads
     from server.erasure.app import label_reach
     from server.erasure.app.saga_steps import LABEL_HEADS_STEP
@@ -1977,8 +1979,8 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "stamped before the census whose document holds no row at that version, for a saga "
         "whose steps name label_reached.erase the same rows among those it reached in "
         "other namespaces and its plan admits, and the rows at the addresses of every held "
-        "document whose release finished since then whose document holds no row at that "
-        "version, read from the hold waits. "
+        "document whose release finished since then, of those with no row of their "
+        "document at that version, read from the hold waits. "
         "A build without those steps left them; --resume deletes them, rewrites to "
         "<erased> a user named on a memory or in a document, and re-centres each "
         "clustered copy from the rows left, one namespace at a time under its clusters "
