@@ -152,6 +152,8 @@ class _Pool:
     def trait(self, owner: str, trait: str, name: str) -> CodeUnit | None:
         # The method symbol alone cannot distinguish two traits defining fmt.
         block = self.one(f"{owner}::impl {trait}")
+        module = "fmt" if trait == "Display" else "cmp"
+        standard = rf"(?:(?:(?:std|core)::)?{module}::)?{trait}"
         if (
             not block
             or block.kind != "class_skeleton"
@@ -159,7 +161,7 @@ class _Pool:
             or block.granularity != "unit"
             or block.start_line < 1
             or len(block.body) > MAX_BODY_CHARS
-            or not re.match(rf"\s*impl (?:\w+::)*{trait} for {owner}\s*\{{", block.body)
+            or not re.match(rf"\s*impl {standard} for {owner}\s*\{{", block.body)
         ):
             return None
         methods = [
@@ -290,9 +292,18 @@ def _unique_calls(prose: str, calls: list[tuple[str, str]], hits: list[CodeUnit]
     qualified = re.findall(r"\b(?:\w+::)*[A-Z]\w*::[a-z_]\w*\b", prose)
     if len(set(qualified)) != len(calls):
         return False
-    for typ, name in calls:
+    for path in set(qualified):
+        *modules, typ, name = path.split("::")
         suffix = f"::{typ}::{name}"
-        if sum(u.path.endswith(".rs") and unnumbered(u.symbol).endswith(suffix) for u in hits) != 1:
+        entries = [
+            u for u in hits if u.path.endswith(".rs") and unnumbered(u.symbol).endswith(suffix)
+        ]
+        if len(entries) != 1:
+            return False
+        # A repository-root crate has no package name in its module
+        # scope. A workspace member does, even if its rival entry is absent.
+        package = module_scope_rust(entries[0].path).partition("::")[0]
+        if modules and package != "crate" and modules[0] not in {package, "crate"}:
             return False
     return True
 

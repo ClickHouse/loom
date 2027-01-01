@@ -169,6 +169,9 @@ async def test_a_second_crate_can_supply_the_requested_entry(query: str) -> None
     assert await _order(_state(), rows, query) == rows
     if "current::" in query:
         assert await _order(_state(), current, query) == current
+    if "legacy::" in query:
+        missing = [current[0], legacy[5], *current[1:]]
+        assert await _order(_state(), missing, query) == missing
 
 
 @pytest.mark.parametrize("index", [0, 5])
@@ -311,6 +314,22 @@ async def test_a_direct_call_formats_the_wrapper_itself(wrapper: str) -> None:
     rows[2].body = f"fn issue() -> {wrapper} {{ todo!() }}\n"
     query = "Why does Ticket::issue().to_string() fail to compile?"
     assert await _order(_state(), rows, query) == [u for u in rows if u is not rows[10]]
+
+
+@pytest.mark.parametrize(
+    ("prefix", "standard"),
+    [("std::fmt::", True), ("core::fmt::", True), ("custom::", False), ("local::fmt::", False)],
+)
+async def test_qualified_implementation_identifies_the_formatting_trait(
+    prefix: str, standard: bool
+) -> None:
+    rows = _displays()
+    rows[9].body = rows[9].body.replace("impl Display", f"impl {prefix}Display")
+    order = await _order(_state(), rows, "What does Ticket::issue().to_string() return?")
+    if standard:
+        assert order[1].unit_id == rows[10].unit_id
+    else:
+        assert order == [u for u in rows if u is not rows[10]]
 
 
 async def test_display_can_win_a_shared_slot_without_moving_named_hits() -> None:
