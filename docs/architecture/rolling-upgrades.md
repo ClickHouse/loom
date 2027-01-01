@@ -38873,7 +38873,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_turn_counts_labels.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1434. **A read at a past time on ClickHouse takes the head of a row key whose stored head
+1446. **A read at a past time on ClickHouse takes the head of a row key whose stored head
       is another person's kept version from its history** (no migration, no setting, no
       wire field; no stored row changes shape; `past_time.bounds_and_heads`,
       `past_time._changes`, `past_time.heads_behind`, `past_time._heads_taken`,
