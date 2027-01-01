@@ -111,17 +111,17 @@ def _support_sql(named: Sequence[MemoryTerm], copied: Sequence[MemoryTerm], in_s
 
 
 def _key_support_sql(term: MemoryTerm, in_scope: str) -> str:
-    """The count of the live links of the live memories at one key (`key_term`) the request
-    is served (`_count_sql`): of each identity of the key under each name the request's
-    label condition reads, the memory of its newest version while the condition admits
-    that version, inside a narrowed read's predicates (`in_scope`), and it is no tombstone,
-    which a delete and a revision under a label leave (`memories_sql`'s `live`). A shadow
-    memory's links are read under the shadow and the target (`_served_sql`), where the
-    earlier versions of a memory revised under a label keep theirs. The statement is
-    filled by `fill_terms`. Every identity of the key is served, so the links' memories
-    are tested against a set (`_SET`). It counts turns, each once, as `memory.evidence`
-    lists a turn once: a shadow memory, or two memories of the key, can link one turn
-    under the shadow and under the target."""
+    """The count of the distinct turns the live links of the live memories at one key
+    (`key_term`) the request is served name (`_count_sql`): of each identity of the key
+    under each name the request's label condition reads, the memory of its newest version
+    while the condition admits that version, inside a narrowed read's predicates
+    (`in_scope`), and it is no tombstone, which a delete and a revision under a label leave
+    (`memories_sql`'s `live`). A shadow memory's links are read under the shadow and the
+    target (`_served_sql`), where the earlier versions of a memory revised under a label
+    keep theirs. The statement is filled by `fill_terms`. Every identity of the key is
+    served, so the links' memories are tested against a set (`_SET`). It counts each turn
+    once, however many of those names and memories link it; `memory.evidence` lists a
+    memory's turn once across both names."""
     return _count_sql(
         [_served_sql([term], in_scope, live=True)], _SET, counted="uniqExact(evidence_id)"
     )

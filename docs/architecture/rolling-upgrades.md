@@ -35062,11 +35062,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1331. **`memory.backlinks` counts a turn linked under the namespace and its derived shadow
       once** (no migration, no setting, no wire field; no stored row changes shape;
       `evidence_support._key_support_sql`). N's `evidence_count` counts the distinct turns
-      the live links of the key's served memories name, as rule 1190 reads them. N-1
-      counts each link once per name it is stored under, so a turn a memory revised under a
-      label links under both names, or two memories of the key link under one name each,
-      counts twice on N-1 and once on N. The count follows the build that served the
-      request. The count writes nothing, so a rollback needs no step.
+      the live links of the key's served memories name, read as the rule "`memory.backlinks`
+      counts the links of the live memories at the key the caller is served" reads them, so
+      a turn a memory revised under a label links under both names, or two memories of the
+      key link under one name each, counts once. Only an unreleased build, one that reads
+      the shadow's links and counts each link once per name it is stored under, counts such
+      a turn twice. A build of the latest release counts each turn of the namespace once
+      and none in the shadow, as that rule states of its N-1, so beside it N answers as
+      that rule says. The count writes nothing, so a rollback needs no step.
       `tests/unit/test_backlinks_evidence_count.py` checks N's side; the mixed-version gate
       does not check this rule.
 
