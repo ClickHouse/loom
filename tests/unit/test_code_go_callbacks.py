@@ -312,6 +312,24 @@ def test_other_visible_writes_compete_even_across_comments(statement: str) -> No
     assert select_callback([*_POOL, extra], 0, 5) == (6, 3)
 
 
+@pytest.mark.parametrize(
+    ("literal", "competes"),
+    [
+        ('[]*View{{nil, backup("fallback")}}', True),
+        ('map[string]View{"foo": {nil, backup("fallback")}}', True),
+        ('map[int]*View{3: first, 6: /* new */ {nil, backup("fallback")}}', True),
+        ('[]View{first, {nil, backup("fallback")}}', True),
+        ("[]*View{first, second}", False),
+        ('map[string]View{"foo": first}', False),
+    ],
+)
+def test_a_collection_can_omit_the_type_of_a_new_element(literal: str, competes: bool) -> None:
+    source = f"package display\n\nvar registeredDefaults = {literal}\n".encode()
+    chunks = chunk_file(parse_go("defaults.go", source))
+    extra = next(unit_from_chunk(asdict(c)) for c in chunks if "registeredDefaults" in c.content)
+    assert select_callback([*_POOL, extra], 0, 5) == ((6, 3) if competes else (6, 4))
+
+
 def test_setting_a_field_on_a_copy_does_not_supply_the_callers_callback() -> None:
     units = _POOL.copy()
     units[2] = _SET.model_copy(update={"body": _SET.body.replace("(v *View)", "(v View)")})

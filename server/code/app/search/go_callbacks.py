@@ -261,9 +261,12 @@ def _setter(units: Sequence[CodeUnit], owner: str, field: str) -> str:
     keyed = re.compile(rf"\b{re.escape(field)}\s*:")
     # A result type before the opening brace of a function is not a literal.
     positional = re.compile(
-        rf"(?:^|[&=,:(\[\]{{]|\breturn|\bcase)[ \t\r]*{re.escape(owner)}\s*{{(?!\s*(?:}}|\w+\s*:))",
+        rf"(?:^|[&=,:(\{{]|\breturn|\bcase)[ \t\r]*{re.escape(owner)}\s*{{(?!\s*(?:}}|\w+\s*:))",
         re.M,
     )
+    # Slices, arrays and maps let an element omit its type and even its '&'.
+    collection = re.compile(rf"\]\s*(?:\*\s*)?{re.escape(owner)}\b")
+    element = re.compile(r"[{,:]\s*\{(?!\s*(?:}|\w+\s*:))")
     writes = re.compile(rf"\.\s*{re.escape(field)}\b(?:\s*\.\s*\w+)?\s*(?:,|=(?!=))")
     setter = ""
     for unit in units:
@@ -273,7 +276,11 @@ def _setter(units: Sequence[CodeUnit], owner: str, field: str) -> str:
             continue
         # Comments separate tokens. A quoted value still occupies a field.
         text = _INERT.sub(lambda m: " " if m[0].startswith("/") else "0", unit.body)
-        if keyed.search(text) or positional.search(text):
+        if (
+            keyed.search(text)
+            or positional.search(text)
+            or (collection.search(text) and element.search(text))
+        ):
             return ""
         if writes.search(text):
             if setter or not unit.symbol:
