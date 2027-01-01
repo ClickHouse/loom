@@ -127,7 +127,8 @@ def test_the_named_type_keeps_its_place_before_the_inherited_helper(extra: str) 
         assert result is rows
         assert not st.body_group
     else:
-        assert result[:3] == [rows[0], rows[1], rows[-1]]
+        # The named type and the base class's method keep their original slots.
+        assert result == [*rows[:3], rows[-1], *rows[3:-1]]
         assert st.body_group == (rows[0].unit_id, rows[-1].unit_id)
 
 
