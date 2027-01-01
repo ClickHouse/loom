@@ -618,7 +618,14 @@ The search reads the version history of the addressed namespace and nothing else
    version. A key left out for a hidden version is still searched when the caller's newest
    version of it today under a name is one that name's history lacks or one the retention
    window removes: the guards count it in `pending` or `retention_window`, as a read of
-   that key answers and as a namespace without the hidden version counts it.
+   that key answers and as a namespace without the hidden version counts it. So is a key a
+   delete ended since when the retention window removes that delete, its newest version
+   today, or, for a caller whose labels read label columns, when the caller's newest
+   version of it today under a name is one the window removes or that name's history
+   lacks. For a caller who reads the shadow, a key held under both names is searched by
+   the version of a name whose newest version today the head check serves before one of a
+   name whose newest version the retention window removes or the history lacks, as a read
+   of the key serves that version.
 2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
    whose text is unchanged since, by distance to the query: a vector is kept only for a
    key's current text, so a key edited since has none for its old text. The words leg

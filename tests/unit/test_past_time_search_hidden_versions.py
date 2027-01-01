@@ -38,7 +38,7 @@ import pytest
 from server.core import ch as ch_module
 from server.core import label_scope, pg, request_work
 from server.core.label_scope import LabelScope
-from server.core.past_time import record_bound_ns
+from server.core.past_time import record_bound_ns, resolve_instants
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time as reads
 from server.memory.app.search import past_time as search
@@ -1008,3 +1008,112 @@ async def test_a_head_due_before_the_guards_read_is_not_served(
     )
     assert _hits(answer) == _WITHOUT_M
     assert _gap(answer, "retention_window") == 1
+
+
+async def _read_by_key(
+    clickhouse: Any,
+    history: tuple[_Version, ...],
+    heads: tuple[_Version, ...],
+    reader: LabelScope,
+    *,
+    world_time: bool,
+) -> tuple[str, list[str], str | None]:
+    """What a read of the key `m` under `reader`'s scope at the time asked answers where
+    it holds the versions `history` and the heads today `heads`: its verdict, its gaps and
+    the text it serves."""
+    clickhouse(_setup(history, heads), reader)
+    world = _ASKED if world_time else None
+    instants = resolve_instants(known_as_of=_ASKED, as_of=world, now=_NOW)
+    assert instants is not None
+    with request_work.http_owner({}):
+        read = await reads.read_keys(ORG, NS, ("a", "-", "-"), ["m"], instants)
+    answer = read.answers["m"]
+    return answer.verdict, sorted(answer.gaps), None if answer.row is None else answer.row.value
+
+
+# The reader's own version of `m` in the shadow, and the namespace's version above it, both
+# at or before the time asked: each is its name's head today, and the namespace's passes
+# its own expiry after the time asked, before the search runs.
+_MINE = _Version(SHADOW, "m", MINE, "harbor crane mike, mine", 0.2)
+_EXPIRED = _readable(at=_BETWEEN, expires_at=_LATER)
+# A time before either, for a hidden version below both.
+_EARLIER = _WRITTEN - timedelta(hours=12)
+
+
+@pytest.mark.parametrize("window", [True, False], ids=["window", "no-window"])
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("way", HIDDEN)
+async def test_a_hit_shows_the_name_a_read_by_key_serves_beside_a_head_the_window_removes(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, world_time: bool, window: bool
+) -> None:
+    """A key held under the namespace and under the shadow at the time asked, whose
+    namespace head today has passed its own expiry, is a hit for a reader of the shadow
+    with the version a read of it by key serves: under a retention window the head check
+    removes the namespace's head, so the read serves the shadow's version though the
+    namespace's is newer, and with no window it serves the namespace's. The answer and
+    the statements the request counts, with their parameters, are those of the namespace
+    without a hidden version below both. Fails when the set ranks the key by the newest
+    version of either name whatever the head check answers for that name's head today:
+    the legs then rank the namespace's text, which the guards do not serve, and the key
+    is no hit and counts in no gap."""
+    if window:
+        monkeypatch.setattr(reads.settings, "retention_memory_days", _WINDOW_DAYS)
+    history = (_MINE, _EXPIRED)
+    hidden = _hidden_in(way, at=_EARLIER, first_write=_EARLIER)
+    served = _MINE if window else _EXPIRED
+    key = await _read_by_key(clickhouse, history, history, READER, world_time=world_time)
+    assert key == ("value", [], served.text)
+    answer, counted = await _search(
+        clickhouse, (hidden, *history), world_time=world_time, reader=READER, heads=history
+    )
+    answer_without, counted_without = await _search(
+        clickhouse, history, world_time=world_time, reader=READER, heads=history
+    )
+    assert _hits(answer_without) == [_SERVED[0], ("m", f"{served.text} (#m)"), _SERVED[2]]
+    assert answer == answer_without
+    assert counted == counted_without
+
+
+# The readers of a key under one name: one with nothing to leave out, whose set tests no
+# label, and those of `_LAYOUTS`.
+_ONE_NAME_READERS = ("nothing-to-leave-out", *_LAYOUTS)
+
+
+@pytest.mark.parametrize("window", [True, False], ids=["window", "no-window"])
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("layout", _ONE_NAME_READERS)
+async def test_a_key_deleted_since_whose_delete_the_window_removes_counts_as_a_read_by_key(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, layout: str, world_time: bool, window: bool
+) -> None:
+    """A key a delete ended after the time asked, whose delete is its head today and has
+    passed its own expiry, is no hit and, under a retention window, counts once in
+    `retention_window`, as a read of it by key answers `not_retained`: the head check
+    answers for the key before the rule reads the delete. With no window it counts in no
+    gap, as the read serves its version with `since: deleted`, which a search does not
+    return. So for a reader with nothing to leave out, and for a reader who reads no
+    shadow and one who reads it, beside a hidden version that decides the time asked or
+    without it: the answer and the statements the request counts, with their parameters,
+    are the same. Fails when the set leaves out every key a delete ended since, whatever
+    the head check answers for its head today."""
+    if window:
+        monkeypatch.setattr(reads.settings, "retention_memory_days", _WINDOW_DAYS)
+    plain = layout == "nothing-to-leave-out"
+    readable = _readable() if plain else _readable_in(layout)
+    delete = replace(readable, at=_LATER, deleted=True, expires_at=_LATER + timedelta(days=1))
+    reader = LabelScope(targets=(NS,)) if plain else _reader(layout)
+    history = (readable, delete)
+    key = await _read_by_key(clickhouse, history, (delete,), reader, world_time=world_time)
+    assert key[0] == ("not_retained" if window else "value")
+    answer, counted = await _search(
+        clickhouse, history, world_time=world_time, reader=reader, heads=(delete,)
+    )
+    assert _hits(answer) == _WITHOUT_M
+    assert _gap(answer, "retention_window") == (1 if window else None)
+    if plain:
+        return
+    hidden = _hidden_as(layout, at=_BETWEEN)
+    answer_with, counted_with = await _search(
+        clickhouse, (*history, hidden), world_time=world_time, reader=reader, heads=(delete,)
+    )
+    assert answer_with == answer
+    assert counted_with == counted

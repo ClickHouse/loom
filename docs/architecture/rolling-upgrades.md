@@ -38759,6 +38759,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1442. **A search at a past time ranks a key by the name a read by key serves, and counts a
+      key deleted since as its head today answers** (no migration, no setting, no stored
+      form, no wire field). For a caller who reads the namespace's shadow, N's as-of set
+      (`past_time_search._by_name`) ranks a key by its version under a name whose
+      readable head today the head check serves before one under a name whose head the
+      retention window removes, that is a delete the history does not hold, or that the
+      history lacks, as a read by key serves it; N-1 ranks it by the newest version of
+      either name, so where the window removes the namespace's head the guards serve the
+      shadow's version, the matched text differs, and N-1 answers no hit where N serves
+      one. N also ranks a key a delete ended after the record time where the head check
+      answers for it before the rule reads that delete: for a caller whose labels read
+      label columns where a readable head today is one the history lacks or the window
+      removes, and for a caller with nothing to leave out where the window removes each
+      such delete as a head; the guards count it `retention_window` or `pending`, where
+      N-1 leaves the key out and counts no gap for it. The hits, the coverage gaps, the
+      hits' `rank_score`, `candidates_total` and the statements a request counts can then
+      differ between builds. A search has no cursor, so each request answers whole on the
+      build that serves it. N's statement for a shadow reader joins the heads today onto
+      each name's rows before it groups them by key, and for a caller with nothing to
+      leave out reads the window's days and binds `now_s`, `w_ns` and `w_fallback` outside
+      the Postgres authority, at the cost measured in the change. A rollback needs no
+      step. `tests/unit/test_past_time_search_hidden_versions.py` and
+      `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

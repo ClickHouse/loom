@@ -539,8 +539,20 @@ def test_the_as_of_set_of_a_labelled_scope_reads_the_readable_heads_today(
     assert params.get("w_fallback") == window_fallback
     assert ("w_ns" in params) == (window_fallback is not None)
     assert params.get("now_s") == (None if window_fallback is None else 0)
+    # A delete that ended the key leaves it out unless the head check answers for it.
+    assert "WHERE (newest_delete < head_version AND " in sql
+    assert (
+        "newest_delete < head_version"
+        not in sql.split("LEFT ANY JOIN (", 1)[0].split("HAVING", 1)[1]
+    )
+    # A scope with nothing to leave out reads no head today: a delete the window removes as
+    # a head ends nothing there.
     plain = _as_of(window_fallback=window_fallback)
-    assert "loom.memory FINAL" not in plain.sql and "now_s" not in plain.params
+    assert "loom.memory FINAL" not in plain.sql
+    windowed = window_fallback is not None
+    assert ("tombstoned_at IS NOT NULL AND NOT (w_days > 0 AND (" in plain.sql) == windowed
+    assert "newest_delete < head_version AND " in plain.sql
+    assert plain.params.get("now_s") == (0 if windowed else None)
 
 
 @pytest.mark.parametrize("window_fallback", [None, 0, 30])
@@ -559,9 +571,16 @@ def test_the_as_of_set_of_a_shadow_reader_reads_each_names_readable_heads_today(
     heads = sql.split("LEFT ANY JOIN (", 1)[1]
     assert "FROM loom.memory FINAL" in heads
     assert "AS live_ns" in heads and "AS live_shadow" in heads
-    assert "OR (readable AND (live_ns > newest_ns OR live_shadow > newest_shadow" in sql
-    assert "HAVING named OR readable" in sql
+    assert "AS head_ns" in heads and "AS head_shadow" in heads
+    # The heads are joined onto each name's row, before the rows are grouped by key.
+    grouped = "HAVING named OR (readable AND (max(live_ns) > newest_ns OR max(live_shadow) >"
+    assert grouped in sql
+    assert ") USING (agent, user_id, session_id, memory_key)\n            GROUP BY" in sql
     assert "if(named, named_version, read_version) AS head_version" in sql
+    # A name whose head today the check serves goes first in each pick, and the tests of
+    # the versions the request may read read no delete that ended the key.
+    assert sql.count("argMaxIf(n_head_version, bitOr(bitShiftLeft(toUInt128(") == 2
+    assert "AS n_newest_delete" in sql and ", ns_held)" not in sql
     for read in ("n_newest_read", "n_high_read", "n_consolidated_read", "n_anonymized_read"):
         assert f"AS {read}" in sql, read
     # About the record alone a name's newest readable version at the bound decides there in a

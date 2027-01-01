@@ -3196,9 +3196,15 @@ The other labelled tables follow the same placement:
   only falls due as time passes, and the guards judge at their own instant after the legs.
   The set reads those heads from `loom.memory FINAL` and joins them to the keys after the
   grouping, with the label condition in their aggregates alone. For a request that reads a
-  shadow, the statement that judges each name apart (`past_time_search._by_name`) judges
-  each name's readable head today against that name's versions, and the key carries the
-  head those tests pick over the versions the condition admits. The guards then count it
+  shadow, the statement that judges each name apart (`past_time_search._by_name`) joins
+  them onto each name's row before the rows are grouped by key, judges each name's
+  readable head today against that name's versions, and the key carries the head those
+  tests pick over the versions the condition admits. Its picks put a name whose readable
+  head today the head check serves before one whose head it removes, drops or finds the
+  history behind, as a read by key serves no version of such a name: where the window
+  removes the namespace's head, a hit shows the shadow's version though the namespace's is
+  newer. A key a delete ended after the bound is kept where a readable head today answers
+  for it too, as the guards count it before they read the delete. The guards then count it
   `pending` or `retention_window`, as a read by key answers it and as a namespace without
   the hidden version ranks and counts it, so the gap counts, the candidates and the
   statements are that namespace's. The set judges every readable head today against the
