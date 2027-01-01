@@ -1636,8 +1636,9 @@ namespaces' shards and the copy's record in one Postgres transaction.
 ## The cutover copy
 
 `server/knowledge/app/content_cutover.py` copies a Postgres-mode org's documents from main's
-tables onto content shards, one namespace at a time, and verifies each. No path calls it
-yet. For a namespace it:
+tables onto content shards, one namespace at a time, and verifies each; then it waits for a
+base backup of every shard that holds the copies and drops what the cell kept of them ([the
+run](#the-cutover-run)). No path calls it yet. For a namespace it:
 
 1. makes its directory row, which names the served embedder's vectors cut to the content
    width (`settings.content_provider_model()`), whatever `content_embedding_model` names, or
@@ -1672,7 +1673,15 @@ yet. For a namespace it:
    keeps main's hash. Any other head, such as a live one whose chunks under the served model
    are missing or hold other text, is left out with its document's versions, and once every
    page is copied `CutoverMismatch` names how many were and the first of them, up to five,
-   within the bound on listed names, and the namespace's copy stops there;
+   within the bound on listed names, and the namespace's copy stops there. Then it copies
+   the rows of each per-document table the guard names (`CARRIED_TABLES`, [stale
+   readers](#stale-readers)), `content_cutover_page_members` at a time in the table's sort
+   key order, a page ending after every row that ties its last one's key. A row goes under
+   the copied version of its document that it names (`doc_version`), else the newest at its
+   revision, else the newest; each text column sealed under that version's document key at
+   the row's place, a turn's speaker keys and a text facet's value as keyed HMACs under the
+   org's speaker key, and the label columns its shard table leaves out dropped. A row of a
+   document with no copied head is left out;
 3. copies the source sync consumer's members into `sync_entries`,
    `content_cutover_page_members` at a time; the heads stay in `loom.cursors`, and a head
    whose source id is no UUID keys no entry;
@@ -1682,14 +1691,29 @@ yet. For a namespace it:
    their counts;
 5. recounts `term_df`, up to `knowledge_content_recount_now_concurrency` term ranges at once
    (see [restore](#restore)), and writes its rollup;
-6. verifies the shard against main, whose rows the copy counts by reads of their own: the
+6. carries what holds keep and originals. Each hold active on main gets its key; each copied
+   version a document target names gets its `held_keys` row, and each source key a source or
+   repository target keeps is wrapped under its hold's key ([holds on content
+   shards](legal-holds.md#holds-on-content-shards)). Every original main's catalog holds of
+   the namespace is read whole from main's store (`loom.document_blobs` or the bucket object
+   its `location` names) into `document_blobs`, sealed under the namespace's source-0
+   sealing subkey, naming its first uploader; an original no stored version or head names
+   while a hold of the namespace is active, which main keeps for the hold, goes under the
+   lowest active hold's key (`content_seal.hold_sealing_key`) with that hold's number
+   instead. An original whose bytes main's store does not hold whole raises
+   `CutoverMismatch`. Each `waiting` row of `loom.erasure_hold_waits` becomes a `hold_waits`
+   row per (hold, erasure, document); main's row stays `waiting` until step 9, so a shard
+   rebuilt before its backup verified reads it again;
+7. verifies the shard against main, whose rows the copy counts by reads of their own: the
    heads by state, a checksum of each live and deleted head's key, version, state and main's
    hash of its title and text, the documents, the segments (each copied version's chunks),
    the vectors by model (the chunks of the live and deleted heads that hold one), a code row
-   for each live one and the members with text of each sync head copied; a difference raises
-   `CutoverMismatch`. Where step 2 gives a head the hash of the text it holds, the checksum
-   checks that text. The namespace's progress row in `loom.cursors` then reads `done`, and a
-   later run skips it.
+   for each live one, the members with text of each sync head copied, each per-document
+   table's rows less those left out, the originals with their bytes, the waits, and that no
+   version a document target names lacks its `held_keys` row and no kept source key lacks
+   its hold's wrap; a difference raises `CutoverMismatch`. Where step 2 gives a head the
+   hash of the text it holds, the checksum checks that text. The namespace's progress row in
+   `loom.cursors` then reads `done`, and a later run skips it.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
 on the shard are deleted first, and a row that names anything but the run's model alone
@@ -1708,6 +1732,39 @@ namespaces it verified, so main must take no write before the next run, or that 
 clear the org's marks first: a namespace marked done is not copied again, and its shard copy
 would miss what main took in between, such as a fix of main's data made by serving the
 previous release again.
+
+### The cutover run
+
+`content_cutover.run` takes every Postgres-mode org through the copy, then steps 8 and 9,
+under the `content-cutover` lease and inside the guard's `migrating()`. Each step records
+its end in `loom.cursors`: the namespaces verified, when the copy ended for every org, each
+shard's verified backup and step 9's end, so a run stopped anywhere starts again where it
+stopped. Under ClickHouse alone it sends no statement.
+
+8. For each shard that holds a copied namespace, it checks that the shard still holds the
+   namespace's `placement` row, then waits for a backup that started after the copy ended,
+   or after the shard's last restore ended: on ClickHouse Cloud the service's next scheduled
+   backup, verified by its record in the Cloud API (`clickhouse_cloud.backups`, status
+   `done`); elsewhere a backup the run starts under the shard's backup lease as the backups
+   worker does ([backups](#backups)), verified by its listing at the destination
+   (`content_backups.backed_up_since`). A wait gives up after two backup intervals. The
+   copied rows went through no batch, so until this backup the shard holds their only copy.
+9. It refuses while an org has a namespace whose copy did not verify or a shard that holds
+   copies has no verified backup. Otherwise it writes done each of main's waiting erasure
+   rows whose waits the shards hold, deletes each migrated namespace's originals from main's
+   store (`blobs.delete`), deletes their documents-class rows from every census table that
+   keeps other classes beside them (the cell tables with a `vector_class` column, such as
+   `loom.vector_centroids`), empties every table of the guard, deletes each org's document
+   content keys from `loom.content_keys` and drops the Postgres tables content shards
+   replace (`store.DROPPED_PG`). A run stopped after the drop does the rest again.
+
+A shard lost after the copy and before its backup verified stops step 8 with `ShardLost`.
+`content_cutover.rebuild` brings it back as a whole shard's restore whose base is main's
+tables, which no statement writes after the copy (`content_restore.Base`): its namespaces go
+`restoring`, the copy runs again onto a new database, then the batch logs and the erasure
+ledger since the copy replay by the restore's rule ([restore](#restore)), and the namespaces
+serve again. A rebuild is refused once the shard's backup verified or step 9 dropped main's
+tables.
 
 ## Stale readers
 

@@ -1,7 +1,8 @@
-"""The content tier's cutover copy (docs/architecture/content-shards.md#the-cutover-copy):
-each namespace of a Postgres-mode org copied from main's document tables onto a content
-shard, sealed and verified, one namespace at a time. No path calls it yet; the full-stop
-release runs it at boot, under the migration lock, while the deployment serves nothing.
+"""The content tier's cutover (docs/architecture/content-shards.md#the-cutover-copy): each
+namespace of a Postgres-mode org copied from main's document tables onto a content shard,
+sealed and verified, one namespace at a time; a base backup of every shard that holds the
+copies; then the drop of what the cell kept of them. No path calls it yet: the full-stop
+release runs it (`run`), and steps 8 and 9 may run while the deployment serves.
 
 For a namespace it:
 
@@ -15,14 +16,24 @@ For a namespace it:
    access groups, each version sealed under a new document key (`writer_keys`). A document
    whose head's segments would not hold main's text is left out, and once every page is
    copied `CutoverMismatch` names those documents. It counts, apart from those reads, what
-   main holds of the page (`Expected`);
+   main holds of the page (`Expected`). Then the rows of each per-document table the guard
+   names (`CARRIED_TABLES`), a page of `content_cutover_page_members` at a time, each under
+   the copied version it belongs to (`content_cutover.carried_version`) with its text sealed
+   under that version's document key; a row of a document with no copied head is left out;
 3. copies the source sync consumer's members into `sync_entries`, the heads staying in
    `loom.cursors`;
 4. trains each slice above `content_exhaustive_rows` and codes every live vector
    (`vector_training.cover`), recomputes the trained centres, then rebuilds the bitmaps
    with their counts;
 5. recounts `term_df` and writes its rollup;
-6. verifies what the shard holds against what main holds, and records the namespace done.
+6. makes the key of each hold active on main, writes the `held_keys` row of each copied
+   version a document target names and wraps each source key a source or repository target
+   keeps under its hold's key (`content_holds`); copies every original main's catalog holds
+   of the namespace into `document_blobs`, sealed under the namespace's source-0 sealing
+   subkey, or, for one no stored version or head names while a hold is active, under the
+   lowest active hold's key with that hold's number; and carries each `waiting` row of
+   `loom.erasure_hold_waits` as a `hold_waits` row per (hold, erasure, document);
+7. verifies what the shard holds against what main holds, and records the namespace done.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
 on the shard are deleted first, and a row that names anything but the run's model alone
@@ -31,30 +42,57 @@ namespace refused under one served model copies under the next. A verified one i
 namespace that does not verify does not stop the org's others: its refusal is logged as it
 is found, and once every namespace is tried, one `CutoverMismatch` counts the namespaces
 that did not verify and names the leading ones, within the bound on listed names.
+
+Once every org's namespaces verified, step 8 waits for a base backup of each shard that
+holds a copied namespace and verifies it: on ClickHouse Cloud the service's next scheduled
+backup, by its record in the Cloud API, done and started after the copy ended; elsewhere a
+backup this run starts under the shard's backup lease (`content_backups.back_up`), by its
+listing at the destination. Each verified backup is recorded. A shard lost before its backup
+verified is rebuilt from main's tables (`rebuild`). Step 9 then refuses while an org has a
+namespace that did not verify or a shard lacks a verified backup; else it writes main's
+carried waits done, deletes the migrated namespaces' originals from main's store and their
+documents-class rows from every census table that keeps other classes beside them, empties
+the guard's tables, deletes the documents' content keys and drops the Postgres tables
+content shards replace (`DROPPED_PG`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Final
 from uuid import UUID
 
+from server.clients import clickhouse_cloud
 from server.core import (
     ch,
+    ch_names,
     content_directory,
     content_placement,
+    leases,
     pg,
     pg_cursors,
     shard_replaced_tables,
 )
-from server.core.content_directory import Entry
+from server.core import content_backups as backups
+from server.core.content_directory import Entry, Shard
 from server.core.listed_names import leading_names, quoted_name, quoted_scope
 from server.core.vectors.prefix import parse_prefix_label
-from server.erasure.app import content_masking
-from server.knowledge.app import content_recount, content_term_stats, vector_training
+from server.erasure.app import content_masking, ledger_reads
+from server.knowledge.app import (
+    content_backups,
+    content_holds,
+    content_recount,
+    content_restore,
+    content_term_stats,
+    vector_training,
+)
+from server.knowledge.app.content_documents import original_rows
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_seal, segments
@@ -70,20 +108,36 @@ from server.knowledge.domain.content_seal import DocumentKey, SourceKey
 from server.knowledge.domain.hidden_text import spans_of
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER
 from server.knowledge.store import access_groups as group_store
-from server.knowledge.store import content_cutover as store
 from server.knowledge.store import (
+    blobs,
     content_restores,
     document_text,
+    hold_keys,
+    pg_blobs,
     shard_sync,
     shard_writes,
     source_keys,
 )
+from server.knowledge.store import content_cutover as store
 from server.knowledge.store import content_vectors as vector_store
 from server.knowledge.store import vector_codes as code_store
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# The run holds `content-cutover` from its first org's copy to its last drop, so a second
+# process waits; step 8 takes each shard's backup lease, `content-backup:<shard>`, as the
+# backups worker's look does.
+LEASE_KINDS: Final = ("content-cutover", "content-backup")
+_LEASE: Final = "content-cutover"
+_LEASE_TTL_S: Final = 60.0  # not a setting: renewed every sixth of it while held
+# not a setting: the pace of step 8's reads while it waits, which changes no outcome
+POLL_S: Final = 30.0
+# The cell's per-document tables the guard names, which the copy carries to the shard; the
+# link and alias tables stay on the cell.
+CARRIED_TABLES: Final = tuple(
+    t for t in cb.PER_DOCUMENT if f"{ch_names.SCHEMA}.{t}" in shard_replaced_tables.GUARDED
+)
 # The one writer bucket a namespace's directory row starts with.
 _BUCKET = 0
 # The order a page's rows go in: the heads last, so a head never names rows that did not land.
@@ -111,13 +165,24 @@ class CutoverMismatch(RuntimeError):
     main holds a head whose text the copy would not hold."""
 
 
+class CutoverRefused(RuntimeError):
+    """A step the cutover cannot take yet: step 9 before every org verified and every shard
+    holds a verified backup, or a rebuild of a shard whose copy cannot be made again."""
+
+
+class ShardLost(RuntimeError):
+    """A shard holds no longer the copies its backup would keep: step 8 stops, and the shard
+    is rebuilt from main's tables (`rebuild`)."""
+
+
 @dataclass
 class Expected:
     """What main holds of a namespace, which its verify compares with the shard, counted on
     main apart from the rows the copy builds: the heads by state, the checksum of the live
     and deleted heads under main's content hashes, the documents, the segments (a chunk of
     each version copied), the vectors by model (the chunks of the live and deleted versions
-    that hold one), a code row for each live one, and the sync entries."""
+    that hold one), a code row for each live one, the sync entries, each per-document
+    table's rows less those left out, the originals with their bytes, and the waits."""
 
     heads: Counter[str] = field(default_factory=Counter)
     checksum: int = 0
@@ -126,6 +191,9 @@ class Expected:
     vectors: Counter[str] = field(default_factory=Counter)
     coded: Counter[str] = field(default_factory=Counter)
     sync_entries: int = 0
+    carried: dict[str, int] = field(default_factory=dict)
+    originals: tuple[int, int] = (0, 0)
+    hold_waits: int = 0
 
 
 @dataclass
@@ -187,15 +255,25 @@ async def _cutover_namespace(org: str, namespace: str) -> bool:
             {(entry.org_id, entry.ns_id)},
             content_masking.PATCHED_TABLES,
         )
+    await _copy(c, entry, shard)
+    await store.set_done(org, namespace)
+    return True
+
+
+async def _copy(c: ch.ContentShardClient, entry: Entry, shard: int) -> None:
+    """Steps 2-7 of one namespace onto `shard`, behind `c`."""
     expected = Expected()
     await _copy_documents(c, entry, expected)
+    await _carry(c, entry, expected)
     expected.sync_entries = await _copy_sync_state(c, entry)
     await _code(c, entry, expected)
     await content_recount.recount_now(c, entry.org_id, entry.ns_id, "cutover")
     await content_term_stats.refresh_namespace(c, entry, shard)
+    holds = await _holds(c, entry)
+    await _originals(c, entry, holds, expected)
+    await _waits(c, entry, expected)
     await verify(c, entry, expected)
-    await store.set_done(org, namespace)
-    return True
+    await _verify_holds(entry, holds)
 
 
 async def _place(org: str, namespace: str) -> tuple[Entry, bool]:
@@ -631,12 +709,228 @@ async def _code(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> N
     await code_store.rebuild_bitmaps(c, entry.org_id, entry.ns_id, indexes)
 
 
+# -- step 2: the per-document tables -------------------------------------------------------
+
+
+async def _carry(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> None:
+    """Copy the namespace's rows of each table of `CARRIED_TABLES`, a page of
+    `content_cutover_page_members` at a time in the table's sort key order, each under the
+    copied version it belongs to (`content_cutover.carried_version`) with its text sealed
+    under that version's document key (`content_batch.seal_carried`). A row of a document
+    with no copied head is left out, and the count the verify expects leaves it out too."""
+    tables = await store.cell_tables(CARRIED_TABLES)
+    hmacs = await _hmacs(entry.org)
+    limit = settings.content_cutover_page_members
+    for name in CARRIED_TABLES:
+        table = tables[name]
+        left_out = 0
+        after = None
+        while True:
+            page = await store.rows_page(entry.org, entry.namespace, table, after, limit)
+            if page:
+                left_out += await _carry_page(c, entry, name, page, hmacs)
+                after = page[-1]
+            if len(page) < limit:
+                break
+        main = await store.row_count(entry.org, entry.namespace, table)
+        expected.carried[name] = main - left_out
+
+
+async def _hmacs(org: str) -> Callable[[Sequence[str]], list[str]]:
+    """The keyed HMAC a shard keeps of a turn's speaker keys and a text facet's value, under
+    the org's speaker key."""
+    async with pg.connection() as conn:
+        key = await source_keys.speaker_key(conn, org)
+
+    def hmacs(values: Sequence[str]) -> list[str]:
+        if key is None:
+            raise CutoverMismatch(f"the org {quoted_name(org)} has no speaker key")
+        return content_seal.speaker_hmacs(key, values)
+
+    return hmacs
+
+
+async def _carry_page(
+    c: ch.ContentShardClient,
+    entry: Entry,
+    table: str,
+    page: Sequence[Mapping[str, Any]],
+    hmacs: Callable[[Sequence[str]], list[str]],
+) -> int:
+    """Insert one page of `table`'s rows; the rows left out, whose document has no copied
+    head."""
+    doc_keys = {str(r["source_uri"]): content_seal.doc_address(str(r["source_uri"])) for r in page}
+    versions = await store.version_keys(c, entry.org_id, entry.ns_id, list(doc_keys.values()))
+    placed = []
+    for r in page:
+        doc_key = doc_keys[str(r["source_uri"])]
+        found = versions.get(doc_key, [])
+        cv = cc.carried_version(r, [(v.content_version, v.revision) for v in found])
+        if cv is not None:
+            placed.append((r, doc_key, next(v for v in found if v.content_version == cv)))
+    keys = (
+        await _document_keys(entry, [v for _, _, v in placed]) if table in cc.SEALED_COLUMNS else {}
+    )
+    ids = {
+        "org_id": entry.org_id,
+        "ns_id": entry.ns_id,
+        "org": entry.org,
+        "namespace": entry.namespace,
+    }
+    rows = []
+    for r, doc_key, version in placed:
+        row = {
+            **cc.carried_row(table, r, hmacs),
+            **ids,
+            "doc_key": doc_key,
+            "content_version": version.content_version,
+        }
+        key = keys.get((version.source_id, version.key_no, version.wrapped_key))
+        rows.append(cb.seal_carried(table, row, key, entry.org_id, entry.ns_id))
+    await shard_writes.insert(c, table, rows)
+    return len(page) - len(placed)
+
+
+async def _document_keys(
+    entry: Entry, versions: Sequence[store.VersionKey]
+) -> dict[tuple[UUID, int, bytes], content_seal.DocumentKey]:
+    """The document key of each of `versions`, unwrapped under the source key it names, by
+    (source, key number, wrap)."""
+    refs = {(entry.namespace, v.source_id, v.key_no) for v in versions}
+    async with pg.connection() as conn:
+        found = await source_keys.read_keys(conn, entry.org, refs)
+    out = {}
+    for v in versions:
+        source = found.get((entry.namespace, v.source_id, v.key_no))
+        if source is None:
+            raise CutoverMismatch(f"{entry.quoted()}: no key of source {v.source_id}")
+        wrap_key, _ = content_seal.subkeys(source)
+        out[(v.source_id, v.key_no, v.wrapped_key)] = content_seal.unwrap(wrap_key, v.wrapped_key)
+    return out
+
+
+# -- step 6: the holds, the originals and the waits ----------------------------------------
+
+
+async def _holds(c: ch.ContentShardClient, entry: Entry) -> content_holds.Holds:
+    """Make the key of each hold active on main, write the `held_keys` row of each copied
+    version a document target names, and wrap each source key a source or repository target
+    keeps under its hold's key. The holds read."""
+    holds = await content_holds.read(entry)
+    if not holds.numbers:
+        return holds
+    async with pg.transaction() as conn:
+        await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.numbers])
+    lacking = await content_holds.lacking_rows(entry, holds)
+    await shard_writes.insert(c, "held_keys", [r for rows in lacking.values() for r in rows])
+    kept = await content_holds.kept_source_keys(entry, holds)
+    async with pg.transaction() as conn:
+        await content_holds.rewrap(conn, entry, holds, kept)
+    return holds
+
+
+async def _verify_holds(entry: Entry, holds: content_holds.Holds) -> None:
+    """CutoverMismatch for a copied version a document target names that has no `held_keys`
+    row, or a source key a target keeps that its hold has no wrap of."""
+    if not holds.numbers:
+        return
+    lacking = await content_holds.lacking_rows(entry, holds)
+    kept = await content_holds.kept_source_keys(entry, holds)
+    async with pg.connection() as conn:
+        wrapped = await hold_keys.kept_keys(
+            conn, entry.org, entry.namespace, holds.owner, holds.numbers
+        )
+    unwrapped = {(k[1], k[3], k[4]) for k in kept} - set(wrapped)
+    if lacking or unwrapped:
+        raise CutoverMismatch(
+            f"{entry.quoted()} did not verify: {len(lacking)} held versions with no held key, "
+            f"{len(unwrapped)} kept source keys with no hold wrap"
+        )
+
+
+async def _originals(
+    c: ch.ContentShardClient, entry: Entry, holds: content_holds.Holds, expected: Expected
+) -> None:
+    """Copy every original main's catalog holds of the namespace into `document_blobs`, a
+    page of `content_cutover_page_documents` at a time, each read whole from main's store:
+    sealed under the namespace's source-0 sealing subkey, or, for one no stored version or
+    head names while a hold of the namespace is active, under the lowest active hold's key
+    with that hold's number. CutoverMismatch, once every page is copied, names the originals
+    whose bytes main's store does not hold whole."""
+    org, namespace = entry.org, entry.namespace
+    sealing, held = await _original_keys(entry, holds)
+    named = await store.named_originals(org, namespace)
+    ids = {"org_id": entry.org_id, "ns_id": entry.ns_id, "org": org, "namespace": namespace}
+    missing: list[str] = []
+    after = ""
+    limit = settings.content_cutover_page_documents
+    while page := await pg_blobs.page(org, namespace, after, limit):
+        users = await store.uploaders(org, namespace, [e.sha for e in page])
+        for e in page:
+            data = await blobs.read(org, namespace, e.sha, stored=blobs.Stored(e.size, e.location))
+            if data is None:
+                missing.append(e.sha)
+                continue
+            hold_no, key = (0, sealing) if e.sha in named or held is None else held
+            who = {"user_id": users.get(e.sha, "-")}
+            rows = original_rows(data, key, entry.org_id, entry.ns_id, who, hold_no)
+            await shard_writes.insert(c, "document_blobs", [{**ids, **r} for r in rows])
+        after = page[-1].sha
+    if missing:
+        listed, unlisted = leading_names([quoted_name(m) for m in missing[:_NAMED]])
+        more = ", ..." if unlisted or len(missing) > _NAMED else ""
+        raise CutoverMismatch(
+            f"{entry.quoted()}: originals main's store does not hold whole, {len(missing)} "
+            f"in all: {listed}{more}"
+        )
+    expected.originals = await store.catalog_sums(org, namespace)
+
+
+async def _original_keys(
+    entry: Entry, holds: content_holds.Holds
+) -> tuple[content_seal.SealingKey, tuple[int, content_seal.SealingKey] | None]:
+    """The namespace's source-0 sealing subkey, and the lowest active hold's number with its
+    sealing subkey (`hold_sealing_key`), None with no hold active."""
+    address = (entry.namespace, content_seal.DIRECT)
+    async with pg.transaction() as conn:
+        found = await source_keys.writer_keys(conn, entry.org, [address], registered=True)
+    if address not in found:
+        raise CutoverMismatch(f"{entry.quoted()}: no sealing key for its originals")
+    _, sealing = content_seal.subkeys(found[address][1])
+    if not holds.numbers:
+        return sealing, None
+    hold_no = min(holds.numbers)
+    async with pg.transaction() as conn:
+        await hold_keys.make(conn, entry.org, [(holds.owner, hold_no)])
+        keys = await hold_keys.unwrapped(conn, entry.org, holds.owner, [hold_no])
+    return sealing, (hold_no, content_seal.hold_sealing_key(keys[hold_no]))
+
+
+async def _waits(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> None:
+    """Carry each `waiting` row of main's erasure waits of the namespace as a `hold_waits`
+    row per (hold, erasure, document), its document keyed by its address. Main's rows stay
+    `waiting` until step 9, so a shard rebuilt before its backup verifies reads them again."""
+    rows = []
+    for r in await store.waiting(entry.org, entry.namespace):
+        doc_key = content_seal.doc_address(str(r["source_uri"]))
+        erasure = UUID(str(r["erasure_id"]))
+        who = {"agent": str(r["agent"]), "session_id": str(r["session_id"])}
+        for hold in sorted({int(h) for h in r["hold_ids"]}):
+            row = content_holds.wait_row(
+                entry, hold, erasure, doc_key, str(r["user_id"]), done=False
+            )
+            rows.append({**row, **who})
+    await shard_writes.insert(c, "hold_waits", rows)
+    expected.hold_waits = await store.waiting_count(entry.org, entry.namespace)
+
+
 async def verify(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> None:
     """Compare the namespace's rows on its shard with what main holds (`Expected`): the
     heads by state, the checksum of the live and deleted heads, the documents, the
-    segments, the vectors by model, a code row for each live vector and the sync entries.
+    segments, the vectors by model, a code row for each live vector, the sync entries, each
+    per-document table's rows, the originals with their bytes and the waits.
     CutoverMismatch names what differs."""
-    found = await store.counts(c, entry.org_id, entry.ns_id)
+    found = await store.counts(c, entry.org_id, entry.ns_id, CARRIED_TABLES)
     wanted = {
         "heads": dict(+expected.heads),
         "checksum": expected.checksum,
@@ -645,10 +939,330 @@ async def verify(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> 
         "vectors": dict(+expected.vectors),
         "vector_codes": dict(+expected.coded),
         "sync_entries": expected.sync_entries,
+        "carried": {t: expected.carried.get(t, 0) for t in CARRIED_TABLES},
+        "originals": expected.originals,
+        "hold_waits": expected.hold_waits,
     }
     differs = {k: (v, found[k]) for k, v in wanted.items() if found[k] != v}
     if differs:
         raise CutoverMismatch(f"{entry.quoted()} did not verify: (main, shard) {differs}")
 
 
-__all__ = ["CutoverMismatch", "Expected", "cutover_namespace", "cutover_org", "verify"]
+# -- the run -------------------------------------------------------------------------------
+
+
+@dataclass
+class Report:
+    """What a run did: the namespaces it copied, the shards whose backup it verified, and
+    whether step 9 ran to its end."""
+
+    copied: list[str] = field(default_factory=list)
+    backed_up: list[int] = field(default_factory=list)
+    finished: bool = False
+
+
+async def run() -> Report:
+    """Take every Postgres-mode org through steps 1-7 (`cutover_org`), then steps 8 and 9,
+    under the `content-cutover` lease; a run stopped anywhere starts again where it stopped,
+    its verified namespaces and backups recorded. Nothing under ClickHouse alone, which has
+    no content shards. CutoverMismatch, once every org is tried, when a namespace did not
+    verify; steps 8 and 9 wait for a run in which every one does."""
+    report = Report()
+    if not pg.enabled():
+        return report
+    ch.set_query_tag("content_cutover")
+    # Its statements name the tables the guard keeps every other reader from.
+    with shard_replaced_tables.migrating():
+        async with leases.cluster_lease(_LEASE, ttl_s=_LEASE_TTL_S):
+            if await store.record(store.FINISHED) == pg_cursors.DONE:
+                report.finished = True
+                return report
+            copied_at = await _copied_at(report)
+            report.backed_up = await back_up_all(copied_at)
+            await finish()
+            report.finished = True
+    return report
+
+
+async def _copied_at(report: Report) -> datetime:
+    """When steps 1-7 ended for every org, running them first where no run ended them."""
+    recorded = await store.record(store.COPIED)
+    if recorded:
+        return datetime.fromisoformat(recorded)
+    refused = 0
+    for org in await store.orgs():
+        try:
+            report.copied += [quoted_scope(org, ns) for ns in await cutover_org(org)]
+        except CutoverMismatch as e:
+            log.warning("content cutover: org %s: %s", quoted_name(org), e)
+            refused += 1
+    if refused:
+        raise CutoverMismatch(f"{refused} orgs did not verify, each refusal logged")
+    copied_at = datetime.now(UTC)
+    await store.set_record(store.COPIED, copied_at.isoformat())
+    return copied_at
+
+
+async def _migrated() -> dict[int, list[Entry]]:
+    """The directory rows of the namespaces whose copy verified, by the shard that holds
+    them."""
+    found: dict[int, list[Entry]] = defaultdict(list)
+    for org in await store.migrated_orgs():
+        verified = await store.verified(org)
+        async with pg.connection() as conn:
+            rows = await content_directory.org_rows(conn, org)
+        for e in rows:
+            if e.namespace in verified:
+                for shard_id in e.shard_ids():
+                    found[shard_id].append(e)
+    return dict(sorted(found.items()))
+
+
+# -- step 8: a base backup of every shard that holds copies --------------------------------
+
+
+async def back_up_all(copied_at: datetime) -> list[int]:
+    """Wait for, or take, a backup of each shard that holds a copied namespace, started after
+    the copy ended or after the last restore of the shard, and record it verified. ShardLost
+    for a shard that holds no longer a copied namespace's `placement` row. The shards whose
+    backup it verified."""
+    registry = await content_directory.registry()
+    ended = (await content_restores.restores()).ended
+    verified = []
+    for shard_id, entries in (await _migrated()).items():
+        if await store.record(store.BACKED_UP, str(shard_id)) == pg_cursors.DONE:
+            continue
+        shard = registry.shards[shard_id]
+        since = max(copied_at, ended.get(shard_id, copied_at))
+        await _check_held(shard_id, entries)
+        service = registry.warehouses[shard.warehouse].cloud_service
+        if service:
+            await _cloud_backup(service, shard_id, since)
+        else:
+            await _own_backup(shard, since)
+        await store.set_record(store.BACKED_UP, pg_cursors.DONE, str(shard_id))
+        verified.append(shard_id)
+    return verified
+
+
+async def _check_held(shard_id: int, entries: Sequence[Entry]) -> None:
+    """ShardLost unless shard `shard_id` answers and holds the `placement` row of each of
+    `entries`."""
+    try:
+        c = await content_directory.writer_client(shard_id)
+        placed = {(p.org_id, p.ns_id) for p in await content_placement.every(c)}
+    except Exception as e:  # a lost shard's service need not answer
+        log.warning("content cutover: shard %s did not answer: %s", shard_id, e)
+        raise ShardLost(_lost_text(shard_id, "its service did not answer")) from e
+    gone = [e.quoted() for e in entries if (e.org_id, e.ns_id) not in placed]
+    if gone:
+        listed, unlisted = leading_names(gone)
+        raise ShardLost(
+            _lost_text(shard_id, f"it holds no copy of {listed}{', ...' if unlisted else ''}")
+        )
+
+
+def _lost_text(shard_id: int, why: str) -> str:
+    return (
+        f"content shard {shard_id} lost before its backup verified, {why}: rebuild it from "
+        "main's tables (`content_cutover.rebuild`)"
+    )
+
+
+def _deadline() -> float:
+    """When a wait for a shard's backup gives up: two backup intervals from now."""
+    return time.monotonic() + 2 * settings.content_backup_hours * 3600
+
+
+async def _cloud_backup(service: str, shard_id: int, since: datetime) -> None:
+    """Wait for ClickHouse Cloud service `service` to complete a backup that started after
+    `since`, by its record in the Cloud API."""
+    deadline = _deadline()
+    while True:
+        found = await clickhouse_cloud.backups(service)
+        if any(b.status == "done" and b.started_at > since for b in found):
+            return
+        if time.monotonic() > deadline:
+            raise CutoverRefused(
+                f"content shard {shard_id}: its service {service} completed no backup in two "
+                f"backup intervals after {since.isoformat()}"
+            )
+        await asyncio.sleep(POLL_S)
+
+
+async def _own_backup(shard: Shard, since: datetime) -> None:
+    """Start a backup of `shard` at `content_backup_destination` under its backup lease, as
+    the backups worker's look starts one, and wait until one that started after `since` is
+    listed complete. A look the worker holds the lease for starts the same backup."""
+    if not settings.content_backup_destination:
+        raise CutoverRefused(content_backups.NO_DESTINATION)
+    dest = backups.destination(settings.content_backup_destination)
+    deadline = _deadline()
+    while not await content_backups.backed_up_since(shard.shard, since):
+        if time.monotonic() > deadline:
+            raise CutoverRefused(
+                f"content shard {shard.shard}: no backup completed in two backup intervals "
+                f"after {since.isoformat()}"
+            )
+        try:
+            name = f"content-backup:{shard.shard}"
+            async with leases.cluster_lease(name, ttl_s=content_backups.LEASE_TTL_S):
+                await content_backups.back_up(shard, dest, content_backups.Result(), since)
+        except leases.LeaseBusy:
+            pass
+        await asyncio.sleep(POLL_S)
+
+
+# -- the fault case: a shard lost before its backup verified -------------------------------
+
+
+async def rebuild(
+    shard_id: int, warehouse: str = "", *, database: str = ""
+) -> content_restore.Report:
+    """Shard `shard_id`, lost after step 7 and before its backup verified, rebuilt as a whole
+    shard's restore whose base is main's tables (`content_restore.Base`): its namespaces go
+    `restoring`, steps 2-7 copy them again into `database` of `warehouse` (by default
+    `<database>_r<shard>` of the lost shard's), then the batch logs and the erasure ledger
+    since step 7 replay and they serve again. CutoverRefused before step 7 ended for every
+    org, once the shard's backup verified, or once step 9 dropped main's tables."""
+    copied = await store.record(store.COPIED)
+    if not copied:
+        raise CutoverRefused("the cutover's copy has not ended: run it again")
+    if await store.record(store.BACKED_UP, str(shard_id)) == pg_cursors.DONE:
+        raise CutoverRefused(f"content shard {shard_id}'s backup verified: restore it from that")
+    if await store.heads_dropped():
+        raise CutoverRefused("step 9 dropped main's document tables: restore from a backup")
+    base = content_restore.Base("cutover", datetime.fromisoformat(copied), _copy_onto)
+    with shard_replaced_tables.migrating():
+        return await content_restore.restore_shard(
+            shard_id, warehouse, database=database, base=base
+        )
+
+
+async def _copy_onto(target: int, entries: Sequence[Entry]) -> None:
+    """Steps 2-7 of each of `entries` again, onto shard `target`, its row pointed there."""
+    c = await content_directory.writer_client(target)
+    for entry in entries:
+        if len(entry.shards) != 1:
+            raise CutoverRefused(f"{entry.quoted()} spans shards since its copy")
+        onto = replace(entry, shards=tuple(replace(r, shard=target) for r in entry.shards))
+        await _copy(c, onto, target)
+
+
+# -- step 9: what the cell kept of the copies goes -----------------------------------------
+
+
+async def finish() -> None:
+    """Step 9: CutoverRefused while an org has a namespace that did not verify or a shard
+    that holds copies lacks a verified backup. Else, for each migrated namespace, main's
+    waits its shard holds written done and its originals deleted from main's store; its
+    documents-class rows deleted from each census table that keeps other classes beside
+    them; every table of the guard emptied; then each org's document content keys deleted
+    and the Postgres tables content shards replace dropped. A run stopped after the drop
+    does the rest again, and the refusals it checked before it are not checked again."""
+    dropped = await store.heads_dropped()
+    if not dropped:
+        await _check_finishable()
+    classed = await store.class_tables(ledger_reads.namespace_census())
+    classed = [t for t in classed if t not in shard_replaced_tables.GUARDED]
+    orgs = await store.migrated_orgs()
+    for org in orgs:
+        namespaces = sorted(await store.verified(org))
+        async with pg.connection() as conn:
+            entries = {e.namespace: e for e in await content_directory.org_rows(conn, org)}
+        for ns in namespaces:
+            if ns in entries:
+                await _settle_waits(entries[ns])
+            await _drop_originals(org, ns)
+        for table in classed:
+            await store.delete_documents_class(table, org, namespaces)
+    for table in sorted(shard_replaced_tables.GUARDED):
+        await store.truncate(table)
+    if not dropped:
+        for org in orgs:
+            await store.drop_document_keys(org)
+        await store.drop_pg_tables()
+    await store.set_record(store.FINISHED, pg_cursors.DONE)
+
+
+async def _check_finishable() -> None:
+    """CutoverRefused, naming the leading ones, for orgs with a namespace whose copy did not
+    verify and shards that hold copies with no verified backup."""
+    unverified = []
+    for org in await store.orgs():
+        synced = await pg_cursors.namespaces(SYNC_STATE_CONSUMER, org)
+        if {*await store.namespaces(org), *synced} - await store.verified(org):
+            unverified.append(quoted_name(org))
+    if unverified:
+        listed, unlisted = leading_names(unverified)
+        raise CutoverRefused(
+            f"orgs whose copy did not verify, {len(unverified)} in all: {listed}"
+            f"{', ...' if unlisted else ''}"
+        )
+    lacking = [
+        str(s)
+        for s in await _migrated()
+        if await store.record(store.BACKED_UP, str(s)) != pg_cursors.DONE
+    ]
+    if lacking:
+        raise CutoverRefused(f"content shards with no verified backup: {', '.join(lacking)}")
+
+
+async def _settle_waits(entry: Entry) -> None:
+    """Write done each of main's waiting rows of `entry`'s namespace whose waits its shards
+    hold; one they do not is left and logged."""
+    rows = await store.waiting(entry.org, entry.namespace)
+    if not rows:
+        return
+    held: set[tuple[int, str, bytes]] = set()
+    for shard_id in entry.shard_ids():
+        c = await content_directory.writer_client(shard_id)
+        held |= await store.wait_keys(c, entry.org_id, entry.ns_id)
+    done = []
+    for r in rows:
+        doc_key = content_seal.doc_address(str(r["source_uri"]))
+        waits = {(int(h), str(r["erasure_id"]), doc_key) for h in r["hold_ids"]}
+        if waits <= held:
+            done.append(r)
+    await store.write_done(done)
+    if len(done) < len(rows):
+        log.warning(
+            "content cutover: %s: %d waiting erasure rows no shard holds, left waiting",
+            entry.quoted(),
+            len(rows) - len(done),
+        )
+
+
+async def _drop_originals(org: str, namespace: str) -> None:
+    """Delete the namespace's originals from main's store, a page of the catalog at a time:
+    their catalog rows, the bytes rows and the bucket objects their locations name."""
+    limit = settings.content_cutover_page_documents
+    after = ""
+    while page := await pg_blobs.page(org, namespace, after, limit):
+        deleted = await blobs.delete(org, namespace, [e.sha for e in page])
+        if deleted.error is not None:
+            raise deleted.error
+        if deleted.kept:
+            log.warning(
+                "content cutover: %s: %d originals kept, their objects outside the bucket",
+                quoted_scope(org, namespace),
+                deleted.kept,
+            )
+        after = page[-1].sha
+
+
+__all__ = [
+    "CARRIED_TABLES",
+    "CutoverMismatch",
+    "CutoverRefused",
+    "Expected",
+    "Report",
+    "ShardLost",
+    "back_up_all",
+    "cutover_namespace",
+    "cutover_org",
+    "finish",
+    "rebuild",
+    "run",
+    "verify",
+]
