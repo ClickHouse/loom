@@ -432,6 +432,15 @@ async def place_called(
     if not sites:
         return ranked
 
+    # A failed walk still leaves the named method more useful than its own outline.
+    if (
+        index == 1
+        and ranked[0].kind == "class_skeleton"
+        and ranked[0].path == root.path
+        and ranked[0].symbol == root.symbol.rpartition("::")[0]
+    ):
+        st.named_method_id = root.unit_id
+
     async def build(pin: IndexState) -> tuple[list[CodeUnit], frozenset[str]]:
         sid = st.definition_rows[0]["symbol_ids"][0]
         steps = await _steps(repo, org, ns, sid, sites, nested)
@@ -464,6 +473,7 @@ async def place_called(
                 st.result.budget.drop("called helpers")
         return ranked
     if order is not ranked:
+        st.body_group = tuple(u.unit_id for u in order[index : index + 1 + len(added)])
         st.work.update(called_helpers=len(added), called_helper_start=index)
         st.result.score_explanation_extra = f"called_helpers={len(added)}"
     return order

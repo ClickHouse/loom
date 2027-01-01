@@ -1146,6 +1146,17 @@ describe("ErasuresPanel", () => {
     expect(navigate).toHaveBeenCalledWith("admin:legal_holds", { query: { hold: "H-7", hold_ns: "ns1" } });
   });
 
+  it("never shows what legal holds keep as nothing when their count is withheld", async () => {
+    const dialog = await openDetails(
+      ROW,
+      userStatus({ scope_type: "namespace", scope_value: "ns1", hold_counts_withheld: true }),
+    );
+    expect(within(dialog).getByText(/Nothing outside legal holds/)).toBeInTheDocument();
+    expect(within(dialog).getByText("any held documents not counted")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Nothing")).toBeNull();
+    expect(screen.queryByText(/on legal hold/)).toBeNull();
+  });
+
   // Fails when a receipt whose counts are withheld drops its stores reached, shows one as
   // "not counted" or a hold's wait as 0 documents: the counts are withheld, not zero.
   it("names the stores and holds of a receipt whose counts are withheld, without a count", async () => {

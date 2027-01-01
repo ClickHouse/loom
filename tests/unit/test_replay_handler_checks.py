@@ -2220,6 +2220,7 @@ _UNNOTED_CALLERS = {
     ("server/erasure/app/handlers.py", "_list_scope"): _OWN_ROLE,
     ("server/erasure/app/handlers.py", "_reads_unnamed"): _OWN_ROLE,
     ("server/erasure/app/handlers.py", "handle_erasure_request"): _OWN_ROLE,
+    ("server/erasure/app/hold_waits.py", "_withheld"): _OWN_ROLE,
     ("server/erasure/app/hold_waits.py", "admin_namespaces"): _OWN_ROLE,
     ("server/erasure/app/hold_waits.py", "hold_fields"): _OWN_ROLE,
     ("server/erasure/app/hold_waits.py", "holds_partial"): _OWN_ROLE,

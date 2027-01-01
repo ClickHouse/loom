@@ -45,12 +45,18 @@ from uuid import UUID
 from server.auth.grant_claims import account_change
 from server.core import ch, content_directory, content_placement, org_registry, pg
 from server.core.content_directory import Entry, ShardRefused
-from server.core.errors import BackendUnavailableError, HoldsUnreadableError, NamespaceRestoring
+from server.core.errors import (
+    BackendUnavailableError,
+    HoldsUnreadableError,
+    MoveHoldsWriters,
+    NamespaceRestoring,
+)
 from server.core.leases import RowLease
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import content_holds, content_move_abort, content_writer
+from server.knowledge.app.writer_client import WriterStarting
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.store import (
     content_moves,
@@ -84,7 +90,8 @@ async def erase_user(org: str, user_id: str, spellings: Sequence[str], *, saga: 
     A namespace being dropped is left to its own erasure. Any namespace of the org being
     restored when the step starts fails the step, which runs again, and so does a namespace
     being restored when a page that read it is about to write, or one moved since the page
-    read it (`_check_still_placed`)."""
+    read it (`_check_still_placed`), or one whose move holds the writers the page writes
+    through (`MoveHoldsWriters`, whose attempt the saga gives back)."""
     entries = await content_directory.org_entries(org)
     if any(e.state == "restoring" for e in entries):
         raise _restoring("a content namespace of the org")
@@ -166,7 +173,20 @@ async def _erase_versions(
     # A version refused would stay unerased, and a wait refused would never run: the step
     # fails and runs again. The waits go apart: an erasure step's batch holds only its own.
     for part in (waits, changes):
-        if part and any(await content_writer.submit(entry, part)):
+        if not part:
+            continue
+        try:
+            refused = await content_writer.submit(entry, part)
+        except WriterStarting as e:
+            if not await _moving(entry):
+                raise
+            # A move holds the moved buckets' writers from its step 4 to its flip, a split
+            # for its range's recount, longer than the attempts a saga has.
+            raise MoveHoldsWriters(
+                f"content namespace {quoted_name(entry.namespace)} is being moved: the "
+                "erasure runs again once the move hands its writers back"
+            ) from e
+        if any(refused):
             raise BackendUnavailableError(
                 "a content writer refused an erasure entry: the erasure runs again",
                 retry_after_s=5,
@@ -192,6 +212,12 @@ async def _check_still_placed(entry: Entry) -> None:
                 reason="namespace_moved",
                 retry_after_s=1,
             )
+
+
+async def _moving(entry: Entry) -> bool:
+    """Whether `entry`'s namespace is being moved now."""
+    rows = await content_directory.org_entries(entry.org, [entry.namespace])
+    return any(now.ns_id == entry.ns_id and now.state == "moving" for now in rows)
 
 
 def _restoring(what: str) -> NamespaceRestoring:

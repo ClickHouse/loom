@@ -56,6 +56,9 @@ export function holdBadge(
   return { text: `${n} on legal hold`, tip: released ? `${tip} ${releasedTip(released)}` : tip };
 }
 
+/** Why an erasure answers no count of what legal holds keep (`hold_counts_withheld`). */
+export const HELD_WITHHELD = "Any documents legal holds keep aren't counted: labels may hide some documents from you.";
+
 const RELEASED_UNCOUNTED = "Documents whose legal holds were released are erased on the release leg's next pass.";
 
 /** `holdBadge` of a receipt whose counts are withheld: its holds, without a count. */
