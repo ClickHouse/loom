@@ -64,6 +64,10 @@ class _Reads:
         monkeypatch.setattr(usage_measures, "compute_rows", self.compute)
         monkeypatch.setattr(usage_measures, "compute_from", self.compute_from)
         monkeypatch.setattr(h, "_index_memory", self.index)
+        monkeypatch.setattr(cost_store, "window_labels", self.window_labels)
+
+    async def window_labels(self, *_: Any, **__: Any) -> tuple[bool, dict[str, list[str]]]:
+        return False, {"ledger_labels": []}  # no ledger row of the window carries labels
 
     async def summary_rows(self, where: str, params: dict[str, Any], **kw: Any) -> list[Any]:
         self.calls.append(("rows", kw["dims"]))
