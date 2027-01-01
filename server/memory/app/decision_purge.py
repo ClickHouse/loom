@@ -169,8 +169,8 @@ class HeadsMoved(Exception):
 
 class Redaction(NamedTuple):
     """What a redaction under a key's other name left (`redact_other_name`): whether a
-    version it was to redact is still unredacted there, and how many it refused as the
-    row's live head, which no later call redacts either."""
+    version it was to redact is still unredacted there or not yet in ClickHouse's history,
+    and how many it refused as the row's live head, which no later call redacts either."""
 
     left: bool
     refused: int
@@ -326,24 +326,25 @@ async def redact_other_name(
     key: MemoryKey,
     texts: Collection[str],
     *,
+    found: Mapping[int, str],
     scrubbed: Collection[int] = (),
     keeping: Collection[str] = (),
-    found: Mapping[int, str] | None = None,
 ) -> Redaction:
-    """The memory versions of the extractor's decision `key` under the key's other name
-    that `stating_under_other_name` answers for `texts`, `scrubbed` and `keeping` (`found`,
-    the caller's read of it, or a read here) redacted as `purge_versions` redacts a version
-    under the namespace's name (`redact_decision_versions`), every other row and version
-    there left: what a privacy removal's version plan takes there while that name holds a
-    row the plan does not purge whole. The read runs again after the redaction, whose
-    mutations finish before it returns, so a key whose redaction landed is clean in the
-    same call."""
-    if found is None:
-        found = await stating_under_other_name(org, key, texts, scrubbed=scrubbed, keeping=keeping)
+    """The memory versions `found` of the extractor's decision `key` under the key's other
+    name, the caller's read of `stating_under_other_name` for `texts`, `scrubbed` and
+    `keeping` and the versions it wrote there since, redacted as `purge_versions` redacts a
+    version under the namespace's name (`redact_decision_versions`), every other row and
+    version there left: what a privacy removal's version plan takes there while that name
+    holds a row the plan does not purge whole. The read runs again after the redaction,
+    whose mutations finish before it returns, so a key whose redaction landed is clean in
+    the same call. A version of `found` with no row in ClickHouse's history counts as left:
+    under the Postgres authority a write returns once its commit is in, and its rows reach
+    ClickHouse with the commit's publication, which the publication lanes may finish later
+    (`insert_versions_over_heads`), so the caller's next call redacts it."""
     if not found:
         return Redaction(left=False, refused=0)
     with pipeline_actor(CASCADE_ACTOR):
-        refused = await redact_decision_versions(
+        out = await _redact_versions(
             org,
             other_name((org, *key))[1:],
             found,
@@ -351,7 +352,7 @@ async def redact_other_name(
             redacted_by=CASCADE_ACTOR,
         )
     left = await stating_under_other_name(org, key, texts, scrubbed=scrubbed, keeping=keeping)
-    return Redaction(left=bool(left), refused=refused)
+    return Redaction(left=bool(left) or out.unresolved > 0, refused=out.refused)
 
 
 async def mutations_running() -> bool:
@@ -599,10 +600,28 @@ async def redact_decision_versions(
     texts and keeps the others as written. A version gone or already redacted is left as
     it is. Answers the versions refused as the row's live head, which only a head written
     since the caller's read can be: the caller runs it again."""
-    if not versions:
-        return 0
+    out = await _redact_versions(org, key, versions, reason=reason, redacted_by=redacted_by)
+    return out.refused
+
+
+class _Redacted(NamedTuple):
+    """What `_redact_versions` left: the versions refused as the row's live head, and
+    those with no row in ClickHouse's history (`store.version_ids`), which it could not
+    name."""
+
+    refused: int
+    unresolved: int
+
+
+async def _redact_versions(
+    org: str, key: MemoryKey, versions: Collection[int], *, reason: str, redacted_by: str
+) -> _Redacted:
+    """`redact_decision_versions`, answering the versions it could not name too."""
+    wanted = sorted(set(versions))
+    if not wanted:
+        return _Redacted(0, 0)
     with decision_reads():
-        memory_ids = await store.version_ids(org, [(key, v) for v in sorted(set(versions))])
+        memory_ids = await store.version_ids(org, [(key, v) for v in wanted])
     left = 0
     for (_key, version), memory_id in sorted(memory_ids.items()):
         # A decision statement: a version it reads as absent or redacted is left as it is.
@@ -621,7 +640,7 @@ async def redact_decision_versions(
             stated_only=True,
         )
         left += bool(out.refused_head)
-    return left
+    return _Redacted(left, len(wanted) - len(memory_ids))
 
 
 async def clear_people(org: str, key: MemoryKey, person_keys: Collection[str]) -> int:

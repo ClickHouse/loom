@@ -608,20 +608,24 @@ version (`labels.refuse_kind_row_in_shadow`), so once a removal reached one of i
 edges or documents it is judged whole, and no version plan moves its row
 (`decision_cascade_acts.judged_whole`):
 
-- while a person or a process stands behind it (a pin, an attestation, an edit, a
-  recorded outcome) and the cause is not a provider's terms, it stays (R8), its own edges
-  at the removed documents written `kept`, with their quotes emptied under a privacy
-  cause. Under a privacy cause its versions then take the steps of a version plan that
-  leave the row (`decision_cascade_acts._settle_apart`, once every live server keeps one
-  record per mined decision): its records and its memory versions from before the move
-  stay under the namespace's name, where `memory.history` serves them (its rows, its
-  `decision_versions`, and `memory.chain`'s version ends). The plan keeps the active
-  version by the row's reason, so the kept versions are restamped without the people
-  fields the removed author's source gave them and settled with no row move, and the
-  versions a removed source supported are purged, past the protection rule and under the
-  decision's review lease, the purge waiting while the mutation tables are behind. No
-  version is stripped for its remaining sources to state again, which would write the
-  row: such a version is purged. The row keeps its people tags;
+- while a person or a process stands behind it (a pin, an attestation, an edit, a recorded
+  outcome) and the cause is not a provider's terms, it stays (R8), its own edges at the
+  removed documents written `kept`, with their quotes emptied under a privacy cause. Under
+  a privacy cause its versions then take the steps of a version plan that leave the row
+  (`decision_cascade_acts._settle_apart`, once every live server keeps one record per
+  mined decision): its records and its memory versions from before the move stay under the
+  namespace's name, where `memory.history` serves them (its rows, its `decision_versions`,
+  and `memory.chain`'s version ends). The plan keeps the active version by the row's
+  reason, so the kept versions are restamped without the people fields the removed
+  author's source gave them and settled with no row move, and the versions a removed
+  source supported are purged, past the protection rule and under the decision's review
+  lease, the purge waiting while the mutation tables are behind. Before that purge, the
+  row's own history under the shadow's name (an earlier build's revisions there) loses the
+  memory versions that state a text the plan takes, the row's own text and the texts of
+  the versions that stay kept, so its live version is never among them; while such a
+  version is left, the purge waits and the key is selected again. No version is stripped
+  for its remaining sources to state again, which would write the row: such a version is
+  purged. The row keeps its people tags;
 - otherwise, under a privacy cause, the cascade's tombstone under the shadow's name takes
   it out of every read and the purge takes it whole;
 - otherwise, with no privacy cause, its own edges at the gone documents are dropped and
@@ -632,14 +636,16 @@ Where the namespace's name holds any other row, standing or tombstoned, and the 
 served one (a supersede that failed), the namespace's row is the head and the shadow's is
 beside it (`Batch.beside`). The head is judged by its own reason. A person or a process
 behind the row beside keeps that row alone, unless a provider's terms took a source
-(`decision_cascade_acts._keeps_beside`): a delete then tombstones the head alone and its
-purge takes the namespace's name alone, as the expiry's does
-([re-derivation](#re-derivation)), the key's records there with it, so `memory.history`
-lists no decision version for the row kept in the shadow. That purge also writes every
-edge of the key `deleted`, so the row kept in the shadow leaves the cascade for good: no
-later removal of a document it cites reaches it. With no one behind the row beside, or
-under a provider's terms, a delete tombstones both rows and its purge takes both names
-([the decision purge](#the-decision-purge)).
+(`decision_cascade_acts._keeps_beside`): a privacy plan leaves that row served and redacts
+from its history only the memory versions that state a text the plan takes, the row's own
+text kept (`_redact_kept_there`), and a delete tombstones the head alone and its purge
+takes the namespace's name alone, as the expiry's does ([re-derivation](#re-derivation)),
+the key's records there with it, so `memory.history` lists no decision version for the row
+kept in the shadow. That purge also writes every edge of the key `deleted`, so the row
+kept in the shadow leaves the cascade for good: no later removal of a document it cites
+reaches it. With no one behind the row beside, or under a provider's terms, a delete
+tombstones both rows and its purge takes both names ([the decision
+purge](#the-decision-purge)).
 
 A privacy plan that purges, strips or scrubs takes under the shadow's name the texts of
 the versions it purges or strips (stripped for their remaining sources to state again),
@@ -678,10 +684,14 @@ first with the cascade's retire trace, since a redaction refuses a live head's v
 counted `retired` with a `retired` audit subject that carries that row's label, and under
 that trace it stays a row no verdict judges. The redaction's mutations finish before its
 call returns, and a read after them tells whether any such version is left unredacted;
-while one is (a mutation that ran past its call), the plan's purge and edges wait. A
-version the redaction refuses as the row's live head, which only a head written there
-since the read can be, ends the wait: the plan completes, the version stays in the shadow,
-and the pass counts it `other_name_refused`, logs the key and notes a failure.
+while one is (a mutation that ran past its call), the plan's purge and edges wait. So does
+a version the redaction could not name, one whose write has not reached ClickHouse's
+history: under the Postgres authority a write returns once its commit is in, and the
+publication that carries its rows to ClickHouse may finish later, so the tombstone's
+version may be missing from the read the redaction names its versions by. A version the
+redaction refuses as the row's live head, which only a head written there since the read
+can be, ends the wait: the plan completes, the version stays in the shadow, and the pass
+counts it `other_name_refused`, logs the key and notes a failure.
 
 The candidates statement reads the head under the namespace's name, which for a decision
 kept by its row in the shadow is a tombstone, the move's or another hand's. A key whose
