@@ -1377,7 +1377,7 @@ link's value. The rows read are the rows the links name: they do not grow with t
 sessions, agents or users that share a key name, and the test reads neither key links
 nor `loom.memory_versions`. Every write that links a pair or a triple to a row sets the
 key. A link with no key names no row and supports nothing. The first relink sweep a
-build begins writes each link stored without a key again with its row's key
+release begins writes each link stored without a key again with its row's key
 (`store.graph_relink.key_links`), and the keyed copy replaces the stored one at a merge.
 It leaves a link whose row is gone or is stored under another user, and a pair link of a
 `high` row to a pair the row does not name. The links are not read under `FINAL`, which
@@ -1900,16 +1900,19 @@ asked for the write (`label_scope.judged_as`, `namespace_labels.unattended_loade
 in the workers process, which installs no label loader. Every read of theirs that takes
 the request's label scope, the conflict check's, the existing memories the extractor is
 shown, the batch's read of its keys' versions (`labels.key_pairs`), same-key
-supersession's and the read of the session's earlier procedures among them, reads only
-the rows every reader of the namespace reads, and while the removals are unread no row
-that carries one. So neither retires, flags, supersedes or names a row whose removal
-lapsed. An enqueuer that holds such an entry gets no more from
-its queued write: the write is judged beside, and supersedes, only the rows every reader
-reads, and a fact over a key whose live version carries the entry is written alone under
-its label scope, where the holder's own request could send it with the batch. The queue
-stores no identity for the replay to read by: none can widen it, and a token expired,
-revoked or signed by a key the operator has since removed cannot matter. With auth off
-every caller reads every row, and so does the replay.
+supersession's and the read of the session's earlier procedures among them, reads only the
+rows every reader of the namespace reads, and while the removals are unread no row that
+carries one. So neither write is merged into, stored as a duplicate of, refused by or
+flagged beside a peer whose removal lapsed, nor under `newest_wins` retires or names
+another such row of its key, and the distillation retires no such earlier procedure. A
+fact at a key whose own live version carries a lapsed entry is written alone under its
+label scope: like a request's write at the key, it replaces that version, or is refused by
+its pin. An enqueuer that holds such an entry gets no more from its queued write: the
+write is judged beside, and supersedes, only the peers and other rows of its key that
+every reader reads, and its fact at such a key goes alone, where the holder's own request
+could send it with the batch. The queue stores no identity for the replay to read by: none
+can widen it, and a token expired, revoked or signed by a key the operator has since
+removed cannot matter. With auth off every caller reads every row, and so does the replay.
 
 An `observe.record` that requests `demote_after_capture` schedules one confidence
 change after `capture_demote_days` from receipt. The observation can arrive after

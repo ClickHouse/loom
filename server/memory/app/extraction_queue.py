@@ -1604,9 +1604,7 @@ async def replay_row(row: dict[str, Any]) -> int:
     # The owner stored at enqueue, else the enqueuer: a payload N-1 queued names only its
     # token's own actor. With neither, the replay stamps `process:extraction-worker`.
     owner = str(payload.get(SESSION_OWNER_KEY) or "") or enqueued_actor(row)
-    # No token is bound: every read of the handler that takes the request's label scope
-    # (`label_scope.scope`), its conflict check's, its batch's and its same-key
-    # supersession's among them, reads only the rows every reader of the namespace reads.
+    # No token is bound: the handler reads only the rows every reader of the namespace reads.
     with (
         _prov.pipeline_actor(replay_actor(row), capture_origin=origin, session_owner=owner),
         read_filters_bound(None, scope),

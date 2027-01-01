@@ -232,7 +232,10 @@ DERIVED_TABLES: Final[Mapping[str, DerivedRule]] = MappingProxyType(
             ),
             "resolves_source",
         ),
-        # Served with its decision, a loom.memory row read under the scope.
+        # Served with its decision, a loom.memory row read under the scope. A purged
+        # decision has no row: the cascade counts read the label its purge recorded
+        # (`purged_label`, the head's name and removal entries), the one label field a
+        # resolving table holds (`tests/unit/test_derived_tables.py`).
         "loom.decision_sources": "resolves_source",
         # Served with its memory row.
         "loom.memory_code_links": "resolves_source",
@@ -2601,10 +2604,6 @@ def install(loader: Loader, labels_possible: LabelsPossible = _every_org) -> Non
     _loader, _labels_possible = loader, labels_possible
 
 
-def installed() -> bool:
-    return _loader is not None
-
-
 # The loader of a write no request carries, bound by `judged_as`; None elsewhere.
 _judged: ContextVar[Loader | None] = ContextVar("loom_label_judged", default=None)
 
@@ -2648,7 +2647,7 @@ async def may_hold_labelled_rows(org: str) -> bool:
 def readiness_check() -> readiness.CheckResult:
     """A process that serves requests has its loader: without one, every read would take
     the plain namespace filter and serve rows whose removal lapsed."""
-    return readiness.result(installed(), "the label scope loader is not installed")
+    return readiness.result(_loader is not None, "the label scope loader is not installed")
 
 
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:

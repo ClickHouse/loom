@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MemoryListEntry, MemoryListResponse } from "../api";
+import type { InstructionRef, MemoryListEntry, MemoryListResponse } from "../api";
 import { act, cleanup, renderHook, waitFor } from "../test/rtl";
 import { must } from "../test/must";
 
@@ -7,16 +7,17 @@ import { must } from "../test/must";
 // the lists whose rows move with no write to the namespace (the two instruction-file
 // statuses, a scope that ended and the deleted rows), which the server answers with the
 // whole list under the version it named before; the last ones are the browsed list's and
-// a first read's that failed.
+// a first read's that failed or was refused.
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listMemories: vi.fn(),
 }));
-import { listMemories } from "../api";
+import { ApiError, listMemories } from "../api";
 import { type ListFilter, useMemoryListRead } from "./memoryListReads";
 
 const identity = { org: "dev", namespace: "team", agent: "loom-ui" };
+const OTHER = { ...identity, namespace: "other" };
 
 const entry = (memory_key: string): MemoryListEntry => ({
   memory_key,
@@ -52,30 +53,46 @@ const LISTS: Array<[string, ListFilter, boolean]> = [
   ["Recently deleted", { tags: [], agent: "", status: "live" }, true],
 ];
 
-function read(filter: ListFilter, showDeleted: boolean) {
-  return renderHook(() =>
-    useMemoryListRead({
-      identity,
-      filter,
-      filtered: filter.status !== "live",
-      page: 0,
-      pageSize: 50,
-      showDeleted,
-      memoriesVersion: 0,
-    }),
+/** What a case moves under the hook: the filter, the namespace, the count of writes. */
+interface Moved {
+  filter: ListFilter;
+  identity: typeof identity;
+  memoriesVersion: number;
+}
+
+/** The list under `filter`, which `rerender` reads again as the props it is given say. */
+function readAs(filter: ListFilter, showDeleted = false) {
+  return renderHook(
+    (moved: Moved) =>
+      useMemoryListRead({
+        ...moved,
+        filtered: moved.filter.status !== "live",
+        page: 0,
+        pageSize: 50,
+        showDeleted,
+      }),
+    { initialProps: { filter, identity, memoriesVersion: 0 } },
   );
 }
+
+/** The list under `filter`, live or deleted, for a case that moves nothing under it. */
+const read = (filter: ListFilter, showDeleted: boolean) => readAs(filter, showDeleted);
 
 type Read = ReturnType<typeof read>["result"];
 const keys = (result: Read) => result.current.entries?.map((e) => e.memory_key);
 
-/** The next 8 s refresh, once the server answered it. */
-async function refresh() {
+/** The next 8 s refresh, once it is sent: what it asked with. */
+async function sent() {
   const before = vi.mocked(listMemories).mock.calls.length;
   await vi.advanceTimersByTimeAsync(8000);
   await waitFor(() => expect(vi.mocked(listMemories).mock.calls.length).toBe(before + 1));
+  return must(vi.mocked(listMemories).mock.calls[before][2], "the refresh's options");
+}
+
+/** The next 8 s refresh, once the server answered it. */
+async function refresh() {
   // The poll names the version it holds, and the answer is the whole list all the same.
-  expect(must(vi.mocked(listMemories).mock.calls[before][2], "the refresh's options").known_version).toBe("7");
+  expect((await sent()).known_version).toBe("7");
 }
 
 beforeEach(() => {
@@ -128,6 +145,51 @@ describe.each(LISTS)("the 8 s refresh of %s", (_name, filter, showDeleted) => {
     // The same array: no card renders again, and a tick, the focus and the scroll stay.
     expect(result.current.entries).toBe(painted);
     expect(result.current.entriesAt).toBe(at);
+    expect(result.current.newRows.size).toBe(0);
+  });
+
+  it("repaints a row the answer lists at another version, and no other", async () => {
+    listed = ["a", "b"];
+    const { result } = read(filter, showDeleted);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    const [a] = must(result.current.entries, "the rows read");
+    vi.mocked(listMemories).mockImplementationOnce(async () => ({
+      ...answer(listed),
+      entries: [entry("a"), { ...entry("b"), version_text: "2", value: "b, written again" }],
+    }));
+    await refresh();
+    await waitFor(() => expect(result.current.entries?.[1].value).toBe("b, written again"));
+    // The row at the version on screen keeps its object, so its card does not render again,
+    // and a row written again is not one that came.
+    expect(result.current.entries?.[0]).toBe(a);
+    expect(result.current.newRows.size).toBe(0);
+  });
+
+  it("repaints what the answer says of every row when one of them moved", async () => {
+    listed = ["a", "b"];
+    const { result } = read(filter, showDeleted);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    // A row comes, and the answer says something else of a row at the version on screen.
+    vi.mocked(listMemories).mockImplementationOnce(async () => ({
+      ...answer(["c", "a", "b"]),
+      entries: [entry("c"), { ...entry("a"), status: "conflicted" }, entry("b")],
+    }));
+    await refresh();
+    await waitFor(() => expect(keys(result)).toEqual(["c", "a", "b"]));
+    expect(result.current.entries?.[1].status).toBe("conflicted");
+  });
+
+  it("follows another order of the same rows", async () => {
+    listed = ["a", "b"];
+    const { result } = read(filter, showDeleted);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    const [a, b] = must(result.current.entries, "the rows read");
+    listed = ["b", "a"];
+    await refresh();
+    await waitFor(() => expect(keys(result)).toEqual(["b", "a"]));
+    // The rows moved and none was written: each keeps its object.
+    expect(result.current.entries?.[0]).toBe(b);
+    expect(result.current.entries?.[1]).toBe(a);
     expect(result.current.newRows.size).toBe(0);
   });
 
@@ -184,7 +246,9 @@ describe.each(LISTS)("the 8 s refresh of %s", (_name, filter, showDeleted) => {
 describe("the 8 s refresh of a list the server could not read whole", () => {
   const ENDED: ListFilter = { tags: [], agent: "", status: "scope_ended" };
   const IN_FILE: ListFilter = { tags: [], agent: "", status: "in_file" };
-  // What the server answers when it could not read which scopes ended: no row, and the note.
+  // What the server answers when it could not read which scopes ended, and when it read them
+  // in a namespace of more scoped lines than it reads and none of those ended: no row, and
+  // the note.
   const unread = (): MemoryListResponse => ({
     ...answer([]),
     degraded: ["memory.list: fact_scope_unverified (ReadTimeout)"],
@@ -205,6 +269,46 @@ describe("the 8 s refresh of a list the server could not read whole", () => {
     listed = ["a"];
     await refresh();
     await waitFor(() => expect(keys(result)).toEqual(["a"]));
+  });
+
+  it("holds one answer with the note, and paints the same answer at the next refresh", async () => {
+    listed = ["a", "b"];
+    const { result } = read(ENDED, false);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    const painted = result.current.entries;
+    // Another session took the last ended rows off the list, in a namespace of more scoped
+    // lines than the server reads: it lists no row with the note at every read from here on.
+    vi.mocked(listMemories).mockImplementation(async () => unread());
+    await refresh();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(result.current.entries).toBe(painted);
+    // The answer after the held one is the list: the rows leave with no write made here.
+    await refresh();
+    await waitFor(() => expect(keys(result)).toEqual([]));
+  });
+
+  it("holds an answer with the note again after an answer that listed rows", async () => {
+    listed = ["a", "b"];
+    const { result } = read(ENDED, false);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    vi.mocked(listMemories).mockImplementationOnce(async () => unread());
+    await refresh();
+    listed = ["a"];
+    await refresh();
+    await waitFor(() => expect(keys(result)).toEqual(["a"]));
+    const painted = result.current.entries;
+    vi.mocked(listMemories).mockImplementation(async () => unread());
+    await refresh();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    // The rows' own answer ended the hold before it, so this answer is held as a first one,
+    // and the one after it is painted.
+    expect(result.current.entries).toBe(painted);
+    await refresh();
+    await waitFor(() => expect(keys(result)).toEqual([]));
   });
 
   it("keeps the reader's notes and the list's figures beside the ended rows", async () => {
@@ -280,12 +384,184 @@ describe("the 8 s refresh of a list the server could not read whole", () => {
     const { result } = read(ENDED, false);
     await waitFor(() => expect(result.current.loadError).not.toBeNull());
     vi.mocked(listMemories).mockImplementation(async () => unread());
-    const before = vi.mocked(listMemories).mock.calls.length;
-    await vi.advanceTimersByTimeAsync(8000);
-    await waitFor(() => expect(vi.mocked(listMemories).mock.calls.length).toBe(before + 1));
+    await sent();
     // The page shows the failure and no row: the answer is painted as a first read's.
     await waitFor(() => expect(result.current.loadError).toBeNull());
     expect(keys(result)).toEqual([]);
+    expect(result.current.filterRead).toBe(true);
+  });
+
+  it("follows an earlier refresh that lands after an answer painted over a failed read", async () => {
+    listed = [];
+    // The first read fails; then a slow refresh, and one the server answers with no row and
+    // the note.
+    let land: (r: MemoryListResponse) => void = () => {};
+    vi.mocked(listMemories)
+      .mockImplementationOnce(async () => {
+        throw new Error("the list was not read");
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            land = resolve;
+          }),
+      )
+      .mockImplementationOnce(async () => unread());
+    const { result } = read(ENDED, false);
+    await waitFor(() => expect(result.current.loadError).not.toBeNull());
+    await sent();
+    await sent();
+    await waitFor(() => expect(result.current.loadError).toBeNull());
+    expect(keys(result)).toEqual([]);
+    await act(async () => {
+      land(answer(["a"]));
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    // The painted answer took nothing either, so the earlier refresh still says what the
+    // list holds.
+    await waitFor(() => expect(keys(result)).toEqual(["a"]));
+  });
+
+  it("keeps the ended rows on screen at the first read a write starts", async () => {
+    listed = ["a", "b"];
+    const { result, rerender } = readAs(ENDED);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    const painted = result.current.entries;
+    vi.mocked(listMemories).mockImplementationOnce(async () => unread());
+    const before = vi.mocked(listMemories).mock.calls.length;
+    rerender({ filter: ENDED, identity, memoriesVersion: 1 });
+    await waitFor(() => expect(vi.mocked(listMemories).mock.calls.length).toBe(before + 1));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    // The rows were read for this filter: the same array, and the busy mark is gone.
+    expect(result.current.entries).toBe(painted);
+    expect([result.current.refreshing, result.current.filterRead]).toEqual([false, true]);
+    // The next whole answer is painted as the write's first read: no row is marked as one
+    // that came.
+    listed = ["c", "a"];
+    await sent();
+    await waitFor(() => expect(keys(result)).toEqual(["c", "a"]));
+    expect(result.current.newRows.size).toBe(0);
+  });
+
+  it("paints an empty list at the refresh after a write's first read it held", async () => {
+    listed = ["a", "b"];
+    const { result, rerender } = readAs(ENDED);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    const painted = result.current.entries;
+    // The write took the last ended rows off the list, in a namespace of more scoped lines
+    // than the server reads: it lists no row with the note at every read from here on.
+    vi.mocked(listMemories).mockImplementation(async () => unread());
+    const before = vi.mocked(listMemories).mock.calls.length;
+    rerender({ filter: ENDED, identity, memoriesVersion: 1 });
+    await waitFor(() => expect(vi.mocked(listMemories).mock.calls.length).toBe(before + 1));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(result.current.entries).toBe(painted);
+    // The answer after the held one is the list: the rows the write took leave the page.
+    await sent();
+    await waitFor(() => expect(keys(result)).toEqual([]));
+    expect([result.current.refreshing, result.current.filterRead]).toEqual([false, true]);
+  });
+
+  it("keeps at a write's first read the rows a refresh painted before the first read landed", async () => {
+    // The list's first read never lands, and the 8 s tick paints its rows.
+    vi.mocked(listMemories).mockImplementationOnce(() => new Promise(() => {}));
+    listed = ["a", "b"];
+    const { result, rerender } = readAs(ENDED);
+    await vi.advanceTimersByTimeAsync(8000);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    expect(result.current.filterRead).toBe(false);
+    const painted = result.current.entries;
+    vi.mocked(listMemories).mockImplementationOnce(async () => unread());
+    const before = vi.mocked(listMemories).mock.calls.length;
+    rerender({ filter: ENDED, identity, memoriesVersion: 1 });
+    await waitFor(() => expect(vi.mocked(listMemories).mock.calls.length).toBe(before + 1));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    // The rows are the ended list's, whichever read painted them: the page keeps them and
+    // says they were read for this filter.
+    expect(result.current.entries).toBe(painted);
+    expect([result.current.refreshing, result.current.filterRead]).toEqual([false, true]);
+  });
+
+  it("paints an empty list when the first read of the ended list follows another list's rows", async () => {
+    listed = ["a", "b"];
+    const { result, rerender } = readAs(IN_FILE);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    vi.mocked(listMemories).mockImplementation(async () => unread());
+    rerender({ filter: ENDED, identity, memoriesVersion: 0 });
+    // The rows on screen are not the ended list's.
+    await waitFor(() => expect(keys(result)).toEqual([]));
+    expect(result.current.filterRead).toBe(true);
+  });
+
+  it("paints an empty list when the ended list's first read follows another list's refresh", async () => {
+    listed = ["a", "b"];
+    const { result, rerender } = readAs(ENDED);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    // The in-file list's first read never lands, and the 8 s tick paints its rows.
+    vi.mocked(listMemories).mockImplementationOnce(() => new Promise(() => {}));
+    listed = ["c", "d"];
+    rerender({ filter: IN_FILE, identity, memoriesVersion: 0 });
+    await vi.advanceTimersByTimeAsync(8000);
+    await waitFor(() => expect(keys(result)).toEqual(["c", "d"]));
+    vi.mocked(listMemories).mockImplementation(async () => unread());
+    rerender({ filter: ENDED, identity, memoriesVersion: 0 });
+    // The last first read to land was the ended list's, and the rows on screen are not.
+    await waitFor(() => expect(keys(result)).toEqual([]));
+    expect(result.current.filterRead).toBe(true);
+  });
+
+  it("paints an empty list when the first read in another namespace lists no row with the note", async () => {
+    listed = ["a", "b"];
+    const { result, rerender } = readAs(ENDED);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    vi.mocked(listMemories).mockImplementation(async () => unread());
+    rerender({ filter: ENDED, identity: OTHER, memoriesVersion: 0 });
+    // The rows that were on screen are the other namespace's.
+    await waitFor(() => expect(result.current.listedIn).toBe("dev/other"));
+    expect(keys(result)).toEqual([]);
+  });
+
+  it("paints an empty list when a write's first read follows one that failed", async () => {
+    listed = ["a", "b"];
+    const { result, rerender } = readAs(ENDED);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    vi.mocked(listMemories).mockImplementationOnce(async () => {
+      throw new Error("the list was not read");
+    });
+    rerender({ filter: ENDED, identity, memoriesVersion: 1 });
+    await waitFor(() => expect(result.current.loadError).not.toBeNull());
+    vi.mocked(listMemories).mockImplementation(async () => unread());
+    rerender({ filter: ENDED, identity, memoriesVersion: 2 });
+    // The page shows the failure and no row to keep.
+    await waitFor(() => expect(result.current.loadError).toBeNull());
+    expect(keys(result)).toEqual([]);
+  });
+
+  it("paints an empty list when a write's first read follows a Retry still on its way", async () => {
+    listed = ["a", "b"];
+    const { result, rerender } = readAs(ENDED);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    vi.mocked(listMemories).mockImplementationOnce(async () => {
+      throw new Error("the list was not read");
+    });
+    rerender({ filter: ENDED, identity, memoriesVersion: 1 });
+    await waitFor(() => expect(result.current.loadError).not.toBeNull());
+    // The Retry blanks the list while it reads, and its answer never comes.
+    vi.mocked(listMemories).mockImplementationOnce(() => new Promise(() => {}));
+    act(() => {
+      result.current.retry();
+    });
+    await waitFor(() => expect(result.current.entries).toBeNull());
+    vi.mocked(listMemories).mockImplementation(async () => unread());
+    rerender({ filter: ENDED, identity, memoriesVersion: 2 });
+    // The page shows no row to keep.
+    await waitFor(() => expect(keys(result)).toEqual([]));
   });
 
   it("follows the answer of another list that carries the note", async () => {
@@ -296,6 +572,45 @@ describe("the 8 s refresh of a list the server could not read whole", () => {
     vi.mocked(listMemories).mockImplementationOnce(async () => ({ ...unread(), ...answer(["a"]) }));
     await refresh();
     await waitFor(() => expect(keys(result)).toEqual(["a"]));
+  });
+});
+
+describe("the 8 s refresh of a list whose instruction-file refs the server could not read", () => {
+  const IN_FILE: ListFilter = { tags: [], agent: "", status: "in_file" };
+  const refs = (): InstructionRef[] => [{ repo: "r1", path: "AGENTS.md", state: "present", current: true }];
+  const inFile = (memory_key: string): MemoryListEntry => ({ ...entry(memory_key), instruction_refs: refs() });
+  const again = { version_text: "2", value: "b, written again" };
+
+  it("keeps the refs each row shows, and paints the refs of the next answer that read them", async () => {
+    vi.mocked(listMemories).mockImplementation(async () => ({
+      ...answer(["a", "b"]),
+      entries: [inFile("a"), inFile("b")],
+    }));
+    const { result } = read(IN_FILE, false);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    const [a] = must(result.current.entries, "the rows read");
+    // A row comes and one is written again, in an answer whose refs read failed: it lists
+    // no ref of any row, and says so.
+    vi.mocked(listMemories).mockImplementationOnce(async () => ({
+      ...answer(["c", "a", "b"]),
+      entries: [entry("c"), entry("a"), { ...entry("b"), ...again }],
+      degraded: ["memory.list: instruction_refs_unread (ReadTimeout)"],
+    }));
+    await refresh();
+    await waitFor(() => expect(keys(result)).toEqual(["c", "a", "b"]));
+    // Unread refs are not refs that left: a row on the page keeps its own, the one written
+    // again beside its new text, and the row that says what it said keeps its object.
+    expect(result.current.entries?.[1]).toBe(a);
+    expect(result.current.entries?.[2]).toEqual({ ...inFile("b"), ...again });
+    expect(result.current.entries?.[0].instruction_refs).toBeUndefined();
+    // The next answer read them: the row that came shows its refs, with no row moved.
+    vi.mocked(listMemories).mockImplementation(async () => ({
+      ...answer(["c", "a", "b"]),
+      entries: [inFile("c"), inFile("a"), { ...inFile("b"), ...again }],
+    }));
+    await refresh();
+    await waitFor(() => expect(result.current.entries?.[0].instruction_refs).toEqual(refs()));
+    expect(result.current.entries?.[1]).toBe(a);
   });
 });
 
@@ -378,27 +693,32 @@ describe("the 8 s refresh of the browsed list", () => {
 });
 
 describe("a first read that failed", () => {
-  it("shows no figure of the list read before it", async () => {
-    const props = (filter: ListFilter) => ({
-      identity,
-      filter,
-      filtered: true,
-      page: 0,
-      pageSize: 50,
-      showDeleted: false,
-      memoriesVersion: 0,
-    });
+  it("shows no cut mark of the list read before it", async () => {
     vi.mocked(listMemories).mockImplementation(async () => ({ ...answer(["a", "b"]), truncated: true }));
-    const { result, rerender } = renderHook((filter: ListFilter) => useMemoryListRead(props(filter)), {
-      initialProps: { tags: [], agent: "", status: "in_file" },
-    });
+    const { result, rerender } = readAs({ tags: [], agent: "", status: "in_file" });
     await waitFor(() => expect(result.current.truncated).toBe(true));
     vi.mocked(listMemories).mockImplementation(async () => {
       throw new Error("the list was not read");
     });
-    rerender({ tags: [], agent: "", status: "declined_in_review" });
+    rerender({ filter: { tags: [], agent: "", status: "declined_in_review" }, identity, memoriesVersion: 0 });
     await waitFor(() => expect(result.current.loadError).not.toBeNull());
     // The cut list is off the page with its rows.
+    expect(result.current.truncated).toBe(false);
+  });
+});
+
+describe("a first read of the ended list that a server a release behind refuses", () => {
+  it("shows no cut mark of the list read before it", async () => {
+    vi.mocked(listMemories).mockImplementation(async () => ({ ...answer(["a", "b"]), truncated: true }));
+    const { result, rerender } = readAs({ tags: [], agent: "", status: "in_file" });
+    await waitFor(() => expect(result.current.truncated).toBe(true));
+    vi.mocked(listMemories).mockImplementation(async () => {
+      throw new ApiError({ status: 422, code: "VALIDATION_ERROR", message: "applies: unknown value" });
+    });
+    rerender({ filter: { tags: [], agent: "", status: "scope_ended" }, identity, memoriesVersion: 0 });
+    await waitFor(() => expect(result.current.filterRead).toBe(true));
+    // An empty list and no failure: the cut list is off the page with its rows.
+    expect([keys(result), result.current.loadError]).toEqual([[], null]);
     expect(result.current.truncated).toBe(false);
   });
 });

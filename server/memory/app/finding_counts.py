@@ -122,7 +122,10 @@ async def _waiting(org: str, namespace: str) -> Waiting:
     caller with no token (`capture_review.visible_to`): where the deployment requires a
     token, no session memory a writer captured, which waits for its own writer, since the
     stored count is shown to readers who are not shown another writer's capture; where it
-    requires none, every proposal, all of them the single user's to see."""
+    requires none, every proposal, all of them the single user's to see. Its `review` kind
+    derives who can act from this process's revocation list at whatever age that list has;
+    the fold keeps each kind's count, for `review` the items whose review waits for a
+    person, and never a steward, a problem or the account that should act."""
     defaults = NamespaceWorklistInput.model_fields
     async with pg_validation.published_reads(org, [namespace]):
         return await worklist.waiting(

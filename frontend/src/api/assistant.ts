@@ -819,7 +819,8 @@ export interface PostingsState {
   reset_requested_at: string | null;
 }
 
-/** Decisions the cascade handled after their documents were removed. */
+/** Decisions the cascade handled after their documents were removed, of those the caller
+ *  is served. */
 export interface CascadeCounts {
   retired: number;
   deleted: number;

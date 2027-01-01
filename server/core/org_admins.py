@@ -82,6 +82,16 @@ def local() -> bool:
     return not settings.cell and not pg.enabled()
 
 
+async def absorb_brings(org: str, ch: Any = None) -> bool:
+    """Whether an absorb begun here brings `org` and has not landed it, read only where
+    each of its passes deletes the org's rows here as its own copies: with no router under
+    the ClickHouse authority (`local`). A person's first account there and a security
+    canary round wait until it lands (`absorbs_here`)."""
+    if not local():
+        return False
+    return bool(await absorbs_here.unlanded(get_client() if ch is None else ch, [org]))
+
+
 def kept() -> bool:
     """Whether this deployment keeps org admin rows at all: on a cell, or with no router
     under the ClickHouse authority (`local`)."""

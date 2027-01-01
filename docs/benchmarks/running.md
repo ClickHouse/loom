@@ -2345,10 +2345,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   the vector-growth section that `judge` reads at rung `L`.
 - `run` draws its corpus from the generator the `--rig` output calibrated, whether its check
   passed, failed or never ran: the generator is load, not evidence. It refuses a file that
-  names no generator spec. The results' `generator` section holds the spec, the rig's check
-  and filtered check, and `load: true`. It loads the corpus through the content writers onto
-  the ClickHouse and Postgres in its environment, which must be the ladder's own and
-  migrated: it refuses a content directory that holds another org.
+  names no generator spec. The results' `load_generator` section holds the spec, the rig's
+  check and filtered check, and `load: true`; the `generator` section is the growth file's
+  ([below](#rung-h1)). It loads the corpus through the content writers onto the ClickHouse
+  and Postgres in its environment, which must be the ladder's own and migrated: it refuses a
+  content directory that holds another org.
 - The stack's ClickHouse keeps its parts on an object store behind a cache disk, its default
   storage policy: S3 behind a cache disk, as ClickHouse Cloud does, or the local object
   store of `dev/clickhouse-shard/`. `run` refuses a shard table on any other disk, where no
@@ -2405,21 +2406,28 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
 - `judge` merges the results files, reads from the model file the lines measured or priced
   before the harness, the cost model's other lines, the reference ingest rate and the
   hosted rungs' lines (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A
-  gate whose section no file holds fails as not measured. `--section NAME=FILE` reads a
-  section whole from a report another harness wrote, such as rung `H1`'s embedder section
-  from `bench/embedder_cost.py`'s report. A hosted rung's spend, summed over the runs whose
-  results it reads, is recorded beside its line.
+  gate whose section no file holds fails as not measured. A list section's rows are joined
+  across the files. Two files that hold another section with different values are refused,
+  with exit 2 and the section named, so no verdict rests on the order of the files. A run's
+  own record, such as its `rung` and `loaded` sections, is read by no gate and left out
+  (`RUN_RECORD` in `bench/content_scale.py`). `--section NAME=FILE` reads a section whole
+  from a report another harness wrote, such as rung `H1`'s embedder section from
+  `bench/embedder_cost.py`'s report, in place of the files' own, which are not merged. A
+  hosted rung's spend, summed over the runs whose results it reads, is recorded beside its
+  line.
 - At rung `L` the gates that read a recall, the rows scanned for one, scan work or term
   statistics are load: `end_to_end`, `latency`, `cold`, `exhaustive`, `cost` and `lexical`.
   `judge` runs their lines and records those figures' checks, each detail starting with
   `load: the generator is not evidence`, so they never fail the rung, and `plan` names the
   gates. Their checks that read no neighbourhood are judged as written: the writer ingesting
   throughout at the reference rate, the one-namespace class probing its lists, and no
-  whole-org cold answer short with no coverage note. A figure their sections do not hold
-  still fails as not measured. The other gates judge as written. `transitions` judges a
-  recall against the target, so its section comes from real vectors, not from rung `L`'s
-  corpus. `vector_growth` judges the fit, which pools the generator's points only if its
-  check passed. The latency gates are judged at rungs `H1` and `H2`, on real vectors.
+  whole-org cold answer short with no coverage note. A figure their sections do not hold is
+  recorded as not measured, but a missing figure still fails a check they judge. The hosted
+  rungs judge those figures, and there a missing section fails: `exhaustive` and `latency`
+  at `H1`, `latency`, `lexical` and `cost` at `H2`, on real vectors. The other gates judge
+  as written. `transitions` judges a recall against the target, so its section comes from
+  real vectors, not from rung `L`'s corpus. `vector_growth` judges the fit, which pools the
+  generator's points only if its check passed.
 
 #### Rung L's answers
 
@@ -2478,13 +2486,20 @@ search path (`bench/content_scale_hosted.py`). It spends: it refuses to start un
 names the services it stops and deletes through the ClickHouse Cloud API (`--cloud-org`,
 `--service` for each, and the key in `LOOM_LADDER_CLOUD_KEY_ID` and
 `LOOM_LADDER_CLOUD_KEY_SECRET`), the hourly price its spend is logged at (`--hourly-usd`)
-and, for the filtered leg, the model file (`--model`).
+and, for the filtered leg, the model file (`--model`). It also refuses until rung `L`
+passes: `--rung-l` names each of rung `L`'s results files and `--rung-l-section NAME=FILE`
+each section read whole, which are judged with `--model` as `judge --rung L` judges its
+`--results` and `--section`. It refuses without `--model`, and names each gate that fails
+with its failing checks and their details. A fault rung `L` can find costs nothing there
+and hosted days here.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
     --writer <insert-host:port> --search <search-host:port> --approve-spend \
     --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
     --texts corpus.jsonl --model model.json --keep-services \
+    --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
+    --rung-l bench/out/content_scale/answers.json \
     --out bench/out/content_scale/h1.json
 # The leakage suite and the rung's other suites run on the kept services here.
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
@@ -2495,7 +2510,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 --corpus g
     --rig bench/out/content_scale/rig.json --leg growth \
     --writer <generator-insert-host:port> --search <generator-search-host:port> \
     --approve-spend --cloud-org <org-id> --service <generator-insert-id> \
-    --service <generator-search-id> --hourly-usd <usd> \
+    --service <generator-search-id> --hourly-usd <usd> --model model.json \
+    --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
+    --rung-l bench/out/content_scale/answers.json \
     --out bench/out/content_scale/h1-generator.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale growth \
     --points bench/out/content_scale/h1.npz \
