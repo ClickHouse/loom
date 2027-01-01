@@ -451,7 +451,8 @@ export interface RunListPage {
   listsUnread?: boolean;
 }
 
-/** The note run.list's `degraded` carries when it answered a page's stored key lists unread. */
+/** The note `degraded` carries when run.list answered a page's stored key lists unread, or
+ *  run.reliance a run's memory items and report. */
 export const STORED_KEYS_UNREAD = "stored_keys_unread";
 
 /** The agent a curator pass's row is filed under (`PASS_AGENT`, server/tasks/domain/session_runs.py). */
@@ -578,6 +579,26 @@ export interface RunRelianceResponse {
   ignored_args?: string[];
   // What the answer covers. Absent from a server a release behind.
   coverage?: Coverage | null;
+  // Why the answer may leave something out (`relianceMemoriesUnread`).
+  degraded?: string[];
+}
+
+// The reasons of a `stored_keys_unread` note another try does not change: more than 5,000
+// items or keys (`past the bound of items`, `past the bound of keys`), or a key read past its
+// rows' ceiling.
+const UNREAD_BOUNDS = ["past the bound of", "KeyRowsPastCeiling"];
+
+/** How run.reliance answered without the memories the run read and reported: null when it
+ *  judged their keys against the reader's labels; else no memory item and no reported key is
+ *  listed (`run.reliance: stored_keys_unread` in `degraded`, and the coverage gap
+ *  `access_unchecked`), and documents, skills and catch-up positions still are. "bound" when
+ *  the run named more than 5,000 items or keys or the key read passed its ceiling, which
+ *  another try does not change; "retry" when the wait for ClickHouse failed or the judgment
+ *  ran past the op's budget. */
+export function relianceMemoriesUnread(out: RunRelianceResponse): "retry" | "bound" | null {
+  const notes = (out.degraded ?? []).filter((note) => note.includes(STORED_KEYS_UNREAD));
+  if (notes.length === 0) return null;
+  return notes.some((note) => UNREAD_BOUNDS.some((bound) => note.includes(bound))) ? "bound" : "retry";
 }
 
 /** What a run was served, at which revisions, and what its agent reported using, in

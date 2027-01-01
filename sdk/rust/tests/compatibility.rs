@@ -489,6 +489,33 @@ fn a_repository_status_this_build_does_not_know_reads_unknown() {
     );
 }
 
+// A run's reliance answer, as a newer server serves it: a coverage gap whose kind or reason
+// this build does not know reads as `Unknown` instead of failing the answer.
+#[test]
+fn a_coverage_gap_this_build_does_not_know_reads_unknown() {
+    use clickhouse_loom::{GapKind, GapReason, Integer, RunRelianceOutput};
+    let value = json!({
+        "found": false,
+        "coverage": {
+            "complete": false,
+            "summary": "memory items are left out",
+            "gaps": [
+                {"kind": "memory", "reason": "access_unchecked"},
+                {"kind": "memory", "reason": "a_later_reason", "count": 3},
+                {"kind": "a_later_kind", "reason": "a_later_reason"}
+            ]
+        }
+    });
+    let output: RunRelianceOutput = serde_json::from_value(value).unwrap();
+    let gaps = output.coverage.unwrap().gaps;
+    assert_eq!(gaps[0].kind, GapKind::Memory);
+    assert_eq!(gaps[0].reason, GapReason::AccessUnchecked);
+    assert_eq!(gaps[1].reason, GapReason::Unknown);
+    assert_eq!(gaps[1].count, Some(Integer::from(3)));
+    assert_eq!(gaps[2].kind, GapKind::Unknown);
+    assert_eq!(gaps[2].reason, GapReason::Unknown);
+}
+
 // A source's budget, as a newer server serves it: a state this build does not know reads as
 // `Unknown`, the state the server sends for a budget with nothing recorded.
 #[test]
