@@ -6,17 +6,17 @@ scrub overtook leaves the stamp for the purge; a keep under a privacy cause empt
 quotes and marks the earlier edges; a keep under a pin after a person's restore leaves the
 restore on the edges, so the row stays once unpinned, and a restore one own edge records
 is read whichever edge comes first, a person's restore holds once one of its documents is
-back, mined again or restored, and deleted again, while a row a document's restore brought
-back is purged under an earlier mark; a judge records the version judged; a drop names own
-edges only and leaves a PR's edge after another hand's delete; a PR's address reads live;
-a privacy delete's first phase stamps and tombstones with no audit row, its second purges
-by the record's deadline and leaves an unconfirmed key; a tombstoned head that holds a
-procedure loses its run ledger inside the cascade's journal path; a pass over a mirror
-purges a pinned decision the rolling leg stamped and hands none on; a decision a labelled
-write stored in the derived shadow is judged by its row there, whole, and a row there
-beside the namespace's is judged apart from it; a provider's terms purge the rows derived
-from a decision under the namespace's name and its derived shadow's, each name's in a call
-of its own; the public counts (the kill switch:
+back, mined again before or after the next pass or restored, and deleted again, while a
+row a document's restore brought back is purged under an earlier mark; a judge records the
+version judged; a drop names own edges only and leaves a PR's edge after another hand's
+delete; a PR's address reads live; a privacy delete's first phase stamps and tombstones
+with no audit row, its second purges by the record's deadline and leaves an unconfirmed
+key; a tombstoned head that holds a procedure loses its run ledger inside the cascade's
+journal path; a pass over a mirror purges a pinned decision the rolling leg stamped and
+hands none on; a decision a labelled write stored in the derived shadow is judged by its
+row there, whole, and a row there beside the namespace's is judged apart from it; a
+provider's terms purge the rows derived from a decision under the namespace's name and its
+derived shadow's, each name's in a call of its own; the public counts (the kill switch:
 tests/unit/test_decision_cascade_backfill.py)."""
 
 from __future__ import annotations
@@ -860,13 +860,50 @@ async def test_a_restore_with_a_document_back_holds_once_it_is_mined_again_and_d
     ]
     fake.calls.clear()
     fresh = {e.source_uri: replace(e, state="live", cause="", doc_revision=2) for e in stored}
-    assert not acts.decision_lineage.edge_wanted(stored[1], head, fresh["b.md"])
+    restored = acts.decision_lineage.restore_marked_by(head, stored)
+    assert not acts.decision_lineage.edge_wanted(stored[1], head, fresh["b.md"], restored=restored)
     stored = [
         fresh[e.source_uri]
-        if acts.decision_lineage.edge_wanted(e, head, fresh[e.source_uri])
+        if acts.decision_lineage.edge_wanted(e, head, fresh[e.source_uri], restored=restored)
         else e
         for e in stored[:1]
     ] + stored[1:]
+    gone_again = _batch(head, stored, gone={"a.md", "b.md"}, causes=CAUSES_TWICE)
+    assert await _keep_by_rule(gone_again) == Verdict("keep", "deleted", "restored")
+    assert fake.named("tombstone") == []
+
+
+@pytest.mark.asyncio
+async def test_a_restore_holds_when_a_document_back_is_mined_before_the_next_pass(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """a.md is ingested again, and a person restores the decision with memory.restore,
+    which writes no edge. a.md is mined before the cascade's next pass: the mining leaves
+    its `retired` edge as it is, since the own edges mark the restore, so the pass keeps
+    the restore on b.md's edge and turns a.md's live (R8), and once a.md is deleted again
+    the row stays. Fails when the mining turns a.md's `retired` edge live: the edges then
+    mark no restore, and R10 retires the row a person restored."""
+    head = _frozen_head(pinned=False)
+    edges = _retired_twice()
+    fake.stored = {edges[0].key: edges}
+    mined: list[LineageEdge] = []
+
+    async def rewrite_edges(pairs: Any, **kw: Any) -> list[LineageEdge]:
+        mined.extend(e for e, _version in pairs)
+        return []
+
+    async def write_edges(new: Any, **kw: Any) -> None:
+        mined.extend(new)
+
+    monkeypatch.setattr(acts.store, "rewrite_edges", rewrite_edges)
+    monkeypatch.setattr(acts.store, "write_edges", write_edges)
+    fresh = replace(edges[0], state="live", cause="", doc_revision=2)
+    assert await acts.decision_lineage.record_mined("acme", [(head, fresh)]) == []
+    assert mined == []
+    back = _batch(head, edges, gone={"b.md"}, causes=CAUSES_TWICE)
+    assert await _keep_by_rule(back) == Verdict("keep", "deleted", "restored")
+    stored = _as_written(edges, fake.named("set_edge_state"))
+    fake.calls.clear()
     gone_again = _batch(head, stored, gone={"a.md", "b.md"}, causes=CAUSES_TWICE)
     assert await _keep_by_rule(gone_again) == Verdict("keep", "deleted", "restored")
     assert fake.named("tombstone") == []

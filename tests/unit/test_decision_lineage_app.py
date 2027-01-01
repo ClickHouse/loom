@@ -144,7 +144,7 @@ async def test_the_edge_records_the_documents_owner(
         ({"state": "refused"}, {}, None),
         ({"state": "kept", "kept_by": "pinned"}, {}, None),
         ({"state": "retired", "cause": "deleted"}, {"tombstoned_at": "2026-01-01"}, None),
-        ({"state": "retired", "cause": "deleted"}, {}, "rewrite"),
+        ({"state": "retired", "cause": "deleted"}, {}, None),
         ({"state": "deleted", "source_uri": ""}, {}, "write"),
         (
             {"state": "live", "quotes": (Quote("old", None, "", None, None, None, ""),)},
@@ -153,7 +153,7 @@ async def test_the_edge_records_the_documents_owner(
         ),
         (None, {}, "write"),
     ],
-    ids=["refused", "kept", "retired, row gone", "retired", "deleted", "live", "none"],
+    ids=["refused", "kept", "retired, row gone", "retired, restored", "deleted", "live", "none"],
 )
 async def test_record_mined_replaces_only_what_it_may(
     monkeypatch: pytest.MonkeyPatch, stored: Any, row: dict[str, Any], action: str | None
@@ -174,23 +174,52 @@ async def test_record_mined_replaces_only_what_it_may(
 
 
 @pytest.mark.parametrize(
-    ("stored", "row", "left"),
+    ("stored", "row", "restored", "left"),
     [
-        ({"state": "refused"}, {}, True),
-        ({"cause": "erasure"}, {}, True),
-        ({"state": "kept", "kept_by": "pinned"}, {}, True),
-        ({"state": "retired", "cause": "deleted"}, {"tombstoned_at": "2026-01-01"}, True),
-        ({"state": "retired", "cause": "deleted"}, {}, False),
-        ({"state": "kept", "kept_by": "pinned", "memory_id": M1}, {}, False),
-        ({}, {}, False),
+        ({"state": "refused"}, {}, False, True),
+        ({"cause": "erasure"}, {}, False, True),
+        ({"state": "kept", "kept_by": "pinned"}, {}, False, True),
+        ({"state": "retired", "cause": "deleted"}, {"tombstoned_at": "2026-01-01"}, False, True),
+        ({"state": "retired", "cause": "deleted"}, {}, True, True),
+        ({"state": "retired", "cause": "deleted"}, {}, False, False),
+        ({"state": "kept", "kept_by": "pinned", "memory_id": M1}, {}, False, False),
+        ({"state": "retired", "cause": "deleted", "memory_id": M1}, {}, True, False),
+        ({}, {}, True, False),
     ],
-    ids=["refused", "erasure", "kept", "retired, row gone", "retired", "earlier kept", "live"],
+    ids=[
+        "refused",
+        "erasure",
+        "kept",
+        "retired, row gone",
+        "retired, restore marked",
+        "retired",
+        "earlier kept",
+        "earlier retired",
+        "live",
+    ],
 )
 def test_a_fresh_edge_leaves_as_stored_only_what_it_never_replaces(
-    stored: dict[str, Any], row: dict[str, Any], left: bool
+    stored: dict[str, Any], row: dict[str, Any], restored: bool, left: bool
 ) -> None:
+    """A row's own `retired` edge stays while its own edges mark a person's restore
+    (`restored`): turned live by a mining, it would take the restore with it."""
     mined = _row(**row)
-    assert decision_lineage.left_as_stored(_edge(mined, **stored), mined) is left
+    assert decision_lineage.left_as_stored(_edge(mined, **stored), mined, restored=restored) is left
+
+
+async def test_record_mined_rewrites_a_retired_edge_a_document_restore_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row a document's restore brought back: its edge at that document `live`, and its
+    edge at a.md, a document back since, `retired`. The own edges mark no restore, so a
+    mining of a.md turns that edge live. Fails when the mining leaves it, as it leaves the
+    edges of a row a person restored."""
+    mined = _row()
+    retired = _edge(mined, state="retired", cause="deleted")
+    st = _Store(monkeypatch, [retired, _edge(mined, "b.md")])
+    await _mine(mined)
+    assert [(e.source_uri, e.state) for e, _version in st.rewrites] == [("a.md", "live")]
+    assert decision_lineage.restore_marked_by(mined, [retired]) is True
 
 
 async def test_the_edges_of_a_run_are_one_read_and_one_insert(

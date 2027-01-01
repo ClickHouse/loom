@@ -55,6 +55,7 @@ from server.memory.domain.lineage import (
     privacy_marked,
     quote_sha256,
     restore_edge,
+    restore_marked,
     source_name_of,
 )
 from server.memory.domain.trust import attests, row_content_sha256
@@ -147,31 +148,50 @@ def differs(stored: LineageEdge, fresh: LineageEdge, *, placed: bool = False) ->
 
 
 def edge_wanted(
-    stored: LineageEdge | None, row: MemoryRow, fresh: LineageEdge, *, placed: bool = False
+    stored: LineageEdge | None,
+    row: MemoryRow,
+    fresh: LineageEdge,
+    *,
+    restored: bool,
+    placed: bool = False,
 ) -> bool:
     """Whether the row's edge at this address is to be written as `fresh`: none is stored
     (None), or the stored one may be replaced and names another row (an earlier
     incarnation's), is retired while the row is served, or is live and says other than
     what was just mined (`differs`, with `placed` for a placement's edge). A refused or
-    erasure-marked edge stays, and so does the row's own kept edge (`left_as_stored`)."""
+    erasure-marked edge stays, and so does the row's own kept edge, and its retired edge
+    while the row is not served or its own edges mark a person's restore (`restored`;
+    `left_as_stored`)."""
     if stored is None:
         return True
-    if left_as_stored(stored, row):
+    if left_as_stored(stored, row, restored=restored):
         return False
     if stored.memory_id != row.memory_id or stored.state == "retired":
         return True
     return stored.state == "live" and differs(stored, fresh, placed=placed)
 
 
-def left_as_stored(stored: LineageEdge, row: MemoryRow) -> bool:
+def left_as_stored(stored: LineageEdge, row: MemoryRow, *, restored: bool) -> bool:
     """Whether a fresh edge of `row` leaves the stored edge at its address as it is: a
     refused or erasure-marked edge (`replaceable`), the row's own kept edge, and its
-    retired edge while the row is not served."""
+    retired edge while the row is not served, or while the row's own edges mark a
+    person's restore (`restored`, from `restore_marked_by`): `memory.restore` writes no
+    edge, so turned live here, the edge would take the restore with it, and the cascade's
+    next pass turns it live once it has written the restore on the edges at gone
+    documents (R8), or once every document is back (R11)."""
     if not replaceable(stored):
         return True
     if stored.memory_id != row.memory_id:
         return False
-    return stored.state == "kept" or (stored.state == "retired" and not served(row))
+    return stored.state == "kept" or (stored.state == "retired" and (restored or not served(row)))
+
+
+def restore_marked_by(row: MemoryRow, edges: Sequence[LineageEdge]) -> bool:
+    """Whether `row`'s own edges among the key's `edges` (any state), less the deleted
+    ones, mark a person's restore of it (`lineage.restore_marked`)."""
+    return restore_marked(
+        [e for e in edges if e.memory_id == str(row.memory_id) and e.state != "deleted"]
+    )
 
 
 def stored_at(edges: Sequence[LineageEdge], ref: DocRef) -> LineageEdge | None:
@@ -194,7 +214,8 @@ async def record_mined(
     """Write the `live` edge of each row the extractor just wrote from a document, paired
     with its `fresh_edge`: one read of the rows' edges, one insert of the edges where none
     is stored at the address, and one rewrite, read back, per slice of the stored edges
-    `edge_wanted` replaces, each over the version read. The `lineage` form (the fresh
+    `edge_wanted` replaces, each over the version read and the row's own edges read with
+    it (`restore_marked_by`). The `lineage` form (the fresh
     edges carry their said time and speaker, once every live server keeps one record per
     mined decision) rewrites a stored edge's lineage columns too, which it keeps
     otherwise. The `placed` form (a placement's edges, which name the version they
@@ -211,10 +232,13 @@ async def record_mined(
     new: list[LineageEdge] = []
     rewrites: list[tuple[LineageEdge, int]] = []
     for row, fresh in mined:
-        at = stored_at(stored.get(fresh.key, ()), fresh.address)
+        edges = stored.get(fresh.key, [])
+        at = stored_at(edges, fresh.address)
         if at is None:
             new.append(fresh)
-        elif edge_wanted(at, row, fresh, placed=form == "placed"):
+        elif edge_wanted(
+            at, row, fresh, restored=restore_marked_by(row, edges), placed=form == "placed"
+        ):
             rewrites.append((fresh, at.version))
     await store.write_edges(new)
     return await store.rewrite_edges(rewrites, form=form)

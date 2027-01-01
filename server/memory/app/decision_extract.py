@@ -1590,7 +1590,9 @@ async def _wanted_edges(
             judged = fresh
         else:
             judged = replace(fresh, check_flags=stored.check_flags)
-        if decision_lineage.edge_wanted(stored, row, judged):
+        # The edge at this document alone: `record_mined` judges a retired one again over
+        # the row's own edges, which may mark a person's restore.
+        if decision_lineage.edge_wanted(stored, row, judged, restored=False):
             mined.append((row, fresh))
     return mined
 

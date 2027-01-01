@@ -838,10 +838,11 @@ def _served(
     (`restore_marked`) keeps the row by R8 on every pass, with no mark needed:
     `memory.restore` writes no edge, so the first pass after it, which finds every own edge
     `retired` as R10 left them, writes the edges at gone documents `kept` for the restore
-    and turns those at live ones `live`, and neither a mining nor a document's restore
-    rewrites a `kept` edge (`decision_lineage.left_as_stored`, `restore_for_document`). The
-    restore keeps the row with or without a reason on it, and over a reason the row took
-    since (a pin, an attestation, an edit, an outcome), as a version plan does
+    and turns those at live ones `live`; neither a mining nor a document's restore turns one
+    of them live before that pass, or rewrites a `kept` edge after it
+    (`decision_lineage.left_as_stored`, `restore_for_document`). The restore keeps the row
+    with or without a reason on it, and over a reason the row took since (a pin, an
+    attestation, an edit, an outcome), as a version plan does
     (`decision_cascade_acts._active_frozen`): the frozen rule reads that reason from the row
     on every pass, and the restore only from the edges, so the row stays once it is undone.
     A row a document's restore brought back marks no restore, so it answers to its documents

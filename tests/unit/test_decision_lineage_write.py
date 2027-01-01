@@ -266,8 +266,9 @@ class _Planes:
                 # `edge_wanted` replaces it, and else stays with nothing answered.
                 stored = planes.edges.setdefault(edge.key[4], [])
                 at = decision_lineage.stored_at(stored, edge.address)
+                restored = decision_lineage.restore_marked_by(row, stored)
                 if at is not None and not decision_lineage.edge_wanted(
-                    at, row, edge, placed=form == "placed"
+                    at, row, edge, restored=restored, placed=form == "placed"
                 ):
                     continue
                 stored[:] = [e for e in stored if e is not at] + [replace(edge, version=1)]

@@ -1001,7 +1001,10 @@ async def _place(
             if read is None:
                 return Placed("deferred", hit.key, _MOVED)
             here = decision_lineage.stored_at(read.edges, (ctx.doc_namespace, ctx.source_uri))
-            if here is not None and decision_lineage.left_as_stored(here, read.row):
+            restored = decision_lineage.restore_marked_by(read.row, read.edges)
+            if here is not None and decision_lineage.left_as_stored(
+                here, read.row, restored=restored
+            ):
                 return Placed("deferred", read.key)
             target = await _prepared(read, ordered=kind == "changes")
             if target is None:

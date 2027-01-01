@@ -93,7 +93,11 @@ hundred long addresses never exceed a field.
   retired while the row is served, or is live with other quotes, section, revision or
   source. The decision mining worker's `may_write` is asked before that write only when
   there is an edge to write, so a run with none is not stopped by it. A row's own `kept`
-  edge stays, and so does its `retired` edge while the row is not served; a `refused`
+  edge stays, and so does its `retired` edge while the row is not served, or while the
+  row's own edges mark a person's restore (every one `retired`, or one kept for it:
+  `decision_lineage.restore_marked_by`): the cascade's next pass writes that restore on
+  the edges at gone documents and turns this one live (R8), or turns it live once every
+  document is back (R11), where a rewrite here would take the restore with it; a `refused`
   edge or one an erasure stamped is never rewritten; an edge at another address is never
   touched. Before it deletes its own row it drops the row's `live` edge, unless an
   erasure stamped it (`drop_edges` keeps the stamp): a tombstone under a `live` edge
@@ -179,9 +183,10 @@ keeps such a row on the first pass after the restore, even with no reason on the
 with no mark: it writes the edges at gone documents `kept` with `kept_by = restored` and
 turns those at live documents `live`. Neither a mining nor a document's restore rewrites a
 `kept` edge, so the restore holds when a document that is back is mined again, or
-restored, and then deleted again. Before that pass, a `knowledge.restore` leaves a row
-that is served already as it is, its edge `retired` (`restore_for_document`), so it does
-not turn the edges of a person's restore live. A `knowledge.restore` of one document of a
+restored, and then deleted again. Before that pass neither turns the edges of a person's
+restore live: a mining leaves a row's own `retired` edge while its own edges mark a
+restore (`decision_lineage.left_as_stored`), and a `knowledge.restore` leaves a row that
+is served already as it is, its edge `retired` (`restore_for_document`). A `knowledge.restore` of one document of a
 retired row turns that document's edges live, so a row it brought back marks no restore:
 with another document still gone the mark purges it (R9), and once that document is gone
 again R10 retires it.
