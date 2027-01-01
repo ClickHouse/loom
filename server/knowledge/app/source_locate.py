@@ -534,7 +534,9 @@ async def _served(
     raises StampsUnread for a live match it would judge, which answers 503."""
     home, heads = view.namespace, found.heads
     named = sorted({f for ms in candidates for m in ms if m.namespace == home for f in m.forms})
-    for uri in await documents_repo.label_hidden(view.org, home, named, scope=scope, moved=True):
+    for uri in await documents_repo.label_hidden(
+        view.org, home, named, scope=scope, deleted_heads=True
+    ):
         heads.pop((home, uri), None)
     live = [uri for uri in named if _live(heads.get((home, uri)))]
     if not live:

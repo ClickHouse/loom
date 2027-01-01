@@ -3169,13 +3169,15 @@ async def document_addresses_in(
     (`domain.stored_uri`: a mirrored source's, in its mirror, with its suffix). With
     `scope`, the request's label scope of `namespace`, a form whose newest row it leaves
     out holds nothing, as a form with no row, and so does one whose document a labelled
-    write moved into the derived shadow under a set the scope does not read: the tombstone
-    the move left under the namespace is judged by the shadow's row (`documents.label_hidden`
-    with `moved`). None reads every row. One team-id read, only when a value is a Slack
-    message link, then a head read of every candidate, and with a scope a label read of
-    every candidate under the namespace and under its shadow, whatever the candidates
-    hold (none in an org that holds no labelled row while the scope leaves no row of the
-    namespace out): each one statement for each list a parameter carries."""
+    write moved into the derived shadow under a set the scope does not read: the
+    tombstone the move left under the namespace is judged by the shadow's row
+    (`documents.label_hidden` with `deleted_heads`). None reads every row. One team-id
+    read, only when a value is a Slack message link, then a head read of every candidate,
+    and with a scope a label read of every candidate under the namespace and under its
+    shadow, whatever the candidates hold (none in an org that holds no labelled row while
+    the scope leaves no row of the namespace out, and of the namespace alone in such an
+    org while the scope leaves rows out): each one statement for each list a parameter
+    carries."""
     # in-body: restore's own imports reach this module
     from server.knowledge.app import restore
 
@@ -3187,7 +3189,7 @@ async def document_addresses_in(
         with sequential_reads():  # where the last write is, as the heads are read
             for part in ch_params.chunks(addresses):
                 hidden |= await documents_repo.label_hidden(
-                    org, namespace, part, scope=scope, moved=True
+                    org, namespace, part, scope=scope, deleted_heads=True
                 )
     floor = utc_now() - restore.RESTORE_WINDOW
 

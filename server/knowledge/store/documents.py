@@ -499,15 +499,20 @@ async def known_uris(
     org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
 ) -> set[str]:
     """The sources among `source_uris` that have a document, deleted ones included, as
-    `get_many_by_uris` finds them but without reading any text: the version of each row
-    and head is all it reads, and the label columns too while the label condition leaves
-    rows of the namespace out, so a head it leaves out is unknown. A derived shadow's head
-    is judged under its target's scope (`label_hidden`). The request's store figures are
-    held back by that scope first (`judged_scope`)."""
+    `get_many_by_uris` finds them but without reading any text. Its callers count deleted
+    ones, so each source is judged and read as `label_hidden` with `deleted_heads` judges
+    and reads it: in an org that may hold a labelled row, by the version and label columns
+    of its newest rows under the namespace and its derived shadow, so a head the label
+    condition leaves out, or a tombstone a shadow row it leaves out outranks, is unknown;
+    in an org that holds none, by its row under the namespace alone, whose label columns
+    are read only while the condition leaves rows of the namespace out. A derived shadow's
+    head is judged under its target's scope (`label_hidden`). The request's store figures
+    are held back by that scope first (`judged_scope`)."""
     scope = await judged_scope(org, namespace)
     if not source_uris:
         return set()
-    return set((await _by_label(org, namespace, source_uris, scope, ch))[0])
+    both = await _judges_deleted_heads(org, namespace, True)
+    return set((await _by_label(org, namespace, source_uris, scope, ch, deleted_heads=both))[0])
 
 
 async def uris_at_address_sha256(
@@ -840,7 +845,7 @@ async def label_hidden(
     own_write: bool = False,
     ch: _CHClient | None = None,
     scope: label_scope.LabelScope | None = None,
-    moved: bool = False,
+    deleted_heads: bool = False,
 ) -> set[str]:
     """The sources among `source_uris` whose newest row, a deleted one included, the label
     condition leaves out: each answers as missing, at every time. Empty, with no read,
@@ -856,20 +861,28 @@ async def label_hidden(
     row of the namespace out: the caller reads the target's rows at these addresses,
     counted, before or after.
 
-    `moved`, for a read of a target that answers from a deleted head (a tombstone in its
-    restore window, a deleted document's state or its facts), and that no reserved name
-    (a mirror, a code store) takes: a source whose rows under the target and its derived
-    shadow, judged as `label_split` judges them, the condition keeps none of is left out
-    too. A labelled write over a document of the target stores it in
-    the shadow and leaves a tombstone under the target that carries no label, which the
-    live row in the shadow outranks: judged by its removal entries alone, the tombstone
-    would tell a reader who does not read that row's set that the address holds a
-    document. Both names are then read whatever they hold, and whatever the condition
-    leaves out of the target, unless the org holds no labelled row
-    (`label_scope.may_hold_labelled_rows`), where no shadow row can outrank a tombstone. A
-    read of live heads alone needs none of this: the tombstone serves it nothing."""
+    `deleted_heads`, for a read of a target that answers from a deleted head (a
+    tombstone in its restore window, a deleted document's state or its facts), and that
+    no reserved name (a mirror, a code store) takes: a source whose rows under the
+    target and its derived shadow, judged as `label_split` judges them, the condition
+    keeps none of is left out too. A labelled write over a document of the target stores
+    it in the shadow and leaves a tombstone under the target that carries no label,
+    which the live row in the shadow outranks: judged by its removal entries alone, the
+    tombstone would tell a reader who does not read that row's set that the address
+    holds a document. A person's kept version the condition leaves out decides nothing,
+    as a restore judges it: the shared document under the target is judged as if no one
+    kept a version. Both names are then read whatever they hold, and whatever the
+    condition leaves out of the target, unless the org holds no labelled row
+    (`label_scope.may_hold_labelled_rows`), where no shadow row can outrank a tombstone.
+    A read of live heads alone needs none of this: the tombstone serves it nothing."""
     judged = await label_judged(
-        org, namespace, source_uris, own_write=own_write, ch=ch, scope=scope, moved=moved
+        org,
+        namespace,
+        source_uris,
+        own_write=own_write,
+        ch=ch,
+        scope=scope,
+        deleted_heads=deleted_heads,
     )
     return judged[1]
 
@@ -882,29 +895,39 @@ async def label_judged(
     own_write: bool = False,
     ch: _CHClient | None = None,
     scope: label_scope.LabelScope | None = None,
-    moved: bool = False,
+    deleted_heads: bool = False,
 ) -> tuple[dict[str, dict[str, Any]], set[str]]:
     """`label_hidden`'s judgement with the rows it keeps: the newest row of each source the
     label condition keeps, by address, with its version and label columns, and apart from
     them the sources it leaves out. Both empty, with no read, while the condition leaves no
-    row of the namespace out, so a derived shadow's sources always come with their rows.
-    `moved` is as in `label_hidden`: a kept source comes with its row under the target,
-    none when it has only a shadow row there."""
+    row of the namespace out and, with `deleted_heads` (as in `label_hidden`), the org
+    holds no labelled row either; so a derived shadow's sources always come with their
+    rows. With `deleted_heads` a kept source comes with its row under the target, and a
+    source with only a shadow row there is left out or absent."""
     if scope is None:
         scope = await judged_scope(org, namespace)
     else:
         await request_work.withhold_store_parts_under(org, scope)
-    # A labelled write lands in the shadow of a namespace a caller writes, never of a
-    # mirror, a code store or a shadow: none of those has a tombstone a shadow row outranks.
-    moved = moved and not is_reserved_name(namespace)
     if not source_uris:
         return {}, set()
-    if not scope.leaves_out(namespace) and not (
-        moved and await label_scope.may_hold_labelled_rows(org)
-    ):
+    both = await _judges_deleted_heads(org, namespace, deleted_heads)
+    if not scope.leaves_out(namespace) and not both:
         return {}, set()
-    kept, hidden = await _by_label(org, namespace, source_uris, scope, ch, own_write, moved=moved)
+    kept, hidden = await _by_label(
+        org, namespace, source_uris, scope, ch, own_write, deleted_heads=both
+    )
     return {uri: rows[0] for uri, rows in kept.items()}, hidden
+
+
+async def _judges_deleted_heads(org: str, namespace: str, asked: bool) -> bool:
+    """Whether a read that `asked` to answer from deleted heads judges `namespace`'s under
+    its derived shadow too (`label_hidden`'s `deleted_heads`): a labelled write lands in
+    the shadow of a namespace a caller writes, never of a reserved name (a mirror, a code
+    store, a shadow), and only in an org that may hold a labelled row. Decided by the name
+    and the org's label state, never by a row."""
+    return (
+        asked and not is_reserved_name(namespace) and await label_scope.may_hold_labelled_rows(org)
+    )
 
 
 async def moved_away(
@@ -915,24 +938,20 @@ async def moved_away(
     *,
     own_write: bool = False,
 ) -> set[str]:
-    """`label_hidden` with `moved` of `source_uris` under `scope`, for a write or a delete
-    that decides over the namespace's head at each address: a tombstone a labelled write
-    left there when it stored the document in the derived shadow reads as no document to
-    a request that does not read the row it moved, and the head itself is judged by the
-    write's own label checks. The caller passes every address where it is served no live
-    document, whatever it holds, so the request sends the same statements over such a
-    tombstone as over an address that never held a document. Empty, with no read, without
-    a scope, under a reserved name, or in an org that holds no labelled row
-    (`label_scope.may_hold_labelled_rows`), where no shadow row can outrank a tombstone."""
-    if (
-        scope is None
-        or not source_uris
-        or is_reserved_name(namespace)
-        or not await label_scope.may_hold_labelled_rows(org)
-    ):
+    """`label_hidden` with `deleted_heads` of `source_uris` under `scope`, for a write or a
+    delete that decides over the namespace's head at each address: a tombstone a labelled
+    write left there when it stored the document in the derived shadow reads as no
+    document to a request that does not read the row it moved, and the head itself is
+    judged by the write's own label checks. The caller passes every address where it is
+    served no live document, whatever it holds, so the request sends the same statements
+    over such a tombstone as over an address that never held a document. Empty, with no
+    read, without a scope and where the read judges no deleted head under both names
+    (`_judges_deleted_heads`): under a reserved name, and in an org that holds no labelled
+    row, where no shadow row can outrank a tombstone."""
+    if scope is None or not source_uris or not await _judges_deleted_heads(org, namespace, True):
         return set()
     return await label_hidden(
-        org, namespace, list(source_uris), own_write=own_write, scope=scope, moved=True
+        org, namespace, list(source_uris), own_write=own_write, scope=scope, deleted_heads=True
     )
 
 
@@ -975,7 +994,7 @@ async def _by_label(
     own_write: bool = False,
     *,
     both_names: bool = False,
-    moved: bool = False,
+    deleted_heads: bool = False,
 ) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
     """The sources among `source_uris` that have a document, deleted ones included, split
     into the rows `scope` keeps of those each is judged by, by address, and the sources
@@ -984,9 +1003,11 @@ async def _by_label(
     namespace out, and under a derived shadow with its entries, which a capped shadow's
     row is judged by; with `both_names`, by its newest rows under `namespace`, a target, and
     under its derived shadow (`label_scope.judged_rows`), read uncounted in a request.
-    With `moved`, under both names too, and a source is kept only where `scope` keeps its
-    newest row under `namespace`, if it has one, and one of the rows both names judge it
-    by: its row under `namespace` is what it keeps.
+    With `deleted_heads`, under both names too, less a person's kept version `scope` does
+    not admit (`label_scope.holds_kept` over its entries), which decides nothing, as
+    `restore._served_row` judges it; a source is kept only where `scope` keeps its newest
+    row under `namespace`, if it has one, and one of the rows both names judge it by, and
+    its row under `namespace` is what it keeps.
     Each name is read apart, the reads sent at once (`_newest`): one statement of
     `loom.documents`, and under the Postgres authority a read of the name's committed
     heads too, for a head still owed above ClickHouse's row a read of the `purged` privacy
@@ -994,8 +1015,8 @@ async def _by_label(
     `loom.documents` at sequential consistency for a published head newer than the row
     ClickHouse showed, for a head at such a record's address that is matched, gone or at
     another version, or, with `own_write`, for a row no head answers for."""
-    names = key_names(namespace) if both_names or moved else [namespace]
-    if both_names or moved or is_shadow(namespace):
+    names = key_names(namespace) if both_names or deleted_heads else [namespace]
+    if both_names or deleted_heads or is_shadow(namespace):
         columns = _SOURCE_JUDGED
     else:
         columns = _SOURCE_LABELS if scope.leaves_out(namespace) else _SOURCE_VERSION
@@ -1010,9 +1031,18 @@ async def _by_label(
             for name, by_uri in zip(names, found, strict=True)
             if uri in by_uri
         ]
+        if deleted_heads:
+            # A kept version the reader is not served leaves the shared document's judgement
+            # as it is with no kept version: it tells no reader whether someone kept one.
+            rows = [
+                row
+                for row in rows
+                if label_scope.admits(row, scope)
+                or not label_scope.holds_kept(row.get("input_namespaces") or ())
+            ]
         judged = label_scope.judged_rows(rows, deleted_column="superseded_at")
         admitted = [row for row in judged if label_scope.admits(row, scope)]
-        if moved:
+        if deleted_heads:
             # The target's own row, a tombstone included, is what a read of it answers from.
             own = [row for row in rows if row["namespace"] == namespace]
             if (judged and not admitted) or not all(label_scope.admits(r, scope) for r in own):
@@ -3039,7 +3069,7 @@ def _judged_sql(
     prefixes: str,
     label: label_scope.LabelScope,
     *,
-    moved: str = "",
+    deleted_heads: str = "",
 ) -> str:
     """' AND …' keeping a row of `namespace`'s target or its derived shadow only when it is
     the deleted row its address is judged by (`label_scope.judged_rows`): of each name's
@@ -3052,10 +3082,10 @@ def _judged_sql(
     request's label condition to the judged row. `prefixes` is the read's address filter
     (`prefixes_sql`), its values already in `params`.
 
-    With `moved`, a term that holds for a row of the read that answers from the target's
-    deleted document at its address (`moved_and`), it keeps every other row, and such a row
-    where the address's judged rows, so chosen, hold one the condition keeps, as
-    `label_judged` with `moved` judges the address: it leaves the row out where the
+    With `deleted_heads`, a term that holds for a row of the read that answers from the
+    target's deleted document at its address (`moved_and`), it keeps every other row, and
+    such a row where the address's judged rows, so chosen, hold one the condition keeps,
+    as `label_judged` with `deleted_heads` judges the address: it leaves the row out where the
     target's newest row is deleted and the shadow's newest row outranks it, live, or
     deleted at its version or past it, and the condition leaves that row out. A labelled
     write that stored the document in the shadow left such a tombstone under the target,
@@ -3079,11 +3109,11 @@ def _judged_sql(
         f"source_uri NOT IN ({in_shadow})\n               OR (source_uri, (version, namespace)) IN"
     )
     having = "countIf(superseded_at IS NULL) = 0"
-    if moved:
+    if deleted_heads:
         params["jd_target"] = target
         admitted = label_scope.namespaces_sql(label, params, prefix="jdl")
         columns, judged = f"{columns}, {admitted} AS admitted", "source_uri"
-        keep = f"namespace != {{jd_target:String}} OR NOT ({moved}) OR source_uri NOT IN"
+        keep = f"namespace != {{jd_target:String}} OR NOT ({deleted_heads}) OR source_uri NOT IN"
         having = """countIf(namespace = {jd_target:String} AND superseded_at IS NOT NULL) = 1
                      AND countIf(namespace = {jd_shadow:String} AND NOT admitted) = 1
                      AND (countIf(namespace = {jd_shadow:String} AND superseded_at IS NULL) = 1
@@ -3121,18 +3151,19 @@ async def moved_and(
     leaves out, of the rows the term `deleted` holds for (a deleted document row, or any
     chunk row of the address for `1`), those at an address where a labelled write left a
     tombstone under the target when it stored the document in the derived shadow, and the
-    request does not read the row that outranks it there, as `label_hidden` with `moved`
-    leaves such an address out (`_judged_sql`). `where` narrows the addresses it judges,
-    its values already in `params`. The term reads the shadow's rows whatever label they
-    carry, so the request's store figures are held back first
-    (`request_work.withhold_store_parts`). '' under a reserved name, and in an org that
-    holds no labelled row (`label_scope.may_hold_labelled_rows`), where no shadow row can
-    outrank a tombstone and the figures are kept."""
-    if is_reserved_name(namespace) or not await label_scope.may_hold_labelled_rows(org):
+    request does not read the row that outranks it there, as `label_hidden` with
+    `deleted_heads` leaves such an address out (`_judged_sql`); a person's kept version
+    the request does not read decides nothing there. `where` narrows the addresses it
+    judges, its values already in `params`. The term reads the shadow's rows whatever
+    label they carry, so the request's store figures are held back first
+    (`request_work.withhold_store_parts`). '' where a read judges no deleted head under both
+    names (`_judges_deleted_heads`): under a reserved name, and in an org that holds no
+    labelled row, where no shadow row can outrank a tombstone and the figures are kept."""
+    if not await _judges_deleted_heads(org, namespace, True):
         return ""
     request_work.withhold_store_parts()
     label = await label_scope.scope(org, [target_of(namespace)])
-    return _judged_sql(params, namespace, where, label, moved=deleted)
+    return _judged_sql(params, namespace, where, label, deleted_heads=deleted)
 
 
 class DirectoryEntry(NamedTuple):
