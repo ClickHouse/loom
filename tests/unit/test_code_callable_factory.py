@@ -225,6 +225,9 @@ async def test_a_word_in_the_setup_can_describe_an_input_instead_of_the_leading_
         "redirect_decorator_call",
         "global_call",
         "custom_new",
+        "rebound_new",
+        "nested_write",
+        "nested_update",
         "method_alias",
         "nested_alias",
         "missing_helper",
@@ -266,6 +269,12 @@ async def test_a_missing_ambiguous_or_stale_binding_keeps_the_ordinary_order(
         texts[_API] += "Sequence = list\n"
     if case == "replaced_call":
         texts[_HELPER] += "Sequence.__call__ = invoke\n"
+    if case == "rebound_new":
+        texts[_API] += "Guard.__new__ = lambda cls, fn: fn\n"
+    if case == "nested_write":
+        texts[_API] += "def configure():\n    globals()['wrap'] = lambda fn: fn\nconfigure()\n"
+    if case == "nested_update":
+        texts[_API] += "def configure():\n    globals().update(wrap=other)\nconfigure()\n"
     if case == "changed_body":
         texts[_HELPER] = texts[_HELPER].replace("func(value)", "return func(value)")
     if case == "replaced_root":

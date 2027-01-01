@@ -164,7 +164,8 @@ def _declares(trees: dict[str, ast.Module], unit: CodeUnit, source: str) -> bool
 
 def _replaces_call(tree: ast.Module, owners: set[str]) -> bool:
     """An unrelated constructor can store a callback on its own instance."""
-    if not writes_attribute(ast.walk(tree), {"__call__"}, dynamic=False):
+    methods = {"__call__", "__new__"}
+    if not writes_attribute(ast.walk(tree), methods, dynamic=False):
         return False
     local: set[ast.AST] = set()
     for cls in tree.body:
@@ -189,8 +190,34 @@ def _replaces_call(tree: ast.Module, owners: set[str]) -> bool:
                 and isinstance(n.value, ast.Name)
                 and n.value.id == "self"
             )
-    return writes_attribute(
-        (n for n in ast.walk(tree) if n not in local), {"__call__"}, dynamic=False
+    return writes_attribute((n for n in ast.walk(tree) if n not in local), methods, dynamic=False)
+
+
+def _exposes_globals(tree: ast.Module, *, package: bool) -> bool:
+    """A nested initializer can replace an export without a global declaration."""
+    # A directory listing only needs the keys. A local package hook can
+    # cache a submodule by name. The loader checks that assignment below.
+    allowed: set[ast.AST] = set()
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.FunctionDef):
+            continue
+        for node in ast.walk(stmt):
+            match node:
+                case ast.Call(func=ast.Name(id="set"), args=[ast.Call(func=callee)]):
+                    if stmt.name == "__dir__":
+                        allowed.add(callee)
+                case ast.Subscript(
+                    value=ast.Call(func=callee), slice=ast.Name(), ctx=ast.Store()
+                ) if package and stmt.name == "__getattr__":
+                    allowed.add(callee)
+    return any(
+        n not in allowed
+        and (
+            (isinstance(n, ast.Name) and n.id == "globals")
+            or (isinstance(n, ast.Attribute) and n.attr in {"globals", "__globals__"})
+            or (isinstance(n, ast.alias) and n.name == "globals")
+        )
+        for n in ast.walk(tree)
     )
 
 
@@ -216,6 +243,8 @@ class _Factory:
         for path, text in texts.items():
             tree = trees[path]
             scope = py_member_reads._binding_nodes(tree)
+            if _exposes_globals(tree, package=path.endswith("/__init__.py")):
+                return None
             if _changes_export(
                 tree, names - {"__call__"}, bindings=scope, related=True
             ) or _replaces_call(tree, owners):
