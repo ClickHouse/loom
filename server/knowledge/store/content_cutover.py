@@ -7,13 +7,13 @@ checksums its verify reads off a shard. Its progress rows and the sync state it 
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 from uuid import UUID
 
 from server.core import ch, pg, pg_cursors
+from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.content_cutover import (
     CHECKED_STATES,
     OldChunk,
@@ -217,17 +217,21 @@ async def sources(org: str, namespace: str) -> Sources:
 
 
 def _chunk(row: Mapping[str, Any]) -> OldChunk:
-    meta = json.loads(str(row["chunk_metadata"] or "{}"))
-    start = meta.get("char_start")
+    """A chunk row as main keeps it, its metadata read as main's outline and search read it
+    (`read_structure`)."""
+    meta = read_structure(row["chunk_metadata"])
     mark = ChunkMark(str(row["hidden_reason"]), str(row["hidden_passage"]), int(row["hidden"]))
     return OldChunk(
         int(row["chunk_idx"]),
         str(row["content"]),
         str(row["context"]),
-        int(start) if isinstance(start, int) else None,
-        tuple(str(p) for p in meta.get("section_path") or ()),
-        tuple(str(s) for s in meta.get("speakers") or ()),
+        meta.char_start if meta.placed else None,
+        meta.section_path,
+        meta.speakers,
         mark,
+        depth=meta.section_depth,
+        section_idx=meta.section_idx,
+        noise=meta.noise,
     )
 
 
@@ -249,11 +253,11 @@ async def chunks(
         by_version.setdefault((str(r["source_uri"]), int(r["doc_version"])), []).append(r)
     out: dict[str, dict[int, OldVersion]] = {}
     for (uri, version), found in by_version.items():
-        meta = json.loads(str(found[0]["chunk_metadata"] or "{}"))
+        revision = read_structure(found[0]["chunk_metadata"]).revision
         at: datetime = min(r["ingested_at"] for r in found)
         who = {c: str(found[0][c]) for c in _WHO}
         out.setdefault(uri, {})[version] = OldVersion(
-            version, at, int(meta.get("revision") or 0), tuple(_chunk(r) for r in found), who
+            version, at, revision, tuple(_chunk(r) for r in found), who
         )
     return out
 

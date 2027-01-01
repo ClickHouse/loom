@@ -352,9 +352,11 @@ _UNREAD_MUTATIONS = Counter(
         # A memory expiry's tombstone of the embedding rows no protected memory shares,
         # `loom.memory_embeddings`, which its one caller passes.
         ("server/memory/store/lifecycle.py", "_tombstone_where", "UPDATE"): 1,
-        # memory.redact's caches that quoted the key (`loom.llm_response_cache`,
-        # `loom.memory_ask_precedents`) and a deleted procedure's run ledger
-        # (`loom.procedure_runs`), each the table its caller passes.
+        # The caches that quoted a key (`loom.llm_response_cache`,
+        # `loom.memory_ask_precedents`), which memory.redact deletes, and a deleted
+        # procedure's run ledger (`loom.procedure_runs`), each the table its caller passes;
+        # the decision cascade's purge under a key's other name alone
+        # (`decision_purge._drop_cited`) deletes the precedents too.
         ("server/memory/store/redaction.py", "delete_by_key", "DELETE"): 1,
         # A corpus-statistics rebuild's aggregate table of one namespace (`_REBUILD_SQL`,
         # `spelling_rollup_sql.TABLE`), emptied before it is written again.
@@ -1234,6 +1236,10 @@ _UNREAD_HELPER_CALLS = Counter(
         # from the census: tables of a content shard's database, none of which carries a
         # projection.
         ("server/erasure/app/content_masking.py", "mask_shard", "mask"): 1,
+        # The daily step's delete on each posting table (`content_passes.DAILY_MASKED`), a
+        # dict built from the census: tables of a content shard's database, neither of which
+        # carries a projection.
+        ("server/erasure/app/content_masking.py", "mask_postings", "mask_handed"): 1,
         # The retired-version purge's one delete on each table its caller passes
         # (`content_passes.RETIRED_TABLES`): tables of a content shard's database, none of
         # which carries a projection.

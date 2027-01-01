@@ -3277,11 +3277,11 @@ Expiry is the writer's choice. `ttl_seconds`, `valid_to`, a type's or namespace'
 `on_expire`. Reads hide an expired row at once. `memory_expiry_sweep` (or
 `memory.sweep_expired`) then applies `on_expire` (`memory/app/expiry.py`):
 
-| `on_expire`           | Effect                                                                        |
-| --------------------- | ----------------------------------------------------------------------------- |
-| `tombstone` (default) | Tombstones the row.                                                           |
-| `demote`              | Clears expiry and scales confidence down.                                     |
-| `anonymize`           | Replaces the value with a marker, tombstones embeddings, keeps the shell row. |
+| `on_expire`           | Effect                                                                                                               |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `tombstone` (default) | Tombstones the row.                                                                                                  |
+| `demote`              | Clears expiry and scales confidence down.                                                                            |
+| `anonymize`           | Replaces the value with a marker, clears the columns a redaction clears, tombstones embeddings, keeps the shell row. |
 
 Each post-action requests exact-head admission. Under the ClickHouse authority,
 the source row is compared while holding the same per-key Keeper fence as every
@@ -3690,13 +3690,14 @@ undoes the earlier `as_agent` ones of the same actor and content.
   Revise after a mark, and another path's Contract after a withdraw. These are the belief
   revision rules for status: the newest deliberate act on the decision holds, and the
   extractor's re-mine is no deliberate act over a person's mark.
-- **Reads.** `decision_trust.trust_fields` reads the records of a page in one statement
-  (at most 500 per decision and 20,000 per statement; a decision past the first reads
-  unconfirmed and names `review_records_over_cap` in `degraded`) and folds
-  `confirmation` beside `origin`. A read of one decision (`memory.get`,
-  `memory.get_by_id`) also serves the review actions the caller may take, from the same
-  `allowed_actions`, with the sentence of each refusal; a read that could not decide them
-  offers none.
+- **Reads.** `decision_trust.trust_fields` reads the records of a call in one statement
+  (`decision_trust.trust_by_row` reads one call for a page whose ids each name one stored
+  row, plus one for each further stored row of an id; at most 500 per decision and 20,000
+  per statement; a decision past the first reads unconfirmed and names
+  `review_records_over_cap` in `degraded`) and folds `confirmation` beside `origin`. A
+  read of one decision (`memory.get`, `memory.get_by_id`) also serves the review actions
+  the caller may take, from the same `allowed_actions`, with the sentence of each refusal;
+  a read that could not decide them offers none.
 - **Editing a decision.** The editor requests `include_review_text` on `memory.get_by_id`.
   The same read that checks the actions supplies the active record of the row's writer.
   It returns `review_text` only when the caller may correct that decision and its

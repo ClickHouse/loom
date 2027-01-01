@@ -1651,6 +1651,23 @@ def statement_settings(
     return _with_request_query_id(out)
 
 
+_ON_CLUSTER: Final = re.compile(r"\bON\s+CLUSTER\b", re.IGNORECASE)
+
+
+def _cluster_ddl_settings(sql: str, extra: dict[str, Any] | None) -> dict[str, Any] | None:
+    """`extra` for a statement `execute` sends: an ON CLUSTER statement runs under the
+    output mode 'none' unless its caller names one, and its answer is read whole."""
+    if not _ON_CLUSTER.search(sql):
+        return extra
+    # 'none' so that a profile's null-status or never-throw mode cannot turn a replica that
+    # did not finish into a success, since `execute` drops the rows; `wait_end_of_query` so
+    # that a mode that sends rows, a caller's own, gets its error as the response status
+    # rather than mid-body, which the client takes for a dropped connection
+    # (`is_transient_network_error`) and sends again. ClickHouse ignores the mode outside
+    # distributed DDL.
+    return {"distributed_ddl_output_mode": "none", **(extra or {}), "wait_end_of_query": 1}
+
+
 def _note_sequential_site(out: dict[str, Any], sql: str) -> None:
     """Append `seq@<site>` to a sequentially consistent statement's `log_comment`: the
     code that entered its scope, or, for a statement that asks for the setting itself,
@@ -2787,7 +2804,9 @@ class CHClient:
         INSERT starts only before the request's write deadline (`write_deadline`), and
         each attempt of any statement only once the block's check passes
         (`checked_attempts`). Inside `quorum_writes()`, a mutation's UNFINISHED that names
-        inactive replicas returns: every active replica applied it.
+        inactive replicas returns: every active replica applied it. An ON CLUSTER statement
+        fails once, with the DDL's error, under the output mode 'none' unless its caller
+        names one (`_cluster_ddl_settings`).
 
         The parameters ride the URL, which ClickHouse caps at `http_max_uri_size` (1 MiB)
         percent-encoded, so a CJK character takes 9 bytes of it. For a statement under
@@ -2803,7 +2822,7 @@ class CHClient:
         governance_journal.observe_statement(sql, self.journal_database)
         cls = statement_class(sql)
         inserts = _leading_keyword(sql) == "INSERT"
-        extra: dict[str, Any] | None = dict(settings) if settings else None
+        extra = _cluster_ddl_settings(sql, dict(settings) if settings else None)
         if inserts:
             # Refused before the schema guard and the pool slot; each attempt checks again.
             write_deadline.check("a ClickHouse insert")

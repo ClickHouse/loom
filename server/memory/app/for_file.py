@@ -38,7 +38,7 @@ from server.memory.app.decision_trust import (
     apply_trust,
     declared_trust_fields,
     facts_of,
-    trust_fields,
+    trust_by_row,
 )
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.instruction_hide import drop_stated_rows, present_refs, row_targets
@@ -1895,15 +1895,16 @@ async def guided_file_rows(
     want: frozenset[str] = GUIDANCE_WIRE,
     names: bool = False,
     namespace: str = "",
-) -> dict[str, TrustFields]:
+) -> list[TrustFields | None]:
     """Project guidance from visible memory revisions, independently of their path links,
     and set each out-of-date row's `event` (`guidance_event_flags`) and the newest
     change of each row a memory it rests on changed (`upstream_change`,
     `upstream.row_flags`). A row in `unchecked` was served from trunk's state, so no
     code state vouches for it. A decision's trust fields, the ones `want` names and
-    those its guidance is decided with, are read beside the guidance reads: answered by
-    memory_id. `names` also sets on each row its marks of a replaced decision
-    (`names_replaced`), which a listing of standing guidance has no legend for.
+    those its guidance is decided with, are read beside the guidance reads and answered
+    in the order of `rows`, each row its own (`trust_by_row`). `names` also sets on each
+    row its marks of a replaced decision (`names_replaced`), which a listing of standing
+    guidance has no legend for.
     `namespace` is the one the read addresses: a definition saved for the whole of it
     reads its dispute as a search hit does (`dispute_mark.row_marks`), beside the other
     reads. With none, as for rows read across namespaces, a definition reads `unknown`.
@@ -1927,7 +1928,7 @@ async def guided_file_rows(
             guidance_source_states(org, rows),
             guidance_event_flags(org, as_read),
             row_flags(org, rows, op="memory.for_file"),
-            trust_fields(org, as_read, want=want | GUIDANCE_WIRE),
+            trust_by_row(org, as_read, want=want | GUIDANCE_WIRE),
             names_replaced.marks(
                 org, list(noted.values()), scope=request_scope(), op="memory.for_file", short=True
             ),
@@ -1935,8 +1936,8 @@ async def guided_file_rows(
         _set_procedure_fields(org, rows),
         dispute_mark.row_marks(org, namespace, rows),
     )
-    for row, state, source_state, flag, (upstream_state, changed), mark in zip(
-        rows, code_states, source_states, flags, upstream, marks, strict=True
+    for row, state, source_state, flag, (upstream_state, changed), mark, t in zip(
+        rows, code_states, source_states, flags, upstream, marks, trust, strict=True
     ):
         if (
             local_code_changes
@@ -1961,7 +1962,7 @@ async def guided_file_rows(
             pursuit=record_kinds.state_value(
                 str(row.get("memory_type") or ""), row.get("tags") or ()
             ),
-            discussion=facts_of(trust.get(str(row.get("memory_id")))),
+            discussion=facts_of(t),
         )
         row["use_guidance"] = dispute_mark.marked(guidance, mark)
     return trust
@@ -2174,11 +2175,11 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
 
     hits: list[_MemoryForFileHit] = []
     to_render: list[dict[str, Any]] = []
-    for r in served:
+    for r, t in zip(served, trust, strict=True):
         hit = _hit(r, input)
         hits.append(hit)
         # Before the row is laid out: an unconfirmed meeting decision's label reads them.
-        apply_trust(hit, trust.get(str(r["memory_id"])))
+        apply_trust(hit, t)
         row = _with_ids(hit, r) | {"own": bool(r.get("own"))}
         # A taken-up row is read by its `files` alone, so it is never marked `unlinked`.
         to_render.append(row | {"taken_up": True} if r.get("taken_up") else _as_printed(row))

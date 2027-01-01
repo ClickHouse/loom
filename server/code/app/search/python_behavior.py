@@ -32,6 +32,26 @@ _LOOKUP = re.compile(
 _OPTION = re.compile(r"[(,]\s*([a-z]\w*)\s*=(?!=)")
 _CALL = re.compile(r"(?<![\w.:>])([a-z]\w*)\s*\(")
 _QUALIFIED = re.compile(r"(?<![\w.:>])([a-z]\w*)\.([a-z]\w*)\s*(\([^()]*\))")
+_ARGUMENT = re.compile(
+    r"\b(how (?:can|must|should|does|will|would)) a caller "
+    r"((?:pass|supply|specify|provide|set|give) (?:(?:a|an|the) )?(?:\w+|`\w+`)"
+    r"(?: to (?:the )?(?:generated )?constructor)?\?)",
+    re.I,
+)
+_EFFECT = r"what happens(?: to (?:the )?(?:constructor|class|declaration))?"
+_CONDITION = (
+    r"(?:if|when) (?:I|we) (?P<action>write|use|declare|add|specify|define|set|"
+    r"(?:change|replace) (?:only )?(?:the )?(?:\w+ ){0,2}(?:declaration|field) (?:to|with))"
+)
+_EFFECT_FIRST = re.compile(rf"{_EFFECT}(?: (?:at|during) \w+(?: time)?)? {_CONDITION}", re.I)
+_EXAMPLE_FIRST = re.compile(rf"(?:with|given|{_CONDITION})", re.I)
+_DECLARATION_TAIL = re.compile(
+    r"(?: (?:inside|within|on|for|in (?:a|an|the|my|our|your|class)) "
+    r"(?:(?:a|an|the|my|our|your) )?\w+)?"
+    rf"(?P<question>,? (?:{_EFFECT}|"
+    r"how (?:does|will|would) (?:the )?(?:constructor|class) behave))? *\?",
+    re.I,
+)
 
 
 def _visible(unit: CodeUnit) -> CodeUnit:
@@ -203,6 +223,51 @@ def _sources(
     return []
 
 
+def _marker_question(query: str, owner: str, marker: str, public: str) -> str:
+    """A factory used as a marker's default can be an input to a behavior question."""
+    query = " ".join(query.split())
+    package = re.escape(owner)
+    # Require a complete declaration. An operator or a selector after the
+    # call makes the factory part of a larger expression.
+    assignment = re.search(
+        rf"(?<!\S)(?P<tick>`?)[^\W\d]\w* *: *{package}\.{re.escape(marker)}"
+        rf"(?P<default> *= *{package}\.{re.escape(public)} *\( *\))(?P=tick)",
+        query,
+    )
+    if not assignment or not (tail := _DECLARATION_TAIL.fullmatch(query[assignment.end() :])):
+        return ""
+    # Only a class description and a request about passing an argument
+    # can precede the example. A second request can share a question mark.
+    *setup, before = re.split(r"(?<=[.?!]) ", query[: assignment.start()].strip())
+    prefix = _EXAMPLE_FIRST if tail["question"] else _EFFECT_FIRST
+    if not (condition := prefix.fullmatch(before)):
+        return ""
+    if setup and _ARGUMENT.fullmatch(setup[-1]):
+        setup.pop()
+    description = rf"(?i:my|our|the|a) @?{package}\.\w+ (?i:class (?:declares|defines))"
+    if setup and (
+        len(setup) != 1
+        or not re.fullmatch(rf"{description} [\w.,: ]+\.", setup[0])
+        or re.search(rf"\b(?:{re.escape(public)}|default|whether|return\w*)\b", setup[0], re.I)
+    ):
+        return ""
+    # In this conditional, "define" describes the input and "field" can
+    # name the part being changed. Neither is a request for the factory.
+    lead = query[: assignment.start()]
+    if action := condition["action"]:
+        lead = lead.removesuffix(action + " ") + "write "
+    query = (
+        lead
+        + query[assignment.start() : assignment.start("default")]
+        + query[assignment.end("default") :]
+    )
+    # A class declaration in the setup and a caller supplying an argument
+    # describe the example. Leave explicit requests for definitions and callers intact.
+    if setup:
+        query = re.sub(rf"^{description}\b", "class", query)
+    return _ARGUMENT.sub(r"\1 \2", query)
+
+
 async def place_python_behavior(
     repo: CodeRepo,
     org: str,
@@ -284,6 +349,8 @@ async def place_python_behavior(
         reason = "generated_method"
     if not await binds_helper(repo, org, ns, st, owner, public, "" if method else name, helpers):
         return ranked
+    if not method:
+        st.group_question = _marker_question(query, owner, name, bare_name(public.symbol))
     st.body_group = tuple(ranked[i].unit_id for i in selected)
     st.result.score_explanation_extra = reason
     return [
