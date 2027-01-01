@@ -243,3 +243,18 @@ def test_the_method_owner_does_not_turn_a_behavior_question_into_a_test_request(
     rows = [_body(f"ops::{owner}", kind="class_skeleton"), _body(f"ops::{owner}::compile")]
     assert called_body(f"What does {owner}.compile(x) return?", rows) == 1
     assert called_body(f"How do I test {owner}.compile(x)?", rows) is None
+
+
+def test_a_cpp_class_does_not_need_an_enclosing_namespace() -> None:
+    rows = [
+        _body("Engine", kind="class_skeleton", path="src/engine.h"),
+        _body("Other::compile", path="src/compiler.cpp"),
+    ]
+    assert called_body("What does Engine::compile(x) return?", rows) is None
+    assert called_body("What does Other::compile(x) return?", rows) == 1
+
+
+def test_a_long_argument_list_cannot_hide_a_second_named_target() -> None:
+    rows = [_body("src.ops::build"), _body("src.ops::compose")]
+    query = "What does ops.compose(raw_url, raw_body, http_headers, path_params, query_params, user_name, config_path) pass to `build`?"
+    assert called_body(query, rows) is None

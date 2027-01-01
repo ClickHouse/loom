@@ -5,8 +5,9 @@ from __future__ import annotations
 import re
 
 from server.code.app.answer_excerpts import asks_for_named_callers, called_names, named_targets
+from server.code.app.answers_entry import _MAX_CONTEXT_UNITS
 from server.code.app.search.priors import _noise_path, asks_for_implementation, query_names_file
-from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.anchor import bare_name, pathless, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
@@ -229,6 +230,7 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
         or re.search(r"\bconstructor\b", query, re.I)
         or query_names_file(query)
         or any(u.namespace for u in units)
+        or len(spelled_names(query, _MAX_CONTEXT_UNITS + 1)[0]) > _MAX_CONTEXT_UNITS
     ):
         return None
     symbols = [unnumbered(u.symbol) for u in units]
@@ -260,7 +262,7 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
         or asks_for_named_callers(query, name)
     ):
         return None
-    if unit.symbol.count("::") > 1:
+    if unit.symbol.count("::") > 1 or (pathless(unit.path) and "::" in unit.symbol):
         exact = named_targets(
             query, symbols, require_all_within=settings.code_search_places_query_max_words
         )
