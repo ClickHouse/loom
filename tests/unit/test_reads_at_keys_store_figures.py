@@ -434,7 +434,8 @@ async def _nothing(*_: Any, **__: Any) -> list[Any]:
 
 
 def _copy_rule(monkeypatch: pytest.MonkeyPatch) -> Read:
-    """A copy rule's evaluation, up to its read of every row at the destination's keys."""
+    """A person's preview of a copy rule, up to its read of every row at the destination's
+    keys."""
 
     async def kept(org: str, source: str, conditions: Any, rows: list[Any], **_: Any) -> Any:
         return rows
@@ -453,6 +454,7 @@ def _copy_rule(monkeypatch: pytest.MonkeyPatch) -> Read:
         dry_run=True,
         scope=WHOLE_NAMESPACE,
         owner_label=None,
+        caller_view=True,
         now=datetime.now(UTC),
         ch=ch,
     )

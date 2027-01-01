@@ -869,8 +869,8 @@ class _Statements:
 
 
 async def _evaluated(conditions: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> _Statements:
-    """The statements one preview of a rule with `conditions` sends, over a source that
-    holds nothing."""
+    """The statements one person's preview of a rule with `conditions` sends, over a
+    source that holds nothing."""
 
     @asynccontextmanager
     async def published_reads(org: str, namespaces: list[str]) -> Any:
@@ -887,6 +887,7 @@ async def _evaluated(conditions: dict[str, Any], monkeypatch: pytest.MonkeyPatch
         dry_run=True,
         scope=WHOLE_NAMESPACE,
         owner_label=None,
+        caller_view=True,
         now=naive_utc_now(),
         ch=ch,
     )
