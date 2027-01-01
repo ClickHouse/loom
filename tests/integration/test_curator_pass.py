@@ -269,7 +269,7 @@ async def test_two_ticks_and_a_dead_pass_leave_one_pass(org: _Org, ch_client: An
     replicas then tick at once: without the lease and the read under it both would run
     the pass, and without the abandon rule the dead row would block the namespace."""
     team = await org.namespace("findings")
-    started = int(time.time()) - codes.PASS_ABANDONED_SECONDS - 1
+    started = int(time.time()) - codes.PASS_DEAD_SECONDS - 1
     dead = _plant(ch_client, org, team, started, "active", '{"mode":"findings","outcome":""}')
     (planted,) = await org.passes(team)
     assert (planted["run_id"], planted["status"]) == (dead, "active")

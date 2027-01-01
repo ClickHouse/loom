@@ -661,16 +661,24 @@ With `LOOM_CURATOR_ENABLED=true`, a stored mode this build does not know runs th
 
 ### A tick
 
-The worker ticks every 300 s. A tick:
+The worker ticks every 300 s. A tick reads the clock once, before any of its work: that second is the start of every pass it runs ([the pass's start](#the-passs-start)). A tick:
 
 1. Does nothing until every live replica has the migration that adds the mode ([rolling upgrades](rolling-upgrades.md#the-rules), rule 83).
 2. Reads the namespaces that are active, of kind `memory` and hold a mode other than `off`, in one statement. A deployment where none does stops here.
 3. Serves the [requests for opinions](#a-request-for-opinions) that wait in those namespaces, one a namespace, the namespace whose oldest open request was filed first going first.
-4. Reads the newest pass of each from the run ledger. A namespace is due when it has no pass, when its newest pass started more than the cadence ago, or when that pass is [abandoned](#an-abandoned-pass). A namespace whose mode is `assist` is also due when its newest pass is closed and ran in another mode: the mode was set since, and the namespace gets its first [model step](#the-model-step) at the next tick. A pass that ran as `assist` records that mode however it ended, so the rule runs one pass.
+4. Reads the newest pass of each from the run ledger. A namespace is due when it has no pass, when its newest pass started more than the cadence before the tick's start, or when that pass is [abandoned](#an-abandoned-pass). A namespace whose mode is `assist` is also due when its newest pass is closed and ran in another mode: the mode was set since, and the namespace gets its first [model step](#the-model-step) at the next tick. A pass that ran as `assist` records that mode however it ended, so the rule runs one pass.
 5. Reads, when a namespace is due, whether every live replica has the migration that adds `loom.namespace_finding_counts`. On a fleet below it the passes of the tick run and store no finding counts.
 6. Runs the due namespaces one after another, the longest without a pass first. A namespace with no pass in the last two cadences sorts with those that never had one.
 
 What is due is read from the ledger and the registry, so a restarted worker and a second replica need no state of their own.
+
+### The pass's start
+
+A pass starts at its tick's start, whatever ran in the tick before it: the requests of every org and the passes of every namespace sorted ahead of it. Every pass of a tick has the same start, and a pass starts a second after its namespace's newest pass at the earliest, so no two passes of a namespace share an id. The start is the pass's `run_id`, its row's `started_at` and the `started_at` of `curator.status`'s `last_pass`. The row's `duration_ms` is the time the pass ran, from the write of its row to the write that closed it, and its `completed_at` is the start plus that time. The [finding counts](#the-finding-counts)' `computed_at` is the start plus the time the pass ran before its reports. A clock read after the tick's earlier work would put on a namespace's rows how long that work ran, which rows of other orgs and other namespaces decide.
+
+The start is also what a pass reads by time: the erasures since it, the `proposed_at` of a [drafted answer](#the-draft-step), the UTC day of its finding counts, and `next_due_at`. A pass that opens its row late in its tick reads erasures from the tick's start on, so an erasure that ended before the pass began still ends the pass as `erasure`.
+
+The times a caller who polls sees are not the start: when the row appears, when it closes and when a request changes state. The rows a pass writes into the namespace, a drafted answer, a prepared correction, a maintenance or publication write and the audit row of a restricted namespace, carry the time of their write.
 
 ### A pass
 
@@ -680,7 +688,7 @@ For each due namespace the tick:
 2. Takes the lease `curator:<org>:<namespace>` for 120 s, renewed while the pass runs. A lease another replica holds skips the namespace.
 3. Reads the mode again and the namespace's newest pass, of any age, under the lease, as of every write that landed. A namespace whose mode changed, or whose newest pass is no longer the one the tick selected it by, is skipped: another replica ran its pass, or an admin turned it off.
 4. Writes one `namespace.restricted_access` audit row when the namespace is restricted, under the actor `worker:curator`, before it counts a section. A row that cannot be written stops the pass.
-5. Writes the pass row as `active`.
+5. Writes the pass row as `active`, at the tick's start ([the pass's start](#the-passs-start)).
 6. Counts the sections in five steps: `proposals`, `flagged`, `stale`, `pin`, then `primer` and `unpin` together, which share one read of the pinned facts. Each calls the function `curator.status` computes that section with, at 20 findings a section. Then one read fetches the live revision of every fact the step's sections list, as the answer's read does but with no hash and no other row of an id a write could reach, and a section counts the findings the answer shows: a fact the answer [leaves out](#the-write-a-finding-names) is not counted. A step whose sections list no fact sends no such read.
 7. When every section was counted, the fleet has the table of [the finding counts](#the-finding-counts) and the pass is less than 30 s old, reads the mode again, runs the namespace's four reports and reads the mode once more: a mode set to `off` before the reports or while they ran ends the pass as `mode_changed`.
 8. In `assist` mode, and when every section was counted, runs [the model step](#the-model-step).
@@ -727,7 +735,7 @@ The row holds, for a key `<source>.<code>` whose source is `audit`, `validate`, 
 | `complete`      | 1 when `rules_skipped` is empty.                                                                                                                                                              |
 | `day`           | The UTC date the pass started.                                                                                                                                                                |
 | `version`       | The epoch second the pass started, which rises with every pass of a namespace: the newest pass of a day is the day's row, complete or not, whatever a replica's clock reads.                  |
-| `computed_at`   | When the pass started its reports, or closed for a pass that ran none.                                                                                                                        |
+| `computed_at`   | When the pass started its reports, or closed for a pass that ran none, on the pass's time: its start plus the time it had run ([the pass's start](#the-passs-start)).                         |
 
 The row holds no memory key, value, sample, evidence, user, agent or reason text: codes and kind names the server defines, numbers and severities.
 
@@ -988,14 +996,16 @@ The counts of the last pass's correction step ([the pass row](#the-pass-row)) ar
 
 A pass is a row of `loom.agent_runs`, whose key is `(org, namespace, run_id)`:
 
-| Column                              | Value                                                                                                                                                                           |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_id`                            | `cur-` and the pass's start as ten digits of epoch seconds, so a namespace's passes sort by time.                                                                               |
-| `agent`, `user_id`, `session_id`    | `loom-curator`, `-`, `-`.                                                                                                                                                       |
-| `environment`, `goal`               | `worker`, `Curator pass (scheduled)`.                                                                                                                                           |
-| `memories_used`, `memories_written` | Empty.                                                                                                                                                                          |
-| `metadata`                          | `mode`, `outcome`, `counts` by section, `unavailable` by section, `duration_ms`, `findings_stored`, and in `assist` mode the keys below. Under 6,000 characters at the largest. |
-| `version`                           | 4 × 10^18 plus the server's nanosecond clock.                                                                                                                                   |
+| Column                              | Value                                                                                                                                                                                           |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_id`                            | `cur-` and the pass's start as ten digits of epoch seconds, so a namespace's passes sort by time.                                                                                               |
+| `started_at`, `completed_at`        | The pass's start, which is its tick's, and the start plus `duration_ms` ([the pass's start](#the-passs-start)).                                                                                 |
+| `duration_ms`                       | The time the pass ran, from the write of its row to the write that closed it. A row a later tick closed as `abandoned` holds the time from its start to the start of the pass that followed it. |
+| `agent`, `user_id`, `session_id`    | `loom-curator`, `-`, `-`.                                                                                                                                                                       |
+| `environment`, `goal`               | `worker`, `Curator pass (scheduled)`.                                                                                                                                                           |
+| `memories_used`, `memories_written` | Empty.                                                                                                                                                                                          |
+| `metadata`                          | `mode`, `outcome`, `counts` by section, `unavailable` by section, `duration_ms`, `findings_stored`, and in `assist` mode the keys below. Under 6,000 characters at the largest.                 |
+| `version`                           | 4 × 10^18 plus the server's nanosecond clock.                                                                                                                                                   |
 
 `counts` holds one number a section: the pending proposals, the findings a list section holds (at most 20), and 1 for a `primer` over a startup budget. A section that cannot be computed has its code in `unavailable` and no count. The metadata of a pass in `findings` mode holds no key, no value, no memory id, no question and no count of the namespace's open reports, because `run.get` and `run.list` serve the row to every viewer of the namespace, while the findings themselves and the open reports need the admin role.
 
@@ -1026,7 +1036,7 @@ Every read of pass rows is one statement (`pass_rows` in `server/tasks/store/run
 
 ### An abandoned pass
 
-A worker that dies in a pass leaves the row `active`, and its lease lapses 120 s after the last renewal. A tick treats a namespace whose newest pass is `active` and started more than 240 s ago as due. Under the namespace's lease, which a live pass would hold, it closes that row as `failed` with the outcome `abandoned` and runs the pass again in the same turn. An `active` pass younger than 240 s is left alone.
+A worker that dies in a pass leaves the row `active`, and its lease lapses 120 s after the last renewal. A tick treats a namespace whose newest pass is `active` and started more than 960 s ago as due: a pass starts at its tick's start, a tick starts passes for 720 s, and a live pass is done 240 s after it opened its row. Under the namespace's lease, which a live pass would hold, it closes that row as `failed` with the outcome `abandoned`, at the start of the pass it then runs in the same turn. An `active` pass younger than 960 s is left alone.
 
 The read under the lease is not bound to the last two cadences. A pass can die before a longer time without a tick over its namespace, because the switch or the mode was off or the namespace was restricted and not served. Its row is older than the dueness read looks back, and the first pass after that time closes it the same way.
 
@@ -1071,7 +1081,7 @@ The state of a request is derived on every read from the row's status and two ti
 | `done`         | The row is closed after its model step, or `completed` with no outcome of this table.                                                  |
 | `mode_changed` | The namespace's mode was no longer `assist` when a worker took the request, or before a call.                                          |
 
-Only `queued` and `running` are open. The 1,200 s are the worker's tick and the supervisor's bound on a tick, so a request filed just after a tick started is still `queued` when the next tick reaches it. The 240 s are those of [an abandoned pass](#an-abandoned-pass). A row that no worker closes reads the same as one a worker closed: closing an expired or abandoned row is housekeeping. A tick reads the requests filed in the last day, so an `active` row older than that stays unclosed and reads `expired` or `abandoned`.
+Only `queued` and `running` are open. The 1,200 s are the worker's tick and the supervisor's bound on a tick, so a request filed just after a tick started is still `queued` when the next tick reaches it. The 240 s are the time a live pass runs after it opens its row ([an abandoned pass](#an-abandoned-pass)): the worker reads the clock when it takes a request. A row that no worker closes reads the same as one a worker closed: closing an expired or abandoned row is housekeeping. A tick reads the requests filed in the last day, so an `active` row older than that stays unclosed and reads `expired` or `abandoned`.
 
 A tick serves requests before its passes. For the namespaces whose mode is not `off`, it reads the newest 5 request rows of each that were filed in the last day, 200 namespaces a statement. For each namespace with an `active` row, the one whose oldest such request was filed first going first:
 
@@ -1207,7 +1217,7 @@ Every answer of `curator.status` holds seven fields besides its sections, whatev
 
 | Field                                           | From                                                                                                                                                                                                                                                                                                                               |
 | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_id`, `started_at`, `status`, `duration_ms` | The pass row's own columns, as `run.list` serves them. `duration_ms` is the time from the pass's start to the write that closed its row, 0 while it runs.                                                                                                                                                                          |
+| `run_id`, `started_at`, `status`, `duration_ms` | The pass row's own columns, as `run.list` serves them. `started_at` is the tick's start ([the pass's start](#the-passs-start)), and `duration_ms` the time from the write that opened the row to the write that closed it, 0 while it runs.                                                                                        |
 | `outcome`, `mode`, `counts`                     | The row's `metadata`: how the pass ended, the mode it ran in and what it counted by section.                                                                                                                                                                                                                                       |
 | `model`, `llm_calls`, `spend_usd`               | The row's `metadata`: how [the model step](#the-model-step) ended, the calls it made and what they cost. `not_called`, 0 and 0 for a pass in another mode.                                                                                                                                                                         |
 | `questions`                                     | The row's `metadata`: one entry for each code of [the question walk](#the-question-walk) that holds a question, and for `draftable` always, with `code`, `title` and `count`, `draftable` first. Empty for a pass whose walk did not run.                                                                                          |
