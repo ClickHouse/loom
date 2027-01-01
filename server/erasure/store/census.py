@@ -2213,7 +2213,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "to a reader the decision is served to. A row keeps no `source_resource_id` that "
         "cites a document (`audit_label.stored_subject`), and a write's row whose label "
         "carries per-item items no document reference of its `derived_from` "
-        "(`labels.audited_refs`): a citation can name a per-item item by its address."
+        "(`labels.audited_refs`): a citation can name a per-item item by its address. A "
+        "source removal's, a retention change's and an exclusion rule's row names the lapsed "
+        "removal entries its counts were decided under by a truncated hash keyed by the "
+        "root secret and bound to the row's org and namespace (`served_counts.label_hmac`), "
+        "never the entries, which name namespaces."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",

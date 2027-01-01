@@ -281,6 +281,7 @@ from server.knowledge.domain.mcp_worker_source import (
 from server.knowledge.domain.org_identity import ORG_IDENTITY_MIGRATION
 from server.knowledge.domain.removal_request import requester_of
 from server.knowledge.domain.removals import SOURCE_REMOVED
+from server.knowledge.domain.served_counts import LABELS_FIELD
 from server.knowledge.domain.slack_archive import ARCHIVE_KINDS
 from server.knowledge.domain.source_contract import PERSON_LISTING
 from server.knowledge.domain.source_links import (
@@ -3192,11 +3193,16 @@ async def document_addresses_in(
     before its channel-day). With `src`, each form is read as `src` stores its copy
     (`domain.stored_uri`: a mirrored source's, in its mirror, with its suffix). With
     `scope`, the request's label scope of `namespace`, a form whose newest row it leaves
-    out (`documents.label_hidden`) holds nothing, as a form with no row; None reads every
-    row. One team-id read, only when a value is a Slack message link, then a head read of
-    every candidate, and with a scope that leaves rows of the namespace out a label read
-    of every candidate too, whatever the candidates hold: each one statement for each
-    list a parameter carries."""
+    out holds nothing, as a form with no row, and so does one whose document a labelled
+    write moved into the derived shadow under a set the scope does not read: the
+    tombstone the move left under the namespace is judged by the shadow's row
+    (`documents.label_hidden` with `deleted_heads`). None reads every row. One team-id
+    read, only when a value is a Slack message link, then a head read of every candidate,
+    and with a scope a label read of every candidate under the namespace and under its
+    shadow, whatever the candidates hold (none in an org that holds no labelled row while
+    the scope leaves no row of the namespace out, and of the namespace alone in such an
+    org while the scope leaves rows out): each one statement for each list a parameter
+    carries."""
     # in-body: restore's own imports reach this module
     from server.knowledge.app import restore
 
@@ -3207,7 +3213,9 @@ async def document_addresses_in(
     if scope is not None:
         with sequential_reads():  # where the last write is, as the heads are read
             for part in ch_params.chunks(addresses):
-                hidden |= await documents_repo.label_hidden(org, namespace, part, scope=scope)
+                hidden |= await documents_repo.label_hidden(
+                    org, namespace, part, scope=scope, deleted_heads=True
+                )
     floor = utc_now() - restore.RESTORE_WINDOW
 
     def stored(address: str) -> bool:
@@ -7731,16 +7739,24 @@ async def handle_knowledge_source_remove(
 
         note_budget_shape("assigned")  # the request retires copies before it answers
         pending = await retire_removed(src)
-    # The copies are counted for a caller whose labels hide none of them, and never for a
-    # mirror's removal for good.
-    counted = whole and not (mirrored and change is not None)
-    return KnowledgeSourceRemoveOutput(
-        name=src.name,
-        documents_pending=(0 if mirrored else pending) if counted else None,
-        documents_on_hold=on_hold if counted else None,
-        copies=copies,
-        documents_withheld=not counted,
-        change_id=change.change_id if change is not None else "",
+    # The copies are never counted for a mirror's removal for good, and are answered only
+    # to a caller whose labels hide none of them; the audit row records them whoever the
+    # caller (`served_counts.answered`).
+    counted = not (mirrored and change is not None)
+    out = served_counts.answered(
+        KnowledgeSourceRemoveOutput(
+            name=src.name,
+            documents_pending=(0 if mirrored else pending) if counted else None,
+            documents_on_hold=on_hold if counted else None,
+            copies=copies,
+            documents_withheld=not counted,
+            change_id=change.change_id if change is not None else "",
+        )
+    )
+    if whole:
+        return out
+    return out.model_copy(
+        update={"documents_pending": None, "documents_on_hold": None, "documents_withheld": True}
     )
 
 
@@ -9333,9 +9349,11 @@ def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any
     """Which source was removed and, for a removal with its documents, why, the requester
     sent (`audit_requester`: a principal, or an email address's keyed hash), what is left
     and the change that records it, which holds the requester in full and the copies
-    found. Every reader of the namespace's audit lists the row, so it records the counts
-    only in an org where no reader is hidden a copy (`served_counts.recorded`), and none
-    where the answer withheld them (`documents_withheld`)."""
+    found. The counts are those of the answer before they were cut for its caller
+    (`served_counts.whole`), null for a mirror's removal for good, which counts none, with
+    the lapsed removal entries they were decided under (`served_counts.labels`): each
+    reader of the namespace's audit is served them where its labels hide no copy they
+    count (`served_counts.audit_subject`)."""
     subject: dict[str, Any] = {
         "org": input.org,
         "namespace": input.namespace,
@@ -9344,16 +9362,14 @@ def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any
     }
     if not input.delete_documents:
         return subject
-    withheld = bool(response.get("documents_withheld"))
+    answer = served_counts.whole(response)
+    withheld = bool(answer.get("documents_withheld"))
     return subject | {
         "reason": input.reason or "privacy",
         **audit_requester(input.org, input.namespace, input.requester),
-        "documents_pending": None
-        if withheld
-        else served_counts.recorded(response.get("documents_pending", 0)),
-        "documents_on_hold": None
-        if withheld
-        else served_counts.recorded(response.get("documents_on_hold", 0)),
+        "documents_pending": None if withheld else answer.get("documents_pending", 0),
+        "documents_on_hold": None if withheld else answer.get("documents_on_hold", 0),
+        LABELS_FIELD: served_counts.labels(),
         "change_id": response.get("change_id", ""),
     }
 

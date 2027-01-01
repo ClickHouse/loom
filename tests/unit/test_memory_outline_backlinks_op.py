@@ -29,7 +29,7 @@ class _RoutedCH:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
     ) -> list[dict[str, Any]]:
         self.calls.append((sql, dict(params or {})))
         for table, rows in self.by_table.items():
