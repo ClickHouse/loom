@@ -110,9 +110,10 @@ Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
 | `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld, as a marked (mirror) receipt is from every caller. |
 | `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld (`counts_withheld`). |
 | `copies_reached` | `list[CopyReachedOut] \| None` | Every store the saga reached, with what it left: one entry per census key, then the document bucket's noncurrent versions, the process caches and the mirrors, each without `residue` and `rows` where `counts_withheld` is true, but for those… |
-| `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them, as `erasure.status` answers them; namespace admins of their namespaces and org admins, less the restricted namespaces and collections an org admin may not read. |
-| `waiting_on_holds` | `list[WaitingOnHold] \| None` | Those not erased yet, by the hold that keeps them; the same readers. |
+| `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them, as `erasure.status` answers them; namespace admins of their namespaces and org admins, less the restricted namespaces and collections an org admin may not read; `None` where… |
+| `waiting_on_holds` | `list[WaitingOnHold] \| None` | Those not erased yet, by the hold that keeps them; the same readers, and absent where `hold_counts_withheld` is true. |
 | `holds_partial` | `bool \| None` | True when the erasure's scope reaches namespaces whose legal holds you may not read, so the two fields above may leave some out; the same readers. |
+| `hold_counts_withheld` | `bool \| None` | True when the organization may hold a document some reader's labels hide, so `held_skipped` and `waiting_on_holds` are left out: they count documents in any namespace the erasure reached, read or not. |
 | `purge` | `bool` | Always true: every erasure deletes its scope's rows and never tombstones them. |
 | `failure_reason` | `str` | Failure reason, or `""` on success; withheld mirror receipts use `ERASURE_FAILED` for every cause, and a residue failure names no count where `counts_withheld` is true. |
 | `steps_completed` | `list[str]` | Names of the steps finished so far, sorted; empty for a withheld mirror receipt. |
@@ -210,9 +211,10 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `sources_without_reader_truncated` | `bool` | True when the list is not whole: the org's collections hold more than the 1000 sources examined, or more than 100 of those have no reader. |
 | `memories_written_left` | `list[MemoriesWrittenLeft] \| None` | For a `user_id` erasure, the memories the user wrote under their own account (as a person, a service account whose subject is one of the user's spellings, or a token the person made, directly or below a token of theirs, revoked or expired… |
 | `memories_written_left_truncated` | `bool` | True when more namespaces hold such memories than the list names. |
-| `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them; namespace admins of their namespaces and org admins, less the restricted namespaces and collections an org admin may not read. |
-| `waiting_on_holds` | `list[WaitingOnHold] \| None` | Those not erased yet, by the hold that keeps them; the same readers. |
+| `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them; namespace admins of their namespaces and org admins, less the restricted namespaces and collections an org admin may not read; `None` where `counts_withheld` is true and… |
+| `waiting_on_holds` | `list[WaitingOnHold] \| None` | Those not erased yet, by the hold that keeps them; the same readers, and absent where `hold_counts_withheld` is true. |
 | `holds_partial` | `bool \| None` | True when the erasure's scope reaches namespaces whose legal holds you may not read, so the two fields above may leave some out; the same readers. |
+| `hold_counts_withheld` | `bool \| None` | True when the organization may hold a document some reader's labels hide, so `held_skipped` and `waiting_on_holds` are left out: they count documents in any namespace the erasure reached, read or not. |
 | `reference` | `str` | The request's ticket id; '' when none was given. |
 | `documents_rewritten` | `int \| None` | The counts of a `speaker` erasure, None for other scopes: documents rewritten, turns removed, titles rewritten and kept, decisions deleted, decisions that quote the person in namespaces the erasure could not reach (left in place)… |
 | `turns_removed` | `int \| None` |  |
