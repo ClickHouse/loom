@@ -1,16 +1,19 @@
 """Whether an op that counts every document of a namespace may answer its counts, what its
 audit row records, and which counts of a label-counted op's audit row a reader is served
-(docs/architecture/labels.md#counts-over-every-document): a source removal's and the
-previews of a retention change and of an exclusion rule. Each counts every document it
-reaches, those its caller is not served included, since that is what it deletes. So the
-counts go to a caller whose label scope keeps every row of the namespace (`counts_whole`)
-and to no other caller in part, decided by the label state alone before any count is read.
-The audit row records the counts whole, whoever sent the op (`answered`, `whole`). Each op
-counts the source's copies in their home alone, never in a derived shadow, so a counted
-copy carries no label set and is hidden from a reader only by a removal entry whose rule
-lapsed: the row records the keyed hash of each lapsed removal entry of the namespace the
-counts were decided under (`labels`), and each reader is served them where its labels hide
-no row they count (`audit_counts_shown`, `served_counts.audit_subject`)."""
+(docs/architecture/labels.md#counts-over-every-document): a source removal's, the previews
+of a retention change and of an exclusion rule, and the governance counts a source read
+answers. Each counts every document it reaches, those its caller is not served included,
+since that is what it deletes. So the counts go to a caller whose label scope keeps every
+row of the namespace (`counts_whole`) and to no other caller in part, decided by the label
+state alone before any count is read. A pending change is listed to every reader, so only
+in an org where no reader is hidden a row may what a change finds decide whether it waits
+its hour (`held_back`, `plan_decides`). The audit row records the counts whole, whoever
+sent the op (`answered`, `whole`). Each op counts the source's copies in their home alone,
+never in a derived shadow, so a counted copy carries no label set and is hidden from a
+reader only by a removal entry whose rule lapsed: the row records the keyed hash of each
+lapsed removal entry of the namespace the counts were decided under (`labels`), and each
+reader is served them where its labels hide no row they count (`audit_counts_shown`,
+`served_counts.audit_subject`)."""
 
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ from server.core.errors import LoomServerError
 from server.core.label_scope import LabelScope
 from server.knowledge.app.removal_audit import scoped_hmac
 from server.knowledge.domain.served_counts import AuditCounts
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -46,18 +50,37 @@ _HMAC_CHARS: Final = 16
 _labels: ContextVar[list[str] | None] = ContextVar("loom_served_counts_labels", default=None)
 # This request's answer before a count was cut from it (`answered`).
 _whole: ContextVar[Mapping[str, Any] | None] = ContextVar("loom_served_counts_whole", default=None)
+# Whether the org holds no row some reader of its namespaces is not served
+# (`label_scope.may_hold_labelled_rows`), as `held_back` read it. Unset, it may hold one.
+_unlabelled: ContextVar[bool] = ContextVar("loom_served_counts_unlabelled", default=False)
 
 
-async def counts_whole(org: str, namespace: str) -> bool:
+async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
     """Whether the request's caller is answered counts over every document of `namespace`:
     its label scope keeps every row there and in the derived shadow
-    (`label_scope.keeps_every_row`). A request with no caller (auth off) has no reader to
-    hide a row from, and is. Keeps, for the audit row, the label state the scope was built
-    from (`labels`)."""
-    scope = await label_scope.scope(org, [namespace])
-    _labels.set(_recorded(org, namespace, scope))
+    (`label_scope.keeps_every_row`). An op asks once per request, before any count is read.
+    The scope is taken inside `request_work.uncollected()`: the decision serves no row, so
+    the run's record takes none of the sets the scope lets in. A scope that cannot be read
+    answers False, noted in `degraded` (`label_scope_unread`), and the op answers as to a
+    caller whose labels may hide a document. Where it answers False the request's store
+    figures are held back (`request_work.withhold_store_parts`): the rows the op reads are
+    the same for every caller, but their size moves with what they count. A request with no
+    caller (auth off) has no reader to hide a row from, and is answered them. Keeps, for
+    the audit row, the label state the scope was built from (`labels`), none where the
+    scope could not be read."""
     _whole.set(None)
-    return label_scope.keeps_every_row(scope, namespace)
+    scope: LabelScope | None = None
+    try:
+        with request_work.uncollected():
+            scope = await label_scope.scope(org, [namespace])
+        whole = label_scope.keeps_every_row(scope, namespace)
+    except Exception as e:  # noqa: BLE001 — an unread scope withholds the counts, not the op
+        degradations.partial(op, "label_scope_unread", e)
+        whole = False
+    _labels.set(None if scope is None else _recorded(org, namespace, scope))
+    if not whole:
+        request_work.withhold_store_parts()
+    return whole
 
 
 def _recorded(org: str, namespace: str, scope: LabelScope) -> list[str] | None:
@@ -152,9 +175,23 @@ async def held_back(org: str) -> None:
     """Before an op's first statement: where the org may hold a labelled row
     (`label_scope.may_hold_labelled_rows`, a yes when its label state cannot be read),
     hold the request's store figures back (`request_work.withhold_store_parts`), since its
-    reads take every row of the namespace whatever the caller reads."""
-    if await label_scope.may_hold_labelled_rows(org):
+    reads take every row of the namespace whatever the caller reads, and let nothing a
+    change finds decide whether it waits its hour (`plan_decides`)."""
+    labelled = await label_scope.may_hold_labelled_rows(org)
+    if labelled:
         request_work.withhold_store_parts()
+    _unlabelled.set(not labelled)
+
+
+def plan_decides() -> bool:
+    """Whether what a retention change, follow-the-store or a rule finds may decide whether
+    it waits its hour as a pending change or is in force at once (`held_back`): only in an
+    org with no row some reader is not served. Every reader of the namespace lists a
+    pending change, so elsewhere one that waited only because its plan found a document
+    would tell a reader whose labels hide that document that it exists, and the change's
+    values decide, for a caller who reads every row too. False in a request that never
+    asked."""
+    return _unlabelled.get()
 
 
 def answered[T: BaseModel](out: T) -> T:

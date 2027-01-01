@@ -585,7 +585,7 @@ async def test_a_forward_lands_through_the_listener_and_a_handover_stops_the_hol
             await writer_client.forward(address, org, namespace, 0, [forwarded], sync=True)
         with pytest.raises(cw.WriterStarting):
             await cw.write(org, namespace, 0, [forwarded])
-        await cw.hand_back(org, namespace, 0)
+        await cw.hand_back(org, namespace, [0])
         released = await leases.writer_row(name)
         assert released is not None and released.released
         live = cb.current(await _heads(entry))
@@ -1395,7 +1395,7 @@ async def test_the_bitmap_rebuild_after_a_groups_deletion_leaves_no_row_holding_
     try:
         assert await code_store.rebuild_bitmaps(shard, entry.org_id, entry.ns_id, {index}) == 1
     finally:
-        await cw.hand_back(org, namespace, 0)
+        await cw.hand_back(org, namespace, [0])
     # The member's row is gone, and the source's `ALL` row holds group 0 alone, counting its
     # code row; principal 0's row never held the index and stays.
     assert await _bitmaps(entry) == {

@@ -140,10 +140,10 @@ def _as(
         return
     monkeypatch.setattr(auth_context, "current_auth", auth_context.current_auth_var.get)
 
-    async def as_caller(org: str, namespace: str) -> bool:
+    async def as_caller(org: str, namespace: str, *, op: str) -> bool:
         token = auth_context.current_auth_var.set(None if reader is None else CALLER)  # type: ignore[arg-type]
         try:
-            return await _COUNTS_WHOLE(org, namespace)
+            return await _COUNTS_WHOLE(org, namespace, op=op)
         finally:
             auth_context.current_auth_var.reset(token)
 
@@ -599,10 +599,35 @@ def test_a_label_state_past_the_bound_names_nothing_a_reader_can_be_judged_on(
     monkeypatch.setattr(auth_context, "current_auth", lambda: CALLER)
 
     async def named() -> list[str] | None:
-        assert await served_counts.counts_whole(ORG, REMOVE_NS)
+        assert await served_counts.counts_whole(ORG, REMOVE_NS, op=REMOVE)
         return served_counts.labels()
 
     assert asyncio.run(named()) is None
+
+
+def test_an_op_whose_label_scope_cannot_be_read_names_no_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an op whose label scope cannot be read, which answers its caller as one
+    whose labels may hide a copy, has its row name entries, or keeps the entries an
+    earlier decision of the request named: it names none (null), which serves its counts
+    to no reader with a caller in an org that may hold a labelled row."""
+    _as(monkeypatch, "holds the removal")
+
+    async def unreadable(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        raise LabelStateUnavailable
+
+    async def named() -> tuple[list[str] | None, bool, list[str] | None]:
+        assert await served_counts.counts_whole(ORG, REMOVE_NS, op=REMOVE)
+        before = served_counts.labels()
+        monkeypatch.setattr(label_scope, "_loader", unreadable)
+        whole = await served_counts.counts_whole(ORG, REMOVE_NS, op=REMOVE)
+        return before, whole, served_counts.labels()
+
+    with request_work.bind(request_work.RequestWork()):
+        before, whole, after = asyncio.run(named())
+    assert before == [served_counts.label_hmac(ORG, REMOVE_NS, ENTRY)]
+    assert (whole, after) == (False, None)
 
 
 def test_a_reader_past_the_bound_is_served_no_row_that_names_an_entry(
