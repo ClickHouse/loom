@@ -240,8 +240,9 @@ _BUILT_FROM = f"""namespace = {{ns:String}} AND agent = '-' AND user_id = {{u:St
   AND memory_type = 'profile'
   AND startsWith(source_trace, 'profile.fold:')
   AND has(splitByRegexp('[:,]', {TRACE_BODY_SQL}), toString({{mid:UUID}}))"""
-# A profile version a builder folded, whichever memories it was built from. A redaction of
-# one of those memories stamps it (`_BUILT_FROM`) and names no operand at its key.
+# A profile version a builder folded, whichever memories it was built from, told by its
+# columns as `_BUILT_FROM` tells it. A redaction of one of those memories stamps it and
+# names no operand at its key.
 _FOLDED_PROFILE = (
     "agent = '-' AND memory_type = 'profile' AND startsWith(source_trace, 'profile.fold:')"
 )
@@ -1041,9 +1042,9 @@ async def redacted_operand_keys(
     version (`_FOLDED_PROFILE`): a redaction of a memory it was built from stamps it and
     deletes no operand at its key. Both tables are read by (org, namespace), the prefix
     of their sort keys, in the columns named, the versions from the agent `after` names
-    on, which their sort key prunes by; a version stored under the namespace's derived
-    shadow is at another name, where no operand is stored. A decision read: a page
-    shorter than `OPERAND_PAGE` ends the namespace."""
+    on; a version stored under the namespace's derived shadow is at another name, where
+    no operand is stored. A decision read: a page shorter than `OPERAND_PAGE` ends the
+    namespace."""
     with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"""

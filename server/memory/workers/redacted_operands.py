@@ -20,13 +20,12 @@ deletes what a redaction of each stamped version would (`redaction_lineage.opera
 the operands stated beside a redacted text the head does not hold, and with any such text
 the key's operands stored with no hash. A text the head still holds keeps its operands. It
 writes no other table, and its delete runs on the redaction's removal path
-(`governance_journal.journalled_by`). No lock on the key refuses the delete of the
-operands stated beside a redacted text, as none refuses a recorded redaction that runs
-again: the redaction was allowed when it was made. A key whose live head a lock holds
-keeps its operands stored with no hash, which no column ties to a redacted text. A page's
-heads are read before its one delete, so a write that makes a redacted text a key's head
-again between the two is judged by the head the page read, as a redaction that races
-such a write judges by the head it read.
+(`governance_journal.journalled_by`). No lock on the key holds the delete, as none holds
+a recorded redaction that is replayed or an erasure's scrub: the redaction was allowed
+when it was made, so a key whose live head a lock holds loses its operands stored with no
+hash with the rest. A page's heads are read before its delete, so a write that makes a
+redacted text a key's head again between the two is judged by the head the page read, as
+a redaction that races such a write judges by the head it read.
 
 On a cell the walk holds where it is while the cell gate is shut, or while a move lists
 the org it reached `moving`, `sealed` or `incoming`: the move ends with the org held here,
@@ -57,11 +56,10 @@ from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from server.core import ch_errors, governance_journal, instances, org_move, org_registry, pg
-from server.core.ch import get_client, set_query_tag, statement_timeout
+from server.core.ch import decision_reads, get_client, set_query_tag, statement_timeout
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.domain import lock
 from server.memory.domain.redaction_lineage import OperandKey, operands_gone
 from server.memory.store import entity_repair, reads, records_copy, redaction
 from server.memory.store.rows import Identity
@@ -78,8 +76,8 @@ OPERAND_HASH_MIGRATION: Final = 543
 MAX_PASS_SECONDS: Final = 900.0
 # A page starts only with this much of the pass left: a read of the namespace's operands
 # and redacted versions, a head read for each of its `redaction.OPERAND_PAGE` keys, then
-# a count and a delete.
-# not a setting: room for one page, which the page's size bounds
+# a count and a delete. A page the pass's deadline cuts leaves the cursor before it.
+# not a setting: what a page is started with, no bound on the page
 _PAGE_ROOM_S: Final = 120.0
 # The deadline of the page's read of a namespace's operands and redacted versions, in
 # place of a read's own, which a large namespace can pass.
@@ -229,7 +227,7 @@ async def _walk(cursor: Cursor) -> dict[str, Any]:
     each, and the walk marked passed once no namespace is left. The pass ends, with the
     cursor where it is, at a shut cell gate and at an org whose move has not ended; the
     namespaces of an org that moved away are passed by. Counts the namespaces begun, the
-    keys whose head it read, those of them a lock holds and the operands deleted."""
+    keys whose head it read and the operands deleted."""
     done: Counter[str] = Counter()
     while pass_context.time_left() > _PAGE_ROOM_S:
         pass_context.check_stop()
@@ -255,10 +253,8 @@ async def _walk(cursor: Cursor) -> dict[str, Any]:
             # Moved away: the walk goes past what the org left here.
             cursor = _leave(replace(cursor, after=(org, namespace)))
             continue
-        found, locked, deleted = await _once_more(_swept, org, namespace, cursor.key())
+        found, deleted = await _once_more(_swept, org, namespace, cursor.key())
         done.update(namespaces=int(began), keys_checked=len(found), operands_deleted=deleted)
-        if locked:
-            done.update(keys_locked=locked)
         # A full page may leave keys of the namespace behind it; a short one leaves none.
         full = len(found) >= redaction.OPERAND_PAGE
         after = (org, namespace, *found[-1].key) if full else (org, namespace)
@@ -281,24 +277,23 @@ async def _once_more[T](step: Callable[..., Awaitable[T]], *args: Any) -> T:
 
 async def _swept(
     org: str, namespace: str, after: OperandKey
-) -> tuple[list[redaction.RedactedOperands], int, int]:
+) -> tuple[list[redaction.RedactedOperands], int]:
     """One page: the next keys of the namespace past `after` that hold a redacted version
-    and an operand it names, how many of them a lock holds, and how many operands the
-    page deleted: those a redaction of each stamped version would delete under the key's
-    live head (`redaction_lineage.operands_gone`), on the redaction's removal path."""
+    and an operand it names, and how many operands the page deleted: those a redaction of
+    each stamped version would delete under the key's live head
+    (`redaction_lineage.operands_gone`), on the redaction's removal path. The page's read
+    has a deadline of its own; the head reads decide what is deleted, so they are
+    decision reads."""
     with statement_timeout(_PAGE_READ_S):
         found = await redaction.redacted_operand_keys(org, namespace, after)
     heads: dict[OperandKey, str] = {}
-    locked: set[OperandKey] = set()
-    for held in found:
-        sha, held_by_lock = await _head(org, namespace, held.key)
-        if sha:
-            heads[held.key] = sha
-        if held_by_lock:
-            locked.add(held.key)
-    gone = operands_gone({held.key: held.stamped for held in found}, heads, locked)
+    with decision_reads():
+        for held in found:
+            if sha := await _head_sha(org, namespace, held.key):
+                heads[held.key] = sha
+    gone = operands_gone({held.key: held.stamped for held in found}, heads)
     if not gone:
-        return found, len(locked), 0
+        return found, 0
     pass_context.check_stop()
     # The removal each redaction recorded covers its operands: the delete goes on that
     # path, as quorum writes.
@@ -312,19 +307,19 @@ async def _swept(
             log_value(org),
             log_value(namespace),
         )
-    return found, len(locked), deleted
+    return found, deleted
 
 
-async def _head(org: str, namespace: str, key: OperandKey) -> tuple[str, bool]:
+async def _head_sha(org: str, namespace: str, key: OperandKey) -> str:
     """The content hash of the key's live head stored under `namespace` that is not
     redacted, '' with none: the head a redaction judges the key's operands by
-    (`curation.live_heads`), read strong, whatever a reader may see. And whether a lock
-    holds a live head stored there (`lock.effective_mode`), redacted or not."""
+    (`curation.live_heads`), read strong, whatever a reader may see."""
     agent, user_id, session_id, memory_key = key
     identity = Identity(
         org=org, namespace=namespace, agent=agent, user_id=user_id, session_id=session_id
     )
     heads = await reads.live_heads_of_key(identity, memory_key, scope=WHOLE_NAMESPACE, strong=True)
-    here = [head for head in heads if head.namespace == namespace]
-    sha = next((str(head.content_sha256) for head in here if head.redacted_at is None), "")
-    return sha, any(lock.effective_mode(head) for head in here)
+    for head in heads:
+        if head.namespace == namespace and head.redacted_at is None:
+            return str(head.content_sha256)
+    return ""

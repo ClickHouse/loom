@@ -1345,13 +1345,14 @@ stamps nothing. After an upgrade from a server that stored no hash, once every l
 process stores the hash, the `redacted_operand_sweep` worker deletes, at each key that
 holds a redacted version, the operands stated beside a redacted text the key's live head
 does not hold and, with any such text, the key's operands stored with no hash. It deletes
-nothing else. No lock on the key refuses the delete of the operands stated beside a
-redacted text, since each redaction was allowed when it was made; a key whose live head a
-lock holds keeps its operands stored with no hash. A version whose reason, the part of
-`redaction_reason` before its `|`, starts with `expired:anonymize` is an expiry's marker
-and counts as none, and so does a profile version a redaction of one of its source
-memories stamped. The worker reads each key once; a `memory.redact` of a version deletes
-its operands whenever the version was redacted
+nothing else. No lock on the key holds it, as none holds a recorded redaction that is
+replayed: each redaction was allowed when it was made, so a key whose live head a lock
+holds loses its operands stored with no hash with the rest. A version whose reason, the
+part of `redaction_reason` before its `|`, starts with `expired:anonymize` is an expiry's
+marker and counts as none, and so does a profile version a builder folded, which a
+redaction of a memory it was built from stamps while it deletes no operand at the
+profile's key. The worker reads each key once; a `memory.redact` of a version deletes its
+operands whenever the version was redacted
 ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed

@@ -7,14 +7,13 @@ stored with no hash. The operands stated beside any other text stay, and so does
 operand of a key whose head holds the stamped text, of a key only an `anonymize` expiry
 stamped, of a key with no stamp, of a folded profile version's key and of a key whose
 stamped version is stored under its label's name, and so does an operand another writer
-stored at a stamped key and an operand stored with no hash at a key whose head a lock
-holds. The walk
-writes no other table, deletes on the redaction's removal path, waits while such a process
-may still write, starts again when one beats after it began, goes on from the cursor a
-pass left, which names no user, session or key, and a second walk deletes nothing. It
-holds at a shut cell gate and at an org whose move between cells has not ended, passes by
-an org that moved away, and sends once more a read or a delete the store could not
-answer. The cases run the statements on clickhouse-local and skip without the binary.
+stored at a stamped key. No lock on a key's head holds the delete. The walk writes no
+other table, deletes on the redaction's removal path, waits while such a process may
+still write, starts again when one beats after it began, goes on from the cursor a pass
+left, which names no user, session or key, and a second walk deletes nothing. It holds at
+a shut cell gate and at an org whose move between cells has not ended, passes by an org
+that moved away, and sends once more a read or a delete the store could not answer. The
+cases run the statements on clickhouse-local and skip without the binary.
 """
 
 from __future__ import annotations
@@ -33,6 +32,7 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
 from server.core import governance_journal, instances, org_move, org_registry, pg
+from server.core.ch import decision_reads_var, statement_timeout_var
 from server.core.ch_params import FIELD_BYTES
 from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -724,15 +724,12 @@ async def test_a_delete_the_store_could_not_answer_leaves_its_page_to_be_sent_ag
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize("mode", ["read_only", "no_delete"])
-async def test_a_key_whose_head_a_lock_holds_keeps_its_operands_stored_with_no_hash(
-    store: _Store, mode: str
-) -> None:
+async def test_a_lock_on_the_keys_head_does_not_hold_the_delete(store: _Store, mode: str) -> None:
     """`spend` holds a stamped version below a head with other text that a lock holds, in
-    either mode. Afterwards the table holds the operand stored with no hash and the one
-    the head stated, and not the operand stated beside the stamped text: a redaction of
-    a locked key is refused, so none names an operand no column ties to its text. The
-    pass counts the key. Fails when a locked head's key loses an operand stored with no
-    hash, or keeps the operand of the stamped text."""
+    either mode. The walk deletes as it does at any key, as a recorded redaction that is
+    replayed does: afterwards the table holds the operand the head stated, and neither
+    the operand stated beside the stamped text nor the one stored with no hash. Fails
+    when a lock placed after a redaction keeps the operands that redaction names."""
     *versions, head = _key("n", "spend", (_TEXT, "pii|admin"), (_LIVE, None))
     stated = (("tyre pump", None), ("trek bike", _TEXT), ("helmet", _LIVE))
     await store.hold(
@@ -741,14 +738,8 @@ async def test_a_key_whose_head_a_lock_holds_keeps_its_operands_stored_with_no_h
 
     outcome = await store.run_pass()
 
-    assert await store.operands() == [("n", "spend", "helmet"), ("n", "spend", "tyre pump")]
-    assert outcome == {
-        "namespaces": 1,
-        "keys_checked": 1,
-        "keys_locked": 1,
-        "operands_deleted": 1,
-        "passed": 1,
-    }
+    assert await store.operands() == [("n", "spend", "helmet")]
+    assert outcome == {"namespaces": 1, "keys_checked": 1, "operands_deleted": 2, "passed": 1}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -923,16 +914,12 @@ def test_a_key_loses_what_a_redaction_of_each_stamped_version_deletes(
     found = redaction_lineage.operands_gone({_KEY: stamped}, heads)
 
     assert found == [(*_KEY, sha) for sha in gone]
-    # A key whose live head a lock holds keeps its operands stored with no hash.
-    locked = redaction_lineage.operands_gone({_KEY: stamped}, heads, {_KEY})
-    assert locked == [(*_KEY, sha) for sha in gone if sha]
 
 
 def test_a_stored_cursor_names_the_agent_the_walk_reached_and_no_user_session_or_key() -> None:
     """Inside a namespace the stored cursor holds the walk's start, the org, the namespace
-    and the agent, and is read back before that agent's first key: the status row outlives
-    an erasure, which a user, a session or a memory key in it would outlive too. A cursor
-    between namespaces is read back as it was left. One whose agent outgrows the status
+    and the agent, and is read back before that agent's first key: a status row names no
+    user, session or memory key. A cursor between namespaces is read back as it was left. One whose agent outgrows the status
     row's column is stored at the namespace's first key, so the next pass reads that
     namespace again and no earlier one."""
     inside = Cursor(7, ("o", "n", "a", "u1", "s1", "spend"))
@@ -993,9 +980,7 @@ async def test_a_keys_head_is_read_strong_and_is_the_unredacted_one_under_its_na
     """The head a key's operands are judged by is read through the read either authority
     serves, with sequential consistency and whatever a reader may see. It is the head
     stored under the namespace itself that is not redacted: a head under the namespace's
-    derived shadow and a redacted head hold no text that keeps an operand. A lock in
-    force on a head stored there is read with it, whether the head is redacted or not;
-    one that lapsed, and one on the shadow's head, is none."""
+    derived shadow and a redacted head hold no text that keeps an operand."""
     asked: list[tuple[Any, ...]] = []
     heads: list[SimpleNamespace] = []
 
@@ -1004,29 +989,42 @@ async def test_a_keys_head_is_read_strong_and_is_the_unredacted_one_under_its_na
         return heads
 
     monkeypatch.setattr(reads, "live_heads_of_key", live_heads_of_key)
+    shadow = SimpleNamespace(namespace="n~derived", redacted_at=None, content_sha256=_SHA)
     scrubbed_at = datetime.fromtimestamp(1_800_000_000, UTC)
+    stamped = SimpleNamespace(namespace="n", redacted_at=scrubbed_at, content_sha256=_SHA)
+    live = SimpleNamespace(namespace="n", redacted_at=None, content_sha256=_OTHER_SHA)
 
-    def head(namespace: str, sha: str, *, redacted: bool = False, **lock: Any) -> Any:
-        return SimpleNamespace(
-            namespace=namespace,
-            redacted_at=scrubbed_at if redacted else None,
-            content_sha256=sha,
-            lock_mode=lock.get("mode", ""),
-            lock_until=lock.get("until"),
-        )
+    heads[:] = [shadow, stamped]
+    assert await redacted_operands._head_sha("o", "n", _KEY) == ""
+    heads[:] = [shadow, live]
+    assert await redacted_operands._head_sha("o", "n", _KEY) == _OTHER_SHA
+    assert asked == [("o", "n", "a", "spend", {"scope": WHOLE_NAMESPACE, "strong": True})] * 2
 
-    shadow = head("n~derived", _SHA, mode="read_only")
-    lapsed = datetime(2001, 1, 1)
-    read = redacted_operands._head
 
-    heads[:] = [shadow, head("n", _SHA, redacted=True)]
-    assert await read("o", "n", _KEY) == ("", False)
-    heads[:] = [shadow, head("n", _OTHER_SHA)]
-    assert await read("o", "n", _KEY) == (_OTHER_SHA, False)
-    heads[:] = [head("n", _OTHER_SHA, mode="no_delete")]
-    assert await read("o", "n", _KEY) == (_OTHER_SHA, True)
-    heads[:] = [head("n", _SHA, redacted=True, mode="read_only")]
-    assert await read("o", "n", _KEY) == ("", True)
-    heads[:] = [head("n", _OTHER_SHA, mode="read_only", until=lapsed)]
-    assert await read("o", "n", _KEY) == (_OTHER_SHA, False)
-    assert asked == [("o", "n", "a", "spend", {"scope": WHOLE_NAMESPACE, "strong": True})] * 5
+async def test_a_pages_read_has_a_deadline_of_its_own_and_its_head_reads_decide(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read of a page's keys runs under the page read's deadline, in place of a
+    read's own, and the head read of each key, which decides what the page deletes, is a
+    decision read under the read's own deadline. Neither outlasts the page. Fails when
+    the page's read is left to a read's deadline, or a head is read outside the decision
+    block."""
+    seen: dict[str, Any] = {}
+
+    async def keys(org: str, namespace: str, after: Any) -> list[Any]:
+        seen["page"] = statement_timeout_var.get()
+        return [redaction.RedactedOperands("a", "-", "-", "spend", (_SHA,))]
+
+    async def live_heads_of_key(identity: Any, memory_key: str, **how: Any) -> list[Any]:
+        seen["head"] = (statement_timeout_var.get(), decision_reads_var.get())
+        return [SimpleNamespace(namespace="n", redacted_at=None, content_sha256=_SHA)]
+
+    monkeypatch.setattr(redaction, "redacted_operand_keys", keys)
+    monkeypatch.setattr(reads, "live_heads_of_key", live_heads_of_key)
+
+    found, deleted = await redacted_operands._swept("o", "n", ("", "", "", ""))
+
+    assert ([held.memory_key for held in found], deleted) == (["spend"], 0)
+    assert seen == {"page": redacted_operands._PAGE_READ_S, "head": (0.0, True)}
+    assert redacted_operands._PAGE_READ_S == 60.0
+    assert (statement_timeout_var.get(), decision_reads_var.get()) == (0.0, False)

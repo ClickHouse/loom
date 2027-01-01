@@ -30734,34 +30734,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       that carry the hash of a redacted version whose text the key's live head does not
       hold, and with any such version the key's operands that carry the empty string: what
       N's redaction of each of those versions deletes from `loom.derived_facts`. No lock
-      on the key refuses the delete of the operands that carry a redacted version's hash,
-      as none refuses a recorded redaction that runs again: the redaction was allowed when
-      it was made. A key whose live head a lock holds keeps its operands that carry the
-      empty string. It deletes from no other table, so the key's versions, typed records
-      and search rows stay as they are. A version whose reason, the part of
-      `redaction_reason` before its `|`, starts with `expired:anonymize` is an expiry's
-      marker and counts as none, and so does a folded profile version, which a redaction
-      of a memory it was built from stamps while it deletes no operand at the profile's
-      key. The walk starts once no process below migration 543 can still write an operand:
-      none is live, and the newest beat of one, stopped ones included, is older than a
-      live window and the shutdown drain (`instances.read_below`). Until then each pass
-      answers `waiting`. The walk reads the namespaces that hold operands in order, 200
-      keys a page, each key once, and judges a page's keys by the heads it read before the
-      page's one delete. Under the Postgres memory authority it reads the stamps
-      ClickHouse holds. N's `memory.redact` of a version deletes its operands whenever the
-      version was redacted. On a cell the walk holds where it is while the cell gate is
-      shut or a move lists the org it reached `moving`, `sealed` or `incoming`, and passes
-      by an org listed `moved`, which this cell no longer serves or changes. It keeps the
-      time it started and its cursor on `loom.worker_status` under either authority. The
-      cursor names an org, a namespace and an agent, never a user or a memory key, so a
-      process that resumes from it reads that agent's keys again, and a page read twice
-      deletes nothing; a walk that has passed names no place. A page that fails is sent
-      once more in its pass, and the next pass reads it again. A pass that finds a beat of
-      a process below 543 after that time, after a rollback or from a replica that started
-      late, drops the cursor, a passed walk's included, and the walk starts again from the
-      first namespace once no such process can still write. N-1 has no such worker and
-      leaves the worker lease to a live N (rule 6).
-      `tests/unit/test_redact_derived_facts.py`,
+      on the key holds it, as none holds a recorded redaction that is replayed or an
+      erasure's scrub: the redaction was allowed when it was made. A key whose live head a
+      lock holds loses its operands that carry the empty string with the rest. It deletes
+      from no other table, so the key's versions, typed records and search rows stay as
+      they are. A version whose reason, the part of `redaction_reason` before its `|`,
+      starts with `expired:anonymize` is an expiry's marker and counts as none, and so
+      does a folded profile version, which a redaction of a memory it was built from
+      stamps while it deletes no operand at the profile's key. The walk starts once no
+      process below migration 543 can still write an operand: none is live, and the newest
+      beat of one, stopped ones included, is older than a live window and the shutdown
+      drain (`instances.read_below`). Until then each pass answers `waiting`. The walk
+      reads the namespaces that hold operands in order, 200 keys a page, each key once,
+      and judges a page's keys by the heads it read before the page's delete. Under the
+      Postgres memory authority it reads the stamps ClickHouse holds. N's `memory.redact`
+      of a version deletes its operands whenever the version was redacted. On a cell the
+      walk holds where it is while the cell gate is shut or a move lists the org it
+      reached `moving`, `sealed` or `incoming`, and passes by an org listed `moved`, which
+      this cell no longer serves or changes. It keeps the time it started and its cursor
+      on `loom.worker_status` under either authority. The cursor names an org, a namespace
+      and an agent, never a user or a memory key, so a process that resumes from it reads
+      that agent's keys again, and a page read twice deletes nothing; a walk that has
+      passed names no place. A page that fails in a way a retry may pass is sent once more
+      while the pass has room for a page, and the next pass reads a page that failed
+      again. A pass that finds a beat of a process below 543 after that time, after a
+      rollback or from a replica that started late, drops the cursor, a passed walk's
+      included, and the walk starts again from the first namespace once no such process
+      can still write. N-1 has no such worker and leaves the worker lease to a live N
+      (rule 6). `tests/unit/test_redact_derived_facts.py`,
       `tests/unit/test_redacted_operand_sweep.py` and
       `tests/unit/test_derived_facts_plane.py` check N's side, and
       `tests/integration/test_memory_history_redact.py` the redaction against a running
