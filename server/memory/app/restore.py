@@ -844,8 +844,9 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
     restored.
 
     An undelete of the decision extractor's row, other than a document restore's own
-    (`decision_lineage.restore_row`), then clears a document restore's stamp on the row's
-    edges (`decision_lineage.clear_person_restore`), so they mark a person's restore.
+    (`decision_lineage.restore_row`), first clears a document restore's stamp on the row's
+    edges under the key's lock (`decision_lineage.clear_person_restore`), so they mark a
+    person's restore; a failed read or write of the edges refuses it with nothing written.
     """
     import server.memory.store as memory_repo
 
@@ -924,19 +925,19 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
         )
         _refuse_kind_row_in_shadow(restore_row)
         await pin_guard.refuse_beside_pin(restore_row, ch=ch)
+        if (input.agent, input.user_id, input.session_id) == EXTRACTOR_WRITER:
+            # A decision's row: a document's restore cut short may have stamped its edges,
+            # which would read this restore as that document's. Cleared before the row is
+            # written, and a failure refuses the restore (`clear_person_restore`).
+            from server.memory.app import decision_lineage
+
+            await decision_lineage.clear_person_restore(
+                input.org, extractor_key(input.namespace, input.memory_key), str(existing.memory_id)
+            )
         await _write_undeleted(
             input, restore_row, existing, row.memory_type, version=new_version, status=status, ch=ch
         )
         await _supersede_other_name(input, existing, new_version, status)
-
-    if (input.agent, input.user_id, input.session_id) == EXTRACTOR_WRITER:
-        # A decision's row: a document's restore cut short may have stamped its edges, which
-        # would read this restore as that document's (`clear_person_restore`).
-        from server.memory.app import decision_lineage
-
-        await decision_lineage.clear_person_restore(
-            input.org, extractor_key(input.namespace, input.memory_key), str(existing.memory_id)
-        )
 
     # A fact the row states may have closed while it was deleted.
     await _reopen_facts(input, existing, new_version, ch=ch)

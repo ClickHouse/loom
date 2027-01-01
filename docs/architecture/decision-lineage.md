@@ -992,37 +992,38 @@ cascade and that read at the next pass; the backfill goes on.
 
 ### Restore
 
-`knowledge.restore` of a document restores, after the document, every decision the
-cascade retired from it alone within 14 days (`decision_lineage.restore_for_document`)
-whose row the caller is served (below), at most 200 in key order: `decisions_restored`
-counts them, and `decisions_not_restored` says why the others whose row the caller is
-served stay (`expired`: retired more than 14 days ago; `replaced`: a newer row or
-another writer's holds the key, or a person deleted, blacklisted or redacted its text
-since). A restore that fails counts in neither and notes the degradation
-`decisions_deferred`; the worker's next pass revives the row only within the window and
+`knowledge.restore` of a document restores, after the document, every decision the cascade
+retired from it alone within 14 days (`decision_lineage.restore_for_document`) whose row
+the caller is served (below), at most 200 in key order: `decisions_restored` counts them,
+and `decisions_not_restored` says why the others whose row the caller is served stay
+(`expired`: retired more than 14 days ago; `replaced`: a newer row or another writer's
+holds the key, or a person deleted, blacklisted or redacted its text since). A restore
+that fails counts in neither and notes the degradation `decisions_deferred`; the worker's
+next pass revives the row only once every own document is live, within the window and
 while `decision_cascade_enabled` is on (R3). An earlier incarnation's edge restores
 nothing, and a privacy-marked edge is never restored. A decision restored on its own
 (`memory.restore`) while its document is gone is kept with `kept_by = restored`. A
 decision whose row is served already while its own edges mark a person's restore (every
-one `retired`, as `memory.restore` leaves them, or one kept for it) is left as it is,
-its edge `retired`, and counted in neither, nor in `knowledge.list`'s counts: the
-cascade's next pass keeps the restore on the edges (R8), and releases them once every
-document is back (R11). One read of the edges of the served rows a `retired` edge at the
-document names tells them apart (`_restored_rows`). A row a restore of another of its
-documents brought back marks no restore: its edge at this document is turned live, and
-it counts as restored.
+one `retired`, as `memory.restore` leaves them, or one kept for it) is left as it is, its
+edge `retired`, and counted in neither, nor in `knowledge.list`'s counts: the cascade's
+next pass keeps the restore on the edges (R8), and releases them once every document is
+back (R11). One read of the edges of the served rows a `retired` edge at the document
+names tells them apart (`_restored_rows`). A row a restore of another of its documents
+brought back marks no restore: its edge at this document is turned live, and it counts as
+restored.
 
 Each decision is restored under its review lease, taken without waiting: a busy lease
-defers the decision (`decisions_deferred`) before anything is written, so a restore of 200
-decisions adds no wait for leases. Its edge at the document is first stamped
+defers the decision before anything is written, noted in `decisions_deferred` as a busy
+decision the cascade's next pass restores once all its documents are back, so a restore
+of 200 decisions adds no wait for leases. Its edge at the document is first stamped
 `kept_by = document` (`lineage.DOCUMENT_RESTORE`, on a `retired` edge, its state, cause
 and `changed_at` unchanged), then its row restored, and the edges of the rows back are
 turned live in one write over the stamped versions, which clears the stamp. A `retired`
 edge with the stamp marks no person's restore (`lineage.restore_marked`), so a restore cut
 short between the row and that write leaves a row that answers to its documents: while one
 is still gone the pass leaves it, under the privacy mark R9 purges it, once every one is
-gone again R10 retires it, and a retried restore of the document or the document's next
-mining turns the edge live. A stamp that does not land restores nothing
+gone again R10 retires it, and the document's next mining, or R11 once every document is
+back, turns the edge live. A stamp that does not land restores nothing
 (`decisions_deferred`). A restore that does not bring the row back clears the stamp again,
 and so does one that raised while the row, read again, is not served; one that raised
 after the row was written keeps it. The cascade's revive (R3) takes the review lease
@@ -1030,14 +1031,20 @@ before it restores the row and stamps and clears the row's own `retired` edges t
 way. A process that stops between the stamp and the row's restore leaves the stamp on a
 tombstoned row: the next pass that leaves the key as it is clears it under the lease,
 while the row, read again, is still that tombstone (`decision_cascade_acts._nothing`). A
-person's `memory.restore` that undeletes the row then clears the stamp on the row's own
-`retired` edges, whether a pass ran or not (`decision_lineage.clear_person_restore`: one
-edge read, best effort), so those edges mark that person's restore. The restores a
-document's restore makes itself (`restore_row`, marked by a context variable) clear none,
-and a restore of a row already served does nothing, so a restore cut short after the row
-was written still answers to its documents. A person's restore that lands between a
-document restore's stamp and its live write moves the edge's version first: the live write
-misses, and the row reads as the person's restore. While build N-1 serves, its
+person's `memory.restore` that undeletes the row clears the stamp on the row's own
+`retired` edges first, whether a pass ran or not, under the key's write lock and before it
+writes the row (`decision_lineage.clear_person_restore`: one edge read with sequential
+consistency), so those edges mark that person's restore. No pass clears a stamp on a
+served row, so a failed read or write of the edges refuses the restore with nothing
+written, and an edge rewritten since the read answers 503 `OVERLOADED`: the retry clears
+the stamp, and a decision's restore is refused while its lineage cannot be read. A restore
+that fails after the row is written has cleared the stamp already, and its retry finds the
+row live. The restores a document's restore makes itself (`restore_row`, marked by a
+context variable) clear none, and a restore of a row already served does nothing, so a
+restore cut short after the row was written still answers to its documents. A person's
+restore that lands between a document restore's stamp and its row moves the edge's version
+first, under the key's lock the document restore's own `memory.restore` waits on: the live
+write misses, and the row reads as the person's restore. While build N-1 serves, its
 `memory.restore` clears no stamp ([rolling upgrades](rolling-upgrades.md#the-rules),
 rule 1451).
 
