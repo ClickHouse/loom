@@ -35970,11 +35970,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       to an admin: a Rust SDK refuses the answer, since a count it reads as a number is
       null, a Go SDK reads the counts as 0, and a Python or TypeScript client gets null
       where its types say a number. N-1's dashboard and `loom sources` print a change N
-      opened that found nothing as "0 documents will be deleted" at its hour, though at
-      that hour it deletes what is past the retention or matched by the rule by then, and
-      print a withheld failed store check as "Zoom check stopped: ." and "Zoom check
-      stopped: no reason given." A rollback needs no step: a pending change N opened
-      applies on N-1 as on N.
+      opened that found nothing as "0 documents will be deleted" at its hour, where N
+      prints when it takes effect, though at that hour it deletes what is past the
+      retention or matched by the rule by then; a chat source's retention change reads
+      "older messages of chat threads past retention will be deleted" on both. To a caller
+      N withholds the store check from, N-1's dashboard prints a done check as "Zoom check
+      finished:" with nothing after it and a failed one as "Zoom check stopped: .", and
+      its `loom sources` prints them as "Turn on deletion from this check until None: …"
+      and "Zoom check stopped: no reason given." A rollback needs no step: a pending
+      change N opened applies on N-1 as on N.
       `tests/unit/test_source_governance_counts_served.py` checks N's side; the
       mixed-version gate does not check this rule.
 

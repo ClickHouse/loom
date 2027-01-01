@@ -296,8 +296,9 @@ def test_an_unreadable_label_scope_withholds_the_counts_and_answers_the_read(
     fake: _Store, governed: _Governed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a caller whose label scope cannot be read is answered the counts over
-    every document, or is refused the source read: the scope's failure withholds them,
-    holds the store figures back and is named in `degraded`, once per request."""
+    every document by list or inspect, or is refused the source read: the scope's failure
+    withholds them, holds the store figures back and is named in `degraded`, once per
+    request."""
     _install(monkeypatch, partial=False)
     held: list[bool] = []
     monkeypatch.setattr(request_work, "withhold_store_parts", lambda: held.append(True))
@@ -328,6 +329,22 @@ def test_an_unreadable_label_scope_withholds_the_counts_and_answers_the_read(
     assert (out.retention_pending, out.time_precision_counts) == (0, {})
     [note] = [n for n in noted if "label_scope_unread" in n]
     assert note.startswith("knowledge.source.inspect: label_scope_unread")
+
+    async def list_noted() -> tuple[Any, list[str]]:
+        degradations.begin()
+        out = await app.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org=ORG, namespace=NS)
+        )
+        return out, degradations.current()
+
+    held.clear()
+    loads.clear()
+    listed, noted = asyncio.run(list_noted())
+    [entry] = listed.sources
+    assert entry.counts_withheld is True and held and len(loads) == 1
+    assert (entry.retention_pending, entry.excluded_items) == (0, {})
+    [note] = [n for n in noted if "label_scope_unread" in n]
+    assert note.startswith("knowledge.source.list: label_scope_unread")
 
 
 # ---- a change and a removal whose caller's label scope cannot be read ----

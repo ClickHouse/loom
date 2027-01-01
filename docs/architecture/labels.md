@@ -5818,7 +5818,10 @@ they reach, a copy under a removal and one in the derived shadow included, and t
 counts are the record of what goes. Each answers them only to a caller whose label scope
 keeps every row of the namespace and of its shadow (`label_scope.keeps_every_row`,
 through `served_counts.counts_whole`), decided before anything is read; a request with no
-caller counts every row.
+caller counts every row. Where the caller's label scope cannot be read,
+`knowledge.source.set_retention`, `knowledge.source.set_rules` and
+`knowledge.source.remove` answer as to such a caller and name `label_scope_unread` in
+`degraded`, rather than fail.
 
 - `knowledge.source.remove` answers `documents_pending` and `documents_on_hold` null with
   `documents_withheld: true` to any other caller, and a worker source's removal answers

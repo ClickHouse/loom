@@ -3176,11 +3176,15 @@ export function storeCheckRowLine(
             : `Checking Zoom: ${count(check.checked)} of ${count(check.total)} transcripts.`,
         action: null,
       };
-    case "done":
+    case "done": {
+      // Both are "" for an admin whose labels may hide a transcript: the check's counts and
+      // its date are withheld.
+      const parts = [storeMissingLine(check), storeUsableLine(check)].filter(Boolean);
       return {
-        text: ["Zoom check finished:", storeMissingLine(check), storeUsableLine(check)].filter(Boolean).join(" "),
+        text: parts.length ? `Zoom check finished: ${parts.join(" ")}` : "Zoom check finished.",
         action: "review",
       };
+    }
     case "failed":
       return { text: stoppedLine(check), action: "again" };
     case "stale":
