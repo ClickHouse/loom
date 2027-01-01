@@ -74,6 +74,7 @@ from server.core import (
     content_placement,
     embed_controls,
     leases,
+    org_registry,
     pg,
     rmt_carry,
 )
@@ -162,6 +163,21 @@ def take_wait_s(found: leases.WriterRow | None) -> float:
     if found is not None and found.released and settings.pg_durability == "synchronous":
         return 0.0
     return _ttl() + rmt_carry.send_bound_s()
+
+
+def operation_take_bound_s() -> float:
+    """How long `take_for_operation` tries for a lease before WriterStarting, which is as
+    long as its take runs for a holder that stopped before it: the row goes stale within a
+    TTL of the last renewal, then the take waits what it owes (`take_wait_s`)."""
+    return _ttl() + take_wait_s(None)
+
+
+def operation_wait_bound_s() -> float:
+    """The longest `take_for_operation` runs when no holder hands over, as with a move run:
+    its tries (`operation_take_bound_s`), then one more take's wait (`take_wait_s`) for a
+    row whose holder stopped just as they end. A move abort is admitted only with this much
+    time left."""
+    return operation_take_bound_s() + take_wait_s(None)
 
 
 # Not a setting: the sends, one after another, around a bucket's last batch and in its
@@ -315,8 +331,10 @@ def _start_renewer() -> None:
 
 async def renew_once() -> None:
     """One tick: renew every writer lease this process holds in one statement, drop the
-    ones it lost, and release the ones idle past `content_writer_idle_release_seconds`. A
-    lease taken while the statement runs is not in it, and the next tick judges it."""
+    ones it lost, and release the ones idle past `content_writer_idle_release_seconds`, and
+    those of an org a move fences (`org_registry.fenced`) once their queues are empty, which
+    the move waits for before its ClickHouse fence. A lease taken while the statement runs
+    is not in it, and the next tick judges it."""
     w = _writers
     buckets = list(w.buckets.values())
     operations = list(w.operations.values())
@@ -333,7 +351,10 @@ async def renew_once() -> None:
             lease.lost = True
     idle = time.monotonic() - settings.content_writer_idle_release_seconds
     for b in list(w.buckets.values()):
-        if b.used_at < idle and not b.queue and not b.vectors and not b.stopping and _idle(b):
+        # A fenced org's bucket goes once its queue is empty, a training of it waiting or
+        # running included, which `release` stops: the move's write pause waits for it.
+        due = org_registry.fenced(b.entry.org) or (b.used_at < idle and _idle(b))
+        if due and not b.queue and not b.vectors and not b.stopping:
             # Apart from the renewals, which a release that waits for a send must not hold.
             task = asyncio.create_task(_release_quietly(b), name=f"content-writer-idle:{b.name}")
             w.releasing.add(task)
@@ -575,7 +596,7 @@ async def take_for_operation(
     lease = leases.RowLease(name, ttl_s=_ttl(), holder=w.holder)
     # A row under the operation's own nonce is a handover whose answer was lost: it expires.
     asked = {lease.nonce}
-    deadline = time.monotonic() + 2 * _ttl() + rmt_carry.send_bound_s()
+    deadline = time.monotonic() + operation_take_bound_s()
     while time.monotonic() < deadline:
         found = await leases.writer_row(name)
         wait_s: float | None = None
@@ -610,12 +631,21 @@ async def take_for_operation(
     raise WriterStarting(_ttl())
 
 
-async def hand_back(org: str, namespace: str, bucket: int) -> None:
-    """An operation's lease of bucket `bucket` released: the next write takes it, under a
-    new epoch."""
-    lease = _writers.operations.pop((org, namespace, bucket), None)
-    if lease is not None:
-        await leases.release_writer_row(lease)
+async def hand_back(org: str, namespace: str, buckets: Iterable[int]) -> None:
+    """An operation's leases of `buckets` released: the next write takes each, under a new
+    epoch. Every lease stops being renewed before the first release: a cancel among the
+    releases leaves the rest to expire, not renewed for as long as the process lives. A
+    release that fails is logged, and its row expires."""
+    held = [_writers.operations.pop((org, namespace, b), None) for b in buckets]
+    for lease in held:
+        if lease is None:
+            continue
+        try:
+            await leases.release_writer_row(lease)
+        except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
+            log.warning(
+                "content writer %s: hand-back failed: %s: %s", lease.name, type(e).__name__, e
+            )
 
 
 @contextlib.asynccontextmanager
@@ -643,13 +673,7 @@ async def operation_leases(
         _raise_first(found)
         yield [f for f in found if isinstance(f, leases.RowLease)]
     finally:
-        for bucket in taken:
-            try:
-                await hand_back(org, namespace, bucket)
-            except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
-                log.warning(
-                    "content writer %s: hand-back failed: %s: %s", namespace, type(e).__name__, e
-                )
+        await hand_back(org, namespace, taken)
 
 
 async def write_as_operation(
@@ -962,7 +986,8 @@ async def _write_log(b: Bucket, kind: str, batch: int, prev_landed: bool, text: 
 def _log_row(b: Bucket, at: int, kind: str, prev_landed: bool, text: str) -> batch_logs.Log:
     """`b`'s batch log row at head version `at`."""
     now = datetime.now(UTC).replace(tzinfo=None)
-    return batch_logs.Log(b.entry.org_id, b.entry.ns_id, b.bucket, at, kind, prev_landed, text, now)
+    e = b.entry
+    return batch_logs.Log(e.org_id, e.ns_id, e.org, b.bucket, at, kind, prev_landed, text, now)
 
 
 async def _send_log(b: Bucket, row: batch_logs.Log) -> None:

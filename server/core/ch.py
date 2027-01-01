@@ -209,13 +209,16 @@ def _private_comment() -> str:
 
 
 @contextmanager
-def uncounted_in_request(when: bool = True, *, memos_apart: str | None = None) -> Iterator[None]:
+def uncounted_in_request(
+    when: bool = True, *, memos_apart: str | None = None, logs_apart: bool = False
+) -> Iterator[None]:
     """When `when`, inside an HTTP request (`request_work.in_request`), the block as private
     work (`diagnostics.private_work`) under `op_named`: its statements count in no `ch` or
     `pg` part of `Server-Timing`, the request's ledger row or its write trace, and carry the
     first word of the current query tag in `log_comment` (the op, or a tag the read sets
     itself, such as `labels.sets_by_id`); its spans are not recorded, and the records it
-    logs are logged once it ends (`logs_after`). The request's time still includes it. For
+    logs are logged once it ends (`logs_after`), with `logs_apart` from no request, for
+    work its caller may not learn of. The request's time still includes it. For
     a read whose cost depends on rows the request's caller may not read, such as a derived
     shadow's rows read by address under every label and judged after the read. It keeps
     apart only what the request counts: the request's notes of what it served and of the
@@ -233,7 +236,8 @@ def uncounted_in_request(when: bool = True, *, memos_apart: str | None = None) -
         yield
         return
     apart = request_work.memos_apart(memos_apart) if memos_apart is not None else nullcontext()
-    with diagnostics.private_work(logs_after=True), op_named(), apart:
+    logs = diagnostics.private_work(logs_after=not logs_apart, logs_apart=logs_apart)
+    with logs, op_named(), apart:
         yield
 
 
@@ -1177,6 +1181,14 @@ def _driver_read_timeout_s() -> int:
     bounds = (settings.ch_timeout_read_s, settings.ch_timeout_write_s, settings.ch_timeout_ddl_s)
     t = max(float(b) or _DRIVER_DEFAULT_READ_TIMEOUT_S for b in bounds)
     return math.ceil(max(t, statement_timeout_var.get()))
+
+
+def client_cut_s(cls: str) -> float:
+    """Seconds after which the client gives up on a statement of class `cls` outside a
+    `statement_timeout()` scope: its class deadline, or with none the driver's read timeout.
+    Inside a scope longer than the read timeout the client connected with, that read timeout
+    cuts the statement first."""
+    return class_timeout_s(cls) or float(_driver_read_timeout_s())
 
 
 def _setting_seconds(t: float) -> float:
@@ -3496,6 +3508,9 @@ SHARD_SCAN_READ: Final = {
     "allow_asynchronous_read_from_io_pool_for_merge_tree": 0,
     "max_streams_for_merge_tree_reading": 0,
 }
+# For `BACKUP … ASYNC` and `RESTORE … ASYNC`: ClickHouse applies the limit to the whole
+# copy, not to the statement, so the client's read deadline would fail a long one.
+UNTIMED: Final = {"max_execution_time": 0}
 
 
 class ContentShardClient(CHClient):

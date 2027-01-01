@@ -31,7 +31,7 @@ from server.core import (
     pg,
     request_work,
 )
-from server.core.background import gather_or_cancel
+from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.ch import CHClient, get_client
 from server.core.cursors import (
     decode_bound_cursor,
@@ -101,9 +101,15 @@ from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.read_receipts import note_selected
+from server.memory.app.search.evidence_support import key_support_count
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain import protection, trust
-from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
+from server.memory.domain.decision_schema import (
+    SCHEMA_NAME,
+    is_decision,
+    is_decision_key,
+    without_people_tags,
+)
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
@@ -380,18 +386,25 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     the sessions they name). The key is checked first: one the label scope leaves out is
     answered, before any other read, as one nothing names, `found` false and nothing listed
     or counted. Each list of links then reads on past the links it leaves out, the two side
-    by side (`filled_pages.filled`). A decision key adds the resting documents' reads (the
-    reverse link table's prefix, a readability read per namespace, the readable ones' heads,
-    the listed ones' titles and, where a field class is hidden from the request, the item
-    values of the titled ones). Like memory.export_evidence it reads the whole namespace: a
-    request bound below it is refused, by the transports first
-    (`read_scope.honours_read_scope`)."""
+    by side (`filled_pages.filled`). The evidence count counts the distinct turns named by
+    the live links of the live memories at the key the request is served, and none of
+    another row of the key (`evidence_support.key_support_count`). A decision key adds the resting
+    documents' reads (the reverse link table's prefix, a readability read per namespace,
+    the readable ones' heads, the listed ones' titles and, where a field class is hidden
+    from the request, the item values of the titled ones). Like memory.export_evidence it
+    reads the whole namespace: a request bound below it is refused, by the transports
+    first (`read_scope.honours_read_scope`). With `dependents_only` it reads the key check
+    and `dependents_total` alone (`_dependents_alone`)."""
     from server.core.ch import get_client as _get_client
     from server.memory.store.summary_pages import verified_summary_page
 
     if request_narrowed():
         raise AuthInsufficientError(
             "memory.backlinks reads the whole namespace; call it with a namespace-scoped token"
+        )
+    if input.dependents_only:
+        return MemoryBacklinksOutput(
+            memory_key=input.memory_key, dependents_total=await _dependents_alone(input)
         )
     # A key the caller is not served is answered as one nothing names, whatever links it
     # has: its lists and counts would tell of it.
@@ -438,16 +451,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         limit=lim,
         order="newest",
     )
-    # Both link tables are ReplacingMergeTree(created_at): a tombstone is a newer
-    # version of the same key, so only the latest version says whether it is live.
-    ev = await ch.query_all(
-        "SELECT count() AS c FROM ("
-        "  SELECT evidence_id, argMax(tombstoned_at, created_at) AS tomb_latest "
-        "  FROM loom.memory_belief_sources "
-        "  WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
-        "  GROUP BY evidence_id HAVING tomb_latest IS NULL)",
-        base,
-    )
+    evidence_count = await key_support_count(input.org, input.namespace, input.memory_key, ch=ch)
     from server.memory.app import graph_support
     from server.memory.store import graph_reads
 
@@ -508,7 +512,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         dependents_total=await dependents_total(
             input.org, input.namespace, input.memory_key, scope=request_scope()
         ),
-        evidence_count=int((ev or [{}])[0].get("c") or 0),
+        evidence_count=evidence_count,
         related=[
             _BacklinkRelated(
                 memory_key=str(r.get("memory_key") or ""),
@@ -521,6 +525,18 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         resting_documents=resting.listed,
         resting_documents_total=resting.total,
     )
+
+
+async def _dependents_alone(input: MemoryBacklinksInput) -> int:
+    """`dependents_total` of `memory.backlinks` with nothing else read: the key check and
+    the count side by side, and 0 for a key the caller is not served, as the whole answer
+    counts it. The count is read whether or not the key is served, so the statements sent
+    are those of a key nothing holds when only rows the caller does not read hold it."""
+    unserved, total = await gather_pair_or_cancel(
+        unserved_ends(input.org, input.namespace, [input.memory_key]),
+        dependents_total(input.org, input.namespace, input.memory_key, scope=request_scope()),
+    )
+    return 0 if input.memory_key in unserved else total
 
 
 def _link_at(row: dict[str, Any]) -> tuple[str, str, str]:
@@ -584,7 +600,9 @@ def _served_sha256(r: HistoryVersion) -> str:
 
 def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _MemoryHistoryRow:
     """`r` as memory.history lists it: its text as `guard` serves it, and the ids its
-    `conflict_with` holds among `readable`, those the caller may read."""
+    `conflict_with` holds among `readable`, those the caller may read. A revision listed
+    without its text of a key with a `high` version is listed without its people tags,
+    which name the owner and the decision maker as the text does."""
     import server.memory.store as memory_repo
 
     withheld = guard.withholds(r)
@@ -616,7 +634,7 @@ def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _
         if r.status == "rejected" and text_served
         else None,
         conflict_with=[p for p in r.conflict_with if str(p) in readable],
-        tags=list(r.tags),
+        tags=list(r.tags) if text_served or not guard.high_key(r) else without_people_tags(r.tags),
         verified_at=r.verified_at,
         verified_by=r.verified_by,
         verified_sha256=r.verified_sha256,
@@ -704,17 +722,27 @@ async def _lost_versions(
 ) -> list[tuple[str, int]]:
     """The (memory_id, version) of each of `rows`, read from ClickHouse's history, that
     the Postgres authority lost (`pg_memory.held_revisions`): a commit a failover lost,
-    which the history lists no more than a read of the key serves it. No version is lost
-    on the ClickHouse authority."""
+    which the history lists no more than a read of the key serves it. Each version is
+    looked for under the namespace it is stored in, a labelled one's derived shadow. No
+    version is lost on the ClickHouse authority."""
     from server.memory.store import pg_memory
 
     if not rows or not pg.enabled():
         return []
     held = await pg_memory.held_revisions(
         input.org,
-        input.namespace,
         input.memory_key,
-        [(r.memory_id, r.agent, r.user_id, r.session_id, r.version) for r in rows],
+        [
+            (
+                r.namespace,
+                r.memory_id,
+                r.agent,
+                r.user_id,
+                r.session_id,
+                r.version,
+            )
+            for r in rows
+        ],
     )
     return [(r.memory_id, r.version) for r in rows if (r.memory_id, r.version) not in held]
 

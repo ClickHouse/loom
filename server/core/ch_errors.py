@@ -55,6 +55,11 @@ UNFINISHED_CODE = 341  # not a setting: ClickHouse's error code
 ILLEGAL_TYPE_OF_ARGUMENT_CODE = 43
 # A KILL QUERY that matched no statement, under `kill_throw_if_noop` (NOTHING_TO_KILL).
 NOTHING_TO_KILL_CODE = 785  # not a setting: ClickHouse's error code
+# The output mode of an ON CLUSTER statement sent through `execute`. It fails as 'throw'
+# does for a server that did not finish, whatever a profile sets, but sends no status rows
+# first: an error after them comes mid-body over HTTP, which the client takes for a dropped
+# connection (`is_transient_network_error`) and sends the statement again.
+DDL_FAIL_WITHOUT_ROWS = {"distributed_ddl_output_mode": "none"}
 
 
 def is_transient_network_error(e: BaseException) -> bool:
@@ -161,6 +166,14 @@ def no_answer(e: BaseException) -> bool:
         or is_transient_network_error(e)
         or error_code(e) in _NO_ANSWER_CODES
     )
+
+
+def shard_cause(e: BaseException) -> BaseException:
+    """What failed under `e`, raised by a content shard's client: a failed connect
+    (`ch.ContentShardClient.connect_once`) and a registry endpoint that is not `host:port`
+    (`content_directory._host_port`) come wrapped, and the cause tells a shard that does not
+    answer (`no_answer`) from any other failure."""
+    return e.__cause__ if isinstance(e, BackendUnavailableError) and e.__cause__ else e
 
 
 def retry_may_pass(e: BaseException) -> bool:
@@ -453,5 +466,6 @@ __all__ = [
     "refused_a_row",
     "refused_at_admission",
     "refused_before_it_ran",
+    "shard_cause",
     "store_wide",
 ]

@@ -27,14 +27,14 @@ from server.code.app.index.gitrepo import CommitRef
 from server.code.domain.anchor import Definition, Link
 from server.code.domain.anchor_rows import Move
 from server.code.domain.declaration import fingerprint_version
-from server.knowledge.app import anchor_subject, mark_writes, source_claims
+from server.knowledge.app import anchor_subject, link_targets, mark_writes, source_claims
 from server.knowledge.app.anchor_pass import AnchorPassResult
 from server.knowledge.app.anchor_subject import DocumentAnchors
 from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.domain.anchor_check import CURSOR_NS
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_after
 from server.knowledge.domain.sections import SectionCol
-from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
+from server.knowledge.store import document_anchors, document_marks, document_parses
 from tests.unit.source_claims_fake import FakeLeases
 
 ORG, CNS, REPO = "acme", "acme-billing", "0123456789"
@@ -160,7 +160,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(document_anchors, "for_documents_many", for_documents_many)
     monkeypatch.setattr(document_parses, "sections_of_many", sections_of_many)
     monkeypatch.setattr(document_marks, "open_of_documents", open_of_documents)
-    monkeypatch.setattr(document_links, "replaced", replaced)
+    monkeypatch.setattr(link_targets, "replaced", replaced)
     monkeypatch.setattr(mark_writes, "write_wave", write_wave)
     monkeypatch.setattr(code, "link_cursor", cursors.read)
     monkeypatch.setattr(code, "set_link_cursor", cursors.write)

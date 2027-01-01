@@ -715,10 +715,18 @@ AUDIENCE_SCOPED_OPS: dict[str, str] = {
     "memory.record.history": _RECORDS_FOR_AUDIENCE,
     "memory.record.query": _RECORDS_FOR_AUDIENCE,
 }
+# Ops a token pinned to one user may call (`honours_read_scope`) and a read for an
+# audience may not: a source's check, a rotation of its credential and an add answer
+# what a credential reads at the source's store, which no reader's access has judged.
+AUDIENCE_REFUSED_OPS = frozenset(
+    {"knowledge.source.add", "knowledge.source.check", "knowledge.source.rotate"}
+)
 
 
 def keeps_audience(op_name: str) -> bool:
     """Whether `op_name` may be served under an audience that narrows the read."""
+    if op_name in AUDIENCE_REFUSED_OPS:
+        return False
     return honours_read_scope(op_name) or op_name in AUDIENCE_SCOPED_OPS
 
 

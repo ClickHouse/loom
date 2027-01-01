@@ -252,7 +252,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
 | `stated_dates_only` | `bool` | `False` | With a time field: leave out a memory whose world start was not stated by its writer (the coverage counts it). |
 | `include_superseded` | `bool` | `False` | Forwarded to the retrieval leg; the retired rows then stay in the synthesis window, each line labelled `[superseded <date>; replaced by <key>]`, so the answer can say what a value was before and what replaced it. |
-| `precedents` | `bool \| None` | `None` | Precedent reuse: serve the earlier synthesized answer to this question+shape when the synthesis window is byte-identical (same keys, same content hashes) to the one it was written from; no LLM call. |
+| `precedents` | `bool \| None` | `None` | Precedent reuse: serve the earlier synthesized answer to this question+shape, with no LLM call, when the synthesis window is byte-identical to the one it was written from (same keys, same content hashes, and for a superseded row the same… |
 | `llm_cache` | `bool \| None` | `None` | Exact-prompt LLM response cache for the synthesis-path calls, except a call whose prompt holds a raw session turn, a source passage (`bodies: "source"`), `recent_messages` or a run's notes, and the consistency judge of an ask that sent one. |
 | `depth` | `Literal['auto', 'excerpt', 'raw']` | `'auto'` | Reading depth. "excerpt" answers from fact excerpts only (the default behaviour). "raw" also opens the source turns behind the most relevant facts (one selection call, a bounded evidence read, one more synthesis) on every call. "auto"… |
 | `deep_select` | `Literal['llm', 'top'] \| None` | `None` | How the raw read chooses what to open: "llm" (one selection call over the pool) or "top" (the top-ranked memories, no LLM — a deterministic descent from the ranked facts to their source turns). |
@@ -260,7 +260,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `recount` | `bool \| None` | `None` | Server-side recount of a COUNT answer. |
 | `token_budget` | `int \| None` | `None` | Input budget for the synthesis window, in estimated tokens (at the prose rate). |
 | `personalize` | `bool \| None` | `None` | A recommendation-shaped question ("can you suggest…", "what should I…") is answered from the user's recorded preferences, tools and constraints first, then tailored. |
-| `window_rel_floor` | `float \| None` | `None` | LLM-free window cut: keep the rows whose cosine is >= this fraction of the best one's (e.g. 0.75), never fewer than LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP; a governed definition and a row of the bound code index are not measured and stay. |
+| `window_rel_floor` | `float \| None` | `None` | LLM-free window cut: of the rows a search of the ask scored by cosine, keep those at >= this fraction of the best one's (e.g. 0.75), never fewer than LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP; a governed definition and every other row stay. |
 | `decompose` | `Literal['', 'off', 'auto', 'always']` | `''` | Question decomposition: "" or "off" = none; "always" splits this question into 2-4 sub-questions (the cheap tier) and retrieves each; "auto" does so only on multi-hop or date-of-event cues. |
 | `world_knowledge` | `Literal['', 'forbid', 'allow']` | `''` | General-knowledge bridging: "" = the server setting (LOOM_MEMORY_ASK_WORLD_KNOWLEDGE, default forbid); "allow" lets the synthesizer combine a memory fact with public knowledge, marking the sentences that did (output `grounding` = "mixed")… |
 | `consistency` | `Literal['', 'inline', 'deferred']` | `''` | When the answer-vs-citation judge runs. "" = the server setting (LOOM_MEMORY_ASK_CONSISTENCY_MODE, default inline); "inline" awaits it and rides the verdict on the wire; "deferred" answers first — the wire fields stay empty and the verdict… |
@@ -418,6 +418,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The memory whose inbound references are read. |
 | `limit` | `int` | `20` | At most this many entries in each returned list. |
+| `dependents_only` | `bool` | `False` | Read only `dependents_total`, every list left empty and every other count 0; default false. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -430,7 +431,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation, less those that name a row you do not read, or a session (`summary:<session>`, a key no live row holds) whose latest digest is not proved from rows you read. |
 | `links_out` | `list[_BacklinkEdge]` | Live operator links from this key: the target key and relation, left out as `links_in` are. |
 | `dependents_total` | `int` | The `depends_on` and `derived_from` links into this key, a run's reflection links aside, whose source key holds a live memory the reader can see: one per resting key and relation, however many rows that key holds. |
-| `evidence_count` | `int` | Distinct live evidence items (belief sources) that support this key. |
+| `evidence_count` | `int` | Distinct live evidence items (belief sources) of the key's live memories you read; those of a deleted memory or of a row you do not read are not counted. |
 | `related` | `list[_BacklinkRelated]` | Other memories sharing an entity with this key, most shared first (up to four shared entities listed per memory). |
 | `resting_documents` | `list[RestingDocumentOut]` | For a decision key: the documents you can read that rest on it, at most `limit`. |
 | `resting_documents_total` | `int` | How many you can read of the first 1000 documents resting on it, in (namespace, source_uri) order. |
@@ -706,10 +707,10 @@ Bulk-tombstone memories in one scope.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `cleared_at` | `datetime` | UTC time the clear ran. |
-| `rows_affected` | `dict[str, int]` | {table_name: rows_tombstoned} |
-| `total` | `int` | sum across all tables |
-| `locked_skipped` | `int` | Live rows in scope that carried a lock in force and were left alone. |
-| `skipped_protected` | `int` | Live rows in scope that were left because a person pinned or verified them and the namespace's `memory_protection` lets only a person's own call delete one. |
+| `rows_affected` | `dict[str, int]` | {table_name: rows_tombstoned}, every table named, 0 rows too; `{}` where the caller's label scope leaves out a row of the namespace, so a count could tell of a row the caller is not served. |
+| `total` | `int` | Sum across all tables; 0 where `rows_affected` is `{}`. |
+| `locked_skipped` | `int` | Live rows in scope that carried a lock in force and were left alone; 0 where `rows_affected` is `{}`. |
+| `skipped_protected` | `int` | Live rows in scope that were left because a person pinned or verified them and the namespace's `memory_protection` lets only a person's own call delete one; 0 where `rows_affected` is `{}`. |
 
 ## `memory.consolidate`
 
@@ -837,10 +838,10 @@ Preview a copy rule memory by memory, or with `dry_run: false` propose each new 
 | `reasons` | `dict[str, int] \| None` | How many memories each `reason` names. |
 | `rows` | `list[CopyRuleRow]` | The evaluated memories that are not already copied, ordered by key, agent and session, then the copies whose source stopped matching, by key; at most `limit`. |
 | `dry_run` | `bool` | False when the call wrote proposals; true for a preview. |
-| `applied` | `int` | Proposals this call wrote. |
-| `failed` | `int` | Memories whose write failed; the next run tries them again. |
+| `applied` | `int` | Proposals this call wrote; where `source_counts` is `withheld`, those every reader of the destination reads. |
+| `failed` | `int` | Memories whose write failed; the next run tries them again. 0 where `source_counts` is `withheld`: they are the source's. |
 | `pending` | `int` | The rule's undecided proposals in the destination when the call read it: those the caller reads, or, where `source_counts` is `withheld`, those every reader reads; a run's `applied` are not among them. |
-| `outcome` | `str \| None` | What a service account's run was recorded as: `ran`, `waiting` (the rule held its bound of undecided proposals and nothing was proposed), `refused` or `failed`. |
+| `outcome` | `str \| None` | What a service account's run was recorded as: `ran`, `waiting` (the rule held its bound of undecided proposals when the run started and nothing was proposed), `refused` or `failed`. |
 | `reason` | `str \| None` | Why the run ended as `outcome`: blank for `ran`, `deferred` for `waiting`, a code for `refused` or `failed`. |
 
 ## `memory.copy_rule.set`
@@ -1532,7 +1533,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `caller_participant` | `bool \| None` | True when you took part in the item the decision was mined from: one of your verified emails or verified aliases is among its people's recorded emails, or one of your person keys among theirs or its speaker's. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
-| `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
+| `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it, while the caller may read that row, live or deleted ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
 | `conflict_verdict` | `str` | clear \| conflict \| duplicate \| superseded, as described above. |
 | `canonical_key` | `str \| None` | For a `status='duplicate'` row, the memory_key of the canonical that answers for it ("" when that row is conflicted, itself a duplicate, or gone, the orphan case `memory.resolve_orphan_duplicates` repairs). |
@@ -2065,8 +2066,8 @@ List memory keys under this identity, optionally filtered.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `owner` | `str \| None` | `None` | Only decisions this person owns, named by a person address (entity:&lt;kind>/&lt;key>, as `owner_address` serves it) or an email a Loom account holds verified; any other value is a 422. |
-| `decision_maker` | `str \| None` | `None` | Only decisions this person made, in the forms `owner` takes. |
+| `owner` | `str \| None` | `None` | Only decisions this person owns and that are not `high`; the person is named by a person address (entity:&lt;kind>/&lt;key>, as `owner_address` serves it) or an email a Loom account holds verified, and any other value is a 422. |
+| `decision_maker` | `str \| None` | `None` | Only decisions this person made and that are not `high`, in the forms `owner` takes. |
 | `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | `None` | Only decisions mined from a meeting, chat, email, issue or document while a source of that origin is still read or kept, or `recorded` ones (written by decision.record, or mined from sources that are all gone). |
 | `since` | `AwareDatetime \| None` | `None` | Only decisions said at or after this time, ISO 8601 with an offset: a decision's valid_at (a mined decision's said time), else when it was written. |
 | `until` | `AwareDatetime \| None` | `None` | Only decisions said at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
@@ -2099,7 +2100,7 @@ List memory keys under this identity, optionally filtered.
 | `known_as_of` | `datetime \| None` | `None` | Record time: the keys a list with no time field would have returned at that instant, from the version history, in key order. |
 | `stated_dates_only` | `bool` | `False` | With a time field: leave out an entry whose world start was not stated by its writer (the coverage counts it). |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page of a list at another time. |
-| `tags` | `list[str]` | *(computed)* | Only rows carrying any one of these tags, in any case; empty = no tag filter. |
+| `tags` | `list[str]` | *(computed)* | Only rows carrying any one of these tags, in any case, and no `high` row when one of them is a `decision:owner:` or `decision:maker:` tag; empty = no tag filter. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one; default off. |
 | `private_to` | `str` | `''` | Only the private notes about this team's namespace. |
 | `contains` | `str \| None` | `None` | Only rows whose value or key holds this text, any case (a high row by its key only) — the keyword filter of a browse page's search box, which must find every row that names a word (a ranked search returns its top k and misses the rest). |
@@ -2124,7 +2125,7 @@ List memory keys under this identity, optionally filtered.
 | `next_mirror_cursor` | `str \| None` | With `mirror_cursor`, the `mirror_cursor` of the next page: where it folds the namespace's per-item decisions in from, beside its `offset`. |
 | `total` | `int` | Total rows matching this scope (ignores `limit`), so callers can show "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. |
 | `today` | `int` | Of `total`, how many were created since UTC midnight today — the true "today" count (not the truncated page count the day-group headers show). |
-| `namespace_version` | `str` | The later of the namespace's newest memory version (any agent, any status) and the newest among the rows of its derived shadow the request may read: a write stored in the derived shadow for other readers alone does not move it. |
+| `namespace_version` | `str` | The newest memory version (any agent, any status) among the rows of the namespace and of its derived shadow the request may read: a write to a row hidden from the request does not move it. |
 | `unchanged` | `bool` | True when `known_version` matched: entries, total and today were not read and are their defaults, but a first page still carries the private notes below. |
 | `hidden` | `int` | When a `prefix` listing is empty, how many rows under the prefix it left out as `duplicate`/`superseded`, and the flag that serves them. 0 / "" otherwise. |
 | `hidden_hint` | `str` | A sentence naming those hidden rows and the flag that lists them; '' otherwise. |
@@ -2280,7 +2281,7 @@ Apply one outcome to many recalled memories in a single call — the bulk form o
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `applied` | `int` | rows an event was recorded for (evidence / used / harm) |
-| `keys_matched` | `int` | distinct keys recalled under the run |
+| `keys_matched` | `int` | Distinct keys recalled under the run, at most max_keys: it leaves out keys your labels hide, keys no row holds, keys that name no memory row and keys whose trace names none of the namespace's own rows. |
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
 
 ## `memory.outline`
@@ -2497,7 +2498,7 @@ List facts on trial (memory.set proposed=true) with the graded runs that used ea
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `prefix` | `str` | `''` | Narrow the listing: a key prefix (`lesson_`), any-match tags. |
-| `tags` | `list[str]` | *(computed)* | Only proposals carrying any of these tags; empty = no tag filter. |
+| `tags` | `list[str]` | *(computed)* | Only proposals carrying any of these tags, and no `high` one when one of them is a `decision:owner:` or `decision:maker:` tag; empty = no tag filter. |
 | `memory_keys` | `list[str]` | *(computed)* | Only pending proposals under these keys, cut by `limit` like any listing; empty lists every proposal. |
 | `only` | `Literal['', 'ready']` | `''` | `ready` keeps only proposals with enough passes for a person to review (`accept`) or at the fail limit (`reject`); "" lists every proposal. |
 | `limit` | `int` | `50` | At most this many proposals returned, from the end `order` names. |
@@ -2766,7 +2767,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `field_count` | `int` | Typed field rows written, including fields kept from the record this write folded onto. |
 | `memory_key` | `str` | The logical key the record landed on: the caller's, or one derived from the schema's identity fields, or "" (anonymous — no supersession). |
 | `key_source` | `Literal['caller', 'identity', 'anonymous']` | Where `memory_key` came from: the caller, the identity fields, or none. |
-| `fold` | `dict[str, Any]` | Supersession is a field-level fold, not a whole-record replace: {agreed, filled_from_prior, added, unioned, changed:[{field, prior, incoming}]} against the record this write folded onto; empty when there was none. |
+| `fold` | `dict[str, Any]` | What the write changed against the record it folded onto: {agreed, filled_from_prior, added, unioned, changed:[{field, prior, incoming}]}; empty when there was none. |
 | `superseded_record_id` | `str` | The record this write folded onto, now `superseded`; empty when there was none, as when the key's active record had passed its `valid_to`. |
 | `conflicts` | `int` | Field disagreements with the record this write folded onto, written to the conflicts table. |
 | `finding` | `FindingLink \| None` | The lead link the record asserts when its schema declares `link`; left out otherwise, and when a later write of the key stored its record first, which links the key. |
@@ -2783,7 +2784,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `memory_id` | `str` | required | The id every version of the memory shares; `version` picks the historical row. |
 | `version` | `int \| str` | required | The target row's version, from memory.set or memory.history. |
-| `reason` | `str` | `''` | Short justification; the audit row keeps its length alone. "person erasure" and "source removal" are refused: the scrubs of a person erasure and of a decision source's removal store them. |
+| `reason` | `str` | `''` | Short justification; the audit row keeps its length alone. "person erasure", "source removal" and a reason that starts with "expired:anonymize" are refused: a person erasure's scrub, a decision source's removal and an expiry store them. |
 | `redacted_by` | `str` | `''` | actor for the audit row (caller-supplied) |
 
 | Output field | Type | Meaning |

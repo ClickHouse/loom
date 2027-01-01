@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from server.core import audit_label, governance_journal, label_scope, naming, pg, request_work
+from server.core import audit_label, governance_journal, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     BackendUnavailableError,
@@ -351,8 +351,7 @@ async def _approve(input: KnowledgeDatasetApproveInput) -> KnowledgeDatasetAppro
     org, ns, uri = input.org, input.namespace, input.source_uri
     # The document is read whatever label columns it carries and judged after, so the
     # request's store figures are held back by the target's scope and the org first.
-    scope = await label_scope.scope(org, [naming.target_of(ns)])
-    await request_work.withhold_store_parts_under(org, scope)
+    scope = await documents_repo.judged_scope(org, ns)
     if await copy_freshness.hidden(org, ns, uri):  # not read: as an absent document
         return KnowledgeDatasetApproveOutput(found=False)
     with own_write_reads():

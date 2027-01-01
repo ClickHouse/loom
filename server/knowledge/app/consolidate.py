@@ -79,11 +79,11 @@ from typing import Any, Final, Literal
 
 from server.auth import authz, sharing
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified, private_answer
 from server.core import governance_journal, leases, request_work
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
-from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -275,13 +275,15 @@ def _lease_key(org: str, tenant: str) -> str:
 def _mirror_reads(held: Iterable[KnowledgeSource]) -> contextlib.AbstractContextManager[None]:
     """The scope a read of `held`'s copies runs in: for any whose copies live in a mirror,
     private work on a request marked as reading one (503 where it cannot be marked, which
-    no op call meets). Only reads run in it, so a write keeps its traces; the marked
-    request keeps its logs and metrics private (`diagnostics.public_diagnostics`)."""
+    no op call meets), whose checks that could not verify still mark the answer the
+    server's, such as the label condition that names a retiring copy's items
+    (`fail_closed.private_answer`). Only reads run in it, so a write keeps its traces; the
+    marked request keeps its logs and metrics private (`diagnostics.public_diagnostics`)."""
     if not any(s.access in MIRROR_ACCESS for s in held):
         return contextlib.nullcontext()
     if not request_work.mark_mirrored():
         raise BackendUnavailableError("the registrations' copies cannot be read here")
-    return private_work()
+    return private_answer()
 
 
 async def _require_admin(input: KnowledgeSourceConsolidateInput) -> None:
@@ -516,15 +518,11 @@ async def _name(
     collection's admin, which the caller is, less those a read leaves out, as
     knowledge.source.inspect names none: a source withheld past its deletion bound
     (`copy_freshness.served`) and a row the caller's label condition hides
-    (`documents.label_hidden`). `only_here` still counts them. The withhold's tags read
-    takes every row at an address whatever label columns it carries, so the request holds
-    its store figures back by the target's scope and the org before it
-    (`documents.judged_scope`)."""
+    (`documents.label_hidden`). `only_here` still counts them."""
     if src.access not in MIRROR_ACCESS:
         stored = [a + copies.suffix for a in only_here[: CONSOLIDATE_NAMED_MAX * 2]]
-        scope = await documents.judged_scope(org, copies.namespace)
         served = await copy_freshness.served(org, copies.namespace, stored)
-        hidden = await documents.label_hidden(org, copies.namespace, served, scope=scope)
+        hidden = await documents.label_hidden(org, copies.namespace, served)
         named = [uri.removesuffix(copies.suffix) for uri in served if uri not in hidden]
     else:
         asked = [
@@ -706,11 +704,12 @@ async def _opened(
         for s in await store.active_sources_in(org, under)
         if s.source_id not in skipped and counts_shown(s)
     ]
-    readable = set(
-        await authz.readable_among(
-            org, [s.namespace for s in found], unverified="source_opens_unverified"
+    with keeping_unverified():
+        readable = set(
+            await authz.readable_among(
+                org, [s.namespace for s in found], unverified="source_opens_unverified"
+            )
         )
-    )
     found = [s for s in found if s.namespace in readable]
     found.sort(key=lambda s: (s.namespace, s.name))
     shown = found[:CONSOLIDATE_OPENS_MAX]

@@ -1,4 +1,5 @@
-"""The content scale ladder's rungs and gates (`bench/content_scale.py`). Pure: no I/O.
+"""The content scale ladder's rungs and gates (`bench/content_scale.py`). No I/O but reading
+a JSON file (`read_json`), such as the model file (`Model.read`).
 
 Four rungs measure the content shards' search path at growing sizes: L, 10^6 documents in
 local containers, and H1, H2 and H3, 10^8, 10^9 and 10^10 documents on services of their
@@ -12,6 +13,14 @@ gate, and gives its verdict: `pass`, `fail` with what follows the fail, or `reco
 a figure the rung measures and does not judge. A gate measured otherwise on a hosted rung
 has its line there (`RUNG_LINES`), and a hosted rung's spend, summed over its runs, is
 recorded beside its line. A figure a line needs and no section holds fails as not measured.
+Rung L's corpus is the generator's, which is load, not evidence: a gate whose figures read a
+recall, the rows scanned for one, scan work or term statistics is load there (`Gate.load`),
+and those figures' checks are recorded, never judged, measured or not. Its checks that read
+no neighbourhood (`Gate.judged`) judge as written, and a figure no section holds fails them
+as not measured, as it fails the other gates. The load gates' figures are judged on the
+hosted rungs, on real vectors, where a missing section fails: exhaustive at H1, latency at
+H1 and H2, lexical and cost at H2. A gate that judges a recall at rung L, `transitions`,
+reads a section measured on real vectors.
 The lines that rest on figures measured or priced before this harness, the lexical leg's
 cost fit, the statement counts per op, the vector leg's scoped p99, the scanned bytes a
 chunk, the planning line, the cost model's other lines, the reference ingest rate, the
@@ -22,15 +31,18 @@ rungs' other lines, come from a model file (`Model`), not from here.
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 import numpy as np
 
 from bench import content_scale_fit as fits
 from bench.content_scale_fit import PlanningLine
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
 Verdict = Literal["pass", "fail", "recorded", "held"]
 Results = Mapping[str, Any]
@@ -108,6 +120,11 @@ TRANSITIONS = (
 )
 WRITE_P99_MS = 600.0
 WRITE_STEPS = ("heads read", "keys and holds", "batch log", "rows", "heads", "lease re-check")
+WRITE_KINDS = ("add", "upsert")  # a new document, and a new version of one written before
+# The readers whose warm gets by address the get gate judges, against knowledge.get's p99
+# for a content namespace (`shard_reads.GET_SHAPE`), read from the catalog when judged.
+GET_SHARES = (1.0, 0.01)
+GET_OP, GET_SHAPE = "knowledge.get", "content"
 PARTS = 11  # a partition's parts at the compaction pass's bound
 DRIFT_MAX = 0.01
 EXHAUSTIVE_RECALL = 0.995
@@ -147,12 +164,19 @@ FULL_SHARD_ROWS = 10**9  # a full 2.7 TB shard's rows
 SLICE_REACH = {"H1": 1e8, "H2": float(FULL_SHARD_ROWS)}
 # The filtered rows: the shares judged, the draws a share needs for its mean's standard
 # error to stay under 8% at the rig's worst spread (the narrowest from rung L's spread, in
-# the model), a draw's readable share within 5% of f, the mean within 25% of the model's.
+# the model), a draw's readable share within 5% of f, the mean at most 25% over the
+# model's. The groups' layouts: by index at a fixed count and in proportion, and by
+# directory in proportion.
 FILTERED_SHARES = (0.3, 0.1, 0.03, 0.01, 0.001)
 FILTERED_DRAWS = {0.3: 4, 0.1: 4, 0.03: 12, 0.01: 29}
 FILTERED_SHARE_BAND = 0.05
 FILTERED_BAND = 0.25
-GROUP_LAYOUTS = ("fixed", "proportional")
+GROUP_LAYOUTS = ("fixed", "proportional", "directory")
+# A miss of the directory layout's, whose groups follow topic, changes the design: it is
+# never answered by a probe count chosen from the result.
+DIRECTORY_REMEDY = (
+    "amend the design before the next hosted run; choose no probe count from this result"
+)
 ANSWER_DISTRACTOR = "inside a distractor namespace at f=0.3"
 # What follows each outcome but a pass of the embedder's cost run
 # (`bench/embedder_cost.py`).
@@ -181,8 +205,10 @@ RESTORE_SERVING_S = 4 * 3600.0
 REPLICA_SERVING_S = 600.0
 RECOVERY_HOURS = 24.0
 # Rung H3's lines: the longest a namespace's writes may wait across its move, the control
-# cell's statements whose cost H3 records, an org deletion's times from its request, and
-# the rig's checks in the generator section, by the key each is under.
+# cell's statements whose cost H3 records, an org deletion's times from its request, the
+# content tables a namespace move copies, whose compressed bytes a row from the generator
+# must reach the real corpus's at H1's checkpoints within `BYTES_BAND`, and the rig's checks
+# the generator gate records, by the key each is under.
 MOVE_PAUSE_S = 300.0
 CONTROL_CELL = ("unwraps", "lease renewals", "batch statements")
 ORG_DELETION_TIMES = (
@@ -190,10 +216,31 @@ ORG_DELETION_TIMES = (
     ("dropped_s", "the shard step done"),
     ("objects_deleted_s", "every object deleted"),
 )
-GENERATOR_CHECKS = (
+BYTES_TABLES = ("heads", "segments", "postings", "chunk_terms", "vectors", "vector_codes")
+# Two loads of rows of one layout, such as the int8 vectors either source writes, compress
+# within a few parts in 10^5 of each other, so a generator as heavy as real rows passes at
+# any draw; and 1% fewer bytes shortens a move's copy by about 1%.
+BYTES_BAND = 0.01
+RECORDED_RIG_CHECKS = (
     ("generator_check", (fits.CALIBRATED, *fits.GENERATOR_FIGURES)),
     ("filtered_check", fits.FILTERED_FIGURES),
 )
+GENERATOR_SLOPE = "the generator's slope against the self-hosted vectors'"
+# A load gate's recorded checks' detail starts with it (`Gate.load`).
+LOAD = "load: the generator is not evidence"
+# The checks of rung L's load gates that read no neighbourhood, judged there.
+INGESTING = "a writer ingests throughout"
+LISTS_PROBED = "the one-namespace class probes its lists"
+COLD_ORG = "cold org"  # the whole org's cold answers: complete or marked incomplete
+
+
+def read_json(path: str) -> Any:
+    """The JSON a file holds. ValueError naming the file when it holds none, since a decode
+    or parse error's own message names no file."""
+    try:
+        return json.loads(Path(path).read_text())
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from e
 
 
 @dataclass(frozen=True)
@@ -240,6 +287,11 @@ class Model:
     org_cpu_s_a_shard: float | None = None
     # Rung H3's: the CPU ms a statement of each of `CONTROL_CELL` the model estimates.
     control_cell_ms: Mapping[str, float] = field(default_factory=dict)
+
+    @classmethod
+    def read(cls, path: str | None) -> Model:
+        """The model file's lines, none without one."""
+        return cls.from_json(read_json(path) if path else {})
 
     @classmethod
     def from_json(cls, d: Mapping[str, Any]) -> Model:
@@ -397,30 +449,28 @@ def end_to_end(results: Results, model: Model) -> GateResult:
 def _lists_probed(results: Results) -> Check:
     """The one-namespace class's searches read its slice through its lists, so the IVF
     path, its probes and their share factors are what the rows measure."""
-    name = "the one-namespace class probes its lists"
     rows = [r for r in results.get("searches") or [] if r.get("class") == "one"]
     if not rows:
-        return _missing(name)
+        return _missing(LISTS_PROBED)
     whole = sum(not _probed(r) for r in rows)
-    return _check(name, not whole, f"{whole} of {len(rows)} rows read every code row")
+    return _check(LISTS_PROBED, not whole, f"{whole} of {len(rows)} rows read every code row")
 
 
 def _ingesting(results: Results, model: Model) -> Check:
     """A writer ingested through every search at the reference rate or above."""
-    name = "a writer ingests throughout"
     rows = results.get("searches") or []
     found = results.get("ingest")
     if not rows or not found:
-        return _missing(name)
+        return _missing(INGESTING)
     if model.ingest_docs_per_s is None:
-        return Check(name, "fail", "the model gives no reference ingest rate")
+        return Check(INGESTING, "fail", "the model gives no reference ingest rate")
     stopped = sum(not r.get("ingesting") for r in rows)
     rate = float(found["docs_per_s"])
     ok = not stopped and rate >= model.ingest_docs_per_s
     detail = f"{rate:.1f} documents a second against {model.ingest_docs_per_s:g}"
     if stopped:
         detail += f"; stopped before {stopped} of {len(rows)} rows ended ({found.get('error')})"
-    return _check(name, ok, detail)
+    return _check(INGESTING, ok, detail)
 
 
 # Each search's reads, recorded per cache state.
@@ -483,23 +533,20 @@ def cold(results: Results, model: Model) -> GateResult:
             Check("a remote object store", "fail", "not measured: the parts are on a local one")
         )
     for cls in CLASSES:
+        target = TARGETS[cls].cold_p99_ms
+        name = COLD_ORG if target is None else f"cold {cls}"
         rows = [r for s in SHARES for r in _rows(results, cls, s, "cold")]
         if not rows:
-            checks.append(_missing(f"cold {cls}"))
+            checks.append(_missing(name))
             continue
-        target = TARGETS[cls].cold_p99_ms
         if target is None:
             short = sum(int(r.get("unmarked_short", 1)) for r in rows)
-            checks.append(
-                _check(f"cold {cls}", short == 0, f"{short} answers short with no coverage note")
-            )
+            checks.append(_check(name, short == 0, f"{short} answers short with no coverage note"))
             continue
         p99 = max(float(r["p99_ms"]) for r in rows)
         detail = f"p99 {p99:.0f} ms against {target:.0f}"
         checks.append(
-            _check(f"cold {cls}", p99 <= target, detail)
-            if remote
-            else Check(f"cold {cls}", "recorded", detail)
+            _check(name, p99 <= target, detail) if remote else Check(name, "recorded", detail)
         )
     then = (
         "content_shard_target_bytes falls until one statement's cold p99 fits, "
@@ -555,7 +602,9 @@ def keyed_reads(results: Results, model: Model) -> GateResult:
 
 def transitions(results: Results, model: Model) -> GateResult:
     """Recall in each transition before retraining finishes: at the recall target before
-    the recall check, or restored by it."""
+    the recall check, or restored by it. The recall is judged against the target, so its
+    section is measured on real vectors, not on rung L's corpus: the generator is load,
+    not evidence."""
     found = results.get("transitions") or {}
     checks = []
     for name in TRANSITIONS:
@@ -573,27 +622,62 @@ def transitions(results: Results, model: Model) -> GateResult:
 
 
 def write_chain(results: Results, model: Model) -> GateResult:
-    """The writers' whole chain, Postgres's read and the lease re-check included, within
-    the write p99, with the batch log before any shard insert."""
+    """The writers' whole chain, Postgres's read and the lease re-check included, within the
+    write p99 over all writes and over each kind's, at least one of each timed, with the
+    batch log before any shard insert; each step's p50 and p99 recorded beside it."""
     section = results.get("write_chain")
     if not section:
         return outcome("write_chain", [_missing("the write chain")])
-    steps = [s["step"] for s in section.get("steps") or []]
+    timed = {s["step"]: s for s in section.get("steps") or []}
+    steps = list(timed)
     checks = [
-        _check(f"step {s}", s in steps, "" if s in steps else "not timed") for s in WRITE_STEPS
+        _check(f"step {s}", s in timed, _times(timed[s]) if s in timed else "not timed")
+        for s in WRITE_STEPS
     ]
     if {"batch log", "rows", "heads"} <= set(steps):
         log = steps.index("batch log")
         checks.append(
             _check("the log first", log < steps.index("rows") and log < steps.index("heads"))
         )
-    p99 = float(section["p99_ms"])
-    checks.append(
-        _check("chain p99", p99 <= WRITE_P99_MS, f"{p99:.0f} ms against {WRITE_P99_MS:.0f}")
-    )
+    checks.append(_write_p99("chain p99", section))
+    kinds = section.get("kinds") or {}
+    for kind in WRITE_KINDS:
+        found = kinds.get(kind)
+        if found and found["count"]:
+            checks.append(_write_p99(f"{kind} p99", found))
+        else:
+            checks.append(_check(f"{kind} p99", False, "none timed"))
     return outcome(
         "write_chain", checks, ["the log stays first and the step past its share is fixed"]
     )
+
+
+def _write_p99(name: str, timed: Mapping[str, Any]) -> Check:
+    p99 = float(timed["p99_ms"])
+    detail = f"{p99:.0f} ms against {WRITE_P99_MS:.0f} over {timed['count']} writes"
+    return _check(name, p99 <= WRITE_P99_MS, detail)
+
+
+def _times(row: Mapping[str, Any]) -> str:
+    return f"p50 {row['p50_ms']:.0f} ms, p99 {row['p99_ms']:.0f} ms"
+
+
+def get(results: Results, model: Model) -> GateResult:
+    """Each reader's warm gets by address (`shard_reads.get`), at least one, within
+    knowledge.get's p99 for a content namespace, as the catalog prices it when judged."""
+    budget = float(OP_SHAPE_BUDGETS_P99_MS[GET_OP][GET_SHAPE])
+    found = {float(r["share"]): r for r in results.get("get") or []}
+    checks = []
+    for share in GET_SHARES:
+        name = f"get p99 at f = {share:g}"
+        r = found.get(share)
+        if r is None:
+            checks.append(_missing(name))
+            continue
+        p99 = float(r["p99_ms"])
+        detail = f"{p99:.0f} ms against {budget:.0f}, p50 {r['p50_ms']:.0f} ms over {r['count']}"
+        checks.append(_check(name, r["count"] > 0 and p99 <= budget, detail))
+    return outcome("get", checks, ["the get's shard statement or its key read is fixed"])
 
 
 # --- the vector leg -----------------------------------------------------------------------
@@ -616,8 +700,8 @@ def vector_growth(results: Results, model: Model) -> GateResult:
 def hosted_vector_growth(reach: float, *, generator: bool) -> Line:
     """The vector growth of a hosted rung: rung L's checks, with the fit's slices reaching
     `reach` rows. With `generator`, the generator's slope against the self-hosted vectors'
-    over the same nested sizes is recorded: it decides whether the largest rung's gates may
-    rest on the generator, and no gate of this rung does; H2 runs on real vectors alone.
+    over the same nested sizes is recorded: the generator is load, not evidence, and no gate
+    rests on its slope; H2 runs on real vectors alone.
     Each checkpoint's parts a partition are recorded beside the slope: the rows scanned and
     the recall come from the lists' rows and the exact top 10, which do not depend on how
     the partition's rows are split into parts, so no verdict rests on a count the merges
@@ -652,12 +736,9 @@ def hosted_vector_growth(reach: float, *, generator: bool) -> Line:
 
 
 def _generator_slope(slope: Mapping[str, Any] | None) -> Check:
-    name = "the generator's slope against the self-hosted vectors'"
     if slope is None:
-        return _missing(name)
-    counts = "may rest on it" if slope["verdict"] == "pass" else "are unproven"
-    detail = f"{slope['verdict']}: {slope['detail']}; the largest rung's gates {counts}"
-    return Check(name, "recorded", detail)
+        return _missing(GENERATOR_SLOPE)
+    return _beside(GENERATOR_SLOPE, slope)
 
 
 def _growth(
@@ -970,11 +1051,13 @@ def filtered_draws(share: float, model: Model) -> int | None:
 
 def filtered_rows(results: Results, model: Model) -> GateResult:
     """At each share, the filtered rows scanned for recall 0.95, a cell's mean over its
-    draws, within `FILTERED_BAND` of the model's prediction, with each draw's readable
-    share within `FILTERED_SHARE_BAND` of f and enough draws; once with groups at a fixed
-    count and once in proportion to the namespace's size, the worse deciding."""
+    draws, at most `FILTERED_BAND` over the model's prediction, with each draw's readable
+    share within `FILTERED_SHARE_BAND` of f and enough draws; with groups at a fixed count,
+    in proportion to the namespace's size and by directory, the worst deciding. A cell that
+    no grant of whole groups reached fails, a directory cell's miss takes
+    `DIRECTORY_REMEDY`, and how far the directory deal followed topic is recorded."""
     rows = results.get("filtered_rows") or []
-    checks, then = [], []
+    checks, then = [_directory_deal(results.get("directory_deal"))], []
     for layout in GROUP_LAYOUTS:
         for share in FILTERED_SHARES:
             name = f"{layout} groups at f={share:g}"
@@ -982,11 +1065,21 @@ def filtered_rows(results: Results, model: Model) -> GateResult:
             if not cell:
                 checks.append(_missing(name))
                 continue
+            if cell[0].get("granted") is False:
+                checks.append(Check(f"{name}: grant", "fail", "no grant of whole groups reads f"))
+                then.append(
+                    f"{name}: {DIRECTORY_REMEDY}"
+                    if layout == "directory"
+                    else f"{name}: load more documents, so whole groups can read f"
+                )
+                continue
             draws = cell[0]["draws"]
             found = _filtered_cell(name, share, draws, model)
             checks.extend(found)
             if any(d.get("past_ranking") for d in draws):
                 then.append(f"{name}: rank the truth deeper and run the leg again")
+            elif any(c.verdict == "fail" for c in found) and layout == "directory":
+                then.append(f"{name}: {DIRECTORY_REMEDY}")
             elif any(c.verdict == "fail" for c in found):
                 then.append(
                     "refit the filtered fit, the probes per share and the cost lines, and "
@@ -995,6 +1088,19 @@ def filtered_rows(results: Results, model: Model) -> GateResult:
                 if share == NARROWEST:
                     then.append(NARROW_LAYOUT)
     return outcome("filtered_rows", checks, then)
+
+
+def _directory_deal(deal: Mapping[str, float] | None) -> Check:
+    if not deal:
+        return _missing("directory deal")
+    return Check(
+        "directory deal",
+        "recorded",
+        f"{deal['documents_a_directory']:.1f} documents a directory, "
+        f"{deal['directories_a_group']:.1f} directories a group, "
+        f"{deal['largest_directory_share']:.0%} of a group's documents in its largest "
+        f"directory, over {deal['groups']:,.0f} groups",
+    )
 
 
 def _filtered_cell(
@@ -1019,8 +1125,13 @@ def _filtered_cell(
         why = f"{short} of {len(draws)} draws never reached recall 0.95 in the lists probed"
         out.append(Check(f"{name}: rows", "fail", why))
         return out
-    scanned = [d["rows"] for d in draws]
-    out.append(_within(sum(scanned) / len(scanned), predicted, FILTERED_BAND, f"{name}: rows", ""))
+    # Rows feed upper limits, the price, latency and the narrow reader's budget, so only a
+    # mean over the line fails; one well under it says the model is pessimistic there.
+    mean = sum(d["rows"] for d in draws) / len(draws)
+    detail = f"{mean:,.1f} against {predicted:,.1f}"
+    if mean < (1 - FILTERED_BAND) * predicted:
+        detail += ": the model is pessimistic here"
+    out.append(_check(f"{name}: rows", mean <= (1 + FILTERED_BAND) * predicted, detail))
     return out
 
 
@@ -1832,29 +1943,72 @@ def org_deletion(results: Results, model: Model) -> GateResult:
     )
 
 
-def generator_checks(results: Results, model: Model) -> GateResult:
-    """The `growth` command's generator section: every check of `GENERATOR_CHECKS` and H1's
-    slope check, each required to pass."""
+def generator_bytes(results: Results, model: Model) -> GateResult:
+    """The `growth` command's generator section: at every checkpoint both of H1's sources
+    were measured at, each of `BYTES_TABLES`' compressed bytes a row (`bytes_a_row`) from
+    the generator no more than `BYTES_BAND` under the real corpus's. One-sided: H3's lines
+    are an upper limit, the write pause, and recorded times, which a heavier load can only
+    fail falsely. The rig's checks (`RECORDED_RIG_CHECKS`) and H1's slope check are recorded
+    beside it, not required: the generator is load, not evidence."""
     section = results.get("generator") or {}
-    checks: list[Check] = []
-    for key, names in GENERATOR_CHECKS:
+    measured: dict[tuple[str, float], dict[str, Mapping[str, Any]]] = {}
+    for row in section.get("tables") or []:
+        if row["rung"] == "H1":
+            measured.setdefault((row["source"], row["n"]), {})[row["table"]] = row
+    generated = {n for source, n in measured if source == fits.GENERATOR}
+    real = {n for source, n in measured if source == fits.SELF_HOSTED}
+    shared = sorted(generated & real)
+    checks = [] if shared else [Check("bytes a row", "fail", "no checkpoint both measured")]
+    for n in shared:
+        got = bytes_a_row(measured[fits.GENERATOR, n])
+        want = bytes_a_row(measured[fits.SELF_HOSTED, n])
+        for table in BYTES_TABLES:
+            per = "head" if table == "heads" else "chunk"
+            name = f"{table}: bytes a {per} at {n:.3g} chunks"
+            if table not in got or table not in want:
+                checks.append(_missing(name))
+                continue
+            floor = (1 - BYTES_BAND) * want[table]
+            detail = (
+                f"{got[table]:,.1f} against {floor:,.1f}, {BYTES_BAND * 100:g}% under the "
+                f"real corpus's {want[table]:,.1f}"
+            )
+            checks.append(_check(name, got[table] >= floor, detail))
+    for key, names in RECORDED_RIG_CHECKS:
         found = {c["name"]: c for c in section.get(key) or []}
-        checks += [
-            Check(name, found[name]["verdict"], found[name]["detail"])
-            if name in found
-            else _missing(name)
-            for name in names
-        ]
-    name = "the generator's slope against the self-hosted vectors'"
-    slope = section.get("slope")
-    checks.append(
-        _missing(name) if slope is None else Check(name, slope["verdict"], slope["detail"])
-    )
+        checks += [_beside(name, found.get(name)) for name in names]
+    checks.append(_beside(GENERATOR_SLOPE, section.get("slope")))
     return outcome(
         "generator",
         checks,
-        ["the rung's gates are unproven: the generator is not pooled with real vectors"],
+        [
+            "the generator's rows are lighter than real ones: H3's lines would pass on a "
+            "lighter load than real rows give"
+        ],
     )
+
+
+def bytes_a_row(tables: Mapping[str, Mapping[str, Any]]) -> dict[str, float]:
+    """Each table's compressed bytes a row of what it holds rows of. For `heads` that is a
+    head, one a document version. For the others it is a chunk, counted as a `vectors` row.
+    H3 is sized in documents, so a head's bytes are divided by heads, not by chunks: the two
+    corpora need not give a document the same number of chunks. A table whose divisor is
+    zero is left out."""
+    chunks = tables["vectors"]["rows"] if "vectors" in tables else 0
+    out = {}
+    for table, row in tables.items():
+        rows = row["rows"] if table == "heads" else chunks
+        if rows:
+            out[table] = row["bytes"] / rows
+    return out
+
+
+def _beside(name: str, found: Mapping[str, Any] | None) -> Check:
+    """A check the generator gate records beside its own, with the verdict it had."""
+    if found is None:
+        return Check(name, "recorded", "not measured")
+    detail = found["detail"]
+    return Check(name, "recorded", f"{found['verdict']}: {detail}" if detail else found["verdict"])
 
 
 def control_cell_statements(results: Results, model: Model) -> GateResult:
@@ -1900,6 +2054,7 @@ LINES: dict[str, Line] = {
     "keyed_reads": keyed_reads,
     "transitions": transitions,
     "write_chain": write_chain,
+    "get": get,
     "vector_growth": vector_growth,
     "exhaustive": exhaustive,
     "lexical": lexical,
@@ -1922,7 +2077,7 @@ LINES: dict[str, Line] = {
     "backup": backup,
     "moves": moves,
     "org_deletion": org_deletion,
-    "generator": generator_checks,
+    "generator": generator_bytes,
 }
 # A gate whose line differs on a rung: its line there.
 RUNG_LINES: dict[tuple[str, str], Line] = {
@@ -1975,23 +2130,29 @@ class Gate:
     rungs: tuple[str, ...]
     needs: tuple[Need, ...] = ()
     elsewhere: str = ""  # a gate another harness reports; the rung points to it
+    # The rungs whose figures for it come from the generator's corpus, which is load there,
+    # not evidence: its line runs and its checks are recorded (`as_load`), but those of
+    # `judged`, which read no neighbourhood.
+    load: tuple[str, ...] = ()
+    judged: tuple[str, ...] = ()
 
 
 GATES = {
     g.name: g
     for g in (
-        Gate("end_to_end", ("L",)),
-        Gate("cold", ("L",)),
+        Gate("end_to_end", ("L",), load=("L",), judged=(LISTS_PROBED, INGESTING)),
+        Gate("cold", ("L",), load=("L",), judged=(COLD_ORG,)),
         Gate("keyed_reads", ("L",)),
         Gate("transitions", ("L",)),
         Gate("write_chain", ("L",)),
+        Gate("get", ("L",)),
         Gate("vector_growth", ("L", "H1", "H2")),
-        Gate("exhaustive", ("L", "H1")),
+        Gate("exhaustive", ("L", "H1"), load=("L",)),
         Gate("answers", ("L", "H1")),
-        Gate("latency", ("L", "H1", "H2")),
-        Gate("lexical", ("L", "H2")),
+        Gate("latency", ("L", "H1", "H2"), load=("L",)),
+        Gate("lexical", ("L", "H2"), load=("L",)),
         Gate("embedder", ("L", "H1")),
-        Gate("cost", ("L", "H2")),
+        Gate("cost", ("L", "H2"), load=("L",)),
         Gate("statements", ("L", "H1", "H2", "H3")),
         Gate("clickhouse_only", ("L",)),
         Gate("leakage", ("L", "H1", "H2", "H3")),
@@ -2083,10 +2244,15 @@ def plan(rung: Rung) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, 
 
 
 def judge(rung: Rung, results: Results, model: Model) -> list[GateResult]:
-    """Every gate of `rung` on its recorded `results`: a line's verdict, a held-back gate
-    as held, and one another harness reports as recorded."""
+    """Every gate of `rung` on its recorded `results`: a line's verdict, a load gate's line
+    recorded (`as_load`), a held-back gate as held, and one another harness reports as
+    recorded."""
     runs, held, elsewhere = plan(rung)
-    out = [line_of(name, rung.name)(results, model) for name in runs]
+    out = []
+    for name in runs:
+        found = line_of(name, rung.name)(results, model)
+        gate = GATES[name]
+        out.append(as_load(found, gate.judged) if rung.name in gate.load else found)
     out += [
         GateResult(name, "held", (Check(name, "held", f"waits for {why}"),)) for name, why in held
     ]
@@ -2097,6 +2263,22 @@ def judge(rung: Rung, results: Results, model: Model) -> list[GateResult]:
     if rung.hosted:
         out.append(spend(rung.name, results, model))
     return out
+
+
+def as_load(found: GateResult, judged: Collection[str] = ()) -> GateResult:
+    """A load gate's line. Every check is recorded with the verdict its line gave, after
+    `LOAD`, so its figures never fail the rung, measured or not; the checks `judged` names,
+    which read no neighbourhood, keep their verdict. The line's remedies follow its figures'
+    fails, so none follows here."""
+    checks = [c if c.name in judged else _load_check(c) for c in found.checks]
+    return outcome(found.gate, checks)
+
+
+def _load_check(c: Check) -> Check:
+    if c == _missing(c.name):
+        return Check(c.name, "recorded", f"{LOAD}; not measured")
+    detail = f"{LOAD}; {c.verdict}" + (f": {c.detail}" if c.detail else "")
+    return Check(c.name, "recorded", detail)
 
 
 def rung_verdict(results: Sequence[GateResult]) -> Literal["pass", "fail"]:

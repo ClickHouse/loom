@@ -914,7 +914,7 @@ def _held_calls(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], asyncio.Eve
     computing: list[str] = []
     leave = asyncio.Event()
 
-    async def computed(input: CuratorStatusInput) -> str:
+    async def computed(input: CuratorStatusInput, *, served: object) -> str:
         computing.append(input.org)
         await leave.wait()
         return input.org

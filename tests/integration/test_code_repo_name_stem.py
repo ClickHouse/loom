@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core import instances
-from tests.integration._resources import unique_org
+from tests.integration._resources import mirror_sender, unique_org
 from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
@@ -41,23 +41,12 @@ async def world(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
     lowest_live(monkeypatch, instances.schema_version())
     monkeypatch.setattr(grants_repo, "insert_row", insert_grant)
     reg.reset_for_tests()
-    # A test's own database has no sender process: under the Postgres authority a write
-    # waits for its rows to land in the mirror, so one pass of it runs beside the test.
-    from server.core import pg, pg_code_repos, pg_mirrors
+    from server.core import pg, pg_code_repos
 
-    async def sender() -> None:
-        while True:
-            for table in pg_mirrors.tables():
-                await pg_mirrors.send_pass(table)
-            await asyncio.sleep(0.1)
-
-    pump = None
     if pg.enabled():
         pg_code_repos.register_mirror()
-        pump = asyncio.create_task(sender())
-    yield unique_org("name-stem")
-    if pump is not None:
-        pump.cancel()
+    async with mirror_sender():
+        yield unique_org("name-stem")
     reg.reset_for_tests()
 
 

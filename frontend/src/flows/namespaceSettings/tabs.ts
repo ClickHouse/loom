@@ -1,6 +1,3 @@
-import type { WhoAmI } from "../../api";
-import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
-
 /** The tabs a namespace's or a collection's settings open on. */
 export type SettingsTab = "general" | "answers" | "governance" | "vector_search";
 
@@ -31,13 +28,6 @@ export function tabsShown(_subject: SettingsSubject, canManage: boolean): Settin
  *  each scope's index, with no change control. */
 export function readOnlySections(_subject: SettingsSubject, canManage: boolean): SettingsTab[] {
   return canManage ? [] : ["general", "vector_search"];
-}
-
-/** Whether the fields only an org's administrators set show: for an org admin or a
- *  platform admin. The tabs render only for the subject's admins (`tabsShown`), so on a
- *  collection this is a collection admin who is also an org admin, or a platform admin. */
-export function orgAdminFieldsShown(whoami: WhoAmI | null): boolean {
-  return hasPlatformAdminClaim(whoami) || hasOrgAdminClaim(whoami);
 }
 
 /** Whether the server returned `field`: a server a release behind omits a field it does

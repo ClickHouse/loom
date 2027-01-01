@@ -485,12 +485,15 @@ def _rendered_store_constants() -> list[tuple[str, str]]:
     return out
 
 
-# A rendered constant whose item reads an alias and means it, with the reason.
+# A rendered constant whose item reads an alias and means it, with the reason. The read
+# of named versions is a constant of its own and a level of the statement that pages it.
+_NAMED_READ_REASON = (
+    "the served value reads the text of the JSON column, which the alias is for a "
+    "version the caller names; any other version is served empty, as its alias is"
+)
 _MEANS_THE_ALIAS = {
-    ("server.memory.store.past_time._VERSIONS_NAMED_TEXT_SQL", "value_json"): (
-        "the served value reads the text of the JSON column, which the alias is for a "
-        "version the caller names; any other version is served empty, as its alias is"
-    ),
+    ("server.memory.store.past_time._VERSIONS_NAMED_READ", "value_json"): _NAMED_READ_REASON,
+    ("server.memory.store.past_time._VERSIONS_NAMED_TEXT_SQL", "value_json"): _NAMED_READ_REASON,
 }
 
 
