@@ -1934,8 +1934,9 @@ async def heads_behind(
     (`store.HiddenKey`), judged as a read by key judges them (`judge_names`): the head a
     read by key serves today (`served_head`), under the head check of its name
     (`head_verdict`), which answers before the label check, and beside a head that check
-    serves another name's head the history lacks (`_hidden_answering`). One counts once,
-    where that check answers `pending` or `not_retained`.
+    serves the head of the name whose answer that read picks, or another name's head the
+    history lacks (`_hidden_answering`). One counts once, where that check answers
+    `pending` or `not_retained`.
 
     A list and a search name their keys from the history, so neither names a key whose
     history holds no such row under any name. Each counts these answers in its coverage,
@@ -2010,10 +2011,12 @@ def _hidden_answering(
     """The head, with its name's bounds, that a list counts a key it reads for a hidden
     deciding version by, once, as a read of the key answers it (`judge_names`): the head
     a read by key serves today where the head check answers for it, which then stands for
-    the key; where the check serves that head, or no head is served today, another
-    name's head above that name's history whose life began by the bound (`_began_by`),
-    for which a read by key adds `pending`. None where neither holds, or the check drops
-    the head served today."""
+    the key. Where the check serves that head, the head of the name whose answer that
+    read picks (`_picked_name`) where the check answers for it, such as another name's
+    head the window removes beside the name's version the request may read at the bound;
+    else, or where no head is served today, another name's head above that name's
+    history whose life began by the bound (`_began_by`), for which a read by key adds
+    `pending`. None where none holds, or the check drops the head served today."""
     today = served_head(held.heads, now)
     if today is not None:
         name, head = today
@@ -2022,11 +2025,37 @@ def _hidden_answering(
             return head, held.bounds.get(name)
         if verdict == "drop":
             return None
+        name = _picked_name(held, window, now)
+        head, bounds = held.heads[name], held.bounds.get(name)
+        if head_verdict(head, bounds, window, now) in _BEHIND:
+            return head, bounds
     for name, head in held.heads.items():
         bounds = held.bounds.get(name)
         if head_verdict(head, bounds, window, now) == "pending" and _began_by(head, record_ns):
             return head, bounds
     return None
+
+
+def _picked_name(held: store.HiddenKey, window: Window | None, now: datetime) -> str:
+    """Of the names of a key a list reads for a hidden deciding version, the one whose
+    answer a read by key picks (`_picked`), from what the heads statement reads of each:
+    a name whose head the check serves where a version the request may read decides
+    there, which that read serves, first; then a name it does not answer as one that
+    never existed, which a head the check drops or, under a head it serves, a deciding
+    version the request may not read makes; then the newest version at or below the bound
+    the request may read there; the first name in order on a tie. A name with no head the
+    request may read answers as one that never existed."""
+
+    def rank(name: str) -> tuple[bool, bool, int]:
+        verdict = head_verdict(held.heads[name], held.bounds.get(name), window, now)
+        served = verdict == "serve"
+        return (
+            served and name in held.readable_decides,
+            verdict != "drop" and not (served and name in held.hidden_decides),
+            held.at_bound.get(name, 0),
+        )
+
+    return max(sorted(held.heads), key=rank)
 
 
 async def read_scope(

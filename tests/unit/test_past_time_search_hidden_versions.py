@@ -794,3 +794,80 @@ async def test_a_key_hidden_at_the_time_asked_whose_deleted_head_the_window_remo
     assert _window_count(page_without["coverage"]) == 1
     assert _window_count(page["coverage"]) == 1
     assert page == page_without
+
+
+async def _key_and_list(
+    clickhouse: Any, versions: tuple[_Version, ...], *, world_time: bool
+) -> tuple[Any, Any]:
+    """A read of the key `m` and the list over a namespace whose history holds
+    `versions`, with their heads today (`_heads`)."""
+    heads = _heads(versions)
+    key = await _read_key(clickhouse, versions, heads, world_time=world_time)
+    return key, await _list(clickhouse, versions, heads, world_time=world_time)
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("shape", ["deleted", "live"])
+@pytest.mark.parametrize("way", HIDDEN)
+async def test_a_key_hidden_at_the_time_asked_beside_a_live_head_counts_as_a_read_by_key_answers(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, shape: str, world_time: bool
+) -> None:
+    """A key whose version at the time asked is hidden, above one the reader reads, with
+    two heads today the reader reads: a live one in the shadow that the reader's own
+    later write left, and one in the namespace that the retention window removes, the
+    delete that write's supersession left there (`deleted`) or a live version past its
+    own expiry (`live`). A read by key serves the shadow's head today, which the window
+    keeps, and answers the namespace's `not_retained`: of the two names it picks the one
+    that holds a version the reader reads at the time asked. The list counts the key
+    once as `retention_window`, as in the namespace without the hidden version. Fails
+    when the list judges such a key by the head served today alone: the list counts no
+    gap where a read of the key answers `not_retained`."""
+    monkeypatch.setattr(settings, "retention_memory_days", 3650)
+    readable = _Version(NS, "m", SHARED, _READABLE_TEXT, 0.2)
+    expiring = replace(readable, at=_LATER, expires_at=_LATER + timedelta(days=1))
+    mine = _Version(
+        SHADOW, "m", MINE, "harbor crane mike, mine", 0.2, at=_LATER + timedelta(hours=1)
+    )
+    later: tuple[_Version, ...] = (expiring, mine)
+    if shape == "deleted":
+        # The supersession's delete carries the expiry of the version it ends.
+        later += (replace(expiring, at=_LATER + timedelta(hours=2), deleted=True),)
+    both = (readable, _hidden_in(way, at=_BETWEEN), *later)
+    key, page = await _key_and_list(clickhouse, both, world_time=world_time)
+    key_without, page_without = await _key_and_list(
+        clickhouse, (readable, *later), world_time=world_time
+    )
+    assert key[:2] == ("not_retained", ["retention_window"])
+    assert key == key_without
+    assert [e["memory_key"] for e in page["entries"]] == ["a", "z"]
+    assert _window_count(page["coverage"]) == 1
+    assert page == page_without
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_key_hidden_under_the_name_a_read_by_key_serves_counts_the_other_names_answer(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, world_time: bool
+) -> None:
+    """A key whose version at the time asked is hidden under a removal in the namespace,
+    above one the reader reads there, whose head there today is a live version the reader
+    reads, beside a version in the shadow that the reader's own write left after that
+    time, past its own expiry. A read by key serves the namespace's head today, drops that
+    name for its hidden deciding version, and answers the shadow's `not_retained`; the
+    list counts the key once as `retention_window`, as that read answers. Fails when the
+    list judges such a key by the head served today alone: the head check serves it, and
+    the list counts no gap."""
+    monkeypatch.setattr(settings, "retention_memory_days", 3650)
+    mine = _Version(
+        SHADOW,
+        "m",
+        MINE,
+        "harbor crane mike, mine",
+        0.2,
+        at=_LATER,
+        expires_at=_LATER + timedelta(days=1),
+    )
+    versions = (_readable(), _hidden(at=_BETWEEN), mine, _CURRENT)
+    key, page = await _key_and_list(clickhouse, versions, world_time=world_time)
+    assert key[:2] == ("not_retained", ["retention_window"])
+    assert [e["memory_key"] for e in page["entries"]] == ["a", "z"]
+    assert _window_count(page["coverage"]) == 1

@@ -3035,18 +3035,29 @@ The other labelled tables follow the same placement:
   versions), which with `known_as_of` alone always holds. Of each such key it reads every
   head the condition admits under each name, a deleted one too, whenever it was first
   written, with each name's newest version and newest delete of the history rows the
-  condition admits, and whether the key is `high` under a name whose head the condition
-  admits, another person's kept version left out, as a read by key takes it
-  (`past_time.HiddenKey`), and the page judges the key as a read by key and that namespace
+  condition admits and its newest version at or below the bound the condition admits; and,
+  with another person's kept version left out, as a read by key takes it, whether the
+  version that decides there is one the condition admits, one it does not, or a delete or
+  none, and whether the key is `high` under a name whose head the condition admits
+  (`past_time.HiddenKey`). The page judges the key as a read by key and that namespace
   judge it (`app.past_time.judge_names`): by the head a read by key serves today
   (`served_head`) and its name's head check. It counts the key as `pending` when that head
   is above every history row the condition admits under its name, and as
   `retention_window` when the window removes that head, a deleted one too, as the check
-  tests the window first. Where that check serves the head, or no head is served today, it
-  counts the key as `pending` when another name's head is above that name's history and
-  its life began by the bound, as a read by key adds `pending` for it
-  (`app.past_time._hidden_answering`), and it counts each key once. The head check answers
-  before the label check, so a read by key answers so, and that namespace counts the key
+  tests the window first. Where that check serves the head, it counts the key as the check
+  answers for the head of the name whose answer a read by key picks
+  (`app.past_time._picked_name`, as `_picked` picks): a name whose head the check serves
+  where a version the condition admits decides at the bound first, then a name the read
+  does not answer as one that never existed, as a hidden deciding version under a head the
+  check serves makes it, then the name with the newer version at or below the bound the
+  condition admits. So a head the window removes, under a name that holds such a version,
+  beside a live head under a name that holds none, counts as `retention_window`, as a read
+  by key answers `not_retained` for it. Where the check serves that head too, or no head is
+  served today, it counts the key as `pending`
+  when another name's head is above that name's history and its life began by the bound,
+  as a read by key adds `pending` for it (`app.past_time._hidden_answering`), and it
+  counts each key once. The head check answers before the label check, so a read by key
+  answers so, and that namespace counts the key
   so. With `known_as_of` alone and a tag filter that names a people tag the statement
   follows the naming statement, which names no key with a `high` version under a name
   under such a filter: it reads no such key, whether that version is hidden or not, so the
@@ -3071,11 +3082,15 @@ The other labelled tables follow the same placement:
   A key so counted takes no place among the 1,000 keys a page judges without listing,
   where that namespace names and judges it, and its heads take places among the 1,000
   heads the statement reads, which bound the keys it counts, where that namespace counts
-  it beside them. Where the head a read by key serves today is one the head check serves,
-  the page counts such a key only as `pending`, once, for another name's head above that
-  name's history whose life began by the bound, though when no name serves a version at
-  the bound a read by key can answer another name's `pending` or `not_retained`
-  (`app.past_time._picked`), as that namespace counts it. Under a tag filter that names a
+  it beside them. The page ranks the names of such a key from the statement's figures,
+  reading none of its versions, so its count can differ from the answer of a read by key,
+  and from that namespace's count, in two shapes: where a name's 256 newest versions at
+  the bound hold none that decides, which a read by key answers as `cut`
+  (`app.past_time._cut_below`), and with `as_of` under a name whose head at the bound
+  starts after the world time, where the page takes a live version the condition admits
+  above that name's last delete as the one that decides there, as the naming statement
+  does, though a hidden one may be the version that holds at the world time. Under a tag
+  filter that names a
   people tag, a key whose `high` version is a hidden one counts in no gap, where that
   namespace names the key and counts it. Under a per-item scope the statement keeps each
   head by its label columns (`keeps`) before the page picks the one a read by key serves
