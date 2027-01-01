@@ -2095,9 +2095,22 @@ class Copy(NamedTuple):
 
 _CHUNKS = "SELECT 1 FROM loom.chunks WHERE org = {org:String}<of>"
 ALL_CHUNKS = _CHUNKS.replace("<of>", "")
-LITERAL = "SELECT 1 FROM loom.skills WHERE org = {org:String}<of>".replace("<of>", "")
-_BRIEFS = "loom.session_briefs"
-FSTRING = f"SELECT 1 FROM {_BRIEFS} WHERE org = {{org:String}}<of>".replace("<of>", "")
+LITERAL = "SELECT 1 FROM <t> WHERE org = {org:String}".replace("<t>", "loom.skills")
+_WHERE = "WHERE org = {org:String}"
+FSTRING = f"SELECT 1 FROM <t> {_WHERE}".replace("<t>", "loom.session_briefs")
+_TAIL = "<t> WHERE org = {org:String}"
+JOINED = "SELECT 1 FROM " + _TAIL.replace("<t>", "loom.item_derivations")
+_FACETS = "SELECT 1 FROM loom.document_facets WHERE org = {org:String}<of>"
+STRIPPED = _FACETS.replace("<of>", "").strip()
+_MARKS = "SELECT 1 FROM loom.document_marks WHERE org = {org:String}<of>"
+IN_A_FIELD = f"SELECT count() FROM ({_MARKS.replace('<of>', '')})"
+_LINKS = "SELECT 1 FROM loom.item_links WHERE org = {org:String}<of>"
+HANDED = _counted(_LINKS.replace("<of>", ""))
+_ENDS = "SELECT 1 FROM loom.item_link_ends WHERE org = {org:String}<of>"
+LISTED = (_ENDS.replace("<of>", ""),)
+_INNER = "SELECT 1 <from> WHERE org = {org:String}"
+_OUTER = f"SELECT count() FROM ({_INNER})"
+IN_ITS_PARTS = _OUTER.replace("<from>", "FROM loom.link_target_checks")
 _DOCUMENTS = "SELECT 1 FROM loom.documents FINAL WHERE org = {org:String} AND {term}"
 FORMATTED = _DOCUMENTS.format(term="1")
 COUNTED = _counted(_DOCUMENTS)
@@ -2105,6 +2118,8 @@ KINDS = {_DOCUMENTS: "documents"}
 _REVISIONS = "SELECT 1 FROM loom.session_brief_revisions WHERE org = {org:String}"
 STATEMENTS = {"revisions": _REVISIONS, "counted": _counted("SELECT 1")}
 WORKING = _qualified("loom.working_memory")
+SUMMARIES = "loom.entity_summaries"
+SUMMARIES = _qualified(SUMMARIES)
 _THREADS = "SELECT 1 FROM loom.conversation_threads WHERE org = {org:String}"
 _THREADS = textwrap.dedent(_THREADS)
 _THREADS = _THREADS + " LIMIT 1"
@@ -2117,6 +2132,10 @@ _IN_DIRECTORY = (
 IN_NAMED = _IN_DIRECTORY.replace("<of>", " AND namespace = {ns:String}")
 _TERMED = "SELECT 1 FROM loom.skills FINAL WHERE {names} AND namespace = {ns:String}"
 UNTERMED = _TERMED.replace(" AND namespace = {ns:String}", "")
+_COMMUNITIES = (
+    "SELECT 1 FROM loom.entity_communities FINAL WHERE {names} AND namespace = {ns:String}"
+)
+UNTERMED_LISTED = [_COMMUNITIES.replace(" AND namespace = {ns:String}", "")]
 
 
 async def replaced(ch, org):
@@ -2129,6 +2148,30 @@ async def replaced_literal(ch, org):
 
 async def replaced_f_string(ch, org):
     return await ch.query_all(FSTRING, {"org": org})
+
+
+async def joined(ch, org):
+    return await ch.query_all(JOINED, {"org": org})
+
+
+async def replaced_then_stripped(ch, org):
+    return await ch.query_all(STRIPPED, {"org": org})
+
+
+async def replaced_in_a_field(ch, org):
+    return await ch.query_all(IN_A_FIELD, {"org": org})
+
+
+async def replaced_and_handed(ch, org):
+    return await ch.query_all(HANDED, {"org": org})
+
+
+async def replaced_in_a_tuple(ch, org):
+    return [await ch.query_all(sql, {"org": org}) for sql in LISTED]
+
+
+async def replaced_in_its_parts(ch, org):
+    return await ch.query_all(IN_ITS_PARTS, {"org": org})
 
 
 async def formatted(ch, org):
@@ -2151,6 +2194,10 @@ async def through_a_table_named_by_a_call(ch, org):
     return await ch.query_all(f"SELECT 1 FROM {WORKING} WHERE org = {{org:String}}", {})
 
 
+async def through_a_table_renamed_by_a_call(ch, org):
+    return await ch.query_all(f"SELECT 1 FROM {SUMMARIES} WHERE org = {{org:String}}", {})
+
+
 async def reassigned(ch, org):
     return await ch.query_all(_THREADS, {"org": org})
 
@@ -2169,19 +2216,27 @@ async def converted_with_its_term_replaced_away(ch, org, ns):
     params = {"org": org}
     names = await label_scope.where(params, org=org, targets=[ns])
     return await ch.query_all(UNTERMED.format(names=names), params)
+
+
+async def converted_through_a_list_with_its_term_replaced_away(ch, org, ns):
+    params = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[ns])
+    return [await ch.query_all(sql.format(names=names), params) for sql in UNTERMED_LISTED]
 """
 
 
 def test_the_check_reads_a_statement_built_by_replace_or_another_call() -> None:
     """Fails when a module-level statement built of another by `replace` (on a module
-    string, a literal or an f-string, or given as an instance's field), by another method
-    of it, by a call it is handed to, or in a dict one of whose values is a call is not
-    seen as a read of that statement's tables, so a read with no condition would pass;
-    when a table named through a constant built by a call, or a statement assigned a value
-    built of itself, is lost; when a dict's keys are read as the statements a lookup
-    serves; or when a `replace` is not made where it stands, so the namespace term it puts
-    in a read of a table without labels, or one it takes away, would count as the
-    converted read's own."""
+    string, a literal or an f-string, in a concatenation, across the strings its receiver
+    is built of, or given as an instance's field), by another method of it, by a call it
+    is handed to, or in a dict one of whose values is a call is not seen as a read of that
+    statement's tables, nor one whose `replace` is then changed, handed to a call, held in
+    an f-string's field or in a tuple, so a read with no condition would pass; when a
+    table named through a constant built by a call, or renamed through a call on itself,
+    or a statement assigned a value built of itself, is lost; when a dict's keys are read
+    as the statements a lookup serves; or when a `replace` is not made where it stands, in
+    a module string or a list's element, so the namespace term it puts in a read of a
+    table without labels, or one it takes away, would count as the converted read's own."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _BUILT_FIXTURE)
     index = label_reads.analyse([module])
     reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
@@ -2189,14 +2244,22 @@ def test_the_check_reads_a_statement_built_by_replace_or_another_call() -> None:
         "replaced": {"chunks"},
         "replaced_literal": {"skills"},
         "replaced_f_string": {"session_briefs"},
+        "joined": {"item_derivations"},
+        "replaced_then_stripped": {"document_facets"},
+        "replaced_in_a_field": {"document_marks"},
+        "replaced_and_handed": {"item_links"},
+        "replaced_in_a_tuple": {"item_link_ends"},
+        "replaced_in_its_parts": {"link_target_checks"},
         "formatted": {"documents"},
         "counted": {"documents"},
         "through_a_dict_holding_a_call": {"session_brief_revisions"},
         "through_a_table_named_by_a_call": {"working_memory"},
+        "through_a_table_renamed_by_a_call": {"entity_summaries"},
         "reassigned": {"conversation_threads"},
         "through_a_replaced_field": {"memory_records"},
         "converted_bounded_by_a_replaced_directory_read": {"memory"},
         "converted_with_its_term_replaced_away": {"skills"},
+        "converted_through_a_list_with_its_term_replaced_away": {"entity_communities"},
     }
     converted = {name: fn for name, fn in reads.items() if name.startswith("converted")}
     assert all(fn.guarded and not label_reads.own_term(fn, module) for fn in converted.values())
