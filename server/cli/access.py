@@ -10,6 +10,7 @@ import asyncio
 import codecs
 import json
 import os
+import shlex
 import sys
 from datetime import UTC
 from pathlib import Path
@@ -480,7 +481,8 @@ async def _org_admin_refusal(org: str, subject: str) -> str | None:
     if not await org_admins.is_admin(org, subject):
         return (
             f"{subject} is not an org admin of {org}: make them one first (the dashboard's "
-            "Users → Make org admin, or org.admin.add), then mint again"
+            "Users → Make org admin, org.admin.add, or here `loom org admin add --org "
+            f"{shlex.quote(org)} --subject {shlex.quote(subject)}`), then mint again"
         )
     return None
 

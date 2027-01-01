@@ -85,8 +85,8 @@ def local() -> bool:
 async def absorb_brings(org: str, ch: Any = None) -> bool:
     """Whether an absorb begun here brings `org` and has not landed it, read only where
     each of its passes deletes the org's rows here as its own copies: with no router under
-    the ClickHouse authority (`local`). A person's first account there and a security
-    canary round wait until it lands (`absorbs_here`)."""
+    the ClickHouse authority (`local`). A person's first account there waits until it
+    lands, and a security canary round does not start (`absorbs_here`)."""
     if not local():
         return False
     return bool(await absorbs_here.unlanded(get_client() if ch is None else ch, [org]))
