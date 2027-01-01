@@ -37361,7 +37361,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reads_wait_for_readable_revisions.py` check N's side, and the
       mixed-version gate does not check this rule.
 
-1400. **`run.reliance` lists a document or a skill only while a read of it finds it for the
+1401. **`run.reliance` lists a document or a skill only while a read of it finds it for the
       caller** (no migration, no setting, no wire field). N judges each document and skill a
       run's receipts name by the rule a read of it takes: a document while the read of the
       namespace does not withhold its address (`copy_freshness.served`) and a head, a
