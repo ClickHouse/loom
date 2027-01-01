@@ -92,6 +92,9 @@ async def test_a_private_call_supplies_the_result(
         "With Ledger, who calls record(2)?",
         "I call record(2) on a Buffer. What happens?",
         "I have a Ledger. What does record(2) on a Buffer return?",
+        "On a fresh Buffer I call record(Ledger). How does the result reach the caller?",
+        "I have a Ledger. On a Buffer I call record(2). What happens?",
+        "On a Ledger I call .record(2). What does it return?",
         "I use Ledger and Buffer, then call record(2). What happens?",
         "In Ledger I set record = other. What does record(2) return?",
         "I use Ledger. What does new record(2) return?",
@@ -104,6 +107,22 @@ async def test_a_private_call_supplies_the_result(
 async def test_a_method_name_needs_the_owner_and_a_behavior_request(question: str) -> None:
     st = _state()
     await _order(st, _rows(), question)
+    assert not st.body_group
+
+
+async def test_an_argument_is_not_the_receiver() -> None:
+    rows = _rows()
+    rows[1] = rows[0].model_copy(
+        update={
+            "unit_id": "buffer",
+            "symbol": "src.buffer::Buffer",
+            "path": "src/buffer.ts",
+            "body": rows[0].body.replace("Ledger", "Buffer"),
+        }
+    )
+    st = _state()
+    query = "On a fresh Buffer I call record(Ledger). How does the result reach the caller?"
+    assert await _order(st, rows, query) == rows
     assert not st.body_group
 
 

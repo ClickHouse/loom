@@ -182,6 +182,19 @@ def _owner(root: CodeUnit, pool: list[CodeUnit], public: str, private: str) -> i
     return end
 
 
+def _on_owner(setup: str, owner: str) -> bool:
+    # Only the setup can bind a bare call. An argument or a later
+    # question about the result can mention a different class.
+    receivers = re.findall(
+        r"\b(?i:on|in|with|using|given|use|have) (?:[a-z][\w-]* ){0,4}([A-Z]\w*)\b",
+        setup,
+    )
+    return set(receivers) == {owner} and not (
+        set(re.findall(r"\b[A-Z]\w+\b", setup))
+        - {owner, "On", "In", "With", "Using", "Given", "What", "How", "When"}
+    )
+
+
 def _pair(ranked: list[CodeUnit], duplicates: list[CodeUnit], query: str) -> tuple[int, int] | None:
     from server.code.app.search.function_question import _QUOTED_INPUT, asks_for_behavior_source
 
@@ -199,22 +212,22 @@ def _pair(ranked: list[CodeUnit], duplicates: list[CodeUnit], query: str) -> tup
         return None
     owner = bare_name(root.symbol)
     prose = _QUOTED_INPUT.sub("''", query)
-    calls = _CALL.findall(prose)
+    calls = list(_CALL.finditer(prose))
     if (
         not owner.isidentifier()
-        or not re.search(rf"\b{owner}\b", prose)
         or not calls
         or len(calls) != prose.count("(")
         or len(calls) != prose.count(")")
-        or any(receiver or name != calls[0][1] for receiver, name, _ in calls)
-        or re.search(rf"(?:[.#]|\bnew\s+){calls[0][1]}\s*\(", prose)
+        or any(m[1] is not None or m[2] != calls[0][2] for m in calls)
+        or not _on_owner(prose[: calls[0].start()], owner)
+        or re.search(rf"(?:[.#]|\bnew\s+){calls[0][2]}\s*\(", prose)
         or re.search(r"\)\s+(?:on|of|against|via)\b", prose)
-        or re.search(rf"\b(?:{owner}|{calls[0][1]})\s*=(?!=)", prose)
+        or re.search(rf"\b(?:{owner}|{calls[0][2]})\s*=(?!=)", prose)
         or not asks_for_behavior_source(query)
     ):
         return None
     pool = ranked + duplicates
-    target = f"{root.symbol}::{calls[0][1]}"
+    target = f"{root.symbol}::{calls[0][2]}"
     entries = [
         i for i, u in enumerate(pool) if u.path == root.path and unnumbered(u.symbol) == target
     ]
