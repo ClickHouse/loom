@@ -38362,7 +38362,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_pg_delivery_barrier.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1433. **A copy rule's bound counts the undecided proposals every reader of the
+1434. **A copy rule's bound counts the undecided proposals every reader of the
       destination reads, and each label holds a bound of its own** (no migration, no
       setting, no stored form, no wire field; `copy_rules.run_outcome`,
       `copy_rules.LabelBound`). N defers the new matches past 25 undecided proposals of
