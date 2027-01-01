@@ -37693,7 +37693,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_scan_store_figures.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1412. **A decision move copies no `deleted` edge, and its clean-up leaves a deletion the
+1413. **A decision move copies no `deleted` edge, and its clean-up leaves a deletion the
       cascade's counts take** (no migration, no setting, no stored form, no wire field;
       `decision_moves._EDGES`, `decision_sources.set_edge_state`). A key keeps one
       address-less `deleted` row per document namespace, which records what left the
