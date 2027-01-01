@@ -38615,6 +38615,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_speaker_decisions_residue.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1438. **The shell an `anonymize` expiry writes clears the columns a redaction clears** (no
+      migration, no setting, no wire field; `plan` in `server/memory/app/expiry.py`). N's
+      expiry sweep writes the shell of a row whose timer anonymizes it with the marker in
+      place of the value and with `evidence`, `rejection_reason`, `entities`, `concepts`
+      and the set-aside note among its tags cleared, as a redaction clears them
+      (`SCRUBBED` in `server/memory/domain/sealed_memory.py`, `_MEMORY_SCRUB` in
+      `server/memory/store/redaction.py`). No other column of the shell changes. N-1's
+      sweep writes the shell without those overrides, so during the upgrade a shell's
+      columns are as the build whose sweep wrote it set them. Both builds read either
+      shell the same way, and no stored row is rewritten. A rollback needs no step.
+      `tests/unit/test_memory_expiry.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
 1438. **A person erasure clears a person's people tags, and finds, judges, scrubs and
       records outside its reach the decisions that quote them, under the namespace's
       derived shadow too, and a provider's terms purge the rows derived from a decision

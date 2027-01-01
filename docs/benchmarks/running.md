@@ -2661,6 +2661,12 @@ LOOM_CONTENT_CLOUD_API_KEY=<view-key-id>:<view-key-secret> LOOM_CH_USER=<user> \
     -m scripts.gates.fault_gate --target kept --results bench/out/content_scale/h1.json \
     --out bench/out/content_scale/h1-fault_gate \
     --faults-section bench/out/content_scale/h1-faults.json
+# The answers on the kept services, with rung L's answers server's ClickHouse at LOOM_CH_*.
+LOOM_ANSWERS_AGENT_TOKEN=<reader-token> PYTHONPATH=$PWD .venv/bin/python \
+    -m bench.content_scale_answers --rung H1 --results bench/out/content_scale/h1.json \
+    --set arguana=bench/out/beir/arguana.json --set scidocs=bench/out/beir/scidocs.json \
+    --agent-command "<agent command>" --today-url http://localhost:7790 \
+    --out bench/out/content_scale/h1-answers.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
     --results bench/out/content_scale/h1.json
 # The generator's run, on services and a Postgres directory of its own (a fresh
@@ -2687,6 +2693,7 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     --results bench/out/content_scale/h1.json \
     --results bench/out/content_scale/h1-generator.json \
     --results bench/out/content_scale/h1-growth.json \
+    --results bench/out/content_scale/h1-answers.json \
     --section permissions=bench/out/content_scale/h1-permissions.json \
     --section migration=bench/out/content_scale/h1-migration.json \
     --section leakage=bench/out/content_scale/h1-leakage.json \
@@ -2739,6 +2746,53 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     the services and their backups, with which the gate finds the writer's service and the
     servers read its backup configuration. It is not the ladder's key, which stops and
     deletes the services, and no server gets that one.
+- The answers (`bench/content_scale_answers.py --rung H1`) run on the kept services too,
+  under the run's `LOOM_PG_DSN`, with the ClickHouse of rung `L`'s answers server at
+  `LOOM_CH_*`, whose windows they read as [rung `L`'s answers](#rung-ls-answers) do. They
+  take ArguAna and SCIDOCS alone, the two sets rung `L` serves whose licences allow this
+  measurement, and refuse any other set before anything is written. Each set is embedded by
+  the content embedder of the directory namespace and written into that namespace in an
+  access group of its own; a set an earlier run wrote is not written again, and only the
+  vectors that did not land are sent. Each set's reader reads its documents and, drawn from
+  the namespace's other groups, a share of their rows within 5% of 0.3 as the server counts
+  them, which its row records. The section is saved after each set and way.
+  - Inside the distractor namespace: each test query searched by the set's reader through
+    the content search at `knowledge.search`'s lexical weight and fusion depth, paired with
+    today's report query by query. Beside it, the distractors' reach: each query's exact top
+    100 rows of what the reader reads, ranked as the recall check ranks them, counted by
+    document: the corpus documents in the top 10 and in the top 100, the query's relevant
+    documents in each, and how many it has, with their means. The reader's rows are read
+    once and scored against every query of the set on the harness's host. A far distractor
+    set passes the paired check without testing it; the reach shows it, and the gate fails
+    a set without it as not measured.
+  - The self-hosted model: where the namespace's model is the content endpoint's, each set
+    is also written whole into a namespace of its own of the ladder's answers org, read as
+    the shard path plans it, and paired with today's report, which searched at the served
+    model's full width. Under another model this way is not measured.
+  - The agents' tasks: `--agent-tasks` test queries of the two sets, 300 by default, each
+    run by `--agent-command` under the [agent command contract](#run-an-agent-as-a-command)
+    once on each path, with `knowledge.search` as its one tool at a page of 10: on the shard
+    path a tool this process serves over the distractor namespace as the set's reader, which
+    reads the call's body as today's HTTP transport does and serves each set document's
+    title, and today's on `--today-url` with the token in `LOOM_ANSWERS_AGENT_TOKEN`, whose
+    calls this process relays with their headers. Today's is searched once in each set's
+    namespace before anything is written, and an error or an empty page refuses the run. The
+    two runs of a task get the same request but for the tool's address, whose path starts
+    with a prefix of the task's own. A task succeeds when a document the reply relies on is
+    among the query's relevant ones; a run past its budget fails, unless today's server
+    still held one of its relayed calls when the run ended, which makes it broken. A run is
+    broken when the agent command crashes or answers outside the contract, or when today's
+    server left one of its relayed calls with no reply by the time the run ended, or
+    answered it with a server error, a 429 or a 401, since an agent whose search failed
+    still replies and its task would count as a failure of today's path. A task whose run
+    broke on either path is left out and replaced by the next test query while the broken
+    tasks stay within a tenth of those asked; past that no task starts and the verdict stays
+    unresolved. No row is written when no agent searched the shard path's tool. The verdict
+    passes when the paired bootstrap's lower bound of the shard path's success minus today's
+    stays above -3 points over 300 tasks or more. Each reply's model dollars, priced from
+    its usage, are saved in the results' spend as they arrive, beside the spend an earlier
+    run saved in `--out`; a reply whose usage has no price, or whose usage by model holds
+    fewer tokens than its totals, stops the run.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings
