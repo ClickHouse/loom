@@ -52,6 +52,7 @@ from server.core.listed_names import quoted_name, shown_name
 from server.core.logging_config import log_value, request_id_var
 from server.core.naming import named, present
 from server.core.nesting import MAX_NESTING, nests_past
+from server.core.numbers import FROM_THE_WIRE
 from server.core.read_envelope import Applied
 from server.core.request_ids import bind_request
 from server.core.ttl_cache import TtlCache
@@ -1560,10 +1561,10 @@ def _validated_input(
         )
         return _ok(req_id, refused_result(op, refused.error_detail()))
 
-    # Validate input via Pydantic
+    # Validate input via Pydantic, as a call's body
     try:
         input_obj = op.input_model.model_validate(
-            mcp_default_arguments(op.name, arguments, toolset=toolset)
+            mcp_default_arguments(op.name, arguments, toolset=toolset), context=FROM_THE_WIRE
         )
     except ValidationError as e:
         # The failing field on the row, and a code.* trace row (each once a batch).

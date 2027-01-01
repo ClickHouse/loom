@@ -289,7 +289,7 @@ _KEPT = {**_SHADOW_LIVE, "input_namespaces": [label_scope.kept_entry("someone@ac
         (_GONE, _SHADOW_LIVE, True),  # moved into the shadow
         (_GONE, _SHADOW_GONE, True),  # moved, then deleted there
         (None, _SHADOW_LIVE, True),  # stored in the shadow alone
-        (_LIVE, _SHADOW_LIVE, False),  # a shared document beside a kept version
+        (_LIVE, _KEPT, False),  # a shared document beside another person's kept version
         ({**_GONE, "version": 3}, _SHADOW_GONE, False),  # moved back, then deleted
         ({**_LIVE, "reach_removed": [LAPSED]}, None, True),  # a removal the caller lacks
         # moved, its tombstone carrying a removal the caller lacks, into a set it reads

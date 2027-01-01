@@ -151,7 +151,7 @@ _REASON_WORDS = {
     "is_a_copy": "already a copy from another namespace",
     "changed": "changed while the rule ran, the next run looks again",
     "blacklisted": "blocked by a guardrail of this namespace",
-    "held": "the key here is locked",
+    "held": "the key here is locked or pinned",
     "label_too_wide": "its copy's label would name too many namespaces",
     "derived_from_mirror": "its copy's label would name an access mirror",
     "kind_row_apart": (

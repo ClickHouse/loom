@@ -869,13 +869,14 @@ async def _written_page_reads(ch: Any, tag: str, expected: int) -> list[int]:
     return read
 
 
-async def test_a_row_revised_unlinked_before_the_window_is_linked_by_a_new_builds_full_sweep(
+async def test_a_row_revised_unlinked_before_the_window_is_linked_by_the_next_releases_full_sweep(
     ch, org, monkeypatch
 ) -> None:
     # A later sweep reads from the time the one before it began, so a row an earlier
-    # build revised without its link before then is read by no later sweep. Fails when
-    # a build that has started no full sweep does not start one first, or when that
-    # sweep leaves the row unlinked.
+    # release revised without its link before then is read by no later sweep. Fails when
+    # another commit of the release that swept starts a full sweep, when a release that
+    # has started no full sweep does not start one first, or when that sweep runs no key
+    # leg or leaves the row unlinked.
     from server.memory.app import graph_relink
     from server.settings import settings
 
@@ -885,16 +886,24 @@ async def test_a_row_revised_unlinked_before_the_window_is_linked_by_a_new_build
     linked = await _triple_links(ch, org)
     # The sweep before began after the revision.
     since = (naive_utc_now() + timedelta(hours=1)).replace(microsecond=0).isoformat()
-    swept = Cursor(5, since=since, keyed=2, build=graph_relink.this_build())
+    swept = Cursor(5, since=since, keyed=2, release=graph_relink.this_release())
+    # A process of another commit of the same release resumes the worker.
+    monkeypatch.setattr(settings, "build_commit", "0123abcdef9")
+    reads = _Reads(ch)
 
-    later = await graph_relink.relink(ch, swept)
+    later = await graph_relink.relink(reads, swept)
 
     assert later.swept and later.found == 0 and await _triple_links(ch, org) == linked
-    monkeypatch.setattr(settings, "build_commit", "0123abcdef9")
-    full = await graph_relink.relink(ch, later.cursor)
+    assert later.cursor.release == swept.release
+    assert reads.naming("AS slice_end") == 0, "a later sweep keys no link"
+    # Then the next release's first process.
+    monkeypatch.setattr(graph_relink, "__version__", "99.0.0")
+    full_reads = _Reads(ch)
+    full = await graph_relink.relink(full_reads, later.cursor)
 
     assert full.swept and full.found == 1
-    assert full.cursor.build == graph_relink.this_build() != swept.build
+    assert full_reads.naming("AS slice_end") > 0, "a full sweep keys links"
+    assert full.cursor.release == "99.0.0" != swept.release
     assert await _triple_links(ch, org) == sorted([*linked, *_at_value(linked, SAID_AGAIN)])
 
 

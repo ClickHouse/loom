@@ -409,15 +409,30 @@ holds](../../architecture/legal-holds.md#counts-and-labels)). `namespace.snapsho
 tail leaves the counts out for every caller. A count stored as null reads null for every
 reader.
 
+A source removal's `knowledge.source.remove` row, and the `knowledge.source.set_retention`
+and `knowledge.source.set_rules` rows, are stored with the counts of the op's answer
+before they are cut for its caller, whoever sent the op: `documents_pending` and
+`documents_on_hold`, `documents` and `by_type`, `matches` and `documents`. Beside them,
+`label_hmacs` names, by keyed hashes, each removal entry of the namespace whose rule had
+lapsed when the op counted. `audit.list` and `erasure.export` serve the counts to a reader
+whose label scope hides no row of the namespace or of its shadow and that holds every
+entry the row names, and to a request with no caller. Any other reader reads each count
+as null beside `counts_withheld: true`, without `label_hmacs`. A row whose `label_hmacs`
+is null (written with no caller, where the removals could not be read, or past 1,000
+lapsed entries) or missing (written by an earlier build) names no entry to judge: such a
+reader is served its counts only in an org that may hold no labelled row
+([labels](../../architecture/labels.md#counts-over-every-document)). A
+`namespace.snapshot`'s audit tail leaves these counts out for every caller.
+
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, an
-erasure's or a source purge's counts, a legal hold op's counts, a copy's source, a label
-change's namespaces, a repository group's members, a trunk access change's branches, a
-document move's other end, a declassification's dropped namespaces, a restore's or a
-procedure fork's source, the namespaces an account or a token holds or a consent covers)
-answers `row_hash` as `''`. A row returned as stored, or without its labels alone, answers
-the hash the row stores. `erasure.export`, `namespace.snapshot` and an evidence pack answer
-no `row_hash`.
+erasure's or a source purge's counts, a legal hold op's or a source op's counts, a
+copy's source, a label change's namespaces, a repository group's members, a trunk access
+change's branches, a document move's other end, a declassification's dropped namespaces,
+a restore's or a procedure fork's source, the namespaces an account or a token holds or a
+consent covers) answers `row_hash` as `''`. A row returned as stored, or without its
+labels alone, answers the hash the row stores. `erasure.export`, `namespace.snapshot` and
+an evidence pack answer no `row_hash`.
 
 ## Per-row hashes and checkpoints
 

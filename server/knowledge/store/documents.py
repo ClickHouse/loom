@@ -511,7 +511,7 @@ async def known_uris(
     scope = await judged_scope(org, namespace)
     if not source_uris:
         return set()
-    both = await _judges_deleted_heads(org, namespace, True)
+    both = await _judges_deleted_heads(org, namespace)
     return set((await _by_label(org, namespace, source_uris, scope, ch, deleted_heads=both))[0])
 
 
@@ -912,7 +912,7 @@ async def label_judged(
         await request_work.withhold_store_parts_under(org, scope)
     if not source_uris:
         return {}, set()
-    both = await _judges_deleted_heads(org, namespace, deleted_heads)
+    both = deleted_heads and await _judges_deleted_heads(org, namespace)
     if not scope.leaves_out(namespace) and not both:
         return {}, set()
     kept: dict[str, dict[str, Any]] = {}
@@ -924,15 +924,13 @@ async def label_judged(
     return kept, hidden
 
 
-async def _judges_deleted_heads(org: str, namespace: str, asked: bool) -> bool:
-    """Whether a read that `asked` to answer from deleted heads judges `namespace`'s under
-    its derived shadow too (`label_hidden`'s `deleted_heads`): a labelled write lands in
-    the shadow of a namespace a caller writes, never of a reserved name (a mirror, a code
+async def _judges_deleted_heads(org: str, namespace: str) -> bool:
+    """Whether a read that answers from deleted heads judges `namespace`'s under its
+    derived shadow too (`label_hidden`'s `deleted_heads`): a labelled write lands in the
+    shadow of a namespace a caller writes, never of a reserved name (a mirror, a code
     store, a shadow), and only in an org that may hold a labelled row. Decided by the name
     and the org's label state, never by a row."""
-    return (
-        asked and not is_reserved_name(namespace) and await label_scope.may_hold_labelled_rows(org)
-    )
+    return not is_reserved_name(namespace) and await label_scope.may_hold_labelled_rows(org)
 
 
 async def label_split(
@@ -3060,7 +3058,7 @@ async def deleted_heads_and(
     statement is decided by the name and the org's label state, never by a row. Its
     values are set in `params`, beside `org`, under names that start with `jd_`, `uk_`
     and `dh_`."""
-    if not await _judges_deleted_heads(org, namespace, True):
+    if not await _judges_deleted_heads(org, namespace):
         return ""
     judged = _judged_sql(params, namespace, "", scope)
     admitted = label_scope.namespaces_sql(scope, params, prefix="dh")

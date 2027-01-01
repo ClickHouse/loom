@@ -291,14 +291,14 @@ async def test_the_last_acts_leave_out_a_skill_an_older_act_of_which_is_hidden(
 async def _selecting(ch: RecordingCH) -> list[str]:
     """The statements of the reads that select the label columns they test: each tests the
     condition on the versions it resolves, or in Python on every act of a skill; and the
-    upstream ladder's, whose versions carry them."""
+    upstream ladder's, whose versions carry them. A decision's record history selects them
+    whatever the condition reads, for the run's record (`decision_targets.reader_view`)."""
     closed = session_briefs.ListFilters(owner_prefix="", branch="main", state="closed")
     await session_briefs.listing(ch, ORG, NS, filters=closed, limit=5, scope=WHOLE_NAMESPACE)
     await skills.namespace_acts(ORG, [NS], ch=ch)
     await skills.usage_acts(ORG, NS, ch=ch)
     await skills.skill_acts(ORG, NS, "deploy", ch=ch)
     await skills.acts_of(ORG, NS, ["deploy"], ch=ch)
-    await records.decision_record_history(ORG, NS, ["dec:a"], ch=ch)
     await past_time.holders_at(ORG, NS, ["k"], 1, user_id=None, scope=WHOLE_NAMESPACE, ch=ch)
     await instructions.locate_repo_keys(ORG, [NS], "repo:x", scope=WHOLE_NAMESPACE, ch=ch)
     await upstream_reads.ladder_versions(ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch)
@@ -325,7 +325,7 @@ async def test_a_read_names_no_label_column_under_a_scope_that_hides_nothing() -
     ch = RecordingCH(strict=False).on("AND name IN {names:Array(String)}", [act])
     statements = await _selecting(ch)
     await skills.last_acts_but(ORG, [NS], NEVER_DECIDE, every=VOIDING, ch=ch)
-    assert len(statements) == 15 and NAMES in ch.calls[-1].sql
+    assert len(statements) == 14 and NAMES in ch.calls[-1].sql
     for sql in [*statements, ch.calls[-1].sql]:
         assert not LABEL_COLUMN.search(sql), sql
     assert await skills.acts_of(ORG, NS, ["deploy"], ch=ch) == {"deploy": [act]}
@@ -381,7 +381,8 @@ async def test_a_postgres_record_head_whose_writer_row_is_hidden_is_left_out(
     sent.clear()
     await reads()
     assert len(sent) == 3
-    assert not any("NOT EXISTS" in sql or "reach_removed" in sql for sql, _ in sent)
+    # `kind_heads` selects its writer row's label columns (`_WRITER_LABEL`) and tests none.
+    assert not any("NOT EXISTS" in sql or "?|" in sql for sql, _ in sent)
 
 
 async def test_the_postgres_heads_the_upstream_ladder_is_checked_against_judge_each_head(

@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server import __version__
 from server.core.errors import BackendTimeoutError
 from server.memory.app import graph_support
 from server.memory.domain import graph_relink as plan
@@ -169,9 +170,9 @@ def test_an_insert_never_cuts_a_rows_links() -> None:
         Cursor(0, "acme", "team", plan.PAIR_LINK_KEYS, (ROW_ID,)),
         Cursor(5, "acme", "team", plan.CARRIED, since="2031-05-01T08:00:00", orgs_since=7),
         Cursor(6, began="2031-05-01T10:00:00", keyed=1, orgs_began=9, orgs_since=7),
-        Cursor(7, "acme", "team", plan.DECLARED, ("bot", "u1", "s1", "k"), build="1.4.1+abc"),
+        Cursor(7, "acme", "team", plan.DECLARED, ("bot", "u1", "s1", "k"), release="1.4.1"),
         Cursor(9, "acme", "team", plan.CARRIED, ("bot", "u1", "s1", "k"), since="2031-05-01"),
-        Cursor(8, since="2031-05-01T10:00:00", keyed=3, build="1.4.1+"),
+        Cursor(8, since="2031-05-01T10:00:00", keyed=3, release="1.4.2"),
     ],
 )
 def test_a_cursor_is_read_back_as_it_was_stored(cursor: Cursor) -> None:
@@ -223,8 +224,8 @@ def test_a_cursor_without_keyed_is_the_start_of_a_sweep_with_nothing_passed(stor
 
 
 def test_the_stored_cursor_keeps_the_form_of_the_build_before_in_its_first_eight() -> None:
-    # Fails when the registry seqs or the build move an element a build before reads by
-    # position: it would read another sweep count, time, namespace, `keyed` or seq.
+    # Fails when the registry seqs or the release move an element a build before reads
+    # by position: it would read another sweep count, time, namespace, `keyed` or seq.
     cursor = Cursor(
         2,
         "acme",
@@ -250,8 +251,8 @@ def test_the_stored_cursor_keeps_the_form_of_the_build_before_in_its_first_eight
     wide = plan.MAX_CURSOR
     for long in (Cursor(1, "acme", "team", plan.KEPT, ("x" * wide,)), Cursor(1, "o" * wide)):
         assert len(json.loads(long.text())) == 12
-        cut = replace(long, orgs_began=9, orgs_since=7, build="1.4.1+abc")
-        assert json.loads(cut.text())[7:] == [0, 9, 7, "1.4.1+abc", []]
+        cut = replace(long, orgs_began=9, orgs_since=7, release="1.4.1")
+        assert json.loads(cut.text())[7:] == [0, 9, 7, "1.4.1", []]
 
 
 @pytest.mark.parametrize("leg", [plan.TRIPLE_LINK_KEYS, plan.PAIR_LINK_KEYS])
@@ -749,66 +750,100 @@ async def test_a_pass_handed_no_cursor_starts_at_zero_when_none_is_stored(
     assert (Cursor.parse(ctx.cursor).sweeps, outcome["sweeps"]) == (1, 1)
 
 
-async def test_a_build_that_started_no_full_sweep_starts_one_and_then_reads_what_is_new(
-    monkeypatch: pytest.MonkeyPatch,
+# Cursors of a release that has run no full sweep here: an earlier release, and this
+# release in the form that also names a commit.
+_EARLIER_RELEASES = ["1.4.0", f"{__version__}+0123abc"]
+
+
+@pytest.mark.parametrize("earlier_release", _EARLIER_RELEASES)
+async def test_a_release_that_started_no_full_sweep_starts_one_and_then_reads_what_is_new(
+    monkeypatch: pytest.MonkeyPatch, earlier_release: str
 ) -> None:
-    # Fails when a build's first sweep reads from the window an earlier build left, so a
-    # row that build wrote unlinked before it is read by no sweep; when a later sweep
-    # reads every key link and row again, or runs the legs that key links; or when the
-    # cursor does not name the build that started the full sweep.
+    # Fails when a release's first sweep reads from the window an earlier release left,
+    # so a row that release wrote unlinked before it is read by no sweep; when a later
+    # sweep reads every key link and row again, or runs the legs that key links; or when
+    # the cursor does not name the release that started the full sweep.
     from server.memory.app import graph_relink
 
     store = _Store(monkeypatch, [])
     monkeypatch.setattr(graph_relink, "_sweep_start", _starts(_BEGAN, _LATER))
-    build = graph_relink.this_build()
-    earlier = Cursor(4, since=_BEFORE, keyed=2, orgs_since=3, build="1.4.0+0123abc")
+    release = graph_relink.this_release()
+    earlier = Cursor(4, since=_BEFORE, keyed=2, orgs_since=3, release=earlier_release)
 
     full = await graph_relink.relink(object(), earlier)
 
-    assert full.swept and full.cursor == Cursor(5, since=_BEGAN, keyed=3, build=build)
+    assert full.swept and full.cursor == Cursor(5, since=_BEGAN, keyed=3, release=release)
     assert (store.windows, store.slices) == ([None, None], 2)
 
     later = await graph_relink.relink(object(), full.cursor)
 
-    assert later.swept and later.cursor == Cursor(6, since=_LATER, keyed=4, build=build)
+    assert later.swept and later.cursor == Cursor(6, since=_LATER, keyed=4, release=release)
     window = _window(Cursor(since=_BEGAN))
     assert (store.windows[2:], store.slices) == ([window, window], 2)
 
 
-async def test_a_sweep_another_build_began_is_finished_and_the_next_one_is_full(
+async def test_a_new_commit_of_the_release_that_swept_starts_no_full_sweep(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Fails when a build that takes over a sweep under way starts it again from the
+    # Fails when a deploy of another commit of the release that ran the full sweep starts
+    # one again: each deploy would read every key link and row of every namespace, where
+    # the later sweeps, each reading from when the one before began, already read every
+    # row written since that full sweep.
+    from server.memory.app import graph_relink
+    from server.memory.workers import graph_relink as worker
+    from server.settings import settings
+
+    store = _Store(monkeypatch, [])
+    monkeypatch.setattr(graph_relink, "_sweep_start", _starts(_BEGAN))
+    swept = Cursor(4, since=_BEFORE, keyed=2, release=graph_relink.this_release())
+
+    async def stored(worker_name: str, **_: object) -> str:
+        return swept.text()
+
+    monkeypatch.setattr(status_store, "resume_cursor", stored)
+    monkeypatch.setattr(settings, "build_commit", "0123abcdef9")
+
+    assert await worker.first_pass_due() is False
+    later = await graph_relink.relink(object(), swept)
+
+    assert later.swept and later.cursor == Cursor(5, since=_BEGAN, keyed=3, release=swept.release)
+    assert (store.windows, store.slices) == ([_window(swept)] * 2, 0)
+
+
+async def test_a_sweep_another_release_began_is_finished_and_the_next_one_is_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a release that takes over a sweep under way starts it again from the
     # first namespace, or records the sweep as its own full one: the namespaces before
-    # its place were read by the other build's legs.
+    # its place were read by the other release's legs.
     from server.memory.app import graph_relink
 
     store = _Store(monkeypatch, [])
     monkeypatch.setattr(graph_relink, "_sweep_start", _starts(_LATER))
-    other = Cursor(4, "acme", "a", began=_BEGAN, since=_BEFORE, keyed=2, build="1.4.0+0123abc")
+    other = Cursor(4, "acme", "a", began=_BEGAN, since=_BEFORE, keyed=2, release="1.4.0")
 
     resumed = await graph_relink.relink(object(), other)
 
-    assert resumed.cursor == Cursor(5, since=_BEGAN, keyed=3, build=other.build)
+    assert resumed.cursor == Cursor(5, since=_BEGAN, keyed=3, release=other.release)
     assert store.windows == [_window(other)] * 2 and store.slices == 0
 
     full = await graph_relink.relink(object(), resumed.cursor)
 
-    assert full.cursor.build == graph_relink.this_build() and full.cursor.since == _LATER
+    assert full.cursor.release == graph_relink.this_release() and full.cursor.since == _LATER
     assert store.windows[2:] == [None, None] and store.slices == 2
 
 
-async def test_this_builds_full_sweep_follows_a_sweep_another_build_began_at_the_short_interval(
+async def test_this_releases_full_sweep_follows_one_another_release_began_at_the_short_interval(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Fails when the pass that finishes a sweep another build began marks the worker
-    # idle: this build's full sweep would then start `graph_relink_interval_s` later.
+    # Fails when the pass that finishes a sweep another release began marks the worker
+    # idle: this release's full sweep would then start `graph_relink_interval_s` later.
     from server.memory.app import graph_relink
     from server.memory.workers import graph_relink as worker
 
     _Store(monkeypatch, [])
     monkeypatch.setattr(graph_relink, "_sweep_start", _starts(_LATER))
-    other = Cursor(4, "acme", "a", began=_BEGAN, since=_BEFORE, keyed=2, build="1.4.0+0123abc")
+    other = Cursor(4, "acme", "a", began=_BEGAN, since=_BEFORE, keyed=2, release="1.4.0")
     _deadline(monkeypatch, 900.0)
     ctx = pass_context.begin(plan.WORKER, resume_cursor=other.text())
     try:
@@ -819,7 +854,7 @@ async def test_this_builds_full_sweep_follows_a_sweep_another_build_began_at_the
     finally:
         pass_context.clear()
     assert full["swept"] and ctx.idle
-    assert Cursor.parse(ctx.cursor).build == graph_relink.this_build()
+    assert Cursor.parse(ctx.cursor).release == graph_relink.this_release()
 
 
 @pytest.mark.parametrize(
@@ -870,16 +905,17 @@ async def test_a_row_legs_place_of_the_other_kind_reads_the_leg_from_its_first_k
     [
         ("", True),
         (Cursor(3, since=_BEFORE).text(), True),
-        (Cursor(3, since=_BEFORE, keyed=1, build="1.4.0+0123abc").text(), True),
-        (Cursor(3, since=_BEFORE, keyed=1, build="this").text(), False),
-        (Cursor(3, "acme", "team", began=_BEGAN, keyed=1, build="this").text(), False),
+        (Cursor(3, since=_BEFORE, keyed=1, release="1.4.0").text(), True),
+        (Cursor(3, since=_BEFORE, keyed=1, release="this+0123abc").text(), True),
+        (Cursor(3, since=_BEFORE, keyed=1, release="this").text(), False),
+        (Cursor(3, "acme", "team", began=_BEGAN, keyed=1, release="this").text(), False),
     ],
 )
-async def test_the_first_pass_is_due_at_start_until_this_build_started_a_full_sweep(
+async def test_the_first_pass_is_due_at_start_until_this_release_started_a_full_sweep(
     monkeypatch: pytest.MonkeyPatch, stored: str, due: bool
 ) -> None:
-    # Fails when a build that has started no full sweep holds its first pass for the boot
-    # wait, or when every start of a build that started one runs a pass at once.
+    # Fails when a release that has started no full sweep holds its first pass for the
+    # boot wait, or when every start of a release that started one runs a pass at once.
     from server.memory.app import graph_relink
     from server.memory.workers import graph_relink as worker
 
@@ -888,7 +924,7 @@ async def test_the_first_pass_is_due_at_start_until_this_build_started_a_full_sw
         return stored
 
     monkeypatch.setattr(status_store, "resume_cursor", newest)
-    monkeypatch.setattr(graph_relink, "this_build", lambda: "this")
+    monkeypatch.setattr(graph_relink, "this_release", lambda: "this")
     assert await worker.first_pass_due() is due
 
 
@@ -1062,10 +1098,10 @@ async def test_a_later_sweep_reads_the_key_links_seen_since_and_a_page_its_own_h
     await store.unlinked_of_rows(ch, store.PAIRS, org="acme", namespace="team", rows=[ROW_ID])
     finals = [(s.sql, m.end()) for s in ch.statements() for m in _FINAL_READ.finditer(s.sql)]
     # Seven of the pass's own (both key legs, the carried and declared legs, the retired
-    # rows, a row's values and the rest of its pairs) and seven of the judgement's (two
-    # of the triples and three of the pairs a row holds by its key's link, the links of
-    # what a row carries, the rows along a retirement).
-    assert len(finals) == 14
+    # rows, a row's values and the rest of its pairs) and five of the judgement's (two of
+    # the triples and one of the pairs a row holds by its key's link, the links of what a
+    # row carries, the rows along a retirement).
+    assert len(finals) == 12
     assert all(_BY_SORT_KEY.match(sql, end) for sql, end in finals), [
         sql[end : end + 120] for sql, end in finals if not _BY_SORT_KEY.match(sql, end)
     ]
@@ -1119,16 +1155,16 @@ async def test_a_suspended_org_holds_no_other_orgs_window_back_and_is_read_whole
     window = _window(Cursor(since=_BEFORE))
 
     # A page per leg in the first namespace, then the cut in the third.
-    build = graph_relink.this_build()
+    release = graph_relink.this_release()
     cursor = Cursor(
-        1, began=_BEGAN, since=_BEFORE, keyed=1, orgs_began=9, orgs_since=3, build=build
+        1, began=_BEGAN, since=_BEFORE, keyed=1, orgs_began=9, orgs_since=3, release=release
     )
     cut = await graph_relink.relink(object(), cursor, pages=len(plan.LEGS) - len(plan.KEY_LEGS))
     assert (cut.swept, cut.cursor.org) == (False, "zeta")
     done = await graph_relink.relink(object(), Cursor.parse(cut.cursor.text()))
 
     assert done.swept
-    assert done.cursor == Cursor(2, since=_BEGAN, keyed=2, orgs_since=7, build=build)
+    assert done.cursor == Cursor(2, since=_BEGAN, keyed=2, orgs_since=7, release=release)
     assert asked == [(3, window), (3, window)]
     assert reads == [("acme", window)] * 2 + [("zeta", window)] * 2
     assert stub.slices == 0
@@ -1139,7 +1175,7 @@ async def test_a_suspended_org_holds_no_other_orgs_window_back_and_is_read_whole
     back = await graph_relink.relink(object(), done.cursor)
 
     assert back.swept
-    assert back.cursor == Cursor(3, since=_LATER, keyed=3, orgs_since=12, build=build)
+    assert back.cursor == Cursor(3, since=_LATER, keyed=3, orgs_since=12, release=release)
     window = _window(Cursor(since=_BEGAN))
     assert asked == [(7, window)]
     assert reads == [("acme", window)] * 2 + [("paused", None)] * 2 + [("zeta", window)] * 2

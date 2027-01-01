@@ -2821,9 +2821,11 @@ class KnowledgeDeleteInput(PerItemInput, AudienceInput):
     # The document to soft-delete.
     source_uri: str
     # Delete only this live revision, the `revision` knowledge.get answered; a document
-    # at another revision answers `outcome: conflict` with `current` and is kept. No value
-    # names a live document at revision 0, which no write numbered. None (the default)
-    # deletes whatever is live.
+    # at another revision answers `outcome: conflict` with `current` and is kept. Below a
+    # newer version no read serves yet, a document at the named revision answers the same
+    # with a `note` that says so, as does an address with no document served below one
+    # the caller would be served. No value names a live document at revision 0, which no
+    # write numbered. None (the default) deletes whatever is live.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
 
@@ -2838,6 +2840,12 @@ class KnowledgeDeleteOutput(_DocumentChangeAnswer, AudienceEcho):
     # row, those older than the orphan age; already deleted, those up to its tombstone.
     # A write that stamped a later version keeps its own chunks.
     chunks_tombstoned: int
+    # When the delete names the revision a read serves below a newer version no read
+    # serves, or finds no document served below one the caller would be served: why
+    # reading again and retrying change nothing until it is published. '' otherwise. A
+    # `conflict` on another revision carries none. One sentence for the agent; an
+    # operator's reconcile publishes or deletes that version.
+    note: str = ""
 
 
 class KnowledgeMoveInput(BaseModel):

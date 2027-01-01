@@ -1127,6 +1127,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_knowledge:HiddenPassageOut.place": "address",
     "server.knowledge.api.models_knowledge:KnowledgeBulkAddOutput.unchanged": "address",
     "server.knowledge.api.models_knowledge:KnowledgeDedupResolveOutput.decision": "enum",
+    "server.knowledge.api.models_knowledge:KnowledgeDeleteOutput.note": "server_text",
     "server.knowledge.api.models_knowledge:KnowledgeFacetExplain.block": "id",
     "server.knowledge.api.models_knowledge:KnowledgeFacetExplain.dataset": "address",
     "server.knowledge.api.models_knowledge:KnowledgeFacetExplain.field": "config",
