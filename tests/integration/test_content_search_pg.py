@@ -12,9 +12,9 @@ cut at its own boundary and named, its tag naming the namespaces it reads; a can
 statement of both legs for a query of 1,000 words and a definition of 100, over one
 namespace or 240, a copy source withheld in each, at the cut-ranges setting's default and
 its cap, and one of 40 words cut and 40 read to a limit in each of 240, answer over HTTP
-under the server's default parse and request limits with the words the plan keeps; a hedge's
-kill of a statement already ended is done on one server; and the glossary leg finds a
-passage that says only another name of a governed definition the query names, within the
+under the server's default parse and request limits with the words the search keeps; a
+hedge's kill of a statement already ended is done on one server; and the glossary leg finds
+a passage that says only another name of a governed definition the query names, within the
 page's quarter and with its name, adds nothing for a name two namespaces define differently,
 never serves a passage the caller cannot read, and sends its names in the shard's one
 candidate statement. The definitions are the term leg's match, faked here as it serves them;
@@ -61,12 +61,12 @@ from tests.unit.test_content_search import (
     WIDEST,
     cut_everywhere,
     cut_ranges_bounds,
+    fitted,
     pair_reads_cap,
     widest_names,
     widest_plan,
     widest_query,
     widest_scope,
-    widest_statement,
     widest_stats,
 )
 
@@ -466,16 +466,16 @@ async def test_the_widest_statement_of_a_thousand_words_answers_over_http(
     monkeypatch.setattr(settings, "knowledge_content_lexical_pair_reads", pair_reads_cap())
     entry = await _namespace(shards, "cs-wide")
     # A query of 1,000 words and a definition of 100 over the namespaces, a copy source
-    # withheld in each and each spread over shards: the plan reads the rarest words, cut in
-    # the setting's ranges in four namespaces of five and read to a limit in the fifth,
+    # withheld in each and each spread over shards: the search reads the rarest words, cut
+    # in the shard's ranges in four namespaces of five and read to a limit in the fifth,
     # beside the pair reads that fit. One namespace reads every word; 240 drop the
     # commonest.
     ns_ids = list(range(entry.ns_id, entry.ns_id + namespaces))
     query, names = widest_query(1000), widest_names(100)
     access = widest_scope(principals(), ns_ids)
     plan, leg = widest_plan(widest_stats(ns_ids, query, names), query, names, access)
+    plan, (sql, params, run_with) = fitted(entry.org_id, access, plan, leg, _query(entry, 0, 1))
     assert bool(plan.dropped) == (namespaces > 1)
-    sql, params, run_with = widest_statement(entry.org_id, access, plan, leg, _query(entry, 0, 1))
     assert run_with == {}
     await _answers(entry, sql, params)
 
@@ -484,14 +484,14 @@ async def test_forty_words_cut_in_each_of_the_widest_namespaces_answer_over_http
     shards: Shards,
 ) -> None:
     entry = await _namespace(shards, "cs-cut")
-    # 40 words cut in each namespace and 40 read to a limit in each: the plan drops the
+    # 40 words cut in each namespace and 40 read to a limit in each: the search drops the
     # words whose reads would pass a value's bound.
     ns_ids = list(range(entry.ns_id, entry.ns_id + WIDEST))
     stats, words = cut_everywhere(ns_ids)
     access = widest_scope(principals(), ns_ids)
     plan = content_search._lexical_plan(stats, words, [], None, {}, access)
+    plan, (sql, params, _) = fitted(entry.org_id, access, plan, None, _query(entry, 0, 1))
     assert plan.dropped > 0 and plan.bound == "value"
-    sql, params, _ = widest_statement(entry.org_id, access, plan, None, _query(entry, 0, 1))
     await _answers(entry, sql, params)
 
 

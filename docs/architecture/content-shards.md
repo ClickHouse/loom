@@ -701,17 +701,18 @@ masking pass's daily step deletes an ended version's postings within a compactio
 
 The server's time to plan the statement grows faster than its ranges, so a statement holds
 at most `knowledge_content_lexical_cut_ranges` ranges of reads cut at a level: 64 by
-default, a range each for eight namespaces of eight cut terms, and at most 128. Past them,
-cut reads of one term on the shard share a range. Each term starts with one range of all its
-cut reads in (level, key) order, and the range whose namespaces would read the most levels
-past their own cut-off is split where its two parts read the fewest, until the statement
-holds the setting's ranges; a query of more cut terms than the setting keeps a range a term.
-Each cut-off counts as its level plus its key's share of that level, so cut-offs in one
-level are apart too. A shared range reads each of its namespaces to the deepest cut-off
-among them and keeps, as it scans, only the postings before the namespace's own, so the
-leg's candidates do not change. A range of one (namespace, term) reads the namespace's
-target and at most a granule either side; a shared range reads, besides, each of its
-namespaces' postings between the namespace's cut-off and the range's deepest.
+default, a range each for eight namespaces of eight cut terms, and at most 128, fewer where
+the statement's syntax tree needs it ([the statement's size](#the-statements-size)). Past
+them, cut reads of one term on the shard share a range. Each term starts with one range of
+all its cut reads in (level, key) order, and the range whose namespaces would read the most
+levels past their own cut-off is split where its two parts read the fewest, until the
+statement holds its ranges; a query of more cut terms than those keeps a range a term. Each
+cut-off counts as its level plus its key's share of that level, so cut-offs in one level are
+apart too. A shared range reads each of its namespaces to the deepest cut-off among them and
+keeps, as it scans, only the postings before the namespace's own, so the leg's candidates do
+not change. A range of one (namespace, term) reads the namespace's target and at most a
+granule either side; a shared range reads, besides, each of its namespaces' postings between
+the namespace's cut-off and the range's deepest.
 
 ### The statement's size
 
@@ -719,25 +720,42 @@ A shard's candidate statement is one HTTP request, and the shard's server refuse
 any of four limits: the nodes of its syntax tree (`max_ast_elements`, 50,000 by default),
 the bytes of its text (`max_query_size`, 262,144), the request's form fields, one a bound
 value or a setting (`http_max_fields`, 1,000), and the bytes of one field
-(`http_max_field_value_size`, 128 KiB). The plan keeps each shard's statement under 90% of
-the first two, 900 fields and 115,000 bytes a value (`content_postings.STATEMENT_LIMITS`).
-It sizes the statement from the parts that grow it: the namespaces, with a withheld copy
-source or not, the cut ranges, the groups of terms read whole, the reads to a limit and the
-pair reads, each adding a constant count of nodes and bytes of text measured on ClickHouse
-26.9, and the bytes each bound array renders to. A test holds the model at or above the node
-count `EXPLAIN AST` gives for the widest statements.
+(`http_max_field_value_size`, 128 KiB). The server counts the nodes as it parses, so the
+plan counts them from the parts that grow the tree: the namespaces, with a withheld copy
+source or not, the cut ranges, each counted as one that several namespaces share when its
+reads allow it, the groups of terms read whole, the reads to a limit and the pair reads,
+each a constant count measured on ClickHouse 26.9. It keeps that count under 90% of the
+limit (`content_postings.STATEMENT_NODES`), and a test holds it at or above the count
+`EXPLAIN AST` gives from one namespace to 240. The other three limits are exact on the
+statement built, so the search measures them there (`content_search.passed_limit`): its text
+under 90% of `max_query_size`, its values and settings under 900, and each value, as the
+client renders it, within `ch_params.FIELD_BYTES`, the bound every bound list takes.
 
 The plan admits the query's terms and a glossary definition's names' terms rarest first,
-fewest counted chunks first and the query's order between equals, while every shard's
-statement stays within the limits, and the pair reads take what the terms leave. A term past
-them is dropped as a term over the cap is: the leg reads none of its postings and its IDF
-stays in the statistics. The search's ledger row counts the dropped terms in
+fewest counted chunks first and the query's order between equals. A term that would pass a
+shard's count takes the shard's cut ranges down to the most that hold it, as fewer ranges
+find the same postings and read more rows; a term that no count of ranges holds is dropped,
+and a commoner one whose reads add less may still be read. The pair reads take the room the
+terms leave, the ranges again taken down where they need it. Then, while a shard's built
+statement passes a measured limit, the search keeps the most of the admitted terms, rarest
+first, that fit with no pair read, and the pair reads too when they fit beside them, at the
+targets and ranges the plan gave them. A dropped term is handled as a term over the cap is:
+the leg reads none of its postings and its IDF stays in the statistics. The search's ledger
+row counts the dropped terms, the query's and a definition's names', in
 `out_lexical_words_dropped` and names the limit that bound first, `ast`, `text`, `fields` or
-`value`, in `out_lexical_words_limit`. A shard whose statement passes a limit before any
-term is read bounds no term, since dropping terms cannot bring it under. Over one namespace
-a query of 1,000 words keeps every one; over 240 namespaces, each withholding a copy source,
-with each word cut in four namespaces of five and read to a limit in the fifth, it keeps
-about 140 of its rarest at 64 cut ranges and about 100 at 128.
+`value`, in `out_lexical_words_limit`. A shard whose statement passes a limit with no term
+read is sent none, as dropping terms cannot bring it under: its part of the answer is lost
+and named in the coverage as a shard the candidate stage's cut-off left unanswered, and the
+other shards answer.
+
+Over one namespace with no cut read, a query of 1,000 words keeps every one: the terms read
+whole are one condition and those read to a limit one branch. With every word cut there,
+each is a range of its own, and the plan keeps about 860. Over 240 namespaces, each
+withholding a copy source, with each word cut in four namespaces of five and read to a limit
+in the fifth, five words beside a definition's eleven names' words are all read with twelve
+pair reads, in 69 ranges at the setting's cap of 128. A query of 1,000 such words keeps
+about 20 of its rarest there, as the keys of their cut reads fill a value, beside a
+definition's names' words.
 
 ## Term statistics
 
@@ -1433,7 +1451,7 @@ million posting rows. The candidate stage has the deadline less the rescoring an
 stages' p99, and never less than half the time left after the plan stage, which waits on the
 embeds. So of the whole-org budget's 900 ms a shard has time for about 100 of the org's
 namespaces on it, fewer when terms are read to a limit, and past that the search loses the
-shard's part at the cut-off. The plan keeps each statement within the server's parse and
+shard's part at the cut-off. The search keeps each statement within the server's parse and
 request limits ([the statement's size](#the-statements-size)). A namespace its
 `placement` row does not serve is dropped from the answer as `content_placement.verdict`
 decides: a `restoring` one is left out and named, and a moved one reads the directory again

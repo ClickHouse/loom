@@ -183,12 +183,12 @@ def lexical_plan(
     shares: Mapping[int, float],
     pairs: Sequence[QueryPair] = (),
     *,
-    withholding: Collection[int] | None = None,
+    withholding: Collection[int] = (),
 ) -> LexicalPlan:
     """The leg's plan for a reader of `shares[ns]` of each namespace `ns` (missing: not
     estimated), reading the query's `pairs` too as `knowledge_content_lexical_pair_reads`
-    allows, within each shard's statement limits, the namespaces of `withholding` (None:
-    each) subtracting a withheld source there."""
+    allows, within each shard's statement's syntax budget, the namespaces of `withholding`
+    subtracting a withheld source there."""
     return postings.plan(
         scope,
         terms,

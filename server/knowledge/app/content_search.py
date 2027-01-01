@@ -608,7 +608,12 @@ def _served(
     return keep
 
 
-def _send(
+# A shard's candidate statement: its text, its values and the settings it runs with beside
+# the candidate settings (`store.candidate_sql`).
+_Statement = tuple[str, dict[str, Any], dict[str, Any]]
+
+
+def _statement(
     s: _Shard,
     org_id: int,
     scope: AccessScope,
@@ -618,16 +623,15 @@ def _send(
     keep: int,
     lexical: int,
     shown: frozenset[UUID],
-    kind: str = CANDIDATES,
     after: Candidate | None = None,
     synonyms: Synonyms | None = None,
     room: int = 0,
-) -> Awaitable[ShardAnswer]:
-    """`s`'s candidate statement, hedged as `kind`: a follow-up (`after`) is timed apart, as
-    it reads the vector leg alone. The glossary leg's `synonyms` join its lexical leg, which
-    returns at most `room` passages the names alone found. Of a namespace spread over
-    shards, it reads the documents whose buckets `s` holds."""
-    sql, params, run_with = store.candidate_sql(
+) -> _Statement:
+    """`s`'s candidate statement of `plan`: a follow-up (`after`) reads the vector leg
+    alone. The glossary leg's `synonyms` join its lexical leg, which returns at most `room`
+    passages the names alone found. Of a namespace spread over shards, it reads the
+    documents whose buckets `s` holds."""
+    return store.candidate_sql(
         org_id,
         [e.ns_id for e in s.entries],
         s.planned.slices,
@@ -649,16 +653,97 @@ def _send(
         rarer_idfs=plan.rarer_idfs,
         n=plan.summed.n,
         pair_chunks=plan.pair_chunks.get(s.shard, {}),
+        cut_ranges=plan.ranges.get(s.shard),
     )
 
+
+def _run_settings(run_with: Mapping[str, Any], query_id: str) -> dict[str, Any]:
+    """The settings a candidate statement runs with as `query_id`: the candidate settings
+    and the statement's own (`run_with`)."""
+    out = store.candidate_settings(
+        threads=settings.content_candidate_threads,
+        min_rows=int(settings.vector_scan_concurrent_read_min_rows),
+        query_id=query_id,
+    )
+    out.update(run_with)
+    return out
+
+
+def _passed(statement: _Statement) -> str:
+    """The first limit `statement` passes of those ClickHouse enforces on what it is sent,
+    by name, '' for none (`store.passed_limit`)."""
+    sql, params, run_with = statement
+    # Each hedge sends a query id.
+    return store.passed_limit(sql, params, _run_settings(run_with, "-"))
+
+
+def _most_words(
+    plan: LexicalPlan, shard: int, build: Callable[[int, LexicalPlan], _Statement], most: int
+) -> int | None:
+    """The most of `plan`'s rarest words, at most `most`, whose statement on `shard` passes
+    no limit with no pair read (`content_postings.trimmed`), None when one with no word
+    does. The statement grows with the words, so the count is bisected."""
+
+    def fits(words: int) -> bool:
+        trial = content_postings.unpaired(content_postings.trimmed(plan, words, ""))
+        return not _passed(build(shard, trial))
+
+    if not fits(0):
+        return None
+    if fits(most):
+        return most
+    # `lo` words fit and `hi` do not.
+    lo, hi = 0, most
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if fits(mid):
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def _fitted(
+    plan: LexicalPlan, shards: Collection[int], build: Callable[[int, LexicalPlan], _Statement]
+) -> tuple[LexicalPlan, dict[int, _Statement]]:
+    """`plan` and the candidate statement `build` makes of it for each of `shards`, by
+    shard, with the commonest words dropped while a statement passes a limit ClickHouse
+    enforces on what it is sent (`store.passed_limit`): the most words that fit with no pair
+    read, and the pair reads too when they fit beside them, as they take what the words
+    leave. A shard whose statement passes a limit with no word read, or whose syntax tree
+    the plan found past its budget (`LexicalPlan.lost`), is sent none and has no statement
+    here."""
+    sent = [s for s in sorted(shards) if s not in plan.lost]
+    built = {s: build(s, plan) for s in sent}
+    over = {s: limit for s, st in built.items() if (limit := _passed(st))}
+    most, bound = len(plan.kept), ""
+    for shard, limit in over.items():
+        fit = _most_words(plan, shard, build, most)
+        if fit is None:
+            sent.remove(shard)
+            del built[shard]
+        elif fit < most:
+            most, bound = fit, limit
+    if not over.keys() & set(sent):
+        return plan, built
+    fitted = content_postings.trimmed(plan, most, bound)
+    built = {s: build(s, fitted) for s in sent}
+    if fitted.pair_reads and any(map(_passed, built.values())):
+        fitted = content_postings.unpaired(fitted)
+        built = {s: build(s, fitted) for s in sent}
+    return fitted, built
+
+
+def _send(
+    s: _Shard, org_id: int, statement: _Statement, *, kind: str = CANDIDATES
+) -> Awaitable[ShardAnswer]:
+    """`s`'s candidate `statement`, hedged as `kind`: a follow-up is timed apart, as it
+    reads the vector leg alone."""
+    sql, params, run_with = statement
+
     def run(client: ch.ContentShardClient, query_id: str) -> Awaitable[ShardAnswer]:
-        statement_settings = store.candidate_settings(
-            threads=settings.content_candidate_threads,
-            min_rows=int(settings.vector_scan_concurrent_read_min_rows),
-            query_id=query_id,
-        )
-        statement_settings.update(run_with)
-        return store.candidates(client, s.shard, org_id, sql, params, statement_settings)
+        sent = _run_settings(run_with, query_id)
+        return store.candidates(client, s.shard, org_id, sql, params, sent)
 
     return hedged(s.shard, kind, run, [e.ns_id for e in s.entries])
 
@@ -676,6 +761,24 @@ class _Scope:
     shape: str
     deadline: float
     synonyms: Synonyms | None = None
+
+
+def _follow_up(
+    s: _Shard,
+    org_id: int,
+    scope: _Scope,
+    vectors: Mapping[str, LegQuery],
+    after: Candidate | None,
+    *,
+    keep: int,
+    shown: frozenset[UUID],
+) -> Awaitable[ShardAnswer]:
+    """`s`'s follow-up statement of `scope`, of the vector leg alone past `after`, hedged
+    as a follow-up."""
+    statement = _statement(
+        s, org_id, scope.access, vectors, scope.plan, keep=keep, lexical=0, shown=shown, after=after
+    )
+    return _send(s, org_id, statement, kind=FOLLOW_UP)
 
 
 async def _resolve(
@@ -798,9 +901,10 @@ def _lexical_plan(
     access: AccessScope,
 ) -> LexicalPlan:
     """The lexical leg's plan from the scope's term statistics and the query's `pairs`, for
-    a reader of `shares[ns]` of each namespace, within the statements' limits with the
+    a reader of `shares[ns]` of each namespace, within each shard's syntax budget with the
     bitmaps of `access`: with the glossary leg's names, each term it reads is read as a
-    query term is, and the terms it scores take the leg's IDFs (`content_glossary.summed`)."""
+    query term is, and the terms it scores take the leg's IDFs
+    (`content_glossary.summed`)."""
     withholding = {ns for ns in stats.namespaces if access.withheld_sources(ns)}
     words = terms if leg is None else leg.terms()
     plan = content_bm25.lexical_plan(stats, words, shares, pairs, withholding=withholding)
@@ -826,6 +930,19 @@ def fusion_depth(limit: int) -> int:
     return max(settings.knowledge_content_fusion_depth, fused_rows(limit))
 
 
+def _candidates_cut(shape: str, deadline: float, shards: Collection[int], *, early: bool) -> float:
+    """When the candidate stage stops waiting for `shards`: at its cut-off (`_cut_off`), or
+    for an early page once every shard passed its own p95."""
+    cut = _cut_off(shape, deadline, (Stage.RESCORING, Stage.PAGE))
+    if not early:
+        return cut
+    waits = [w for shard in shards if (w := _percentile(shard, CANDIDATES, HEDGE_AT)) is not None]
+    # A shard not timed yet is waited for until the cut-off, which times it.
+    if waits and len(waits) == len(shards):
+        return min(cut, time.monotonic() + max(waits))
+    return cut
+
+
 async def _candidates(
     org: str,
     namespaces: Sequence[str],
@@ -848,10 +965,11 @@ async def _candidates(
     its term statistics and plan each shard's statement by their cut-off, and send the
     statements, one to each shard planned, all at once, waiting until every one answered or
     the cut-off (`_cut_off`), or for an early page once every shard passed its own p95. A
-    shard whose plan failed or was not read by its cut-off is sent none. `vectors` keeps the
-    query's vector under each model for a second pass. The glossary leg's `match` settles
-    beside the embeds (`_statistics`), and its names join each statement's lexical leg, at
-    most `room` passages they alone found a shard."""
+    shard whose plan failed or was not read by its cut-off is sent none, and so is one whose
+    statement passes a limit with no word read (`_fitted`). `vectors` keeps the query's
+    vector under each model for a second pass. The glossary leg's `match` settles beside the
+    embeds (`_statistics`), and its names join each statement's lexical leg, at most `room`
+    passages they alone found a shard."""
     entries, access, left_out = await _resolve(
         org, namespaces, principals, audience=audience, strict=strict
     )
@@ -895,39 +1013,39 @@ async def _candidates(
         shares = _readable_shares(plans.values())
         pairs = content_bm25.query_pairs(query)
         plan = await asyncio.to_thread(_lexical_plan, stats, terms, pairs, leg, shares, access)
-        request_work.note_lexical_words_dropped(plan.dropped, plan.bound)
     slice_count = sum(len(s.stats) for s in shards.values())
     for s in shards.values():
         s.planned = vector_leg.plan(s.stats, slice_count=slice_count)
     if whole_org:
         await _org_arm(org_id, shards, vectors, ready)
     keep, lexical = vector_leg.keep(len(shards)), completion_count(entries)
-    stage_started = time.monotonic()
-    sends = {
-        shard: _send(
+
+    def statement(shard: int, planned: LexicalPlan) -> _Statement:
+        return _statement(
             shards[shard],
             org_id,
             access,
             vectors,
-            plan,
+            planned,
             keep=keep,
             lexical=lexical,
             shown=shown,
             synonyms=leg,
             room=room,
         )
-        for shard in sorted(plans)
-    }
-    cut = _cut_off(shape, deadline, (Stage.RESCORING, Stage.PAGE))
-    if early:
-        waits = [
-            w for shard in sends if (w := _percentile(shard, CANDIDATES, HEDGE_AT)) is not None
-        ]
-        # A shard not timed yet is waited for until the cut-off, which times it.
-        if waits and len(waits) == len(sends):
-            cut = min(cut, time.monotonic() + max(waits))
+
+    # Off the event loop too: a statement past a limit is built again with fewer words.
+    plan, statements = await asyncio.to_thread(_fitted, plan, plans.keys(), statement)
+    if stats is not None:
+        request_work.note_lexical_words_dropped(plan.dropped, plan.bound)
+    stage_started = time.monotonic()
+    sends = {shard: _send(shards[shard], org_id, st) for shard, st in statements.items()}
+    cut = _candidates_cut(shape, deadline, sends.keys(), early=early)
     sent = bool(sends) and time.monotonic() < cut
-    answers, found.late, failed = await _gather(sends, cut)
+    answers, late, failed = await _gather(sends, cut)
+    # A shard sent no statement, as it passes a limit with no word read, is lost as one the
+    # cut-off left unanswered.
+    found.late = late | (plans.keys() - statements.keys())
     _timed(shape, Stage.CANDIDATES, stage_started, sent=sent)
     found.failed = plan_failed | failed
     for shard, a in answers.items():
@@ -1535,18 +1653,7 @@ async def search(
 
         async def more(c: ShardCandidates) -> ShardCandidates:
             s = scope.shards[c.shard]
-            sent = _send(
-                s,
-                org_id,
-                scope.access,
-                vectors,
-                scope.plan,
-                keep=keep,
-                lexical=0,
-                shown=shown,
-                kind=FOLLOW_UP,
-                after=c.last,
-            )
+            sent = _follow_up(s, org_id, scope, vectors, c.last, keep=keep, shown=shown)
             answer = (await lost.wait({c.shard: sent}, until)).get(c.shard)
             if answer is None:
                 return ShardCandidates(c.shard, [], None)
