@@ -304,6 +304,33 @@ def _owns_call(
     )
 
 
+def group_subject(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> bool:
+    """A caller question needs the wrapper even when its callees form a complete chain."""
+    query = " ".join(query.split())
+    if (
+        _OTHER_SUBJECT.search(query)
+        or _asks_for_its_callers(query)
+        or _TEST_REQUEST.search(query)
+        or _ASSERTION.search(query)
+        or _LOOKUP.search(query)
+    ):
+        return False
+    # A setup statement may identify the user's inputs. Keep other functions
+    # named in the actual request ahead of the group.
+    requests = [s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?")]
+    mentioned = set(_LEAF.findall(" ".join(requests) if requests else query))
+    for unit in page:
+        if unit.kind != "function":
+            continue
+        name = bare_name(unnumbered(unit.symbol))
+        if unit.unit_id in ids:
+            if name and asks_for_named_callers(query, name):
+                return False
+        elif name in mentioned:
+            return False
+    return True
+
+
 def called_body(
     query: str,
     units: list[CodeUnit],

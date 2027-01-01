@@ -129,7 +129,7 @@ async def _serve_page(
             section_tokens = int(history_section.get("tokens", 0))
             result.history = history_section
     with code_span("search.bodies", route=result.route):
-        from server.code.app.search.function_question import called_body
+        from server.code.app.search.function_question import called_body, group_subject
         from server.code.app.search_fanout import FANOUT_MEMBER
 
         prefer = (
@@ -146,9 +146,16 @@ async def _serve_page(
             and not result.partial
         )
         preferred = None
+        group: tuple[int, ...] = ()
         if prefer:
+            allow_group = (st.body_group or st.named_method_id) and group_subject(
+                question, ranked[:top_k], st.body_group or (st.named_method_id,)
+            )
+            if allow_group:
+                group = _body_group(st, ranked, top_k)
             if (
-                st.named_method_id
+                allow_group
+                and st.named_method_id
                 and min(top_k, len(ranked)) > 1
                 and ranked[1].unit_id == st.named_method_id
             ):
@@ -168,7 +175,7 @@ async def _serve_page(
             token_budget=token_budget,
             section_tokens=section_tokens,
             preferred_body=preferred,
-            body_group=_body_group(st, ranked, top_k) if prefer else (),
+            body_group=group,
         )
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)

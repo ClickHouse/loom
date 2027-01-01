@@ -254,6 +254,35 @@ async def test_a_complete_chain_fits_when_the_first_hit_stays_a_pointer() -> Non
     assert short.pool == full.pool
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Which functions wrap trimPrefix(bytes)?",
+        "Which methods delegate to trimPrefix(bytes)?",
+        "How does send handle an exception from trimPrefix(bytes)?",
+    ],
+)
+async def test_a_helper_chain_cannot_hide_the_requested_caller(query: str) -> None:
+    repo = _Packets()
+    repo.leaders = [dict(row, path="app/a.ts") for row in repo.rows]
+    repo.leaders[0].update(
+        content="export function send(bytes: number[]) {\n  return trimPrefix(bytes);\n}\n",
+        end_line=3,
+    )
+    repo.defs[-1]["content"] = (
+        "function enabled() {\n  return flags.header && flags.transport === 'binary';\n}\n"
+    )
+    full = await _find(repo, query, bodies="auto", token_budget=0)
+    assert [u.symbol for u in full.units[:2]] == ["app.a::send", repo.root["scope"]]
+    cards, _ = budget_units(full.units, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [cards[0], *full.units[1:]]))
+    expected = budget_units(full.units, cap)
+    assert expected[0][0].body
+    limited = await _find(repo, query, bodies="auto", token_budget=cap)
+    assert (limited.units, limited.tokens_returned) == expected
+    assert limited.pool == full.pool
+
+
 def _worker() -> _Packets:
     repo = _Packets()
     path = "lib/queue.py"
