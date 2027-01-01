@@ -20,7 +20,7 @@ from server.core.label_scope import LabelScope
 from server.knowledge.domain.document_links import target_key
 from server.knowledge.store import document_parses
 from server.knowledge.store import documents as documents_repo
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl, view
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -49,12 +49,17 @@ def scoped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(label_scope, "_loader", load)
 
 
-def _doc(namespace: str, uri: str, label: int = 0, removed: Sequence[str] = ()) -> str:
+def _doc(
+    namespace: str, uri: str, label: int = 0, removed: Sequence[str] = (), *, gone: bool = False
+) -> str:
+    """The document at the address, live, or the tombstone a delete or a move left when
+    `gone`."""
+    at = "toDateTime('2026-05-17 12:00:00', 'UTC')"
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, title, content, version,"
-        " content_sha256, label_set_id, reach_removed, ingested_at) VALUES"
+        " content_sha256, label_set_id, reach_removed, ingested_at, superseded_at) VALUES"
         f" ('{ORG}', '{namespace}', '{uri}', '{uri}', 'text', 1, 'h-{uri}', {label},"
-        f" {list(removed)}, toDateTime('2026-05-17 12:00:00', 'UTC'))"
+        f" {list(removed)}, {at}, {at if gone else 'NULL'})"
     )
 
 
@@ -90,9 +95,13 @@ def _local(*rows: str) -> LocalCH:
 
 
 # The documents each repository's record is of: two the caller is served, one under each
-# name, and two it is not, one under each name. The hidden ones sort first, so a read that
-# counts them shows them in a cut list too.
+# name, and two it is not, one under each name, and the record a document moved into a set
+# the caller does not read left under the target, live until the move's effects tombstone
+# it. The hidden ones sort first, so a read that counts them shows them in a cut list too.
 SCOPED = [
+    _doc(NS, "m.md", gone=True),
+    _record(NS, "m.md", "r0"),
+    _doc(SHADOW, "m.md", HIDDEN),
     _doc(NS, "a.md"),
     _record(NS, "a.md", "r3"),
     _doc(SHADOW, "b.md", READ),
@@ -110,7 +119,8 @@ async def test_the_repositories_are_those_of_the_documents_the_caller_reads(
     """Fails when the read binds the targets' records alone (a served labelled document's
     repository is left out, and a target document the scope hides counts), or binds the
     names alone (a hidden shadow document's repository is named). A scope with nothing to
-    leave out reads the targets' records alone, with no read of the documents."""
+    leave out still counts only a live document's record: the record a moved document left
+    under the target names no repository for either scope."""
     ch = _local(*SCOPED)
     assert await document_parses.repos_of_namespaces(ORG, [NS], ch=ch) == ["r3", "r4"]
     # a cut list keeps the first the caller reads, by id
@@ -120,10 +130,8 @@ async def test_the_repositories_are_those_of_the_documents_the_caller_reads(
         return LabelScope(targets=tuple(targets or ()))
 
     monkeypatch.setattr(label_scope, "_loader", plain)
-    recorded = RecordedCH(*ch.setup)
-    assert await document_parses.repos_of_namespaces(ORG, [NS], ch=recorded) == ["r2", "r3"]
-    [(sql, _, _)] = recorded.answers
-    assert "loom.documents" not in sql
+    assert await document_parses.repos_of_namespaces(ORG, [NS], ch=ch) == ["r2", "r3"]
+    assert await document_parses.repos_of_namespaces(ORG, [NS], limit=1, ch=ch) == ["r2"]
 
 
 # Replaces edges between documents under either name, served or hidden, and from other

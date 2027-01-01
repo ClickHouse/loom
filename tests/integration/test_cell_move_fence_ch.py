@@ -4,7 +4,8 @@ rows, with the error `server/core/ch.py` reads as a move's refusal, and passes e
 org's; every server shows it before the fence counts as up; an unfinished mutation naming
 the org is found; a drop removes every run's constraint of the move, after which the org's
 inserts pass again; and a sync with a replica of the cluster down fails once within its
-bound.
+bound, as does an ON CLUSTER statement `execute` sends that names no output mode or names
+one that fails, such as 'throw'.
 
 Needs LOOM_CH_HOST."""
 
@@ -14,12 +15,13 @@ import contextlib
 import time
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.cli import cell_move_fence as fence
-from server.core import ch
+from server.core import ch, patch_parts
 from server.core.ch import ExternalCHClient
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
 from tests.integration._resources import REPLICA_DOWN, ch_target, replica_down_since
@@ -58,6 +60,19 @@ async def _source() -> AsyncIterator[tuple[Any, str]]:
 
 async def _insert(client: Any, db: str, org: str, id_: int) -> None:
     await client.execute(f"INSERT INTO {db}.probe VALUES ('{org}', {id_})")
+
+
+async def _sent(client: Any, since: datetime, statement: str, mark: str) -> int:
+    """How many times a statement holding `statement` and `mark` was sent from `since`."""
+    await client.execute("SYSTEM FLUSH LOGS query_log")
+    [row] = await client.query_all(
+        "SELECT count() AS n FROM system.query_log"
+        " WHERE event_time_microseconds >= {at:DateTime64(3)}"
+        " AND type != 'QueryStart' AND is_initial_query"
+        " AND position(query, {s:String}) > 0 AND position(query, {m:String}) > 0",
+        {"at": since, "s": statement, "m": mark},
+    )
+    return int(row["n"])
 
 
 @pytest.mark.asyncio
@@ -123,15 +138,58 @@ async def test_a_sync_with_a_replica_down_fails_once_within_its_bound() -> None:
         with pytest.raises(Exception) as failed:
             await fence.sync(fence.Side(client, REPLICA_DOWN, 2), [synced], 3)
         took = time.monotonic() - started
-        await client.execute("SYSTEM FLUSH LOGS query_log")
-        [sent] = await client.query_all(
-            "SELECT count() AS n FROM system.query_log"
-            " WHERE event_time_microseconds >= {at:DateTime64(3)}"
-            " AND type != 'QueryStart' AND is_initial_query"
-            " AND position(query, 'SYSTEM SYNC REPLICA') > 0"
-            " AND position(query, {t:String}) > 0",
-            {"at": since, "t": synced.physical},
-        )
+        sent = await _sent(client, since, "SYSTEM SYNC REPLICA", synced.physical)
     assert error_code(failed.value) == TIMEOUT_EXCEEDED_CODE, failed.value
-    assert sent["n"] == 1
+    assert sent == 1
+    assert took < 6  # one wait of its 3 s bound
+
+
+@pytest.mark.asyncio
+async def test_an_on_cluster_statement_that_names_no_mode_fails_once() -> None:
+    """Fails when `execute` leaves an ON CLUSTER statement on the server's 'throw': the row
+    of the replica that finished goes out first and the timeout of the one that is down
+    comes mid-body, so the client sends the statement again and fails as unavailable, with
+    no code, after twice its bound."""
+    async with _source() as (client, _db):
+        since = await replica_down_since(client)
+        qid = uuid.uuid4().hex
+        started = time.monotonic()
+        with pytest.raises(Exception) as failed:
+            await client.execute(
+                f"KILL QUERY ON CLUSTER {REPLICA_DOWN} WHERE query_id = '{qid}' SYNC",
+                settings={"distributed_ddl_task_timeout": 3},
+            )
+        took = time.monotonic() - started
+        sent = await _sent(client, since, "KILL QUERY", qid)
+    assert error_code(failed.value) == TIMEOUT_EXCEEDED_CODE, failed.value
+    assert sent == 1
+    assert took < 6  # one wait of its 3 s bound
+
+
+@pytest.mark.asyncio
+async def test_a_named_mode_that_sends_rows_fails_once() -> None:
+    """Fails when a caller's mode that sends status rows is not read whole: the timeout of
+    the replica that is down comes mid-body after the other's row, and the client sends the
+    statement again. A flush of the part log, whose mode reads a replica that is down as
+    NULL at once, still passes."""
+    async with _source() as (client, db):
+        since = await replica_down_since(client)
+        await client.execute(
+            f"CREATE TABLE {db}.synced (org String, id UInt64) ENGINE = "
+            f"ReplicatedMergeTree('/loom_it/{db}/synced', 'r1') ORDER BY (org, id)"
+        )
+        started = time.monotonic()
+        with pytest.raises(Exception) as failed:
+            await client.execute(
+                f"SYSTEM SYNC REPLICA ON CLUSTER {REPLICA_DOWN} {db}.synced LIGHTWEIGHT",
+                settings={
+                    "distributed_ddl_output_mode": "throw",
+                    "distributed_ddl_task_timeout": 3,
+                },
+            )
+        took = time.monotonic() - started
+        sent = await _sent(client, since, "SYSTEM SYNC REPLICA", f"{db}.synced")
+        await patch_parts.flush_part_log(cluster=REPLICA_DOWN, ch=client)
+    assert error_code(failed.value) == TIMEOUT_EXCEEDED_CODE, failed.value
+    assert sent == 1
     assert took < 6  # one wait of its 3 s bound

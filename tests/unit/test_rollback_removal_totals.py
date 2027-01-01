@@ -1037,7 +1037,14 @@ class _Published:
             )
 
         async def _unpublished(
-            org: str, namespaces: Any, owed: int, *, marked: bool, scope: Any, parked: Any = None
+            org: str,
+            namespaces: Any,
+            owed: int,
+            *,
+            marked: bool,
+            scope: Any,
+            parked: Any = None,
+            read: Any = None,
         ) -> pg_memory.Pending | None:
             found = [
                 pg_memory.Unpublished(ns, s, 0)
