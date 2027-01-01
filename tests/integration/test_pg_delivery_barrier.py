@@ -1463,6 +1463,11 @@ async def test_a_redacted_revision_counts_while_its_delivery_can_still_send_its_
             await settle(8)
             assert await pg_memory.redacted_owed(half_hour) is None
 
+            # The row written now counts for an ask that reaches its version.
+            assert await pg_memory.redacted_owed(0.0) == (ORG, "a")
+            await settle(10)
+            assert await pg_memory.redacted_owed(0.0) is None
+
             # Stamped by a clock twenty seconds ahead of the database's: counted only by an
             # ask that reaches that far ahead.
             ahead = {"redacted_at": await text_at("now() + interval '20 seconds'")}
