@@ -132,7 +132,9 @@ _NO_MERGES = (
 # link before that; p3: the original wrote last; p4: the copy dropped its link last; p5:
 # the original alone; p6: the copy wrote last, below it the original's newest version
 # holds a tombstone and, inserted after it, a live row; p7: the copy wrote last, below it
-# the original's row stands twice. The other memory has one identity.
+# the original's row stands twice; p8: the copy wrote last, one version after the original;
+# p9: a second copy `c` wrote last, after the copy and the original. The other memory has
+# one identity.
 _PARTS = (
     (_MID, "p1", "a", 10, False),
     (_MID, "p1", "b", 20, False),
@@ -151,6 +153,11 @@ _PARTS = (
     (_MID, "p7", "a", 10, False),
     (_MID, "p7", "a", 10, False),
     (_MID, "p7", "b", 20, False),
+    (_MID, "p8", "a", 19, False),
+    (_MID, "p8", "b", 20, False),
+    (_MID, "p9", "a", 10, False),
+    (_MID, "p9", "b", 11, False),
+    (_MID, "p9", "c", 20, False),
     (_OTHER, "p1", "a", 7, False),
 )
 
@@ -183,14 +190,17 @@ def _live(table: str, place: str) -> str:
 
 def _layouts(table: str) -> tuple[str, str, str]:
     """`table`'s step, its target, and its old layout, whose parts each process that opens
-    the store leaves unmerged."""
+    the store leaves unmerged, and which stores an insert that repeats an earlier one (p7)."""
     file, target = tr.find_target(table)
     (step,) = tr.find_steps(table, file)
     new_key = tr.layout_of(target).sorting_key
-    old = target.replace(f"ORDER BY ({new_key})", f"ORDER BY {_OLD[table][0]}").replace(
-        "SETTINGS ", f"SETTINGS {_NO_MERGES}, "
+    window = "non_replicated_deduplication_window = "
+    old = (
+        target.replace(f"ORDER BY ({new_key})", f"ORDER BY {_OLD[table][0]}")
+        .replace("SETTINGS ", f"SETTINGS {_NO_MERGES}, ")
+        .replace(f"{window}1000", f"{window}0")
     )
-    assert old != target
+    assert f"{window}0" in old
     return step, target, old
 
 
@@ -198,6 +208,8 @@ def _layouts(table: str) -> tuple[str, str, str]:
 _OLD_READ = [("1", "p1", "b"), ("1", "p2", "b"), ("1", "p3", "a"), ("1", "p5", "a")] + [
     ("1", "p6", "b"),
     ("1", "p7", "b"),
+    ("1", "p8", "b"),
+    ("1", "p9", "c"),
     ("2", "p1", "a"),
 ]
 
@@ -209,8 +221,11 @@ def test_the_step_keeps_each_place_reading_as_the_old_key_read_it(
     """Rows of two identities at one place, in parts not merged, copied to the new key: with
     the step first, each place reads as the old key read it; without it, the older
     identity's row would read live again. At p6 the copy keeps either of the original's
-    two rows at its newest version, so the step tombstones the live one. The step changes
-    no read under the old key, and a rerun writes nothing."""
+    two rows at its newest version, so the step tombstones the live one. At p8 the step's
+    tombstone ties with the original's row, one version below the copy's, and ranks above
+    it on a rerun. At p9 the tombstones of `a` and `b` share the old key and a version, and
+    each is written. The step changes no read under the old key, and a rerun writes
+    nothing."""
     place = _OLD[table][1]
     step, target, old = _layouts(table)
     twin = tr.twin_statement(target, table, f"{table}{tr.TWIN_SUFFIX}")
@@ -226,11 +241,12 @@ def test_the_step_keeps_each_place_reading_as_the_old_key_read_it(
     assert run([step], count, path=tmp_path) == written
     stepped = run([copy], _live(f"{table}{tr.TWIN_SUFFIX}", place), path=tmp_path)
     assert [(r["mid"][-1], r["place"], r["agent"]) for r in before] == _OLD_READ
-    assert stepped == before
+    # at p8 the copy keeps either of the original's two rows at one version
+    assert [r for r in stepped if (r["place"], r["agent"]) != ("p8", "a")] == before
     # p6 reads live or not by the row the copy kept
     assert [
         (r["place"], r["agent"]) for r in unstepped if r not in before and r["place"] != "p6"
-    ] == [("p1", "a"), ("p3", "b"), ("p4", "a"), ("p7", "a")]
+    ] == [("p1", "a"), ("p3", "b"), ("p4", "a"), ("p7", "a"), ("p8", "a"), ("p9", "a"), ("p9", "b")]
 
 
 @pytest.mark.parametrize("table", list(_OLD))

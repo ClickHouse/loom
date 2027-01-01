@@ -453,13 +453,16 @@ async def path_hint_heads(
     scope of their targets serves on loom.memory (a shadow row the caller wrote included),
     no version an open publication request lets in among them, as the lesson read beside
     the code answer reads them, holding the request's store figures back by that scope
-    first (`_held_heads_condition`)."""
-    if not candidates or fitting(candidates) != candidates:
+    first (`_held_heads_condition`). The candidates are bound a slice at a time, each
+    under the field cap (`chunks`): a stored row of user and session ids renders in about
+    170 bytes, so the links a source response may serve can pass one field. No heads when
+    the time runs out before a slice or the heads pass the hint's row limit, as for one
+    read."""
+    if not candidates:
         return []
-    params: dict[str, Any] = {"org": org, "candidates": candidates}
+    params: dict[str, Any] = {"org": org}
     names = await _held_heads_condition(params, org, [c[0] for c in candidates])
-    return await _path_hint_rows(
-        f"""
+    sql = f"""
         SELECT namespace, agent, user_id, session_id, memory_key, toString(memory_id) AS mid,
                toString(content_sha256) AS sha, tags, files,
                confirmed_at, verified_by, verified_at, verified_sha256
@@ -469,10 +472,13 @@ async def path_hint_heads(
               IN {{candidates:Array(Tuple(String, String, String, String, String, UUID))}}
           AND ({FILE_LISTING_VISIBLE}) AND {served_status_sql()}
         LIMIT {{lim:UInt32}}
-        """,
-        params,
-        until,
-    )
+        """
+    heads: list[dict[str, Any]] = []
+    for part in chunks(candidates):
+        if until <= time.monotonic():
+            return []
+        heads += await _path_hint_rows(sql, params | {"candidates": part}, until)
+    return heads if len(heads) <= settings.code_result_path_hint_rows else []
 
 
 async def for_commits(

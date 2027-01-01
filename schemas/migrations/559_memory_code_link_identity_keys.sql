@@ -22,20 +22,25 @@
 -- wrote there: the newest. Parts not yet merged can still hold an older identity's row,
 -- which the new key would read as that identity's live link. This writes, for each
 -- identity whose newest row at a place is live and older than the place's newest row, a
--- tombstone of that row one version below the place's newest. Where a live row and a
+-- tombstone of that row one version below the place's newest. Under the old key the
+-- tombstone is never a place's newest row, so no read there changes; under the new key it
+-- replaces that identity's row, so each place reads as it did. Where a live row and a
 -- tombstone tie at an identity's newest version, a merge may keep either, so the live one
--- is ranked first and tombstoned. Under the old key the tombstone is never a place's
--- newest row, so no read there changes; under the new key it replaces that identity's
--- row, so each place reads as it did. A rerun finds each such row's newest a tombstone
--- and writes nothing. It ranks, by place, identity, version and tombstone alone, the rows
+-- ranks first and is tombstoned; the step's own tombstone, one version below the place's
+-- newest, ranks above the live row it ties with there, so a rerun writes nothing. A row
+-- exactly one version below its place's newest ties with its tombstone, and a copy may
+-- keep either: versions are nanosecond times, so that takes two identities writing one
+-- nanosecond apart. It ranks, by place, identity, version and tombstone alone, the rows
 -- of the memories that hold rows of more than one identity under one name, told apart by
 -- a hash of the identity, whose minimum and maximum hold half the memory a tuple of its
 -- strings holds for each memory of the table. It then reads every row of the table again,
 -- every column, and joins it to the rows ranked for a tombstone on place, identity and
 -- version. That second read adds a pass over the table; what it saves is memory, since
 -- the ranking holds only its own columns where ranking whole rows held every column of
--- every such memory. As a statement before the target it is a step on the old key, run
--- where the rows are copied (docs/development/migrations.md).
+-- every such memory. It inserts every row it writes: under the old key the tombstones of
+-- two identities at one place share a key and a version, and an insert that merged its
+-- block would keep one of them. As a statement before the target it is a step on the old
+-- key, run where the rows are copied (docs/development/migrations.md).
 INSERT INTO loom.memory_code_links
 SELECT l.* REPLACE (
     t.retracted AS version, now() AS tombstoned_at, now() AS checked_at, '' AS suggestion,
@@ -46,21 +51,25 @@ INNER JOIN (
            agent, user_id, session_id, memory_key, version, retracted
     FROM (
         SELECT org, code_namespace, path, qualified_name, namespace, memory_id,
-               agent, user_id, session_id, memory_key, version, tombstoned_at,
-               max(version) OVER (
-                   PARTITION BY org, code_namespace, path, qualified_name, namespace, memory_id
-               ) - 1 AS retracted,
+               agent, user_id, session_id, memory_key, version, tombstoned_at, retracted,
                row_number() OVER (
                    PARTITION BY org, code_namespace, path, qualified_name, namespace, memory_id,
                                 agent, user_id, session_id, memory_key
-                   ORDER BY version DESC, tombstoned_at IS NULL DESC
+                   ORDER BY version DESC, (tombstoned_at IS NULL) != (version = retracted) DESC
                ) AS nth
-        FROM loom.memory_code_links
-        WHERE (org, namespace, memory_id) IN (
-            SELECT org, namespace, memory_id FROM loom.memory_code_links
-            GROUP BY org, namespace, memory_id
-            HAVING min(sipHash128(agent, user_id, session_id, memory_key))
-                != max(sipHash128(agent, user_id, session_id, memory_key))
+        FROM (
+            SELECT org, code_namespace, path, qualified_name, namespace, memory_id,
+                   agent, user_id, session_id, memory_key, version, tombstoned_at,
+                   max(version) OVER (
+                       PARTITION BY org, code_namespace, path, qualified_name, namespace, memory_id
+                   ) - 1 AS retracted
+            FROM loom.memory_code_links
+            WHERE (org, namespace, memory_id) IN (
+                SELECT org, namespace, memory_id FROM loom.memory_code_links
+                GROUP BY org, namespace, memory_id
+                HAVING min(sipHash128(agent, user_id, session_id, memory_key))
+                    != max(sipHash128(agent, user_id, session_id, memory_key))
+            )
         )
     )
     WHERE nth = 1 AND tombstoned_at IS NULL AND version <= retracted
@@ -69,7 +78,8 @@ ON l.org = t.org AND l.code_namespace = t.code_namespace AND l.path = t.path
     AND l.qualified_name = t.qualified_name AND l.namespace = t.namespace
     AND l.memory_id = t.memory_id AND l.agent = t.agent AND l.user_id = t.user_id
     AND l.session_id = t.session_id AND l.memory_key = t.memory_key
-    AND l.version = t.version;
+    AND l.version = t.version
+SETTINGS optimize_on_insert = 0;
 
 CREATE TABLE loom.memory_code_links
 (
@@ -139,21 +149,25 @@ INNER JOIN (
            agent, user_id, session_id, memory_key, version, retracted
     FROM (
         SELECT org, namespace, memory_id, code_namespace, ref,
-               agent, user_id, session_id, memory_key, version, tombstoned_at,
-               max(version) OVER (
-                   PARTITION BY org, namespace, memory_id, code_namespace, ref
-               ) - 1 AS retracted,
+               agent, user_id, session_id, memory_key, version, tombstoned_at, retracted,
                row_number() OVER (
                    PARTITION BY org, namespace, memory_id, code_namespace, ref,
                                 agent, user_id, session_id, memory_key
-                   ORDER BY version DESC, tombstoned_at IS NULL DESC
+                   ORDER BY version DESC, (tombstoned_at IS NULL) != (version = retracted) DESC
                ) AS nth
-        FROM loom.memory_event_refs
-        WHERE (org, namespace, memory_id) IN (
-            SELECT org, namespace, memory_id FROM loom.memory_event_refs
-            GROUP BY org, namespace, memory_id
-            HAVING min(sipHash128(agent, user_id, session_id, memory_key))
-                != max(sipHash128(agent, user_id, session_id, memory_key))
+        FROM (
+            SELECT org, namespace, memory_id, code_namespace, ref,
+                   agent, user_id, session_id, memory_key, version, tombstoned_at,
+                   max(version) OVER (
+                       PARTITION BY org, namespace, memory_id, code_namespace, ref
+                   ) - 1 AS retracted
+            FROM loom.memory_event_refs
+            WHERE (org, namespace, memory_id) IN (
+                SELECT org, namespace, memory_id FROM loom.memory_event_refs
+                GROUP BY org, namespace, memory_id
+                HAVING min(sipHash128(agent, user_id, session_id, memory_key))
+                    != max(sipHash128(agent, user_id, session_id, memory_key))
+            )
         )
     )
     WHERE nth = 1 AND tombstoned_at IS NULL AND version <= retracted
@@ -161,7 +175,8 @@ INNER JOIN (
 ON r.org = t.org AND r.namespace = t.namespace AND r.memory_id = t.memory_id
     AND r.code_namespace = t.code_namespace AND r.ref = t.ref AND r.agent = t.agent
     AND r.user_id = t.user_id AND r.session_id = t.session_id
-    AND r.memory_key = t.memory_key AND r.version = t.version;
+    AND r.memory_key = t.memory_key AND r.version = t.version
+SETTINGS optimize_on_insert = 0;
 
 CREATE TABLE loom.memory_event_refs
 (
