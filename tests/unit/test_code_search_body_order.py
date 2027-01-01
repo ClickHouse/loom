@@ -1,0 +1,164 @@
+"""A source budget can fit a later named function without moving its result."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+
+import pytest
+
+from server.code.app.search import search
+from server.code.app.search.function_question import called_body
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
+from server.settings import settings
+from tests.unit.code_search_world import ChunkRepo, Embedder, chunk_row
+
+
+class _Steps(ChunkRepo):
+    rows = (
+        {
+            **chunk_row("first", "src/flow.py", "src.flow::build", 1, lex_score=9, distance=0.1),
+            "content": "def build(value):\n"
+            + "    value = transform(value)\n" * 24
+            + "    return value\n",
+            "end_line": 27,
+        },
+        {
+            **chunk_row("call", "src/ops.py", "src.ops::compose", 3, lex_score=7, distance=0.3),
+            "content": "def compose(first, last):\n    def together(value):\n        return last(first(value))\n    return together\n",
+            "end_line": 6,
+        },
+    )
+
+    async def pr_corpus_stats(
+        self, org: str, ns: str, tokens: list[str], **kw: Any
+    ) -> tuple[list[int], int]:
+        return [0] * len(tokens), 0
+
+    async def symbols_named(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def definition_chunks(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return []
+
+
+async def _find(query: str, **options: Any) -> tuple[list[CodeUnit], list[CodeUnit], int]:
+    result = await search(
+        cast(Any, _Steps()),
+        "acme",
+        "code-flow",
+        query=query,
+        top_k=2,
+        embedding_model="steps",
+        embedder=Embedder(),
+        rerank_endpoint="none",
+        **options,
+    )
+    return result.units, result.pool, result.tokens_returned
+
+
+@pytest.mark.parametrize("call", ["ops.compose", "library.ops.compose"])
+async def test_the_named_call_keeps_its_body_without_spending_another_place(
+    monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    # Hold the two legs' order fixed while measuring what fits on that page.
+    monkeypatch.setattr(settings, "code_fusion_signals", False)
+    query = f"What does {call}(clean, save) pass to the last function in the pipeline?"
+    page, pool, _ = await _find(query, token_budget=0)
+    assert [u.unit_id for u in page] == ["first", "call"]
+    cards, _ = budget_units(page, 0, bodies="none")
+    budget = estimate_unit_tokens(page[0]) + estimate_unit_tokens(cards[1])
+    before, _ = budget_units(page, budget)
+    assert before == [page[0], cards[1]]
+    after, continuation, cost = await _find(query, token_budget=budget)
+    assert after == [cards[0], page[1]]
+    assert [u.unit_id for u in continuation] == [u.unit_id for u in pool]
+    assert cost == sum(map(estimate_unit_tokens, after)) <= budget
+
+
+def _body(symbol: str, *, kind: str = "function", path: str = "src/flow.ts") -> CodeUnit:
+    return CodeUnit(
+        symbol=symbol,
+        kind=kind,
+        body="  work(value);\n" * 18,
+        path=path,
+        start_line=1,
+        end_line=18,
+    )
+
+
+def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> None:
+    rows = [
+        _body("flow::Runner", kind="class_skeleton"),
+        _body("flow::Runner::compile"),
+        _body("spec::compile", kind="class_skeleton", path="test/runner.ts"),
+        _body("options::options", path="src/options.ts"),
+    ]
+    rows[1].body = "compile(value) {\n    return this.options.compile(value);\n}\n"
+    rows[1].end_line = 3
+    query = "I run Runner.compile(x). In my test a value is missing. What will the code return?"
+    chosen = called_body(query, rows)
+    assert chosen == 1
+    cards, _ = budget_units(rows, 0, bodies="none")
+    budget = sum(map(estimate_unit_tokens, [cards[0], rows[1], cards[2], rows[3]]))
+    out, cost = budget_units(rows, budget, preferred_body=chosen)
+    assert out == [cards[0], rows[1], cards[2], rows[3]]
+    assert cost == budget
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Find the definition of ops.compose(x) and explain how it works.",
+        "Which files call ops.compose(x)?",
+        "How does ops.compose(x) interact with ops.build(x)?",
+        "What does ops.compose(x) do? Show me its tests.",
+        "How does this work in src/flow.ts with ops.compose(x)?",
+        "How does the Runner constructor use ops.compose(x)?",
+        "What happens when I call ops.compose(x) from the build() method?",
+        "Where does ops.compose(x) run?",
+    ],
+)
+def test_another_target_keeps_ordinary_body_order(query: str) -> None:
+    assert called_body(query, [_body("ops::build"), _body("ops::compose")]) is None
+
+
+@pytest.mark.parametrize("case", ["overload", "test", "skeleton", "elided", "namespace", "method"])
+def test_an_uncertain_target_cannot_displace_another_body(case: str) -> None:
+    rows = [_body("ops::build"), _body("ops::compose")]
+    if case == "overload":
+        rows.append(_body("ops::compose#2"))
+    if case == "test":
+        rows[1].path = "tests/flow.test.ts"
+    if case == "skeleton":
+        rows[1].kind = "class_skeleton"
+    if case == "elided":
+        rows[1].elided = True
+    if case == "namespace":
+        rows[0].namespace = "elsewhere"
+    if case == "method":
+        rows[1].symbol = "more::Other::compose"
+    assert called_body("What does ops.compose(x) do?", rows) is None
+
+
+def test_a_preferred_body_that_cannot_fit_keeps_the_original_page() -> None:
+    rows = [_body("Task", kind="class_skeleton"), _body("task::check"), _body("task::run")]
+    rows[1].body *= 100
+    cards, _ = budget_units(rows, 0, bodies="none")
+    for budget in (0, estimate_unit_tokens(cards[0]), 1_000):
+        for mode in ("auto", "none"):
+            assert budget_units(rows, budget, bodies=mode, preferred_body=1) == budget_units(
+                rows, budget, bodies=mode
+            )
+
+
+@pytest.mark.parametrize("overrides", [{"sort_by": "fan_in"}, {"path_prefix": "src/"}])
+async def test_an_explicit_order_or_scope_keeps_body_order(
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, str]
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", False)
+    query = "What does ops.compose(clean, save) pass to the last function?"
+    page, _, _ = await _find(query, token_budget=0, **overrides)
+    cards, _ = budget_units(page, 0, bodies="none")
+    budget = estimate_unit_tokens(page[0]) + estimate_unit_tokens(cards[1])
+    after, _, _ = await _find(query, token_budget=budget, **overrides)
+    assert after == budget_units(page, budget)[0]

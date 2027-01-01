@@ -504,13 +504,18 @@ def remaining_token_budget(token_budget: int, spent: int) -> int:
 
 
 def budget_units(
-    units: list[CodeUnit], token_budget: int, *, bodies: str = "auto"
+    units: list[CodeUnit],
+    token_budget: int,
+    *,
+    bodies: str = "auto",
+    preferred_body: int | None = None,
 ) -> tuple[list[CodeUnit], int]:
     """Two-pass budget fill; zero means unlimited. Returns (units, tokens_used).
 
     Pass 1 reserves HEAD room (signature + doc + pointer) for as many ranked units as
     fit, so every requested slot is represented at least elided. Pass 2 spends the
-    remainder on whole bodies by rank. A single pass would break off entirely once fat
+    remainder on whole bodies by rank, with a named call and its supporting
+    code ahead of outlines when requested. A single pass would break off entirely once fat
     top bodies exhausted the budget — an agent asking for 10 results would silently get
     6, losing the tail pointers (a rank-7 correct answer dropped for want of its
     ~40-token head while rank-3's 1.5K-token body was kept).
@@ -539,17 +544,28 @@ def budget_units(
         out.append(card)
         used += cost
 
-    for index, unit, reserved in candidates:
+    def fits(unit: CodeUnit, reserved: int) -> tuple[CodeUnit, int] | None:
         whole = _without_repeated_context(unit)
         # Even before JSON escaping and metadata, this body cannot fit at any rate.
         room = token_budget - used + reserved
         if len(whole.body) >= (room + 1) * _MAX_CHARS_PER_TOKEN:
-            continue
+            return None
         # A short body can cost less than its pointer and free room for a later body.
         total = used - reserved + estimate_unit_tokens(whole)
-        if total <= token_budget:
-            out[index] = whole
-            used = total
+        return (whole, total) if total <= token_budget else None
+
+    # A named call gets first use of the remaining space. Defer outlines
+    # only if it fits, retaining the usual order otherwise.
+    if preferred_body is not None:
+        for index, unit, reserved in candidates:
+            if index == preferred_body and (choice := fits(unit, reserved)):
+                out[index], used = choice
+                candidates = [c for c in candidates if c[0] != index]
+                candidates.sort(key=lambda c: c[1].kind == "class_skeleton")
+                break
+    for index, unit, reserved in candidates:
+        if choice := fits(unit, reserved):
+            out[index], used = choice
     return out, used
 
 

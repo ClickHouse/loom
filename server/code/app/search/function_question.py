@@ -5,10 +5,11 @@ from __future__ import annotations
 import re
 
 from server.code.app.answer_excerpts import asks_for_named_callers, called_names, named_targets
-from server.code.app.search.priors import asks_for_implementation, query_names_file
-from server.code.domain.anchor import bare_name
+from server.code.app.search.priors import _noise_path, asks_for_implementation, query_names_file
+from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import asks_about_behavior
+from server.code.domain.units import CodeUnit
 from server.settings import settings
 
 _RESULT_QUESTION = re.compile(r"(?:^|[.?!]\s+)(?:what|which|does|do|will|would|can)\b", re.I)
@@ -190,6 +191,59 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
     if _asks_for_its_callers(f"{rest} {request}"):
         return None
     return request, call[1]
+
+
+def called_body(query: str, units: list[CodeUnit]) -> int | None:
+    """Keep the one called function on a tight page, with its actual owner visible."""
+    if (
+        len(units) < 2
+        or "(" not in query
+        or not (asks_about_behavior(query) or _RESULT_QUESTION.search(query.rpartition("?")[0]))
+        or _LOOKUP.search(query)
+        or _TEST_REQUEST.search(query)
+        or re.search(r"\bconstructor\b", query, re.I)
+        or query_names_file(query)
+        or any(u.namespace for u in units)
+    ):
+        return None
+    symbols = [unnumbered(u.symbol) for u in units]
+    targets = named_targets(query, symbols)
+    calls = called_names(query) & targets.keys()
+    matches = [
+        i
+        for i, symbol in enumerate(symbols)
+        if (name := bare_name(symbol)) in calls and (not targets[name] or symbol in targets[name])
+    ]
+    if len(matches) != 1 or not (index := matches[0]):
+        return None
+    unit = units[index]
+    name = bare_name(symbols[index])
+    # A public function can be re-exported. A method with a different
+    # receiver cannot stand in for a member of the requested class.
+    if (
+        unit.kind != "function"
+        or not unit.body
+        or unit.elided
+        or unit.granularity != "unit"
+        or (not targets[name] and unit.symbol.count("::") > 1)
+        or _noise_path(unit.path, prose=True)
+        or _asks_for_its_callers(query)
+        or asks_for_named_callers(query, name)
+    ):
+        return None
+    # A word like "pipeline" can name either a program or its tests. Keep
+    # test code unless only outlines compete with a call to an explicit owner.
+    if not asks_for_implementation(query):
+        extra = [u for u in units if _noise_path(u.path, prose=True)]
+        if extra and not (
+            targets[name]
+            and all(u.kind == "class_skeleton" for u in extra)
+            and _TEST_CONTEXT.search(query)
+            and re.search(r"\b(?:my|our|I|we)\b", query, re.I)
+            and asks_for_implementation(_TEST_CONTEXT.sub(" ", _QUALIFIED_CALL.sub("(", query, 1)))
+        ):
+            return None
+    return index
 
 
 def named_function(symbols: list[str], query: str) -> int | None:
