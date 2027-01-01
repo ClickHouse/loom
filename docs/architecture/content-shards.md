@@ -627,10 +627,11 @@ one with the most counted chunks, each all the query's pairs before the next tak
 a namespace whose terms are all read whole reads none. A shard's statement holds at most
 `knowledge_content_lexical_pair_reads` such scans, so a namespace takes as many pairs as the
 fullest of its shards has room for, those whose rarer term is rarest first, then those whose
-commoner term is; at 0 the plan reads none. A statement of both legs and five query terms
-over 240 namespaces at 128 cut ranges, each pair read bounded to the keys its shard owns of
-a namespace spread over shards, holds the server's default parse limits with 21 pair reads,
-where the setting allows 16 and reads 10 by default.
+commoner term is; at 0 the plan reads none. A statement of both legs, five query terms and a
+glossary definition's four other names, eight words read whole, over 240 namespaces at 128
+cut ranges, each pair read bounded to the keys its shard owns of a namespace spread over
+shards, holds the server's default parse limits with 14 pair reads, and with ten more words
+read whole at 12; the setting allows 12 and reads 6 by default.
 
 The pairs read within the words' budget. With u terms under the cap and p pairs read in a
 namespace, every target there, a term's or a pair's, is u / (u + p) of the words' target,

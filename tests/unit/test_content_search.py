@@ -23,7 +23,8 @@ statement a shard, a moved namespace's retry, a follow-up's moved or restoring n
 left out, a restricted reader at the planner's widening, and each namespace widened by the
 caller's share of it in a plan made off the event loop.
 A query's pair reads are one branch of `pair_postings`, each row weighed by what the shard
-read of its pair, and completion scores with the words' IDFs alone.
+read of its pair, and completion scores with the words' IDFs alone. The widest statement
+holds a definition's names and the setting's cap of pair reads too.
 tests/integration/test_content_search_pg.py runs a search on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ from server.insights.domain.analysis import LOG_TEXT_CUT
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import access_scope, content_bm25, recall_check, vector_leg
 from server.knowledge.app import content_search as app
+from server.knowledge.domain import content_glossary
 from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain import content_search as domain
 from server.knowledge.domain.access_groups import (
@@ -686,11 +688,14 @@ def pair_reads_cap() -> int:
     return _bounds("knowledge_content_lexical_pair_reads")[1]
 
 
-# The namespaces a statement of `widest_scope`, `widest_reads` and `widest_pairs` holds
-# under the server's default parse limits at any value of the cut-ranges setting.
+# The namespaces a statement of `widest_scope`, `widest_reads`, `widest_glossary` and
+# `widest_pairs` holds under the server's default parse limits at any value of the
+# cut-ranges setting.
 WIDEST = 240
 # The words of the widest query.
 WIDEST_WORDS = ("alpha", "beta", "gamma", "delta", "epsilon")
+# The other names of the definition the widest query names: four, of eight words.
+WIDEST_NAMES = ("Quillfeather", "inkwell archive", "ledger vault keeper", "scribe hall")
 
 
 def widest_scope(caller: frozenset[bytes], ns_ids: Sequence[int]) -> AccessScope:
@@ -740,6 +745,19 @@ def widest_pairs(ns_ids: Sequence[int]) -> dict[str, Any]:
     }
 
 
+def widest_glossary(ns_ids: Sequence[int]) -> tuple[content_glossary.Synonyms, list[TermRead]]:
+    """The glossary leg of a definition the widest query names as "alpha beta", which looks
+    for `WIDEST_NAMES`, and the reads of the names' words: each read whole in every
+    namespace of `ns_ids`, a range each, as a rare name's words are."""
+    query = " ".join(WIDEST_WORDS)
+    leg = content_glossary.synonyms(
+        query, ["alpha beta", *WIDEST_NAMES], ["alpha beta"], list(WIDEST_NAMES)
+    )
+    assert leg is not None
+    words = set(content_bm25.query_terms(query))
+    return leg, [TermRead(ns, t) for ns in ns_ids for t in leg.terms() if t not in words]
+
+
 @needs_ch
 @pytest.mark.parametrize("ranges", cut_ranges_bounds())
 async def test_a_statement_of_both_legs_over_hundreds_of_namespaces_runs_under_the_defaults(
@@ -750,16 +768,19 @@ async def test_a_statement_of_both_legs_over_hundreds_of_namespaces_runs_under_t
     scope = widest_scope(frozenset({ANA}), ns_ids)
     slices, queries, reads, idfs = widest_reads(ns_ids, np.ones(DIM, dtype=np.float32))
     pairs = widest_pairs(ns_ids)
+    leg, named = widest_glossary(ns_ids)
     sql, params, run_with = store.candidate_sql(
-        ORG, ns_ids, slices, queries, scope, reads, idfs, 10.0,
-        keep=10, lexical=1600, coarse=8, **pairs,
+        ORG, ns_ids, slices, queries, scope, [*reads, *named], idfs, 10.0,
+        keep=10, lexical=1600, coarse=8, synonyms=leg, room=5, **pairs,
     )  # fmt: skip
     # Five cut reads a namespace in the setting's ranges, at the default and at its cap, a
-    # limited one in a branch, the vector leg, a withheld source in every bitmap, and the
-    # most pair reads the plan sends the statement, the setting's cap, each bounded to the
-    # keys the shard owns. The server's default parse limits: 256 KiB of text and 50,000
-    # elements of syntax tree.
+    # limited one in a branch, the vector leg, a withheld source in every bitmap, the
+    # glossary leg's four names, their eight words read whole, and the most pair reads the
+    # plan sends the statement, the setting's cap, each bounded to the keys the shard owns.
+    # The server's default parse limits: 256 KiB of text and 50,000 elements of syntax tree.
     assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST
+    whole = [k for k in params if k.startswith("xt")]
+    assert len(params["x_sought"]) == len(WIDEST_NAMES) and len(whole) == 8
     assert len(pairs["pair_reads"]) == pair_reads_cap()
     assert all(f"x_own_lo{r.ns_id - NS}" in params for r in pairs["pair_reads"])
     assert all(f"rw{i}" in params for i in range(WIDEST))

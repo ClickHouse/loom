@@ -358,7 +358,7 @@ def _pair_rows(
     tallied = (
         "SELECT *, countIf(counted) OVER (PARTITION BY term) AS found, "
         "max(reached) OVER (PARTITION BY term) AS cut, "
-        f"_pc[indexOf(_pt, term)] AS shard_chunks FROM ({marked})"
+        f"_pc[indexOf(_pt, term)] AS pair_chunks FROM ({marked})"
     )
     # Read whole, the count against the shard's chunks of the namespaces that read the pair;
     # cut, or counting no fewer rows than the statistics count those chunks, the rarer
@@ -368,9 +368,9 @@ def _pair_rows(
         "toFloat64(0))"
     )
     idf = (
-        "if(cut OR found >= shard_chunks, "
+        "if(cut OR found >= pair_chunks, "
         f"least({bound}, {bm25.idf_sql('found', '{x_n:UInt64}')}), "
-        f"{bm25.idf_sql('found', 'shard_chunks')})"
+        f"{bm25.idf_sql('found', 'pair_chunks')})"
     )
     return (
         "WITH {x_pair_terms:Array(UInt64)} AS _pt, {x_pair_limits:Array(UInt32)} AS _pl, "

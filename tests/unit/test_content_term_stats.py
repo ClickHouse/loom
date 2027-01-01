@@ -746,7 +746,7 @@ def test_the_pair_reads_setting_at_0_plans_the_words_alone(
     shares = {1: 1.0, 2: 1.0}
     s = content_bm25.settings
     monkeypatch.setattr(s, "knowledge_content_lexical_postings_per_term", 1000)
-    monkeypatch.setattr(s, "knowledge_content_lexical_pair_reads", 16)
+    monkeypatch.setattr(s, "knowledge_content_lexical_pair_reads", 12)
     on = content_bm25.lexical_plan(scope, terms, shares, pairs)
     assert on.pair_reads == (PairRead(1, pairs[0].term, 667),)
     monkeypatch.setattr(s, "knowledge_content_lexical_pair_reads", 0)

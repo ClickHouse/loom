@@ -5184,11 +5184,13 @@ settings:
   # words. They go to the namespaces where the lexical leg over content shards cuts a
   # word's read, the most cut first, each all its pairs, the rarest first when they do
   # not all fit; 0 reads none, and the words their whole budget. A statement of both
-  # legs and five query terms over 240 namespaces at 128 cut ranges, each pair read
-  # bounded to the keys its shard owns of a namespace spread over shards, holds the
-  # server's default parse limits with 21 of them: at most 16 keeps a margin, and the
-  # default about half (docs/architecture/content-shards.md#the-lexical-leg). [live]
-  # knowledge_content_lexical_pair_reads: 10
+  # legs, five query terms and a glossary definition's four other names, eight words
+  # read whole, over 240 namespaces at 128 cut ranges, each pair read bounded to the
+  # keys its shard owns of a namespace spread over shards, holds the server's default
+  # parse limits with 14 of them, and with ten more words read whole at 12: at most 12
+  # keeps that margin, and the default about half
+  # (docs/architecture/content-shards.md#the-lexical-leg). [live]
+  # knowledge_content_lexical_pair_reads: 6
 
   # Key ranges of reads cut at a level one shard's candidate statement holds, whose
   # planning time grows with them: past them, cut reads of one term on the shard share a
