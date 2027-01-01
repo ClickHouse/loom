@@ -2509,7 +2509,7 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     --section embedder=embedder-cost.json --model model.json
 ```
 
-- The corpus is real text (`--texts`, a JSONL file of `{"text": ..., "path": ...}`
+- The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the
   settings name. For the slope and bytes checks it is the generator the rig calibrated
   instead, as load whether its check passed or not:
@@ -2561,9 +2561,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   draw's readable share as the server counts it, and the rows its records scan for recall
   0.95. A share that no grant of whole groups reaches is recorded as such and the leg goes
   on; each share's draws are saved as they are measured. Beside them it records how far
-  the directory deal follows topic, over the first 4,096 groups to take a document:
-  documents a directory, directories a group, and the share of a group's documents its
-  largest directory holds, which the judge shows beside the cells. The judge holds every
+  the directory deal follows topic, over the 4,096 lowest-numbered groups to take a
+  document, a uniform sample of them in any file order: documents a directory,
+  directories a group, and the share of a group's documents its largest directory holds,
+  which the judge shows beside the cells. The judge holds every
   cell of each deal to the same lines: a grant that reaches f, enough draws, each draw's
   share within 5% of f, and the mean rows at most 25% over the model's. The rows feed upper
   limits, the price, latency and the narrow reader's budget, so a mean more than 25% under

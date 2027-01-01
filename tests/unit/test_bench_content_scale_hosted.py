@@ -17,8 +17,8 @@ neighbour orgs' copies, the whole-org searches at each checkpoint, the searches 
 peak's rate and the victim beside its neighbours, each query drawn from every held-out one
 and each neighbour's from a share of its own, each giving the section its gate line reads.
 The directory namespace's documents dealt by directory, a generated one's topic and a real
-one's path's parent, the documents of the first groups to take one counted by directory for
-the deal's figures, whatever the groups' numbers, and a real corpus refused, after every
+one's path's parent, the documents of the lowest-numbered groups to take one counted by
+directory for the deal's figures in any file order, and a real corpus refused, after every
 other refusal, at a line that is not a JSON object or a document that names no path, its
 blank lines skipped. A filtered share that no grant reaches is recorded while the leg goes
 on, and each share is saved as it is measured. Fakes stand in for the services: no server
@@ -174,6 +174,10 @@ def test_a_run_is_refused_until_its_drop_its_price_its_corpus_and_its_model_are_
     late = _texts(tmp_path, *named, {"text": "a b"}, name="late.jsonl")
     found = hosted.refusal(_args(*READY, "--texts", late, "--model", model))
     assert found == f"{late}, line 4: a document names its path"
+    undecodable = tmp_path / "undecodable.jsonl"
+    undecodable.write_bytes(b'{"text": "a", "path": "a.md"}\n{"text": "caf\xe9"}\n')
+    found = hosted.refusal(_args(*READY, "--texts", str(undecodable), "--model", model))
+    assert found == f"{undecodable}, line 2: not a JSON object"
     missing = str(tmp_path / "missing.jsonl")
     assert missing in hosted.refusal(_args(*READY, "--texts", missing, "--model", model))
     assert "--cloud-org and --service" in hosted.refusal(_args("--hourly-usd", "9"))
@@ -189,8 +193,13 @@ def test_a_corpus_skips_blank_lines_and_names_the_line_it_cannot_read(tmp_path) 
     path.write_text(f"{named}\n\n{named}\n  \n")
     # Each document keeps its line's index, the blank lines between them counted.
     assert list(hosted.texts(path)) == [(0, "a b", "repo"), (2, "a b", "repo")]
-    for bad in ('{"text": "a b" "path": "a.md"}', '["a b"]'):
-        path.write_text(f"{named}\n\n{bad}\n")
+    # The file is read as UTF-8 whatever the locale's encoding.
+    path.write_bytes('{"text": "caf\u00e9", "path": "d\u00e9j\u00e0/a.md"}\n'.encode())
+    assert list(hosted.texts(path)) == [(0, "caf\u00e9", "d\u00e9j\u00e0")]
+    # Bad JSON and bytes that do not decode are both named by file and line.
+    undecodable = b'{"text": "caf\xe9", "path": "a.md"}'
+    for bad in (b'{"text": "a b" "path": "a.md"}', b'["a b"]', undecodable):
+        path.write_bytes(named.encode() + b"\n\n" + bad + b"\n")
         with pytest.raises(ValueError, match=r"^.*c\.jsonl, line 3: not a JSON object$"):
             list(hosted.texts(path))
 
@@ -446,58 +455,67 @@ async def test_the_directory_namespace_deals_a_generated_document_by_its_topic(
     assert docs and all(d.directory == str(d.topic) for d in docs)
     by_topic: dict[int, set[int | None]] = {}
     rows: Counter[int] = Counter()
-    sampled: dict[int, Counter[str | None]] = {}
+    counted: dict[int, Counter[str | None]] = {}
     for d in docs:
         g = layout.group_of(d.index, d.directory)
         by_topic.setdefault(d.topic, set()).add(g)
         if g is not None:
             rows[g] += len(d.texts)
-        if g is not None and (g in sampled or len(sampled) < 2):
-            sampled.setdefault(g, Counter())[d.directory] += 1
+            counted.setdefault(g, Counter())[d.directory] += 1
     assert len(by_topic) > 1 and all(len(found - {None}) == 1 for found in by_topic.values())
     # The filtered leg's draws grant the groups the rows were counted in.
     assert run.group_rows[hosted.DIRECTORY] == rows
-    # The first groups to take a document have their documents counted by directory, for
-    # the deal's figures.
-    assert len(sampled) == 2 and run.directories == sampled
+    # The two lowest-numbered groups to take a document have all their documents counted
+    # by directory, for the deal's figures.
+    assert len(counted) > 2
+    assert run.directories == {g: counted[g] for g in sorted(counted)[:2]}
 
 
-async def test_the_deal_counts_the_first_group_to_take_a_document_whatever_its_number(
+async def test_the_deal_counts_the_lowest_numbered_groups_in_any_file_order(
     monkeypatch,
 ) -> None:
-    # Files at a real corpus's root share the directory "", whose group is past the first
-    # 4,096. It is the first group to take a document, so it is counted whole, its later
-    # documents too, and the next group, past a sample of one, is not.
+    # Three directories' files and a sample of two. In path order the highest group's files
+    # come first and the lowest group, coming last, takes its place; shuffled, the highest
+    # is dropped after its first file and turned away at its second. Both orders count the
+    # same two groups, each whole.
     async def write_batch(entry, docs, layout):
         return load.Loaded(documents=len(docs), chunks=len(docs))
 
     async def at_mark(n: int) -> None:
         raise AssertionError(n)
 
-    def batch(*dealt: tuple[int, str]) -> hosted.Batch:
+    layout = hosted.layouts(10**6)[hosted.DIRECTORY]
+    grouped = [
+        d
+        for d in range(1000)
+        if load.namespace_of(d) == hosted.DIRECTORY and layout.group_of(d, "") is not None
+    ]
+    groups = {path: layout.group_of(grouped[0], path) for path in ("a", "b", "c")}
+    low, mid, high = sorted(groups, key=groups.__getitem__)
+    assert len(set(groups.values())) == 3
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    monkeypatch.setattr(hosted, "DEAL_SAMPLE", 2)
+
+    async def sampled(*paths: str) -> dict[int, Counter[str | None]]:
         vectors = np.zeros((1, 2), dtype=np.float32)
-        docs = [corpus.Document(d, -1, vectors, ("t",), directory=path) for d, path in dealt]
+        docs = [
+            corpus.Document(d, -1, vectors, ("t",), directory=path)
+            for d, path in zip(grouped, paths, strict=False)
+        ]
 
         async def documents() -> list[corpus.Document]:
             return docs
 
-        return hosted.Batch([(d.index, list(d.texts)) for d in docs], documents)
+        batch = hosted.Batch([(d.index, list(d.texts)) for d in docs], documents)
+        run = _run()
+        run.layouts = hosted.layouts(10**6)
+        run.source = hosted.Source(fits.GENERATOR, [], lambda wanted: iter([batch]))
+        await hosted.load_corpus(run, (), at_mark)
+        return run.directories
 
-    # Documents 8, 18, 28 and 38 go to the directory namespace (`load.DEAL`).
-    loaded = [batch((8, ""), (18, "")), batch((28, "b")), batch((38, ""))]
-    monkeypatch.setattr(load, "write_batch", write_batch)
-    monkeypatch.setattr(hosted, "DEAL_SAMPLE", 1)
-    run = _run()
-    run.layouts = hosted.layouts(10**6)
-    run.source = hosted.Source(fits.GENERATOR, [], lambda wanted: iter(loaded))
-    layout = run.layouts[hosted.DIRECTORY]
-    root = layout.group_of(8, "")
-    assert root is not None and root >= 4096 and root != layout.group_of(28, "b")
-
-    await hosted.load_corpus(run, (), at_mark)
-
-    assert run.directories == {root: Counter({"": 3})}
-    assert hosted.directory_deal(run)["documents_a_directory"] == 3
+    both = {groups[low]: Counter({low: 2}), groups[mid]: Counter({mid: 2})}
+    assert await sampled(high, high, mid, mid, low, low) == both
+    assert await sampled(low, high, mid, high, low, mid) == both
 
 
 def test_the_directory_deal_says_how_far_its_groups_follow_directories() -> None:

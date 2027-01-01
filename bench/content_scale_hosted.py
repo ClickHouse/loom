@@ -98,6 +98,7 @@ import asyncio
 import contextlib
 import ctypes
 import functools
+import heapq
 import json
 import math
 import multiprocessing
@@ -149,8 +150,9 @@ REPLICAS_POLL_S = 5.0
 GRANTED = (DIRECTORY, PROPORTIONAL)
 WHOLE_READ = tuple(ns for ns in load.NAMESPACES if ns not in GRANTED)
 # How many of the directory namespace's groups have their documents counted by directory:
-# the first to take a document, so a namespace of a few large directories is recorded too
-# (`directory_deal`).
+# the lowest-numbered to take a document. A group's number is a digest of its directory, so
+# they are a uniform sample of the groups that hold documents in any file order, and a
+# namespace of a few large directories is recorded too (`directory_deal`).
 DEAL_SAMPLE = 4096
 FAILED_PAUSE_S = 1.0  # a neighbour's wait after a failed search
 NEIGHBOUR_POLL_S = 0.5  # how often the victim checks its neighbours have started
@@ -313,13 +315,13 @@ def texts(path: Path) -> Iterator[tuple[int, str, str]]:
     blank lines and documents with no text left out. ValueError at a line that is not a
     JSON object, or a document that names no path: the directory layout deals it by that
     directory."""
-    with path.open() as f:
+    with path.open("rb") as f:
         for i, line in enumerate(f):
             if not line.strip():
                 continue
             try:
                 row = json.loads(line)
-            except json.JSONDecodeError as e:
+            except ValueError as e:  # bad JSON, or bytes that do not decode
                 raise ValueError(f"{path}, line {i + 1}: not a JSON object") from e
             if not isinstance(row, dict):
                 raise ValueError(f"{path}, line {i + 1}: not a JSON object")
@@ -423,17 +425,33 @@ class Run:
     # as loaded; and its rows that landed.
     group_rows: dict[str, Counter[int]] = field(default_factory=lambda: defaultdict(Counter))
     wide_rows: Counter[str] = field(default_factory=Counter)
-    # The directory namespace's documents by directory, in each of the first `DEAL_SAMPLE`
-    # of its groups to take a document.
+    # The directory namespace's documents by directory, in each of the `DEAL_SAMPLE`
+    # lowest-numbered of its groups to take a document, and those groups' numbers negated:
+    # a heap whose first entry is the largest.
     directories: dict[int, Counter[str | None]] = field(
         default_factory=lambda: defaultdict(Counter)
     )
+    sampled: list[int] = field(default_factory=list)
     rows: Counter[str] = field(default_factory=Counter)
     points: Points = field(default_factory=list)
     io_pool: int = 0  # the search service's `max_io_thread_pool_size`, for the latency leg
     chunks: int = 0  # the ladder's own org's chunk rows loaded so far
     mirrored: Counter[str] = field(default_factory=Counter)  # each neighbour's documents
     org_points: list[dict[str, Any]] = field(default_factory=list)
+
+    def count_directory(self, g: int, directory: str | None) -> None:
+        """Count a document of the directory namespace's group `g` by its directory, if `g`
+        is among the `DEAL_SAMPLE` lowest-numbered groups to take one so far. A group turned
+        away is above the sample's largest, which only falls, so it never comes in later and
+        each group kept is counted from its first document."""
+        if g not in self.directories:
+            if len(self.sampled) < DEAL_SAMPLE:
+                heapq.heappush(self.sampled, -g)
+            elif g < -self.sampled[0]:
+                del self.directories[-heapq.heappushpop(self.sampled, -g)]
+            else:
+                return
+        self.directories[g][directory] += 1
 
     @functools.cached_property
     def caller(self) -> frozenset[bytes]:
@@ -695,10 +713,8 @@ async def load_corpus(
                     run.wide_rows[ns] += len(d.texts)
                 else:
                     run.group_rows[ns][g] += len(d.texts)
-                    if ns == DIRECTORY and (
-                        g in run.directories or len(run.directories) < DEAL_SAMPLE
-                    ):
-                        run.directories[g][d.directory] += 1
+                    if ns == DIRECTORY:
+                        run.count_directory(g, d.directory)
         run.chunks = done.chunks
         await mirror(run, docs[:copies])
         done.seconds = time.monotonic() - started
@@ -837,11 +853,11 @@ def reader_scope(entry: content_directory.Entry, groups: Sequence[int]) -> Acces
 
 
 def directory_deal(run: Run) -> dict[str, float]:
-    """How far the directory namespace's groups follow topic, over the first `DEAL_SAMPLE`
-    of them to take a document: its documents a directory, its directories a group, and the
-    share of a group's documents its largest directory holds. A group of one directory
-    follows topic as far as the directory does; one of many single-document directories is
-    near the index deal's."""
+    """How far the directory namespace's groups follow topic, over the `DEAL_SAMPLE`
+    lowest-numbered of them to take a document: its documents a directory, its directories a
+    group, and the share of a group's documents its largest directory holds. A group of one
+    directory follows topic as far as the directory does; one of many single-document
+    directories is near the index deal's."""
     groups = [found for found in run.directories.values() if found]
     documents = sum(sum(found.values()) for found in groups)
     if not documents:
