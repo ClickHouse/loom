@@ -8,7 +8,7 @@ import pytest
 
 from server.code.app.search.related_methods import place_related
 from server.code.app.search.serve import _serve_page
-from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.app.search.state import _POOL_KEEP, CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
 from server.code.domain.deadline import Budget
 from server.code.domain.extract import bounded_parse
@@ -189,6 +189,71 @@ def _canvas(tail: str = _METHOD) -> tuple[list[CodeUnit], list[CodeUnit]]:
     end = _unit("buildCanvas", tail, start=start.end_line + 1)
     end.body = continuation_prefix("//") + "export function buildCanvas(\n" + end.body
     return [interface, end], [start]
+
+
+@pytest.mark.parametrize(
+    ("following", "prefer"),
+    [
+        ("", True),
+        (", zoom: paint", True),
+        (", [actions.REFRESH]: noop", False),
+        (", [actions.REFRESH]() {}", False),
+        (", get [actions.REFRESH]() { return noop }", False),
+        (", [eventName]: noop", False),
+        (", 'refresh\\x56iew': noop", False),
+        (", 'refreshView': noop", False),
+        (", ...defaults", False),
+    ],
+)
+async def test_an_overwritten_property_cannot_take_the_space_of_the_interface(
+    following: str,
+    prefer: bool,
+) -> None:
+    rows, first = _canvas(_METHOD.replace("{ refreshView }", "{ refreshView" + following + " }"))
+    rows[0].path = "src/types.ts"
+    tail = [
+        _unit(f"item{i}", "function item() {}", path="lib/other.ts")
+        for i in range(_POOL_KEEP - len(rows))
+    ]
+    pool = rows + tail + first
+    for i, row in enumerate(pool):
+        row.score = 1 / (i + 1)
+        row.vector_rank = i + 1
+    state = _state()
+    ranked = await _order_window(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        state,
+        pool,
+        query=_VIEW_QUERY,
+        top_k=2,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    assert [u.unit_id for u in ranked[:2]] == ["Canvas", "buildCanvas"]
+    assert state.result.pool == ranked[:_POOL_KEEP]
+    assert state.body_group == (("buildCanvas",) if prefer else ())
+    cap = budget_units(rows, 0)[1] - 1
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        state,
+        ranked,
+        top_k=2,
+        token_budget=cap,
+        bodies="auto",
+        track_path="",
+        embedder=None,
+        question=_VIEW_QUERY,
+    )
+    assert state.result.units[0].elided is prefer
+    assert state.result.units[1].elided is not prefer
+    assert state.result.tokens_returned <= cap
 
 
 @pytest.mark.parametrize("typed", [False, True])

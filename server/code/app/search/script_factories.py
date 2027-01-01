@@ -159,13 +159,22 @@ def _method(factory: _Function, unit: CodeUnit, owner: str, method: str) -> bool
         return False
     name, prop = sites
     fn = name.parent
+    # A computed name, quoted escape or spread after the shorthand can
+    # overwrite it. Only ordinary, different property names are conclusive.
+    for member in _children(obj):
+        if member.type == "spread_element":
+            return False
+        if member.start_byte <= prop.start_byte or member.type == "shorthand_property_identifier":
+            continue
+        key = member.child_by_field_name("key") or member.child_by_field_name("name")
+        if not key or key.type != "property_identifier" or key.text == prop.text:
+            return False
     return bool(
         fn.type == "function_declaration"
         and fn in factory.steps
         and fn.child_by_field_name("name") == name
         and prop.type == "shorthand_property_identifier"
         and prop.parent == obj
-        and not any(c.type == "spread_element" for c in _children(obj))
         and unit.start_line <= factory.first + fn.start_point[0]
         and factory.first + fn.end_point[0] <= unit.end_line
     )
