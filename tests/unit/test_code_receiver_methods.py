@@ -100,7 +100,7 @@ def test_the_called_method_and_its_iterator_follow_the_leader_in_call_order() ->
 
 
 @pytest.mark.parametrize("extra", ["", "header", "method", "constructor"])
-def test_the_named_type_keeps_its_place_before_the_inherited_helper(extra: str) -> None:
+async def test_the_named_type_keeps_its_place_before_the_inherited_helper(extra: str) -> None:
     rows = _signed()
     rows[0].via = "both"
     st = _SearchState(
@@ -126,7 +126,7 @@ def test_the_named_type_keeps_its_place_before_the_inherited_helper(extra: str) 
             ),
         }[extra]
         duplicates.append(dupe.model_copy(update={"unit_id": "hidden"}))
-    result = place_related(st, rows, _SETTING, duplicates)
+    result = await place_related(st, rows, _SETTING, duplicates)
     if extra:
         assert result is rows
         assert not st.body_group

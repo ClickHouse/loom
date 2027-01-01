@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from server.code.app.search.called_helpers import _SCRIPT
+from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.priors import query_names_file
 from server.code.app.search.receiver_methods import select_receiver
@@ -111,7 +112,7 @@ def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> t
     return select_receiver(ranked, query, duplicates)
 
 
-def place_related(
+async def place_related(
     st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
@@ -122,8 +123,7 @@ def place_related(
     ):
         return ranked
     # Resolve the shared question parser here because it imports search.
-    from server.code.app.answer_excerpts import asks_for_named_callers
-    from server.code.app.search.function_question import _OTHER_SUBJECT, asks_for_wrapper
+    from server.code.app.search.function_question import _OTHER_SUBJECT
 
     query = " ".join(query.split())
     if _OTHER_SUBJECT.search(query):
@@ -131,6 +131,28 @@ def place_related(
     selected = _select(ranked, query, duplicates)
     if not selected:
         return ranked
+    if ranked[0].path.endswith(".go"):
+        extended = await extend_callback(ranked, selected, duplicates, st.result.budget)
+        if extended != selected:
+            order = _place(st, ranked, query, duplicates, extended, priority=selected)
+            if order is not ranked:
+                return order
+    # Extra evidence must not displace a direct call when other names are pinned.
+    return _place(st, ranked, query, duplicates, selected)
+
+
+def _place(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: list[CodeUnit],
+    selected: tuple[int, ...],
+    *,
+    priority: tuple[int, ...] = (),
+) -> list[CodeUnit]:
+    from server.code.app.answer_excerpts import asks_for_named_callers
+    from server.code.app.search.function_question import asks_for_wrapper
+
     for i in selected:
         name = bare_name(ranked[i].symbol)
         if asks_for_named_callers(query, name) or asks_for_wrapper(query, name):
@@ -147,7 +169,10 @@ def place_related(
     order = _order(ranked, selected, query, fixed)
     if not order:
         return ranked
-    st.body_group = tuple(ranked[i].unit_id for i in order[:_FIRST_PAGE] if i in selected)
+    # A short page can fit the direct pair even when the supporting bodies are too large.
+    group = priority or selected
+    st.body_group = tuple(ranked[i].unit_id for i in order[:_FIRST_PAGE] if i in group)
+    st.supporting_ids = tuple(ranked[i].unit_id for i in selected if i not in group)
     st.result.score_explanation_extra = f"related_methods={len(selected)}"
     return [
         ranked[j].model_copy(update={"score": ranked[i].score})
