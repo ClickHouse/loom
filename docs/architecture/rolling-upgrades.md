@@ -36689,6 +36689,155 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_hints_store_figures.py` and `tests/unit/test_pg_records.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1383. **A rollback batch of a derived shadow whose write lands nothing writes back the
+      links it retired, and a rollback reads the shadow's history within the shadow's own
+      retention window** (no migration, setting or wire field;
+      `namespace_rollback._links_kept`, the identity handler's `_windows`). N retires the
+      links of a row a rollback puts back in the shadow before the batch's write (rule
+      1354), and `apart_turns.retire_links_of` returns the tombstones it wrote. When the
+      batch's write raised before it was sent, a ClickHouse insert refused inside its fences
+      or a Postgres commit refused with no answer lost, N writes live again, a second above
+      its tombstone, each link whose tombstone is still stored and whose id is that of the
+      live head the batch read under the tombstone's key (`apart_turns.restore_turn_links`),
+      then checks the links it wrote as a capture's (`evidence.unlink_moved`, rule 1355),
+      which retires them again beside a head written since that does not stand for the
+      version the batch read; a read, an insert or a check that fails retires the links to
+      the turns it names again, or records the repair where that fails
+      (`labels.retire_landed_rows`), and an insert sent and not answered, which may land
+      after that retirement reads, records the repair too. N writes none back while an
+      erasure of the org other than a session's is queued, running or due a retry
+      (`conflict_resolver.under_erasure`, read after the tombstones, right before the
+      insert), or for a write cancelled; a restoration started runs to its end, its check
+      included, through a cancellation (`shielded.to_its_end`). A restoration that fails is
+      logged, and the write's own error reaches the caller. N-1 writes none back: a batch it
+      refuses leaves retired the links it retired, and the memory's evidence loses those
+      turns, as before. Both builds' readers judge a link by its latest row, so a link N
+      writes back is served on both, and a later retirement on either build reads it as live
+      and retires it again.
+      Under the ClickHouse authority N reads the shadow's history within the shadow's
+      window, its org's default, else the table's (`retention_stamp.index_ttl_days`), where
+      N-1 reads it within the namespace's: while both serve, a plan for a namespace whose
+      window is shorter than the shadow's can list on N a shadow key that N-1 leaves, and
+      one for a namespace whose window is longer can leave on N a shadow key whose versions
+      past the shadow's window N-1 reads until a merge removes them. Under the Postgres
+      authority no memory window applies, and both builds read the same history. A process
+      answers by its own build. A rollback needs no step and no operator step is needed.
+      `tests/unit/test_rollback_shadow_links.py`, `tests/unit/test_rollback_plan.py` and
+      `tests/unit/test_namespace_rollback_window.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1384. **The held list's pages and `held_now` judge a held document by its row in
+      `loom.document_label_heads`, with no rows budget** (migrations
+      `556_document_label_heads.sql`, the table and its view
+      `loom.document_label_heads_mv`, and `557_document_label_heads_copy.sql`, a copy of
+      every row `loom.documents` holds, which the table's merges keep to the newest of
+      each document; the live setting `knowledge_source_held_max_rows_to_read` is gone; no
+      wire field). Once the first ran, the view writes the row of every insert into
+      `loom.documents` there, N-1's inserts included, so the table holds every document's
+      newest row whichever build wrote it. The copy stops after 240 s, and a rerun leaves
+      out each row the table holds at its version or a later one. Past ten million rows
+      of `loom.documents`, the precheck `document_label_heads_copy` refuses N's boot
+      before the copy and N-1 keeps serving, reading nothing of the table, until
+      `loom document-label-heads-fill` with N's CLI copied the rows, small namespaces
+      together and a large one a month at a time, and wrote the marker the copy reads.
+      Where the caller's scope leaves rows of the namespace out, N reads a page of
+      `knowledge.source.held`'s list and an admin's `held_now` count on
+      `knowledge.source.list` with a term that keeps a held row only where the condition
+      admits its document's row there, a deleted one included, read by key at the held
+      addresses: their granules alone, whatever months the document's versions were
+      written in. N-1's term reads the newest `loom.documents` row at each address, a
+      granule of every month partition, under `knowledge_source_held_max_rows_to_read`:
+      past it N-1 refuses the list (422 `SCOPE_TOO_LARGE`, `held_list_too_large`) and
+      answers `held_now` null. N's statements carry no rows budget, so N refuses no list
+      for its size, and a failed read is the only null in an admin's count of a namespace
+      source. Both judge the same row wherever the table holds the document's newest
+      `loom.documents` row, so while both builds serve, a caller whose labels hide a
+      document of the namespace gets the same items, cursor and count from either, but
+      where N-1's budget refuses, and a cursor either build issued reads on in the other.
+      N logs the setting once as unknown and ignores it, from the environment, a settings
+      file or a stored override; N-1 keeps reading it.
+      No view sees a delete. N writes an address's row again from the newest row left
+      after each delete of a document's newest rows at known addresses
+      (`document_label_heads.refresh`: a document purge, a purge of named revisions; a
+      restore that takes itself back deletes the row before its delete and writes it
+      after), its erasure deletes the rows of its scope in a step of its own,
+      `document_label_heads.delete`, also in the release leg of documents a legal hold
+      kept, and its retention reconcile gives the table the documents' TTL on the copied
+      `ingested_at`. N-1 does none of these. After N-1's restore takes itself back, the
+      document's row there is the deleted row's until the document's next write, so N's
+      held list and `held_now` judge its held values by that row. After N-1's document
+      purge, the purged address keeps its row, which holds the address, the version, the
+      label columns and the writer, no text; the purge took the held values it was read
+      for. After N-1's purge of named revisions the row is a purged one's only where a
+      newer head was not yet published, until it is. While N-1 holds the supervisor lease
+      the table carries no TTL N did not put there, so a head can outlive its document's
+      expiry until N's reconcile runs. N-1's erasure and its census do not know the
+      table, so a namespace or user erasure N-1 completes leaves the rows of its scope
+      and records `completed`; its `steps_completed` names no
+      `document_label_heads.delete`. A label reach N-1 runs in a namespace erasure
+      (`label_reached.erase`) takes whole, through the document steps, the documents of
+      other namespaces whose newest row its plan admits, and leaves their heads, even
+      where N runs the saga's later steps. A release leg N-1 runs, a label reach's too,
+      leaves the heads of the documents it deletes, whichever build completed the saga.
+      Once N serves alone,
+      `loom erasure-re-verify --completed-since <the rollout's start> --resume` finds each
+      such saga by its steps, each label reach by its step, and each such release by its
+      waits in `loom.erasure_hold_waits` that finished since that time, which are kept 90
+      days after the release whether or not the saga's ledger row still is. It deletes the
+      head rows whose document holds no row at that version: those stamped by the saga's
+      census of its scope, and of the rows the label reach reached whose label set its
+      plan admitted, found from the label state at the erasure's incarnation as a rerun of
+      the step finds them; and those at the released addresses (a user's alone for a
+      user's erasure); beside the documents a legal hold keeps. Without `--resume` it
+      counts them. One gap is known. Run while the table exists (during the rollout or
+      after a rollback), N-1's `loom erasure-re-verify --completed-since --resume` reruns
+      `label_reached.erase` for any namespace saga it selects and takes whole, with no
+      heads step, a document of another namespace written after that saga's census whose
+      newest row carries the erased name's label; no run of N's check counts or deletes
+      that head, stamped after the census, which stays until the address's next write. To
+      avoid it, run `loom erasure-re-verify --resume` with N's CLI alone once the table
+      exists. An address with no row there keeps none of its held values for a reader
+      whose labels hide rows of the namespace, which fails closed. Once no N-1 process
+      runs, take the setting out of the environment and the settings file, and clear a
+      stored override with `loom settings reset knowledge_source_held_max_rows_to_read`,
+      which either build's CLI runs. A rollback leaves the table and its view in place;
+      the view keeps writing rows and N-1 deletes none. N-1 reads the setting again, its
+      default of 5,000,000 rows once it is cleared, and refuses a list past it again. Once
+      N serves again, the same `loom erasure-re-verify` command finds each erasure N-1
+      completed or released meanwhile and the heads it left, but not the heads of the gap
+      above that a run of N-1's re-verify left meanwhile.
+      `tests/unit/test_document_label_heads.py`,
+      `tests/unit/test_held_rows_label_aware.py` and
+      `tests/unit/test_knowledge_restore_local_ch.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1385. **A read that keeps deleted documents judges a moved tombstone by the row in the
+      derived shadow** (no migration, no setting, no wire field; no stored row changes
+      shape; `source_claims.served_document`, `served_heads`,
+      `documents.list_with_chunk_counts`, `directory_entries`, `admitted_at`). On N,
+      `knowledge.get` with `include_superseded` (at a past time too), the read of a
+      run's served passages and `knowledge.list` with `include_superseded`, by time and
+      by folder, judge an address by its newest rows under the namespace and the derived
+      shadow, so for every caller N no longer answers or lists a deleted row that a live
+      or newer row under the other name outranks. A decision sample's item check judges
+      an item's document as `documents.known_uris` does. For a caller who does not read
+      the set of a row a labelled write moved into the shadow, N answers the address as
+      one that holds nothing, at every time, lists no deleted document there, counts none
+      under a folder prefix and counts the item in `hidden_items`, where N-1 serves the
+      tombstone and its older passages, lists it and lists the item. For a reader of the
+      set, N lists the live row alone where N-1 lists the tombstone beside it, and a get
+      whose scope hides a live row under one name serves nothing where N-1 serves a
+      deleted row under the other name that the live row outranks. An address whose
+      shadow holds no row is answered the same on both builds, except that under the
+      Postgres memory authority N's item check also judges the namespace's committed
+      heads. In an org that may hold a labelled row, N's reads of deleted heads also read
+      the shadow, uncounted, and N's list statement with `include_superseded` carries the
+      judged term and holds the request's store figures back. Nothing is written
+      differently, so a rollback needs no step.
+      `tests/unit/test_label_one_document.py`, `tests/unit/test_deleted_list_labels.py`
+      and `tests/unit/test_decision_strata_sql.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 1383. **A search trace row names the row each key came from, and a read judges each hit by
       that row** (`533_search_trace_returned_rows.sql` adds
       `loom.search_trace_log.returned_rows`, default `[]`; no setting, no wire field). N

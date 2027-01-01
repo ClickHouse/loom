@@ -126,7 +126,7 @@ def test_compute_alters_per_namespace_override_uses_multiif() -> None:
         ],
     )
     # Namespace retention leaves the audit table alone.
-    assert len(out) == 17
+    assert len(out) == 18
     event_alter = next(s for t, s, _ in out if t.table == "loom.agent_events")
     assert "multiIf" in event_alter
     assert "org = 'clickhouse'" in event_alter
@@ -243,6 +243,7 @@ def test_namespace_retention_preserves_audit_rows() -> None:
         "loom.chunk_vectors_staging",
         "loom.chunks",
         "loom.conversations",
+        "loom.document_label_heads",
         "loom.documents",
         "loom.memory",
         "loom.memory_embeddings",
@@ -329,7 +330,7 @@ async def test_apply_uses_provided_overrides_without_ch_query() -> None:
 
 @pytest.mark.asyncio
 async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
-    """Namespace retention applies to seventeen tables and leaves audit rows alone."""
+    """Namespace retention applies to eighteen tables and leaves audit rows alone."""
     ch = _DiffCH({})
     n = await retention_overrides.apply(
         _FakeSettings(),
@@ -339,7 +340,7 @@ async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
         ],
         leader=True,
     )
-    assert n == 17
+    assert n == 18
 
 
 @pytest.mark.asyncio
@@ -362,7 +363,7 @@ async def test_apply_continues_after_one_failure(
             namespace_overrides=[],
             leader=True,
         )
-    assert n == 1  # audit_log succeeded; documents failed
+    assert n == 2  # audit_log and the documents' label heads succeeded; documents failed
     assert any("loom.audit_log" in c for c in ch.execute_calls)
 
 
@@ -711,6 +712,7 @@ _UNTIERED = (
     "loom.chunk_vectors_3",
     "loom.chunk_vectors_4",
     "loom.chunk_vectors_staging",
+    "loom.document_label_heads",
 )
 
 
@@ -719,8 +721,9 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
     streams share the agent-events retention and tiering settings, both receipt stores
     and the citation credits the receipts' window, a key's version history follows the
     memory window, the memory vector index and its coded copy the search documents'
-    window, and the chunks' coded copy and the document vector index the chunks' window,
-    none with a warm tier. By default only the receipts and the credits expire."""
+    window, the documents' label heads the documents' window, and the chunks' coded copy
+    and the document vector index the chunks' window, none with a warm tier. By default
+    only the receipts and the credits expire."""
     from server.settings import Settings
 
     assert [t.table for t, _, _ in retention_overrides.compute_alters(Settings())] == [
@@ -742,6 +745,7 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
         "read_receipts_private": "read_receipts",
         "chunk_ivf": "chunks",
         "citation_credits": "read_receipts",
+        "document_label_heads": "documents",
     }
     for target in retention_overrides.TARGETS:
         leaf = target.table.removeprefix("loom.")
@@ -763,6 +767,7 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
                 "loom.read_receipts_private",
                 "loom.citation_credits",
             ],
+            "documents": ["loom.documents", "loom.document_label_heads"],
             "chunks": [
                 "loom.chunks",
                 "loom.chunk_ivf",
@@ -828,6 +833,30 @@ def test_postgres_authority_puts_no_ttl_on_the_tables_it_holds(monkeypatch) -> N
         assert "multiIf" not in planned[chunks]
         assert "INTERVAL 7 DAY" not in planned[chunks]
         assert "INTERVAL 30 DAY" in planned[chunks]
+
+
+def test_the_label_heads_expire_with_their_documents_newest_row(monkeypatch) -> None:
+    """Fails when a document's label head outlives the row it copies, or goes first: the
+    heads take the documents' TTL, on the same column and windows, a namespace's too,
+    with no warm tier; neither expires under the Postgres authority."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    overrides = [{"org": "o", "namespace": "n", "retention_days": 7, "warm_days": 0}]
+    planned = {
+        target.table: sql
+        for target, sql, _ in retention_overrides.compute_alters(
+            _FakeSettings(retention_documents_days=30), namespace_overrides=overrides
+        )
+    }
+    heads = planned["loom.document_label_heads"]
+    assert heads == planned["loom.documents"].replace("loom.documents", "loom.document_label_heads")
+    assert "ingested_at" in heads and "INTERVAL 7 DAY" in heads and "TO VOLUME" not in heads
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    under_pg = retention_overrides.compute_alters(
+        _FakeSettings(retention_documents_days=30), namespace_overrides=overrides
+    )
+    assert not {"loom.documents", "loom.document_label_heads"} & {t.table for t, _, _ in under_pg}
 
 
 def test_a_namespace_retention_leaves_chunks_under_postgres(monkeypatch) -> None:

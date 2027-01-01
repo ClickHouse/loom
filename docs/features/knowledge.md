@@ -10943,12 +10943,8 @@ sources held --namespace <ns> --name <source>`. Over HTTP only; MCP does not ser
   such values change neither the items nor the cursor. Under the Postgres memory
   authority a document is judged by its row in ClickHouse until its newer head is
   published: one the newer head hides still fills the list's pages, though none of its
-  values is listed, and one the newer head makes readable lists none of its values. Where
-  labels hide documents of the namespace from the admin, each page's read also reads the
-  labels of the documents at the held addresses, at most
-  `knowledge_source_held_max_rows_to_read` rows (5,000,000 by default); past it the list
-  answers 422 `SCOPE_TOO_LARGE` with `reason` `held_list_too_large` and lists nothing. On
-  a mirrored source the list holds what the admin may read when it is sent, and a list
+  values is listed, and one the newer head makes readable lists none of its values. On a
+  mirrored source the list holds what the admin may read when it is sent, and a list
   that held a document's values, sent again with the same idempotency key, reads again.
 - `action: "release"` with `item_id` stores the decision, then rewrites the document's
   head with the value where each placeholder stood. The new revision is cut and embedded
@@ -11055,7 +11051,7 @@ namespace admin, who alone may list the values, in a request no audience narrows
 other caller gets null with no note in `degraded`, and its list sends no count and
 loads no label scope for it. `held_now` is null for a mirrored source, and on a namespace
 source it counts no value of a document the admin's labels hide, judged as the list's
-pages are, under the same rows budget: past it `held_now` is null and `degraded` names
+pages are; a count that could not be read leaves it null, and `degraded` names
 `held_counts_unread`. Where labels can hide a document of the namespace, the call's
 `Server-Timing` carries no `ch` or `pg` part, and neither does that of an admin's
 `knowledge.source.list`. A value that cannot be opened, because the secret it was sealed

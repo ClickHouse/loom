@@ -123,6 +123,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.gaps:delete_builds": "knowledge.gaps_off",
     "server.knowledge.store.gaps:delete_miss": "erasure.fence",
     "server.knowledge.store.gaps:delete_misses": "knowledge.gaps_off",
+    "server.knowledge.store.document_label_heads:clear": "knowledge.label_heads",
     "server.knowledge.store.held_items:drop_superseded": "knowledge.source.held",
     "server.knowledge.store.held_items:restore": "knowledge.reingest",
     "server.knowledge.store.held_items:retire_absent": "knowledge.reingest",

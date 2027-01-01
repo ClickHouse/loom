@@ -364,14 +364,17 @@ async def _head(org: str, ns: str, uri: str) -> DocumentRow | None:
     (`source_claims.served_document`), so a document stored in the shadow alone is read
     by a reader of its label set. None for a withheld document, judged as a read of today
     judges it under the request's label scope of the target (`copy_freshness.hidden`),
-    which answers as an address that holds nothing, and when the label condition leaves
-    out every head there, which answers as missing at every time: an older ingestion is
-    never served in its place.
-    The heads read are named by the request's label scope, not by what the address
-    holds, so under the ClickHouse authority a hidden document and an empty address send
-    the same statements; under the Postgres authority a head ClickHouse does not hold yet
-    can add reads (`documents.get_many_by_uris`). Each is read at the read's own
-    sequential consistency rather than as an own write."""
+    which answers as an address that holds nothing, and when the label condition admits
+    none of the rows the address is judged by (`source_claims.judged_head`): every head
+    there hidden, or a tombstone a live or newer row under the other name outranks, that
+    row hidden. That answers as missing at every time: an older ingestion is never served
+    in its place.
+    The heads read are named by the request's label scope, the name and the org's label
+    state (`source_claims._head_names`), not by what the address holds, so under the
+    ClickHouse authority a hidden document and an empty address send the same statements;
+    under the Postgres authority a head ClickHouse does not hold yet can add reads
+    (`documents.get_many_by_uris`). Each is read at the read's own sequential consistency
+    rather than as an own write."""
     # served: hidden_text.served — only `_exact` serves the head's text (`_get_output`)
     scope = await documents_repo.judged_scope(org, ns)
     if await copy_freshness.hidden(org, ns, uri, scope=scope):
