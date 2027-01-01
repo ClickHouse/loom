@@ -1005,34 +1005,39 @@ async def refuse_unserved_held(
 
 
 def refuse_unjudged(scope: LabelScope) -> None:
-    """Refuse a document write under `scope`, its request's label scope of the target,
-    when the scope cannot tell the rows its caller reads from those it does not: the
-    org's removals went unread, or the gate check that holds a lapsed entry could not
-    verify (`removals_unverified`), or the org holds more removals than one read takes
-    (`summary_unread`). The scope then hides rows its caller reads, and the write would
-    decide over such a document as none and remove it unannounced, past its protection,
-    as one its caller is not served. Decided on the scope alone, before any row is read,
-    so the refusal names nothing of a row and every address answers it alike: 503
-    `label_state_unavailable`, sent again once the removals read
-    (`namespace_labels.LabelStateUnavailable`), or past the bound
-    `namespace_labels.LabelSetsPastBound`, which refuses again until the org holds fewer
-    removals."""
-    if scope.removals_unverified:
+    """Refuse a document write or delete under `scope`, its request's label scope of the
+    target, when the scope cannot tell the rows its caller reads from those it does not:
+    the org's removals went unread, or the gate check that holds a lapsed entry could not
+    verify (`removals_unverified`); the derived shadow's label sets, or a grant one names,
+    went unread (`shadows_unread`); a set that carries items was refused without a check
+    of every item (`items_unchecked`) or left out by a bound on what the request checks
+    (`items_past_bound`); or the org holds more removals than `label_removals_max`
+    (`summary_unread`). The scope then hides rows its caller reads, and the op would
+    decide over such a document as none: a write or `knowledge.delete` removes it
+    unannounced, past its protection, and `knowledge.bulk_delete` answers it as missing.
+    Decided on the scope alone, before any row is read, so the refusal names nothing of a
+    row and every address answers it alike: 503 `label_state_unavailable`. Unread or
+    unverified, it is `namespace_labels.LabelStateUnavailable`, `retryable` since nothing
+    was written and a later read may pass; past a bound, `namespace_labels.LabelSetsPastBound`,
+    which refuses again while the org holds more removals than `label_removals_max` (an
+    operator raises it past them) or the request's sets pass the bound on what it checks."""
+    if scope.removals_unverified or scope.shadows_unread or scope.items_unchecked:
         raise namespace_labels.LabelStateUnavailable(
-            "The label removals of the namespace could not be read; nothing was written."
+            "The label state of the namespace could not be read; nothing was changed.",
+            retryable=True,
         )
-    if scope.summary_unread:
+    if scope.summary_unread or scope.items_past_bound:
         raise namespace_labels.LabelSetsPastBound(
-            "The org holds more label removals than one read takes; nothing was written."
+            "The namespace holds more label state than one read takes; nothing was changed."
         )
 
 
 async def write_scope(org: str, namespace: str) -> LabelScope:
     """The request's label scope of `namespace`'s target, which a document write decides
     the rows at its address under (`seen_head`), refused where it cannot tell them apart
-    (`refuse_unjudged`). Every writer that removes a document its caller is not served
-    takes it before it reads a row: `knowledge.upsert`, `knowledge.add`,
-    `knowledge.bulk_add` and the code drafter (`code_drafts`)."""
+    (`refuse_unjudged`). Every document write and delete over the wire takes it before it
+    reads a row: `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`,
+    `knowledge.delete`, `knowledge.bulk_delete` and the code drafter (`code_drafts`)."""
     scope = await label_scope.scope(org, [naming.target_of(namespace)])
     refuse_unjudged(scope)
     return scope
@@ -3672,7 +3677,7 @@ async def _write_labelled(
             review_route=review_route,
             stamp=w.stamp,
             before_store=record,
-            scope=await write_scope(org, w.body.namespace),
+            scope=await label_scope.scope(org, [target]),
         )
     except PublicationPending as e:
         if isinstance(e.answer, CommitResult):
@@ -4230,6 +4235,10 @@ async def handle_knowledge_delete(
     document is refused (423); `review_route` is the internal route
     (`document_review.ROUTES`) an in-process deleter is judged as. Never a field of the op.
     A live source's schema card is deleted by its cards writer alone (`LIVE_CARD_LOCKED`).
+    A label scope that cannot tell the documents its caller reads from those it does not
+    refuses the delete before any row is read (`write_scope`, 503
+    `label_state_unavailable`): under it a document the caller reads would be removed as
+    one it is not served, past its protection, and answered as a missing one.
 
     The address is one document across the namespace and its derived shadow
     (`source_claims.document_pair`): the delete acts on the one the caller is served,
@@ -4256,7 +4265,7 @@ async def handle_knowledge_delete(
     """
     require_live_card_writer(input.source_uri, writer_actor())
     org, uri = input.org, input.source_uri
-    scope = await label_scope.scope(org, [naming.target_of(input.namespace)])
+    scope = await write_scope(org, input.namespace)
     await legal_holds.assert_not_held(org, input.namespace, [uri], verb="delete", scope=scope)
     with own_write_reads():
         async with source_claims.holding_source(org, input.namespace, uri):
@@ -7397,7 +7406,10 @@ async def handle_knowledge_bulk_delete_op(
     input: KnowledgeBulkDeleteInput,
 ) -> KnowledgeBulkDeleteOutput:
     """knowledge.bulk_delete over the wire: `handle_knowledge_bulk_delete` of each
-    address as the caller's label scope of the target serves it. An address is one
+    address as the caller's label scope of the target serves it. A scope that cannot tell
+    the documents its caller reads from those it does not refuses the call before any row
+    is read (`write_scope`, 503 `label_state_unavailable`): under it a document the
+    caller reads would stay and be answered as a missing one. An address is one
     document across the namespace and its derived shadow
     (`write_labels.document_pairs`): the call deletes the live one its caller is served,
     under the name it is stored under, judged by the namespace's rules, and counts that
@@ -7433,7 +7445,7 @@ async def handle_knowledge_bulk_delete_op(
     writer = writer_actor()
     for uri in uris:  # a live source's schema card refuses the whole call
         require_live_card_writer(uri, writer)
-    scope = await label_scope.scope(org, [naming.target_of(input.namespace)])
+    scope = await write_scope(org, input.namespace)
     await legal_holds.assert_not_held(org, input.namespace, uris, verb="delete", scope=scope)
     with own_write_reads():
         async with source_claims.holding_sources(org, input.namespace, uris):

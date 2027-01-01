@@ -360,9 +360,11 @@ async def of_document(
     ch: _CHClient | None = None,
 ) -> list[DraftRow]:
     """The document's drafts stored open or changed since `since`, newest first, without
-    their text. Under `scope`, when it leaves a row of the namespace out, a draft whose
-    recorded label it leaves out (`_RECORDED`) is left out by the statement, so it takes no
-    place under the limit; the caller judges the rest against the head
+    their text. Under `scope`, when it leaves a row of the namespace out, a draft it does
+    not serve is left out by the statement (`_served`, as `drafts.label_served` judges
+    it, by the live heads ClickHouse holds), so it takes no place under the limit: one
+    whose recorded label the scope leaves out, and one that records none of its own and
+    no longer holds its base. The caller judges what it reads against the head it read
     (`drafts.label_served`)."""
     params: dict[str, Any] = {
         "org": org,
@@ -372,8 +374,10 @@ async def of_document(
         "n": _ROWS_MAX,
     }
     served = ""
-    if scope is not None and scope.leaves_out(namespace):
-        served = f" AND {_recorded(params, scope, 'dg')}"
+    if scope is not None:
+        # The caller judges the address's newest row, which it reads, so this judges drafts.
+        judged = _serving(params, scope, [namespace], "dg", addresses_judged=False)
+        served = _served(judged, org="org", kept=" AND source_uri = {uri:String}", prefix="dg")
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_LIGHT} FROM {TABLE} FINAL WHERE {_DOC} AND {_KEPT}{served}"
         " ORDER BY updated_at DESC LIMIT {n:UInt32}",

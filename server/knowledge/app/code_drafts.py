@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
@@ -123,11 +123,11 @@ async def write_code_draft(
     removed under the claim before the draft is written, unannounced, refused 422
     `row_key_held` where a legal hold covers it. Rejecting the draft does not bring it
     back. A scope that cannot tell the documents the caller reads from those it does not
-    refuses the write before any row is read (`writes.write_scope`, 503
+    refuses the write before any row is read (`writes.refuse_unjudged`, 503
     `label_state_unavailable`), and the write reads the target's holds first whatever
     the address holds, as a labelled write reads them, so a document the caller is not
     served costs no statement an empty address does not."""
-    scope = await writes.write_scope(org, namespace)
+    scope = await label_scope.scope(org, [naming.target_of(namespace)])
     out = await writes.handle_knowledge_upsert(
         KnowledgeUpsertInput(
             org=org,
@@ -166,10 +166,10 @@ async def write_code_draft(
 async def refuse_unjudged(org: str, namespace: str) -> None:
     """Raise the refusal `write_code_draft` answers on the caller's label scope of the
     target alone (`writes.write_scope`), before anything else of a call is read and before
-    any model is asked: the removals of the org went unread, could not be verified, or are
-    more than one read takes, so the scope may hide a document the caller reads, which the
-    write would remove as one it is not served. 503 `label_state_unavailable` for every
-    address alike, whoever calls."""
+    any model is asked: the label state of the target went unread or could not be
+    verified, or holds more than one read takes (`writes.refuse_unjudged`), so the scope
+    may hide a document the caller reads, which the write would remove as one it is not
+    served. 503 `label_state_unavailable` for every address alike, whoever calls."""
     await writes.write_scope(org, namespace)
 
 

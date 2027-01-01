@@ -88,6 +88,10 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeAddOutput,
     KnowledgeBulkAddInput,
     KnowledgeBulkAddOutput,
+    KnowledgeBulkDeleteInput,
+    KnowledgeBulkDeleteOutput,
+    KnowledgeDeleteInput,
+    KnowledgeDeleteOutput,
     KnowledgeUpsertInput,
     KnowledgeUpsertOutput,
 )
@@ -2878,11 +2882,31 @@ async def _refused[E: Exception](
     return refused.value, seam.sent[start:]
 
 
+async def _delete_op(uri: str = HIDDEN[1]) -> KnowledgeDeleteOutput:
+    """A knowledge.delete of `uri`, as its op runs it."""
+    return await writes.handle_knowledge_delete(
+        KnowledgeDeleteInput(org=ORG, namespace=NS, source_uri=uri)
+    )
+
+
+async def _bulk_delete_op(uri: str = HIDDEN[1]) -> KnowledgeBulkDeleteOutput:
+    """A knowledge.bulk_delete of `uri` alone, as its op runs it."""
+    return await writes.handle_knowledge_bulk_delete_op(
+        KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=[uri])
+    )
+
+
+# Every op that writes or removes a document under its caller's label scope of the target.
+SCOPED_WRITES = pytest.mark.parametrize(
+    "op",
+    [_upsert_op, _wire_add_op, _batch_op, _delete_op, _bulk_delete_op],
+    ids=["upsert", "add", "bulk-add", "delete", "bulk-delete"],
+)
+
+
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects would run
-@pytest.mark.parametrize(
-    "op", [_upsert_op, _wire_add_op, _batch_op], ids=["upsert", "add", "bulk-add"]
-)
+@SCOPED_WRITES
 @UNJUDGED
 async def test_a_scope_that_cannot_judge_the_documents_refuses_the_write_first(
     monkeypatch: pytest.MonkeyPatch,
@@ -2890,16 +2914,23 @@ async def test_a_scope_that_cannot_judge_the_documents_refuses_the_write_first(
     unjudged: dict[str, Any],
     refusal: type[namespace_labels.LabelStateUnavailable],
 ) -> None:
-    """A labelled write at an address whose live document carries a removal entry, under
-    a label scope that cannot tell whether its caller holds that entry: the scope hides
-    the document though the caller may read it. Fails when the write decides over it as a
-    document its caller is not served, removing it unannounced and landing its row as at
-    an empty address, or when the refusal reads the address first, names it, or differs
-    from the one at an address that holds nothing: it is decided on the scope alone, 503
-    `label_state_unavailable`, the document left live."""
+    """A labelled write or delete at an address whose live document carries a removal
+    entry, under a label scope that cannot tell whether its caller holds that entry: the
+    scope hides the document though the caller may read it. Fails when the op decides
+    over it as a document its caller is not served, removing it unannounced, past its
+    protection, and landing its row as at an empty address, or when the refusal reads the
+    address first, names it, or differs from the one at an address that holds nothing: it
+    is decided on the scope alone, 503 `label_state_unavailable`, the document left live."""
     docs, seam, names = await _op_world(monkeypatch, PLAIN, op)
     _unjudged(monkeypatch, unjudged)
-    served = _doc(HIDDEN[1], namespace=NS, reach_removed=[REMOVAL], superseded_at=None)
+    served = _doc(
+        HIDDEN[1],
+        namespace=NS,
+        reach_removed=[REMOVAL],
+        superseded_at=None,
+        protected_by="human:bob",
+        protected_at=AT,
+    )
     names[NS][HIDDEN[1]] = served
     refused, over_document = await _refused(seam, op, refusal)
     assert names[NS][HIDDEN[1]] == served and len(names[NS]) == 1
@@ -2910,3 +2941,50 @@ async def test_a_scope_that_cannot_judge_the_documents_refuses_the_write_first(
     assert (str(at_empty), at_empty.extra) == (str(refused), refused.extra)
     assert over_document == sent
     assert not names[NS]
+
+
+# Scopes that may hide a document of the derived shadow its caller reads: the shadow's
+# label sets went unread, or a set that carries items was refused without a check of every
+# item, or past a bound on what the request checks.
+SPLIT = pytest.mark.parametrize(
+    ("unjudged", "refusal"),
+    [
+        ({"shadows_unread": True}, namespace_labels.LabelStateUnavailable),
+        ({"items_unchecked": True}, namespace_labels.LabelStateUnavailable),
+        ({"items_past_bound": True}, namespace_labels.LabelSetsPastBound),
+    ],
+    ids=["shadows-unread", "items-unchecked", "items-past-bound"],
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@SCOPED_WRITES
+@SPLIT
+async def test_a_scope_that_may_hide_a_shadow_document_refuses_the_write_first(
+    monkeypatch: pytest.MonkeyPatch,
+    op: Callable[[], Awaitable[Any]],
+    unjudged: dict[str, Any],
+    refusal: type[namespace_labels.LabelStateUnavailable],
+) -> None:
+    """A write or delete in the target at an address whose live document, which a person
+    protected, is stored in the derived shadow under a label set the scope did not judge,
+    so it reads as one the caller is not served though the caller may read it. Fails when
+    the op removes it as the other name's document its caller is not served, unannounced
+    and past its protection, or when the refusal reads the address first, names it, or
+    differs from the one at an address that holds nothing: it is decided on the scope
+    alone, the document left live."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, op)
+    _unjudged(monkeypatch, unjudged)
+    theirs = _theirs(protected_by="human:bob", protected_at=AT)
+    names[SHADOW][HIDDEN[1]] = theirs
+    refused, over_document = await _refused(seam, op, refusal)
+    assert names[SHADOW][HIDDEN[1]] == theirs and len(names[SHADOW]) == 1
+    assert not names[NS]
+    assert not any("documents." in what for what, _ in over_document)
+    assert HIDDEN[1] not in str(refused) and "bob" not in str(refused)
+    _emptied(docs, seam, names)
+    at_empty, sent = await _refused(seam, op, refusal)
+    assert (str(at_empty), at_empty.extra) == (str(refused), refused.extra)
+    assert over_document == sent
+    assert not names[SHADOW]

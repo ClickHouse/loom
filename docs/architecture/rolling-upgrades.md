@@ -35039,7 +35039,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_summary_served.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1320. **A draft is served by the label it records, and an erasure of a label namespace
+1330. **A draft is served by the label it records, and an erasure of a label namespace
       takes each draft that carries its removal** (no migration; `drafts.label_served`,
       `document_drafts._served`, `drafts._hidden_from`, `code_drafts.code_draft_states`,
       `code_drafts.write_code_draft`, `code_drafts.refuse_held`,
@@ -35077,13 +35077,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       address that holds nothing and removes that document, outside a protected prefix;
       under one, N's 423 names the prefix's setter. Under a label scope that cannot tell
       the documents its caller reads from those it does not (the org's removals unread or
-      past `label_removals_max`, or a gate check of a lapsed entry unverified), N refuses
-      every `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add` and `code.draft_doc`
-      503 `label_state_unavailable` before it reads a document, past the bound
-      `LabelSetsPastBound`, refused again until the org holds fewer removals. N-1 writes
-      there: its `knowledge.upsert`, `knowledge.add` and `knowledge.bulk_add` decide over
-      a document the scope hides as none and remove it, though its caller may read it, and
-      its code drafter, which passes no scope, decides over that document as read. N's
+      past `label_removals_max`, a gate check of a lapsed entry unverified, the derived
+      shadow's label sets unread, or a set that carries items left out unchecked or by a
+      bound on what the request checks), N refuses every `knowledge.upsert`,
+      `knowledge.add`, `knowledge.bulk_add`, `knowledge.delete`, `knowledge.bulk_delete`
+      and `code.draft_doc` 503 `label_state_unavailable` before it reads a document,
+      `retryable` where the state could not be read or verified, and past a bound
+      `LabelSetsPastBound`, refused again until the org holds fewer removals than
+      `label_removals_max` or an operator raises it past them. N-1 goes ahead there: its
+      `knowledge.upsert`, `knowledge.add` and `knowledge.delete` decide over a document
+      the scope hides as none and remove it, though its caller may read it, its
+      `knowledge.bulk_add` does so with the removals unread, unverified or past the bound,
+      its `knowledge.bulk_delete` answers such a document as missing and leaves it, and its
+      code drafter, which passes no scope, decides over that document as read. N's
       erasure of a label namespace deletes, every version, each draft of a reached
       namespace with a version that carries a removal of the erased name and that its plan
       admits, after the documents, and counts the reached drafts its plan leaves in

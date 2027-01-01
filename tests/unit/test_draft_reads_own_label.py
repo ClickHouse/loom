@@ -342,6 +342,34 @@ async def test_a_draft_that_records_no_label_is_judged_by_the_address_while_it_h
         assert with_old == (everyone, everyone, True)
 
 
+@pytest.mark.document_drafts
+@needs_clickhouse
+@pytest.mark.parametrize("recorded", ["", "carried"], ids=["unrecorded", "carried"])
+async def test_an_outdated_draft_that_records_no_label_takes_no_place_in_knowledge_gets_read(
+    recorded: str, unheld: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """knowledge.get reads at most `_ROWS_MAX` drafts of one address. Fails when a draft
+    that records no label of its own and no longer holds its base, which a reader whose
+    scope leaves out a row of the namespace is not served, is read for that reader and
+    dropped after the read: under a limit of one it then takes the place of the draft
+    served beside it, so how many drafts the reader is served depends on one it is not."""
+    monkeypatch.setattr(store, "_ROWS_MAX", 1)
+    on_base = "00000000-0000-4000-8000-000000000003"
+    outdated = "00000000-0000-4000-8000-000000000005"
+    kept = (*_WORLD, _draft(on_base, "a.md", recorded=recorded, age=30))
+    old = _draft(outdated, "a.md", base=1, recorded=recorded, age=10)
+    _publish_reads(monkeypatch)
+    answers = []
+    for ch in (_kept(tmp_path / "with", *kept, old), _kept(tmp_path / "without", *kept)):
+        _on(monkeypatch, ch)
+        reads = await app.get_reads(ORG, NS, "a.md", mine=False, draft_id=None)
+        got = await reads.served(ORG, _row())
+        answers.append([d.draft_id for d in got.drafts or []])
+    with_old, without = answers
+    assert without == [on_base]
+    assert with_old == (without if unheld else [outdated])
+
+
 def _labelled_row(**over: Any) -> domain.DraftRow:
     """The labelled draft as its store reads it: open on revision 2 of `a.md`."""
     fields: dict[str, Any] = {

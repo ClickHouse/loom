@@ -753,21 +753,35 @@ async def test_refuse_protected_judges_an_agent_by_the_document_it_is_served(
         ({"summary_unread": True, "removals_unverified": True}, "LabelStateUnavailable"),
         ({"unheld": {"ns": (ENTRY,)}, "removals_unverified": True}, "LabelStateUnavailable"),
         ({"summary_unread": True}, "LabelSetsPastBound"),
+        ({"shadows_unread": True}, "LabelStateUnavailable"),
+        ({"items_unchecked": True}, "LabelStateUnavailable"),
+        ({"items_past_bound": True}, "LabelSetsPastBound"),
         ({"unheld": {"ns": (ENTRY,)}}, None),
         ({}, None),
     ],
-    ids=["unread", "unverified", "past-bound", "leaves-out", "plain"],
+    ids=[
+        "unread",
+        "unverified",
+        "past-bound",
+        "shadows-unread",
+        "items-unchecked",
+        "items-past-bound",
+        "leaves-out",
+        "plain",
+    ],
 )
 async def test_refuse_unjudged_refuses_on_the_scope_alone(
     monkeypatch: pytest.MonkeyPatch, unjudged: dict[str, Any], refusal: str | None
 ) -> None:
     """Before anything of a call is read: a label scope of the target that cannot tell the
     documents its caller reads from those it does not (removals unread or past the
-    bound, or a gate check of a lapsed entry unverified) refuses the code drafter with a
-    label state 503, whatever the address. Fails when such a scope passes, since the write
-    would remove a document its caller reads as one it is not served, when a refusal
-    names the address, reads a document or a hold first, or differs by address, or when
-    a scope that only leaves out removals its caller does not hold is refused."""
+    bound, a gate check of a lapsed entry unverified, the shadow's sets unread, or a set
+    that carries items unchecked or past a bound) refuses the code drafter with a label
+    state 503, whatever the address, one a resend may pass marked safe to resend. Fails
+    when such a scope passes, since the write would remove a document its caller reads as
+    one it is not served, when a refusal names the address, reads a document or a hold
+    first, or differs by address, or when a scope that only leaves out removals its
+    caller does not hold is refused."""
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, **unjudged)
@@ -784,6 +798,9 @@ async def test_refuse_unjudged_refuses_on_the_scope_alone(
         await code_drafts.refuse_unjudged("o", "ns")
     assert type(refused.value).__name__ == refusal
     assert refused.value.extra["reason"] == "label_state_unavailable"
+    # Nothing was written: a resend of the unread state may pass, one past a bound may not.
+    resend = True if refusal == "LabelStateUnavailable" else None
+    assert refused.value.extra.get("retryable") is resend
     assert "ns" not in str(refused.value) and "code-doc" not in str(refused.value)
     with pytest.raises(type(refused.value)) as again:
         await code_drafts.write_code_draft(

@@ -811,8 +811,9 @@ can be read again. A failed read is logged once until a read succeeds, and tried
 watermark poll interval later rather than on every request. A request with no caller (a
 worker, auth off) has no reader to hide a row from and reads the plain filter; so does a
 process with no loader, such as the CLI. A serving replica reports not ready until the
-loader is installed. A document write, which would remove a hidden row its caller may read
-as one it is not served, is refused instead, on the scope alone (`writes.write_scope`).
+loader is installed. A document write or delete, which would decide over a hidden row its
+caller may read as over one it is not served, is refused instead, on the scope alone
+(`writes.write_scope`).
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the
 fact leg's head test (`fact_sql.head_test_sql`), at the outer level of an `argMax` read, or
@@ -4633,9 +4634,9 @@ served. An index page states no purpose from a draft the reader is not served
 (`purpose_lines`). Each statement that lists or counts drafts leaves such a draft out
 itself (`document_drafts._served`, `_RECORDED`), so it takes no place under a limit.
 `knowledge.get`'s read of one address's drafts (`document_drafts.of_document`, at most
-1,000) leaves out a draft that records its label the same way; one that records none is
-judged against the address's row after the read (`GetReads.served_rows`), so an outdated
-one can take a place among those 1,000. A request that may leave a draft out holds its
+1,000) leaves them out the same way, an outdated draft that records no label too, by the
+live heads ClickHouse holds, and the request judges what it reads against the address's
+row it read (`GetReads.served_rows`). A request that may leave a draft out holds its
 store figures back before it reads (`request_work.withhold_store_parts_under`); a decision
 then reads the same rows for a hidden draft as for an id no draft holds. A deleted row at
 the address is not judged by a decision: its publish decides over it as the person's own
@@ -7564,14 +7565,18 @@ tombstoned one included.
   over as none: the write settles, is judged, inherits and answers as over no document.
   A scope that cannot tell the heads its caller reads from those it does not hides heads
   the caller reads: the org's removals went unread or are more than
-  `label_removals_max`, or the gate check that holds a lapsed entry could not verify
-  (`summary_unread`, `removals_unverified`). Every write that decides over a head so
-  (`knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`, the code drafter) is then
-  refused on the scope alone, before it reads a row and whatever its address holds
-  (`writes.write_scope`): 503 `label_state_unavailable`, to be sent again once the
-  removals read, and past the bound `LabelSetsPastBound`, refused again until the org
-  holds fewer. Otherwise such a write would remove a document its caller reads, past that
-  document's protection.
+  `label_removals_max`, the gate check that holds a lapsed entry could not verify, the
+  derived shadow's label sets went unread, or a set that carries items was left out
+  unchecked or by a bound on what the request checks (`summary_unread`,
+  `removals_unverified`, `shadows_unread`, `items_unchecked`, `items_past_bound`). Every
+  document write and delete is then refused on the scope alone, before it reads a row and
+  whatever its address holds (`writes.write_scope`; `knowledge.upsert`, `knowledge.add`,
+  `knowledge.bulk_add`, `knowledge.delete`, `knowledge.bulk_delete`, the code drafter):
+  503 `label_state_unavailable`, `retryable` where the state could not be read or
+  verified, and past a bound `LabelSetsPastBound`, refused again until the org holds
+  fewer removals than `label_removals_max`, which an operator can raise past them.
+  Otherwise a write or `knowledge.delete` would remove a document its caller reads, past
+  that document's protection, and `knowledge.bulk_delete` would answer it as missing.
   Under the claim, a head it read that names a person is read whole again as private work
   (`source_claims.heads_under_claim`), and the head is removed unserved before the row is
   stored, as private work with the read of the address after it
