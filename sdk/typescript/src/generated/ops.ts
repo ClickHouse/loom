@@ -4259,7 +4259,7 @@ export interface CodeSearchInput {
   omit_pick_cause?: boolean;
   expand?: boolean;
   annotate?: boolean;
-  /** paths or preview lines. auto gives source, none cards. MCP defaults to places. */
+  /** paths or preview lines. auto gives source, none cards. */
   bodies?: "auto" | "none" | "preview" | "paths" | null;
   kind_prior?: "off" | "default" | "flat" | "structural" | "functions_first" | null;
   pr_leg_before?: string | null;

@@ -83805,7 +83805,7 @@
             "set": {
              "prog": "loom content warehouse set",
              "usage": null,
-             "description": "Record how many replicas warehouse --warehouse's writer service runs: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
+             "description": "Record the least replicas warehouse --warehouse's writer service keeps: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. Under autoscaling, record its minimum replicas; for a single-service warehouse, the least of its search replicas. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -83886,7 +83886,7 @@
                "nargs": null,
                "type": "builtins:int",
                "required": true,
-               "help": "the replicas the warehouse's writer service runs, 1 or more",
+               "help": "the least replicas the warehouse's writer service keeps, 1 or more",
                "metavar": null
               },
               {
@@ -83901,7 +83901,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "record the writer service's replicas (default: dry run)",
+               "help": "record the least replicas the writer service keeps (default: dry run)",
                "metavar": null
               },
               {
@@ -83928,7 +83928,7 @@
            "choices_help": [
             {
              "dest": "set",
-             "help": "Record how many replicas warehouse --warehouse's writer service runs: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
+             "help": "Record the least replicas warehouse --warehouse's writer service keeps: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. Under autoscaling, record its minimum replicas; for a single-service warehouse, the least of its search replicas. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
              "metavar": "set"
             }
            ]

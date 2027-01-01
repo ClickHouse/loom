@@ -69,9 +69,9 @@ would bring the moved buckets back from the backup in place of the copy a set-ba
    live documents is recounted from its heads; its term statistics are written whole; then
    it is `active` two generations above the one it was restored at, on the new shard after a
    whole shard's restore, and its leases go back. The namespaces' steps and the statements
-   of their recounts share one bound (`content_recount.now_concurrency`), each namespace
-   serves once its own steps end, and one that fails before it serves stays `restoring`
-   while the others go on.
+   of their recounts share one bound (`content_recount.now_concurrency`), no more namespaces
+   are under way than `pg_pool_max_size`, each namespace serves once its own steps end, and
+   one that fails before it serves stays `restoring` while the others go on.
 
 The shards a run restores or restores into are not backed up while it runs, and no backup
 of them that started before it ended is restored (`content_restores.restores`). A whole
@@ -883,12 +883,12 @@ async def _bring_back_all(
     lost: int,
     into: int,
 ) -> None:
-    """Each of `entries` brought back, smallest first, several at once: their steps and
-    their recounts' statements share one bound of `content_recount.now_concurrency()` at a
-    time (`_bring_back`), and each serves once its own steps end. One that fails is logged
-    as it fails while the others go on, and stays `restoring` if it failed before it was set
-    `active`; the error of the smallest one that failed is raised once every namespace has
-    ended."""
+    """Each of `entries` brought back, smallest first, several at once but no more than the
+    statement bound nor `pg_pool_max_size`: their steps and their recounts' statements share
+    one bound of `content_recount.now_concurrency()` at a time (`_bring_back`), and each
+    serves once its own steps end. One that fails is logged as it fails while the others go
+    on, and stays `restoring` if it failed before it was set `active`; the error of the
+    smallest one that failed is raised once every namespace has ended."""
     sizes = await store.sizes(c, {(e.org_id, e.ns_id) for e in entries})
     ordered = sorted(entries, key=lambda e: (sizes.get((e.org_id, e.ns_id), 0), e.ns_id))
     at_once = content_recount.now_concurrency()
@@ -902,9 +902,12 @@ async def _bring_back_all(
             log.warning("content restore: %s failed: %s", entry.quoted(), e)
             raise
 
-    # No more namespaces under way than slots. A freed slot goes to the longest waiter, so a
-    # namespace's next step can wait behind every range another has queued.
-    found = await bounded_gather(at_once, (back(e) for e in ordered), return_exceptions=True)
+    # No more namespaces under way than slots, nor than the Postgres pool: each runs its
+    # Postgres statements one at a time, and past the pool one could wait out the statement
+    # timeout for a connection and fail its namespace. A freed slot goes to the longest
+    # waiter, so a namespace's next step can wait behind every range another has queued.
+    under_way = min(at_once, settings.pg_pool_max_size)
+    found = await bounded_gather(under_way, (back(e) for e in ordered), return_exceptions=True)
     failed = [f for f in found if isinstance(f, BaseException)]
     if failed:
         raise failed[0]

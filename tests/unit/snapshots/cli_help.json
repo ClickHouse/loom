@@ -5017,13 +5017,13 @@
  "loom content warehouse": [
   "usage: loom content warehouse [-h] COMMAND ...",
   "Change what the content directory records of a registered warehouse.",
-  "positional arguments: COMMAND set Record how many replicas warehouse --warehouse's writer service runs: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
+  "positional arguments: COMMAND set Record the least replicas warehouse --warehouse's writer service keeps: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. Under autoscaling, record its minimum replicas; for a single-service warehouse, the least of its search replicas. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
   "options: -h, --help show this help message and exit"
  ],
  "loom content warehouse set": [
   "usage: loom content warehouse set [-h] --warehouse WAREHOUSE --writer-replicas WRITER_REPLICAS [--apply | --dry-run]",
-  "Record how many replicas warehouse --warehouse's writer service runs: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
-  "options: -h, --help show this help message and exit --warehouse WAREHOUSE the registered warehouse --writer-replicas WRITER_REPLICAS the replicas the warehouse's writer service runs, 1 or more --apply record the writer service's replicas (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
+  "Record the least replicas warehouse --warehouse's writer service keeps: while fewer answer, the compaction pass starts no rewrite on its shards, up to one interval past each shard's compaction bound. Under autoscaling, record its minimum replicas; for a single-service warehouse, the least of its search replicas. A warehouse is registered with 1, which waits for none. Dry run by default: prints the count recorded now and the one --apply records.",
+  "options: -h, --help show this help message and exit --warehouse WAREHOUSE the registered warehouse --writer-replicas WRITER_REPLICAS the least replicas the warehouse's writer service keeps, 1 or more --apply record the least replicas the writer service keeps (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
  ],
  "loom content status": [
   "usage: loom content status [-h]",

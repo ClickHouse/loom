@@ -2349,18 +2349,18 @@ bound.
 
 ### With a writer replica down
 
-The content directory records how many replicas each warehouse's writer service runs
+The content directory records the least replicas each warehouse's writer service keeps
 (`writer_replicas`: 1 when the warehouse is registered, which waits for none, and `loom
 content warehouse set` changes it), so each warehouse, a single-service one too, is judged
-by its own count. While one of a warehouse's writer replicas is down, the one left carries
-the hourly masking pass and the inserts, and step 6 waits: once a replica read finds one
-down, the run starts no further statement on the shard, and a statement already sent
-finishes. The shard keeps its `rewrite` mark and counts as waiting, and the worker keeps it
-on its cursor with its bound's end, so each 10-minute look runs step 6 alone on it, with no
-other step and no bound read, and the rewrite starts within one look of every replica
-answering. The daily step and steps 1 to 5 and 8 ran at the pass; the space pass (step 7)
-waits for the replica too, with no deadline: a replica down keeps the shard's `space` mark,
-and the next pass runs it.
+by its own count. While fewer of a warehouse's writer replicas answer than it records (with
+two, one down), the ones left carry the hourly masking pass and the inserts, and step 6
+waits: once a replica read finds fewer answering, the run starts no further statement on the
+shard, and a statement already sent finishes. The shard keeps its `rewrite` mark and counts
+as waiting, and the worker keeps it on its cursor with its bound's end, so each 10-minute
+look runs step 6 alone on it, with no other step and no bound read, and the rewrite starts
+within one look of the recorded count answering. The daily step and steps 1 to 5 and 8 ran
+at the pass; the space pass (step 7) waits for the replicas too, with no deadline: too few
+answering keeps the shard's `space` mark, and the next pass runs it.
 
 The wait runs at most one interval past the bound: from the `rewrite` mark plus the bound
 plus `content_compaction_interval_hours` on, step 6 runs on the replicas that answer, with
@@ -3224,11 +3224,14 @@ The run brings the namespaces back several at once, smallest first, under one bo
 `knowledge_content_recount_now_concurrency` (8 by default) statements at a time. A
 namespace's steps hold one slot, and during its `term_df` recount the statement that plans
 its term ranges, then each of the ranges, holds one instead. No more namespaces are under
-way than the bound. A freed slot goes to the statement that has waited longest, so a
-namespace's next step can wait behind every range another has queued; the run never has
-more statements under way than the bound. The bound is at most `ch_pool_maxsize` when that
-is above 0: past the pool a statement would wait for a slot and be refused. Each namespace
-serves once its own steps end, while the others go on.
+way than the bound, nor than `pg_pool_max_size`: a namespace's steps hold one pooled
+Postgres connection at a time, and past the pool a step could wait out
+`pg_statement_timeout_ms` for one and fail, leaving its namespace `restoring`. A freed
+statement slot goes to the statement that has waited longest, so a namespace's next step can
+wait behind every range another has queued; the run never has more statements under way than
+the bound. The bound is at most `ch_pool_maxsize` when that is above 0: past the ClickHouse
+pool a statement would wait for a pool slot and be refused. Each namespace serves once its
+own steps end, while the others go on.
 
 The `term_df` recount reads the term ranges of the [daily recount](#the-daily-recount) and
 writes each range's corrections once it has read them. The ranges' terms are disjoint and
@@ -3260,17 +3263,20 @@ shard restores into a service whose writer replicas are scaled so, and scaled ba
 run ends, about 192 vCPU-hours a shard restored; a split's target is scaled the same way
 before its step 4. On writer replicas of 2 × 8 vCPU each, 8 statements share 16 vCPU: at
 best about 4×10^6 postings a second, about 5 hours for a whole shard, since more statements
-on the same cores only queue. The writer replicas the recount runs on also take writes, and
-those writes slow meanwhile: an org's restore runs in place while the shard's other orgs
-write, a split's target serves its other namespaces, and in a whole shard's restore the
-namespaces already back write while the others come back. At 1 the statements run one after
-another. The commands read the setting from their own environment or settings file, not from
-the deployment's runtime overrides.
+on the same cores only queue. The writer replicas the recount runs on take the shard's other
+writes meanwhile, and those writes slow, whichever run recounts: an org's restore runs in
+place while the shard's other orgs write, a split's target serves its other namespaces, a
+whole shard's restore serves the namespaces already back while the others come back, and a
+cutover, which runs while its own cell serves nothing, slows the namespaces another cell
+serves from the shard. At 1 the statements run one after another. The commands read the
+setting from their own environment or settings file, not from the deployment's runtime
+overrides.
 
 The content scale gates judge a full shard of the layout whose recount gains only from the
 namespaces at once: 10^4 namespaces of 10^5 chunks, each one range at the default
 `knowledge_content_recount_range_postings`, restored on writer replicas of 2 × 32 vCPU at
-the default 8. They fail a run set up otherwise (`bench/content_scale_gates.py`).
+the default 8, by a process whose `pg_pool_max_size` is at least 8 so that 8 namespaces are
+under way. They fail a run set up otherwise (`bench/content_scale_gates.py`).
 
 A namespace whose step fails is logged as it fails while the others go on, and stays
 `restoring`, named in `coverage`, if it failed before it was set `active`. The run then
