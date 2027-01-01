@@ -324,6 +324,29 @@ async def test_a_bare_retirement_keeps_no_text_and_merges_with_the_row_it_retire
     assert (tomb["embedding_dim"], tomb["concepts"]) == (0, [])
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bare", [False, True], ids=["whole rows", "bare"])
+@pytest.mark.parametrize(
+    ("asked", "tables"),
+    [
+        ({}, ["loom.memory_embeddings", "loom.entity_vectors"]),
+        ({"entity_vectors_first": True}, ["loom.entity_vectors", "loom.memory_embeddings"]),
+    ],
+    ids=["by default", "entity vectors first"],
+)
+async def test_a_retirement_sends_the_entity_vector_tombstones_first_only_when_asked(
+    asked: dict[str, bool], tables: list[str], bare: bool
+) -> None:
+    """A retirement sends a key's embedding tombstones and then its entity vectors'. Asked
+    for the entity vectors first, it sends them before the embedding rows, which are what
+    the sensitivity invariant counts. Either order writes one insert a table."""
+    ent = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "memory_key": "k"}
+    ch = _VectorsCH([dict(_LIVE)], [dict(ent)])
+    assert await M.retire_vectors_for_keys([(_KEY, 42)], ch=ch, bare=bare, **asked) == 1
+    assert [table for table, _, _ in ch.insert_calls] == tables
+    assert all(rows[0]["tombstoned_at"] is not None for _, rows, _ in ch.insert_calls)
+
+
 class _RMTCH:
     """A memory_embeddings / entity_vectors store that answers reads as FINAL does
     (per sort key the highest version, or the later insert on a tie)."""
