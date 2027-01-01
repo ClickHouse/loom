@@ -6931,6 +6931,48 @@ async def test_a_clear_lands_on_the_row_it_read_verified_or_redacted_since(
     assert await resolver._unlink("o", read, "m2") is cleared
 
 
+async def test_a_link_to_a_peer_that_is_gone_leaves_a_redacted_head_with_its_redaction(
+    monkeypatch,
+) -> None:
+    """Removing a link is no verdict on content, so a redacted head is not left out. The
+    version written names its links, its status and its version alone: every other
+    column, the redaction among them, is the store's copy of the head."""
+    import server.memory.store as memory_repo
+
+    redaction = {
+        "value_text": REDACTED_VALUE,
+        "value_json": "{}",
+        "redacted_at": datetime(2026, 1, 3),
+        "redaction_reason": "requested",
+    }
+    head = _mem("m1", status="conflicted", conflict_with=["m2"], version=4, **redaction)
+    sent: list[tuple[Any, ...]] = []
+    written: list[dict[str, Any]] = []
+    mirrored: list[dict[str, Any]] = []
+
+    async def write(org, ids, update, *, skip, on_written, **kw):
+        sent.append((org, ids, kw))
+        rows = [] if skip(head) else [{"memory_id": head.memory_id, **update(head)}]
+        written.extend(rows)
+        on_written(rows)
+        return len(rows)
+
+    async def mirror(rows, **kw):
+        mirrored.extend(rows)
+        assert kw == {"judged": True}
+
+    monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
+    monkeypatch.setattr(memory_repo, "mirror_status_to_embeddings", mirror)
+    assert await resolver._unlink("o", head, "m2") is True
+    row = {"memory_id": "m1", "conflict_with": [], "version": 5, "status": "active"}
+    assert written == [row]
+    assert sent == [
+        ("o", ["m1"], {"namespace": "ns", "guard_versions": None, "strong": True, "judged": True})
+    ]
+    assert mirrored == [row], "the search row learns the head is active again"
+    assert {k: getattr(head, k) for k in redaction} == redaction, "the head read is untouched"
+
+
 @pytest.fixture
 def retire_env(monkeypatch: pytest.MonkeyPatch) -> NS:
     from server.memory.app import auto_resolution, conflicts, intent_marks, projection_failures
