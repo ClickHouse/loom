@@ -703,13 +703,22 @@ async def _list(
     *,
     world_time: bool,
     reader: LabelScope = READER,
+    world: datetime = _ASKED,
+    stated_dates_only: bool = False,
 ) -> Any:
     """The one page of `memory.list` under `reader`'s scope at the time asked, about the
-    record alone or about that time as a world time too, over a namespace whose history
-    holds `history` and whose heads today are `heads`."""
+    record alone or about `world` as a world time too, with `stated_dates_only`, over a
+    namespace whose history holds `history` and whose heads today are `heads`."""
     clickhouse(_setup(history, heads), reader)
-    times = {"known_as_of": _ASKED} | ({"as_of": _ASKED} if world_time else {})
-    input = MemoryListInput(org=ORG, namespace=NS, agent="a", limit=10, **times)
+    times = {"known_as_of": _ASKED} | ({"as_of": world} if world_time else {})
+    input = MemoryListInput(
+        org=ORG,
+        namespace=NS,
+        agent="a",
+        limit=10,
+        stated_dates_only=stated_dates_only,
+        **times,
+    )
     asked = past_time_list.asked(input)
     assert asked is not None
     with request_work.http_owner({}):
@@ -725,15 +734,20 @@ async def _read_key(
     *,
     world_time: bool,
     reader: LabelScope = READER,
+    world: datetime = _ASKED,
+    stated_dates_only: bool = False,
 ) -> Any:
     """What a read of the key `m` under `reader`'s scope at the time asked, about the
-    record alone or about that time as a world time too, answers with its coverage, over
-    a namespace whose history holds `history` and whose heads today are `heads`."""
+    record alone or about `world` as a world time too, with `stated_dates_only`, answers
+    with its coverage, over a namespace whose history holds `history` and whose heads
+    today are `heads`."""
     clickhouse(_setup(history, heads), reader)
-    instants = resolve_instants(known_as_of=_ASKED, as_of=_ASKED if world_time else None, now=_NOW)
+    instants = resolve_instants(known_as_of=_ASKED, as_of=world if world_time else None, now=_NOW)
     assert instants is not None
     with request_work.http_owner({}):
-        read = await reads.read_keys(ORG, NS, ("a", "-", "-"), ["m"], instants)
+        read = await reads.read_keys(
+            ORG, NS, ("a", "-", "-"), ["m"], instants, stated_dates_only=stated_dates_only
+        )
     answer = read.answers["m"]
     return answer.verdict, sorted(answer.gaps), read.coverage.model_dump()
 
@@ -809,17 +823,14 @@ async def test_a_key_hidden_at_the_time_asked_whose_deleted_head_the_window_remo
 
 
 async def _key_and_list(
-    clickhouse: Any,
-    versions: tuple[_Version, ...],
-    *,
-    world_time: bool,
-    reader: LabelScope = READER,
+    clickhouse: Any, versions: tuple[_Version, ...], *, world_time: bool, **asked: Any
 ) -> tuple[Any, Any]:
-    """A read of the key `m` and the list under `reader`'s scope over a namespace whose
-    history holds `versions`, with their heads today (`_heads`)."""
+    """A read of the key `m` and the list over a namespace whose history holds `versions`,
+    with their heads today (`_heads`), each under what `asked` names of `_list`'s
+    reader, world time and `stated_dates_only`."""
     heads = _heads(versions)
-    key = await _read_key(clickhouse, versions, heads, world_time=world_time, reader=reader)
-    return key, await _list(clickhouse, versions, heads, world_time=world_time, reader=reader)
+    key = await _read_key(clickhouse, versions, heads, world_time=world_time, **asked)
+    return key, await _list(clickhouse, versions, heads, world_time=world_time, **asked)
 
 
 @pytest.mark.parametrize("world_time", [False, True])
@@ -894,67 +905,131 @@ async def test_a_key_hidden_under_the_name_a_read_by_key_serves_counts_the_other
 _KEEPER = replace(READER, kept={SHADOW: frozenset({MINE[0], THEIRS[0]})})
 
 
+def _under_both_names(
+    shape: str, newer: str, *, deletes: bool = False
+) -> tuple[tuple[_Version, ...], tuple[_Version, ...]]:
+    """The history of the key `m` under both names, and that history less its hidden
+    versions: in the namespace a version the reader reads below one hidden under a
+    removal, and a head today past its own expiry, which the window removes; in the
+    shadow the reader's own version of `shape`, below another person's kept version, and
+    a live head today. `newer` names the name whose version the reader reads is the newer
+    one; with `deletes` both hidden versions are deletes."""
+    shadow_at, namespace_at = _WRITTEN, _WRITTEN + timedelta(hours=1)
+    if newer == "shadow":
+        shadow_at, namespace_at = namespace_at, shadow_at
+    own: dict[str, Any] = {
+        "live": {},
+        "expired": {"expires_at": _BETWEEN},
+        "withdrawn": {"status": "superseded"},
+        "aged": {"created": datetime(2010, 1, 1, tzinfo=UTC)},
+        "unstated": {},
+    }[shape]
+    mine = _Version(SHADOW, "m", MINE, "harbor crane mike, mine", 0.2, at=shadow_at, **own)
+    readable = _readable(at=namespace_at)
+    hidden = (
+        _hidden(at=_BETWEEN, deleted=deletes),
+        _Version(
+            SHADOW,
+            "m",
+            THEIRS,
+            _HIDDEN_TEXT,
+            0.05,
+            at=_BETWEEN + timedelta(hours=1),
+            deleted=deletes,
+        ),
+    )
+    today = (
+        replace(readable, at=_LATER, expires_at=_LATER + timedelta(days=1)),
+        replace(
+            mine, at=_LATER + timedelta(hours=1), created=_LATER, expires_at=None, status="active"
+        ),
+    )
+    return (mine, readable, *hidden, *today), (mine, readable, *today)
+
+
 @pytest.mark.parametrize(
-    ("shape", "newer", "world_time", "answered"),
+    ("shape", "newer", "world_time", "answered", "counted"),
     [
-        ("expired", "namespace", False, "not_retained"),
-        ("expired", "namespace", True, "not_retained"),
-        ("expired", "shadow", False, "ended"),
-        ("expired", "shadow", True, "ended"),
-        ("withdrawn", "namespace", False, "value"),
-        ("withdrawn", "namespace", True, "not_retained"),
-        ("aged", "namespace", False, "not_retained"),
-        ("aged", "namespace", True, "not_retained"),
+        ("expired", "namespace", False, "not_retained", None),
+        ("expired", "namespace", True, "not_retained", None),
+        ("expired", "shadow", False, "ended", None),
+        ("expired", "shadow", True, "ended", None),
+        ("withdrawn", "namespace", False, "value", 1),
+        ("withdrawn", "namespace", True, "not_retained", 1),
+        ("aged", "namespace", False, "not_retained", 1),
+        ("aged", "namespace", True, "not_retained", 1),
+        ("unstated", "namespace", False, "not_retained", 1),
+        ("unstated", "namespace", True, "not_retained", 1),
     ],
 )
-async def test_a_key_hidden_under_both_names_counts_the_name_whose_answer_a_read_by_key_picks(
+async def test_a_key_hidden_under_both_names_counts_as_the_namespace_without_them(
     clickhouse: Any,
     monkeypatch: pytest.MonkeyPatch,
     shape: str,
     newer: str,
     world_time: bool,
     answered: str,
+    counted: int | None,
 ) -> None:
     """A key whose version at the time asked is hidden under a removal in the namespace,
     above one the reader reads there, and is another person's kept version in the shadow,
     above the reader's own version there, with a head today in the namespace that the
-    retention window removes and a live one in the shadow. A read by key leaves the kept
-    version out, so the reader's own version decides the shadow, and that read does not
-    find it where it expired by the time asked (`expired`), where its status is one it
-    serves no version of about a world time (`withdrawn`), or where the window removed
-    its life (`aged`): it then picks the name whose version the reader reads at the time
-    asked is newer, and answers the namespace's `not_retained` or the shadow's `ended`.
-    The list counts the key once as `retention_window` where that read answers
-    `not_retained`, and in no gap otherwise. Fails when the list takes the reader's
-    version under the shadow as one a read by key serves: it picks the shadow, whose head
-    the check serves, and counts no gap where that read answers `not_retained`."""
+    retention window removes and a live one in the shadow (`_under_both_names`). The
+    list ranks the names as it judges a key it names, by its own rule, so it counts the
+    key as the namespace without the hidden versions does: it serves the reader's version
+    past its expiry (`expired`) and counts no gap; it serves no `superseded` version
+    (`withdrawn`), none whose life the window removed (`aged`) and, with
+    `stated_dates_only`, none with no stated start (`unstated`), and then picks the name
+    whose version the reader reads is newer and counts the namespace's head once as
+    `retention_window`. A read by key, which serves any status about the record alone and
+    no version past its expiry, answers `value` and `ended` or `not_retained` there. The
+    naming statement reads the other person's kept version, so where the namespace
+    without the hidden versions lists the key with the reader's expired version this one
+    leaves it out: the whole pages, with the entries and what the coverage counts of them,
+    are compared where neither lists it. Fails when the list ranks the names by the rule
+    of a read by key: it counts `retention_window` for an expired version, and none for a
+    `superseded` one about the record alone or, with `stated_dates_only`, one with no
+    stated start, where the namespace without the hidden versions counts the other."""
     monkeypatch.setattr(settings, "retention_memory_days", 3650)
-    shadow_at, namespace_at = _WRITTEN, _WRITTEN + timedelta(hours=1)
-    if newer == "shadow":
-        shadow_at, namespace_at = namespace_at, shadow_at
-    own: dict[str, Any] = {
-        "expired": {"expires_at": _BETWEEN},
-        "withdrawn": {"status": "superseded"},
-        "aged": {"created": datetime(2010, 1, 1, tzinfo=UTC)},
-    }[shape]
-    mine = _Version(SHADOW, "m", MINE, "harbor crane mike, mine", 0.2, at=shadow_at, **own)
-    readable = _readable(at=namespace_at)
-    versions = (
-        mine,
-        readable,
-        _hidden(at=_BETWEEN),
-        _Version(SHADOW, "m", THEIRS, _HIDDEN_TEXT, 0.05, at=_BETWEEN + timedelta(hours=1)),
-        # The namespace's head today, past its own expiry, and the shadow's, live.
-        replace(readable, at=_LATER, expires_at=_LATER + timedelta(days=1)),
-        replace(
-            mine, at=_LATER + timedelta(hours=1), created=_LATER, expires_at=None, status="active"
-        ),
-    )
-    key, page = await _key_and_list(clickhouse, versions, world_time=world_time, reader=_KEEPER)
+    versions, without = _under_both_names(shape, newer)
+    asked = {"reader": _KEEPER, "stated_dates_only": shape == "unstated"}
+    key, page = await _key_and_list(clickhouse, versions, world_time=world_time, **asked)
+    _, page_without = await _key_and_list(clickhouse, without, world_time=world_time, **asked)
     assert key[0] == answered
-    assert [e["memory_key"] for e in page["entries"]] == ["a", "z"]
-    counted = 1 if answered == "not_retained" else None
     assert _gap_count(page["coverage"], "retention_window") == counted
+    assert _gap_count(page_without["coverage"], "retention_window") == counted
+    if shape != "expired":
+        assert page == page_without
+
+
+@pytest.mark.parametrize(
+    ("shape", "world", "deletes"),
+    [
+        # No version starts by a world time before 1970, so neither name serves one.
+        ("live", datetime(1960, 1, 1, tzinfo=UTC), True),
+        # Every version starts by one past the end of a DateTime column.
+        ("withdrawn", datetime(2200, 1, 1, tzinfo=UTC), False),
+    ],
+)
+async def test_a_key_hidden_under_both_names_about_a_world_time_out_of_range_counts_as_without_them(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, shape: str, world: datetime, deletes: bool
+) -> None:
+    """The key of `_under_both_names` about a world time before 1970, with both hidden
+    versions deletes, which the naming statement then leaves the key out for, and one
+    past 2106: the list ranks the names as the namespace without the hidden versions
+    judges them, which serves the shadow's version neither before 1970 nor, past 2106,
+    for its `superseded` status, and counts the namespace's head once as
+    `retention_window`, as that namespace and a read by key do. Fails when the list
+    takes the reader's live version as the one that decides and that it serves where no
+    version starts by the world time: it picks the shadow and counts no gap."""
+    monkeypatch.setattr(settings, "retention_memory_days", 3650)
+    versions, without = _under_both_names(shape, "namespace", deletes=deletes)
+    asked = {"reader": _KEEPER, "world": world}
+    key, page = await _key_and_list(clickhouse, versions, world_time=True, **asked)
+    _, page_without = await _key_and_list(clickhouse, without, world_time=True, **asked)
+    assert key[0] == "not_retained"
+    assert _gap_count(page["coverage"], "retention_window") == 1
+    assert page == page_without
 
 
 @pytest.mark.parametrize("world_time", [False, True])

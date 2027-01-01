@@ -100,9 +100,14 @@ from server.memory.domain.decision_filters import keeps_high
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.memory_types import DEFINITION
-from server.memory.domain.past_time import CHANGE_LIVE_STATUSES, LadderVersion, Turn
+from server.memory.domain.past_time import (
+    CHANGE_LIVE_STATUSES,
+    LadderVersion,
+    Turn,
+    list_served_statuses,
+)
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
-from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.reads import SERVED_ROWS
@@ -535,9 +540,10 @@ class HiddenKey:
     at_bound: ByName[int]
     # The names where the version that decides at the bound, of the versions a read by key
     # reads (another person's kept version left out), is one the request may read that
-    # the read finds, and those where it is one the request may not read, for which that
-    # read answers the name as one that never existed. A name in neither has a delete or
-    # no version deciding there, or one the read answers without finding (`_decides`).
+    # the list's rule finds, and those where it is one the request may not read, for
+    # which the rule answers the name as one that never existed. A name in neither has a
+    # delete or no version deciding there, or one the rule answers without finding
+    # (`_decides`).
     readable_decides: frozenset[str]
     hidden_decides: frozenset[str]
 
@@ -1476,13 +1482,21 @@ _WINDOW_DUE = (
 @dataclass(frozen=True, slots=True)
 class Listed:
     """What a list asks `heads_behind` beside its scope: the world time it names its keys
-    about, and the retention window in force with the instant the head check judges it
-    at (`app.past_time.window_due`)."""
+    about, the retention window in force with the instant the head check judges it at
+    (`app.past_time.window_due`), and what the rule the list judges the keys it names by
+    serves (`app.past_time.read_scope`), which the statement ranks the names of a key it
+    reads for a hidden deciding version by (`_decides`)."""
 
     world: datetime | None
     # The window's days; None when no window is in force.
     window_days: int | None
     now: datetime
+    # The statuses the rule serves at the time asked, None for every status.
+    served: tuple[str, ...] | None = list_served_statuses()
+    # The rule hides a version past its own expiry at the record bound.
+    expiry_applies: bool = False
+    # The list serves a version only by a start its writer stated (`stated_dates_only`).
+    stated_dates_only: bool = False
 
 
 async def heads_behind(
@@ -1600,10 +1614,10 @@ def _with_hidden_keys(
     by key and that namespace judge the key (`app.past_time.judge_names`), and whether
     the key is `high` in a version under a name whose head the request may read, another
     person's kept version left out, as a read by key takes it (`bounds_and_heads`,
-    `app.past_time.key_wide`), and under each name what a read by key ranks that name's
-    answer by (`app.past_time._picked`): the newest version at or below the bound the
-    request may read there, and whether the version that decides there is one the
-    condition admits that the read finds, one the condition does not admit, or neither
+    `app.past_time.key_wide`), and under each name what the page ranks that name by
+    (`app.past_time._picked_name`): the newest version at or below the bound the request
+    may read there, and whether the version that decides there is one the condition
+    admits that the list's rule finds, one the condition does not admit, or neither
     (`_decides`). `_behind` makes them a `HiddenKey`. Only a key one of whose heads the
     head check answers for before the label check is returned: one not deleted above
     every history row the request may read under its name (`pending`), or one the
@@ -1740,54 +1754,87 @@ def _with_hidden_keys(
 def _decides(listed: Listed, params: dict[str, Any], unkept: str) -> str:
     """The select-list columns that say what decides a key at the record bound under one
     name, of the versions a read by key reads there, another person's kept version left
-    out by `unkept` (an `AND` clause), as that read judges it (`app.past_time.judge`):
-    `decides_here` is 2 for a version the label condition admits that the read finds, 1
-    for one the condition does not admit, for which the read drops the name, and 0
-    otherwise: a delete or no version, a version whose life the retention window
-    removed, for which the read decides nothing, or one the condition admits that the
-    read answers without finding, past its expiry at the bound or, about the world time
-    of `listed`, of a status it does not serve then (`LIVE_STATUSES`) or ended by then.
-    Its parameters are set in `params`, the window's by the caller. They are aggregates
-    over the versions of a key under one name.
+    out by `unkept` (an `AND` clause), as the list's rule judges it where the list names
+    the key (`app.past_time.judge` under `listed`'s rule): `decides_here` is 2 for a
+    version the label condition admits that the rule finds, 1 for one the condition does
+    not admit, for which the rule drops the name, and 0 otherwise: a delete or no
+    version, a version whose life the retention window removed, for which the rule
+    decides nothing, or one the condition admits that the rule answers without finding:
+    of a status it does not serve (`Listed.served`), past its own expiry at the bound
+    where it hides that, with `stated_dates_only` one with no stated start that is not
+    redacted, which it withholds, or about the world time of `listed` one that ended by
+    then. Its parameters are set in `params`, the window's by the caller. They are
+    aggregates over the versions of a key under one name.
 
     Each test is of the newest counted version there, whose tests `newest_here` holds one
-    bit each. The window removes a life whole and an earlier life was first written
-    earlier, so where the window removed that version's life it removed every counted
-    one. The read tests the expiry on that version whatever the world time. About the
-    record alone it judges that version, and about a world time too where that version
-    starts by then (`_starts_by`); where it starts later the version that decides is
-    below it, and the status and the end go untested, as `_admitted` then tests whether
-    the condition admits any live version there."""
-    # One bit a test of a row, lowest first, so the group keeps one number: past its expiry
-    # at the bound (`domain.past_time._passed`), first written before the window
-    # (`app.past_time.aged_out`), and of a status the read does not serve about the world
-    # time or ended by then.
-    tests = ["ifNull(toUInt64(toUnixTimestamp(expires_at)) * 1000000000 <= {k:UInt64}, 0)"]
+    bit each. The window removes a life whole and an earlier life was first written earlier,
+    so where the window removed that version's life it removed every counted one; a restored
+    snapshot can carry an older first write at a newer version, which the window then
+    removes alone, and the rule decides by the versions below it where the statement takes
+    the name as deciding nothing. A rule that hides an expired version tests the expiry on
+    that version whatever the world time. About the record alone it judges that version, and
+    about a world time too where that version starts by then (`_starts_by`); where it starts
+    later the version that decides is below it, and the other tests go untested, as
+    `_admitted` then tests whether the condition admits any live version there. Before 1970
+    no version starts by the world time, so the rule finds none and drops no name for a
+    hidden one: every name decides nothing."""
+    starts = "1" if listed.world is None else _starts_by(listed.world, params, unkept)
+    if starts == "0":
+        return "0 AS decides_here"
+    # One bit a test of a row, in this order, so the group keeps one number: past its
+    # expiry at the bound (`domain.past_time._passed`), first written before the window
+    # (`app.past_time.aged_out`), and one the rule does not serve where it decides.
+    bits: dict[str, str] = {}
+    if listed.expiry_applies:
+        bits["expired"] = (
+            "ifNull(toUInt64(toUnixTimestamp(expires_at)) * 1000000000 <= {k:UInt64}, 0)"
+        )
     if listed.window_days is not None:
-        tests.append(
+        bits["aged"] = (
             "toUInt64(toUnixTimestamp(created_at)) + {w_days:UInt64} * 86400 <= {now_s:UInt64}"
         )
-    starts = "0" if listed.world is None else _starts_by(listed.world, params, unkept)
-    if starts != "0":
-        ended = "valid_to IS NOT NULL"
-        if starts != "1":
-            ended = "ifNull(toUnixTimestamp(valid_to) <= {w_s:UInt32}, 0)"
-        tests.append(f"status NOT IN ({', '.join(map(repr, LIVE_STATUSES))}) OR {ended}")
-    found = "NOT bitTest(newest_here, 0)"
-    if starts != "0":
-        unserved = f"bitTest(newest_here, {len(tests) - 1})"
-        found += f" AND NOT {unserved}" if starts == "1" else f" AND NOT ({starts} AND {unserved})"
-    gone = " OR bitTest(newest_here, 1)" if listed.window_days is not None else ""
+    unserved: list[str] = []
+    if listed.served is not None:
+        params["rule_served"] = list(listed.served)
+        unserved.append("toString(status) NOT IN {rule_served:Array(String)}")
+    if listed.world is not None:
+        # Past the end of a DateTime column every stored end is before the world time.
+        unserved.append(
+            "valid_to IS NOT NULL"
+            if starts == "1"
+            else "ifNull(toUnixTimestamp(valid_to) <= {w_s:UInt32}, 0)"
+        )
+    if listed.stated_dates_only:
+        # A redacted version answers as redacted before the rule withholds it.
+        unserved.append("valid_at IS NULL AND redacted_at IS NULL")
+    if unserved:
+        bits["unserved"] = " OR ".join(f"({test})" for test in unserved)
+    names = list(bits)
+
+    def bit(name: str) -> str:
+        return f"bitTest(newest_here, {names.index(name)})"
+
+    found = []
+    if "expired" in bits:
+        found.append(f"NOT {bit('expired')}")
+    if "unserved" in bits:
+        found.append(
+            f"NOT {bit('unserved')}" if starts == "1" else f"NOT ({starts} AND {bit('unserved')})"
+        )
+    gone = f" OR {bit('aged')}" if "aged" in bits else ""
     live = (
         f"maxIf(version, {_COUNTED} AND tombstoned_at IS NULL{unkept})"
         f" > maxIf(version, {_COUNTED} AND tombstoned_at IS NOT NULL{unkept})"
     )
     admitted = _admitted(listed.world, params, unkept)
-    bits = " + ".join(f"{1 << i} * ({test})" for i, test in enumerate(tests))
-    return (
-        f"argMaxIf(toUInt8({bits}), version, {_COUNTED}{unkept}) AS newest_here,\n"
-        f"multiIf(NOT ({live}){gone}, 0, NOT ({admitted}), 1, {found}, 2, 0) AS decides_here"
+    decides = (
+        f"multiIf(NOT ({live}){gone}, 0, NOT ({admitted}), 1,"
+        f" {' AND '.join(found) or '1'}, 2, 0) AS decides_here"
     )
+    if not bits:
+        return decides
+    packed = " + ".join(f"{1 << i} * ({test})" for i, test in enumerate(bits.values()))
+    return f"argMaxIf(toUInt8({packed}), version, {_COUNTED}{unkept}) AS newest_here,\n{decides}"
 
 
 def _whole_keys(rows: list[Any]) -> list[Any]:
@@ -1809,8 +1856,8 @@ def _behind(rows: Iterable[Any]) -> dict[KeyId, Head | HiddenKey]:
     heads: dict[KeyId, ByName[Head]] = {}
     bounds: dict[KeyId, ByName[KeyBounds]] = {}
     at_bound: dict[KeyId, ByName[int]] = {}
-    # By key, the names where a version the request may read decides at the bound and a
-    # read by key finds it, and those where one it may not read decides.
+    # By key, the names where a version the request may read decides at the bound and the
+    # list's rule finds it, and those where one it may not read decides.
     decides: dict[KeyId, tuple[set[str], set[str]]] = {}
     for r in rows:
         key, name, head = _key_id(r), str(r["namespace"]), _head(r)
