@@ -70,7 +70,8 @@ class ValidationError(LoomServerError):
     source of the namespace, give two classes.
     `insights.query` answers it with `reason` `labels_leave_rows_out` and the `table` for a
     report over `memory_usage_totals` or `memory_record_conflicts` by a caller whose labels
-    leave out rows of the namespace.
+    leave out rows of the namespace, and `knowledge.source.consolidate` with that reason
+    for a confirm by a caller whose labels may hide a copy in a namespace it counts.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
@@ -3025,7 +3026,13 @@ class BackendUnavailableError(LoomServerError):
     tell whether the caller reads that set, so nothing was written, whatever pinned
     memories the set holds. An update or a restore of a row whose label carries items
     answers it so too where the request's check of the item sets could not be verified and
-    neither read nor refused that row's set.
+    neither read nor refused that row's set. A `knowledge.source.consolidate` confirm
+    answers it so, before any count is read, when the caller's removal entries of a
+    namespace it counts cannot be judged: they or the caller's label scope could not be
+    read, the gate check of a lapsed one could not verify, or the org holds more of them
+    than `label_removals_max`, which hide copies from every caller. Nothing was changed,
+    so it is `retryable`, but past `label_removals_max` the same confirm is refused again
+    until the org holds fewer entries or an operator raises `LOOM_LABEL_REMOVALS_MAX`.
 
     A write filed under a person's login handle (docs/architecture/labels.md) answers it
     when the directory's read of that handle ended at its bound with no handle that is
