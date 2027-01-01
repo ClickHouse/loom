@@ -604,8 +604,8 @@ async def test_each_reached_draft_goes_whole_and_a_held_ones_wait_row_names_it(
         "req-made-up-1",
     )
     assert label_reach.DRAFT_WAIT_SCOPE == "label_reached_drafts"
-    # the reached rows of every table and the documents, as without drafts, and one delete
-    assert n == 2 * len(steps_labels.REACH_TABLES) + 2 + 1
+    # each namespace's rows and its asks, and the documents, as without drafts, and one delete
+    assert n == 2 * (len(steps_labels.REACH_TABLES) + 1) + 2 + 1
 
 
 async def test_a_key_whose_latest_version_is_reached_goes_whole_with_its_history_and_copies(

@@ -721,6 +721,7 @@ _ERASURE_TABLES = sorted(
         *steps_labels.REACH_TABLES,
         *(table for family in steps_labels.FAMILIES for table, _ in family.deletes()),
         *steps_labels._OUTSIDE_TABLES,
+        steps_labels.CHANGE_REQUESTS,
         "loom.document_drafts",
         "loom.documents",
         "loom.erasure_hold_waits",
