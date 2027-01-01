@@ -714,6 +714,41 @@ async def test_a_kept_version_and_the_shared_one_on_one_page_each_take_their_own
     assert all(t is not None and t <= 1.0 for _, t in calls)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copy_first", [False, True], ids=["original_first", "copy_first"])
+async def test_a_copy_under_another_writer_and_its_original_on_one_page_each_take_their_own_fields(
+    reads, records, copy_first: bool
+):
+    """A namespace restored into itself under another agent holds each decision's id at a
+    second writer: the extractor's mined decision speaks from its meeting with its own
+    record's owner, and the copy, another agent's row, reads as recorded with its own
+    record's owner. A page that lists both serves each row what a page of that row alone
+    serves, whichever comes first. Fails when the page is read in one call, where the trust
+    read answers by id and one row's origin or record serves both."""
+    original = _row()
+    copy = {**original, "agent": "agent:restorer"}
+    _with_edge(reads, original, _edge(original))
+    records.by_ns = {
+        NS: [
+            _people_record(original, owner="Ana Ruiz", owner_basis="stated"),
+            _people_record(copy, owner="Bo Chen", owner_basis="stated"),
+        ]
+    }
+
+    async def page(rows: list[dict[str, Any]]) -> list[tuple[str | None, Any]]:
+        entries = [_list_entry(r["memory_key"]) for r in rows]
+        await apply_page_trust(ORG, list(zip(entries, rows, strict=True)))
+        return [(e.origin, e.model_dump(mode="json").get("owner")) for e in entries]
+
+    alone = {r["agent"]: (await page([r]))[0] for r in (original, copy)}
+    assert alone == {
+        EXTRACTOR_AGENT: ("meeting", "Ana Ruiz"),
+        "agent:restorer": ("recorded", "Bo Chen"),
+    }
+    rows = [copy, original] if copy_first else [original, copy]
+    assert await page(rows) == [alone[r["agent"]] for r in rows]
+
+
 def _classed(*namespaces: str) -> list[Any]:
     from server.core.field_classes import Declaration
 

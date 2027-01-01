@@ -228,6 +228,7 @@ Read a namespace's stored finding counts by day, newest first: how many findings
 | `codes` | `list[StoredFindingCode]` | Every code an answered day counted, zero included, once: by source (`audit`, `validate`, `worklist`), then by code. |
 | `days` | `list[StoredFindingDay]` | The stored days of the window, newest first; a day with no row is absent. |
 | `not_shown` | `list[str]` | The stored keys of worklist kinds whose count the caller is not shown: named, and in no other list or map of the answer. |
+| `counts_withheld` | `bool` | True when your labels may hide a row of the namespace or of its shadow: the pass counted every row, so `codes`, `days` and `not_shown` are empty, not read. |
 
 ## `namespace.get`
 

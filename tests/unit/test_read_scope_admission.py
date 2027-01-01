@@ -586,7 +586,7 @@ async def test_the_out_of_date_reads_carry_the_scope() -> None:
     whole namespace."""
     from server.memory.store import code_links, event_refs
 
-    memory = ("n", "a", "u1", "s1", "k", "00000000-0000-0000-0000-000000000001")
+    memory = code_links.StoredAt("n", "a", "u1", "s1", "k", "00000000-0000-0000-0000-000000000001")
 
     async def reads(scope: ReadFilters) -> _CH:
         ch = _CH()

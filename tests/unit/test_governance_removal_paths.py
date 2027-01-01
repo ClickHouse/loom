@@ -266,6 +266,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.redaction:derived_fact_scrub": "memory.redact",
     "server.memory.store.redaction:key_derivative_scrubs": "memory.redact",
     "server.memory.store.redaction:kind_record_scrubs": "memory.redact",
+    "server.memory.store.redaction:operand_page_scrubs": "memory.redact",
     "server.memory.store.redaction:run_scrubs": "memory.redact",
     "server.memory.store.redaction:scrub_shared_copies": "memory.redact",
     "server.memory.store.refusals:_delete_old_shared": "memory.demote",

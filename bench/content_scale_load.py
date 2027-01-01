@@ -962,14 +962,17 @@ ROUNDS = (
     ("segments", "segments"),
     ("postings", "candidates"),
     ("vector_codes", "candidates"),
+    # The candidate statement reads `placement` beside its legs: one that reads neither leg,
+    # as a search whose words all draw nothing sends, is known by it.
+    ("placement", "candidates"),
 )
 
 
 @dataclass(frozen=True)
 class Statement:
     """One statement a search sent: the replica that ran it, its round, its wall time, its
-    object-store GETs, when it started, in microseconds, and its CPU-seconds; and whether it
-    ended in an exception, so its time is not its work's."""
+    object-store GETs, when it started, in microseconds, and its CPU-seconds; whether it
+    ended in an exception, so its time is not its work's; and the rows it read."""
 
     host: str
     round: str | None
@@ -978,6 +981,7 @@ class Statement:
     start_us: int
     cpu_s: float = 0.0
     failed: bool = False
+    rows: int = 0
 
     @property
     def end_us(self) -> int:
@@ -1000,6 +1004,7 @@ def statement_of(row: Mapping[str, Any]) -> Statement:
         int(row["start_us"]),
         float(row["cpu_s"]),
         bool(row["failed"]),
+        int(row["rows"]),
     )
 
 
@@ -1010,7 +1015,7 @@ SELECT hostName() AS host, tables, query_duration_ms AS ms,
        toUnixTimestamp64Micro(query_start_time_microseconds) AS start_us,
        (ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'])
            / 1e6 AS cpu_s,
-       type = 'ExceptionWhileProcessing' AS failed
+       type = 'ExceptionWhileProcessing' AS failed, read_rows AS rows
 FROM system.query_log
 WHERE event_date >= yesterday() AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
   AND is_initial_query AND position(log_comment, {tag:String}) > 0

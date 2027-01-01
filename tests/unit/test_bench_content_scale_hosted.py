@@ -58,6 +58,7 @@ from bench import content_scale_corpus as corpus
 from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
+from bench import content_scale_lexical
 from bench import content_scale_load as load
 from bench import content_scale_slices as slices
 from server.core import ch, ch_params, content_directory, pg
@@ -258,7 +259,7 @@ def test_h2_is_refused_on_the_generator_without_the_peaks_rate_and_for_h1s_legs(
         tmp_path, "model.json", {"narrowest_draws": 40, "peak_rate": 90.0, "cost_rates": rates}
     )
     texts = _texts(tmp_path, {"text": "a b", "path": "a.md"})
-    ready = [*READY, "--texts", texts, "--model", model]
+    ready = [*READY, "--texts", texts, "--model", model, "--labelled", _labelled_set(tmp_path)]
 
     assert hosted.refusal(_args(*ready, "--peak-rate", "90", rung="H2")) is None
     assert hosted.refusal(_args(*ready, "--peak-rate", "120", rung="H2")) is None
@@ -1059,6 +1060,9 @@ def test_each_statements_round_is_the_first_of_its_tables_by_the_rounds_order() 
     assert load.round_of(["ladder.postings", "ladder.vector_codes"]) == "candidates"
     assert load.round_of(["ladder.segments", "ladder.heads"]) == "heads"
     assert load.round_of(["ladder.chunk_terms"]) == "completion"
+    # a candidate statement that read neither leg
+    assert load.round_of(["ladder.access_principal_groups", "ladder.placement"]) == "candidates"
+    assert load.round_of(["ladder.placement", "ladder.heads"]) == "heads"
     assert load.round_of(["system.one"]) is None
     assert load.round_of([]) is None
 
@@ -1094,9 +1098,9 @@ async def test_a_passs_statements_are_read_from_every_replica_by_its_tag(monkeyp
             run["sql"], run["params"] = sql, params
             row = {"host": "r1", "ms": 12, "gets": 3, "start_us": 100, "cpu_s": 0.25, "failed": 0}
             return [
-                {**row, "search": 0, "tables": ["d.vectors"]},
-                {**row, "search": 0, "tables": ["d.postings"], "failed": 1},
-                {**row, "search": 2, "tables": ["d.heads"], "host": "r2"},
+                {**row, "search": 0, "tables": ["d.vectors"], "rows": 0},
+                {**row, "search": 0, "tables": ["d.postings"], "failed": 1, "rows": 0},
+                {**row, "search": 2, "tables": ["d.heads"], "host": "r2", "rows": 40},
             ]
 
     found = await hosted.statements(Client(), "p1")
@@ -1115,8 +1119,9 @@ async def test_a_passs_statements_are_read_from_every_replica_by_its_tag(monkeyp
             _statement("r1", "vectors", 100, 12.0, 3, 0.25),
             load.Statement("r1", "candidates", 12.0, 3, 100, 0.25, failed=True),
         ],
-        2: [_statement("r2", "heads", 100, 12.0, 3, 0.25)],
+        2: [load.Statement("r2", "heads", 12.0, 3, 100, 0.25, rows=40)],
     }
+    assert "read_rows AS rows" in run["sql"]
     # A failed statement's time is left out of its round's.
     timed = [hosted.Timed(_answer(0.0), found[0])]
     assert hosted.of_round(timed, "candidates") == []
@@ -2182,6 +2187,11 @@ async def test_h2_places_its_neighbours_and_runs_each_leg_on_the_load(monkeypatc
         assert client == "search" and not exhaustive
         return 24.0
 
+    async def lexical(run, rng):
+        # last, after the cost leg: it writes into the first namespace
+        assert {"latency", "cost"} <= set(run.results)
+        run.results["lexical"] = {"recall": {}}
+
     monkeypatch.setattr(settings, "content_exhaustive_rows", 3333)
     monkeypatch.setattr(hosted, "placed", placed)
     monkeypatch.setattr(hosted, "real_source", real_source)
@@ -2194,6 +2204,7 @@ async def test_h2_places_its_neighbours_and_runs_each_leg_on_the_load(monkeypatc
     monkeypatch.setattr(hosted, "cost", cost)
     monkeypatch.setattr(hosted, "_clients", clients)
     monkeypatch.setattr(hosted, "service_vcpu", service_vcpu)
+    monkeypatch.setattr(content_scale_lexical, "leg", lexical)
     args = _args(*READY, "--texts", "c.jsonl", "--peak-rate", "90", rung="H2")
     results: dict[str, Any] = {"rung": "H2"}
     saved: list[set[str]] = []
@@ -2209,9 +2220,10 @@ async def test_h2_places_its_neighbours_and_runs_each_leg_on_the_load(monkeypatc
     assert trained == [[hosted.FIXED]] * checkpoints + [sorted(hosted.FILTERED.values())]
     assert results["shards"] == len(load.NAMESPACES)
     assert results["latency"] == {"mixes": []}
+    assert results["lexical"] == {"recall": {}}
     assert results["neighbours"] == {}
-    # The cost leg runs last, the other legs' sections saved before it, with the load's
-    # window to read the writer's CPU over.
+    # The cost leg runs after the other legs but the lexical one, their sections saved
+    # before it, with the load's window to read the writer's CPU over.
     assert results["cost"] == {"components": {}}
     assert {"filtered_rows", "latency"} <= saved[-1] and "cost" not in saved[-1]
     [(since, until)] = windows
@@ -3410,3 +3422,51 @@ async def test_the_erasure_legs_masking_run_starts_where_an_hourly_run_would_hav
         (1, 3, content_passes.MASKING): masking,
     }
     assert content_masking.starts_from(marks_after, (1, 3)) == (upto, nonce)
+
+
+# --- rung H2's lexical leg ----------------------------------------------------------------
+def _labelled_set(tmp_path: Any) -> str:
+    """A BEIR set of four passages, one titled and one blank, and three questions, the
+    third judged with no relevant passage."""
+    root = tmp_path / "tiny"
+    (root / "qrels").mkdir(parents=True)
+    passages = [
+        {"_id": "p1", "title": "Alpha", "text": "alpha beta gamma"},
+        {"_id": "p2", "title": "", "text": "delta epsilon"},
+        {"_id": "p3", "title": "", "text": "   "},
+        {"_id": "p4", "title": "", "text": "zeta eta theta"},
+    ]
+    (root / "corpus.jsonl").write_text("".join(json.dumps(p) + "\n" for p in passages))
+    questions = [{"_id": f"q{i}", "text": f"question  {i}"} for i in (1, 2, 3)]
+    (root / "queries.jsonl").write_text("".join(json.dumps(q) + "\n" for q in questions))
+    (root / "qrels" / "test.tsv").write_text(
+        "query-id\tcorpus-id\tscore\nq1\tp1\t1\nq2\tp4\t1\nq3\tp2\t0\n"
+    )
+    return str(root)
+
+
+@pytest.mark.usefixtures("cloud_key")
+def test_h2s_lexical_leg_is_refused_without_a_labelled_set_or_a_question(tmp_path) -> None:
+    rates = dict.fromkeys(gates.COST_RATES, 1.0)
+    model = _file(
+        tmp_path, "model.json", {"narrowest_draws": 40, "peak_rate": 90.0, "cost_rates": rates}
+    )
+    texts = _texts(tmp_path, {"text": "a b", "path": "a.md"})
+    ready = [*READY, "--texts", texts, "--model", model, "--peak-rate", "90"]
+
+    assert hosted.refusal(_args(*ready, rung="H2")) == (
+        "rung H2's lexical leg writes a labelled set into its slice: --labelled"
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert hosted.refusal(_args(*ready, "--labelled", str(empty), rung="H2")) == (
+        f"{empty} holds no labelled set: it lacks corpus.jsonl, queries.jsonl, qrels/test.tsv"
+    )
+    labelled = ["--labelled", _labelled_set(tmp_path)]
+    assert hosted.refusal(_args(*ready, *labelled, rung="H2")) is None
+    # a labelled arm of no question would judge nothing
+    assert hosted.refusal(_args(*ready, *labelled, "--labelled-questions", "0", rung="H2")) == (
+        "rung H2's lexical leg draws at least one question: --labelled-questions"
+    )
+    # no lexical leg: no set
+    assert hosted.refusal(_args(*ready, "--leg", "latency", rung="H2")) is None

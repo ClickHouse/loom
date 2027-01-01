@@ -256,8 +256,8 @@ def _file_row(key: str, memory_type: str = "decision", **over: Any) -> dict[str,
     }
 
 
-def _meeting_trust(monkeypatch: pytest.MonkeyPatch, module: Any, **fields: Any) -> list[Any]:
-    """`module.trust_fields` answers each decision as a meeting decision no person
+def _meeting_trust(monkeypatch: pytest.MonkeyPatch, **fields: Any) -> list[Any]:
+    """`decision_trust.trust_fields` answers each decision as a meeting decision no person
     confirmed (with `fields` over it); the wanted fields of each call are recorded."""
     wanted: list[Any] = []
 
@@ -269,7 +269,7 @@ def _meeting_trust(monkeypatch: pytest.MonkeyPatch, module: Any, **fields: Any) 
             if r.get("memory_type") == "decision"
         }
 
-    monkeypatch.setattr(module, "trust_fields", trust)
+    monkeypatch.setattr(decision_trust, "trust_fields", trust)
     return wanted
 
 
@@ -280,7 +280,7 @@ async def test_a_file_block_labels_and_guides_an_unconfirmed_decision(
     label (its trust fields applied after the block was laid out), or its guidance is
     decided without them."""
     monkeypatch.setattr(mff, "get_client", lambda: _FileCH([_file_row("store")]))
-    wanted = _meeting_trust(monkeypatch, mff)
+    wanted = _meeting_trust(monkeypatch)
     out = await mff.handle_memory_for_file(
         MemoryForFileInput(org="o", namespace="eng", path="src/a.py")
     )
@@ -292,6 +292,44 @@ async def test_a_file_block_labels_and_guides_an_unconfirmed_decision(
     # one trust read, for what the hit serves and what its guidance is decided with
     (want,) = wanted
     assert decision_trust.GUIDANCE_WIRE <= want
+
+
+def _writer_trust(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """`decision_trust.trust_fields` answers by memory id, as it does, each decision the
+    extractor wrote as a meeting decision no person confirmed and another writer's as
+    recorded; the writers each call holds are recorded."""
+    calls: list[list[str]] = []
+
+    async def trust(org: str, rows: list[Any], **_: Any) -> dict[str, TrustFields]:
+        calls.append([str(r["agent"]) for r in rows])
+        return {
+            str(r["memory_id"]): TrustFields(
+                origin="meeting" if r["agent"] == "loom-decisions" else "recorded"
+            )
+            for r in rows
+        }
+
+    monkeypatch.setattr(decision_trust, "trust_fields", trust)
+    return calls
+
+
+async def test_a_file_block_gives_a_copy_under_another_writer_its_own_trust_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace restored into itself under another agent holds the decision's id at a
+    second writer, and the file listing answers both rows. Fails when their trust fields
+    are read in one call, which answers by id, so one row's origin serves both."""
+    copy = _file_row("store", agent="agent:restorer")
+    monkeypatch.setattr(mff, "get_client", lambda: _FileCH([_file_row("store"), copy]))
+    calls = _writer_trust(monkeypatch)
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(org="o", namespace="eng", path="src/a.py")
+    )
+    assert sorted((h.agent, h.origin) for h in out.hits) == [
+        ("agent:restorer", "recorded"),
+        ("loom-decisions", "meeting"),
+    ]
+    assert sorted(map(len, calls)) == [1, 1]
 
 
 async def test_a_file_block_prints_a_decisions_open_check_flags_under_its_line(
@@ -312,7 +350,7 @@ async def test_a_file_block_prints_a_decisions_open_check_flags_under_its_line(
         for f in _FLAGS
     ]
     monkeypatch.setattr(mff, "get_client", lambda: _FileCH([_file_row("store")]))
-    _meeting_trust(monkeypatch, mff, check_flags=flags)
+    _meeting_trust(monkeypatch, check_flags=flags)
     out = await mff.handle_memory_for_file(
         MemoryForFileInput(org="o", namespace="eng", path="src/a.py")
     )
@@ -328,7 +366,7 @@ async def test_a_listed_lesson_is_guided_with_its_decisions_trust(
     `guided_file_rows`): fails when a kept decision whose transcript was removed reads
     `source_recheck_needed`, or an unconfirmed one reads no lead reason."""
     rows = [_file_row("kept"), _file_row("note", "semantic")]
-    _meeting_trust(monkeypatch, mff, source_gone=True)
+    _meeting_trust(monkeypatch, source_gone=True)
     await mff.guided_file_rows("o", rows)
     kept, note = (r["use_guidance"] for r in rows)
     assert {"discussion_unconfirmed", "source_removed"} <= set(kept.reasons)
@@ -365,7 +403,7 @@ async def test_the_stack_guides_each_row_with_its_trust_fields(
     for name in ("guidance_code_states", "guidance_source_states", "guidance_event_flags"):
         monkeypatch.setattr(stack, name, states if "states" in name else notes)
     monkeypatch.setattr(stack, "row_flags", notes)
-    _meeting_trust(monkeypatch, stack)
+    _meeting_trust(monkeypatch)
     rows = [_file_row("store"), _file_row("note", "semantic")]
     read = await stack.recall_guidance_with_events("o", rows)
     decision, note = read.guidance
@@ -375,7 +413,56 @@ async def test_the_stack_guides_each_row_with_its_trust_fields(
     assert read.trust[1] is None
 
 
+async def test_the_stack_gives_a_copy_under_another_writer_its_own_trust_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the stack reads the trust fields of a decision and of its copy under
+    another agent, which holds its id, in one call, so one row's origin serves both."""
+
+    async def states(org: str, rows: list[Any], **_: Any) -> list[Any]:
+        return ["not_applicable"] * len(rows)
+
+    async def notes(org: str, rows: list[Any], **_: Any) -> list[Any]:
+        return [None] * len(rows)
+
+    for name in ("guidance_code_states", "guidance_source_states", "guidance_event_flags"):
+        monkeypatch.setattr(stack, name, states if "states" in name else notes)
+    monkeypatch.setattr(stack, "row_flags", notes)
+    calls = _writer_trust(monkeypatch)
+    rows = [_file_row("store", agent="agent:restorer"), _file_row("store")]
+    read = await stack.recall_guidance_with_events("o", rows)
+    assert [t.origin if t else None for t in read.trust] == ["recorded", "meeting"]
+    assert "discussion_unconfirmed" in read.guidance[1].reasons
+    assert "discussion_unconfirmed" not in read.guidance[0].reasons
+    assert calls == [["agent:restorer"], ["loom-decisions"]]
+
+
 # ------------------------------------------------------------------ context.pack
+
+
+async def test_a_packs_listed_decision_and_its_copy_under_another_writer_each_take_their_own_trust(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pack lists a decision and its copy under another agent, which holds its id, as a
+    namespace restored into itself under another agent leaves them: each takes the trust
+    fields of its own row, in a call of its own. Fails when the listing's trust read is one
+    call, which answers by id, so one row's origin serves both."""
+
+    async def states(org: str, rows: list[Any], **_: Any) -> list[Any]:
+        return ["not_applicable"] * len(rows)
+
+    async def notes(org: str, rows: list[Any], **_: Any) -> list[Any]:
+        return [None] * len(rows)
+
+    for name in ("guidance_code_states", "guidance_source_states", "guidance_event_flags"):
+        monkeypatch.setattr(stack, name, states if "states" in name else notes)
+    monkeypatch.setattr(stack, "row_flags", notes)
+    calls = _writer_trust(monkeypatch)
+    original = _decision_row()
+    copy = original.model_copy(update={"agent": "agent:restorer"})
+    listed = await context_pack._listed_guidance("o", [copy, original])
+    assert [t.origin if t else None for t in listed.trust] == ["recorded", "meeting"]
+    assert calls == [["agent:restorer"], ["loom-decisions"]]
 
 
 @pytest.fixture
@@ -453,7 +540,7 @@ def test_startup_recall_and_other_namespaces_pins_label_an_unconfirmed_decision(
 ) -> None:
     """A query-less session start meets recent mined decisions in these two sections
     alone: fails when one prints with no label or no `source_gone=true`."""
-    _meeting_trust(monkeypatch, stack, source_gone=True)
+    _meeting_trust(monkeypatch, source_gone=True)
     world.rows[HOME] = [_listed_decision(HOME, "store")]
     world.take_up("team", rows=[_listed_decision("team", "queue")])
     out = world.pack()
