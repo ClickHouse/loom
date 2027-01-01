@@ -1938,10 +1938,12 @@ namespace's writer then runs, ahead of its queued batches:
 A version whose newest head is `erased` or scrubbed is not read again, so a run that
 completes leaves none to find. A writer's refusal fails the step, which runs again, and so
 does a namespace of the org being restored when the step starts, or when a page that read it
-is about to write (`namespace_restoring`). The earlier head rows that still name the user,
-among them the batch's row below a user's `withdrawn` version that the erasure stripped, and
-an erased version's segments, vectors and code rows, stay on the shard, refused by the head
-check, until the masking pass deletes them ([the masking pass](#the-masking-pass)).
+is about to write (`namespace_restoring`). That refusal does not count the erasure's
+attempt: a restore ends, or waits for an operator, so it never abandons the erasure. The
+earlier head rows that still name the user, among them the batch's row below a user's
+`withdrawn` version that the erasure stripped, and an erased version's segments, vectors and
+code rows, stay on the shard, refused by the head check, until the masking pass deletes them
+([the masking pass](#the-masking-pass)).
 
 `content_shards.drop`, a namespace erasure's step after `pg_knowledge.delete`, runs for
 each namespace of the scope that has a directory row, its shadow and mirrors among them:
@@ -1965,11 +1967,12 @@ each namespace of the scope that has a directory row, its shadow and mirrors amo
 
 The old id's rows, sealed and unsealed, stay under its `dropping` row until the masking pass
 drops them ([the masking pass](#the-masking-pass)), and so do its lease rows. A namespace
-being moved or restored fails the step, which runs again. The step marks itself in the
-ledger row in the transaction that deletes the last namespace's keys, or alone when no
-namespace of the scope is on a shard, so a Postgres restore that keeps the mark keeps every
-namespace's drop, and its replay runs the step again only for an erasure whose mark the
-restore lost.
+being moved or restored fails the step, which runs again; a restore's refusal does not count
+the erasure's attempt. The step marks itself in the ledger row in the transaction that
+deletes the last namespace's keys, or alone when no namespace of the scope is on a shard, so
+a Postgres restore that keeps the mark keeps every namespace's drop, and its replay runs the
+step again only for an erasure whose mark the restore lost.
+
 Under an active hold the namespace step keeps the namespace's `ns_id` in place of steps 3
 and 4: its directory row turns `dropping`, so reads leave it out and writes answer
 `ERASURE_RUNNING`; the step re-wraps under the holds' keys what they keep, deletes the
@@ -2949,11 +2952,14 @@ Each namespace, under its writer leases:
   bytes read the backup's, and their bytes written in the hour and the day's spend count
   only the rows the backup and the new shard hold.
 - A user erasure that ran after a batch of unknown outcome may have found none of its heads.
-  For each such bucket the run reads the org's user erasures that are not failed and did not
-  complete more than an hour before the batch was logged, the margin of the writer's clock
-  against the service's, and writes over the batch's versions what the erasure's step would
-  have: an `erased` head for a version whose head is an erased user's, and `<erased>` in
-  each person column that names an erased user.
+  For each such bucket the run reads the org's user erasures that did not complete or fail
+  more than an hour before the batch was logged, the margin of the writer's clock against
+  the service's, and writes over the batch's versions what the erasure's step would have: an
+  `erased` head for a version whose head is an erased user's, and `<erased>` in each person
+  column that names an erased user. Of a document an active legal hold names it writes
+  neither, but a `hold_waits` row per hold and erasure, which the release leg runs. Holds
+  that cannot be read fail the run, which runs again. A failed erasure counts: a step it
+  completed does not run again when it resumes.
 - Each bucket gets a `writer_epochs` row above every epoch the shard holds of the namespace
   and every replayed head's, and the heads the run writes for user erasures go in that
   epoch, so the next holder's heads outrank every replayed one.

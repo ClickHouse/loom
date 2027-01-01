@@ -31,7 +31,7 @@ CASES = (
 JOB_TIMEOUT_MIN = {"postgres": 360, "clickhouse": 360, "lite": 80, "content": 360}
 # The leakage file, serial, and the servers stopped and started before and after it. The five
 # ClickHouse servers of `content` share the runner's CPUs.
-LEAKAGE_MIN = {"postgres": 115, "clickhouse": 130, "content": 190}
+LEAKAGE_MIN = {"postgres": 115, "clickhouse": 130, "content": 175}
 LEAKAGE_RESTARTS_MIN = 4
 # When the file is killed: with the restarts, a tenth past the phase's budget, and within the
 # job's timeout.
@@ -69,9 +69,11 @@ class Preload(NamedTuple):
 PRELOAD = Preload(calls=4, entries=500)
 PRELOAD_PG = Preload(calls=2, entries=100)
 PRELOAD_HOSTED = Preload(calls=8, entries=50)
-# An oracle of the replicated profiles, which took 11 to 19 minutes on a runner. It reads back
+# An oracle, which took 11 to 19 minutes on a runner in the replicated profiles. It reads back
 # the preload's 5,000 documents, one a call.
 ORACLE_MIN = 25
+# The content profile's oracle after the leakage file, which took 28 minutes on a runner.
+CONTENT_ORACLE_2_MIN = 40
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
@@ -413,7 +415,7 @@ def _content(_: int) -> tuple[Phase, ...]:
         Phase("quiesce", 10, (Step("quiesce"),)),
         Phase("oracle 1", ORACLE_MIN, (Step("oracle"),)),
         _leakage("content"),
-        Phase("oracle 2", ORACLE_MIN, (Step("oracle"),)),
+        Phase("oracle 2", CONTENT_ORACLE_2_MIN, (Step("oracle"),)),
         Phase("teardown", 2),
     )
 
