@@ -11,8 +11,8 @@ rule's ladder and change reads (`upstream_reads._ladder`, `pg_head_versions`,
 (`working_memory._block_rows`, `_render_rows`, `_pg_write`), a knowledge write's pair
 (`source_claims.document_pair`), and the curator's reads of memory (`curator.rows_by_key`,
 `rows_by_identity`, `unpinned_ids`, `shown_chars`, `cited_evidence`, the capped
-`failed_keys`, `served_days` and `receipt_reads.broad_readers`, the scans `rows_tagged`,
-`pinned_rows` and `citing_rows`, the proposal counts `proposal_queue` and
+`failed_keys`, `served_days`, `receipt_reads.broad_readers` and `row_readers`, the scans
+`rows_tagged`, `pinned_rows` and `citing_rows`, the proposal counts `proposal_queue` and
 `proposals_filed`, the opinions' `chosen_rows`, `opinion_rows` and `opinion_texts`, and
 the pass's `publication_keys`) and of the served-read log and the usage labels by id
 (`curator.served_days_of`, `used_since`), each before an empty list too, and the
@@ -267,6 +267,9 @@ SERVED: dict[str, Read] = {
     ),
     "curator broad_readers": lambda ch: receipt_reads.broad_readers(
         ORG, NS, window_days=7, min_readers=3, min_days=3, limit=5, statuses=["active"]
+    ),
+    "curator row_readers": lambda ch: receipt_reads.row_readers(
+        ORG, NS, ["k"], window_days=7, min_readers=3, min_days=3, limit=5, statuses=["active"]
     ),
     "curator rows_tagged": lambda ch: curator_store.rows_tagged(
         ORG, NS, "source-changed", statuses=["active"], limit=5, ch=ch
@@ -547,6 +550,19 @@ ASKED_FOR_NONE: dict[str, Read] = {
     "served_days_of": lambda ch: curator_store.served_days_of(ORG, [], window_days=7, ch=ch),
     "used_since": lambda ch: curator_store.used_since(ORG, [], days=30, ch=ch),
     "chosen_rows": lambda ch: curator_store.chosen_rows(ORG, NS, [], ch=ch),
+    "row_readers": lambda ch: receipt_store.row_readers(
+        ORG,
+        NS,
+        [],
+        since=datetime(2026, 1, 1),
+        recall_ops=["memory.search"],
+        min_readers=3,
+        min_days=3,
+        limit=5,
+        statuses=["active"],
+        label=PLAIN,
+        ch=ch,
+    ),
     "opinion_texts": lambda ch: curator_store.opinion_texts(ORG, NS, [], chars=10, ch=ch),
 }
 
@@ -855,6 +871,13 @@ class _PinCH:
             ]
             rows = [{"id": i, "days": 5} for i in ids]
             read = len(self.world.served) + 1 + (self.world.hidden if judged else 0)
+        elif "memory_versions" in sql:
+            # The readers of each row under the keys asked for: the pinned fact's alone, since
+            # a hidden row's receipts count for none of the rows the request is served.
+            fact = {"id": MID, "memory_key": "k", "agent": "a", "user_id": "-", "session_id": "-"}
+            counts = {"readers": 5, "sessions": 5, "days": 5}
+            rows = [fact | counts] if "k" in params["keys"] else []
+            read = len(self.world.read) + 1 + self.world.hidden
         elif "read_receipts" in sql:
             keys = [k for k in self.world.read if not (judged and k == HIDDEN_KEY)]
             rows = [{"item_key": k, "readers": 5, "sessions": 5, "days": 5} for k in keys]
@@ -906,8 +929,8 @@ async def test_a_pin_section_beside_a_hidden_row_tells_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A `curator.status` call that asks for `pin` reads the served-read log, the read
-    record, the rows under the keys its readers read and the facts of the ids they and the
-    log name, hidden ones too, and lists no fact in either world: the answer and
+    record, the readers of each row under the keys it names and the facts of the ids they
+    and the log name, hidden ones too, and lists no fact in either world: the answer and
     `Server-Timing` are the same with and without the hidden rows, whether the section
     asks for the same ids, for one id more where the log names only a hidden fact, or
     where a hidden fact or key would take the day rule or the breadth read past its cap."""

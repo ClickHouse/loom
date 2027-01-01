@@ -1840,9 +1840,9 @@ async def test_a_decision_kept_by_its_row_stored_apart_loses_the_taken_text_ther
     one source of v1. The pin keeps the key, and the plan's steps that leave the row
     redact the memory version of its history there stating v1 before v1's purge; the
     row's own version, stating the kept v2, is never asked for. While that redaction's
-    mutation runs past its call, v1's purge waits and the key is left for the next pass.
-    Fails when the keep leaves v1's text in the history the row's `memory.history`
-    serves."""
+    mutation runs past its call, v1's purge waits and the key is left for the next pass
+    as a purge wait. Fails when the keep leaves v1's text in the history the row's
+    `memory.history` serves, or leaves the key as a plain one while that history waits."""
     head = _row(SHADOW, pinned=True)
     world = _World(monkeypatch, head, STATED)
     await _open_gates(monkeypatch)
@@ -1864,6 +1864,8 @@ async def test_a_decision_kept_by_its_row_stored_apart_loses_the_taken_text_ther
     await dc._decide_batch(batch, [row], {KEY: EXTRACTOR_WRITER}, set(), res)
     assert shadow.redacted == [[3]] and shadow.left() == [3, 9]
     assert world.named("purge_versions") == [] and res.left == 1
+    # A purge that waits, as a plan's does: the wait lowers `purge_waiting_since`.
+    assert batch.purge_waits == {KEY} and res.purge_waiting_since is not None
 
 
 # What the decision stated under the namespace's name, which only its purge deletes: its

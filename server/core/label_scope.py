@@ -2682,7 +2682,8 @@ def judged_as(loader: Loader | None) -> Iterator[None]:
     dry run of a drafted answer, `reflection_distill`'s contrast reflection and an instance
     transfer's import are judged in the scope of no principal
     (`namespace_labels.unattended_loader`), which reads only the rows every reader of the
-    namespace reads. None binds nothing, so the block reads as any other."""
+    namespace reads, and so are the weekly reminder's counts, whose inbox's readers are not
+    known. None binds nothing, so the block reads as any other."""
     if loader is None:
         yield
         return

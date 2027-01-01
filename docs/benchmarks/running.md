@@ -2638,7 +2638,29 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
     --rung-l-section clickhouse_only=bench/out/content_scale/clickhouse_only.json \
     --rung-l-section embedder=bench/out/content_scale/embedder.json \
     --out bench/out/content_scale/h1.json
-# The leakage suite and the rung's other suites run on the kept services here.
+# The suites on the kept services, each writing a section `judge` reads with --section.
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale suite permissions \
+    --results bench/out/content_scale/h1.json \
+    --out bench/out/content_scale/h1-permissions.json
+# The migration suite, on a fresh Postgres and with main's tables in a database of their
+# own on the kept writer service.
+(
+    export LOOM_PG_DSN=<fresh-dsn> LOOM_CH_HOST=<insert-host> LOOM_CH_PORT=8443 \
+        LOOM_CH_USER=<user> LOOM_CH_PASSWORD=<password> LOOM_CH_DATABASE=loom_migration \
+        LOOM_CH_TELEMETRY_DATABASE=loom_migration_telemetry
+    PYTHONPATH=$PWD .venv/bin/python -m server.cli migrate
+    PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale suite migration \
+        --results bench/out/content_scale/h1.json --texts corpus.jsonl --batch 2000 \
+        --out bench/out/content_scale/h1-migration.json
+)
+LOOM_BASE_URL=<server-url> PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale \
+    suite leakage --results bench/out/content_scale/h1.json \
+    --out bench/out/content_scale/h1-leakage.json
+LOOM_CONTENT_CLOUD_API_KEY=<view-key-id>:<view-key-secret> LOOM_CH_USER=<user> \
+    LOOM_CH_PASSWORD=<password> PYTHONPATH=$PWD .venv/bin/python \
+    -m scripts.gates.fault_gate --target kept --results bench/out/content_scale/h1.json \
+    --out bench/out/content_scale/h1-fault_gate \
+    --faults-section bench/out/content_scale/h1-faults.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
     --results bench/out/content_scale/h1.json
 # The generator's run, on services and a Postgres directory of its own (a fresh
@@ -2665,8 +2687,58 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     --results bench/out/content_scale/h1.json \
     --results bench/out/content_scale/h1-generator.json \
     --results bench/out/content_scale/h1-growth.json \
+    --section permissions=bench/out/content_scale/h1-permissions.json \
+    --section migration=bench/out/content_scale/h1-migration.json \
+    --section leakage=bench/out/content_scale/h1-leakage.json \
+    --section faults=bench/out/content_scale/h1-faults.json \
     --section embedder=embedder-cost.json --model model.json
 ```
+
+- The suites (`bench/content_scale_suites.py`) run on the services the run kept, which its
+  results name, and refuse to start without them or without the Postgres authority. The
+  permissions and migration suites write their section only once they measured it, so one
+  that fails leaves its gate failing as not measured; the leakage suite's plugin writes its
+  section once every case ran, counting each failed case as a cross-org read.
+  - `permissions`, with the run's `LOOM_PG_DSN`: a mirrored Drive source's copies of
+    `--documents` files, one namespace's documents at `H1` by default, written into a mirror
+    namespace of the ladder's org on the kept shard. A stub upstream that answers as Drive's
+    change list does shares one copy in ten anew, and the server's feed drain applies the
+    changes: `drained_s` runs from the changes to the drain's last acknowledged head row.
+    Then a token the upstream refuses, and an upstream that starts its change list again,
+    must each refuse the reader the changes granted until a permissions listing that started
+    after the gap completes, and the feed must resume from that listing's cursor. The
+    listing applies every copy's list a page of 1,000 files at a time, one page after
+    another: `listing_rate` is its files a second.
+  - `migration`, with a fresh, migrated `LOOM_PG_DSN` of its own, since the cutover places
+    its org by the directory, and main's tables in a database of their own on the kept
+    writer service, which `LOOM_CH_HOST` and `LOOM_CH_PORT` must name. The first
+    `--documents` documents of `--texts` that the load landed, 10^8 by default, are written
+    into main's document tables as an org of their own: each document's text and chunks from
+    this host, and each chunk's vector copied inside ClickHouse from the one the load landed
+    on the kept shard, followed by normal noise of its spread to the served width, so a row
+    takes as many bytes as a provider's vector, on a plain column as under the vector codec
+    (6,540 at 3,072 dimensions). So nothing is embedded again, no vector crosses the
+    network, and the copy cuts out the landed vector. On local stores, with documents of
+    12,000 characters, the writes take 0.4 ms of one core a document here and the copy about
+    112 µs of the writer's CPU a chunk, 37 µs of it drawing the noise, so at 10^8 documents
+    the seeding holds the kept services about 10 more hours, bound by this one process,
+    while the writer spends about 27 CPU-hours over the writes in flight (`--in-flight`);
+    `drop` logs those hours at `--hourly-usd`. The cutover copy then copies the org into a
+    content database of its own (`--database`) on the kept writer service, timed from its
+    start to its last namespace verified: `hours`, with the namespaces whose slice it
+    trained (`trained`) and the code rows it wrote (`codes_written`).
+  - `leakage`: the leakage suite as rung `L` runs it, against a server of this checkout at
+    `LOOM_BASE_URL` whose ClickHouse is the kept writer service, which `LOOM_CH_HOST` and
+    `LOOM_CH_PORT` must name too, since the suite's content case places its shards there.
+  - `faults`: the fault gate's `content` profile with its shards on the kept writer service
+    ([fault gate](../architecture/failure-and-recovery.md#fault-gate)). Its servers and the
+    cell's stores are local. A server reaches the cell and the shards as one ClickHouse
+    user, so the gate reaches the services as the run did, with `LOOM_CH_USER` and
+    `LOOM_CH_PASSWORD`, and adds that user to the cell's replicas, which start with the dev
+    user. `LOOM_CONTENT_CLOUD_API_KEY` is a key of the ladder's organization that can view
+    the services and their backups, with which the gate finds the writer's service and the
+    servers read its backup configuration. It is not the ladder's key, which stops and
+    deletes the services, and no server gets that one.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings
