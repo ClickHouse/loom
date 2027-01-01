@@ -121,7 +121,8 @@ async def verified(
     async with aclosing(gitrepo.LocalBlobBatch(directory)) as batch:
         for path in dict.fromkeys(u.path for u in chain):
             expected = files[path].get("blob_sha")
-            if not expected or remaining <= 0:
+            # An oversized file still returns a bounded prefix to the reader.
+            if not expected or remaining < gitrepo.OVERSIZE_HEAD_BYTES:
                 raise graph._Gap("stale definition")
             data, _ = await _verified_blob(
                 directory, path, head, expected, max_bytes=remaining, batch=batch

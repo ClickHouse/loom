@@ -56,6 +56,7 @@ class _Packets(ChunkRepo):
         self.nested: list[dict[str, Any]] = []
         self.calls = [(0, 1, 2), (1, 2, 6), (2, 3, 11)]
         self.reads: list[str] = []
+        self.blob_reads: list[str] = []
         self.leaders = [self.root, *self.rows]
         self.suffix = ""
         self.link = "import {unwrap} from './tasks.js';"
@@ -167,6 +168,7 @@ async def _find(repo: _Packets, query: str = _QUERY, **opts: Any) -> CodeSearchR
 
     async def read(commit: str, path: str, **kw: Any) -> bytes:
         assert commit == _HEAD and 0 < kw["max_bytes"] <= 131072
+        repo.blob_reads.append(path)
         return repo.source(path)
 
     # The manual clock jumps to the deadline while an external thread runs.
@@ -264,6 +266,16 @@ async def test_nested_handler_needs_no_separate_callback_body() -> None:
     assert repo.reads == [repo.root["scope"], repo.nested[0]["scope"]]
 
 
+@pytest.mark.parametrize("start,end", [(15, 15), (11, 16)])
+async def test_the_callback_extent_must_agree_with_the_enclosing_source(
+    start: int, end: int
+) -> None:
+    repo = _worker()
+    repo.nested[0].update(start_line=start, end_line=end)
+    result = await _find(repo, _WORKER)
+    assert not result.retrieval_work.get("called_helpers")
+
+
 @pytest.mark.parametrize(
     "bind",
     ["deliver = other", "self = other", "self.report = other", "setattr(self, 'report', other)"],
@@ -312,12 +324,73 @@ def _callback() -> _Packets:
 _CALLBACK = "What does Queue.process return if my callback throws an exception?"
 
 
-async def test_direct_return_with_type_arguments_can_reach_another_file() -> None:
+@pytest.mark.parametrize("modifier", ["", "async ", "public ", "private static async "])
+async def test_direct_return_with_type_arguments_can_reach_another_file(modifier: str) -> None:
     repo = _callback()
+    repo.root["content"] = repo.root["content"].replace("process(", modifier + "process(")
     result = await _find(repo, _CALLBACK)
     assert result.units[1].symbol == "lib.tasks::unwrap"
     assert result.units[1].path == "lib/tasks.ts" and "return job()" in result.units[1].body
     assert repo.reads == [repo.root["scope"]]
+
+
+@pytest.mark.parametrize("count", [12, 13])
+async def test_two_index_tiers_count_each_site_once(count: int) -> None:
+    repo = _callback()
+    original = repo.edges_for_symbols
+
+    async def tagged(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        rows = await original(*args, **kw)
+        rows.extend(dict(rows[0], line=i + 35) for i in range(count - len(rows)))
+        return (rows + [dict(r, tier="scip") for r in rows])[: kw["limit"]]
+
+    repo.edges_for_symbols = tagged
+    repo.scip_stale_paths = AsyncMock(return_value=set())
+    with degradations.scoped():
+        result = await _find(repo, _CALLBACK)
+        assert degradations.keepable() is (count == 12)
+    assert (result.units[1].symbol == "lib.tasks::unwrap") is (count == 12)
+    assert repo.scip_stale_paths.await_count == int(count == 12)
+
+
+async def test_the_last_read_must_have_room_for_an_oversize_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _callback()
+    source = repo.source
+    limit = script_bindings._MAX_BYTES - 1024
+
+    def large(path: str) -> bytes:
+        return source(path).ljust(limit if path == repo.root["path"] else 18000)
+
+    monkeypatch.setattr(repo, "source", large)
+    result = await _find(repo, _CALLBACK)
+    assert repo.blob_reads == [repo.root["path"]]
+    assert not result.retrieval_work.get("called_helpers")
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+async def test_decorated_owner_and_helper_need_their_indexed_starts(confirmed: bool) -> None:
+    repo = _worker()
+    spans = await repo.symbol_spans_by_ids(
+        "acme", "code-packets", [r["scope"] for r in repo.defs], source_only=True
+    )
+    for row in (repo.root, repo.defs[-1]):
+        row["start_line"] -= 1
+        row["content"] = "    @observe\n" + row["content"]
+    by_id = {row["scope"]: row for row in spans}
+
+    async def original(org, ns, ids, **kwargs):
+        return [by_id[sid] for sid in ids]
+
+    async def starts(org, ns, model, keys, **kwargs):
+        assert all(line == by_id[sid]["start_line"] for _, sid, line in keys)
+        return {k: k[2] - int(confirmed) for k in keys}
+
+    repo.symbol_spans_by_ids = original
+    repo.function_chunk_starts = starts
+    result = await _find(repo, _WORKER)
+    assert (result.units[1].symbol == repo.defs[-1]["scope"]) is confirmed
 
 
 @pytest.mark.parametrize(

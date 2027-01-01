@@ -47,7 +47,11 @@ def _script_definition(unit: CodeUnit, lines: list[str]) -> bool:
     name = graph._leaf(unit.symbol)
     if not lines or not name.isidentifier() or lines[-1].strip() != "}":
         return False
-    prefix = r"(?:export )?(?:async )?function " if unit.symbol.count("::") == 1 else ""
+    prefix = (
+        r"(?:export\s+)?(?:async\s+)?function\s+"
+        if unit.symbol.count("::") == 1
+        else r"(?:(?:public|private|protected)\s+)?(?:static\s+)?(?:override\s+)?(?:async\s+)?"
+    )
     return bool(re.match(rf"{prefix}{re.escape(name)}(?:<\w+>)?\(", lines[0].lstrip()))
 
 
@@ -70,21 +74,21 @@ def _script_sites(unit: CodeUnit, lines: list[str], *, entry: bool = False) -> _
     return sites
 
 
-def _nested_sites(unit: CodeUnit, lines: list[str]) -> _Sites:
+def _nested_sites(unit: CodeUnit, lines: list[str]) -> tuple[_Sites, tuple[int, int]] | None:
     """A callback's extent can be inside its parent's chunk with no chunk of its own."""
     owner, _, name = unit.symbol.rpartition("::")
     fn = python_function("".join(lines))
     if not fn or fn.name != name or not fn.args.args or fn.args.args[0].arg != "self":
-        return set()
+        return None
     children = [n for n in fn.body if isinstance(n, ast.AsyncFunctionDef)]
     if len(children) != 1:
-        return set()
+        return None
     child = children[0]
     bindings = binding_counts(ast.walk(fn))
     if bindings["self"] != 1 or bindings[child.name] != 1 or child.decorator_list:
-        return set()
+        return None
     if any(isinstance(n, ast.arg) for n in ast.walk(child)):
-        return set()
+        return None
     sites = {
         (unit.symbol, unit.start_line + call.lineno - 1, child.name)
         for call in ast.walk(fn)
@@ -94,7 +98,7 @@ def _nested_sites(unit: CodeUnit, lines: list[str]) -> _Sites:
         and call.lineno > (child.end_lineno or 0)
     }
     if len(sites) != 1:
-        return set()
+        return None
     for handler in ast.walk(child):
         if not isinstance(handler, ast.ExceptHandler):
             continue
@@ -108,11 +112,13 @@ def _nested_sites(unit: CodeUnit, lines: list[str]) -> _Sites:
                 and method.value.id == "self"
             ):
                 if writes_attribute(ast.walk(fn), {method.attr}):
-                    return set()
+                    return None
                 sites.add(
                     (f"{unit.symbol}::{child.name}", unit.start_line + call.lineno - 1, method.attr)
                 )
-    return sites if len(sites) == 2 and "::" in owner else set()
+    if len(sites) != 2 or "::" not in owner or not child.end_lineno:
+        return None
+    return sites, (unit.start_line + child.lineno - 1, unit.start_line + child.end_lineno - 1)
 
 
 def _target(st: _SearchState, ranked: list[CodeUnit], query: str) -> int | None:
@@ -163,6 +169,7 @@ def _site(edge: _Row) -> tuple[str, int, str]:
 def _distinct_calls(rows: list[_Row]) -> list[_Row]:
     """Corroboration from another tier is one call. Keep the compiler freshness check."""
     found: dict[tuple[str, ...], _Row] = {}
+    paired: set[tuple[str, ...]] = set()
     for edge in rows:
         key = (
             edge["from_symbol_id"],
@@ -179,8 +186,9 @@ def _distinct_calls(rows: list[_Row]) -> list[_Row]:
                 edge["indexed_commit"]
             ):
                 raise graph._Gap("stale call")
-            if {previous["tier"], edge["tier"]} != {"treesitter", "scip"}:
+            if key in paired or {previous["tier"], edge["tier"]} != {"treesitter", "scip"}:
                 return rows
+            paired.add(key)
         if not previous or edge["tier"] == "scip":
             found[key] = edge
     return list(found.values())
@@ -201,12 +209,14 @@ async def _steps(
             direction="callees",
             edge_kinds=["calls"],
             with_revision=True,
-            limit=_SITES + 1,
+            limit=2 * _SITES + 1,
             min_confidence=0.8,
         )
-        if len(rows) > _SITES:
+        if len(rows) > 2 * _SITES:
             raise graph._Gap("edge limit")
         rows = _distinct_calls(rows)
+        if len(rows) > _SITES:
+            raise graph._Gap("edge limit")
         matches = [e for e in rows if _site(e) in sites] if nested or not hop else rows
         if len(matches) != 1:
             return [] if nested else path
@@ -252,6 +262,7 @@ async def _bodies(
     path: list[_Row],
     known: set[str],
     head: str,
+    callback: tuple[int, int] | None,
 ) -> list[CodeUnit]:
     allow = graph._eligible(org, ns, "", "")
     ids = [path[0]["from_symbol_id"], *(e["to_symbol_id"] for e in path)]
@@ -270,6 +281,7 @@ async def _bodies(
         nested = nodes[ids.pop(1)]
         if not (
             nested["path"] == root.path
+            and (nested["start_line"], nested["end_line"]) == callback
             and root.start_line < nested["start_line"] <= nested["end_line"] < root.end_line
             and nested["qualified_name"] == f"{root.symbol}::{_site(path[0])[2]}"
         ):
@@ -286,13 +298,6 @@ async def _bodies(
         or len({u.unit_id for u in units.values()}) != len(ids)
     ):
         return []
-    for sid, u in units.items():
-        if (
-            not graph._owns(nodes[sid], u, first=True)
-            or nodes[sid]["end_line"] != u.end_line
-            or not _source(u)
-        ):
-            return []
     starts = {(nodes[s]["path"], s, nodes[s]["start_line"]): units[s].start_line for s in ids}
     revisions = {n["path"]: _indexed_commit(n["extent_commit"]) for n in nodes.values()}
     if (
@@ -300,6 +305,19 @@ async def _bodies(
         != starts
     ):
         raise graph._Gap("stale definition")
+    for sid, u in units.items():
+        node = nodes[sid]
+        if u.path.endswith(".py") and 0 < u.start_line < node["start_line"]:
+            fn = python_function("".join(_source(u)))
+            if (
+                not fn
+                or not fn.decorator_list
+                or u.start_line + fn.lineno - 1 != node["start_line"]
+            ):
+                return []
+            node["decorated_start"] = u.start_line
+        if not graph._owns(node, u, first=True) or node["end_line"] != u.end_line or not _source(u):
+            return []
     # A publication between fusion and the graph read may have moved the caller.
     seed = units[ids[0]]
     if (
@@ -367,7 +385,13 @@ async def place_called(
     if not (nested or root.path.endswith(_SCRIPT)):
         return ranked
     lines = _source(root)
-    sites = _nested_sites(root, lines) if nested else _script_sites(root, lines, entry=True)
+    callback = None
+    if nested:
+        if not (match := _nested_sites(root, lines)):
+            return ranked
+        sites, callback = match
+    else:
+        sites = _script_sites(root, lines, entry=True)
     if not sites:
         return ranked
 
@@ -384,6 +408,7 @@ async def place_called(
                 steps,
                 {u.unit_id for u in ranked},
                 pin["git_head"]["value"],
+                callback,
             )
             if steps
             else []
