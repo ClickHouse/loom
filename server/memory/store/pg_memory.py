@@ -6439,8 +6439,8 @@ async def redact(
         scrubbed = await conn.fetch(_SCRUBBED_KEYS, *redacted_args)
         if any(r["content_key"] is None for r in scrubbed):
             raise RuntimeError("a memory row to redact has no content key")
-        # A worker publishing an owed row may predate a field at its default.
-        cleared = sparse_row(SCRUBBED)
+        # Older publishers reject applies_when. Keep the other cleared fields explicit.
+        cleared = {k: v for k, v in SCRUBBED.items() if k != "applies_when"}
         args = (
             *redacted_args,
             at,

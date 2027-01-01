@@ -469,6 +469,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
             lock_mode="",
             redacted_at=None,
             content_sha256=head_sha,
+            applies_when=["new role"],
         )
 
     async def _heads(identity, key, *, scope, strong):
@@ -526,8 +527,10 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
         through: int,
         redacted_sha: str,
         live_sha: str,
+        live_cues: list[str],
         set_chunks_kept: list[str] | None,
     ) -> list[str]:
+        assert live_cues == ["new role"]
         scrubbed.append((*ident, head_live, live_link_inputs, redacted_sha, live_sha))
         assert set_chunks_kept is None  # ClickHouse is the authority here
         return ["scrub"]

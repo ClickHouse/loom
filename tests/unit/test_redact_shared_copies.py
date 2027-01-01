@@ -361,7 +361,7 @@ async def test_a_redacted_version_scrubs_its_shared_copy_and_any_owed_row(
 
 def _check_owed_row(monkeypatch: pytest.MonkeyPatch, replacement: dict[str, Any]) -> None:
     """An older worker accepts the scrubbed row but cannot publish nonempty cues."""
-    from server.memory.domain.sealed_memory import seal_row
+    from server.memory.domain.sealed_memory import open_row, seal_row
     from server.memory.store import inserts, pg_memory
     from server.memory.store.rows import build_first_version_row
 
@@ -392,6 +392,7 @@ def _check_owed_row(monkeypatch: pytest.MonkeyPatch, replacement: dict[str, Any]
     inserts.check_memory_rows([decoded])
     assert decoded["applies_when"] == ["retired phrase"]
     assert pg_memory.decode_head(scrubbed)["applies_when"] == []
+    assert open_row(replacement, bytes(32))["evidence"] == ""
     monkeypatch.setattr(
         pg_memory,
         "SPARSE_DEFAULTS",

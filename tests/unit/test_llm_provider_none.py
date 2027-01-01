@@ -844,6 +844,7 @@ def _first_version(row: dict[str, Any], *, value: str, **fields: Any) -> dict[st
         "value": json.dumps(value),
         "value_json": "{}",
         "content_sha256": sha256_value(value),
+        "applies_when": [],
         "confidence": 1.0,
         "source_trace": "pipeline:set_from_messages",
         "actor": "",

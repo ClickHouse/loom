@@ -165,7 +165,7 @@ def test_lexical_stats_rebuild_deletes_then_reinserts_from_live_rows_per_plane(
         and "doc_superseded_at IS NULL" in sqls[1]
     )
     assert sqls[2].startswith("INSERT INTO loom.memory_term_freq")
-    assert "tombstoned_at IS NULL" in sqls[2] and "splitByNonAlpha(content_excerpt)" in sqls[2]
+    assert "tombstoned_at IS NULL" in sqls[2] and "splitByNonAlpha(content_excerpt_lc)" in sqls[2]
     # memory_embeddings is a ReplacingMergeTree: without FINAL an older live
     # version of a tombstoned row still counts toward document frequency.
     assert "FROM loom.memory_embeddings FINAL ARRAY JOIN" in sqls[2]
