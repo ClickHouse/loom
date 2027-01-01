@@ -2170,7 +2170,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `documents_on_hold` | `int \| None` |  |
 | `deferred_deletions` | `dict[str, int] \| None` |  |
 | `hold_counts_withheld` | `bool \| None` | True when your labels may hide a document of the namespace, so `deferred_deletions`, which counts every document's records, is left out; absent otherwise. |
-| `retirements` | `SourceRetirements \| None` | The source's retirements and removals over the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, and for a mirrored source. |
+| `retirements` | `SourceRetirements \| None` | The source's retirements and removals over the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, for a source whose copies live in a mirror, and, with… |
 | `retention_days` | `int` | Days after an item's own time its copy is deleted for good; 0: none. |
 | `retention_scope` | `str` | What retention reaches: discussions or all; '' for a source that takes no retention. |
 | `effective_retention` | `EffectiveRetention \| None` | The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. |
@@ -2196,7 +2196,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `rules` | `list[RuleOut] \| None` | The source's active exclusion rules with their values and notes, their removed, excluded and unchecked null where counts_withheld is true; namespace admins only, null otherwise. |
 | `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed, of those whose row you can read, a purged one by the label its purge recorded. |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
-| `counts_withheld` | `bool \| None` | True when your labels may hide a document of the namespace, or could not be read, so the counts the source's retention, store check, exclusion rules and turn maps make over every document are not answered: retention_pending and… |
+| `counts_withheld` | `bool \| None` | True when your labels may hide a document of the namespace, or could not be read, so the counts the source's sync turns, decision mining, retirements, retention, store check, exclusion rules and turn maps make over every document are not… |
 | `card` | `SourceCardSummary \| None` | The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it could not be read. |
 | `contract` | `ContractView \| None` | The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualification and why a word is unproven; null when its card could not be read. |
 | `table_contract` | `KnowledgeSourceTableContract \| None` | The table contract a table or push source's reader declares, and what its last turn's contract checks found, to a namespace admin with the failed check and its detail; null for any other source, and until a turn on the source's current… |
@@ -2714,7 +2714,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace judged by those the caller's labels let it read (a removal answers `retiring` and… |
 | `copies_withheld_at` | `str` | With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. |
 | `copies_delete_at` | `str` | With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. |
-| `counts_withheld` | `bool` | With `copies` `expiring`: true where your labels may hide a document of the namespace, or could not be read, so whether the paused source holds a copy you can read was not counted; any copy it holds is withheld and deleted at the two times. |
+| `counts_withheld` | `bool` | True where your labels may hide a document of the namespace, or could not be read, so a count over every document was not made: with `copies` `expiring`, whether the paused source holds a copy you can read, and any copy it holds is… |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel as now stored, as the caller may see it (docs/features/knowledge.md#channels-per-viewer), with `documents`, `listing_state` and, to a caller shown the channel in full, `acl_state`; [] for other kinds. |
 | `backfill_days` | `int \| None` | Slack only: how many days before each channel was added its threads are read, as in force after the call; None for other kinds. |
 | `read_floor_days` | `int \| None` | Slack only: the backfill window in days after the call, or the source retention when shorter, which counts back from today, not from a channel's read_from; each channel's read_floor is the day it reads back to. |

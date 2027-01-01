@@ -724,7 +724,11 @@ The card's `mode_advice` holds the newest generation's moves that still apply, w
 `computed_at` the time their figures were read: a move shows while its data set is read at
 the move's `current` rung and its `to` is a rung the admin may set now. A move's `signals`
 go to a namespace admin alone, since they include spend, and `applicable` is true for a
-caller with the namespace's admin grant, the check `knowledge.source.update` makes. An admin
+caller with the namespace's admin grant, the check `knowledge.source.update` makes. The
+spend and the reads of a source whose copies live in the namespace are taken over every
+copy, a hidden one's included, so where the card's counts are withheld
+([counts over every document](labels.md#counts-over-every-document)) no move carries
+`signals` and a `demote_live` move, which reads both, is left out. An admin
 applies a move by sending its `to` unchanged, which `RungChoice` takes as it is:
 
 ```bash
@@ -839,13 +843,15 @@ was full, complete and `ok`, or a complete and `ok` `github` turn that ended a
 repository's full listing once every repository has had one: `TurnResult.listed_whole`),
 `catalog_probe.record_fields` starts a task that reads the distinct tag prefixes of the
 source's live copies and keeps them in its fields row, so neither the commit's answer
-nor the sync turn waits for the read. After such a listing those copies are the
-documents it listed, the unchanged ones a worker did not send included, so a field only
-unchanged documents carry is never flagged as missing. An example field outside that set
-is missing. When it changes the verdict, or the last probe flags the card, the examples
-run again, so a card flagged before its source's first listing clears once that listing
-ends. A mirrored source's fields are not read: the governance figures are public and
-nothing of a mirror leaves it.
+nor the sync turn waits for the read. The row is shown to every reader of the namespace,
+so it reads only the copies that carry no removal entry, as the document set counts do
+([counts over every document](labels.md#counts-over-every-document)). After such a
+listing those copies are the documents it listed, the unchanged ones a worker did not
+send included, so a field only unchanged documents carry is never flagged as missing. An
+example field outside that set is missing. When it changes the verdict, or the last
+probe flags the card, the examples run again, so a card flagged before its source's
+first listing clears once that listing ends. A mirrored source's fields are not read:
+the governance figures are public and nothing of a mirror leaves it.
 
 A probe row that flags its card is an `ops.incidents` incident of kind `source_contract`
 with reason `card_probe_failing`, in the same statement as `deletion_lag`

@@ -41,7 +41,6 @@ from server.core.past_time import Instants, bound_time
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import changes, past_time
 from server.memory.app.labels import SUPERSEDED_TRACE
-from server.memory.app.past_time import ReadRule
 from server.memory.domain import refusals
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.store import past_time as store
@@ -397,7 +396,7 @@ async def _listed(ch: _Local, label: LabelScope, served_by: Any, at: int) -> pas
         after=None,
         limit=10,
         stated_dates_only=False,
-        rule=ReadRule(SERVED, SERVED, expiry_applies=False),
+        served=SERVED,
         lists=lambda answer: answer.found,
     )
 
