@@ -35757,7 +35757,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_gap_check_label_scope.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1350. **A `memory.record.conflicts` statement that the erasure fence sends over the
+1352. **A `memory.record.conflicts` statement that the erasure fence sends over the
       records holds the request's store figures back** (no migration, setting, stored
       form or wire field; `record_admission.admit_fenced_conflicts`). While the erasure
       ledger names a user or holds an erasure of a person's words whose decisions reach
