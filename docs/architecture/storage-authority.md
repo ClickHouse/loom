@@ -245,8 +245,8 @@ that moves it.
 | `loom.authority_mover_copy`             | one row                                                    | the id of the pre-copy this Postgres holds, which ClickHouse's `loom.authority_copy` marker names, the epoch of `--apply`'s freeze (`frozen_epoch`), and once it fenced Loom's ClickHouse user, that user, its host lists before the lock and the time every server held it (`fenced_user`, `fenced_hosts`, `fenced_at`) ([authority migration](authority-migration.md))                                                                                                                                                                                                                       |
 | `loom.scope_generations`                | `(org, scope)`                                             | the last revision number of a namespace, or a policy generation (`scope = '*'`, org `''` for the global one)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields and its typed columns' fields, with its identity, `memory_id`, `version`, `seq`, `content_sha256` in typed columns                                                                                                                                                                                                                                                                                                                                                                                             |
-| `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, the commit time naming its journal row, and whether its writer inserts its search document after the answer (`vectors_follow`, migration 186); deleted when the last target lands                                                                                                                                                                                                                           |
-| `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`, `committed_at`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                                                                                                                                                                                                              |
+| `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, the commit time naming its journal row, whether its writer inserts its search document after the answer (`vectors_follow`, migration 186), and the writer who committed it (`actor`); deleted when the last target lands                                                                                                                                                                                    |
+| `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`, `committed_at`) and writer (`actor`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                                                                                                                                                                                         |
 | `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks, a user correction, a change request, a search document no delivery owes or one a `vectors_follow` delivery leaves to its writer, that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                                                                                                                          |
 | `loom.memory_journal`                   | `(org, namespace, seq, committed_at)`                      | each commit's payload (its stored row without its typed columns and its audit row) with its identity in typed columns, partitioned by the hour of the commit; written by the commit and by a partition drop's carry-forward, `delivered_at` set by its late delivery, kept for the journal's horizon, and read by every reader of a revision ([the journal and the vector stage](#the-journal-and-the-vector-stage))                                                                                                                                                                           |
 | `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of the namespace the journal may lack (its generation when migration 067 ran) and the latest time it may lack a commit or a late delivery of (`through_at`, migration 077's time), raised to a dropped partition's highest seq and the later of its hour end and the horizon's start before it is dropped, with the newest commit time a drop took (`through_committed_at`, migration 081); an authority migration's copy writes it at the namespace's copied heads' count and its newest version's time ([authority migration](authority-migration.md#table-classification))  |
@@ -1737,7 +1737,9 @@ Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no l
 `memory.definitions.disputes`, `profile.structured` (in a namespace with a schema), a
 `memory.get` or `memory.get_by_id` past-time read and `namespace.rollback`'s plan wait at
 the barrier for the lanes, at most a lane pass and an insert after the write. Each waits
-for the revisions the caller's label scope admits
+for the revisions the caller's label scope admits, and in a derived shadow it serves
+without listing it for the caller's own revisions alone, so the caller's labelled write is
+read back as an unlabelled one is
 ([waiting for publication](labels.md#waiting-for-publication)).
 A proposal list or count must also see a rejection or deletion that the lanes stopped
 trying to send. It answers 503 `PROJECTION_BEHIND` when a parked delivery of a revision
@@ -2099,7 +2101,14 @@ ClickHouse retrieves and ranks; Postgres says what is current
   waits for, confirms and names as parked the revisions the scope admits alone, found by a
   probe and, when it finds something, one statement of its own, as private work, so below
   its bound of 1,000 rows of a kind in a name a write the caller does not read holds no
-  wait and answers no 503 ([waiting for publication](labels.md#waiting-for-publication)).
+  wait and answers no 503. A derived shadow the read serves but does not list waits for,
+  confirms and names as parked the caller's own revisions there alone, found by the writer
+  who committed them (`memory_deliveries.actor`, `memory_unconfirmed.actor`) through the
+  writer's indexes (`memory_deliveries_owed_writer`, `memory_deliveries_parked_writer`,
+  `memory_unconfirmed_writer`) in one statement, as private work, its bound of 1,000 rows
+  of a kind counting the caller's rows alone, so another writer's backlog there, of any
+  size, holds no wait, answers no 503 and names no parked write
+  ([waiting for publication](labels.md#waiting-for-publication)).
   A delivery the barrier waits for can park during the wait, when a claim finds it out of
   attempts, and the wait then ends without it: the namespaces waited for are probed again
   once it ends, a statement only a wait sends. A statement Postgres does not answer fails
@@ -2914,14 +2923,19 @@ user on
 
 Two steps of a user erasure rewrite rows of any writer in place rather than remove the
 user's own: `pg_memory_principals.scrub` writes `<erased>` where a memory head or journal
-row names the user as its verifier, the holder of its lock, who settled a conflict over
-it, or the writer of a memory not their own (a journal row in its payload and its `actor`
+row names the user as its verifier, the holder of its lock, who settled a conflict over it,
+or the writer of a memory not their own (a journal row in its payload and its `actor`
 column), and `document_people.scrub` (`scrub_pg_document_people`) where a document head or
-owed row names the user in a people column. Each runs in pages: a page locks, by key,
-heads of the organization naming the user and holds the locks until it commits. A commit
-of one of those heads, such as another writer's update of a memory the user checked or
-locked or of a document that names the user, waits for that page; a commit of any other
-head does not, nor does a commit of a memory whose earlier versions alone name the user.
+owed row names the user in a people column. Both steps run in pages: a page locks, by key,
+heads of the organization naming the user and holds the locks until it commits. A commit of
+one of those heads, such as another writer's update of a memory the user checked or locked
+or of a document that names the user, waits for that page; a commit of any other head does
+not, nor does a commit of a memory whose earlier versions alone name the user. Before its
+pages, `pg_memory_principals.scrub` also writes `<erased>` in the writer of each of the
+org's memory deliveries and delivery markers that names the user (`actor`, who committed
+the revision, which a copy's journal row does not hold), one statement a table, deliveries
+first, each locking its rows by key as a delivery's clear does; nothing publishes that
+column, so nothing is waited out.
 
 Each Postgres statement of a user erasure matches the user's name in a writer, user id or
 people column as ClickHouse-only's lowerUTF8 does, whatever the database's locale.
