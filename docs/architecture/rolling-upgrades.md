@@ -35981,31 +35981,44 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `test_the_kept_edges_hold_the_store_figures_before_their_read`),
       `tests/unit/test_decision_purged_label.py` and `tests/unit/test_decision_purge.py`
       check N's side; the mixed-version gate does not check this rule.
-1359. **A decision purge takes a decision's rows under the namespace's derived shadow, and
-      the cascade's counts judge an edge with no row by the label its purge recorded** (no
-      migration, no setting, no wire field; `decision_purge.purge_decisions`,
-      `decision_purge._purge_other_name`, `decision_sources.cascade_counts`,
-      `decision_sources.cascade_by_sources`, `speaker_decisions.residue`). A labelled write
-      stores a decision in the derived shadow with its identity, key and id, and leaves a
-      plain tombstone under the namespace's name, where the decision's edges stay. On N, the
-      cascade's purge, a re-derivation's and a speaker erasure's then take, for each key
-      whose rows under the namespace's name read clean, the key's rows under the shadow's
-      name, and write its edges `deleted` only once neither name holds a row. N-1 deletes the
-      rows under the namespace's name alone and confirms the key, so a decision N-1 purges
-      keeps its head, history, vectors and the other copies under the shadow's name, and no
-      later pass on N finds the key again, since its edges read `deleted`; the same holds for
-      every decision purged before the upgrade. N's count, for a caller whose scope leaves no
-      row of the namespace out in an org that may hold a labelled row, takes an edge whose
-      decision has no row under either name only while the label its purge recorded, as
-      rule 1358 says, names no other namespace; N-1 counts every such edge, so while both
-      serve, a decision whose rows N's purge took from the shadow counts on N-1 until its
-      edges are written `deleted`. N's speaker erasure census counts a purged decision's
-      rows and heads under both names; N-1's under the namespace's name alone. A rollback
-      needs no step: N-1 leaves the shadow's rows of the decisions it purges from then on.
+1359. **A decision purge takes a decision's rows under the namespace's derived shadow, the
+      cascade judges such a decision by its row there, and the cascade's counts judge an edge
+      with no row by the label its purge recorded** (no migration, no setting, no wire field;
+      `decision_purge.purge_decisions`, `decision_purge._purge_other_name`,
+      `decision_cascade._where_stored`, `decision_cascade_acts.judged_whole`,
+      `decision_sources.cascade_counts`, `decision_sources.cascade_by_sources`,
+      `speaker_decisions.residue`). A decision a labelled write stored in the derived shadow
+      keeps its identity, key and id there, and the write left a plain tombstone under the
+      namespace's name, where the decision's edges stay. On N, the cascade's purge, a
+      re-derivation's and a speaker erasure's then take, for each key whose rows under the
+      namespace's name read clean, the key's rows under the shadow's name, and write its
+      edges `deleted` only once neither name holds a row. N's cascade judges such a key by
+      its row under the shadow's name: a pin, an attestation, an edit or a recorded outcome
+      there keeps it (R8), a row no one stands behind is retired with the cascade's
+      tombstone there once its documents left, and no version plan runs over it. N-1 judges
+      the tombstone under the namespace's name: it drops the edges of a key whose document
+      left with no privacy cause, and under a privacy cause deletes the rows under the
+      namespace's name alone and confirms the key, whatever stands behind the row in the
+      shadow. So a decision N-1 purges keeps its head, history, vectors and the other copies
+      under the shadow's name, and no later pass on N finds the key again, since its edges
+      read `deleted`; the same holds for every decision purged before the upgrade. N-1
+      deletes no row in the shadow, so a row N kept there stays whichever build judges its
+      key next. N's count, for a caller whose scope leaves no row of the namespace out in an
+      org that may hold a labelled row, takes an edge whose decision has no row under either
+      name only while the label its purge recorded, as rule 1358 says, names no other
+      namespace; N-1 counts every such edge, so while both serve, a decision whose rows N's
+      purge took from the shadow counts on N-1 until its edges are written `deleted`. N's
+      speaker erasure census counts a purged decision's rows and heads under both names;
+      N-1's under the namespace's name alone. A rollback needs no step: N-1 leaves the
+      shadow's rows of the decisions it purges from then on.
       `tests/unit/test_decision_purge.py`
       (`test_a_decision_stored_in_the_shadow_loses_its_rows_there_before_its_edges_go`,
       `test_a_key_whose_rows_under_the_other_name_are_left_keeps_its_edges`,
       `test_a_purge_of_one_name_leaves_the_rows_under_the_other`),
+      `tests/unit/test_decision_cascade_legs.py`
+      (`test_a_head_is_read_where_its_decision_is_stored`,
+      `test_a_decision_stored_in_the_shadow_is_judged_by_its_row_there`,
+      `test_a_decision_stored_in_the_shadow_that_a_removal_reached_in_part_is_judged_whole`),
       `tests/unit/test_cascade_counts_labels.py`
       (`test_a_decision_purged_from_the_shadow_counts_for_no_caller_before_its_confirm`) and
       `tests/unit/test_speaker_decisions_residue.py` check N's side; the mixed-version gate

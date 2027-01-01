@@ -585,6 +585,24 @@ Once every live server keeps one record per mined decision, a served decision th
 removal reached in part is judged version by version before these rules act on the
 whole decision ([a removal, version by version](#a-removal-version-by-version)).
 
+The head these rules take is the row the decision's readers are served
+(`decision_cascade._where_stored`): the key's newest row under the namespace's name, or,
+where that name holds none or holds the tombstone a move left (`labels.SUPERSEDED_TRACE`),
+its newest row under the key's other name, the derived shadow a labelled write stored it
+in, unless that is a move's tombstone too. The frozen rule reads that row, and its author
+is the actor of the first version holding its content, under the namespace's name first,
+since the versions there came before the move. So a pin, an attestation, an edit or a
+recorded outcome on a row stored in the shadow keeps it (R8), and the purge of a delete,
+which takes the key's rows under both names ([the decision purge](#the-decision-purge)),
+takes no row a person stood behind. A decision's row stored there takes no new version
+(`labels.refuse_kind_row_in_shadow`), so it is judged whole: under a privacy cause on an
+own edge or document it stays while a person or a process stands behind it and the cause
+is not a provider's terms, its edges kept with their quotes emptied, and is deleted whole
+otherwise (`decision_cascade_acts.judged_whole`). The candidates statement reads the head
+under the namespace's name, which for such a decision is the move's tombstone: a key whose
+edges a keep wrote under a privacy cause is selected again at each sweep of its namespace,
+and one whose document is live again is not selected to release its edges.
+
 ### Causes
 
 Each gone edge gets one cause (`decision_causes.py`), first match: the edge's own privacy
@@ -1236,22 +1254,22 @@ namespace, in groups of at most 500 keys:
    2's wait keeps the whole group unconfirmed, with no residue check: the next call
    deletes by key what that send landed, then confirms.
 
-A labelled write stores a decision in the namespace's derived shadow with its identity,
-key and id, and leaves a plain tombstone under the namespace's name
+A decision a labelled write stored in the namespace's derived shadow keeps its identity,
+key and id there, and the write left a plain tombstone under the namespace's name
 (`labels.SUPERSEDED_TRACE`), where the decision's edges stay. So a key whose rows under the
 namespace's name read clean then takes the same steps under its other name
 (`decision_purge._purge_other_name`), where the residue check there finds a row of the
 key's identity in `loom.memory` or its history, or under Postgres a memory or record head;
 a key with nothing there takes no fence and sends no delete there. Those steps record no
-label: the fence under the namespace's name recorded the key's label before any delete,
-from the tombstone there or, where the namespace held no head, from the row under the other
-name, so the label is read while the rows it comes from stand. The key's edges are written
-`deleted` only once neither name holds a row of it, so a purge confirmed leaves no copy of
-the decision's text in the shadow. A decision move's purge and the purge of the
-proven-query records a user erasure finds take the namespace's name alone: a move copies
-the rows under that name only, and the erasure's census finds each record under the name
-that holds it. A speaker erasure's census of the decisions it purged counts their rows and
-heads under both names.
+label: where the purge records one, the fence under the namespace's name recorded it
+before any delete, from the tombstone there or, where the namespace held no head, from the
+row under the other name, so the label is read while the rows it comes from stand. The
+key's edges are written `deleted` only once neither name holds a row of it, so a purge
+confirmed leaves no copy of the decision's text in the shadow. A decision move's purge and
+the purge of the proven-query records a user erasure finds take the namespace's name
+alone: a move copies the rows under that name only, and the erasure's census finds each
+record under the name that holds it. A speaker erasure's census of the decisions it purged
+counts their rows and heads under both names.
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
 transaction, every pair in one statement (`jobs.scrub_memories`). The keys' proposals go

@@ -12,7 +12,7 @@ memory heads, then the record heads and the record jobs' copies, each step waiti
 scrubbed), under Postgres the wait for the namespace's content sends in flight, and then every other
 ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too; then,
 for the keys with nothing left here that a residue check under the key's other name (the derived
-shadow, where a labelled write stores a decision) finds rows of, the same steps there but the
+shadow, where a labelled write stored a decision) finds rows of, the same steps there but the
 label's record, and a residue check again (`_purge_other_name`); and only for the keys with nothing
 left under either name, once each one's lineage links are deleted under the review lease of the
 row it held (`decision_lineage_links.erase_purged`, which also sends the set of each decision that
@@ -806,12 +806,13 @@ async def _purge_other_name(
 ) -> list[str]:
     """Of `keys`, whose rows under `namespace` read clean, those with nothing left under the
     key's other name either (`proposal_review.other_name`: the derived shadow, where a
-    labelled write stores a decision with its identity and id, leaving a tombstone here).
+    labelled write stored a decision with its identity and id, leaving a tombstone here).
     The residue check there finds the keys it holds rows of, and only those take the
-    group's steps there, with no label recorded: this call's fence under `namespace`
-    recorded each key's label before any delete, reading the head under the other name
-    where the namespace held none, so the label outlives the rows it was read from. A key
-    whose rows there are not all gone yet is the caller's next call's."""
+    group's steps there, with no label recorded: where the purge records one, this call's
+    fence under `namespace` recorded each key's label before any delete, reading the head
+    under the other name where the namespace held none, so the label outlives the rows it
+    was read from. A key whose rows there are not all gone yet is the caller's next
+    call's."""
     others = [other_name((org, namespace, *identity, k)) for k in keys]
     other = others[0][1]
     parts = list(ch_params.chunks_multi(keys, widths=_widths({}, {})))

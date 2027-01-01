@@ -19,7 +19,9 @@ from server.core import ch_params, content_keys, governance_journal, lease_write
 from server.core.datetimes import UNIX_EPOCH
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.core.naming import is_shadow, shadow_of
+from server.erasure.app import saga_steps
 from server.knowledge.app import resting_documents
+from server.memory.app import decision_moves
 from server.memory.app import decision_purge as app
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import ERASURE_CAUSE, EXTRACTOR_AGENT, MOVED_CAUSE
@@ -931,17 +933,20 @@ async def test_a_key_with_no_head_here_records_the_label_of_its_row_under_the_ot
     assert log.index("heads:other@fence") < log.index("labels@fence")
 
 
-def _stored_apart(world: _World) -> tuple[Any, ...]:
-    """The decision `decision:a` of `team` a labelled write stored in the derived shadow:
-    the plain tombstone it left under `team` (`SUPERSEDED_TRACE`) and its live head under
-    the shadow's name, with the decision's identity and id, each name with a history.
-    Answers its key."""
+def _stored_apart(
+    world: _World, identity: tuple[str, str, str] = (EXTRACTOR_AGENT, "-", "-")
+) -> tuple[Any, ...]:
+    """The decision `decision:a` of `team` (or another key of `identity`) a labelled write
+    stored in the derived shadow: the plain tombstone it left under `team`
+    (`SUPERSEDED_TRACE`) and its live head under the shadow's name, with the key's identity
+    and id, each name with a history. Answers its key."""
     shadow = shadow_of("team")
-    a = _key("team", "decision:a")
+    a = ("team", *identity, "decision:a")
     moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
+    who = dict(zip(("agent", "user_id", "session_id"), identity, strict=True))
     world.heads = {
-        (ORG, *a): _head("m-a", **moved),
-        (ORG, shadow, *a[1:]): _head("m-a", namespace=shadow, reach_removed=["r#0:set"]),
+        (ORG, *a): _head("m-a", **who, **moved),
+        (ORG, shadow, *a[1:]): _head("m-a", **who, namespace=shadow, reach_removed=["r#0:set"]),
     }
     world.incarnations = {"decision:a": {"m-a"}}
     world.versions_left = {"decision:a"}
@@ -1001,30 +1006,48 @@ async def test_a_key_whose_rows_under_the_other_name_are_left_keeps_its_edges(
     assert len(world.edge_writes) == 1
 
 
+async def _a_decision_move(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stored_apart(world)
+    confirmed, stale = await decision_moves._purge(
+        ORG, "team", ["decision:a"], until=time.monotonic() + 5, moved_to=None
+    )
+    assert (confirmed, stale) == ({"decision:a"}, set())
+
+
+async def _a_user_erasure(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stored_apart(world, ("-", "-", "-"))
+
+    async def spellings(org: str, user_id: str) -> list[str]:
+        return [user_id]
+
+    async def records(org: str, spelled: list[str]) -> Any:
+        return SimpleNamespace(own=lambda: {("team", "decision:a")})
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(saga_steps.proven_steps, "proven_records", records)
+    monkeypatch.setattr(saga_steps, "current_saga", lambda: ("e1", "memory.proven_query"))
+    monkeypatch.setattr(saga_steps, "step_tag", lambda: "erasure:e1:step")
+    assert await saga_steps._step_purge_proven_queries_by_user(ORG, "u1") == 1
+
+
 @pytest.mark.parametrize(
-    ("cause", "lineage"),
-    [(MOVED_CAUSE, True), (ERASURE_CAUSE, False)],
-    ids=["a decision move", "a user erasure's records"],
+    "purge",
+    [_a_decision_move, _a_user_erasure],
+    ids=["a decision move", "a user erasure's proven-query records"],
 )
 async def test_a_purge_of_one_name_leaves_the_rows_under_the_other(
-    world: _World, cause: str, lineage: bool
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    purge: Callable[[_World, pytest.MonkeyPatch], Any],
 ) -> None:
     """A decision move copies the rows under the namespace's name alone, and a user
-    erasure's census finds each record under the name that holds it and judges its
-    writers there: neither purge takes rows under the other name. Fails when one does."""
-    a = _stored_apart(world)
+    erasure's census finds each proven-query record under the name that holds it and
+    judges its writers there: neither purge (`decision_moves._purge`,
+    `saga_steps._step_purge_proven_queries_by_user`) takes rows under the other name. Fails
+    when one does, as with `both_names`."""
     world.instant = True
-    done = await app.purge_keys(
-        ORG,
-        [a],
-        identity=store.EXTRACTOR,
-        lineage=lineage,
-        cause=cause,
-        pass_id="p",
-        vectors="now",
-    )
-    assert done == [a]
-    assert all(ns == "team" for _, ns in world.deleted_under)
+    await purge(world, monkeypatch)
+    assert world.deleted_under and all(ns == "team" for _, ns in world.deleted_under)
     assert world.shadow_left == {"decision:a"} and len(world.fences) == 1
 
 

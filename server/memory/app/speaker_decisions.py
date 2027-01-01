@@ -463,7 +463,7 @@ async def residue(org: str, keys: Sequence[MemoryKey]) -> dict[str, int]:
     and, under the Postgres authority, its heads and revisions
     (`decisions:pg:memory_current`, `decisions:pg:memory_journal`). The rows and heads
     count under both names of each key's namespace (`naming.key_names`): a labelled write
-    stores a decision in the derived shadow, where its purge takes them too. A key with
+    stored a decision in the derived shadow, where its purge takes them too. A key with
     nothing left counts nothing."""
     wanted = sorted(set(keys))
     by_ns: dict[str, list[str]] = defaultdict(list)
