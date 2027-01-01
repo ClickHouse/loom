@@ -542,7 +542,7 @@ async def test_a_build_beside_a_fact_with_a_removal_counts_it_nowhere(
 @_needs_ch
 @pytest.mark.asyncio
 @pytest.mark.parametrize("possible", [True, False])
-async def test_the_answer_holds_its_store_figures_back(
+async def test_the_answer_holds_its_store_figures_back_where_labels_may_be(
     monkeypatch: pytest.MonkeyPatch, possible: bool
 ) -> None:
     """Fails when the answer's `Server-Timing` keeps the bytes its statements read in an

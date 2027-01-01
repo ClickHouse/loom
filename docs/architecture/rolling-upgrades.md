@@ -37077,8 +37077,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 
 1393. **`profile.structured` counts only the facts a profile is built from, waits only for
-      the revisions its caller reads, and names no store figures** (no migration, no
-      setting, no wire field; no stored row changes shape). N's profile sources leave out
+      the revisions its caller reads, and names no store figures where the org may hold a
+      labelled row** (no migration, no setting, no wire field; no stored row changes
+      shape). N's profile sources leave out
       a fact that carries a removal entry (`profile_sources.CURRENT_FACTS`), which neither
       build builds a profile from, so the sources digest and count of a user with such a
       fact differ between the builds. N's `profile.structured` status, and the
@@ -37094,8 +37095,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `loom.labels.derivation_skipped`. Under the Postgres authority N's read waits for
       the revisions its caller's label scope admits, where N-1 waits for every revision of
       the namespace. In an org that may hold a labelled row, N's `Server-Timing` and
-      ledger row of the answer carry no ClickHouse or Postgres figures; N-1's carry them. Those profile versions aside, a rollback
-      changes no data and needs no step. `tests/unit/test_profile_schema.py`,
+      ledger row of the answer carry no ClickHouse or Postgres figures; N-1's carry them.
+      Those profile versions aside, a rollback changes no data and needs no step. `tests/unit/test_profile_schema.py`,
       `tests/unit/test_profile_current_facts.py` and
       `tests/unit/test_reads_wait_for_readable_revisions.py` check N's side, and the
       mixed-version gate does not check this rule.
