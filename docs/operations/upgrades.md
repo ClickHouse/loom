@@ -1246,6 +1246,28 @@ around it included, stops the server, `loom migrate` and the CLI at settings loa
 anyone can administer. Before upgrading, set it to a real org name, or leave it blank or
 unset to take the default, `dev`.
 
+A deployment that ran with `*` keeps what it wrote there under org `*`: the accounts
+self-signup made, with their namespaces, and with sign-in off every row a call without a
+token wrote. After the switch, a call that names no org acts in the new org, no org admin
+administers `*`, and `loom instance export`, `import` and `merge` refuse it, since `*` is
+also the org of the deployment's own rows. Move its memories with the new release's
+`loom export --org '*' --out DIR`, run without a token against a server with sign-in off: it
+writes a folder for each memory namespace registered under `*`. It leaves out one with no
+registry row, such as a namespace a write without a token started there.
+`loom namespaces-adopt --org '*' --owner NAME` lists those (30 unless `--show` says more)
+and writes nothing without `--apply`; `loom export --org '*' --namespace NS --out DIR/NS`
+writes the folder of each. Then `loom import DIR` writes each folder into the namespace of
+its name in the new org
+([every namespace into one folder](../features/integrations/okf.md#keep-memory-in-a-git-repository)).
+Where sign-in is on, run the exports against one process of the new release with sign-in
+off, bound to 127.0.0.1, and stop it after. A setting that needs sign-in, such as
+`LOOM_ORG_HOST_SUFFIX` or `LOOM_SCIM_TOKEN`, refuses to start that process, so leave it
+unset there only. Then import with a token of the new org that writes those namespaces. A
+cell runs no process with sign-in off, so this way is closed on a cell. What the export does
+not carry, documents among them, stays under `*`: sync or ingest it into the new org again.
+Rows written under `-` are out of every call's reach, since a call's `-` names the org it
+acts in.
+
 On a cell with `LOOM_SELF_SIGNUP=open`, the self-signup org is one of the cell's
 configured orgs, so the configuration fingerprint changes when a blank value, which now
 names `dev`, is kept (a value of spaces always, an empty one only where no other setting

@@ -30,7 +30,8 @@ keys in the order the source holds them, and such a bundle coming home, which st
 digest of a session its namespace wrote in; rows the target stores with other
 tags or another type
 than the bundle sends, which are written once; and the commands with no token on a server
-without sign-in, as Loom Lite runs."""
+without sign-in, as Loom Lite runs, which also move the memories of org `*` into the org
+the server acts in."""
 
 from __future__ import annotations
 
@@ -1938,6 +1939,59 @@ def test_without_a_token_the_single_user_manages_the_namespace_a_first_write_reg
         "namespace.restore",
         {"target_namespace": ns, "payload": snapshot, "overwrite": True},
     )
+
+
+def test_without_a_token_a_server_without_sign_in_moves_the_memories_of_org_star(
+    control_plane_url: str, tmp_path: Path
+) -> None:
+    """The upgrade guide's way out for a deployment that ran with `*` as its self-signup
+    org. Without a token, `loom export --org '*'` writes a folder for each namespace
+    registered under `*`, as an account's is. A namespace a write without a token started
+    there has no registry row: `loom namespaces-adopt` names it, and its own export writes
+    its folder. `loom import` of the folder copies both into the org the server acts in
+    and leaves `*` as it was. A call's `-` names the org it acts in."""
+    url = control_plane_url
+    if httpx.post(f"{url}/v1/namespace.list_mine", json={"org": ""}).status_code == 401:
+        pytest.skip("the server requires sign-in")
+    account, bare, dash = (f"okf-{n}-{uuid.uuid4().hex[:6]}" for n in ("star", "bare", "dash"))
+    home = tmp_path / "home"
+    home.mkdir()
+    _op(url, "", "*", "namespace.register", {"namespace": account, "owner_email": "you"})
+    rows = {"one": ("claude", "Row one."), "two": ("codex", "Row two.")}
+    for ns in (account, bare):
+        for key, (agent, value) in rows.items():
+            body = {"namespace": ns, "agent": agent, "memory_key": key, "value": value}
+            _op(url, "", "*", "memory.set", {**body, "memory_type": "semantic"})
+
+    def listed(org: str, namespace: str) -> dict[str, tuple[str, str]]:
+        entries = _op(url, "", org, "memory.list", {"namespace": namespace})["entries"]
+        return {e["memory_key"]: (e["agent"], e["value"]) for e in entries}
+
+    assert listed("", account) == listed("", bare) == {}
+    out = tmp_path / "star"
+    _loom(url, "", "export", "--org", "*", "--out", str(out), home=home)
+    assert (out / account / "index.md").is_file()
+    assert not (out / bare).exists()
+    # A store command: it reads the stores this process's environment names.
+    adopt = subprocess.run(
+        [sys.executable, "-m", "server.cli", "namespaces-adopt", "--org", "*", "--owner", "you"]
+        + ["--namespace", account, "--namespace", bare],
+        cwd=ROOT,
+        env={**os.environ, "LOOM_ENV_FILE": ""},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert adopt.returncode == 0, adopt.stdout + adopt.stderr
+    assert bare in adopt.stdout and account not in adopt.stdout
+    only = ["export", "--org", "*", "--namespace", bare, "--out", str(out / bare)]
+    _loom(url, "", *only, home=home)
+    _loom(url, "", "import", str(out), home=home)
+    for ns in (account, bare):
+        assert listed("", ns) == listed("*", ns) == rows
+    body = {"namespace": dash, "agent": "claude", "memory_key": "k", "value": "Row k."}
+    _op(url, "", "-", "memory.set", body)
+    assert listed("", dash) == {"k": ("claude", "Row k.")}
 
 
 def test_two_pinned_imports_keep_both_users_through_a_bundle(
