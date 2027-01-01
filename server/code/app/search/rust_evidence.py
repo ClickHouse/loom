@@ -699,6 +699,7 @@ def _trait_pool(first: CodeUnit, hits: list[CodeUnit], trait: str) -> _Pool | No
     marker = continuation_prefix("//")
     end = 0
     declaration = ""
+    members: set[str] = set()
     for u in sorted(parts, key=lambda part: part.start_line):
         if (
             u.path != first.path
@@ -708,6 +709,12 @@ def _trait_pool(first: CodeUnit, hits: list[CodeUnit], trait: str) -> _Pool | No
             or not (source := _outline(u, ""))
         ):
             return None
+        # Conditional declarations can disagree even if only one method
+        # body was retrieved. Check every signature retained by the outlines.
+        for member in re.findall(r"(?m)^\s*(?:unsafe )?fn\s+(?:r#)?(\w+)\b", source):
+            if member in members:
+                return None
+            members.add(member)
         if u.body.startswith(marker):
             header = u.body.removeprefix(marker).partition("\n")[0]
         elif end:
@@ -858,8 +865,13 @@ def _other_receiver(
     # A consuming method can change the receiver. Check each explicit
     # receiver against the method in that sentence, even for an unranked type.
     for clause in re.split(r"(?<=[.?!;])\s+", prose):
+        # A different named type can appear without a preposition or any
+        # ranked hit. Exclude sentence starts and the types we just resolved.
+        capitals = set(re.findall(r"\b[A-Z]\w*\b", clause.partition(" ")[2]))
+        if capitals - traits - set(receivers.values()) - {"I"}:
+            return True
         explicit = re.findall(
-            r"(?i:\b(?:on|for) (?:(?:a|an|the|another|my|our|this|that) )?)"
+            r"(?i:\b(?:on|for|receiver is) (?:(?:a|an|the|another|my|our|this|that) )?)"
             r"(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?(?:\w+::)*(\w+)\b",
             clause,
         )

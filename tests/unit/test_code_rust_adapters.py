@@ -73,7 +73,7 @@ _DIAL = (
 )
 _DELAY = (
     "I use beacons::Pulse::delay and call try_fire with a later time. "
-    "What happens? I call reset_delay(2) and then signal(). What value comes back?"
+    "What happens? Afterward I call reset_delay(2) and then signal(). What value comes back?"
 )
 
 
@@ -340,6 +340,7 @@ async def test_qualified_calls_can_supply_an_independent_receiver(argument: str)
     [
         "What does Pulse::signal return for a Clock?",
         "On a Clock, what does Pulse::signal return?",
+        "What does Pulse::signal return when the receiver is a Clock?",
         "Given other: Clock, what does Pulse::signal return on other?",
         "For &Clock, what does Pulse::signal return?",
         "What does Pulse::signal return for &Clock?",
@@ -375,6 +376,20 @@ async def test_other_traits_on_an_adapter_are_not_competing_receivers() -> None:
     order = await _order(st, rows, query)
     assert rows[5].unit_id in st.body_group
     assert rows[5].unit_id in {u.unit_id for u in order[:5]}
+
+
+async def test_two_conditional_factories_can_have_different_results() -> None:
+    rows = _delay_calls()
+    outline = next(u for u in rows if u.symbol.endswith("::Pulse") and "fn delay(" in u.body)
+    outline.body = outline.body.replace(
+        "    fn delay(",
+        '    #[cfg(not(feature = "real"))]\n    fn delay(self, by: u32) -> Pair<Self, Self> {\n'
+        '    // … body elided (indexed as its own chunk) …\n    #[cfg(feature = "real")]\n    fn delay(',
+    )
+    st = _state()
+    query = "I use beacons::Pulse::delay. Without the real feature, what does Pulse::signal return?"
+    assert (await _order(st, rows, query))[:5] == rows[:5]
+    assert not st.body_group
 
 
 async def test_a_raw_identifier_can_override_a_default() -> None:
