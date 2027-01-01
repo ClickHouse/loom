@@ -3616,6 +3616,103 @@ async def admitted_at(
     }
 
 
+async def served_live_at(
+    org: str, targets: Collection[tuple[str, str]], *, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """The `(namespace, source_uri)` targets among `targets`, each under a namespace's own
+    name, that hold a live document the request's label scope serves, as a read of live
+    documents serves one: the row at the address under the namespace's name, or under its
+    derived shadow where the scope reads a set there, that the condition admits. A
+    document carrying a removal the caller does not hold, one of a shadow set it does not
+    read, and the tombstone a labelled write left under the namespace when it moved the
+    document into the shadow serve nothing; a document moved into a set the caller reads
+    is served from the shadow. A derived shadow's own address serves nothing, as the gate
+    refuses every caller a shadow. No permission and no withhold is checked: the document
+    check judges a link target or a built-from source in a namespace the caller reads
+    (`link_targets.in_reach`) and leaves a withheld document out after
+    (`link_targets.not_withheld`), and a checked text's links into its repository's trunk,
+    which the caller reads, are judged as they are. One statement per piece of the
+    namespaces whose names one form field carries (`label_scope.pieces`) and per form
+    field's worth of addresses, bound only at the names the piece's scope reads, its store
+    figures decided by that scope first (`request_work.decided_scope`), whatever the
+    addresses hold. No target, no read."""
+    by_namespace = _by_own_name(targets)
+    client = ch or _default_client()
+    found: set[tuple[str, str]] = set()
+    for piece in label_scope.pieces(by_namespace):
+        scope = await request_work.decided_scope(org, piece)
+        params: dict[str, Any] = {"org": org}
+        admitted = label_scope.namespaces_sql(scope, params)
+        read = set(label_scope.read_names(scope))
+        params["keys"] = [
+            (name, uri)
+            for namespace in piece
+            for name in (namespace, shadow_of(namespace))
+            if name in read
+            for uri in by_namespace[namespace]
+        ]
+        params["n"] = len(params["keys"])
+        rows = await query_all_sliced(
+            client,
+            "SELECT namespace, source_uri FROM loom.documents FINAL WHERE org = {org:String}"
+            " AND (namespace, source_uri) IN {keys:Array(Tuple(String, String))}"
+            f" AND {admitted} AND superseded_at IS NULL LIMIT {{n:UInt32}}",
+            params,
+            "keys",
+        )
+        found |= {(target_of(str(r["namespace"])), str(r["source_uri"])) for r in rows}
+    return found
+
+
+async def served_deleted_at(
+    org: str, targets: Collection[tuple[str, str]], *, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """The `(namespace, source_uri)` targets among `targets`, each under a namespace's own
+    name, that hold a deleted document the request's label scope serves, judged as
+    `served_live_at` judges a live one, its answer taken from ClickHouse's rows: a deleted
+    row at the address, under the namespace's name or under its derived shadow where the
+    scope reads a set there, that the condition admits. The tombstone a labelled write left
+    under the namespace when it moved the document into the shadow serves nothing where the
+    scope does not read the row that outranks it there (`moved_and`), so a document hidden
+    from the caller reads as none, never as deleted. Under the Postgres authority that
+    term also reads the shadow's owed heads at the addresses and leaves out a tombstone
+    whose moved row waits on its publication; no other head is read, so a document
+    ClickHouse does not hold yet is judged by the row ClickHouse holds, none or an older
+    one, until its delivery. A live document at the address is the caller's to judge first
+    (`served_live_at`). One statement per namespace and per form field's worth of
+    addresses, bound only at the names the scope reads, its store figures decided by that
+    scope first (`request_work.decided_scope`), whatever the addresses hold. No target, no
+    read."""
+    client = ch or _default_client()
+    found: set[tuple[str, str]] = set()
+    for namespace, uris in _by_own_name(targets).items():
+        scope = await request_work.decided_scope(org, [namespace])
+        read = set(label_scope.read_names(scope))
+        names = [n for n in (namespace, shadow_of(namespace)) if n in read]
+        for part in ch_params.chunks(uris):
+            params: dict[str, Any] = {"org": org, "at": part, "n": len(names) * len(part)}
+            admitted = label_scope.namespaces_sql(scope, params)
+            at = " AND source_uri IN {at:Array(String)}"
+            moved = await moved_and(params, org, namespace, where=at, at=part)
+            rows = await client.query_all(
+                "SELECT namespace, source_uri FROM loom.documents FINAL WHERE org = {org:String}"
+                f" AND {admitted}{at} AND superseded_at IS NOT NULL{moved} LIMIT {{n:UInt32}}",
+                params,
+            )
+            found |= {(target_of(str(r["namespace"])), str(r["source_uri"])) for r in rows}
+    return found
+
+
+def _by_own_name(targets: Collection[tuple[str, str]]) -> dict[str, list[str]]:
+    """`targets` by namespace, sorted, without the addresses under a derived shadow's own
+    name, which serve nothing."""
+    by_namespace: dict[str, list[str]] = {}
+    for namespace, uri in sorted(set(targets)):
+        if not is_shadow(namespace):
+            by_namespace.setdefault(namespace, []).append(uri)
+    return by_namespace
+
+
 async def _rows_at(
     ch: _CHClient, columns: str, org: str, addresses: Sequence[tuple[str, str]], *, live: bool
 ) -> list[dict[str, Any]]:

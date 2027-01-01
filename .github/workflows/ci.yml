@@ -2582,6 +2582,7 @@ jobs:
           tests/integration/test_org_lists_pg.py
           tests/integration/test_content_search_pg.py
           tests/integration/test_bench_content_scale_pg.py
+          tests/integration/test_bench_content_scale_suites_pg.py
           tests/integration/test_shard_reads_pg.py
           tests/integration/test_shard_sync_pg.py
           tests/integration/test_content_cutover_pg.py

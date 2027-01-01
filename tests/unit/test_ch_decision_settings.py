@@ -1070,7 +1070,8 @@ async def _speaker_quoting_below(client: _SettingsRecorder) -> None:
     """The judgement `speaker.purge_versions` runs before it purges every row of an
     address: the selection and the labels the preview showed, which judge a turn below a
     head, the served decision edge citing a version of it, the map of that version, where
-    the person speaks, and the decision's row. What it answers is purged for good."""
+    the person speaks, and the decision's row, under the key's other name too where the
+    namespace's name holds none. What it answers is purged for good."""
     uri = "zoom://acme/meetings/planning"
     said = sw.meeting(uri, [("Ana Ruiz", sw.SHIP)], revision=1)
     edge = sw.mined_edge(sw.decision("k1", uri), sw.NS, uri, 1, 1)
@@ -1085,10 +1086,12 @@ async def _speaker_quoting_below(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", _answering(client, answers, read))
         await speaker_saga._purge_quoting_below(_speaker_run(), sw.NS, {uri: None})
     # The preview record the selection and the labels shown come from, the edge, the map
-    # it cites, then the row of the decision quoting her there.
+    # it cites, then the row of the decision quoting her there and, with none there, its
+    # row under the key's other name, where a labelled write stores a decision.
     assert "loom.speaker_erasure_items" in read[0], read
-    assert ["loom.decision_sources" in r for r in read[1:]] == [True, False, False], read
+    assert ["loom.decision_sources" in r for r in read[1:]] == [True, False, False, False], read
     assert "loom.discussion_turns" in read[2], read
+    assert all("FROM loom.memory" in r for r in read[3:]), read
 
 
 async def _speaker_recorded_decisions(client: _SettingsRecorder) -> None:
@@ -1356,13 +1359,13 @@ async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
         await speaker_decisions.delete_proposals("acme", key, ["p1"])
         await decision_purge.clear_people("acme", key, ("pk-1",))
     for sql in (
-        "SELECT agent, user_id, session_id, memory_key, maxIf(updated_at",
+        "SELECT namespace, agent, user_id, session_id, memory_key, maxIf(updated_at",
         "SELECT DISTINCT memory_key, identity_agent, user_id, session_id FROM loom.memory_records",
         "SELECT toString(record_id) AS rid",
         "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, version",
         "SELECT org, toString(memory_id) AS memory_id, namespace",
         "SELECT count() AS n FROM loom.decision_proposals",
-        "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL",
+        "SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory FINAL",
         "SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key",
     ):
         assert any(sent.startswith(sql) for sent, _ in client.sent), sql

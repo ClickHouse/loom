@@ -1098,11 +1098,11 @@ _PROJECTED = frozenset(
 
 # Every `DELETE FROM` under server/ whose table the scan cannot name, by module and
 # function, with why. The scan does not see the tables a loop among them walks
-# (`decision_purge._DERIVED_DELETES`). A helper among them deletes from the table its
-# caller passes: the helper test checks each call whose table it reads, and
-# `_UNREAD_HELPER_CALLS` lists each call whose table it cannot read. None of those tables
-# may be `_PROJECTED`: check that before listing a site, adding a list entry, or adding a
-# table to `_PROJECTED`.
+# (`decision_purge._DERIVED_DELETES`, `decision_purge._TARGET_DELETES`). A helper among
+# them deletes from the table its caller passes: the helper test checks each call whose
+# table it reads, and `_UNREAD_HELPER_CALLS` lists each call whose table it cannot read.
+# None of those tables may be `_PROJECTED`: check that before listing a site, adding a
+# list entry, or adding a table to `_PROJECTED`.
 _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
     {
         # Postgres statements with no placeholder of their own: the authority copy's batch
@@ -1236,6 +1236,10 @@ _UNREAD_HELPER_CALLS = Counter(
         # from the census: tables of a content shard's database, none of which carries a
         # projection.
         ("server/erasure/app/content_masking.py", "mask_shard", "mask"): 1,
+        # The daily step's delete on each posting table (`content_passes.DAILY_MASKED`), a
+        # dict built from the census: tables of a content shard's database, neither of which
+        # carries a projection.
+        ("server/erasure/app/content_masking.py", "mask_postings", "mask_handed"): 1,
         # The retired-version purge's one delete on each table its caller passes
         # (`content_passes.RETIRED_TABLES`): tables of a content shard's database, none of
         # which carries a projection.

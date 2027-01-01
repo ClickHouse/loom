@@ -191,9 +191,8 @@ REASON_WORDS: Final = {
     "input_empty": "a part it reads from found nothing",
     # A page whose head check refused more candidates than its refills replaced.
     "page_short": "page filled only in part",
-    # Documents whose text has no vector yet, or is outside its org's embedding cap: a
-    # hybrid search finds that text by its words alone, a vector-only search not at all.
-    "unembedded": "some text has no vector",
+    # Documents whose text has no vector yet, or is outside its org's embedding cap.
+    "unembedded": "some text searched by its words alone",
     "policy": "an access rule denies it",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.

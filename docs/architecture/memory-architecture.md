@@ -3277,11 +3277,11 @@ Expiry is the writer's choice. `ttl_seconds`, `valid_to`, a type's or namespace'
 `on_expire`. Reads hide an expired row at once. `memory_expiry_sweep` (or
 `memory.sweep_expired`) then applies `on_expire` (`memory/app/expiry.py`):
 
-| `on_expire`           | Effect                                                                        |
-| --------------------- | ----------------------------------------------------------------------------- |
-| `tombstone` (default) | Tombstones the row.                                                           |
-| `demote`              | Clears expiry and scales confidence down.                                     |
-| `anonymize`           | Replaces the value with a marker, tombstones embeddings, keeps the shell row. |
+| `on_expire`           | Effect                                                                                                               |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `tombstone` (default) | Tombstones the row.                                                                                                  |
+| `demote`              | Clears expiry and scales confidence down.                                                                            |
+| `anonymize`           | Replaces the value with a marker, clears the columns a redaction clears, tombstones embeddings, keeps the shell row. |
 
 Each post-action requests exact-head admission. Under the ClickHouse authority,
 the source row is compared while holding the same per-key Keeper fence as every

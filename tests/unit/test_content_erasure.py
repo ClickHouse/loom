@@ -242,6 +242,9 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
         f.calls.append(f"ended:{move.step}")
         f.open = None
 
+    async def end_renumbered(_conn: Any, _org: str, _ns: str, ns_id: int) -> None:
+        f.calls.append(f"moves_ended:{ns_id}")
+
     async def read_shard(shard_id: int) -> content_directory.Shard:
         return content_directory.Shard(shard_id, "pooled", "", "w", "db", f.target_state, 1)
 
@@ -252,6 +255,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     monkeypatch.setattr(content_moves, "open_move", open_move)
     monkeypatch.setattr(content_moves, "sending_until", sending_until)
     monkeypatch.setattr(content_moves, "end_aborted", end_aborted)
+    monkeypatch.setattr(content_moves, "end_renumbered", end_renumbered)
     return f
 
 
@@ -278,11 +282,12 @@ async def test_a_namespace_step_stops_the_writers_then_drops_the_old_id_and_renu
         "key_step",
         # The old id dropping one generation up, read back.
         "placement:11:dropping:4",
-        # The holds read again; the fresh id, the step's mark, the permission feeds and the
-        # keys, last.
+        # The holds read again; the fresh id, the old id's flipped move ended, the step's
+        # mark, the permission feeds and the keys, last.
         "claim:team",
         "holds:team",
         "renumber",
+        "moves_ended:11",
         "mark:conn",
         "feeds:team",
         "keys:team:s1",
