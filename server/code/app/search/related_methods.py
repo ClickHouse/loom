@@ -134,7 +134,7 @@ async def place_related(
     if ranked[0].path.endswith(".go"):
         extended = await extend_callback(ranked, selected, duplicates, st.result.budget)
         if extended != selected:
-            order = _place(st, ranked, query, duplicates, extended)
+            order = _place(st, ranked, query, duplicates, extended, priority=selected)
             if order is not ranked:
                 return order
     # Extra evidence must not displace a direct call when other names are pinned.
@@ -147,6 +147,8 @@ def _place(
     query: str,
     duplicates: list[CodeUnit],
     selected: tuple[int, ...],
+    *,
+    priority: tuple[int, ...] = (),
 ) -> list[CodeUnit]:
     from server.code.app.answer_excerpts import asks_for_named_callers
     from server.code.app.search.function_question import asks_for_wrapper
@@ -167,7 +169,9 @@ def _place(
     order = _order(ranked, selected, query, fixed)
     if not order:
         return ranked
-    st.body_group = tuple(ranked[i].unit_id for i in order[:_FIRST_PAGE] if i in selected)
+    # A short page can fit the direct pair even when the supporting bodies are too large.
+    group = priority or selected
+    st.body_group = tuple(ranked[i].unit_id for i in order[:_FIRST_PAGE] if i in group)
     st.result.score_explanation_extra = f"related_methods={len(selected)}"
     return [
         ranked[j].model_copy(update={"score": ranked[i].score})

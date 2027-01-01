@@ -4,19 +4,23 @@ from __future__ import annotations
 
 import threading
 from dataclasses import asdict
-from typing import Any
+from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
 from server.code.app.search.go_callbacks import extend_callback, select_callback
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.related_methods import place_related
+from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.app.search.window import _order_window
 from server.code.domain.deadline import Budget
 from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.extract.lang_go import parse_go
-from server.code.domain.units import CodeUnit, unit_from_chunk
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens, unit_from_chunk
+from server.settings import settings
 
 
 def _unit(name: str, line: int, body: str, path: str = "view.go") -> CodeUnit:
@@ -110,17 +114,8 @@ def test_the_error_handler_and_the_function_that_can_fail_follow_the_callback() 
     assert _POOL == before
 
 
-@pytest.mark.parametrize("expired", [False, True])
-@pytest.mark.parametrize("pinned", [False, True])
-async def test_the_search_keeps_the_direct_call_when_extras_cannot_fit(
-    expired: bool,
-    pinned: bool,
-) -> None:
-    rows = [
-        u.model_copy(update={"unit_id": str(i), "via": "both", "score": 1.0 - i / 10})
-        for i, u in enumerate(_POOL)
-    ]
-    st = _SearchState(
+def _state(expired: bool = False) -> _SearchState:
+    return _SearchState(
         CodeSearchResult(budget=Budget(0) if expired else None),
         {},
         "m",
@@ -132,16 +127,84 @@ async def test_the_search_keeps_the_direct_call_when_extras_cannot_fit(
         True,
         fusion_signals=True,
     )
+
+
+@pytest.mark.parametrize("expired", [False, True])
+@pytest.mark.parametrize("pinned", [False, True])
+async def test_the_search_keeps_the_direct_call_when_extras_cannot_fit(
+    expired: bool,
+    pinned: bool,
+) -> None:
+    rows = [
+        u.model_copy(update={"unit_id": str(i), "via": "both", "score": 1.0 - i / 10})
+        for i, u in enumerate(_POOL)
+    ]
+    st = _state(expired)
     purpose = " to display the log" if pinned else ""
     ordered = await place_related(st, rows, f"What happens when I call v.Draw(){purpose}?", [])
     expected = ("0", "5") if expired or pinned else ("0", "5", "6", "4")
-    assert st.body_group == expected
+    assert st.body_group == ("0", "5")
     if pinned:
         assert [u.unit_id for u in ordered] == ["0", "1", "5", "3", "2", "4", "6"]
     else:
         assert tuple(u.unit_id for u in ordered[: len(expected)]) == expected
     assert [u.score for u in ordered] == [u.score for u in rows]
     assert sorted(u.unit_id for u in ordered) == [u.unit_id for u in rows]
+
+
+@pytest.mark.parametrize("size", [3, 5])
+async def test_the_direct_pair_keeps_its_space_on_a_short_or_tight_page(
+    monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    view = _unit(
+        "View",
+        100,
+        "type View struct {\n" + "".join(f"    ok{i} bool\n" for i in range(10)) + "}\n",
+    )
+    view.kind = "class_skeleton"
+    rows = [
+        u.model_copy(
+            update={"unit_id": u.symbol.split("::")[-1], "via": "both", "score": 1 / (i + 1)}
+        )
+        for i, u in enumerate([view, *_POOL])
+    ]
+    st = _state()
+    query = "What happens when I call v.Draw()?"
+    repo = cast(Any, Mock(spec_set=[]))
+    order = await _order_window(
+        repo,
+        "o",
+        "ns",
+        st,
+        rows,
+        query=query,
+        top_k=size,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    assert [u.unit_id for u in order[:5]] == ["View", "Draw", "Action", "report", "compile"]
+    cards = budget_units(order[:size], 0, bodies="none")[0]
+    cap = sum(map(estimate_unit_tokens, [cards[0], *order[1:3], *cards[3:]]))
+    assert budget_units(order[:size], cap)[0][2].elided
+    await _serve_page(
+        repo,
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=size,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert st.result.units[1:3] == order[1:3]
+    assert st.result.tokens_returned <= cap
 
 
 def test_a_missing_renderer_leaves_room_for_the_error_handlers_direct_call() -> None:
