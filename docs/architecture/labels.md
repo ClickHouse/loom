@@ -830,11 +830,16 @@ only the rows every reader of the namespace reads.
 - An instance transfer's `memory.bulk_set` calls into a namespace the target serves, from
   the transfer worker or `loom instance import` ([the map](../operations/consolidation.md#the-map)).
 
-So a row that carries a removal entry whose rule lapsed decides none of their verdicts.
-Other writes with no caller, such as the decision extractor's and the code link worker's,
-rewrite a row they read, held to its hash, and judge with the plain filter. In the scope
-of no principal, a read whose scope was never loaded is refused, as under an installed
-loader (`label_scope.scoped`). A serving replica reports not ready until the loader is
+So no row that carries a removal entry whose rule lapsed is their peer or keeper: it
+neither takes one of these writes in nor refuses it as a close pinned peer. A pinned row
+that holds the write's key under another name still refuses another text whatever it
+carries, and since a write with no caller marks no such row hidden, the row's own text
+passes beside it, in a batch too (`pin_guard.written_label`). Other writes with no caller,
+such as the decision extractor's and the code link worker's, judge with the plain filter
+and bind no scope: some of them rewrite a row they read, held to its hash, which that
+scope would read as missing where the row carries a lapsed entry. In the scope of no
+principal, a read whose scope was never loaded is refused, as under an installed loader
+(`label_scope.scoped`). A serving replica reports not ready until the loader is
 installed.
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the

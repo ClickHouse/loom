@@ -206,6 +206,7 @@ async def _kept_scope_holders(
         {key for key, _ in kept},
         {scope for _, scope in kept},
         others=True,
+        written=pin_guard.written_label(None),
         held_now=pin_guard.entries_held,
     )
 
@@ -226,7 +227,9 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     key under both names, the target's and its derived shadow's, since a head under either
     refuses it (`_require_whole_append`). The pinned rows are the target's alone, those of
     an unlabelled row (`conflict_candidates.pinned_key_holders`): the batch stores no
-    labelled row, which `bulk_labels.write_labelled` writes alone as memory.set does."""
+    labelled row, which `bulk_labels.write_labelled` writes alone as memory.set does. A
+    batch with no caller, a worker's, hides none of them (`pin_guard.written_label`), as
+    memory.set's guard hides none, in the label scope of no principal too."""
     import server.memory.store as memory_repo
 
     writer = identity_of(input)
@@ -253,6 +256,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
                 {e.memory_key for e in input.entries if judged or not e.pinned},
                 {fact_scope.scope_id(e.tags or (), input.session_id) for e in input.entries},
                 others=True,
+                written=pin_guard.written_label(None),
                 held_now=pin_guard.entries_held,
             ),
         )

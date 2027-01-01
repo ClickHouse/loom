@@ -333,7 +333,7 @@ with `memory.search(memory_type="reflection")`.
   reflection it writes is a proposal, and the conflict check judges it as any write, in the
   [label scope](../../architecture/labels.md#reading-labelled-rows) of no principal: beside
   only the rows every reader of the namespace reads, so a reflection that carries a lapsed
-  removal entry neither takes it in nor refuses it.
+  removal entry neither takes it in nor refuses it as a close pinned peer.
 
 ## Learnings review queue
 

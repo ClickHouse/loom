@@ -1027,9 +1027,11 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   The import runs in no request, so admission judges it in the
   [label scope](../architecture/labels.md#reading-labelled-rows) of no principal: beside
   only the rows every reader of the target reads. A row that carries a removal entry
-  whose rule lapsed neither declines a memory as a pinned peer nor takes it in as a
-  restatement, so such a row adds nothing to `memories_not_admitted`. A memory whose key
-  such a row holds is still left out and counted `memories_the_target_holds`: the import
+  whose rule lapsed neither declines a memory as a close pinned peer nor takes it in as a
+  restatement. A pinned row that holds the memory's key under another agent or session,
+  or under the shared user, still declines a memory of another text whatever it carries,
+  as it declines any write, and a memory whose key a row of its own agent, user and
+  session holds is still left out and counted `memories_the_target_holds`: the import
   never writes over a version of the target.
   A memory whose key a
   [required regression suite](../architecture/regression-suites.md#a-batch-write) of the
