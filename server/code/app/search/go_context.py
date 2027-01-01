@@ -85,8 +85,34 @@ def _writer(
     writer = units.get(f"{owner}::{name}")
     if not owner or not writer or not (target := _method(writer, typ, rest.count(",") + 1)):
         return None
-    writes = re.findall(rf"(?<![\w.]){target[1]}\.(\w+)\s*=(?!=)", target[2])
-    return writer if writes.count(observed) == 1 else None
+    # An update can pass the old field to a function such as append.
+    # A second destination or an address taken elsewhere can replace it.
+    ref = rf"(?<![\w.]){target[1]}\.{observed}\b"
+    uses = re.sub(rf"(?<=\w)\(\s*{ref}\s*(?=[,)])", "(", target[2])
+    write = re.search(rf"{ref}\s*=(?!=)", uses)
+    if not write or uses[: write.start()].rstrip().endswith(","):
+        return None
+    return writer if len(re.findall(ref, uses)) == 1 else None
+
+
+def _returns_local(code: str, name: str) -> bool:
+    """Follow one outer binding through calls that consume its previous value."""
+    body = code.partition("{")[2]
+    # Keep statement boundaries. A later short declaration can shadow an
+    # outer local, and any position in a multiple assignment can replace it.
+    word = re.compile(rf"\b{name}\b")
+    uses = [m for m in re.finditer(r"[^;{}\n]+", body) if word.search(m[0])]
+    if len(uses) < 2 or re.search(rf",\s*{name}\b", body):
+        return False
+    before = body[: uses[0].start()]
+    if (
+        before.count("{") != before.count("}")
+        or not uses[0][0].strip().startswith(f"{name} := ")
+        or uses[-1][0].strip() != f"return {name}"
+    ):
+        return False
+    update = re.compile(rf"{name} = [\w.]+\({name}(?:,[\w. ]*)?\)|if {name} (?:==|!=)(?: [\w.]+)?")
+    return all(update.fullmatch(" ".join(m[0].split())) for m in uses[1:-1])
 
 
 def _read(units: dict[str, CodeUnit], reader: CodeUnit) -> tuple[str, list[CodeUnit]] | None:
@@ -102,7 +128,7 @@ def _read(units: dict[str, CodeUnit], reader: CodeUnit) -> tuple[str, list[CodeU
     # Ignore a field passed to an unrelated call. Follow a direct return
     # or the local it returns, including a bare call that computes it.
     result = re.search(r"\breturn (\w+) }$", body)
-    if result and re.search(rf"\b{result[1]} = (?![\w.]+\(\s*{result[1]}\b)", body):
+    if result and not _returns_local(decl[1], result[1]):
         return None
     output = rf"\b{result[1]} :?= " if result else r"\breturn "
     fields = re.findall(rf"{output}(?:[\w.]+\(\s*)?{receiver}\.(\w+)\b(?!\()", body)

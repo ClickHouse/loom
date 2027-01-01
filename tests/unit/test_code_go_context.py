@@ -172,3 +172,59 @@ async def test_a_direct_read_needs_the_writer_and_no_unrelated_helper() -> None:
         "index::lookup",
         "item30",
     ]
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        'text := strings.Join(j.names, ","); audit(text); text, _ = loadSummary()',
+        'text := "fallback"; if debug { text := strings.Join(j.names, ","); audit(text) }',
+        'text := fallback; if debug { text := strings.Join(j.names, ","); audit(text) }',
+        'if debug { text := strings.Join(j.names, ","); audit(text) }',
+        'if text := strings.Join(j.names, ","); debug { audit(text) }',
+        'text := strings.Join(j.names, ","); text, _ = loadSummary()',
+        'text := strings.Join(j.names, ","); _, text = trimTags(text), fallback',
+        'text := strings.Join(j.names, ","); _,\n    text = trimTags(text), fallback',
+        'text := strings.Join(j.names, ","); ref := &text; *ref = fallback',
+        'text := strings.Join(j.names, ","); replace(&text)',
+        'text := strings.Join(j.names, ","); text=other',
+        'text := strings.Join(j.names, ","); for _, text = range items { audit(text) }',
+        'var text string; if debug { text := strings.Join(j.names, ","); audit(text) }',
+    ],
+)
+async def test_a_shadowed_or_replaced_local_cannot_link_the_writer(steps: str) -> None:
+    rows = _pool()
+    rows[0] = _unit(
+        "Journal::SummaryText",
+        f"func (j *Journal) SummaryText() string {{\n    {steps}; return text\n}}",
+        1,
+    )
+    state = _state()
+    _pin(state, rows[1])
+    assert await _order(state, rows, _QUERY) == rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        "alias := &dst.names; *alias = nil",
+        "dst.names, _ = loadNames()",
+        "_, dst.names = loadNames()",
+        "dst.names = nil",
+    ],
+)
+async def test_a_second_write_can_replace_the_observed_field(steps: str) -> None:
+    rows = _pool()
+    rows[-3].body = _WRITER.replace("return true", f"{steps}; return true")
+    assert await place_related(_state(), rows, _QUERY, []) is rows
+
+
+async def test_a_branch_can_transform_the_same_returned_local() -> None:
+    rows = _pool()
+    rows[0].body = _READER.replace(
+        "text = trimTags(text)",
+        'if text != "" { text = trimTags(text); text = strings.TrimSpace(text) }',
+    )
+    placed = await place_related(_state(), rows, _QUERY, [])
+    assert [u.unit_id for u in placed[3:5]] == ["index::lookup", "trimTags"]
