@@ -37198,11 +37198,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       hidden version counted at the record time under the other name stamped above a
       version there the caller may read that counts after it
       (`domain.past_time.overtaken`); for any other caller whose labels read label
-      columns, for a hidden delete after the record time. For such a caller N also takes
-      the head of each key the legs rank, its rows and their count from the versions the
-      caller's labels admit, leaves out a key whose deciding version is hidden, and counts
-      a consolidation after the record time only where the caller may read it; N-1 takes
-      them from every version. Where a hidden version shares the head version or lies
+      columns, for a hidden delete after the record time. For every caller whose labels
+      read label columns N also takes the head of each key the legs rank, its rows and
+      their count from the versions the caller's labels admit, under each name apart for a
+      caller that reads a shadow, leaves out a key, or a name of it, whose deciding
+      version is hidden, and counts a consolidation after the record time only where the
+      caller may read it; N-1 takes them from every version under the name. Where a hidden version shares the head version or lies
       above it, or was tagged `consolidated` after the record time, the builds rank
       different keys and versions, so the hits, their `rank_score`, `candidates_total`
       and the statements a request counts can differ between builds. A search has no
@@ -37234,22 +37235,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       names, and a cursor holds the same key position on both builds. The bounds
       statement's text changes for every caller, as each of its aggregates takes the label
       condition, and so does the change statement's. The search's as-of statement's text
-      changes for a caller that reads a shadow, whose turns take the condition and which
-      reads each name's newest readable version at the record time, and for any other
-      caller whose labels read label columns, whose newest delete, head, rows, count and
-      consolidation take it, and which binds `w_s` for an `as_of` inside the DateTime
-      range. For a caller
+      changes for a caller that reads a shadow, whose turns, heads, rows, counts and
+      consolidation take the condition and which reads each name's newest readable version
+      at the record time, and for any other caller whose labels read label columns, whose
+      newest delete, head, rows, count and consolidation take it; for both it binds `w_s`
+      for an `as_of` inside the DateTime range. For a caller
       that reads a shadow, that statement holds up to 194 MB more memory over 3,000,000
       keys of four versions, one in ten of them holding a hidden version, and spills up to
       66 MB more, so a search near the limit on memory with the spill off that N-1 answers
       can get its 422 on N. For any other caller whose labels read label columns it reads
       the columns its newest delete tests: over the same keys, for a caller that lacks a
       removal, the same rows, up to 87 MB (7 percent) more bytes and about the same
-      memory. Taking the head, its rows and the consolidation from the versions that
+      memory. Taking the head, its rows and the consolidation from the versions the
       caller may read reads the label columns of every version, and with `as_of` their
       start columns too: over 500,000 keys of four versions, one in ten under a removal
-      the caller lacks, it holds 12 percent more memory about the record alone and 25
-      percent more with `as_of`, with up to 7 percent more bytes. For a caller whose
+      the caller lacks, it holds 8 percent more memory about the record alone and 20
+      percent more with `as_of` for a caller that reads no shadow, and 3 and 7 percent
+      more for one that reads the shadow, with up to 7 percent more bytes. For a caller whose
       labels read label columns, the heads statement of a list
       on N binds parameters N-1's does not (the head filter's `served`, `mt`, `st` and tag
       parameters, the `uk_` parameters of another person's kept sets, `w_s`, `w_days` and

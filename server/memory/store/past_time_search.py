@@ -158,23 +158,25 @@ def as_of_set(
     head, read under the whole condition (`bounds_and_heads`), and a name whose head the
     reader may not read contributes nothing (`app.past_time.judge_names`).
 
-    In the one-name statement, under a scope that reads label columns, the head, its
-    rows, whether they differ and their count are those of the versions the condition
-    admits (`past_time._READABLE`), as the bounds a read by key judges a key by and the
-    statement that names a list's keys take them: a hidden head that starts after the
-    world time, above a version the reader reads that holds then, leaves the legs that
-    version to rank, and a hidden row of the head version changes neither the version a
-    leg ranks nor whether the key is in the set. `_by_name` takes each name's head over
-    every version it reads. A consolidation leaves the key out when the reader may read
+    Under a scope that reads label columns, the head, its rows, whether they differ and
+    their count are those of the versions the condition admits (`past_time._READABLE`),
+    over the namespace in the one-name statement and under each name apart in
+    `_by_name`, as the bounds a read by key judges a key by and the statement that names
+    a list's keys take them: a hidden head that starts after the world time, above a
+    version the reader reads that holds then, leaves the legs that version to rank, and
+    a hidden row of the head version changes neither the version a leg ranks nor whether
+    the key is in the set. A consolidation leaves the key out when the reader may read
     it, and otherwise when it is at or before the bound, hidden or not: every version at
     or below the bound, where a read by key judges its 256 newest
     (`app.past_time._by_meaning`). Whether a version the condition admits decides at the
-    bound is judged over every version, hidden ones too (`past_time._admitted`), as a
-    read by key answers a key whose deciding version is hidden as one that never
-    existed. About a world time the test admits a key whose head starts after that time
-    where the reader may read a live version of it, so a key whose deciding version
-    below that head is hidden is ranked, and the guards drop it, as in a namespace
-    without that version."""
+    bound is judged over every version under its name, hidden ones too
+    (`past_time._admitted`), as a read by key answers a key whose deciding version is
+    hidden as one that never existed; under two names, a name whose deciding version is
+    hidden counts for nothing, and the other name's version ranks the key where a read
+    by key serves it. About a world time the test admits a key whose head starts after
+    that time where the reader may read a live version of it, so a key whose deciding
+    version below that head is hidden is ranked, and the guards drop it, as in a
+    namespace without that version."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     where = _key_filters(search.query, scope, params)
@@ -217,7 +219,7 @@ def as_of_set(
     state = _state(tested)
     head, lowest = _HEAD_ORDER.format(state=state), _HEAD_ORDER.format(state=f"bitNot({state})")
     if label_scope.reads_shadows(label, [search.query.namespace], table="loom.memory_versions"):
-        return _by_name(where, head, lowest, " AND ".join(passes), label, params)
+        return _by_name(where, head, lowest, " AND ".join(passes), label, params, world)
     # A delete the request may not read ended nothing, as a read by key's `since` judges.
     deleted = "tombstoned_at IS NOT NULL" + (f" AND {_READ}" if label.reads_labels else "")
     # A scope with nothing to leave out admits every row the statement reads, so it
@@ -262,7 +264,13 @@ def as_of_set(
 
 
 def _by_name(
-    where: str, head: str, lowest: str, passes: str, label: LabelScope, params: dict[str, Any]
+    where: str,
+    head: str,
+    lowest: str,
+    passes: str,
+    label: LabelScope,
+    params: dict[str, Any],
+    world: datetime | None,
 ) -> AsOfSet:
     """`as_of_set`'s statement for a request that reads a shadow of the namespace, whose
     keys may hold versions under two names. Each name's versions are reduced apart, as a
@@ -272,6 +280,14 @@ def _by_name(
     read, then the newest, the four in one number (`n_rank`), which an aggregate holds in
     less memory than a tuple. Where rows of a name's head version differ, the flags are
     read from one of them, and the key passes untested (`head_differs`).
+
+    Each name's head at the bound, its rows, whether they differ and their count are
+    those of the versions the request may read, and a name gives the key a head only
+    where it holds such a version at the bound and the condition admits a version of it
+    that may decide then (`past_time._admitted`), as the one-name statement judges the
+    namespace under a scope that reads label columns. A consolidation under a name
+    counts at or before the bound whoever may read it, and a later one only where the
+    request may read it.
 
     A name whose newest version the request may not read contributes nothing, as a read
     by key leaves out a name whose head today it may not read (`judge_names`, `_ended`,
@@ -299,16 +315,23 @@ def _by_name(
     ns, shadow = f"n_today AND NOT {_IN_SHADOW}", f"n_today AND {_IN_SHADOW}"
     ended = _key_delete(("ns_turns", "ns_held"), ("shadow_turns", "shadow_held"), _DELETE)
     read_at_bound = f"{_COUNTED} AND {_READ}"
+    # A name counts where its newest version is one the request may read, it holds a
+    # version the request may read at the bound, and the condition admits a version of it
+    # that may decide then.
+    counts = "n_today AND n_counted_rows > 0 AND n_admitted"
+    # As in the one-name statement: a consolidation at or before the bound whoever may
+    # read it, a later one only where the request may read it.
+    consolidated = "has(tags, 'consolidated') AND (version <= {k:UInt64} OR /*label*/)"
     flag = "bitTest(n_head_flags, {})".format
     sql = f"""
         SELECT {_KEY_COLS}, head_version, head_sha
         FROM (
             SELECT {_KEY_COLS},
-               argMaxIf(n_head_version, n_rank, n_today) AS head_version,
-               argMaxIf(n_head_sha, n_rank, n_today) AS head_sha,
-               argMaxIf(n_head_passes, n_rank, n_today) AS head_passes,
-               maxIf(n_head_differs, n_today) AS head_differs,
-               sumIf(n_counted_rows, n_today) AS counted_rows,
+               argMaxIf(n_head_version, n_rank, {counts}) AS head_version,
+               argMaxIf(n_head_sha, n_rank, {counts}) AS head_sha,
+               argMaxIf(n_head_passes, n_rank, {counts}) AS head_passes,
+               maxIf(n_head_differs, {counts}) AS head_differs,
+               sumIf(n_counted_rows, {counts}) AS counted_rows,
                anyIf(n_turns, {ns}) AS ns_turns,
                anyIf(n_held, {ns}) AS ns_held,
                anyIf(n_turns, {shadow}) AS shadow_turns,
@@ -320,21 +343,21 @@ def _by_name(
             FROM (
                 SELECT namespace, {_KEY_COLS},
                    argMax(toUInt8(/*label*/), version) AS n_today,
-                   maxIf(version, {_COUNTED}) AS n_head_version,
-                   argMaxIf(toStringCutToZero(content_sha256), {head}, {_COUNTED})
+                   {_admitted(world, params, "")} AS n_admitted,
+                   maxIf(version, {read_at_bound}) AS n_head_version,
+                   argMaxIf(toStringCutToZero(content_sha256), {head}, {read_at_bound})
                        AS n_head_sha,
-                   argMaxIf({passes}, {head}, {_COUNTED}) AS n_head_passes,
-                   bitXor(maxIf({head}, {_COUNTED}), maxIf({lowest}, {_COUNTED}))
+                   argMaxIf({passes}, {head}, {read_at_bound}) AS n_head_passes,
+                   bitXor(maxIf({head}, {read_at_bound}), maxIf({lowest}, {read_at_bound}))
                        != {_ONE_STATE} AS n_head_differs,
-                   argMaxIf({_TURN_FLAGS}, {head}, {_COUNTED}) AS n_head_flags,
+                   argMaxIf({_TURN_FLAGS}, {head}, {read_at_bound}) AS n_head_flags,
                    bitOr(bitShiftLeft(toUInt128({flag(0)} * 4 + {flag(2)} * 2 + {flag(3)}), 64),
                          toUInt128(n_head_version)) AS n_rank,
-                   maxIf(version, {read_at_bound}) AS n_read_version,
                    argMaxIf(tombstoned_at IS NULL, version, {read_at_bound}) AS n_held,
-                   {_turns(f"NOT ({_COUNTED}) AND {_READ}", "n_read_version")} AS n_turns,
-                   countIf({_COUNTED}) AS n_counted_rows,
+                   {_turns(f"NOT ({_COUNTED}) AND {_READ}", "n_head_version")} AS n_turns,
+                   countIf({read_at_bound}) AS n_counted_rows,
                    maxIf(sensitivity = 'high', {begun}) AS n_ever_high,
-                   maxIf(has(tags, 'consolidated'), {begun}) AS n_ever_consolidated,
+                   maxIf({consolidated}, {begun}) AS n_ever_consolidated,
                    maxIf(version, startsWith(redaction_reason, {{anonymized:String}})
                        AND {begun}) AS n_anonymized_through
                 FROM loom.memory_versions

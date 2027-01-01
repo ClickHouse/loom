@@ -600,22 +600,22 @@ The search reads the version history of the addressed namespace and nothing else
    `loom.memory_versions`, with the erasure fence applied in it. A key is left out when a
    delete the caller may read ended it since, when the version held was redacted, when an
    expiry anonymized that version or a later one, when any of its versions is `high`, and
-   when a consolidation wrote it. For a caller whose labels read label columns and none of
-   the namespace's shadow, the newest version is one the caller's labels let it read, and
-   a consolidation leaves the key out when it wrote it at or before the time asked, or
-   after it in a version the caller may read: a hidden newest version that starts after
-   the world time asked, and a hidden consolidation after the time asked, change neither
-   the version a hit shows nor whether the key is found, and the answer is the one a
-   namespace without them gives. A hidden
-   version that is `high`, or that an expiry anonymized at or above the version held,
-   still leaves the key out, as does a hidden consolidation at or before the time asked. A
-   key whose version that decides the time asked is one the caller may not read is left
-   out, as a read of it answers as for a key that never existed. About a world time, a key
-   whose newest version starts after that time is searched when the caller may read a live
-   version of it, and when the version that decides is hidden the guards turn the key
-   down, as they do in a namespace without that version. For a caller who reads a shadow,
-   the newest version under each name is taken over every version under that name, those
-   the caller may not read too.
+   when a consolidation wrote it. For a caller whose labels read label columns, the newest
+   version is one the caller's labels let it read, under each name apart for a caller who
+   reads a shadow of the namespace, and a consolidation leaves the key out when it wrote
+   it at or before the time asked, or after it in a version the caller may read: a hidden
+   newest version that starts after the world time asked, and a hidden consolidation after
+   the time asked, change neither the version a hit shows nor whether the key is found,
+   and the answer is the one a namespace without them gives. A hidden version that is
+   `high`, or that an expiry anonymized at or above the version held, still leaves the key
+   out, as does a hidden consolidation at or before the time asked. A key whose version
+   that decides the time asked is one the caller may not read is left out, as a read of it
+   answers as for a key that never existed; under two names that name counts for nothing,
+   and the key is found by the other name's version where a read of it serves that
+   version. About a world time, a key whose newest version starts after that time is
+   searched when the caller may read a live version of it, and when the version that
+   decides is hidden the guards turn the key down, as they do in a namespace without that
+   version.
 2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
    whose text is unchanged since, by distance to the query: a vector is kept only for a
    key's current text, so a key edited since has none for its old text. The words leg
@@ -821,14 +821,17 @@ A search at another time costs about twice a search of today. Each of the two le
 computes the set searched, an aggregation over every version row of the namespace at or
 before the time asked: ClickHouse builds the set of an `IN` once for each statement, so
 the legs, which run at once, do not share it. For a caller whose labels read label
-columns and none of the namespace's shadow, the set also reads those columns of every
-version, and about a world time their start columns, to pick each key's newest version
-from the versions the caller may read and to test whether one of them decides. On
-clickhouse-local with eight threads, over 500,000 keys with four versions each, one key
-in ten under a removal the caller lacks, it read 303 MB, held 328 MB and took 163 ms
-about the record alone, where a caller with nothing to leave out read 281 MB, held
-283 MB and took 152 ms; about a world time it read 303 MB, held 353 MB and took 162 ms,
-against 262 MB, 274 MB and 123 ms. The statement
+columns, the set also reads those columns of every version, and about a world time their
+start columns, to pick each key's newest version from the versions the caller may read and
+to test whether one of them decides. On clickhouse-local with eight threads, over 500,000
+keys with four versions each, one key in ten under a removal the caller lacks and one in
+twenty with four versions in the shadow too, for a caller who reads no shadow it read 303
+MB, held 319 MB and took 215 ms about the record alone, where a caller with nothing to
+leave out read 281 MB, held 291 MB and took 191 ms; about a world time it read 303 MB,
+held 349 MB and took 210 ms, against 262 MB, 289 MB and 166 ms. For a caller who reads the
+shadow, whose statement reads the version rows twice, it read 389 MB, held 1,076 MB and
+took 1,020 ms about the record alone, and read 389 MB, held 1,112 MB and took 1,019 ms
+about a world time. The statement
 that reads the rows the history holds no version of runs after the hits are judged and
 reads the rows and the version rows of the request's scope once: 1,650,896 rows, 48.7 MB
 and 40.1 MB of memory in 456 ms on a scope of 150,000 keys with ten versions each, and
