@@ -4,8 +4,9 @@ A facet field a source's profile declares with a class is classed in the namespa
 source is registered in. To a caller whose access there does not include the class
 (`field_access.held`), its cells read `masked`, and so does every spelling of a value the
 item holds under it (as stored, with every run of whitespace one space, in that form as a
-heading is cleaned, and in the form quotes are compared in, each composed and decomposed),
-at any revision, in every content field of the answer (`server.operations.content`). A
+heading is cleaned, and in the form quotes are compared in, each composed and decomposed,
+and each of these with every character drawn as nothing written as `⟨U+XXXX⟩`), at any
+revision, in every content field of the answer (`server.operations.content`). A
 whole word is read in the text served, except in a text that spells cleaned headings
 (`_CLEANED`), where a spelling is found wherever its characters stand and each word it
 stands in reads `masked` with it; the passage around a quote is also read in the stored
@@ -31,9 +32,11 @@ import logging
 import math
 import re
 import unicodedata
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from operator import itemgetter
 from typing import Any, Final
 
 from pydantic import BaseModel
@@ -64,10 +67,12 @@ from server.core.field_classes import (
     origin_source,
     text_terms,
 )
+from server.core.invisible_chars import escape_invisible
 from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name, target_of
 from server.core.ttl_cache import TtlCache
 from server.knowledge.api.models_anchors import AutomaticOut, DraftOut, OpenDraftOut
+from server.knowledge.api.models_covering import AnchoredSection, CheckoutLinesOut, HookMarkRow
 from server.knowledge.api.models_discussion import (
     DiscussionDocument,
     DiscussionHit,
@@ -108,6 +113,7 @@ from server.knowledge.store import mirrors
 from server.knowledge.store import sources as sources_store
 from server.live.domain.jsonrows import row_text, rows_sha256
 from server.live.domain.model import JsonValue, LegResult, ResultTable
+from server.memory.domain import prompt_fence
 from server.observability import degradations, metrics
 from server.operations.content import content_names
 from server.settings import settings
@@ -166,12 +172,21 @@ _WINDOWS: Final[Mapping[type[BaseModel], frozenset[str]]] = {
 _CLEANED_NAMES: Final = frozenset({"section", "section_path", "location"})
 # The lines of the file hook are no entry: each is composed around a location read as
 # such a text, past the words that name a copied repository's file by its field, and is
-# then read by whole words, as the words Loom adds to it and the markers of a fence spell
-# no heading (`covering._named`).
+# then read as a composed line (`_COMPOSED`), as the words Loom adds to it spell no
+# heading (`covering._named`).
 _CLEANED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     _OutlineEntry: frozenset({"path", "title", "address"}),
     AutomaticOut: frozenset({"off_sections"}),
     OpenDraftOut: frozenset({"clears_marks"}),
+}
+# Lines the file hook composes, which can hold `data` blocks: each is read as one text by
+# whole words, with the marker words of its blocks left as composed
+# (`ItemMasking.composed`). The lines of a document row are read so where `covering`
+# composes them.
+_COMPOSED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
+    HookMarkRow: frozenset({"line", "short_line"}),
+    CheckoutLinesOut: frozenset({"changes", "still_names", "predates"}),
+    AnchoredSection: frozenset({"edit_line", "edit_line_short"}),
 }
 
 Item = tuple[str, str]  # (storage namespace, address)
@@ -369,6 +384,35 @@ class ItemMasking:
     def text(self, text: str, *, cut: Cut = Cut.NONE, cleaned: bool = False) -> str:
         return self.masked(text, cut=cut, cleaned=cleaned).text
 
+    def composed(self, line: str) -> str:
+        """`line`, which Loom composed, read once as one text by whole words
+        (`Terms.replaced`), with the marker words of the `data` blocks it holds
+        (`prompt_fence.data_marker_words`) left as composed: the `<<data` or `<</data`
+        and the code of each marker stand, and the label between them is read like the
+        text around the block. A range of that read that lies inside one marker word
+        replaces nothing. Any other reads MASKED in each piece of it outside the marker
+        words (`_pieces`), so one that runs across a marker word reads MASKED on each
+        side of it. The line is counted once, under the classes of the ranges that
+        replaced something, and is returned itself when none did. A line of an item
+        whose values could not all be read reads MASKED whole, markers included."""
+        if self.terms.whole or not self.terms.spellings:
+            return self.text(line)
+        words = prompt_fence.data_marker_words(line)
+        parts: list[str] = []
+        classes: set[str] = set()
+        at = 0
+        for start, stop, found in self.terms.replaced(line):
+            pieces = _pieces(words, start, stop)
+            if pieces:
+                classes |= found
+            for piece_start, piece_stop in pieces:
+                parts += [line[at:piece_start], MASKED]
+                at = piece_stop
+        if not parts:
+            return line
+        self.counts.update(classes)
+        return "".join([*parts, line[at:]])
+
     def opt(self, text: str | None, *, cut: Cut = Cut.NONE) -> str | None:
         return None if text is None else self.text(text, cut=cut)
 
@@ -382,6 +426,31 @@ class ItemMasking:
     def record(self, surface: str) -> None:
         """Count what the masking replaced (`loom.read.masked_values`)."""
         _record(self.counts, surface)
+
+
+def _pieces(words: Sequence[tuple[int, int]], start: int, stop: int) -> list[tuple[int, int]]:
+    """The pieces of the range from `start` to `stop` of a line that lie outside `words`,
+    the marker words of its `data` blocks (`prompt_fence.data_marker_words`, two for each
+    marker), in order and none empty. The blank that leads a label, right after the first
+    word of its marker, is in no piece, so a marker whose label is replaced still opens
+    its block (`prompt_fence.has_fence`)."""
+    pieces: list[tuple[int, int]] = []
+    at = start
+    # The words are in order and share no character: the first the range can touch is
+    # the first that ends at or after `start`, and none after the first that begins at
+    # or after `stop` is read.
+    for n in range(bisect_left(words, start, key=itemgetter(1)), len(words)):
+        word_start, word_stop = words[n]
+        if word_start >= stop:
+            break
+        if word_start > at:
+            pieces.append((at, word_start))
+        # A label stands between the two words of its marker, after one blank.
+        labelled = n % 2 == 0 and words[n + 1][0] > word_stop
+        at = word_stop + 1 if labelled else word_stop
+    if at < stop:
+        pieces.append((at, stop))
+    return pieces
 
 
 @dataclass(slots=True)
@@ -409,13 +478,14 @@ class _Walk:
         """Each field of `m` masking changes, with its masked value: a content field (and
         `_ITEM_TEXT`) under `item`, a model nested in it under the items it records or the
         item it names (`item_of`), or else `item`. A field that spells cleaned headings
-        (`_CLEANED_NAMES`, `_CLEANED`) is read as one. A nested model that changes is
-        copied, never changed in place, as a cache may share it. The fields of `skip` are
-        the caller's."""
+        (`_CLEANED_NAMES`, `_CLEANED`) is read as one, and so is a line the file hook
+        composes (`_COMPOSED`). A nested model that changes is copied, never changed in
+        place, as a cache may share it. The fields of `skip` are the caller's."""
         kind = type(m)
         text = content_names(kind) | _ITEM_TEXT.get(kind, frozenset())
         windows = _WINDOWS.get(kind, frozenset())
         headings = _CLEANED_NAMES | _CLEANED.get(kind, frozenset())
+        lines = _COMPOSED.get(kind, frozenset())
         out: dict[str, Any] = {}
         for name in kind.model_fields:
             if name in skip:
@@ -426,7 +496,12 @@ class _Walk:
             else:
                 cut = Cut.BOTH if name in windows else Cut.NONE
                 masked = self.value(
-                    value, item, text=name in text, cut=cut, cleaned=name in headings
+                    value,
+                    item,
+                    text=name in text,
+                    cut=cut,
+                    cleaned=name in headings,
+                    composed=name in lines,
                 )
             if masked is not value:
                 out[name] = masked
@@ -440,16 +515,20 @@ class _Walk:
         text: bool,
         cut: Cut = Cut.NONE,
         cleaned: bool = False,
+        composed: bool = False,
         depth: int = 0,
     ) -> Any:
         """`v` masked, `v` itself when nothing in it changes. Under `text`, a string is
-        masked, as a text that spells cleaned headings under `cleaned`, and a mapping's
+        masked, as a text that spells cleaned headings under `cleaned` and as a line the
+        file hook composes under `composed` (`ItemMasking.composed`), and a mapping's
         value under a hidden key reads MASKED, a list of values [MASKED]
         (`_masked_cell`); anything else only has the models in it walked, each field of
         a model read as its own model names it."""
         masker = item if text else None
         if isinstance(v, str):
-            return masker.text(v, cut=cut, cleaned=cleaned) if masker is not None else v
+            if masker is None:
+                return v
+            return masker.composed(v) if composed else masker.text(v, cut=cut, cleaned=cleaned)
         if isinstance(v, BaseModel):
             changes = self.changes(v, self.item_of(v, item))
             return v.model_copy(update=changes) if changes else v
@@ -461,12 +540,17 @@ class _Walk:
             out = {
                 k: _masked_cell(x)
                 if masker is not None and masker.cell(str(k))
-                else self.value(x, item, text=text, cut=cut, cleaned=cleaned, depth=depth + 1)
+                else self.value(
+                    x, item, text=text, cut=cut, cleaned=cleaned, composed=composed, depth=depth + 1
+                )
                 for k, x in v.items()
             }
             return v if all(out[k] is x for k, x in v.items()) else out
         items = [
-            self.value(x, item, text=text, cut=cut, cleaned=cleaned, depth=depth + 1) for x in v
+            self.value(
+                x, item, text=text, cut=cut, cleaned=cleaned, composed=composed, depth=depth + 1
+            )
+            for x in v
         ]
         return v if all(a is b for a, b in zip(items, v, strict=True)) else type(v)(items)
 
@@ -597,7 +681,9 @@ def _forms(spellings: Iterable[str]) -> Iterator[str]:
     and in the form quotes are compared in (`compared_text`), which the passage around a
     quote is cut from; and, for a spelling past ASCII, the spelling and each of these with
     its letters composed and with them decomposed (NFC, NFD). A form shorter than
-    MIN_TERM_CHARS is left out, as a stored spelling that short is."""
+    MIN_TERM_CHARS is left out, as a stored spelling that short is. The spelling and each
+    form are also yielded with every character drawn as nothing written as `⟨U+XXXX⟩`
+    (`escape_invisible`), as a line of the file hook writes one before a mask reads it."""
     for s in spellings:
         forms = [" ".join(s.split()), compared_text(s)]
         if not _HEADING_MARKUP.isdisjoint(s):
@@ -618,7 +704,8 @@ def _forms(spellings: Iterable[str]) -> Iterator[str]:
                     forms += [cleaned, *(" ".join(u.split()) for u in unmarked)]
         if not s.isascii():
             forms += [unicodedata.normalize(to, f) for to in ("NFC", "NFD") for f in (s, *forms)]
-        for form in dict.fromkeys(forms):
+        spelled = dict.fromkeys([s, *forms])
+        for form in dict.fromkeys(w for f in spelled for w in (f, escape_invisible(f))):
             if form != s and len(form) >= MIN_TERM_CHARS:
                 yield form
 
@@ -1127,11 +1214,20 @@ class PageMasking:
         its fields in `skip`."""
         self._walk.apply(m, self._walk.at(key), skip=skip)
 
-    def text(self, key: Item, text: str, *, cleaned: bool = False) -> str:
+    def text(self, key: Item, text: str, *, cleaned: bool = False, composed: bool = False) -> str:
         """`text` masked under the item stored at `key`; `cleaned` for a text that spells
-        headings as they are cleaned (`Terms.mask`)."""
+        headings as they are cleaned (`Terms.mask`), `composed` for a line the file hook
+        composes, which can hold `data` blocks (`ItemMasking.composed`)."""
         item = self._walk.at(key)
-        return text if item is None else item.text(text, cleaned=cleaned)
+        if item is None:
+            return text
+        return item.composed(text) if composed else item.text(text, cleaned=cleaned)
+
+    def reads_whole(self, key: Item) -> bool:
+        """Whether every text of the item stored at `key` reads MASKED whole: its values
+        could not all be read (`Terms.whole`)."""
+        item = self._walk.at(key)
+        return item is not None and bool(item.terms.whole)
 
     def counts(self) -> Counter[str]:
         """What the masking replaced so far, by class (a copy): for an answer that counts
