@@ -10,6 +10,7 @@ import pytest
 
 from server.core import ch_params
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.domain.conflict_page import ROW_ORDER
 from server.memory.store.conflicts import (
     allowlist_exists,
     allowlist_insert,
@@ -159,9 +160,23 @@ async def test_list_conflicted_filters_and_paginates() -> None:
     assert "status = 'conflicted'" in sql
     assert "tombstoned_at IS NULL" in sql
     assert "version < {bv:UInt64}" in sql
-    assert "ORDER BY version DESC" in sql
+    assert "ORDER BY version DESC, agent, user_id, session_id, memory_key, namespace" in sql
     assert params["bv"] == 1000
     assert params["limit"] == 50
+    # With a row's position, the page goes on after it among the rows of its version.
+    ch.query_all_returns.append([])
+    after = ("bot", "u", "s", "k", "ns")
+    await list_conflicted(
+        "clickhouse", "ns", before_version=1000, after=after, ch=ch, scope=WHOLE_NAMESPACE
+    )
+    sql, params = ch.query_all_calls[1]
+    assert (
+        "(version < {bv:UInt64} OR (version = {bv:UInt64} AND "
+        "(agent, user_id, session_id, memory_key, namespace) > ({after_agent:String}, "
+        "{after_user_id:String}, {after_session_id:String}, {after_memory_key:String}, "
+        "{after_namespace:String})))"
+    ) in sql
+    assert [params[f"after_{c}"] for c in ROW_ORDER] == list(after)
 
 
 @pytest.mark.asyncio

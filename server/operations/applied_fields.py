@@ -124,6 +124,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "recall_per_item": "recall_per_item",
         "working_for": "",
     },
+    # A server a release behind pages by `before_version` alone and names `row_cursor` in
+    # `ignored_args`: the page starts below that version, past the rest of its rows.
+    "conflicts.list": {"row_cursor": ""},
     # A server a release behind stores a turn for every reader of its thread and names
     # `per_item_outcome` in `ignored_args`.
     "conversation.append": {**_PER_ITEM_FIELDS},

@@ -88,6 +88,7 @@ List unresolved conflicts and the memory IDs in each row's `conflict_with`.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `50` | At most this many rows, 1-500, newest version first. |
 | `before_version` | `int \| None` | `None` | Keyset cursor — pass previous response's earliest version to paginate. |
+| `row_cursor` | `str \| None` | `None` | The previous response's `next_row_cursor`, sent with its `before_version`: the page starts after that row among the rows of that version, so rows sharing a version are each listed once; unset, the page starts below `before_version`. |
 | `count_only` | `bool` | `False` | A badge needs the numbers, not the rows. |
 | `fresh` | `bool` | `False` | Read rows with sequential consistency or, with count_only, skip the minute-long cache. |
 | `keys_only` | `bool` | `False` | Return conflicted keys without reading values. |
@@ -100,6 +101,7 @@ List unresolved conflicts and the memory IDs in each row's `conflict_with`.
 | `rows` | `list[_ConflictRow]` | Conflicted memories, newest version first, without a row whose listed version was gone before its value was read; empty on a `count_only` or `keys_only` call. |
 | `next_before_version` | `int \| None` | The version of the last row the page listed, in `rows` or left out: pass it as `before_version` for the next page; null on the last page. |
 | `next_version_cursor` | `str \| None` | The same cursor as decimal text for readers whose JSON numbers lose precision. |
+| `next_row_cursor` | `str \| None` | The last row the page located, as its place among the rows of its version: pass it as `row_cursor` beside `before_version`, or the next page skips the rest of that version; null on the last page. |
 | `total` | `int \| None` | The live conflicted rows of the namespace; set on a count_only call. |
 | `open_conflicts` | `int \| None` | The open conflicts in the same scope, as a person decides them: two conflicted rows that name each other count once, and a conflicted row no other names back counts once; set on a count_only call. |
 | `proposals` | `int \| None` | The pending proposals in the same scope, from the same read; set on a count_only call. |

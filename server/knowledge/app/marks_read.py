@@ -1031,14 +1031,18 @@ REPO_NAMESPACES_MAX = 200  # not a setting: the namespaces a `repo` list reads
 
 async def open_counts(org: str, namespace: str, uris: Sequence[str]) -> dict[str, int]:
     """source_uri -> the open marks of each of `uris` that has one: stewardship's read of
-    the count, since another plane's app reads no store of this one. A failed read raises:
-    the caller decides what a count it could not read does."""
+    the count, since another plane's app reads no store of this one. It counts each
+    address whole under the namespace's own name (`document_marks.open_counts`), so its
+    caller passes only the documents whose head there the caller is served. A failed read
+    raises: the caller decides what a count it could not read does."""
     return await document_marks.open_counts(org, namespace, uris)
 
 
 async def open_summary(org: str, namespace: str, now: datetime) -> tuple[int, int]:
     """How many marks are open in the namespace, and the whole days since the earliest
-    opening of an open part that is not back to the text, as of `now` (0 when none)."""
+    opening of an open part that is not back to the text, as of `now` (0 when none): the
+    weekly reminder's count, which serves no caller and counts the namespace's own marks
+    whole (`document_marks.open_summary`)."""
     count, oldest = await document_marks.open_summary(org, namespace)
     if oldest is None:
         return count, 0

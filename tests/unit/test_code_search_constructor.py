@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any, cast
 
 import pytest
 
-from server.code.app.search import search
+from server.code.app.search import priors, search
 from server.code.app.search.constructors import place_constructor
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.extract.lang_python import parse_python
+from server.code.domain.extract.py_decorated_chunks import python_chunks
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.settings import settings
 from tests.unit.code_search_world import ChunkRepo, Embedder, chunk_row
@@ -20,6 +23,12 @@ _OWNER = "src.stream::Channel"
 
 
 class _Channels(ChunkRepo):
+    async def symbols_named(self, *args: Any, **kwargs: Any) -> list[Any]:
+        return []
+
+    async def definition_chunks(self, *args: Any, **kwargs: Any) -> list[Any]:
+        return []
+
     async def pr_corpus_stats(
         self, org: str, ns: str, tokens: list[str], **kw: Any
     ) -> tuple[list[int], int]:
@@ -71,6 +80,134 @@ async def test_the_first_page_and_its_cursor_agree_on_the_constructor(
         "last",
     }
     assert "constructor" in why
+
+
+@pytest.mark.parametrize("bodies", ["auto", "none"])
+@pytest.mark.parametrize("retry_bodies", ["auto", "none"])
+@pytest.mark.parametrize("offset", [2, 5])
+@pytest.mark.parametrize("owner", ["", "Packet "])
+@pytest.mark.parametrize("repeat_at", [4, 6])
+async def test_a_later_constructor_cannot_displace_a_method_across_the_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+    bodies: str,
+    retry_bodies: str,
+    offset: int,
+    owner: str,
+    repeat_at: int,
+) -> None:
+    # Keep the outline behind the first page in both retrieval legs.
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+    monkeypatch.setattr(settings, "code_search_kind_prior", "off")
+    monkeypatch.setattr(priors, "_SYMBOL_LIFT", 0.0)
+    source = (
+        b"class Packet:\n"
+        b"    def __init__(self):\n        self.value = 1\n"
+        b"    def render_text(self): return self.collect()\n"
+        b"    def other(self): return 0\n"
+        b"    def collect(self): return self.value\n"
+        b"    def current(self): return self.value\n"
+    )
+    chunks = python_chunks(parse_python(_PATH, source), max_chars=4096)
+    by_name = {c.scope.rpartition("::")[2]: asdict(c) for c in chunks}
+    by_name["repeat"] = by_name["current"]
+    order = ["render_text", "other", "collect", "current", "Packet", "__init__", "repeat"]
+    hits = order.copy()
+    hits.insert(repeat_at, hits.pop())
+    rows = tuple(
+        dict(by_name[name], chunk_id=name, lex_score=10 - i, distance=0.1 + i / 10)
+        for i, name in enumerate(hits)
+    )
+    monkeypatch.setattr(_Channels, "rows", rows)
+
+    async def page(depth: int, start: int, mode: str) -> CodeSearchResult:
+        return await search(
+            cast(Any, _Channels()),
+            "acme",
+            "code-channel",
+            query=f"What does Packet.render_text() return after the {owner}constructor runs?",
+            top_k=depth,
+            page_offset=start,
+            bodies=mode,
+            embedder=Embedder(),
+            rerank_endpoint="none",
+            llm_legs="none",
+            deadline_ms=0,
+        )
+
+    first = await page(offset, 0, bodies)
+    retry = await page(len(rows), offset, retry_bodies)
+    if owner:
+        order[4], order[5] = order[5], order[4]
+    else:
+        order[1], order[2] = order[2], order[1]
+    assert [u.unit_id for u in first.units + retry.units] == order
+    assert [u.unit_id for u in retry.pool] == order
+
+
+async def test_an_unrelated_duplicate_preserves_the_requested_constructor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+    repeat = dict(_Channels.rows[-1], chunk_id="repeat", lex_score=6, distance=0.5)
+    monkeypatch.setattr(_Channels, "rows", (*_Channels.rows, repeat))
+    page, _, why = await _find()
+    assert [u.unit_id for u in page] == ["body"]
+    assert "timeout or 15" in page[0].body
+    assert "constructor" in why
+
+
+@pytest.mark.parametrize("first_mode", ["auto", "none"])
+@pytest.mark.parametrize("retry_mode", ["auto", "none"])
+async def test_file_decay_can_lift_a_constructor_onto_the_first_page(
+    monkeypatch: pytest.MonkeyPatch, first_mode: str, retry_mode: str
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
+    monkeypatch.setattr(settings, "code_search_kind_prior", "off")
+    monkeypatch.setattr(priors, "_SYMBOL_LIFT", 0.0)
+    outline, _, body, _ = _Channels.rows
+    earlier = [
+        chunk_row(
+            f"send{i}",
+            "src/send.py",
+            f"src.send::send{i}",
+            10 + i,
+            lex_score=100 - i,
+            distance=0.1 + i / 100,
+        )
+        for i in range(6)
+    ]
+    rows = (
+        *earlier,
+        dict(outline, lex_score=94, distance=0.16),
+        dict(body, lex_score=93, distance=0.17),
+        dict(
+            earlier[-1], chunk_id="repeat", lex_score=92, distance=0.18, start_line=80, end_line=81
+        ),
+    )
+    monkeypatch.setattr(_Channels, "rows", rows)
+
+    async def page(depth: int, offset: int, mode: str) -> CodeSearchResult:
+        return await search(
+            cast(Any, _Channels()),
+            "acme",
+            "code-channel",
+            query=_QUERY,
+            top_k=depth,
+            page_offset=offset,
+            bodies=mode,
+            embedder=Embedder(),
+            rerank_endpoint="none",
+            llm_legs="none",
+            deadline_ms=0,
+        )
+
+    first = await page(2, 0, first_mode)
+    retry = await page(len(rows), 2, retry_mode)
+    assert [u.unit_id for u in first.units] == ["send0", "body"]
+    served = [u.unit_id for u in first.units + retry.units]
+    assert served == [u.unit_id for u in retry.pool]
+    assert len(set(served)) == len(rows)
 
 
 def _state() -> _SearchState:
