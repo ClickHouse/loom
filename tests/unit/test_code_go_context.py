@@ -212,6 +212,8 @@ async def test_a_shadowed_or_replaced_local_cannot_link_the_writer(steps: str) -
         "dst.names, _ = loadNames()",
         "_, dst.names = loadNames()",
         "dst.names = nil",
+        "clear(dst.names)",
+        "other.clear(dst.names)",
     ],
 )
 async def test_a_second_write_can_replace_the_observed_field(steps: str) -> None:
@@ -228,3 +230,97 @@ async def test_a_branch_can_transform_the_same_returned_local() -> None:
     )
     placed = await place_related(_state(), rows, _QUERY, [])
     assert [u.unit_id for u in placed[3:5]] == ["index::lookup", "trimTags"]
+
+
+@pytest.mark.parametrize(
+    ("unit", "steps"),
+    [
+        (2, "journal.Reset()"),
+        (2, "journal.Entries.Reset()"),
+        (2, "reset := journal.Reset; reset()"),
+        (2, "c.clear(journal)"),
+        (2, "other.Clear(journal)"),
+        (2, "reset(journal)"),
+        (-3, "dst.Reset()"),
+        (-3, "reset := dst.Reset; reset()"),
+        (-3, "d.clear(dst)"),
+        (0, "j.Reset()"),
+        (0, "reset := j.Reset; reset()"),
+    ],
+)
+async def test_another_context_call_can_clear_the_write(unit: int, steps: str) -> None:
+    rows = _pool()
+    if unit == 2:
+        rows[unit].body = _CALLER.replace(
+            "return c.db.lookup(journal, key)",
+            f"ok := c.db.lookup(journal, key); {steps}; return ok",
+        )
+    elif unit == 0:
+        rows[unit].body = _READER.replace("text :=", f"{steps}; text :=")
+    else:
+        rows[unit].body = _WRITER.replace("return true", f"{steps}; return true")
+    rows[3] = _unit("Journal::Reset", "func (j *Journal) Reset() { j.names = nil }", 20)
+    rows.append(
+        _unit("Catalog::clear", "func (c *Catalog) clear(p *Journal) { p.names = nil }", 110)
+    )
+    state = _state()
+    _pin(state, rows[1])
+    assert await _order(state, rows, _QUERY) == rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("expression", "last"),
+    [
+        ('strings.Join(j.names, ",")', "item30"),
+        ("formatNames(j.names)", "formatNames"),
+    ],
+)
+async def test_a_fallback_helper_does_not_compute_the_observed_field(
+    expression: str, last: str
+) -> None:
+    rows = _pool()
+    rows[0] = _unit(
+        "Journal::SummaryText",
+        "func (j *Journal) SummaryText() string { "
+        f"if j == nil {{ return defaultText() }}; return {expression} }}",
+        1,
+    )
+    rows.append(_unit("defaultText", 'func defaultText() string { return "" }', 20))
+    rows.append(_unit("formatNames", "func formatNames(v []string) string { return v[0] }", 21))
+    placed = await place_related(_state(), rows, _QUERY, [])
+    assert [u.unit_id for u in placed[3:5]] == ["index::lookup", last]
+
+
+@pytest.mark.parametrize(
+    ("change", "related"),
+    [
+        ("", True),
+        ("entry = replacement", False),
+        ("entry.child = replacement", False),
+        ("other.Find(journal, key)", False),
+        ("c.clear(journal)", False),
+    ],
+)
+async def test_only_the_delegated_result_can_continue_the_operation(
+    change: str, related: bool
+) -> None:
+    rows = _pool()
+    extra = f"{change}; " if change else ""
+    rows[2].body = _CALLER.replace(
+        "return c.db.lookup(journal, key)",
+        f"entry := c.db.lookup(journal, key); {extra}journal.Key = c.next(journal); "
+        "return entry.child.Find(journal, journal.Key)",
+    )
+    rows[-3].body = _WRITER.replace("bool", "*record").replace("return true", "return d.item")
+    rows.extend(
+        [
+            _unit("Journal", "type Journal struct {\n    Key string\n    names []string\n}", 20),
+            _unit(
+                "Catalog::next", "func (c *Catalog) next(p *Journal) string { return p.Key }", 50
+            ),
+            _unit("Catalog::clear", "func (c *Catalog) clear(p *Journal) { p.names = nil }", 51),
+        ]
+    )
+    placed = await place_related(_state(), rows, _QUERY, [])
+    assert (placed[3].unit_id == "index::lookup") is related

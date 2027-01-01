@@ -53,7 +53,9 @@ def _request(query: str, front: list[CodeUnit]) -> tuple[list[CodeUnit], str, in
     return units, subject, len(args)
 
 
-def _method(unit: CodeUnit, typ: str, arity: int) -> tuple[str, str, str] | None:
+def _method(
+    units: dict[str, CodeUnit], unit: CodeUnit, typ: str, arity: int, *, written: str = ""
+) -> tuple[str, str, str] | None:
     if not (decl := _declaration(unit)) or not (method := receiver_body(decl)):
         return None
     receiver, body = method
@@ -64,35 +66,90 @@ def _method(unit: CodeUnit, typ: str, arity: int) -> tuple[str, str, str] | None
     # reassignment or delayed call can change which value gets updated.
     arg = match[1]
     uses = re.sub(rf"(\.\w+\(\s*){arg}(?=[,)])", r"\1", body)
-    if arg == "_" or re.search(rf"\b(?:func|go|defer)\b|\b(?:{receiver}|{arg})\b(?!\.)", uses):
+    if (
+        arg == "_"
+        or re.search(rf"\b(?:func|go|defer)\b|\b(?:{receiver}|{arg})\b(?!\.)", uses)
+        or re.search(rf"\b{arg}(?:\.\w+)+\(", body)
+    ):
+        return None
+    # A selector can save a method value for a later call. Require a
+    # declared field for each other selector on the context.
+    shape = f"{unit.symbol.partition('::')[0]}::{typ}"
+    fields = set(re.findall(rf"\b{arg}\.(\w+)", body)) - {written}
+    if not all(_field(units, shape, f, embedded=False) for f in fields):
         return None
     return receiver, arg, body
+
+
+def _continues(
+    units: dict[str, CodeUnit],
+    caller: CodeUnit,
+    method: tuple[str, str, str],
+    call: re.Match[str],
+    typ: str,
+    observed: str,
+    arity: int,
+) -> bool:
+    """A later call can replace the field before the reader sees it."""
+    receiver, arg, body = method
+    owner, _, name = caller.symbol.rpartition("::")
+    tail = body[call.end() :]
+    # The result of the delegation can continue the same operation on a child.
+    bound = re.search(r"\b(\w+)(?:, \w+)* := $", body[: call.start()])
+    if bound and not re.search(
+        rf"\b{bound[1]}\b(?!\.| (?:==|!=) nil\b)|\b{bound[1]}(?:\.\w+)+\s*=(?!=)", tail
+    ):
+        child = rf"(?<![\w.]){bound[1]}(?:\.\w+)*\.{name}\({arg}(?:, [\w.]+){{{arity - 1}}}\)"
+        tail = re.sub(child, " ", tail)
+    # Only follow a local method whose source accounts for every use of
+    # the pointer and never touches the observed field or forwards it.
+    local = re.compile(rf"(?<![\w.]){receiver}\.(\w+)\({arg}\)")
+    for helper in set(local.findall(tail)):
+        unit = units.get(f"{owner}::{helper}")
+        if not unit or not (target := _method(units, unit, typ, 1)):
+            return False
+        if re.search(rf"\b{target[1]}\b(?!\.)|\b{target[1]}\.{observed}\b", target[2]):
+            return False
+    return not re.search(rf"\b{arg}\b(?!\.)", local.sub(" ", tail))
 
 
 def _writer(
     units: dict[str, CodeUnit], caller: CodeUnit, typ: str, observed: str, arity: int
 ) -> CodeUnit | None:
-    if not (method := _method(caller, typ, arity)):
+    if not (method := _method(units, caller, typ, arity)):
         return None
     receiver, arg, body = method
-    calls = re.findall(rf"(?<![\w.]){receiver}\.(\w+)\.(\w+)\(\s*{arg}((?:,[^()]*)?)\)", body)
-    if len(calls) != 1 or re.search(rf"\b{arg}\.{observed}\b", body):
+    calls = list(
+        re.finditer(rf"(?<![\w.]){receiver}\.(\w+)\.(\w+)\(\s*{arg}((?:,[^()]*)?)\)", body)
+    )
+    if (
+        len(calls) != 1
+        or re.search(rf"\b{arg}\.{observed}\b", body)
+        or not _continues(units, caller, method, calls[0], typ, observed, arity)
+    ):
         return None
-    field, name, rest = calls[0]
+    field, name, rest = calls[0].groups()
     if len(re.findall(rf"\b{receiver}\.{field}\b", body)) != 1:
         return None
     owner = _field(units, caller.symbol.rpartition("::")[0], field, embedded=False)
     writer = units.get(f"{owner}::{name}")
-    if not owner or not writer or not (target := _method(writer, typ, rest.count(",") + 1)):
+    if (
+        not owner
+        or not writer
+        or not (target := _method(units, writer, typ, rest.count(",") + 1, written=observed))
+    ):
         return None
     # An update can pass the old field to a function such as append.
     # A second destination or an address taken elsewhere can replace it.
-    ref = rf"(?<![\w.]){target[1]}\.{observed}\b"
-    uses = re.sub(rf"(?<=\w)\(\s*{ref}\s*(?=[,)])", "(", target[2])
-    write = re.search(rf"{ref}\s*=(?!=)", uses)
-    if not write or uses[: write.start()].rstrip().endswith(","):
+    _, param, source = target
+    ref = rf"(?<![\w.]){param}\.{observed}\b"
+    write = re.search(rf"{ref}\s*=(?!=)", source)
+    if not write or source[: write.start()].rstrip().endswith(","):
         return None
-    return writer if len(re.findall(ref, uses)) == 1 else None
+    tail = re.sub(rf"^\s*[\w.]+\(\s*{ref}\s*(?=[,)])", "(", source[write.end() :])
+    if re.search(ref, source[: write.start()]) or re.search(rf"{ref}|\b{param}\b(?!\.)", tail):
+        return None
+    return writer
 
 
 def _returns_local(code: str, name: str) -> bool:
@@ -132,9 +189,13 @@ def _read(units: dict[str, CodeUnit], reader: CodeUnit) -> tuple[str, list[CodeU
         return None
     output = rf"\b{result[1]} :?= " if result else r"\breturn "
     fields = re.findall(rf"{output}(?:[\w.]+\(\s*)?{receiver}\.(\w+)\b(?!\()", body)
-    if len(fields) != 1 or len(re.findall(rf"\b{receiver}\.{fields[0]}\b", body)) != 1:
+    if len(fields) != 1 or len(re.findall(rf"\b{receiver}\.\w+", body)) != 1:
         return None
-    calls = re.findall(rf"{output}([a-z]\w*)\(", body)
+    # A separate return branch can call an unrelated fallback.
+    value = rf"{receiver}\.{fields[0]}"
+    if result:
+        value = rf"(?:{value}|{result[1]})"
+    calls = re.findall(rf"{output}([a-z]\w*)\(\s*{value}\b", body)
     if len(calls) == 1 and not re.search(rf"\b{calls[0]}\b(?!\()", body):
         helper = units.get(f"{reader.symbol.partition('::')[0]}::{calls[0]}")
         if helper and helper.path == reader.path and _declaration(helper):
