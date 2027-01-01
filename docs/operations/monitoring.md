@@ -353,13 +353,25 @@ Any other caller gets each of the three as `warn`, with `data.read` `not_permitt
 caller's own reach is no health problem, and counts an `unread` one, a read that failed,
 as a warning.
 
+`embedding_stubs` and `procedure_plane` count only the rows the caller's labels let it
+read: a memory row or stub under a removal entry the caller does not hold counts for none.
+A named namespace's counts include the rows of its derived shadow under the label sets the
+caller reads; the org's include no derived shadow's rows. A procedure run counts where the
+caller reads a live `active` or `conflicted` procedural row of its key, so a run of a key
+whose rows are all hidden, deleted or superseded counts for none, and `procedures_run`
+counts each namespace's key once. Where the caller's label scope cannot be read, both
+checks answer `warn` with `data.read` `unread` and nothing counted
+([health counts](../architecture/labels.md#health-counts)).
+
 `capacity_class`, `clickhouse_parts` and `workers` hold figures that count every org's
 rows: the deployment's vectors, documents and namespaces, each table's parts and rows
 (a table partitioned by org or namespace holds a part in each partition, so its parts
 count them), and each worker's outcome in `worker_status`. They go to every caller with
 auth off, whatever token it sends, and to a platform admin. Any other caller gets them
-where it reads its org whole, as the three org counts above ask, and every org admits
-it, decided as `/v1/admin/workers.status` decides who reads a pass's text
+where it reads its org whole, as the three org counts above ask, its org may hold no
+labelled row (`label_scope.may_hold_labelled_rows`: no label set or removal entry was ever
+stored), since no label can cut a figure of part metadata, and every org admits it,
+decided as `/v1/admin/workers.status` decides who reads a pass's text
 ([Worker status](#worker-status)): with one org, its org admin that no restricted
 namespace or repository is hidden from. Any other caller, and every caller while its
 reach, the orgs or one org's decision cannot be read, gets the three checks with their

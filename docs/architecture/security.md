@@ -3388,8 +3388,9 @@ counts every org's rows goes to every caller with auth off, whatever token it se
 to a platform admin. `ops.health` serves the outcome's numbers and flags, the capacity
 class's counts and share, and each table's parts and rows (a table partitioned by org or
 namespace holds a part per partition) also to a caller every org admits that reads its
-org whole, since with one org the figures are that org's and a caller that reads part of
-it could subtract the namespaces it reads. It marks those checks `data.figures`
+org whole, in an org that may hold no labelled row, since with one org the figures are
+that org's and a caller that reads part of it, by its grants or its labels, could
+subtract what it reads. It marks those checks `data.figures`
 `withheld` for any other caller. `/v1/health`, which reads no token but a platform
 admin's, serves the outcome's numbers and flags (`?include=workers`) and the Postgres
 delivery counts (`?include=postgres`) to a platform admin and with auth off alone. A

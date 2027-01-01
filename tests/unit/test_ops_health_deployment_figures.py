@@ -22,6 +22,7 @@ import pytest
 from server.auth import authz, login, scim
 from server.auth.jwt import AuthInfo
 from server.core import capacity_class as cc
+from server.core import label_scope
 from server.insights.api.models_ops import OpsHealthInput, OpsHealthOutput
 from server.insights.app import admin_routes
 from server.insights.app import ops as ops_mod
@@ -81,11 +82,12 @@ class _CH:
 
 @pytest.fixture(autouse=True)
 def _deployment(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Two orgs, a class of 10m, a caller that reads its org whole, one worker that
-    counted and one with a failure streak."""
+    """Two orgs, a class of 10m, a caller that reads its org whole, no labelled row, one
+    worker that counted and one with a failure streak."""
     import server.core.ch as _ch
 
     _reach(monkeypatch, "read")
+    monkeypatch.setattr(label_scope, "may_hold_labelled_rows", AsyncMock(return_value=False))
     monkeypatch.setattr(settings, "capacity_class", "10m")
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(_ch, "get_client", lambda: _CH(NEAR))
@@ -270,6 +272,22 @@ def test_a_caller_that_reads_part_of_the_one_org_reads_no_figure(
     monkeypatch.setattr(authz, "check_authorized", AsyncMock())
     _assert_withheld(_health(_org_admin(), namespace), NEAR)
     assert asked == [ACME]
+
+
+@pytest.mark.parametrize("labels", ["possible", "unread"])
+def test_a_caller_of_the_one_org_reads_no_figure_where_the_org_may_hold_labelled_rows(
+    monkeypatch: pytest.MonkeyPatch, labels: str
+) -> None:
+    """Fails when an org admin that reads the whole of the one org reads its totals while
+    the org may hold rows its labels hide, which no label scope cuts from part metadata, or
+    while that cannot be told."""
+    _orgs(monkeypatch, ACME)
+    held = AsyncMock(return_value=True)
+    if labels == "unread":
+        held = AsyncMock(side_effect=OSError("label state unread"))
+    monkeypatch.setattr(label_scope, "may_hold_labelled_rows", held)
+    _assert_withheld(_health(_org_admin()), NEAR)
+    held.assert_awaited_once_with(ACME)
 
 
 def test_with_auth_off_the_answer_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -7445,6 +7445,35 @@ caller counts every row. Where the caller's label scope cannot be read,
   since the retirement would serve that row to nobody
   ([consolidating duplicate registrations](document-sources.md#consolidating-duplicate-registrations)).
 
+### Health counts
+
+`ops.health`'s `embedding_stubs` and `procedure_plane` checks count rows of
+`loom.memory_embeddings`, `loom.memory` and `loom.procedure_runs` under the caller's label
+scope, with no version a publication request lets in (`ops._label_scope`): over the
+namespace the call names, its readable shadow included, or with none over the whole org,
+whose condition reads no derived shadow, so no shadow row counts there.
+
+- A pending stub and an active or quarantined procedure count only where the condition
+  admits the row, in the statement (`ops_store.embedding_stub_count`,
+  `procedure_plane_health.procedure_plane`).
+- A run row carries no label, and a run of a kept version or of a labelled copy is
+  recorded under the target's name and the key. So a run counts, with its success and its
+  retention pair, where the caller is served a live procedural row of its key, one
+  `active` or `conflicted` (`SERVED_STATUSES`), whichever version ran, as a receipt counts
+  for a key the caller is served (`receipt_reads._SERVED_KEYS`): the procedure read applies
+  the condition in its own `WHERE`, and the runs join the keys it admits by target and
+  key. A key whose every row is hidden counts its runs as a key with no such row does, a
+  deleted or superseded procedure's: for no caller.
+- The packs are calls, counted from their ledger rows. A pack that touched a labelled row
+  keeps no arguments (`args_withheld`), as every reader of the ledger sees it, so it counts
+  among the packs and shows no procedure.
+- The condition applies after the merge, so the rows both reads take grow with rows the
+  caller is not served. The request's store figures are decided by the scope and the org's
+  label state before the reads, whatever they find (`request_work.decided_scope`).
+- A label scope that cannot be read counts neither: both checks answer `warn` with
+  `data.read` `unread`, as a reach that cannot be read answers
+  ([`ops.health`](../operations/monitoring.md#opshealth)).
+
 ### The request ledger of labelled rows
 
 A request's row in `loom.agent_events` is filed under the namespace the request names, the
