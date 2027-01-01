@@ -437,6 +437,12 @@ _HANDED_RUNS = (
 )
 
 
+_OLDEST_HANDED = (
+    "/* content:handed_oldest */ SELECT ins_time FROM pass_sets "
+    f"WHERE org_id = 0 AND ns_id = 0 AND kind = '{HANDED}' ORDER BY ins_time LIMIT 1"
+)
+
+
 async def hand_over(c: ch.ContentShardClient, run: int) -> None:
     """Hand run `run`'s keys of `DAILY_STATES` to the daily step: its `handed` row, of org
     and namespace 0, in the partition the run keeps, which the step drops."""
@@ -456,6 +462,12 @@ async def hand_over(c: ch.ContentShardClient, run: int) -> None:
 async def handed_runs(c: ch.ContentShardClient) -> list[int]:
     """The runs that handed their keys over, in order."""
     return [int(r["run"]) for r in await c.query_all(_HANDED_RUNS)]
+
+
+async def oldest_handed(c: ch.ContentShardClient) -> datetime | None:
+    """When the oldest run that handed its keys over and still keeps them did so, or None."""
+    row = await c.query_one(_OLDEST_HANDED)
+    return None if row is None else utc(row["ins_time"])
 
 
 async def mask_handed(
@@ -910,11 +922,13 @@ GROUP BY p.org_id
 
 
 # The pass marks of a shard's compaction cadence, under org and namespace 0: when its masked
-# parts were last rewritten (`REWRITE`), when its space pass last ran (`SPACE`) and when the
-# masking pass's daily step last ran (`POSTINGS`).
+# parts were last rewritten (`REWRITE`), when its space pass last ran (`SPACE`), when the
+# masking pass's daily step last ran (`POSTINGS`) and when a late step last staged every
+# ended version on the shard again (`RESTAGED`).
 REWRITE: Final = "rewrite"
 SPACE: Final = "space"
 POSTINGS: Final = "postings"
+RESTAGED: Final = "restaged"
 # The sealed table the space pass rewrites, whose masked rows no compaction does.
 SPACE_TABLE: Final = "segments"
 
@@ -941,7 +955,7 @@ class Share:
 
 
 def shard_mark_row(pass_: str, at: datetime) -> dict[str, Any]:
-    """The shard's `pass_` mark (`REWRITE`, `SPACE`, `POSTINGS`) at `at`."""
+    """The shard's `pass_` mark (`REWRITE`, `SPACE`, `POSTINGS`, `RESTAGED`) at `at`."""
     return mark_row(0, 0, {"org": "", "namespace": ""}, pass_, at, UUID(int=0))
 
 
