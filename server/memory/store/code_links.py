@@ -1276,8 +1276,13 @@ def _as_redacted(row: dict[str, Any]) -> dict[str, Any]:
     return row | left
 
 
+class ListedRowsLeft(RuntimeError):
+    """Every row a report listed has left the authority's heads: none is left to count,
+    and none of their memories is known to be gone."""
+
+
 async def _served_as_read(
-    org: str, namespace: str, rows: list[dict[str, Any]], *, stored: str
+    org: str, namespace: str, rows: list[dict[str, Any]], *, stored: str, counted: bool = False
 ) -> list[dict[str, Any]]:
     """Those of `rows`, which a report of `namespace` read in ClickHouse with each memory's
     identity, its `version` and the name it is stored under (column `stored`), that the
@@ -1286,7 +1291,11 @@ async def _served_as_read(
     (`pg_memory.served_versions_at`, one statement for the rows), and a memory deleted since, or
     whose head took a newer version, leaves the list. A redaction keeps its head's version: a
     kept row whose head is redacted reads as the redaction leaves it (`_as_redacted`), whether
-    or not ClickHouse has applied it. Under ClickHouse every row is kept as read."""
+    or not ClickHouse has applied it. Under ClickHouse every row is kept as read. With
+    `counted`, for a caller that reports a count of the rows, a read whose rows all left
+    raises `ListedRowsLeft`: any newer version takes a row off the list, that of a write
+    that changes nothing the report reads too, so a count of none would say that no such
+    memory is there."""
     if not rows or not pg.enabled():
         return rows
     label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
@@ -1306,12 +1315,9 @@ async def _served_as_read(
         version, redacted = served.get(at(row), (None, False))
         if version == int(row["version"]):
             kept.append(_as_redacted(row) if redacted else row)
+    if counted and not kept:
+        raise ListedRowsLeft(f"{len(rows)} listed, none served as read")
     return kept
-
-
-class StaleLinksLeft(RuntimeError):
-    """Every stale link a read listed has left the authority's heads: no row is left to
-    carry the number of stale memories, and none of them is known to be gone."""
 
 
 async def stale_of_served(
@@ -1338,9 +1344,9 @@ async def stale_of_served(
     authority serves its memory at the version read (`_served_as_read`): any newer version
     takes a row off the list, that of a write that changes no link input too, so a memory
     that left can still be stale. `total` rides the rows and stays ClickHouse's count. A
-    read whose rows all left answers no link; with `counted`, for a caller that reports
-    `total`, it raises `StaleLinksLeft` instead, so the only count of none is ClickHouse's
-    own."""
+    read whose rows all left answers no link; with `counted`, for a caller that reports a
+    count of them, it raises `ListedRowsLeft` instead, so the only count of none is
+    ClickHouse's own."""
     keys = "AND memory_key IN {mks:Array(String)}" if memory_keys is not None else ""
     params: dict[str, Any] = {
         "org": org,
@@ -1401,10 +1407,7 @@ async def stale_of_served(
         """,
         params=params,
     )
-    kept = await _served_as_read(org, namespace, rows, stored="stored_namespace")
-    if counted and rows and not kept:
-        raise StaleLinksLeft(f"{len(rows)} listed, none served as read")
-    return kept
+    return await _served_as_read(org, namespace, rows, stored="stored_namespace", counted=counted)
 
 
 async def linkable_of_namespace(
@@ -1422,7 +1425,8 @@ async def linkable_of_namespace(
     version an open publication request lets in (`label_scope.without_requested`). Under
     Postgres a memory is listed only while the authority serves it at the version read,
     with the value and the tags a redaction leaves once the authority holds one
-    (`_served_as_read`)."""
+    (`_served_as_read`), and a read whose memories all left raises `ListedRowsLeft`: its
+    caller counts them."""
     keys = "AND memory_key IN {mks:Array(String)} " if memory_keys is not None else ""
     params: dict[str, Any] = {"org": org, "mks": list(memory_keys or []), "lim": int(limit)}
     names = await label_scope.where(
@@ -1437,7 +1441,7 @@ async def linkable_of_namespace(
         "AND NOT startsWith(memory_key, 'obs:') ORDER BY version DESC LIMIT {lim:UInt32}",
         params=params,
     )
-    return await _served_as_read(org, namespace, rows, stored="namespace")
+    return await _served_as_read(org, namespace, rows, stored="namespace", counted=True)
 
 
 async def link_states(

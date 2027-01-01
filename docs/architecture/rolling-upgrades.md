@@ -39127,20 +39127,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       delivery among them, and any write not yet published when its wait runs out.
       `curator.status` lists a fact only with its live revision on both builds: a stale
       link of such a memory takes one of the section's places under `limit` on N-1 and none
-      on N. The stale links' `total` is ClickHouse's count on both builds. Where every
-      stale link ClickHouse listed has left, N names `code_links_stale` in `skipped` of
-      `namespace.validate`, where N-1 counts and lists ClickHouse's. N reads the text of a
-      memory the authority holds redacted as the redaction leaves it, where N-1 judges an
-      unlinked memory by the text ClickHouse holds until its scrub lands. While the
-      authority does not answer, N names `code_links_stale`, `code_rename_edits` and the
-      unlinked-memory checks of `namespace.validate` in `skipped` once ClickHouse answered
-      their read a row, where N-1 lists ClickHouse's rows unless a Postgres read of its own
-      fails. The statements and bytes N reports for ClickHouse in `Server-Timing`, and the
-      ledger row's ClickHouse figures (`out_ch_statements`, `out_ch_read_rows`,
-      `out_ch_read_bytes`), hold neither heads read, where N-1's hold both; N's Postgres
-      figures (`out_pg_statements`) hold one statement for each heads read and one for each
-      report whose ClickHouse statement answered a row. Under ClickHouse alone both builds
-      send the same statements. A rollback needs no step.
+      on N. The stale links' `total` is ClickHouse's count on both builds. Where every row
+      ClickHouse listed for one of the reports has left, N names the checks that report
+      feeds (`code_links_stale`, `code_rename_edits` or the unlinked-memory checks) in
+      `skipped` of `namespace.validate`, where N-1 counts and lists ClickHouse's. N reads
+      the text of a memory the authority holds redacted as the redaction leaves it, where
+      N-1 judges an unlinked memory by the text ClickHouse holds until its scrub lands.
+      While the authority does not answer, N names `code_links_stale`, `code_rename_edits`
+      and the unlinked-memory checks of `namespace.validate` in `skipped` once ClickHouse
+      answered their read a row, where N-1 lists ClickHouse's rows unless a Postgres read
+      of its own fails. The statements and bytes N reports for ClickHouse in
+      `Server-Timing`, and the ledger row's ClickHouse figures (`out_ch_statements`,
+      `out_ch_read_rows`, `out_ch_read_bytes`), hold neither heads read, where N-1's hold
+      both; N's Postgres figures (`out_pg_statements`) hold one statement for each heads
+      read and one for each report whose ClickHouse statement answered a row. Under
+      ClickHouse alone both builds send the same statements. A rollback needs no step.
       `tests/unit/test_code_link_reads_by_key.py`, `tests/unit/test_namespace_validate.py`,
       `tests/unit/test_pg_memory_reads.py`,
       `tests/unit/test_code_link_heads_store_figures.py` and

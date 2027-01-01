@@ -648,7 +648,7 @@ async def test_under_postgres_a_stale_read_whose_rows_all_left_reports_no_count_
     _Authority(monkeypatch, [_REPORT_SERVED[1]])
     read = [_stale(_REPORT_READ[1], total=total)]
     assert await code_links.stale_of_served("o", "n", ["changed"], ch=_Sent(read), **_STALE) == []  # type: ignore[arg-type]
-    with pytest.raises(code_links.StaleLinksLeft):
+    with pytest.raises(code_links.ListedRowsLeft):
         await code_links.stale_of_served(
             "o",
             "n",
@@ -707,6 +707,21 @@ async def test_under_postgres_a_memory_is_linkable_while_the_authority_serves_it
     assert [r["memory_key"] for r in linkable] == ["k1"]
     assert ch.sql == alone.sql
     _checked_once(authority)
+
+
+async def test_under_postgres_a_linkable_read_whose_memories_all_left_counts_none_of_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse answers two memories a link pass may link, and the authority serves
+    neither at the version read. Fails when the read answers no memory: its caller counts
+    the unlinked ones, and a count of none would say the namespace holds none. A read
+    ClickHouse answers no row to counts none, with no statement sent to the authority."""
+    authority = _Authority(monkeypatch, [_REPORT_SERVED[1]])
+    with pytest.raises(code_links.ListedRowsLeft):
+        await code_links.linkable_of_namespace("o", "n", limit=10, ch=_Sent(_REPORT_READ[1:]))  # type: ignore[arg-type]
+    assert len(authority.sent) == 1
+    assert await code_links.linkable_of_namespace("o", "n", limit=10, ch=_Sent([])) == []  # type: ignore[arg-type]
+    assert len(authority.sent) == 1
 
 
 async def test_under_postgres_a_copy_under_another_agent_is_judged_by_its_own_head(

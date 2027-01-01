@@ -2361,12 +2361,13 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `projection` in `skipped`. A redaction keeps its head's version, so the row of a redacted
   head stays and reads as the redaction leaves it, its cleared fields and its tags without a
   set-aside note, whether or not ClickHouse has applied it. The stale links' `total` rides
-  their rows and is ClickHouse's count, so it can count a listed memory that left. A read
-  whose listed rows all left answers no link: `namespace.validate` then names
-  `code_links_stale` in `skipped` rather than count none (`code_links.StaleLinksLeft`), so a
-  count of none is ClickHouse's own, and `curator.status` and the rename edits list none
-  from that read. Where the authority does not answer the check, the report's read fails as
-  any Postgres read does, and `namespace.validate` names each check it feeds in `skipped`.
+  their rows and is ClickHouse's count, so it can count a listed memory that left. Where
+  every row a report listed has left, `namespace.validate` names the checks the report feeds
+  in `skipped` rather than count none (`code_links.ListedRowsLeft`): `code_links_stale`,
+  `code_rename_edits` or the unlinked-memory checks, so a count of none is ClickHouse's own.
+  `curator.status` lists no stale link from such a read. Where the authority does not answer
+  the check, the report's read fails as any Postgres read does, and `namespace.validate`
+  names each check it feeds in `skipped`.
 - **No index on `row`.** No index of `memory_current` reads `row`, so a write that changes
   only `row` and the typed columns no index keys is a heap-only update.
   `063_drop_memory_current_newest_live.sql` drops the index `021` built on the live heads'

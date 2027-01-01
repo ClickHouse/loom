@@ -557,27 +557,47 @@ async def test_stale_code_links_count_memories_and_sample_the_links_read(
 
 
 @pytest.mark.asyncio
-async def test_stale_links_that_all_left_are_named_skipped_not_counted_as_none(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("left", "checks", "warns"),
+    [
+        ("stale", ["code_links_stale"], True),
+        ("moved", ["code_rename_edits"], False),
+        ("unlinked", sorted(nv._CODE_UNLINKED), False),
+    ],
+)
+async def test_a_code_report_whose_rows_all_left_is_named_skipped_not_counted_as_none(
+    monkeypatch: pytest.MonkeyPatch, left: str, checks: list[str], warns: bool
 ) -> None:
-    """Under the Postgres authority every stale link the check listed can have left the
-    authority's heads (`code_links.StaleLinksLeft`), a memory that is still stale among
-    them. Fails when the report then counts no stale memory: the check is named in
-    `skipped`, and under `strict` the verdict does not rest on it."""
-    from server.memory.store.code_links import StaleLinksLeft
+    """Under the Postgres authority every row a code link report listed can have left the
+    authority's heads (`code_links.ListedRowsLeft`), a memory the report would still count
+    among them. Fails when the report then counts none for the stale links, the rename
+    edits or the unlinked memories: each check the read feeds is named in `skipped`, and
+    under `strict` the verdict rests on no skipped check that warns (the stale links)."""
+    from server.memory.app import code_unlinked
+    from server.memory.store.code_links import ListedRowsLeft
+
+    gone = ListedRowsLeft("1 listed, none served as read")
 
     async def stale_links(org: str, namespace: str, keys: Any = None, **kw: Any) -> Any:
-        if "moved" in kw.get("states", ()):
-            return []  # the rename check's read
-        raise StaleLinksLeft("1 listed, none served as read")
+        assert kw["counted"]  # both checks count their rows
+        if left == ("moved" if "moved" in kw.get("states", ()) else "stale"):
+            raise gone
+        return []
+
+    async def unlinked(org: str, namespace: str, keys: Any = None) -> Any:
+        if left == "unlinked":
+            raise gone
+        return {cause: [] for cause in code_unlinked.CAUSES}
 
     monkeypatch.setattr("server.memory.app.code_link_reads.stale_links", stale_links)
+    monkeypatch.setattr(code_unlinked, "unlinked", unlinked)
     monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
     out = await nv.handle_namespace_validate(_inp())
-    assert "code_links_stale: StaleLinksLeft" in out.skipped
-    assert not [f for f in out.findings if f.check == "code_links_stale"]
+    named = sorted(s for s in out.skipped if s.endswith(": ListedRowsLeft"))
+    assert named == [f"{check}: ListedRowsLeft" for check in checks]
+    assert not [f for f in out.findings if f.check in checks]
     assert out.warnings == 0 and out.healthy is True
-    assert (await nv.handle_namespace_validate(_inp(strict=True))).healthy is False
+    assert (await nv.handle_namespace_validate(_inp(strict=True))).healthy is not warns
 
 
 def test_every_check_declares_its_kind_version_and_uncertainty() -> None:
