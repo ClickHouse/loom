@@ -332,13 +332,21 @@ with `memory.search(memory_type="reflection")`.
   failed sessions with their nearest successful ones and distils the difference.
 
 The contrast pass leaves out a failed session that already has a reflection at its key,
-`reflection:contrast:<session_id>`. Its own reflection, at the session's identity, counts
-whatever its label, since the pass would rewrite that row. A reflection at the key under
-another identity counts only when it is a plain row with no removal entry, which every
-reader of the namespace reads whatever lapses later. One that carries a removal entry, or
-that the namespace's derived shadow holds, does not stop the pass, which writes the
-session's own reflection beside it: that reflection is read by every reader, so a row some
-of them are not served must not decide whether it exists.
+`reflection:contrast:<session_id>`, in the namespace itself:
+
+- the session's own reflection, whatever removal entries it carries, since the pass would
+  rewrite that row;
+- a pinned reflection of another session of the same agent and user, whatever it carries,
+  since its pin refuses the pass's write;
+- an unpinned reflection of another session that carries no removal entry, which every
+  reader of the namespace reads whatever lapses later.
+
+An unpinned reflection of another session that carries any removal entry, lapsed or not,
+does not stop the pass, and neither does one in the namespace's derived shadow. The pass
+writes the session's own reflection beside it, since what the pass writes is read by every
+reader and a row some of them are not served must not decide whether it exists. Beside
+such a row that every reader still reads, the session gets a second reflection once; after
+that its own reflection leaves it out.
 
 ## Learnings review queue
 

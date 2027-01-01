@@ -4218,9 +4218,11 @@ carry its head's label:
   under that name. A worker that derives from summaries (the reflection distiller, the
   period digest) takes only a summary whose every source is a plain row with no removals.
   The reflection distiller passes over a failed session that already has a reflection at
-  its key only for the session's own reflection, whatever its label, which its write
-  would rewrite, or for a plain reflection of another identity with no removals: one that
-  carries a removal entry or sits in the shadow does not stop it
+  its key in the namespace itself only for the session's own reflection, whatever removal
+  entries it carries, which its write would rewrite, for a pinned one of another session
+  of the same agent and user, which refuses that write, or for an unpinned one of another
+  session with no removals: an unpinned one that carries a removal entry, or one in the
+  shadow, does not stop it
   ([reflections](../features/memory/procedures-and-learnings.md#reflections)).
   The entity graph of a namespace comes from rows of the namespace itself, never of its
   shadow, so a reader whose scope leaves out none of those rows reads every source of the

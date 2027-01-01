@@ -3,18 +3,21 @@ as it picks one beside none.
 
 The pass runs in no request. Its pick of the failed sessions to contrast leaves out a
 session that already has a reflection at its key (`reflection:contrast:<session>`). A row
-there under another identity, such as one a client wrote under no session, is a peer of
-the reflection the pass would write, not the row it rewrites. A peer that carries a
-removal entry, or that a derived shadow holds, is not served to every reader of the
-namespace, while the reflection the pass writes, or does not write, is what every reader
-reads. So only a peer every reader reads, a plain row with no removals, counts. The row
-the pass would rewrite, at the session's own identity, counts whatever it carries, as its
-write reads that key. These cases run the pass's own statements on clickhouse-local.
+there under another session of the same agent and user, such as one a client wrote under
+no session, is a peer of the reflection the pass would write, not the row it rewrites. A
+peer that carries a removal entry, or that a derived shadow holds, may not be served to
+every reader of the namespace, while the reflection the pass writes, or does not write, is
+what every reader reads. So a peer counts only when it carries no removal entry, or when it
+is pinned: a pinned row at the key refuses the pass's write whatever it carries, and that
+refusal names nothing of it. The row the pass would rewrite, the session's own in the
+namespace itself, counts whatever removal entries it carries, as its write reads that key.
+These cases run the pass's own statements on clickhouse-local.
 """
 
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -48,29 +51,36 @@ _SETUP = (
 )
 
 
-def _reflection(*, session_id: str, namespace: str = NS, removed: str = "", label: int = 0) -> str:
+def _reflection(
+    *, session_id: str, namespace: str = NS, removed: str = "", label: int = 0, pinned: int = 0
+) -> str:
     """A live reflection at the failed session's key, at `session_id`, in `namespace`, with
-    `label` as its label set and `removed` as its one removal entry ('' for none)."""
+    `label` as its label set, `removed` as its one removal entry ('' for none) and `pinned`."""
     removals = f"['{removed}']" if removed else "[]"
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-        " memory_type, value, label_set_id, reach_removed, version) VALUES"
+        " memory_type, value, label_set_id, reach_removed, pinned, version) VALUES"
         f" ('{ORG}', '{namespace}', '{AGENT}', '{USER}', '{session_id}', '{KEY}',"
-        f" 'reflection', '{{}}', {label}, {removals}, 1)"
+        f" 'reflection', '{{}}', {label}, {removals}, {pinned}, 1)"
     )
 
 
 class _LLM:
-    """A model that answers every contrast with one lesson."""
+    """A model that answers every contrast with one lesson, and counts its calls."""
+
+    def __init__(self) -> None:
+        self.calls = 0
 
     async def complete(self, system: str, user: str, **_: Any) -> Any:
+        self.calls += 1
         lessons = {"lessons": ["Run the tests before stopping."], "what_failed": "Stopped."}
-        return type("Reply", (), {"text": json.dumps(lessons)})()
+        return SimpleNamespace(text=json.dumps(lessons))
 
 
 async def _pass(monkeypatch: pytest.MonkeyPatch, *rows: str) -> dict[str, Any]:
     """What one contrast pass over the two sessions leaves beside the reflections `rows`:
-    the sessions it wrote a reflection for, its counts, and the statements it sent."""
+    the sessions it wrote a reflection for, its counts, its model calls and the statements
+    it sent."""
 
     async def proven(ch: Any, batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return batch
@@ -82,12 +92,13 @@ async def _pass(monkeypatch: pytest.MonkeyPatch, *rows: str) -> dict[str, Any]:
         written.append(kw["neg_session"])
         return KEY
 
-    ch = RecordedCH(*_SETUP, *rows)
+    ch, llm = RecordedCH(*_SETUP, *rows), _LLM()
     result = so.DistillResult()
-    await so.distil_contrasts(ch, _LLM(), so.DistillConfig(), result, writer=writer, refused=())
+    await so.distil_contrasts(ch, llm, so.DistillConfig(), result, writer=writer, refused=())
     return {
         "written": written,
         "counts": (result.contrast_candidates, result.reflections_written, result.unpaired),
+        "model_calls": llm.calls,
         "statements": [(sql, sorted(params)) for sql, params, _ in ch.answers],
     }
 
@@ -107,7 +118,7 @@ async def test_a_session_beside_a_reflection_some_reader_is_not_served_gets_its_
 ) -> None:
     """Two worlds: the failed session's key holds a peer reflection that some reader of the
     namespace is not served, and holds none. The pass writes the session its reflection in
-    both, with the same counts and the same statements. Fails while the pick's anti-join
+    both, with the same counts, model calls and statements. Fails while the pick's anti-join
     counts every reflection at the key, whatever it carries: beside the peer the session is
     left out, and every reader then misses the reflection a peer they cannot read stopped."""
     hidden = await _pass(monkeypatch, _HIDDEN_PEERS[peer])
@@ -123,14 +134,21 @@ async def test_a_session_beside_a_reflection_some_reader_is_not_served_gets_its_
         pytest.param(_reflection(session_id=BAD), id="own_identity_plain"),
         pytest.param(_reflection(session_id=BAD, removed=LAPSED), id="own_identity_removal"),
         pytest.param(_reflection(session_id="-"), id="plain_peer"),
+        pytest.param(
+            _reflection(session_id="-", removed=LAPSED, pinned=1), id="pinned_peer_with_removal"
+        ),
     ],
 )
 async def test_a_session_whose_reflection_every_reader_reads_or_the_pass_would_rewrite_is_left_out(
     monkeypatch: pytest.MonkeyPatch, row: str
 ) -> None:
-    """A plain peer, which every reader reads, still leaves the session out, and so does a
-    reflection at the session's own identity whatever it carries: the pass's write would
-    rewrite that row, and reads its key as a write made in a request does, so counting it
-    as absent would rewrite it on every pass."""
+    """A plain peer, which every reader reads, still leaves the session out, with no model
+    call. So does a reflection at the session's own identity in the namespace itself,
+    whatever removal entries it carries: the pass's write would rewrite that row, and reads
+    its key as a write made in a request does, so counting it as absent would rewrite it on
+    every pass. So does a pinned peer whatever it carries: the pin refuses the pass's write
+    (409 `PINNED_CONFLICT`, naming nothing of it), so picking the session would spend a
+    model call and fail on every pass until the session left the lookback window."""
     left = await _pass(monkeypatch, row)
-    assert left["written"] == [] and left["counts"] == (0, 0, 0)
+    del left["statements"]
+    assert left == {"written": [], "counts": (0, 0, 0), "model_calls": 0}

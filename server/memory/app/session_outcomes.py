@@ -437,10 +437,8 @@ async def label_sessions(
 
 # ------------------------------------------------------------------- pass 2
 
-# A reflection at the session's key leaves it out when it is the row the pass would rewrite,
-# at the session's own identity, whatever it carries, or a plain peer with no removals, one
-# every reader of the namespace reads whatever lapses. The reflection the pass writes is read
-# by every reader, so a peer that some reader is not served must not stop it.
+# A reflection at the key leaves the session out when it is the session's own (the row the
+# write rewrites), a pinned peer (which refuses the write) or a peer every reader reads.
 _NEGATIVE_SQL = """
     SELECT o.org AS org, o.namespace AS namespace, o.agent AS agent,
            o.session_id AS session_id, o.reason AS reason, o.confidence AS confidence,
@@ -462,7 +460,7 @@ _NEGATIVE_SQL = """
         WHERE memory_type = 'reflection' AND startsWith(memory_key, {prefix:String})
           AND tombstoned_at IS NULL
           AND (session_id = substring(memory_key, {plen:UInt16} + 1)
-               OR (label_set_id = 0 AND empty(reach_removed)))
+               OR pinned = 1 OR empty(reach_removed))
     ) AS r ON r.org = o.org AND r.namespace = o.namespace AND r.agent = s.agent
           AND r.user_id = s.user_id AND r.reflected = o.session_id
     WHERE o.outcome = 'negative' AND o.confidence >= {minc:Float32}
