@@ -182,10 +182,11 @@ async def handle_memory_list(
     decisions (`_ledger_keys`): the list op is the widest read a token can make. With
     `code_states` each entry of today's list carries the state of the code it is linked
     to. Under Postgres it reads once ClickHouse holds every memory row the namespace
-    committed (503 PROJECTION_BEHIND past the wait): a write answers at
-    its commit, and the caller's own write is listed. With a time field the list is read
-    from the version history (`past_time_list`), which waits there as every read of
-    another time does (`past_time.read_scope`). A decision filter lists decisions only
+    committed that the caller's label scope admits (503 PROJECTION_BEHIND past the wait;
+    `pg_validation.admit`'s `scope`): a write answers at its commit, and the caller's own
+    write is listed. With a time field the list is read from the version history
+    (`past_time_list`), which waits there as every read of another time does
+    (`past_time.read_scope`). A decision filter lists decisions only
     (`decision_filters.decisions_only`), and is refused at another time. A list that names
     a person, by a person filter or by a tag filter that names a people tag, withholds its
     store parts (`request_work.withhold_store_parts`), today and at another time."""
@@ -208,7 +209,12 @@ async def handle_memory_list(
         out = await past_time_list.list_at(input, *at)
     else:
         decision_filter = await decision_filters.resolve_filters(input.org, input)
-        await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+        await pg_validation.admit(
+            input.org,
+            [input.namespace],
+            owed=pg_memory.MEMORY_ROW,
+            scope=await pg_validation.caller_scope(input.org, [input.namespace]),
+        )
         # A kept list's reads check the items of the person's kept sets alone.
         kept = frozenset[int]()
         if input.kept_only:

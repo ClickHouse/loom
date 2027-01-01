@@ -196,6 +196,8 @@ class Selection:
                 withheld.sql, self.rests_on, self._mine_term(), self.drafts, self.protected
             ),
             hidden=hidden,
+            uri_prefixes=input.uri_prefix,
+            uri_contains=input.uri_contains,
         )
 
     def _mine_term(self) -> Term | None:

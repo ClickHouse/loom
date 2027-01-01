@@ -5,9 +5,11 @@ failed wave leaves that to the reconcile worker) those marks are still open. For
 who does not read the moved row's set, the page, its rows and its cursor are those of a
 namespace whose address never held a document, with or without deleted documents and a
 document filter; a reader of the set is served the moved document and no tombstone beside
-it, as the list by time serves them (`documents._judged_sql`). The statements run on
-clickhouse-local against the real tables, under a loader that answers as the real one
-does, in an org that may hold a labelled row."""
+it, as the list by time serves them (`documents._judged_sql`). A document deleted with no
+labelled write is paged as before, and under the plain filter a marked address with no
+document row keeps its place. The statements run on clickhouse-local against the real
+tables, under a loader that answers as the real one does, in an org that may hold a
+labelled row."""
 
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, naming, request_work
+from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import list_living
@@ -194,32 +196,68 @@ async def test_a_reader_of_the_set_is_served_the_moved_document_and_no_tombstone
     assert await _stale_since(moved, monkeypatch, limit=1, **kw) == ([(NS, "z.md", False)], True)
 
 
+@needs_clickhouse
+@pytest.mark.parametrize("filtered", [False, True], ids=["no filter", "document filter"])
+@pytest.mark.parametrize("scope", [NO_SET, READER], ids=["no set", "set 7"])
+async def test_a_plainly_deleted_document_is_paged_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: LabelScope, filtered: bool
+) -> None:
+    """d.md was deleted under the namespace with no labelled write, its open mark still
+    open, and the shadow holds no row there: the judgement keeps its tombstone, so with
+    `include_superseded` it is listed as a deleted document, and without it, with no
+    document filter, it takes the first place of a page of one, the page then ending short
+    with a cursor; a document filter without `include_superseded` keeps live documents
+    alone. Fails when the judgement drops a tombstone no shadow row outranks."""
+    _scope_is(monkeypatch, scope)
+    world = await _world(tmp_path, *STAYS, _row(NS, "d.md", 1, deleted=True), *_mark(4, NS, "d.md"))
+    kw: dict[str, Any] = {"filtered": filtered}
+    assert await _stale_since(world, monkeypatch, limit=10, include_superseded=True, **kw) == (
+        [(NS, "d.md", True), (NS, "z.md", False)],
+        False,
+    )
+    short = ([(NS, "z.md", False)], False) if filtered else ([], True)
+    assert await _stale_since(world, monkeypatch, limit=1, include_superseded=False, **kw) == short
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("deleted", [False, True], ids=["live only", "include_superseded"])
+async def test_a_marked_address_with_no_document_row_keeps_its_place_under_the_plain_filter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleted: bool
+) -> None:
+    """Under the plain filter the page reads no document row: e.md holds an open mark and
+    no document row, and takes the first place of a page of one, as in an org that holds
+    no labelled row. Fails when judging a moved address makes the page read every marked
+    address's document row, which drops e.md."""
+    _scope_is(monkeypatch, NO_SET)
+    world = await _world(tmp_path, *STAYS, *_mark(5, NS, "e.md"))
+    assert await _stale_since(
+        world, monkeypatch, limit=1, include_superseded=deleted, filtered=False
+    ) == ([], True)
+
+
 @pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
 @pytest.mark.parametrize("scope", [NO_SET, READER], ids=["plain scope", "scope reads labels"])
-async def test_the_page_holds_its_store_figures_back_before_it_judges_a_moved_address(
+async def test_the_page_judges_a_moved_address_where_a_labelled_write_may_have_moved_one(
     monkeypatch: pytest.MonkeyPatch, scope: LabelScope, possible: bool
 ) -> None:
     """In an org that may hold a labelled row the page judges each marked address across
-    the namespace and its shadow, reading both names' rows whatever the scope hides: fails
-    when the request keeps its store figures then, or when the statement leaves that
-    judgement out. In an org that holds no labelled row no shadow row can outrank a
-    tombstone: fails when the statement carries it."""
+    the namespace and its shadow: fails when the statement leaves that judgement out. In
+    an org that holds no labelled row no shadow row can outrank a tombstone: fails when
+    the statement carries it."""
     _scope_is(monkeypatch, scope)
 
     async def labels_possible(org: str) -> bool:
         return possible
 
     monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
-    seen: list[tuple[bool, bool]] = []
+    seen: list[bool] = []
 
     class _Client:
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
-            seen.append((request_work.store_parts_withheld(), "jd_shadows" in sql))
+            seen.append("jd_shadows" in sql)
             return []
 
-    work = request_work.RequestWork()
-    with request_work.bind(work):
-        await document_marks.stale_page(
-            ORG, [NS], repo_id="", after=document_marks.STALE_START, limit=10, ch=_Client()
-        )
-    assert (seen, work.store_parts_withheld) == ([(possible, possible)], possible)
+    await document_marks.stale_page(
+        ORG, [NS], repo_id="", after=document_marks.STALE_START, limit=10, ch=_Client()
+    )
+    assert seen == [possible]

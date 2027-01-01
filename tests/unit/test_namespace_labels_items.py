@@ -1538,6 +1538,39 @@ async def test_a_read_inside_a_citation_notes_no_cut_its_build_made_on_the_reque
         assert reach.withheld_namespaces() == frozenset() and not reach.audience_cut()
 
 
+async def test_a_scope_loaded_for_a_wait_alone_notes_its_checks_cut_and_no_shadow(
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request narrowed to a group audience loads its label scope of `c` for a wait
+    alone (`label_scope.unnoted_scope`, as `pg_validation.caller_scope` loads it). Set 23
+    of the shadow names `r2`, which the audience cuts: the build's gate check of `r2` notes
+    that cut on the request, as every gate check of the request does, while the load notes
+    no shadow it lets in. Fails when the load notes its shadows, which no read served, or
+    when it no longer notes its checks' cut, which the docs say it notes; a read that takes
+    the scope after notes the shadows, from the request's memo, with no second check."""
+    checked: list[str] = []
+    noted: list[dict[str, Any]] = []
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        checked.append(name)
+        if name == "r2":
+            reach.note_withheld(name)
+            return False
+        return name == "r1"
+
+    def note_admitted(shadows: Any, capped: Any) -> None:
+        noted.append(dict(shadows))
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(request_work, "note_admitted", note_admitted)
+    audience = reach.Reach(org=ORG, audience=reach.parse_audience("group:g"))
+    with reach.bound(audience, metered=False):
+        loaded = await label_scope.unnoted_scope(ORG, ["c"])
+        assert reach.withheld_namespaces() == frozenset({"r2"}) and noted == []
+        assert await label_scope.scope(ORG, ["c"]) == loaded
+        assert noted == [{SHADOW: loaded.shadows[SHADOW]}] and checked.count("r2") == 1
+
+
 async def test_a_memo_changed_in_place_inside_memos_apart_stays_in_the_block() -> None:
     """A memo whose values a read changes in place, as the audit filter adds the grants
     that admitted a decision's check to a set (`audit_label._ADMITTED_BY`). Fails when a

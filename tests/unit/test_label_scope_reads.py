@@ -540,6 +540,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
+            "server.memory.store.past_time:_with_hidden_keys",
             "server.memory.store.past_time:fenced_and",
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_head_columns",
@@ -713,7 +714,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.label_removals:distinct_carried",
             "server.memory.store.pg_memory:_dropped_through",
             "server.memory.store.pg_memory:_gap_journal",
-            "server.memory.store.pg_memory:_parked_exists",
+            "server.memory.store.pg_memory:_parked_kind",
             "server.memory.store.pg_memory:fold_usage",
             "server.memory.store.pg_memory:head_seqs",
             "server.memory.store.pg_memory:heads_holding_ids",
@@ -840,6 +841,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "the shadow's rows the request's label condition admits, to judge by, and filters "
         "by none: it serves no row, and each read applies the request's label condition to "
         "the rows it answers"
+    ),
+    "server.knowledge.store.documents:_in_shadow_sql": (
+        "the addresses `_judged_sql` and `outranked_and` judge, those a derived shadow holds "
+        "a row at whatever its label: it bounds the judgement's read and serves no row"
+    ),
+    "server.knowledge.store.documents:outranked_and": (
+        "the stale list's page under the plain filter, which reads no document row: it "
+        "leaves out an address whose target holds a tombstone a shadow's row outranks "
+        "whatever label that row carries, as `_judged_sql` judges it, so the address pages "
+        "as one that never held a document; it serves no row"
     ),
     "server.knowledge.store.documents:item_addresses": (
         "a consolidation's map of one registration's copies to another's, for an org admin "
@@ -1279,7 +1290,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.embeddings:vector_models",
             "server.memory.store.past_time:key_of_id",
             "server.memory.store.past_time:namespaces_of_id",
-            "server.memory.store.past_time_search:as_of_set",
             "server.memory.store.record_query:record_field_states",
         ),
         _ADMITTED,
