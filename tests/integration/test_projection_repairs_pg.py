@@ -320,7 +320,8 @@ async def test_a_label_erasure_reads_the_turns_every_held_link_failure_names(dsn
     """Fails when the read of the turns that evidence links held for retry name misses a
     job's payload part, a failure of the shadow or of the target, or the memories a
     failure of rows stored apart names: the label erasure would delete a turn a memory's
-    retry links once the erasure ends. A failure of the target's own rows names its turns
+    retry links once the erasure ends. A failure that records the turns it links a memory
+    to holds only those turns for it. A failure of the target's own rows names its turns
     with no memory, since its retry links whatever row its keys then hold. A resolved
     failure and a failure of another projection name none."""
     shadow = f"{NS}~derived"
@@ -328,6 +329,10 @@ async def test_a_label_erasure_reads_the_turns_every_held_link_failure_names(dsn
     ids = [str(uuid.UUID(int=n + 1)) for n in range(3)]
     for n in range(3):
         await _record(**apart, payload={"evidence_ids": [f"e-{n}"], "memory_ids": [ids[n]]})
+    linked = str(uuid.UUID(int=9))
+    links = {linked: {"support_type": "extracted_from", "refs": [["e-a", 0, 4]]}}
+    payload = {"evidence_ids": ["e-a", "e-b"], "memory_ids": [linked], "links": links}
+    await _record(**apart, payload=payload)
     await _record("memory_belief_sources", payload={"evidence_ids": ["e-t"]}, user_id="u2")
     done = await _record(**apart, payload={"evidence_ids": ["e-done"], "memory_ids": ["m"]})
     await pf.mark_projection_failures_resolved(org=ORG, failure_ids=[done])
@@ -335,6 +340,8 @@ async def test_a_label_erasure_reads_the_turns_every_held_link_failure_names(dsn
 
     assert await pf.held_link_turns(ORG, shadow) == {
         **{f"e-{n}": frozenset({ids[n]}) for n in range(3)},
+        "e-a": frozenset({linked}),
+        "e-b": frozenset(),
         "e-t": None,
     }
 
