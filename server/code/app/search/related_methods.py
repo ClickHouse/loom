@@ -393,33 +393,36 @@ async def _place_private(
     return order
 
 
+def _place_example(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    from server.code.app.search.python_input_examples import select_input_example
+
+    budget = st.result.budget
+    if st.definition_rows or (budget is not None and not budget.left_ms()):
+        return ranked
+    example = select_input_example(ranked, query, duplicates)
+    if not example or (budget is not None and not budget.left_ms()):
+        return ranked
+    # The input can itself contain paths and function names. Only the
+    # surrounding prose tells us which results the caller wants to keep.
+    subject, members = example
+    if not _eligible(st, ranked, subject):
+        return ranked
+    pair = members[:2]
+    order = _place(st, ranked, subject, duplicates, members, priority=pair)
+    if order is ranked and members != pair:
+        order = _place(st, ranked, subject, duplicates, pair)
+    if order is not ranked:
+        st.group_question = subject
+    return order
+
+
 def _place_local(
-    st: _SearchState,
-    ranked: list[CodeUnit],
-    query: str,
-    duplicates: list[CodeUnit],
-    *,
-    allow_example: bool,
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> list[CodeUnit]:
     if st.definition_rows:
         return ranked
-    budget = st.result.budget
-    if (
-        allow_example
-        and ("```" in query or "~~~" in query)
-        and (budget is None or budget.left_ms())
-    ):
-        from server.code.app.search.python_input_examples import select_input_example
-
-        example = select_input_example(ranked, query, duplicates)
-        if example and (budget is None or budget.left_ms()):
-            # The assertion is direct evidence even if pinned results or the
-            # body budget leave no room for the supporting method.
-            pair = example[:2]
-            order = _place(st, ranked, query, duplicates, example, priority=pair)
-            if order is not ranked or example == pair:
-                return order
-            return _place(st, ranked, query, duplicates, pair)
     if not (local := select_local_helpers(ranked, query, duplicates)):
         return ranked
     subject, members = local
@@ -478,6 +481,10 @@ async def place_related(
     query = " ".join(query.split())
     if ranked[0].path.endswith(".go"):
         order = await _place_go(st, ranked, query, duplicates, allow_callback=allow_callback)
+        if order is not ranked:
+            return order
+    if allow_callback and ranked[0].path.endswith(".py") and ("```" in query or "~~~" in query):
+        order = _place_example(st, ranked, query, duplicates)
         if order is not ranked:
             return order
     # Some selectors reserve enough leading slots for two resolved
@@ -558,7 +565,7 @@ async def place_related(
             selected = selected[:1]
     if not selected:
         return (
-            _place_local(st, ranked, query, duplicates, allow_example=allow_callback)
+            _place_local(st, ranked, query, duplicates)
             if ranked[0].path.endswith(".py")
             else ranked
         )

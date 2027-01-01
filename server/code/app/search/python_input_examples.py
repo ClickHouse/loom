@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import ast
 import re
+from typing import NamedTuple
 
+from server.code.app.search.definitions import _MAX_NAMES
 from server.code.app.search.factory_member import _wildcard
+from server.code.app.search.failure_source import _aliases
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _source_mention
 from server.code.app.search.public_import import _module, imported_function
@@ -45,6 +48,12 @@ def _literal(value: ast.expr) -> bool:
     while pending:
         match pending.pop():
             case ast.Constant():
+                continue
+            case ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=number)) if type(number) in (
+                int,
+                float,
+                complex,
+            ):
                 continue
             case ast.List(elts=items) | ast.Tuple(elts=items):
                 pending.extend(items)
@@ -100,67 +109,87 @@ def _asserts(
     return False
 
 
-def _changes_test_call(tree: ast.AST, targets: set[str]) -> bool:
-    # Setup hooks and fixtures can run before the assertion. A local name in
-    # a sibling function cannot change it, but a write through an alias can.
-    nodes = list(ast.walk(tree))
-    if writes_attribute(nodes, targets):
-        return True
-    # writes_attribute already checked the target of each explicit setter.
-    # Keep rejecting setters passed around as values.
-    setters: set[ast.AST] = set()
-    for node in nodes:
-        match node:
-            case ast.Call(
-                func=ast.Name(id="setattr" | "delattr") | ast.Attribute(attr="setattr" | "delattr"),
-                args=[_, ast.Constant(value=str()), *_],
-            ):
-                setters.add(node.func)
-            case ast.Global(names=names) if targets.intersection(names):
-                return True
-            case ast.Call(func=ast.Attribute(attr="multiple")) if any(
-                k.arg in targets for k in node.keywords
-            ):
-                return True
-            case ast.Call(func=ast.Name(id="patch") | ast.Attribute(attr="patch" | "object")):
-                if any(
-                    isinstance(arg, ast.Constant)
-                    and isinstance(arg.value, str)
-                    and arg.value.rpartition(".")[2] in targets
-                    for arg in [*node.args, *(k.value for k in node.keywords)]
+def _patch_target(call: ast.Call, index: int, key: str) -> str:
+    # The replacement can be a string too. Only the target specifies a write.
+    arg = (
+        call.args[index]
+        if len(call.args) > index
+        else next((kw.value for kw in call.keywords if kw.arg == key), None)
+    )
+    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+        return arg.value.rpartition(".")[2]
+    return ""
+
+
+class _TestScope(NamedTuple):
+    bindings: set[str]
+    nodes: list[ast.AST]
+    patches: set[str]
+
+    def changes(self, targets: set[str]) -> bool:
+        # Imports, fixtures and setup hooks can be ranked in any order.
+        # Check all of them against the same candidate before promoting it.
+        if self.bindings & targets or writes_attribute(self.nodes, targets):
+            return True
+        # Explicit setters were checked above. Keep rejecting setters passed
+        # around as values.
+        setters: set[ast.AST] = set()
+        for node in self.nodes:
+            match node:
+                case ast.Call(
+                    func=ast.Name(id="setattr" | "delattr")
+                    | ast.Attribute(attr="setattr" | "delattr"),
+                    args=[_, ast.Constant(value=str()), *_],
+                ):
+                    setters.add(node.func)
+                case ast.Global(names=names) if targets.intersection(names):
+                    return True
+                case ast.Call(func=ast.Attribute(attr="multiple")) if any(
+                    k.arg in targets for k in node.keywords
                 ):
                     return True
-    return any(node not in setters and namespace_access(node) for node in nodes)
+                case ast.Call(func=ast.Name(id=fn) | ast.Attribute(attr=fn)) if fn in self.patches:
+                    if not (target := _patch_target(node, 0, "target")) or target in targets:
+                        return True
+                case ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Name(id=fn) | ast.Attribute(attr=fn), attr="object"
+                    )
+                ) if fn in self.patches:
+                    if not (target := _patch_target(node, 1, "attribute")) or target in targets:
+                        return True
+        return any(node not in setters and namespace_access(node) for node in self.nodes)
 
 
-def _named_test_change(unit: CodeUnit, targets: set[str]) -> bool:
-    if unit.kind == "function":
-        fn = python_function("".join(source_lines(unit)))
-        return fn is None or _changes_test_call(fn, targets)
-    # Methods have separate chunks. An outline can still show a class-level
-    # assignment, even when the corresponding file-level chunk is absent.
-    if unit.kind == "class_skeleton" and not targets.isdisjoint(re.findall(r"\w+", unit.body)):
-        source = _outline_source(unit)
-        module = _module(source, unit.path) if source else None
-        return module is None or _changes_test_call(module[0], targets)
-    return False
-
-
-def _test_scope(parts: list[CodeUnit], package: str, name: str) -> bool:
-    """Accept a direct import. Reject a visible alias or a replacement."""
-    targets = {package, name, "dict"}
+def _test_scope(parts: list[CodeUnit], package: str) -> _TestScope | None:
+    """Parse each visible test chunk once for both the call and its supporting method."""
+    bindings: set[str] = set()
+    nodes: list[ast.AST] = []
     for unit in parts:
-        if unit.symbol:
-            defined = unnumbered(unit.symbol).partition("::")[2]
-            if defined in {package, "dict"} or _named_test_change(unit, targets):
-                return False
+        if unit.kind == "function":
+            if not (fn := python_function("".join(source_lines(unit)))):
+                return None
+            bindings.add(unnumbered(unit.symbol).partition("::")[2])
+            nodes.extend(ast.walk(fn))
             continue
-        if unit.kind not in {"other", "file_header"}:
+        if unit.kind == "class_skeleton":
+            source = _outline_source(unit)
+        elif unit.kind in {"other", "file_header"}:
+            source = "".join(source_lines(unit))
+        else:
             continue
-        source = "".join(source_lines(unit))
-        if not source or not (module := _module(source, unit.path)):
-            return False
-        tree, _, nodes = module
+        module = _module(source, unit.path) if source else None
+        if not module and unit.kind == "class_skeleton":
+            # Elided method bodies can leave an incomplete class declaration.
+            # A name in that outline cannot be ruled out as a replacement.
+            bindings.update(re.findall(r"\w+", unit.body))
+            continue
+        if not module and source.startswith("@"):
+            # A decorator expression can be indexed separately from its function.
+            module = _module(source[1:], unit.path)
+        if not module:
+            return None
+        tree, _, scope = module
         direct = {
             alias
             for stmt in tree.body
@@ -168,10 +197,14 @@ def _test_scope(parts: list[CodeUnit], package: str, name: str) -> bool:
             for alias in stmt.names
             if alias.name == package and not alias.asname
         }
-        counts = binding_counts(n for n in nodes if n not in direct)
-        if counts[package] or counts["dict"] or _changes_test_call(tree, targets):
-            return False
-    return True
+        bindings.update(binding_counts(n for n in scope if n not in direct))
+        nodes.extend(ast.walk(tree))
+    patches = {"patch"}
+    while aliases := _aliases(nodes, patches):
+        patches.update(aliases)
+        if len(patches) > _MAX_NAMES:
+            return None
+    return _TestScope(bindings, nodes, patches)
 
 
 def _inherited(cls: ast.ClassDef, package: str) -> set[tuple[str, str]]:
@@ -196,9 +229,10 @@ def _inherited(cls: ast.ClassDef, package: str) -> set[tuple[str, str]]:
     return set()
 
 
-def _forwarded_component(public: ast.FunctionDef) -> str:
+def _forwarded_component(public: ast.FunctionDef, rows: list[CodeUnit]) -> str:
     """Require the wrapper to pass its input and one component to the same call."""
-    params = public.args.posonlyargs or public.args.args
+    args = public.args
+    params = [*args.posonlyargs, *args.args]
     body = public.body[1:] if ast.get_docstring(public) is not None else public.body
     if (
         not params
@@ -213,6 +247,21 @@ def _forwarded_component(public: ast.FunctionDef) -> str:
     match [*call.args, *(k.value for k in call.keywords)]:
         case [ast.Name(id=source), ast.Name(id=component)] if source == params[0].arg:
             bound = binding_counts(ast.walk(public))
+            # The assertion supplies only the first positional argument.
+            # Resolve an omitted parameter only when the wrapper forwards it.
+            if bound[component] == 1 and component != source:
+                defaults = [
+                    *zip(reversed(params), reversed(args.defaults), strict=False),
+                    *zip(args.kwonlyargs, args.kw_defaults, strict=True),
+                ]
+                for param, value in defaults:
+                    if param.arg == component and isinstance(value, ast.Name):
+                        if any(
+                            "__defaults__" in u.body or "__kwdefaults__" in u.body for u in rows
+                        ):
+                            return ""
+                        component = value.id
+                        break
             if not bound[component] and not bound[call.func.id]:
                 return component
     return ""
@@ -265,9 +314,7 @@ def _checks_topic(fn: ast.FunctionDef, topic: str) -> bool:
     return False
 
 
-def _owner_available(
-    rows: list[CodeUnit], test: CodeUnit, outline: CodeUnit, name: str, component: str
-) -> bool:
+def _owner_available(rows: list[CodeUnit], outline: CodeUnit, name: str, component: str) -> bool:
     """A short component name can refer to a different class in the same package."""
     root = rows[0]
     cls = bare_name(outline.symbol)
@@ -296,9 +343,6 @@ def _owner_available(
     for u in rows:
         if u.path == outline.path:
             if _replaced(u, owner, targets):
-                return False
-        elif u.path == test.path:
-            if _replaced(u, declarations, targets) or _named_test_change(u, targets):
                 return False
         elif u.path == root.path:
             if unnumbered(u.symbol).partition("::")[2] in {cls, component}:
@@ -341,13 +385,14 @@ def _companion(
     package: str,
     public: ast.FunctionDef,
     parts: list[CodeUnit],
+    scope: _TestScope,
 ) -> tuple[int, ...]:
     """An example illustrates one outcome. Look for a branch on the same topic."""
     stem = test.path.rpartition("/")[2].removesuffix(".py")
     topic = stem.removeprefix("test_")
     if topic == stem or not topic or not bare_name(test.symbol).startswith(stem + "_"):
         return ()
-    if not (component := _forwarded_component(public)):
+    if not (component := _forwarded_component(public, rows)):
         return ()
     methods = _tested_methods(parts, package, component)
     outlines = {u.symbol: u for u in ranked[:_FIRST_PAGE] if u.kind == "class_skeleton"}
@@ -366,7 +411,9 @@ def _companion(
             or not _checks_topic(fn, topic)
         ):
             continue
-        if not _owner_available(rows, test, outline, name, component):
+        if scope.changes({cls, name, component}) or not _owner_available(
+            rows, outline, name, component
+        ):
             return ()
         if _conflicting_outline(outline, [unit], set()) or any(
             (u is not unit and unnumbered(u.symbol).endswith("::" + name))
@@ -401,7 +448,7 @@ def _available(rows: list[CodeUnit], package: str, name: str) -> bool:
 
 def select_input_example(
     ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]
-) -> tuple[int, ...]:
+) -> tuple[str, tuple[int, ...]] | None:
     from server.code.app.answer_excerpts import called_names
     from server.code.app.search.function_question import (
         _BLOCK_INPUT,
@@ -416,7 +463,7 @@ def select_input_example(
         or any(u.namespace for u in hidden)
         or not production_source(root)
     ):
-        return ()
+        return None
     # Memo and cursor keys collapse whitespace. Restore only the fence
     # boundaries for the line-based parser so a retry keeps the same order.
     query = re.sub(r" ((?:```|~~~)\S*) ", r"\n\1\n", query)
@@ -426,24 +473,25 @@ def select_input_example(
         or len(operators := _OPERATOR.findall(block["code"])) != 1
         or not (public := _function(root))
     ):
-        return ()
+        return None
     setup, request = query[: block.start()], query[block.end() :]
     # Match the whole reference first. Otherwise an extra qualifier can
     # hide a second target or leave a two-part suffix looking like the call.
+    subject = " ".join((setup + " " + request).split())
     names = list(_QUALIFIED.finditer(setup))
     if (
         len(names) != 1
         or setup[: names[0].start()].rstrip().endswith(".")
         or not (target := re.fullmatch(r"(\w+)\s*\.\s*(\w+)", names[0][0]))
         or _QUALIFIED.search(request)
-        or called_names(setup + request)
+        or called_names(subject)
         or "=" in setup
     ):
-        return ()
+        return None
     package, name = target.groups()
     rows = [*ranked, *hidden]
     if public.name != name or not _available(rows, package, name):
-        return ()
+        return None
     syntax = operators[0]
     candidates = [
         i
@@ -454,21 +502,23 @@ def select_input_example(
         and syntax in _OPERATOR.findall(u.body)
     ]
     if len(candidates) > _FIRST_PAGE:
-        return ()
+        return None
     matches = [i for i in candidates if _asserts(rows[i], package, public, syntax)]
     if len(matches) != 1 or not _FIRST_PAGE <= matches[0] < len(ranked):
-        return ()
+        return None
     test = ranked[matches[0]]
     local = module_files(test.path.rpartition("/")[0] + "/" + package)
     if any(
         u.path in local or (u is not test and unnumbered(u.symbol) == test.symbol) for u in rows
     ):
-        return ()
+        return None
     parts = [u for u in rows if u.path == test.path]
-    if sum(len(u.body) for u in parts) > _FIRST_PAGE * MAX_BODY_CHARS or not _test_scope(
-        parts, package, name
+    if (
+        sum(len(u.body) for u in parts) > _FIRST_PAGE * MAX_BODY_CHARS
+        or not (scope := _test_scope(parts, package))
+        or scope.changes({package, name, "dict"})
     ):
-        return ()
-    selected = (0, matches[0], *_companion(ranked, rows, test, package, public, parts))
+        return None
+    selected = (0, matches[0], *_companion(ranked, rows, test, package, public, parts, scope))
     ids = tuple(ranked[i].unit_id for i in selected)
-    return selected if group_subject(query, ranked[:_FIRST_PAGE], ids) else ()
+    return (subject, selected) if group_subject(subject, ranked[:_FIRST_PAGE], ids) else None

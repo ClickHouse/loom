@@ -143,6 +143,8 @@ async def test_only_a_direct_assertion_of_the_same_qualified_call_counts(example
         _QUERY.replace("tools.", "top.tools."),
         _QUERY.replace("tools.", ""),
         _QUERY.replace("this input", "the output from other.read"),
+        _QUERY.replace("this input", "the input from src/example.py"),
+        _QUERY.replace("What value do I get for item?", "What value do I get for other0?"),
         _QUERY.replace("this input", "the output from convert()"),
         _QUERY.replace("tools.decode", "tools.decode(other)"),
         _QUERY.replace("tools.decode", "tools.decode = local"),
@@ -676,4 +678,125 @@ async def test_a_setup_change_to_the_reader_only_drops_the_supporting_method(wri
     _extracted_module(rows, rows[-1], source)
     result = await _two_results(rows, st)
     assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+    assert not st.supporting_ids
+
+
+@pytest.mark.parametrize("alias", ["patch", "mock_patch"])
+@pytest.mark.parametrize("target", ["decode", "Reader", "Unrelated"])
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "{call}.start()",
+        "def setup_module():\n    {call}.start()",
+        "@pytest.fixture(autouse=True)\ndef substitute():\n    {call}.start()",
+        "@{call}\ndef setup_module():\n    pass",
+    ],
+)
+async def test_patches_in_any_test_chunk_only_disqualify_their_target(
+    alias: str, target: str, setup: str
+) -> None:
+    rows, st = _rows()
+    imported = "patch" if alias == "patch" else f"patch as {alias}"
+    imports = (
+        f"import tools\nimport alternative\nimport pytest\nfrom unittest.mock import {imported}"
+    )
+    call = f"{alias}('tools.{target}', alternative.{target})"
+    _extracted_module(rows, rows[-1], f"{imports}\n\n{setup.format(call=call)}\n\n{_EXAMPLE}")
+    assert any(call in u.body for u in rows)
+    result = await _two_results(rows, st)
+    if target == "decode":
+        assert "test_choice_order" not in [u.unit_id for u in result[:2]]
+        assert not st.body_group
+    else:
+        assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+    assert st.supporting_ids == (("Reader::expand",) if target == "Unrelated" else ())
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["path", "other0 other1 other2", "assertion", "file", "which functions use", "src/example.py"],
+)
+async def test_input_text_cannot_name_another_result_or_ask_for_a_lookup(label: str) -> None:
+    rows, st = _rows()
+    query = _QUERY.replace("item: option", f"item: {label} option")
+    result = await place_related(st, rows, query, [])
+    assert [u.unit_id for u in result[:3]] == ["decode", "test_choice_order", "Reader::expand"]
+    assert (
+        st.group_question == "I use tools.decode to read this input. What value do I get for item?"
+    )
+
+
+@pytest.mark.parametrize("expectation", ["-5", "dict(a=-0.25)", "[-1, {'b': -2}]"])
+async def test_negative_numeric_literals_can_describe_the_expected_output(expectation: str) -> None:
+    rows, st = _rows(_EXAMPLE.replace("dict(a='red')", expectation))
+    result = await _two_results(rows, st)
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+
+
+@pytest.mark.parametrize("expectation", ["-value", "-True", "-(1 + 2)", "--2"])
+async def test_negation_does_not_make_a_computed_expectation_literal(expectation: str) -> None:
+    rows, st = _rows(_EXAMPLE.replace("dict(a='red')", expectation))
+    assert await place_related(st, rows, _QUERY, []) is rows
+
+
+@pytest.mark.parametrize(
+    ("params", "args", "uses_reader"),
+    [
+        ("data, cls=Reader", "data, cls", True),
+        ("data, /, *, cls=Reader", "data, reader=cls", True),
+        ("data, cls=Reader", "data, Writer", False),
+        ("data, cls=Reader()", "data, cls", False),
+        ("data=Reader", "data, data", False),
+        ("data, cls=Reader, other=Writer", "data, other", False),
+    ],
+)
+async def test_only_a_forwarded_omitted_default_can_supply_the_component(
+    params: str, args: str, uses_reader: bool
+) -> None:
+    rows, st = _rows()
+    _extracted_module(rows, rows[0], f"def decode({params}):\n    return read({args})\n")
+    result = await _two_results(rows, st)
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+    assert st.supporting_ids == (("Reader::expand",) if uses_reader else ())
+
+
+@pytest.mark.parametrize("attribute", ["__defaults__", "__kwdefaults__"])
+async def test_changed_defaults_cannot_supply_a_method(attribute: str) -> None:
+    rows, st = _rows()
+    _extracted_module(rows, rows[0], "def decode(data, cls=Reader):\n    return read(data, cls)\n")
+    rows.append(_module(rows[-1], f"tools.decode.{attribute} = replacement"))
+    result = await _two_results(rows, st)
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+    assert not st.supporting_ids
+
+
+@pytest.mark.parametrize(
+    ("call", "reader_only"),
+    [
+        ("replace('tools.decode', alternative.decode)", False),
+        ("replace(target, alternative.decode)", False),
+        ("patch(target, alternative.decode)", False),
+        ("replace('tools.Reader', alternative.Reader)", True),
+        ("patch('tools.Reader', 'decode')", True),
+        ("patch(target='tools.Reader', new='decode')", True),
+        ("patch.object(tools, 'Reader', 'decode')", True),
+    ],
+)
+async def test_only_the_patch_target_identifies_the_replaced_name(
+    call: str, reader_only: bool
+) -> None:
+    rows, st = _rows()
+    source = f"""import tools
+import alternative
+from unittest.mock import patch
+
+def setup_module():
+    replace = patch
+    target = 'tools.decode'
+    {call}.start()
+
+{_EXAMPLE}"""
+    _extracted_module(rows, rows[-1], source)
+    result = await _two_results(rows, st)
+    assert (result[1].unit_id == "test_choice_order") == reader_only
     assert not st.supporting_ids
