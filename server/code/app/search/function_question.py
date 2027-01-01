@@ -279,7 +279,8 @@ _SOURCE_SUBJECT = (
     r"\s+(?:(?:other|class|public|private|the)\s+){0,2}"
 )
 _RUNTIME_CONDITION = re.compile(
-    r"^(?:(?:if|when|once|after|before)\s|with\s+(?:[\w-]+\s+){1,4}(?:enabled|disabled|on|off)\b)",
+    r"^(?:(?:if|when|once|after|before)\s+(?:(?:I|we)\b|\w+\s*\()|"
+    r"with\s+(?:[\w-]+\s+){1,4}(?:enabled|disabled|on|off)\b)",
     re.I,
 )
 
@@ -339,7 +340,7 @@ def _runtime_request(prefix: str, text: str) -> str:
     # An introductory phrase can request references. Expand the caller
     # and handler cases only for a direct question or a runtime condition.
     condition = _RUNTIME_CONDITION.match(prefix)
-    if prefix and not condition:
+    if prefix and (not condition or _source_lookup(prefix)):
         return text
     if condition:
         text = re.sub(
@@ -375,8 +376,9 @@ def asks_for_behavior_source(query: str) -> bool:
             _runtime_request(part[: ask.start()], part[ask.start() :].lstrip(", ")) if ask else part
         )
         if _source_lookup(text) or re.search(
-            r"(?:^|,\s*|\b(?:and|also|please|then)\s+)"
-            r"(?:include|including|provide|show|give|list|cite)\s+(?:[\w-]+\s+){0,3}"
+            r"(?:^including|(?:^|,\s*|\b(?:and|also|please|then)\s+)"
+            r"(?:include|provide|show|give|list|cite))\s+"
+            r"(?:(?:the|its|their|source|code|exact|relevant|supporting)\s+){0,3}"
             r"(?:links?|citations?|call sites?)\b",
             part,
             re.I,
