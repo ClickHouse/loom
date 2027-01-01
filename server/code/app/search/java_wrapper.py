@@ -126,7 +126,12 @@ def _returned(unit: CodeUnit, owner: str, factory: str) -> str:
 
 
 def _override(
-    unit: CodeUnit, method: str, argument: bool, outer: CodeUnit, declarations: list[CodeUnit]
+    unit: CodeUnit,
+    method: str,
+    argument: bool,
+    outer: CodeUnit,
+    inner: CodeUnit,
+    declarations: list[CodeUnit],
 ) -> bool:
     declaration = _source(unit, method).partition("{")[0].strip()
     param = r"(?:final )?([\w.<>[\]]+) \w+" if argument else ""
@@ -137,8 +142,17 @@ def _override(
     )
     if not match or len(declarations) > 1:
         return False
+    # An overload can survive in an outline even if its own body missed
+    # the pool. Remove only the declarations verified against source.
+    signature = re.compile(rf"\b{re.escape(method)} *\(")
+    outlines = [
+        " ".join(_INERT.sub(" ", u.body).split()).replace(declaration, "", 1)
+        for u in (outer, inner)
+    ]
+    if signature.search(outlines[1]):
+        return False
     if not declarations:
-        return True
+        return not signature.search(outlines[0])
     # A subclass can inherit another overload. Keep the original order
     # unless the base declares just the abstract method being overridden.
     base = declarations[0]
@@ -156,11 +170,13 @@ def _override(
         dict(content=base.body, start_line=base.start_line, end_line=base.end_line)
     )
     param = rf"(?:final )?{re.escape(match[1])} \w+" if argument else ""
+    declared = " ".join("".join(lines or ()).split())
     return bool(
         re.fullmatch(
             rf"public abstract [\w.<>[\]]+ {re.escape(method)} *\( *{param} *\){throws} *;",
-            " ".join("".join(lines or ()).split()),
+            declared,
         )
+        and not signature.search(outlines[0].replace(declared, "", 1))
     )
 
 
@@ -168,7 +184,11 @@ def _inside(
     outer: CodeUnit, inner: CodeUnit, factory: CodeUnit, method: CodeUnit, owner: str, nested: str
 ) -> bool:
     if any(
-        u.kind != "class_skeleton" or u.elided or u.granularity != "unit" for u in (outer, inner)
+        u.kind != "class_skeleton"
+        or u.elided
+        or u.granularity != "unit"
+        or len(u.body) > MAX_BODY_CHARS
+        for u in (outer, inner)
     ):
         return False
     return (
@@ -271,7 +291,7 @@ def select_java_wrapper(
             or (override.via == "vector" and 0 < override.vector_rank <= _FIRST_PAGE)
         )
         or not _inside(outer, inner, found, override, owner, nested)
-        or not _override(override, method, argument, outer, declarations)
+        or not _override(override, method, argument, outer, inner, declarations)
     ):
         return ()
     return index, target

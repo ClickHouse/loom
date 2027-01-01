@@ -153,6 +153,27 @@ async def test_superclass_or_interface_can_supply_another_overload(
     assert not state.body_group
 
 
+@pytest.mark.parametrize("declared", [False, True])
+@pytest.mark.parametrize("index", [6, 8])
+async def test_an_outline_can_be_the_only_hit_for_a_competing_overload(
+    index: int, declared: bool
+) -> None:
+    rows = _rows()
+    base = "public abstract T load(InputKey item);"
+    if declared:
+        rows.append(_base_load(rows, base))
+        rows[-1].unit_id = "9"
+    rows[6].body = rows[6].body.replace("{", "{\n    " + base)
+    rows[index].body = rows[index].body.replace(
+        "{", "{\n    public T load(int code) {\n    # body elided"
+    )
+    rows[4], rows[index] = rows[index], rows[4]
+    query = _QUERY.replace("ready.load(item)", "ready.load(1)")
+    state = _state(1, 2)
+    assert (await _order(state, rows, query))[:5] == rows[:5]
+    assert not state.body_group
+
+
 @pytest.mark.parametrize("query", [_QUERY, _QUERY.replace("I set", "I   set")])
 async def test_the_returned_type_identifies_the_right_namesake_on_every_page(query: str) -> None:
     rows = _rows()
