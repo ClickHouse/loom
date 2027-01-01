@@ -1844,6 +1844,8 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
         await change_requests.open_page(ORG, NS, after=first, ch=ch)
     await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
+    # the labelled asks a decision move records the labels of
+    await change_requests.labelled_asks(ORG, NS, [_REF_MID], ch=ch)
     await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)
 
 
@@ -1868,6 +1870,7 @@ _CHANGE_ROWS = rows_by_substring(
                 "asked": 1,
                 "agents": 1,
                 "last_asked": datetime(2026, 1, 1),
+                "labels": [],
             }
         ],
     }

@@ -491,11 +491,16 @@ async def test_an_org_plan_erases_every_reached_row_with_its_documents(
     erased: dict[str, Any],
 ) -> None:
     n, detail = await _step("org")
-    per_ns = {p["ns"] for _t, _w, p in erased["deletes"]}
+    rows = [(t, w, p) for t, w, p in erased["deletes"] if t != steps_labels.CHANGE_REQUESTS]
+    per_ns = {p["ns"] for _t, _w, p in rows}
     assert per_ns == {"c~derived", "d"}
-    assert len(erased["deletes"]) == 2 * len(steps_labels.REACH_TABLES)
-    assert {t for t, _w, _p in erased["deletes"]} == set(steps_labels.REACH_TABLES)
+    assert len(rows) == 2 * len(steps_labels.REACH_TABLES)
+    assert {t for t, _w, _p in rows} == set(steps_labels.REACH_TABLES)
     assert not any("admitted" in w for _t, w, _p in erased["deletes"])
+    # The asks of the shadow's target that carry a set, and the target's that carry none.
+    asks = [(w, p["ns"]) for t, w, p in erased["deletes"] if t == steps_labels.CHANGE_REQUESTS]
+    assert [(("label_set_id != 0" in w), ns) for w, ns in asks] == [(True, "c"), (False, "d")]
+    assert "label_set_id = 0" in asks[1][0]
     assert erased["docs"] == [("c~derived", ["doc-1", "doc-held"])]
     # A document whose latest version stays loses its reached version alone.
     assert erased["versions"] == [("c~derived", {"doc-old": (1,)})]
@@ -513,7 +518,7 @@ async def test_an_org_plan_erases_every_reached_row_with_its_documents(
     assert sorted(erased["purged"]) == sorted(erased["chunks_purged"]) == ["c~derived", "d"]
     assert erased["outside"] == [("c~derived", None, {"doc-held": (4,)}), ("d", None, {})]
     # doc-1 and doc-old's version; a held document stays, so it is not counted erased.
-    assert n == 2 * len(steps_labels.REACH_TABLES) + 2
+    assert n == 2 * (len(steps_labels.REACH_TABLES) + 1) + 2
     assert detail == {"label_reach": "org", "label_outside": 0}
     # The incarnation `namespace_incarnations.bump` wrote: no entry at or above it.
     assert erased["before"] == label_reach.incarnation_at(1767225600)
@@ -524,7 +529,10 @@ async def test_a_scoped_plan_erases_only_what_it_admits_and_counts_the_rest(
     erased: dict[str, Any], plan: dict[str, list[int]]
 ) -> None:
     _n, detail = await _step(plan)
-    assert {p["ns"] for _t, _w, p in erased["deletes"]} == {"c~derived"}
+    assert {(t == steps_labels.CHANGE_REQUESTS, p["ns"]) for t, _w, p in erased["deletes"]} == {
+        (False, "c~derived"),
+        (True, "c"),
+    }
     assert all(p["admitted"] == [7] for _t, _w, p in erased["deletes"])
     # `d` is outside the plan, or in it with no set the requester reads: nothing of it is
     # read or erased, and all of it is counted.
@@ -838,6 +846,7 @@ async def test_on_the_real_tables_a_document_goes_whole_or_by_its_taken_versions
     ch = clickhouse_local.KeptCH(
         tmp_path,
         clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("memory_change_requests"),
         # Less its vector codec, which refuses the empty vector: the view reads the width.
         re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", clickhouse_local.ddl("chunks")),
         clickhouse_local.ddl("chunk_terms"),
@@ -938,6 +947,7 @@ async def test_on_the_real_tables_a_reached_episode_goes_whole_once_no_version_c
         clickhouse_local.ddl("documents"),
         clickhouse_local.ddl("document_marks"),
         clickhouse_local.ddl("document_open_marks"),
+        clickhouse_local.ddl("memory_change_requests"),
         "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at, "
         f"label_set_id) VALUES {rows}",
         # Each version stored: an insert's block would otherwise keep a key's newest alone.
@@ -1548,7 +1558,9 @@ async def test_the_postgres_heads_go_before_the_clickhouse_rows_and_the_document
     assert order[:4] == ["pg:c~derived", "pg:d", "held:c~derived", "turns:c~derived"]
     # Every namespace's rows, then the documents.
     assert order[-2:] == ["documents", "episodes:c~derived"]
-    assert sorted(order[4:-2]) == sorted([*steps_labels.REACH_TABLES] * 2)
+    # Each namespace's change request asks go with its rows.
+    rows = [*steps_labels.REACH_TABLES, steps_labels.CHANGE_REQUESTS]
+    assert sorted(order[4:-2]) == sorted(rows * 2)
 
 
 async def test_a_shadows_turns_are_taken_and_counted_with_its_rows(
@@ -1578,7 +1590,8 @@ async def test_a_shadows_turns_are_taken_and_counted_with_its_rows(
     assert "turns:d" not in erased["order"] and "held:d" not in erased["order"]
     # The plan does not reach the shadow's target.
     assert erased["targets"] == [("c~derived", None)]
-    assert n == 2 * len(steps_labels.REACH_TABLES) + 2 + 2
+    # Each namespace's rows and its asks, the two documents, and the turns' two rows.
+    assert n == 2 * (len(steps_labels.REACH_TABLES) + 1) + 2 + 2
 
 
 async def test_a_shadows_turns_are_read_before_any_row_goes_with_its_targets_reach(
@@ -1599,7 +1612,8 @@ async def test_a_shadows_turns_are_read_before_any_row_goes_with_its_targets_rea
     assert order.index("turns:c~derived") < rows[0] and rows[-1] < order.index("documents")
     assert erased["targets"] == [("c~derived", ((), ("r#5:everyone",), [0]))]
     tables = len(steps_labels.REACH_TABLES)
-    namespaces = [d[2]["ns"] for d in erased["deletes"]]
+    # An ask is bound to its target's name, whichever namespace's reach takes it.
+    namespaces = [p["ns"] for t, _w, p in erased["deletes"] if t != steps_labels.CHANGE_REQUESTS]
     assert namespaces == ["c~derived"] * tables + ["c"] * tables
 
 
@@ -1621,7 +1635,7 @@ async def test_each_shadows_rows_go_right_after_its_turns_in_a_plan_of_two_shado
 
     monkeypatch.setattr(labels, "label_reached_rows", label_reached_rows)
     await _step("org")
-    deletes = iter(d[2]["ns"] for d in erased["deletes"])
+    deletes = iter(p["ns"] for t, _w, p in erased["deletes"] if t != steps_labels.CHANGE_REQUESTS)
     seen = [
         step if step.startswith("turns:") else f"rows:{next(deletes)}"
         for step in erased["order"]
@@ -2265,6 +2279,7 @@ async def test_on_the_real_tables_originals_and_the_outside_count_follow_what_is
     )
     ch = clickhouse_local.SentCH(
         clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("memory_change_requests"),
         "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
         f"ingested_at, label_set_id, blob_path, artifact_sha256) VALUES {rows}",
     )
@@ -2305,6 +2320,7 @@ async def test_on_the_real_tables_the_outside_count_reads_each_table_as_merged(
     ch = clickhouse_local.SentCH(
         clickhouse_local.ddl("documents"),
         clickhouse_local.ddl("skills"),
+        clickhouse_local.ddl("memory_change_requests"),
         # Each version its own unmerged part: sets 7 and 8 reached, 7 admitted, 9 not.
         _document_version("relabelled", 1, 1, 8),  # replaced by version 2 of its month
         _document_version("relabelled", 2, 1, 9),
@@ -2329,13 +2345,15 @@ async def test_on_the_real_tables_the_outside_count_reads_each_table_as_merged(
 async def test_on_the_real_tables_the_census_counts_the_admitted_reached_rows_left() -> None:
     """One statement over every reach table: a reached row the plan admits counts, a
     tombstone too, as the step deletes it; a reached row the plan leaves, a row of another
-    set and a row of another namespace do not."""
+    set and a row of another namespace do not. The change requests' asks, which it reads in
+    a statement of its own, hold none here."""
     cols = "org, namespace, agent, user_id, session_id, memory_id, memory_key, memory_type, value"
     ch = clickhouse_local.LocalCH(
         *(
             clickhouse_local.ddl_less_vector_codec(t.removeprefix("loom."))
             for t in steps_labels.REACH_TABLES
         ),
+        clickhouse_local.ddl("memory_change_requests"),
         f"INSERT INTO loom.memory ({cols}, version, label_set_id, reach_removed, tombstoned_at) "
         "VALUES "
         "('o', 'c~derived', 'a', '-', '-', generateUUIDv4(), 'late', 'semantic', 'v', 1, 7, [], "
