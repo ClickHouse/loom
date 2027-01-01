@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
 import pytest
 
 from server.code.app.search.receiver_methods import select_receiver
 from server.code.app.search.related_methods import place_related
 from server.code.app.search.state import CodeSearchResult, _SearchState
-from server.code.domain.units import CodeUnit
+from server.code.domain.extract.lang_python import parse_python
+from server.code.domain.extract.py_decorated_chunks import python_chunks
+from server.code.domain.units import CodeUnit, unit_from_chunk
 
 _QUESTION = (
     "With join_parts enabled on a Packet, I await packet.render_text(raw=False). "
@@ -267,6 +271,40 @@ def test_an_instance_override_in_the_constructor_can_hide_a_method() -> None:
     assert select_receiver(rows, _QUESTION) == ()
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "",
+        "from .replacement import collect",
+        "from .replacement import other as collect",
+        "def __getattribute__(self, name): return replacement",
+        "def __init__(self): self.collect = replacement",
+        "def __new__(cls):\n        obj = super().__new__(cls)\n        obj.collect = replacement\n        return obj",
+    ],
+)
+def test_an_indexed_outline_can_show_a_replacement_even_if_the_body_is_missing(extra: str) -> None:
+    source = f"""class Packet:
+    def render_text(self):
+        return self.collect()
+
+    def collect(self):
+        return 'old'
+
+    {extra}
+"""
+    parsed = parse_python("src/message.py", source.encode())
+    units = {
+        c.scope.rpartition("::")[2]: unit_from_chunk(asdict(c))
+        for c in python_chunks(parsed, max_chars=4096)
+        if c.kind in {"class_skeleton", "function"}
+    }
+    rows = [units["render_text"], units["Packet"], units["collect"]]
+    question = "What does Packet.render_text() return?"
+    assert select_receiver(rows, question) == (() if extra else (0, 2))
+    if "__new__" in units:
+        assert select_receiver([rows[0], units["__new__"], rows[2]], question) == ()
+
+
 @pytest.mark.parametrize("inherited", [False, True])
 def test_a_rebinding_in_the_declaring_class_hides_the_old_method(inherited: bool) -> None:
     rows = _signed() if inherited else _parts()
@@ -324,7 +362,7 @@ def test_a_base_constructor_can_replace_a_subclass_method(header: str) -> None:
             end_line=38,
             symbol="src.message::Packet",
             kind="class_skeleton",
-            body=f"{header}\n    def render_text(self):\n    def collect(self):",
+            body=f"{header}\n    def render_text(self):\n    def collect(self):\n    def stream(self):",
         )
     )
     if header == "class Packet(Base):":

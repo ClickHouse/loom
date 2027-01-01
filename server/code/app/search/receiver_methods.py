@@ -19,7 +19,8 @@ from server.code.domain.units import CodeUnit, _python_class_without_doc_prefix
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _BODY_CHARS = 4096
 _HELPERS = 3
-_HOOKS = {"__init__", "__getattribute__", "__setattr__"}
+_OVERRIDES = {"__new__", "__getattribute__", "__setattr__"}
+_HOOKS = _OVERRIDES | {"__init__"}
 
 
 def _method(unit: CodeUnit) -> _Function | None:
@@ -157,31 +158,45 @@ def _base(ranked: list[CodeUnit], scope: str) -> tuple[str, CodeUnit | None] | N
     return f"{module}::{match[1]}", outline
 
 
-def _conflicting_outline(outline: CodeUnit, method: CodeUnit) -> bool:
-    # Method bodies are separate chunks. A class outline retains assignments
-    # but can have incomplete signatures, so it need not parse as Python.
-    parent, _, name = method.symbol.rpartition("::")
-    if unnumbered(outline.symbol) != parent:
-        return False
+def _conflicting_outline(outline: CodeUnit, members: list[CodeUnit]) -> bool:
+    # The index keeps class bindings but can truncate signatures. Require every
+    # mention of a target outside the class docstring to be a method header.
     if (
-        outline.symbol != parent
-        or outline.elided
+        outline.elided
         or len(outline.body) > _BODY_CHARS
-        or not 0 < outline.start_line < method.start_line <= method.end_line <= outline.end_line
+        or unnumbered(outline.symbol) != outline.symbol
+        or any(
+            not 0 < outline.start_line < u.start_line <= u.end_line <= outline.end_line
+            for u in members
+        )
     ):
         return True
-    target = rf"\b{re.escape(name)}\b"
-    if re.search(rf"{target}\s*(?:[,:=]|[-+*/%&|^@<>]+=)|\bdel\s+{target}", outline.body):
+    text = _python_class_without_doc_prefix(outline).body
+    header, _, suite = text.partition("\n")
+    owner = outline.symbol.rpartition("::")[2]
+    if not re.match(rf"class\s+{re.escape(owner)}\b", header):
         return True
-    # Overload signatures can precede one implementation.
-    header = re.compile(rf"\s*(?:async\s+)?def\s+{target}\s*[(\[]")
+    suite = suite.lstrip()
+    if suite.startswith(('"""', "'" * 3)):
+        _, closed, suite = suite[3:].partition(suite[:3])
+        if not closed:
+            return True
+
+    names = {u.symbol.rpartition("::")[2] for u in members}
+    found: set[str] = set()
     previous = ""
-    definitions = 0
-    for line in outline.body.splitlines():
-        if header.match(line) and previous not in {"@overload", "@typing.overload"}:
-            definitions += 1
+    for line in suite.splitlines():
+        mentions = (names | _HOOKS).intersection(re.findall(r"\w+", line))
+        if mentions:
+            match = re.match(r"\s*(?:async\s+)?def\s+(\w+)\s*[(\[]", line)
+            if not match or match[1] not in names or mentions != {match[1]}:
+                return True
+            if previous not in {"@overload", "@typing.overload"}:
+                if match[1] in found:
+                    return True
+                found.add(match[1])
         previous = line.strip()
-    return definitions > 1
+    return found != names
 
 
 def _unchanged(
@@ -192,7 +207,7 @@ def _unchanged(
     if names & _calls(chain[-1]):
         return False
     constructors = methods.get("__init__", [])
-    if len(constructors) > 1 or methods.keys() & {"__getattribute__", "__setattr__"}:
+    if len(constructors) > 1 or methods.keys() & _OVERRIDES:
         return False
     if constructors:
         constructor = _method(ranked[constructors[0]])
@@ -200,6 +215,33 @@ def _unchanged(
             return False
         chain = [constructor, *chain]
     return not any(writes_attribute(ast.walk(fn), names) for fn in chain)
+
+
+def _consistent_outlines(
+    ranked: list[CodeUnit], hidden: Sequence[CodeUnit], owners: set[str], indices: list[int]
+) -> bool:
+    root = ranked[0]
+    # A hidden constructor can replace even a method defined in the subclass.
+    for unit in hidden:
+        if unit.path != root.path:
+            continue
+        symbol = unnumbered(unit.symbol)
+        parent, _, leaf = symbol.rpartition("::")
+        if symbol in owners or (parent in owners and leaf in _HOOKS):
+            return False
+    for unit in ranked:
+        if (
+            unit.kind != "class_skeleton"
+            or unit.path != root.path
+            or unnumbered(unit.symbol) not in owners
+        ):
+            continue
+        members = [
+            ranked[i] for i in indices if ranked[i].symbol.rpartition("::")[0] == unit.symbol
+        ]
+        if _conflicting_outline(unit, members):
+            return False
+    return True
 
 
 def select_receiver(
@@ -226,15 +268,6 @@ def select_receiver(
     if key is None or (context := _base(ranked, scope)) is None:
         return ()
     base, outline = context
-    # A hidden constructor can replace even a method defined in the subclass.
-    owners = {scope, base} - {""}
-    for unit in hidden:
-        if unit.path != root.path:
-            continue
-        symbol = unnumbered(unit.symbol)
-        parent, _, leaf = symbol.rpartition("::")
-        if symbol in owners or (parent in owners and leaf in _HOOKS):
-            return ()
     methods: dict[str, list[int]] = {}
     words = set(re.findall(r"\w+", query)) - {name}
     for i, unit in enumerate(ranked[1:], 1):
@@ -293,11 +326,9 @@ def select_receiver(
         chain.append(fn)
         if key:
             break
-    if len(selected) == 1 or any(
-        _conflicting_outline(row, ranked[i])
-        for row in ranked
-        if row.kind == "class_skeleton" and row.path == root.path
-        for i in selected
-    ):
+    if len(selected) == 1 or not _unchanged(ranked, methods, chain):
         return ()
-    return tuple(selected) if _unchanged(ranked, methods, chain) else ()
+    indices = selected + methods.get("__init__", [])
+    if not _consistent_outlines(ranked, hidden, {scope, base} - {""}, indices):
+        return ()
+    return tuple(selected)
