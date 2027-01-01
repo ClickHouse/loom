@@ -610,7 +610,8 @@ class _StateApplyRepo(_ApplyRepo):
         return await self.scip_parts(*batches[0], 1)
 
     async def get_scip_batch(self, org, ns, batch_id):
-        return (await self.pending_scip_batches())[0]  # read again after the parts
+        # read again after the parts
+        return {**(await self.pending_scip_batches())[0], "status": "pending"}
 
     async def upsert_scip_batch(self, org, ns, batch_id, **kw):
         self.statuses.append(kw["status"])
