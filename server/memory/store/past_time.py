@@ -41,7 +41,7 @@ statements that test the whole condition on each row (`scope_reduction`, the his
 `heads_behind` checks, the change read's narrow pass and span end, `oldest_version`,
 `before_retained_history`) leave such a version out already, and take the term only
 inside the fence. Nor is it a head: a row key keeps one stored row, so a kept version
-stored over a readable delete under the same name and identity is that name's stored
+stored over a readable version under the same name and identity is that name's stored
 head. The heads leg and the change statement's heads take the head of a row key whose
 stored head the term leaves out from its history instead, its newest version the term
 keeps, judged under the whole condition once taken (`_heads_taken`), and read the history
@@ -436,7 +436,7 @@ def _heads_taken(keyed: str, history_keys: str, unkept: str) -> str:
     row key alike, and `history_keys` names at least the row keys `keyed` does.
 
     A row key keeps one stored row, so a person's kept version stored over a readable
-    delete under the same name and identity is the row key's stored head. A row key's head
+    version under the same name and identity is the row key's stored head. A row key's head
     is its stored row, unless the request leaves that row out as another person's kept
     version (`unkept`, the request's `label_scope.unkept_and`). Such a row key's head is its
     newest version in the history the request does not leave out: the head it would hold
@@ -647,8 +647,7 @@ async def scope_filled(
     label: LabelScope | None = None,
 ) -> str:
     """`sql` with the caller's read scope at `/*scope*/` and the request's label condition
-    of `namespace` (`label`, when the caller has taken it) at its places
-    (`label_scope.fill`), for a read of the history: every
+    of `namespace` at its places (`label_scope.fill`), for a read of the history: every
     version names its writer, so the reader's own rows of a set read on those rows alone
     are read. A statement that reads the heads beside the history renders them alike. The
     kept sets the request does not read are left out at `/*unkept*/`, or as a `WHERE` at
@@ -656,7 +655,8 @@ async def scope_filled(
     the first places read from them at `/*next_found*/` and `/*next_served*/`, for a
     request that reads a shadow of the namespace, else none (`_BOUNDS_SQL`). Its statements
     read a key's versions by the names alone and judge them after, so the read holds the
-    request's store figures back by its scope (`request_work.withhold_store_parts_under`)."""
+    request's store figures back by its scope (`request_work.withhold_store_parts_under`).
+    `label` is the request's label scope of `namespace`, where the caller has taken it."""
     if label is None:
         label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
@@ -2444,9 +2444,10 @@ def _changes(
     version in the window count only where the request may read them. Another person's
     kept version is not read at all (`label_scope.unkept_and`, added after
     `_change_range`'s predicates, and `_EACH` for the narrow pass): it is no bound's
-    version, and no newest, delete, `high` version or head of the head check below. The
-    content hash and the writer the after version stores are read apart, for the keys of
-    one page alone (`_change_details`). The aggregate's time is that of the keys in its range, so a
+    version, and no newest, delete, `high` version or head of the head check
+    below. The content hash
+    and the writer the after version stores are read apart, for the keys of one page alone
+    (`_change_details`). The aggregate's time is that of the keys in its range, so a
     page bounds the range (`changed_keys`) and only the counts read the whole window.
 
     A key is returned only when its heads pass the head check a read by key applies
