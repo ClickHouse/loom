@@ -11,7 +11,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { useStore, useIdentity } from "../../lib/state";
 import { Credentials } from "./Credentials";
 import { ListPager, usePageSize } from "../../components/ui/ListPager";
-import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
+import { administersOrg, administersOrgOf, hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import { holdsOrgAdmin } from "../../lib/namespaceUpdate";
 import { adminListUsers, changeOrgAdmin, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
 import { addAlias, removeAlias, type PersonAlias } from "../../api/aliases";
@@ -61,8 +61,9 @@ const USERS_TABS = {
 } as const;
 type UsersTab = keyof typeof USERS_TABS;
 const USERS_TAB_IDS = Object.keys(USERS_TABS) as UsersTab[];
-// A platform admin who administers no org keeps the deployment's tabs alone: the registered
-// bots and the deployment's credentials (`/v1/admin/bots.list`, `/v1/admin/credentials.list`).
+// A platform admin who administers no org, or who opened another org, keeps the
+// deployment's tabs alone: the registered bots and the deployment's credentials
+// (`/v1/admin/bots.list`, `/v1/admin/credentials.list`).
 const PLATFORM_TAB_IDS: UsersTab[] = ["credentials", "bots"];
 const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
   people:
@@ -75,13 +76,13 @@ const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
 };
 
 /**
- * Users — org-admin view; a platform admin who administers no org sees its Credentials and
- * Bots tabs alone. People aggregates every subject with a grant or an owned
- * namespace outside the restricted namespaces the caller cannot read, with those
- * namespaces, the role on each and the last activity. Service accounts hidden by
- * default; toggle to surface. Credentials lists the stored credentials (`Credentials`)
- * and Bots the registered bots (`Bots`), each mounted only while its tab is open, so
- * People makes the calls it makes alone.
+ * Users — org-admin view; a platform admin who administers no org, or who opened another
+ * org from Admin → Orgs, sees its Credentials and Bots tabs alone. People aggregates every
+ * subject with a grant or an owned namespace outside the restricted namespaces the caller
+ * cannot read, with those namespaces, the role on each and the last activity. Service
+ * accounts hidden by default; toggle to surface. Credentials lists the stored credentials
+ * (`Credentials`) and Bots the registered bots (`Bots`), each mounted only while its tab is
+ * open, so People makes the calls it makes alone.
  *
  * Gated server-side via Role.ORG_ADMIN on the admin.users op. The
  * Sidebar gates the visibility client-side as a UX hint, but the
@@ -91,8 +92,9 @@ export function Users() {
   const identity = useStore((s) => s.identity);
   const whoami = useStore((s) => s.whoami);
   const phone = useMedia(PHONE_QUERY);
-  // admin.users requires ORG_ADMIN of the org: without it the page says so and reads nothing.
-  const operator = administersOrg(whoami);
+  // admin.users takes ORG_ADMIN on a token of this org (`authz.org_admin_of`); without it
+  // the page says so and reads nothing.
+  const operator = administersOrgOf(whoami, identity?.org ?? "");
   const platformOnly = !operator && hasPlatformAdminClaim(whoami);
   const signInOff = whoami?.authenticated === false;
   const [tab, pickTab] = usePageTab(operator ? USERS_TAB_IDS : PLATFORM_TAB_IDS, operator ? "people" : "credentials");
@@ -186,9 +188,11 @@ export function Users() {
           icon="secure"
           title="Org admins only"
           description={
-            hasOrgAdminClaim(whoami)
-              ? "A token of org * administers no org: sign in, or use a token, of the org you administer."
-              : "The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to the org's admins, and your token doesn't carry that role."
+            !hasOrgAdminClaim(whoami)
+              ? "The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to the org's admins, and your token doesn't carry that role."
+              : administersOrg(whoami)
+                ? `A token of org ${whoami?.org} administers that org alone: sign in, or use a token, of ${identity.org}.`
+                : "A token of org * administers no org: sign in, or use a token, of the org you administer."
           }
         />
       </PageContainer>

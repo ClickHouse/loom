@@ -12,8 +12,10 @@ from server.code.app import fan_in as code_fan_in
 from server.code.app import history as code_history
 from server.code.app.search import constructors, delivery
 from server.code.app.search.called_helpers import place_called
+from server.code.app.search.command_reference import place_command_reference
 from server.code.app.search.factory_export import binds_factory
 from server.code.app.search.go_delegation import place_forwarded
+from server.code.app.search.go_effect import place_go_effect
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
@@ -319,7 +321,10 @@ async def _focus_window(
             ),
         )
         if related is ranked:
-            return await place_ranked_calls(repo, org, ns, st, ranked, query, duplicates)
+            calls = await place_ranked_calls(repo, org, ns, st, ranked, query, duplicates)
+            return place_command_reference(st, calls, query) if calls is original else calls
+        if related[0].path.endswith(".go"):
+            return await place_go_effect(repo, org, ns, st, related, query, duplicates)
         return await place_registration(repo, org, ns, st, related, query)
     result, work = st.result, st.work
     # Explicit session context only breaks ties in a plain relevance ranking.
