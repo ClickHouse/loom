@@ -167,7 +167,10 @@ as it is, and the lineage worker writes no edge for it that pass. An earlier edg
 freezes a row: a person restored that incarnation, not this one. A restore freezes the
 row only while one of its own documents is gone: once every one is live again the row
 answers to them, so the cascade releases its edges, or purges it when the privacy mark
-reaches it (R9).
+reaches it (R9). While one is gone, a reason the row takes after the restore (a pin, an
+attestation, an edit, an outcome) leaves the restore on its edges: R8 keeps them
+`kept_by = restored`, and the frozen rule reads the later reason from the row on every
+pass, so an unpin leaves the row kept by the restore.
 
 The extractor reports a frozen row the document contradicts: it tags it
 `source-changed`, counts it `flagged_pinned` and prints the body a maintainer may record,
@@ -572,7 +575,7 @@ and the cause of a gone one, and answers one verdict: `retire`, `delete`, `keep`
 | R5       | The cascade's tombstone is in, every own document is gone and an own edge is still `live`.                                    | `retire` with no memory write                                               |
 | R6p, R6  | A standing row that is not served (superseded, duplicate).                                                                    | `delete` under privacy; `release` once its documents are back; else `judge` |
 | R7       | Served, every own document gone, an own edge `retired`: a person restored the row. Not under a provider's terms.              | `keep` (`restored`)                                                         |
-| R8       | Served and frozen, every own document gone or the mark reaches it. Not under a provider's terms.                              | `keep` with the frozen reason                                               |
+| R8       | Served and frozen, every own document gone or the mark reaches it. Not under a provider's terms.                              | `keep` with the frozen reason, a restore an own edge records first          |
 | R9       | Served, not frozen or under a provider's terms, every own document gone with one removed for privacy, or the mark reaches it. | `delete`                                                                    |
 | R10      | Served, every own document gone.                                                                                              | `retire`                                                                    |
 | R11      | Served, every own document live, an own edge `kept` or `retired`.                                                             | `release`                                                                   |

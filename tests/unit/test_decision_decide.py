@@ -221,6 +221,14 @@ def test_the_window_cause_is_a_providers_terms() -> None:
             Verdict("keep", "deleted", "restored"),
         ),
         ("R8", head(), [edge(**GONE)], "pinned", Verdict("keep", "deleted", "pinned")),
+        # A pin after a person's restore keeps the restore the edge records.
+        (
+            "R8 keeps a restore under a later pin",
+            head(),
+            [edge(state="kept", cause="deleted", kept_by="restored", **GONE)],
+            "pinned",
+            Verdict("keep", "deleted", "restored"),
+        ),
         (
             "R8 keep wins over privacy",
             head(),

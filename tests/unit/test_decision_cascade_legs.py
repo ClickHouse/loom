@@ -3,15 +3,16 @@
 write and the purge: a retire tombstones exactly with no content refusal and writes own
 edges only; a contended edge write leaves the key, and a retire or drop that an erasure
 scrub overtook leaves the stamp for the purge; a keep under a privacy cause empties the
-quotes and marks the earlier edges; a judge records the version judged; a drop names own
-edges only and leaves a PR's edge after another hand's delete; a PR's address reads live;
-a privacy delete's first phase stamps and tombstones with no audit row, its second purges
-by the record's deadline and leaves an unconfirmed key; a tombstoned head that holds a
-procedure loses its run ledger inside the cascade's journal path; a pass over a mirror
-purges a pinned decision the rolling leg stamped and hands none on; a decision a labelled
-write stored in the derived shadow is judged by its row there, whole, and a row there
-beside the namespace's is judged apart from it; the public counts (the kill switch:
-tests/unit/test_decision_cascade_backfill.py)."""
+quotes and marks the earlier edges; a keep under a pin after a person's restore leaves the
+restore on the edges, so the row stays once unpinned; a judge records the version judged;
+a drop names own edges only and leaves a PR's edge after another hand's delete; a PR's
+address reads live; a privacy delete's first phase stamps and tombstones with no audit
+row, its second purges by the record's deadline and leaves an unconfirmed key; a
+tombstoned head that holds a procedure loses its run ledger inside the cascade's journal
+path; a pass over a mirror purges a pinned decision the rolling leg stamped and hands none
+on; a decision a labelled write stored in the derived shadow is judged by its row there,
+whole, and a row there beside the namespace's is judged apart from it; the public counts
+(the kill switch: tests/unit/test_decision_cascade_backfill.py)."""
 
 from __future__ import annotations
 
@@ -706,6 +707,65 @@ async def test_a_restored_row_whose_document_is_back_under_an_earlier_mark_is_pu
     assert keys == [(NS, EXTRACTOR_AGENT, "-", "-", KEY)] and kw["due_by"] == T0 + PURGE_DUE_BY
     assert [s["action"] for s in batch.subjects] == ["deleted"]
     assert res.left == 0
+
+
+def _as_written(edges: list[LineageEdge], writes: list[Any]) -> list[LineageEdge]:
+    """`edges` as stored after the recorded edge writes."""
+    for uris, kw in writes:
+        fields = {k: kw[k] for k in ("state", "cause", "kept_by", "judged_version") if k in kw}
+        edges = [replace(e, **fields) if e.source_uri in uris else e for e in edges]
+    return edges
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("edges", "gone", "cause"),
+    [
+        (
+            [_edge("b.md", state="kept", cause="deleted", kept_by="restored", judged_version=9)],
+            {"b.md"},
+            "deleted",
+        ),
+        (
+            [
+                _edge(
+                    "b.md", state="kept", cause="retention", kept_by="restored", judged_version=9
+                ),
+                _edge(
+                    "a.md",
+                    M1,
+                    state="kept",
+                    cause="retention",
+                    kept_by="restored",
+                    judged_version=9,
+                ),
+            ],
+            {"a.md", "b.md"},
+            "retention",
+        ),
+    ],
+    ids=["removed", "privacy"],
+)
+async def test_a_restored_row_stays_after_a_pin_and_its_unpin(
+    fake: _Store, edges: list[LineageEdge], gone: set[str], cause: str
+) -> None:
+    """A person restored the row while its document is gone (its own edge `kept`,
+    `restored`, judged at version 9), then pinned it (version 10) and unpinned it
+    (version 11). The pin keeps the restore on the edges, and the row stays after the
+    unpin. Fails when the keep under the pin rewrites the edges `kept_by = pinned`: once
+    unpinned nothing freezes the row, so R10 retires it, or, under the earlier document's
+    privacy removal, R9 purges it."""
+    causes = {uri: (cause, T0) for uri in gone}
+    pinned = _batch(_frozen_head(version=10), edges, gone=gone, causes=causes)
+    under_pin = await _keep_by_rule(pinned)
+    stored = _as_written(edges, fake.named("set_edge_state"))
+    fake.calls.clear()
+    unpinned = _batch(_frozen_head(pinned=False, version=11), stored, gone=gone, causes=causes)
+    assert (await _keep_by_rule(unpinned)).kept_by == "restored"
+    assert fake.named("tombstone") == [] and fake.named("purge_decisions") == []
+    # The pin kept the restore on the edges, and reported no new keep.
+    assert under_pin.kept_by == "restored" and pinned.subjects == []
+    assert {(e.kept_by, e.judged_version) for e in stored} == {("restored", 10)}
 
 
 @pytest.mark.asyncio
