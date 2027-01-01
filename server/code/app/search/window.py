@@ -133,8 +133,13 @@ async def _order_window(
     decay = float(settings.code_search_file_saturation)
     saturation_explain = ""
     if 0.0 < decay < 1.0:
+        # A refill can expose a later named symbol or a high-scoring repeat.
+        # Decide locality on the whole distinct prefix and keep repeats behind it.
         skip = _saturation_skip_reason(
-            route=result.route, path_prefix=path_prefix, query=query, head=ranked[:top_k]
+            route=result.route,
+            path_prefix=path_prefix,
+            query=query,
+            head=distinct if refillable else ranked[:top_k],
         )
         fixed = 1 + max((i for i, u in enumerate(ranked) if u.unit_id in st.reranked), default=-1)
         if not skip and fixed and fixed == len(ranked):
@@ -142,7 +147,9 @@ async def _order_window(
         if skip:
             saturation_explain = f"saturation=skipped({skip})"
         else:
-            ranked, moved = _saturate_files(ranked, decay, top_k, fixed)
+            ranked, moved = _saturate_files(
+                ranked, decay, top_k, fixed, distinct_count=len(distinct) if refillable else None
+            )
             work["saturation_moved"] = moved
             saturation_explain = f"saturation={decay:g}" + ("(below_reranked)" if fixed else "")
 
@@ -275,8 +282,8 @@ def _stable_prefix(
 ) -> bool:
     if constructors.named_owner(distinct, query) is not None:
         return False
-    # Decay can mix the tail back into the prefix unless the first hit
-    # already guarantees the same skip at every page size.
+    # The distinct prefix has its original scores. Only use it for grouping
+    # if the first hit guarantees that file decay was skipped.
     if 0.0 < settings.code_search_file_saturation < 1.0 and not _saturation_skip_reason(
         route=st.result.route, path_prefix="", query=query, head=distinct[:1]
     ):
@@ -306,7 +313,10 @@ def _diverse_window(
         # Only distinct hits consume positions on the page. Keep the tail
         # visible for the ambiguity checks on both the class and its method.
         complete = distinct + duplicates if duplicates else distinct
-        placed = constructors.place_constructor(st, complete, query, top_k)
+        # File decay can lift a later class into the first page. Settle its
+        # position once for the entire prefix that survives a refill.
+        depth = len(distinct) if refillable else top_k
+        placed = constructors.place_constructor(st, complete, query, depth)
         if placed is not complete:
             distinct = placed[: len(distinct)]
             ranked = distinct if len(distinct) >= top_k else placed
@@ -365,7 +375,12 @@ def _saturation_skip_reason(
 
 
 def _saturate_files(
-    ranked: list[CodeUnit], decay: float, top_k: int, fixed: int = 0
+    ranked: list[CodeUnit],
+    decay: float,
+    top_k: int,
+    fixed: int = 0,
+    *,
+    distinct_count: int | None = None,
 ) -> tuple[list[CodeUnit], int]:
     """Multiply the 2nd, 3rd... unit of each path by decay^excess and re-sort (stable,
     so equal scores keep fusion order). Multiplicative and only ever downward on a
@@ -385,7 +400,10 @@ def _saturate_files(
             out.append(u.model_copy(update={"score": round(u.score * decay**excess, 6)}))
         else:
             out.append(u)
-    out[fixed:] = sorted(out[fixed:], key=lambda u: -u.score)
+    boundary = max(fixed, distinct_count) if distinct_count is not None else len(out)
+    out[fixed:boundary] = sorted(out[fixed:boundary], key=lambda u: -u.score)
+    if boundary < len(out):
+        out[boundary:] = sorted(out[boundary:], key=lambda u: -u.score)
     before = [(u.path, u.start_line, u.unit_id) for u in ranked[:top_k]]
     after = [(u.path, u.start_line, u.unit_id) for u in out[:top_k]]
     moved = sum(1 for a, b in zip(before, after, strict=False) if a != b)

@@ -156,6 +156,60 @@ async def test_an_unrelated_duplicate_preserves_the_requested_constructor(
     assert "constructor" in why
 
 
+@pytest.mark.parametrize("first_mode", ["auto", "none"])
+@pytest.mark.parametrize("retry_mode", ["auto", "none"])
+async def test_file_decay_can_lift_a_constructor_onto_the_first_page(
+    monkeypatch: pytest.MonkeyPatch, first_mode: str, retry_mode: str
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
+    monkeypatch.setattr(settings, "code_search_kind_prior", "off")
+    monkeypatch.setattr(priors, "_SYMBOL_LIFT", 0.0)
+    outline, _, body, _ = _Channels.rows
+    earlier = [
+        chunk_row(
+            f"send{i}",
+            "src/send.py",
+            f"src.send::send{i}",
+            10 + i,
+            lex_score=100 - i,
+            distance=0.1 + i / 100,
+        )
+        for i in range(6)
+    ]
+    rows = (
+        *earlier,
+        dict(outline, lex_score=94, distance=0.16),
+        dict(body, lex_score=93, distance=0.17),
+        dict(
+            earlier[-1], chunk_id="repeat", lex_score=92, distance=0.18, start_line=80, end_line=81
+        ),
+    )
+    monkeypatch.setattr(_Channels, "rows", rows)
+
+    async def page(depth: int, offset: int, mode: str) -> CodeSearchResult:
+        return await search(
+            cast(Any, _Channels()),
+            "acme",
+            "code-channel",
+            query=_QUERY,
+            top_k=depth,
+            page_offset=offset,
+            bodies=mode,
+            embedder=Embedder(),
+            rerank_endpoint="none",
+            llm_legs="none",
+            deadline_ms=0,
+        )
+
+    first = await page(2, 0, first_mode)
+    retry = await page(len(rows), 2, retry_mode)
+    assert [u.unit_id for u in first.units] == ["send0", "body"]
+    served = [u.unit_id for u in first.units + retry.units]
+    assert served == [u.unit_id for u in retry.pool]
+    assert len(set(served)) == len(rows)
+
+
 def _state() -> _SearchState:
     return _SearchState(
         result=CodeSearchResult(),

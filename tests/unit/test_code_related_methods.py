@@ -214,6 +214,30 @@ async def test_refills_do_not_move_a_call_if_a_later_name_can_disable_decay(
         assert await _order(_state(), rows, question, k=size) == ordinary
 
 
+@pytest.mark.parametrize(
+    "query,second",
+    [
+        ("What does tree.CountAll() return?", "Plant"),
+        ("How are tree nodes counted?", "Add"),
+    ],
+)
+async def test_a_high_scoring_repeat_stays_behind_the_distinct_hits_after_file_decay(
+    monkeypatch: pytest.MonkeyPatch, query: str, second: str
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
+    rows = _rows("CountAll")
+    for i, row in enumerate(rows):
+        row.score = 1 - i / 20
+    rows[2].path = "other.go"
+    rows.insert(1, rows[0].model_copy(update={"unit_id": "repeat", "score": 0.99}))
+    retry = await _order(_state(), rows, query, k=len(rows))
+    assert retry[1].unit_id == second
+    assert retry[-1].unit_id == "repeat"
+    for depth in range(1, len(rows)):
+        first = await _order(_state(), rows, query, k=depth)
+        assert first[:depth] == retry[:depth]
+
+
 async def test_an_explicit_second_method_keeps_its_slot(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
     rows, st = _rows(), _state()
