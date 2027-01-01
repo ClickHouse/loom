@@ -223,8 +223,11 @@ def test_the_values_read_are_the_wide_ones_of_each_table() -> None:
     conn.sent.clear()
     asyncio.run(pg_spellings.wide_values(conn, "o", pg_spellings.PEOPLE, namespaces=("n",)))
     [(sql, args)] = conn.sent
-    assert args == ("o", ["n"]) and len(sql.split(" UNION ")) == len(pg_spellings.PEOPLE) == 4
-    assert sql.count("WHERE org = $1 AND namespace = ANY($2::text[]) AND octet_length") == 4
+    assert args == ("o", ["n"]) and len(sql.split(" UNION ")) == len(pg_spellings.PEOPLE) == 6
+    assert sql.count("WHERE org = $1 AND namespace = ANY($2::text[]) AND octet_length") == 6
+    # Who committed a revision, read where a delivery and a delivery marker name them.
+    for table in ("loom.memory_deliveries", "loom.memory_unconfirmed"):
+        assert f"SELECT v FROM {table}, unnest(ARRAY[actor]) AS v" in sql
 
 
 # ---- the steps that bind them -----------------------------------------------------------
@@ -268,6 +271,43 @@ def test_a_users_postgres_census_binds_the_spellings_widened_by_one_read(
     assert all(a[1:3] == (BOUND, resolver_pattern([SPELLING])) for a in principals)
     documents = [a for s, a in conn.asked if "(user_id = $2 OR (" in s]
     assert documents == [("o", "u", BOUND)] * 2  # the heads and the owed rows
+
+
+def test_a_committer_spelled_beyond_ascii_in_a_delivery_alone_is_rewritten_and_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user whose only commit in the org is a copy, a delete or a pin of another writer's
+    memory: the copy's journal row keeps that writer, and its delivery and delivery marker
+    alone name the user, as `human:JOSÉ@x.io`. Fails when the erasure widens the user's
+    spellings by the memory heads' and journal's values alone: in a database of the C
+    locale the rewrite of the deliveries' and markers' writer and its census then miss
+    the name for `josé@x.io`, and the saga completes with it stored."""
+    conn = counting(monkeypatch)
+    reads: list[str] = []
+
+    async def fetch(sql: str, *args: Any, **_: Any) -> list[dict[str, str]]:
+        if "octet_length(v) > length(v)" not in sql:
+            return []
+        reads.append(sql)
+        # The person's spelling beyond ASCII is held by a delivery's writer alone.
+        held = "SELECT v FROM loom.memory_deliveries, unnest(ARRAY[actor]) AS v" in sql
+        return [{"v": v} for v in WIDE] if held else []
+
+    async def wait_out(_leases: list[float]) -> None:
+        return None
+
+    monkeypatch.setattr(conn, "fetch", fetch)
+    monkeypatch.setattr(pg, "wait_out", wait_out)
+    asyncio.run(steps_pg.scrub_pg_principals("o", [SPELLING]))
+    asyncio.run(steps_pg.pg_residue("o", "user_id", "u", spellings=[SPELLING]))
+    assert len(reads) == 2  # the scrub's, and the census's
+    writers = [(s.split(" w WHERE ")[0], a) for s, a in conn.asked if " w WHERE w.org = $1 " in s]
+    # The rewrite of the deliveries' and the markers' writer, then the census's counts.
+    assert [a for _, a in writers] == [("o", BOUND)] * 4
+    assert [sql.split()[-1] for sql, _ in writers] == [
+        "loom.memory_deliveries",
+        "loom.memory_unconfirmed",
+    ] * 2
 
 
 def test_the_memories_naming_the_user_are_read_by_widened_spellings_and_tokens(
@@ -385,8 +425,11 @@ def test_a_reconciles_count_of_the_acts_binds_the_spellings_widened_by_their_pri
     asyncio.run(steps_pg.pg_written_after("o", "user_id", "u", after, step, spellings=[SPELLING]))
     [read] = reads
     assert all(f"->>'{c}'" in read for c in MEMORY_ACTS)
-    assert len(conn.asked) == len(steps_pg._PG_MEMORY_ROWS)
-    assert all(a[1:3] == (BOUND, resolver_pattern([SPELLING])) for _, a in conn.asked)
+    # The heads and the journal, then the deliveries and the markers by their writer.
+    acts, writers = conn.asked[:2], conn.asked[2:]
+    assert len(acts) == len(steps_pg._PG_MEMORY_ROWS)
+    assert all(a[1:3] == (BOUND, resolver_pattern([SPELLING])) for _, a in acts)
+    assert [a for _, a in writers] == [("o", BOUND, datetime(2026, 3, 1))] * 2
 
 
 def test_the_held_heads_a_delivery_owes_bind_the_spellings_widened_by_the_documents(

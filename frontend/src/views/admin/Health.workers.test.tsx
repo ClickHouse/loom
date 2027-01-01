@@ -930,10 +930,11 @@ describe("Health tabs", () => {
   // threshold report of the vector index methods. A section for the org or the platform
   // follows its endpoint's gate (workers.status: PLATFORM_ADMIN; ops.health and the
   // projection failures: ORG_ADMIN) and is hidden from a role that cannot read it.
-  const as = (roles: string[]) =>
+  // `reach`: whoami's `reads_org` and `org_reach`, which an org admin's own token answers.
+  const as = (roles: string[], reach = false) =>
     useStore.setState({
       identity: { org: "dev", namespace: "team-a", agent: "loom-ui" },
-      whoami: { authenticated: true, subject: "o@example.com", org: "dev", roles },
+      whoami: { authenticated: true, subject: "o@example.com", org: "dev", roles, reads_org: reach, org_reach: reach },
     });
   const healthy = { enabled: true, effective: true, interval_seconds: 30, last_run_at: recent, state: "healthy" };
   const paths = () => vi.mocked(fetch).mock.calls.map((c) => String(c[0]));
@@ -990,7 +991,7 @@ describe("Health tabs", () => {
   });
 
   it("?tab=sources opens Sources for an org admin, and a tab picked after it rides the address", async () => {
-    as(["ORG_ADMIN"]);
+    as(["ORG_ADMIN"], true);
     respondSources();
     window.history.replaceState(null, "", "/admin/health?tab=sources");
     render(<Health />);

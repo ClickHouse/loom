@@ -2,9 +2,10 @@
 the legal-hold unit tests.
 
 `HoldsWorld` stands in for every statement of `server.knowledge.store.legal_holds` the
-app calls, the source list, the holds lease, the namespace's directory row, the fleet
-check, the writing principal, the latest source row and the decision counts a release
-preview reads. Coverage is computed in Python from the documents' head tags, as the SQL
+app calls, the label rows of an address under a namespace or its derived shadow, the
+source list, the holds lease, the namespace's directory row, the fleet check, the
+writing principal, the latest source row and the decision counts a release preview
+reads. Coverage is computed in Python from the documents' head tags, as the SQL
 computes it from `loom.documents FINAL`, and from a repository document's address; a
 deferred record is also covered by the source it names.
 """
@@ -27,6 +28,7 @@ from server.core import label_scope, leases
 from server.knowledge.app import legal_holds
 from server.knowledge.app import sources as sources_app
 from server.knowledge.domain.legal_holds import Target, source_names_of, target_key
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import legal_holds as store
 from server.knowledge.store import sources as sources_store
 from server.memory.app import decision_lineage
@@ -292,6 +294,24 @@ class HoldsWorld:
         removed = self.docs[(ORG, ns)][uri].reach_removed
         return scope is None or label_scope.removals_admit(scope, ns, removed)
 
+    async def label_rows(
+        self, org: str, ns: str, uris: list[str], *_: Any, **__: Any
+    ) -> dict[str, dict[str, Any]]:
+        """The newest row at each of `uris` under the name `ns`, a target or its derived
+        shadow, with the label columns `documents.label_hidden` judges it by."""
+        self._check()
+        docs = self.docs.get((ORG, ns), {})
+        return {
+            u: {
+                **self._row(ns, u),
+                "version": 1,
+                "superseded_at": PLACED if docs[u].deleted else None,
+                "input_namespaces": [],
+            }
+            for u in uris
+            if u in docs
+        }
+
     async def source_tags_of(
         self, org: str, ns: str, uris: list[str], *, admits: Any = None, **_: Any
     ) -> dict[str, Any]:
@@ -339,6 +359,7 @@ class HoldsWorld:
         waiting_only: bool = False,
         gone: Sequence[str] | None = None,
         scope: Any = None,
+        deleted_heads: bool = False,
     ) -> list[dict[str, Any]]:
         row = self.head(no, ns)
         if gone is None:
@@ -445,11 +466,17 @@ class HoldsWorld:
         return next((s for s in self.sources.get((org, ns), []) if s.name == name), None)
 
     async def document_addresses_in(
-        self, org: str, ns: str, values: Sequence[str]
+        self, org: str, ns: str, values: Sequence[str], **_: Any
     ) -> dict[str, str | None]:
         """No link resolves unless `resolved` names it: a value no document holds stays
         missing, as `sources.document_addresses_in` answers for it."""
         return {v: self.resolved.get(v) for v in values}
+
+    async def judged_document_addresses(
+        self, org: str, ns: str, values: Sequence[str], **_: Any
+    ) -> tuple[dict[str, str | None], set[str]]:
+        """`document_addresses_in`, and no form a label hides."""
+        return await self.document_addresses_in(org, ns, values), set()
 
     async def removal_effects(
         self, org: str, ns: str, uris: Sequence[str]
@@ -534,8 +561,11 @@ class HoldsWorld:
                 out[(ns, uri)] = got
         return out
 
-    async def on_hold_by_source(self, org: str, ns: str, *, scope: Any = None) -> dict[str, int]:
-        """Per source tag, the held heads that carry it, those `scope` keeps."""
+    async def on_hold_by_source(
+        self, org: str, ns: str, *, scope: Any = None, deleted_heads: bool = False
+    ) -> dict[str, int]:
+        """Per source tag, the held heads that carry it, those `scope` keeps (a shadow row
+        outranks no head here: `deleted_heads` is the statement's)."""
         self._check()
         held: set[str] = set()
         for r in self.heads(ns).values():
@@ -633,11 +663,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
     monkeypatch.setattr(
         decision_lineage, "removal_effects", _counted(w, "removal_effects", w.removal_effects)
     )
-    monkeypatch.setattr(
-        sources_app,
-        "document_addresses_in",
-        _counted(w, "document_addresses_in", w.document_addresses_in),
-    )
+    for name in ("document_addresses_in", "judged_document_addresses"):
+        monkeypatch.setattr(sources_app, name, _counted(w, name, getattr(w, name)))
+    monkeypatch.setattr(documents_repo, "_newest", _counted(w, "label_rows", w.label_rows))
     monkeypatch.setattr(store, "record", w.record)  # not a statement of its own count
     monkeypatch.setattr(leases, "cluster_lease", w.cluster_lease)
     monkeypatch.setattr(legal_holds, "account_change", w.account_change)

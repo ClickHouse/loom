@@ -1541,20 +1541,25 @@ that says how to narrow it, rather than answering otherwise.
 **`repo`.** `code_readers.readable_repo` resolves it, and an unknown repository and one
 the caller cannot read are both `None`: the list reads nothing and answers one check
 state with reason `unknown`. A readable one is listed in the namespaces that may hold a
-mark the filter keeps (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces
-at a time without `FINAL`), each kept only when the caller reads it and, where the
-caller's label scope leaves out rows stored under its name, only when it holds such a
-mark the scope serves (`document_marks.served_mark_namespaces`, at most 201 candidates a
-statement), before the cap of 200, so unreadable namespaces, and those whose marks there
-are all on documents hidden from the caller, never crowd out readable ones; a cut list
-notes `repo_namespaces_capped`, and a namespace whose check could not be verified is
-left out and noted as `identity: mark_namespaces_unverified`. Those pages read the open
-marks of namespaces the caller does not read, so the list holds its store figures back
-on every call ([labels](labels.md#reading-labelled-rows)). Every repository filter
-(`document_marks._repo_term`) keeps a mark with an open part in the repository
-(`has(repo_ids, {repo})`), so a section open in two repositories lists under both, and a
-decision mark of one of the repository's own documents (`repo-doc:<id>:`), since a
-decision part names no repository.
+mark the filter keeps (`document_marks.repo_namespaces_page`, a page of 1,000 names at a
+time without `FINAL`). A labelled document's marks are stored under its target's derived
+shadow, so a shadow's name on a page stands for its target. A name counts only when the
+caller reads its target, and then only when it holds such a mark the caller's label
+scope serves under that name (`document_marks.served_mark_namespaces`, at most 201 names
+a statement): a target's own name is judged only where the scope leaves out rows stored
+under it, and a shadow's name only where the scope reads a set of it. A namespace takes
+its place before the cap of 200 at the first of its names holding a served mark, so
+unreadable namespaces and those whose marks there are all on documents hidden from the
+caller never crowd out readable ones, a hidden mark under a namespace's own name does not
+move it, and a namespace whose only marks there sit in its shadow is listed for one the
+caller is served. A cut list notes `repo_namespaces_capped`, and a namespace whose check
+could not be verified is left out and noted as `identity: mark_namespaces_unverified`.
+Those pages read the open marks of namespaces the caller does not read, so the list
+holds its store figures back on every call ([labels](labels.md#reading-labelled-rows)).
+Every repository filter (`document_marks._repo_term`) keeps a mark with an open part in
+the repository (`has(repo_ids, {repo})`), so a section open in two repositories lists
+under both, and a decision mark of one of the repository's own documents
+(`repo-doc:<id>:`), since a decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
 check states of the repositories a stale list names whatever its rows. These are `repo`

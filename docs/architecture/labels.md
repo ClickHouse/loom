@@ -1747,18 +1747,22 @@ A `repo` list, and the repository totals of `knowledge.inspect`, find their name
 org's open marks of every namespace, with no label condition and whatever namespace the caller
 reads (`marks_read.repo_namespaces`, `document_marks.repo_namespaces_page`, and the mark events
 `event_namespaces` reads), so each holds the request's figures back on every call, before its
-first page. A `repo` list counts a candidate the caller reads toward the cap of 200 only when it
-holds a mark in the repository that its label scope serves, under its name or a shadow of it the
-scope reads, as the stale page keeps one (`document_marks.served_mark_namespaces`): a namespace
-whose marks there are all on documents hidden from the caller is not listed, cuts no other and is
-not noted as `repo_namespaces_capped`. A candidate is a namespace's own name, so only one whose
-own rows the scope leaves out (`LabelScope.leaves_out`) is judged, at most 201 candidates a
-statement; a scope that leaves out no candidate's rows sends no judgement statement for it. Each
-slice's scope is built apart from the request (`namespace_labels.judged_apart`), in memos of its
-own: its label-state reads (the namespaces' incarnations, by key) are sent for each slice, twice
-for a slice judged only in part, and the candidates' scopes note nothing on the request or on the
-run's record. Inspect's repository totals take every candidate the caller reads, with no such
-judgement.
+first page. A `repo` list's candidates are the names those pages hold: a namespace's own name, and
+its derived shadow's, which stands for its target and is gated by the target's name. It counts a
+namespace the caller reads toward the cap of 200 only when one of its names holds a mark in the
+repository that its label scope serves under that name, as the stale page keeps one
+(`document_marks.served_mark_namespaces`), and takes its place at the first such name: a
+namespace whose marks there are all on documents hidden from the caller is not listed, cuts no
+other and is not noted as `repo_namespaces_capped`, a hidden mark under its own name does not move
+it, and one whose only marks there sit in its shadow is listed for one the caller is served. A
+target's own name is judged only where the scope leaves out rows stored under it
+(`LabelScope.leaves_out`), and a shadow's name only where the scope reads a set of it and its
+target's own name is not kept unread, at most 201 names a statement; where no name is judged no
+judgement statement is sent. Each slice's scope is built apart from the request
+(`namespace_labels.judged_apart`), in memos of its own: its label-state reads (the namespaces'
+incarnations, by key) are sent for each slice, twice for a slice judged only in part, and the
+candidates' scopes note nothing on the request or on the run's record. Inspect's repository totals
+take every candidate the caller reads, with no such judgement.
 
 Each other table that stores a shadow's rows beside its target's sorts them the same way,
 under a key that starts with `(org, namespace)`: the documents with their chunks, copies,
@@ -3201,7 +3205,11 @@ whose rows it may leave out (`LabelScope.leaves_out`: the derived shadow, and th
 namespace itself where a removal entry the caller does not hold lapsed or the removals
 could not be read) waits for the revisions the scope admits alone
 (`pg_validation.admit_readable`). A wait over every namespace of the org, which no read
-made for a caller takes, waits at the barrier under a scope too.
+made for a caller takes, waits at the barrier under a scope too. A read also serves the
+derived shadow of each target whose label sets its scope reads on `loom.memory`
+(`label_scope.reads_shadows`), those it reads on the caller's own rows alone included, and
+a labelled write is stored there. A shadow the read does not list waits for its caller's
+own revisions alone (`pg_memory.own_unpublished`, below); one it lists waits as follows.
 
 A probe first finds whether those names hold anything to judge
 (`pg_memory.unpublished_any`): one statement that stops at the first owed delivery, parked
@@ -3218,17 +3226,17 @@ them, so none is sorted, and past those parked with their payload cleared, which
 does not tell apart. A name holding more than 1,000 owed deliveries or 1,000 markers,
 whoever reads them, or names holding more than 1,000 the caller reads in all, are read
 again until the deadline, and past it the read answers 503 `PROJECTION_BEHIND`. That is the
-bound's trade-off: past 1,000 owed deliveries or markers in a name, the 503 says the
-backlog is that large, whether or not the caller reads them, as the wait for every revision
-refused under such a backlog, and a retry is answered once it drains. A parked delivery
-does not drain, so a name holding more than 1,000 parked ones, those parked with their
-payload cleared (which never send) not counted, holds a parked write for the read, whoever
-reads them and, for `memory.search_trace`, whether or not they are of a live head: the read
-names `writes_parked` and a review queue refuses. The names share one deadline,
-`LOOM_PG_PROJECTION_WAIT_MS`, which the time of the probe and of the statement does not
-count toward. On self-managed replicas the read confirms only the markers of the revisions
-it keeps; on SharedMergeTree one of them makes the read sequential. Both statements pass
-over every revision of those names, so the wait runs as private work.
+bound's trade-off: past 1,000 owed deliveries or markers in a name the read lists, the 503
+says the backlog is that large, whether or not the caller reads them, as the wait for every
+revision of that name refused under such a backlog, and a retry is answered once it drains.
+A parked delivery does not drain, so a name holding more than 1,000 parked ones, those
+parked with their payload cleared (which never send) not counted, holds a parked write for
+the read, whoever reads them and, for `memory.search_trace`, whether or not they are of a
+live head: the read names `writes_parked` and a review queue refuses. The names share one
+deadline, `LOOM_PG_PROJECTION_WAIT_MS`, which the time of the probe and of the statement
+does not count toward. On self-managed replicas the read confirms only the markers of the
+revisions it keeps; on SharedMergeTree one of them makes the read sequential. Both
+statements pass over every revision of those names, so the wait runs as private work.
 
 Below that bound, a revision the caller does not read that ClickHouse lacks, has not shown
 on every replica, or whose delivery parked, holds no wait, answers no 503, names no
@@ -3242,6 +3250,33 @@ revision the caller reads still holds the read, and answers 503 past the wait. O
 parks while the read waits for it refuses a review queue, and names `writes_parked` for a
 read that names parked writes (for `memory.search_trace`, only while it is its key's live
 head).
+
+A derived shadow a read serves but does not list waits for its caller's own revisions there
+alone (`pg_validation.admit`, `pg_memory.own_unpublished`): the owed deliveries and the
+delivery markers whose writer is the caller, and for a read that names or refuses a parked
+write, whether one of the caller's deliveries there is parked. A delivery names who
+committed its revision (`memory_deliveries.actor`): the commit's writer, its audit row's,
+which is the token's actor (`provenance.writer_actor`). A copy's journal row keeps its
+earlier writer's `actor` instead, as a tombstone or a pin does, so the caller's delete of
+another writer's memory is waited for, and another writer's deletes of the caller's
+memories are not. A delivery's clear writes its marker with the writer the delivery names
+(`memory_unconfirmed.actor`). One statement reads them, as private work, with no probe
+before it: each name one range of the writer's owed deliveries, of its parked ones and of
+its markers (`memory_deliveries_owed_writer`, `memory_deliveries_parked_writer`,
+`memory_unconfirmed_writer`), at most 1,000 rows of a kind. Neither the statement's cost
+nor its answer turns on another writer's rows. Past 1,000 of the caller's own owed
+deliveries or markers in a name, the read is read again until the deadline and answers 503
+`PROJECTION_BEHIND` past it; past 1,000 of the caller's own parked ones, it holds a parked
+write. Another writer's revision in that shadow, whether or not the caller reads it, holds
+no wait, counts toward no bound, names no `writes_parked` and refuses no review queue: the
+read serves what ClickHouse held before that write. So a read right after its caller's
+labelled write, or a write kept for its caller's person, reads that write, as it reads an
+unlabelled one. A read with no writer on its token, or whose scope reads no set of a shadow
+it does not list, sends nothing for that shadow. A delivery or marker that names no writer,
+as an older build leaves it, is no one's. A review queue (`memory.proposals`,
+`memory.dedup.list`) lists the shadow its scope reads a set of, so another writer's
+proposal or duplicate there holds it as above; `memory.dedup.list` leaves out one whose
+sets it reads on the caller's own rows alone, where it waits for the caller's own.
 
 A caller that waits for every revision of its names, whatever its caller reads, says why
 beside the call, and `tests/unit/test_reads_wait_for_readable_revisions.py` lists each
@@ -5755,17 +5790,20 @@ out when either judgement hides it (`documents.label_hidden` with `deleted_heads
 (`sources.document_addresses_in`), `knowledge.source.locate`'s heads, the addresses a
 report's targets and a worklist know (`documents.known_uris`), the facts a decision's
 other documents are counted by (`document_state.admitted_head_facts`), a held item's
-release or purge, a links read's replacers and the email thread parts an exclusion
-retires. For such a reader a form whose document was moved holds nothing, as a form that
-never held one, and a link moves on to its next form. A reader of the set still finds
-the tombstone. A person's kept version the reader does not read decides nothing, as a
-restore judges it: a shared document deleted beside another person's kept version is
-still a deleted document to that reader, as when no one kept a version. Each of those
-reads sends the label read under the namespace and under its shadow whatever the
-addresses hold, the shadow's uncounted in the request. In an org that holds no labelled
-row no shadow row can outrank a tombstone: such a read sends neither while the scope
-leaves no row of the namespace out, and the namespace's alone while it leaves rows out.
-A read of live heads alone needs none of this: the tombstone serves it nothing.
+release or purge, a links read's replacers, the email thread parts an exclusion
+retires, a legal hold's document targets (`legal_holds._hidden_targets`,
+`sources.judged_document_addresses`) and a hold's page of documents and its counts per
+source (`documents.deleted_heads_and`, in the statement). For such a reader a form whose
+document was moved holds nothing, as a form that never held one, and a link moves on to
+its next form. A reader of the set still finds the tombstone. A person's kept version the
+reader does not read decides nothing, as a restore judges it: a shared document deleted
+beside another person's kept version is still a deleted document to that reader, as when
+no one kept a version. Each of those reads sends the label read under the namespace and
+under its shadow whatever the addresses hold, the shadow's uncounted in the request. In
+an org that holds no labelled row no shadow row can outrank a tombstone: such a read
+sends neither while the scope leaves no row of the namespace out, and the namespace's
+alone while it leaves rows out. A read of live heads alone needs none of this: the
+tombstone serves it nothing.
 
 Three more reads judge a deleted head across both names the same way, each by its own
 path. `knowledge.get` with `include_superseded`, at a past time too
@@ -5785,9 +5823,9 @@ cursor and counts under no folder prefix. The request holds its store figures ba
 scope and the org first. In an org that holds no labelled row the statement carries no
 such term. A decision sample's item check (`documents.admitted_at`) judges each address as
 `documents.known_uris` does, so an item whose document was moved out of the caller's reach
-is counted in `hidden_items`. Other reads that answer from a deleted head still answer the
-tombstone as a deleted document to a reader who does not read the set: a legal hold's
-document target, and the stale list's page, whose addresses come from open marks.
+is counted in `hidden_items`. Another read that answers from a deleted head still answers
+the tombstone as a deleted document to a reader who does not read the set: the stale
+list's page, whose addresses come from open marks.
 
 The writes and deletes of an address judge such a tombstone the same way. Where the caller
 is served no live document at the address, `knowledge.delete`, `knowledge.bulk_delete`,
@@ -5834,9 +5872,21 @@ held; a value the hold names adds the forms it lacks. A removed value, or one in
 forms the hold names that no kept target's forms give, read the same way. Such a
 caller's hold answers carry no count ([legal hold counts](#legal-hold-counts)), and a
 document target's title is read as the caller is served its head, so a hidden copy
-answers as an address that holds nothing. A caller whose scope leaves no row of the
-namespace out has a link taken as the one address it resolves to and is refused a value
-that names no document with `unknown_document` ([who sees a
+answers as an address that holds nothing. Only a caller whose scope leaves no row of the
+namespace out and vouches for its shadow has a link taken as the one address it resolves
+to, and is refused a value that names no document with `unknown_document`. An address
+whose document a labelled write moved into the derived shadow under a set that caller
+does not read holds nothing for them, though the move left a tombstone under the
+namespace: the value is refused as one at an empty address and a link moves on to its
+next form, in a placement, an added or removed target and get's `if_removed`. A document
+target of a hold whose counts the caller is not answered is judged the same way for its
+title. Each of those reads sends the label read under the namespace and its shadow
+whatever the addresses hold; a caller who reads every row of the namespace and its
+shadow, a request with no caller and an org that holds no labelled row send neither. A
+caller whose scope cannot tell which rows of the shadow it reads
+(`label_scope.sets_unvouched`: `shadows_unread`, `items_unchecked` or `items_past_bound`;
+or a capped shadow with no `admit`) has a document target taken as every address it may
+name, as a caller whose scope leaves rows of the namespace out does ([who sees a
 hold](legal-holds.md#who-sees-a-hold)).
 
 A read that adds a served row's trust, review or date fields from its key's current head

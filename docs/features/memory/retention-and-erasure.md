@@ -1081,12 +1081,15 @@ flowchart TD
   before such a pipe or a line starting `moved:` ends the marker there: that name is
   rewritten too, and the marker's own principal waits for the next run of the step, as
   the census counts it and a resumed saga runs the steps again. Under the Postgres authority
-  `pg_memory_principals.scrub` rewrites the heads and the journal's rows, a journal
-  row's writer column with its payload, in pages of `pg_erasure_page_rows` heads, each
-  followed by the wait for the publishers that may still send a row it rewrote as it
-  was. Each run also waits, with its first page, for the publishers of the org's fenced
-  deliveries, which covers an earlier run that stopped between a page and its wait, so a
-  recent fence anywhere in the org, such as a redaction's, delays the step.
+  `pg_memory_principals.scrub` first rewrites the writer of each of the org's memory
+  deliveries and delivery markers that names the user, who committed the revision, a copy
+  such as a delete of another writer's memory included, whose journal row keeps that writer.
+  It then rewrites the heads and the journal's rows, a journal row's writer column with its
+  payload, in pages of `pg_erasure_page_rows` heads, each followed by the wait for the
+  publishers that may still send a row it rewrote as it was. Each run also waits, with its
+  first page, for the publishers of the org's fenced deliveries, which covers an earlier run
+  that stopped between a page and its wait, so a recent fence anywhere in the org, such as a
+  redaction's, delays the step.
   `memory_principals.scrub` then rewrites the ClickHouse rows. Whose memory it is comes
   from the Postgres head and the first version either store holds, so a revision whose
   delivery to ClickHouse is owed counts. The census counts the rows that still name the

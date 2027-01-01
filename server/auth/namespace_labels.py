@@ -2741,9 +2741,10 @@ async def _cited_scope(org: str, namespace: str) -> LabelScope:
     scope, heard = await fail_closed.noting_unverified(
         label_scope.scope(org, [namespace]), apart=True
     )
-    if heard or scope.shadows_unread or scope.items_unchecked or scope.removals_unverified:
+    unvouched = label_scope.sets_unvouched(scope)
+    if heard or scope.removals_unverified or unvouched == "unread":
         raise LabelStateUnavailable("The label sets the cited items carry went unread.")
-    if scope.items_past_bound:
+    if unvouched == "past_bound":
         raise LabelSetsPastBound(
             "The cited items carry more label sets or item rows than one read checks."
         )
