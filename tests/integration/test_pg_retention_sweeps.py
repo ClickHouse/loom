@@ -428,6 +428,7 @@ async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_
             _pass(knowledge_worker),
             _pass(knowledge_worker),
         )
+        assert all(r.rescans_failed == 0 for r, _ in runs)
         deleted = sum(r.deleted["expired_keys"] for r, _ in runs[:2])
         jobs = sum(r.deleted["expired_jobs"] for r, _ in runs[2:])
         # Each copy deleted rows, so neither swept the whole table alone.

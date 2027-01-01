@@ -501,8 +501,9 @@ async def test_paging_while_documents_are_written_repeats_and_skips_nothing(
     assert set(seeded) <= set(served), sorted(set(seeded) - set(served))
     # By the dates written: a page read before an arrival's document row landed serves its
     # passage with no date.
-    for hit in (h for page in pages for h in page if h["source_uri"] in seeded):
-        assert _dated(hit) == datetime.fromisoformat(seeded[hit["source_uri"]]), hit
     dates = {**seeded, **newer}
+    for hit in (h for page in pages for h in page):
+        if hit["source_uri"] in seeded or hit["source_modified_at"]:
+            assert _dated(hit) == datetime.fromisoformat(dates[hit["source_uri"]]), hit
     keys = [(dates[h["source_uri"]], h["source_uri"]) for page in pages for h in page]
     assert keys == sorted(keys, reverse=True), keys

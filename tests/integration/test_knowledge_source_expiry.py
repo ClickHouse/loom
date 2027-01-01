@@ -480,10 +480,12 @@ async def test_the_admin_status_answers_the_newest_counts_and_the_28_day_reading
     twin = f"counts_fixture_{uuid.uuid4().hex[:12]}"
     stamps = {"instance_label": label, "instance": "", "build_commit": ""}
     rows = []
+    newest = now
     for name in (RETIRE, twin):
         for days, counts in fixture.items():
             # The newest row to the millisecond, so it ranks after the pass of a test before.
             at = now - timedelta(days=days, minutes=1) if days else datetime.now(UTC)
+            newest = max(newest, at) if name == RETIRE else newest
             named = dict(zip(KEYS, counts, strict=True)) | NARROWED
             detail = status_store.detail_text({"code": "ok", **named})
             rows.append(_ok_row(name, at, stamps=stamps, detail=detail))
@@ -508,6 +510,8 @@ async def test_the_admin_status_answers_the_newest_counts_and_the_28_day_reading
     assert set(entry["counts"]) == {*KEYS, *NARROWED}
     if entry.get("reporting_from") == label:
         assert entry["counts"] == dict(zip(KEYS, fixture[0], strict=True)) | NARROWED
+    else:
+        assert datetime.fromisoformat(entry["last_run_at"]) >= newest.replace(microsecond=0)
     # Over the twin's rows alone the reading is exact: four counted passes, the row
     # without counts and the 29-day row left out.
     exact = await status_store.counts_reading(twin)
