@@ -19,9 +19,11 @@ from server.code.domain.units import CodeUnit
 from server.settings import settings
 
 _RESULT_QUESTION = re.compile(r"(?:^|[.?!]\s+)(?:what|which|does|do|will|would|can)\b", re.I)
-_OTHER_SUBJECT = re.compile(
+_SUBJECT_REQUEST = (
     r"\b(?:which|what|list|identify|name|show)\s+(?:(?:other|class|public|private|the)\s+){0,2}"
-    r"(?:functions?|methods?|components?|routines?|handlers?|wrappers?)\s+\w+",
+)
+_OTHER_SUBJECT = re.compile(
+    _SUBJECT_REQUEST + r"(?:functions?|methods?|components?|routines?|handlers?|wrappers?)\s+\w+",
     re.I,
 )
 _WRAPPED = re.compile(
@@ -269,7 +271,7 @@ _OUTPUT_SUBJECT = re.compile(
     r"\b(?:what|which) (?:"
     r"(?:paths?|(?:file|path)names?)(?= (?:do|does|will|would) (?:[\w.()]+ ){1,6}"
     r"(?:use|return|generate|produce))|"
-    r"(?:methods?|functions?|handlers?)(?= (?:is in|are in|(?:on (?:the )?\w+ )?runs?|"
+    r"(?:methods?|functions?|handlers?|class(?:es)?)(?= (?:is in|are in|(?:on (?:the )?\w+ )?runs?|"
     r"(?:do|does|will|would) (?:[\w.()]+ ){1,6}(?:return|list|report|choose|select))))\b",
     re.I,
 )
@@ -300,11 +302,16 @@ def _source_lookup(text: str) -> bool:
         _OUTPUT_SUBJECT.sub("result", subject),
         flags=re.I,
     )
+    # Check the original wording too. Replacing "the call" with "it" hides
+    # an explicit request for "the call sites".
+    pronouns = _pronouns(target)
     return bool(
         _LOOKUP.search(target)
         or _LOCATION.search(target)
         or _OTHER_SUBJECT.search(target)
-        or _asks_for_its_callers(target)
+        or re.search(_SUBJECT_REQUEST + r"class(?:es)?\b", target, re.I)
+        or asks_for_named_callers(target, "it")
+        or (pronouns != target and asks_for_named_callers(pronouns, "it"))
     )
 
 
@@ -314,16 +321,16 @@ def asks_for_behavior_source(query: str) -> bool:
         return False
     prose = _QUALIFIED_CALL.sub("call(", _QUOTED_INPUT.sub("it", query.strip()))
     behavior = False
-    for part in re.split(r"(?<=[.?!;])\s+|\n+", prose):
-        if not (ask := _REQUEST.search(part)):
-            # A second request can be as short as "Any examples?".
-            if re.search(r"(?:\?|\bplease[.!]?)$", part, re.I) and _source_lookup(part):
-                return False
+    # A statement before the question can supply its inputs. A trailing
+    # request like "Point me to the tests." needs places even without a '?'.
+    for part in reversed(re.split(r"(?<=[.?!;])\s+|\n+", prose)):
+        ask = _REQUEST.search(part)
+        if not ask and behavior and not re.search(r"(?:\?|\bplease[.!]?)$", part, re.I):
             continue
-        text = part[ask.start() :].lstrip(", ")
+        text = part[ask.start() :].lstrip(", ") if ask else part
         if _source_lookup(text):
             return False
-        if " " in text and (text.endswith("?") or ask.start() == 0):
+        if ask and " " in text and (text.endswith("?") or ask.start() == 0):
             behavior |= asks_about_behavior(text) or bool(
                 (_RESULT_QUESTION.match(text) or re.match(r"(?:how|is|are)\b", text, re.I))
                 and _OBSERVATION.search(text)
