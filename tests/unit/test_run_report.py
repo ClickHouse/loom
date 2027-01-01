@@ -548,16 +548,22 @@ async def test_reliance_marks_the_runs_own_memories(ledger, monkeypatch) -> None
     lists = {"memories_misled": ["a", "doc"], "memories_likely_used": ["b"]}
     ledger(memories_used=["a"], used_versions=[], metadata=json.dumps(lists))
 
-    async def served(*_: Any, **__: Any) -> tuple[list[Served], bool]:
+    async def served(*_: Any, **__: Any) -> list[Served]:
         items = [("n", MEMORY, "a"), ("n", MEMORY, "b"), ("m", MEMORY, "a"), ("n", DOCUMENT, "doc")]
-        return [Served(*item, [("", 1, False)], T0) for item in items], False
+        return [Served(*item, [("", 1, False)], T0) for item in items]
 
     async def kept(*_: Any) -> bool:
         return True
 
+    async def readable(org: str, namespace: str, named: list[str]) -> list[str]:
+        return [namespace, *named]
+
     monkeypatch.setattr(h.runs_store, "receipted_items", served)
     monkeypatch.setattr(h.runs_store, "receipts_kept_by", kept)
-    out = await h.handle_run_reliance(RunRelianceInput(org="o", namespace="n", run_id="r1"))
+    # Another namespace the call names holds a memory item of a reported key.
+    monkeypatch.setattr(h, "readable_namespaces", readable)
+    asked = RunRelianceInput(org="o", namespace="n", run_id="r1", namespaces=["m"])
+    out = await h.handle_run_reliance(asked)
     assert [(i.namespace, i.key, i.state, i.misled, i.likely_used) for i in out.items] == [
         ("n", "a", "reported", True, False),
         ("n", "b", "returned", False, True),

@@ -10259,11 +10259,12 @@ def test_a_revocation_purge_is_shown_only_where_its_sources_sync_block_is(
     control_plane_url, mint_test_token
 ) -> None:
     """`sync.revocation`, the purge a revoked credential started, of a connected source,
-    whose sync block is its owner's with standing: the namespace's admin is shown it with
-    its holds, a viewer of the namespace who does not own the source is shown none of it,
-    and a viewer of another namespace is refused the source with nothing of the purge.
-    Once the source is stopped and no longer listed, the list's `revoked_sources` answers
-    its purge to the admin alone."""
+    whose sync block is its owner's with standing: the namespace's admin is shown its state
+    and times, with no counts and `hold_ids` null, since a caller with a principal is
+    answered neither; a viewer of the namespace who does not own the source is shown none
+    of it, and a viewer of another namespace is refused the source with nothing of the
+    purge. Once the source is stopped and no longer listed, the list's `revoked_sources`
+    answers its purge to the admin alone."""
     from server.knowledge.app import connected_accounts, revocation_purge
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources
@@ -10308,9 +10309,13 @@ def test_a_revocation_purge_is_shown_only_where_its_sources_sync_block_is(
         assert inspected.status_code == 200, inspected.text[:300]
         return [entry["sync"].get("revocation"), inspected.json()["sync"].get("revocation")]
 
-    # Positive control: the namespace's admin is shown the purge and its holds.
+    # Positive control: the namespace's admin is shown the purge's state and times. Its
+    # counts and holds go only to a request with no principal (`context.reads_every_copy`),
+    # so a namespace admin's token is answered no count key and `hold_ids` null.
     for shown in revocations(admin):
-        assert (shown["state"], shown["hold_ids"]) == ("pending", []), shown
+        assert (shown["state"], shown["hold_ids"]) == ("pending", None), shown
+        assert shown["learned_at"] and shown["due_by"], shown
+        assert not {"removed", "purged", "deferred"} & shown.keys(), shown
     assert revocations(reader) == [None, None]
     for op, body in (("knowledge.source.list", at), ("knowledge.source.inspect", named)):
         r = _post(control_plane_url, outsider, op, body)

@@ -6,7 +6,6 @@ import ast
 import re
 from collections.abc import Iterator
 from io import StringIO
-from textwrap import dedent
 from typing import Any
 
 from server.code.app.answer_excerpts import called_names
@@ -21,7 +20,7 @@ from server.code.domain.definition_header import PYTHON_SUFFIXES, python_definit
 from server.code.domain.extract.lang_reference import is_reference_path
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import QUESTION_STOPWORDS
-from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.symbol_body import python_function, retained_source_lines
 from server.code.domain.units import estimate_json_tokens
 from server.settings import settings
 
@@ -276,20 +275,6 @@ def _default_inputs(body: list[ast.stmt], line: int) -> set[str]:
     return set()
 
 
-def _python_function(source: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-    if len(source) > 16384:
-        return None
-    try:
-        tree = ast.parse(dedent(source))
-    except (SyntaxError, ValueError, RecursionError):
-        return None
-    if len(tree.body) == 1 and isinstance(
-        fn := tree.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)
-    ):
-        return fn
-    return None
-
-
 def _argument_guard(lines: list[str], prefix: int, center: int, words: list[str]) -> set[int]:
     """An omitted argument and an invalid explicit value can take different branches."""
     name, sep, _ = lines[center].strip().partition(" = ")
@@ -300,7 +285,7 @@ def _argument_guard(lines: list[str], prefix: int, center: int, words: list[str]
         or lines[center - 1].strip() != f"if {name} is None:"
         or len(lines) + sum(map(len, lines)) > 16384
         or any("\r" in line for line in lines)
-        or not (fn := _python_function("\n".join(lines[prefix:])))
+        or not (fn := python_function("\n".join(lines[prefix:])))
     ):
         return set()
     supplied = {
@@ -518,7 +503,7 @@ def _helper_source(
 
 def _assigned_fields(source: str) -> set[str]:
     """Use assignments in the method itself, without diving into nested scopes."""
-    if not (fn := _python_function(source)):
+    if not (fn := python_function(source)):
         return set()
     return {
         target.attr

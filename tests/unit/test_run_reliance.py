@@ -963,13 +963,19 @@ async def test_a_reliance_read_through_another_party_masks_its_passages(
 # ------------------------------------------------------- the handler and the read
 
 
+@pytest.fixture(autouse=True)
+def _caller_reads_every_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The keys of a run's report and of the memory items its receipts name take run.get's
+    judgment: the caller reads every row at each, unless a case says otherwise."""
+    from server.memory import store as memory_repo
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
+
+
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch):
-    from server.memory import store as memory_repo
     from server.tasks.app import run as h
 
-    # The report's keys take run.get's judgment: the caller reads every row at each.
-    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
     fake = _FakeCH()
     with patch.object(h, "get_client", return_value=fake):
         yield fake, h
@@ -1059,6 +1065,7 @@ def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> N
         "org": "o",
         "ns": "n",
         "nss": ["n"],
+        "memory_in": ["n"],
         "rid": "r1",
         "opened": T0,
         "closed": params["closed"],
@@ -1067,7 +1074,8 @@ def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> N
         "memory": MEMORY,
         "recalled": [MEMORY, DOCUMENT, SKILL, CODE_CATCH_UP],
         "pairs": runs_store.RECEIPT_PAIRS + 1,
-        "lim": runs_store.DERIVED_LIMIT + 1,
+        # Every item the judgment may take, so one left out holds no place in the cut.
+        "lim": h.STORED_KEYS_JUDGED_MAX + 1,
     }
 
 
@@ -1507,6 +1515,7 @@ def test_a_run_with_no_session_label_reads_one_label(env, metadata: str) -> None
         "org",
         "ns",
         "nss",
+        "memory_in",
         "rid",
         "opened",
         "closed",
@@ -1651,9 +1660,17 @@ def test_another_namespaces_item_with_a_reported_key_sorts_after_the_runs_report
     )
     window = (opened, opened + timedelta(seconds=5))
 
-    served, cut = asyncio.run(
-        runs_store.receipted_items(
-            ch, "o", "n", runs_store.run_label("r1", window), [Reported("k")], others=["team"]
+    served, cut = runs_store.cut_receipts(
+        asyncio.run(
+            runs_store.receipted_items(
+                ch,
+                "o",
+                "n",
+                runs_store.run_label("r1", window),
+                [Reported("k")],
+                others=["team"],
+                memory_in=["n", "team"],
+            )
         )
     )
 
@@ -1675,19 +1692,13 @@ def _reporting_run(opened: datetime, keys: list[str], versions: list[int]) -> st
 
 
 @needs_clickhouse
-def test_the_pairs_of_a_reported_version_are_kept_through_the_cut(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_pairs_of_a_reported_version_are_kept_through_the_cut(tmp_path: Path) -> None:
     """A run served one key at more versions than an answer lists, whose report names
     the oldest, was served what it reports. A cut by version alone drops that pair, and
     the answer says the run was not served it. A report that names no version keeps no
     pair, and another namespace's item of a reported key is not reported: each lists its
     highest versions."""
-    from server.memory import store as memory_repo
     from server.tasks.app import run as h
-
-    # The report's keys take run.get's judgment: the caller reads every row at each.
-    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
 
     opened = _opened()
     past_the_cap = range(runs_store.RECEIPT_PAIRS + 1)
@@ -1837,9 +1848,16 @@ def test_the_two_label_statement_returns_the_union_of_the_two_single_label_reads
     window = (opened, opened + timedelta(seconds=5))
 
     def read(run_id: str, session_run: str = "") -> dict[str, Served]:
-        served, cut = asyncio.run(
-            runs_store.receipted_items(
-                ch, "o", "n", runs_store.run_label(run_id, window, session_run), []
+        served, cut = runs_store.cut_receipts(
+            asyncio.run(
+                runs_store.receipted_items(
+                    ch,
+                    "o",
+                    "n",
+                    runs_store.run_label(run_id, window, session_run),
+                    [],
+                    memory_in=["n"],
+                )
             )
         )
         assert cut is False
