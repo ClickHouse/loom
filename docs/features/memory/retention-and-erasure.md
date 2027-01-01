@@ -1785,6 +1785,9 @@ What the receipt does not cover:
 - backups, point-in-time recovery, WAL and standbys of either service;
 - copies made outside Loom, such as a table built in an org's own Postgres from the
   [SQL surface](../../reference/sql-surface.md);
+- what a reader was already shown and kept, under any scope (a chat saved in a
+  person's browser, for 30 days from last use; an answer the chat app posted; a result
+  a caller stored), which only a person erasure's receipt lists (`held_outside`);
 - an unrelated row written after the census, outside its erasure scope;
 - for a user scope, document originals in the bucket and their earlier versions, which
   the census counts for a namespace scope only.

@@ -18,8 +18,8 @@ ClickHouse-only and Loom Lite never import this module.
    database in place. Each dedicated shard's namespaces get id-only `dropped` rows on a
    pooled shard, then its database is dropped and, where Loom backs it up, its backups
    deleted; the caches are dropped again and must read back empty on every replica. Each
-   cache drop waits for the replicas at most the pass's time left. Then the directory rows
-   go (`content_directory.forget_org`).
+   cache drop waits for the replicas at most the org's share of the pass
+   (`org_delete._share`). Then the directory rows go (`content_directory.forget_org`).
 
 Both can run again, so a deletion stopped anywhere resumes. The key step goes on after the
 namespace the record's cursor keeps; `loom org erase`, which runs a deletion again, clears

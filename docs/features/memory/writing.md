@@ -2271,6 +2271,17 @@ They answer predicate questions without parsing text.
   ([scrubbing history](history-and-provenance.md#scrubbing-history-memoryredact),
   [decisions version by version](../../architecture/speaker-erasure.md#decisions-version-by-version)).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
+- For a caller whose label condition leaves out a removal or reads some of the label sets
+  of the namespace's derived rows, a record a label keeps from them, by its current row or,
+  while it is its key's active record, by its writer's memory row at the key, takes no
+  place on a `memory.record.query` page, with or without a time field: a page holds
+  `limit` records the caller reads while more follow, and `truncated` says whether more
+  do, as in a namespace that never held the record. Any other caller's condition names the
+  namespace alone, and keeps none of its records from them. Under the Postgres memory
+  authority a caller whose label condition leaves out a removal first waits at the
+  namespace's delivery barrier for memory rows, once the query is checked, and is answered
+  503 `PROJECTION_BEHIND` past the wait
+  ([labels](../../architecture/labels.md#reading-labelled-rows)).
 - `memory.record.query` serves the most recently updated records first, and records
   updated in the same second in a fixed order of their ids, on every call and under
   either storage authority: the answer to a smaller `limit` starts the answer to a larger

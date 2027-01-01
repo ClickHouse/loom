@@ -18,8 +18,14 @@ same, with no key. Under the Postgres memory authority the reads start once Clic
 holds every revision the namespace committed (`pg_validation.published_reads`); past
 that wait, or with Postgres down, the call answers that 503.
 
-The request row holds ids, keyed hash prefixes and counts. The requester is named in
-the audit row alone, which holds counts and the request's id (docs/architecture/curator.md).
+A proposal stored in the derived shadow is passed over, since the worker never asks about
+one, and of an id's other rows the caller reads, the one the worker would read is judged.
+The request row holds ids, keyed hash prefixes and counts. The requester is named in the
+audit row alone, which holds counts and the request's id, and carries the removal entries
+of the row judged of each id, whether asked about or passed over, so that no reader whose
+label scope leaves one out is served counts that turn on it
+(docs/architecture/curator.md). The label scope decides the call's store figures before
+its first read, as for `curator.status`.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core import audit_label, naming, request_work
 from server.core.ch import sequential_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.leases import LeaseBusy, cluster_lease
@@ -86,11 +93,19 @@ class _Plan:
     chosen: list[tuple[str, str]] = field(default_factory=list)
     # The cut text of each proposal asked about, in the order of `asked`.
     texts: list[str] = field(default_factory=list)
+    # The row judged of each id, whether asked about or passed over: what the counts and
+    # the estimate of the audit row turn on, since that row decides how the id is
+    # answered, and it can be a copy that displaced another the plan would ask about. An
+    # id with no row of the namespace's own name counts as a missing one does.
+    counted: list[Mapping[str, Any]] = field(default_factory=list)
 
 
 async def handle_curator_opinions_request(
     input: CuratorOpinionsRequestInput,
 ) -> CuratorOpinionsRequestOutput:
+    # As `curator.status`: the chosen rows are read under the caller's label scope, so
+    # the scope and the org decide the store figures once, before the first read.
+    await request_work.scope_and_withhold(input.org, [input.namespace])
     # As `curator.status`: under the Postgres memory authority the reads start once
     # ClickHouse holds every revision the namespace committed, or the call answers 503.
     async with pg_validation.published_reads(input.org, [input.namespace]):
@@ -132,6 +147,7 @@ async def _request(input: CuratorOpinionsRequestInput) -> CuratorOpinionsRequest
             "estimate_calls": estimate.calls,
             "estimate_usd": estimate.usd,
             "priced": estimate.priced,
+            **audit_label.subject_field(*plan.counted),
         },
     )
     return out.model_copy(update={"request_id": request_id, "state": codes.REQUEST_QUEUED})
@@ -220,11 +236,30 @@ async def _plan(
 ) -> _Plan:
     """What a request for `memory_ids` would ask about and pass over, each id once in
     the order sent. The rows are read by id inside the namespace, so an id of another
-    namespace reads as a missing one. An id that is no UUID is not bound."""
+    namespace reads as a missing one. An id that is no UUID is not bound. A row stored
+    in the derived shadow is passed over: the worker reads the namespace under the plain
+    filter, which holds no shadow row, so it would never ask about one. Of an id's rows
+    under the namespace's own name that the caller reads, the one the worker would read
+    is judged: the newest that is neither marked `high` nor `scoped`, else the newest."""
     sent = list(dict.fromkeys(memory_ids))
     found = await store.chosen_rows(org, namespace, [i for i in sent if codes.is_memory_id(i)])
-    # A row without a content hash names no content an opinion could be stored on.
-    rows = {r["id"]: r for r in found if r["content_sha256"]}
+    # Each id's rows, newest first as the statement answers them.
+    target: dict[str, list[Mapping[str, Any]]] = {}
+    shadow: dict[str, Mapping[str, Any]] = {}
+    for r in found:
+        if naming.is_shadow(r["namespace"]):
+            shadow.setdefault(r["id"], r)
+        else:
+            target.setdefault(r["id"], []).append(r)
+    judged: dict[str, Mapping[str, Any]] = {}
+    rows: dict[str, Mapping[str, Any]] = {}
+    for memory_id, held in target.items():
+        read = next((r for r in held if not r["high"] and not r["scoped"]), held[0])
+        judged[memory_id] = read
+        # A row without a content hash names no content an opinion could be stored on,
+        # and the worker reads no older row in its place.
+        if read["content_sha256"]:
+            rows[memory_id] = read
     sendable = [r for r in rows.values() if not r["high"] and not r["scoped"]]
     stored: set[tuple[str, str, int]] = set()
     texts: dict[str, str] = {}
@@ -236,6 +271,11 @@ async def _plan(
     plan = _Plan()
     for memory_id in sent:
         row = rows.get(memory_id)
+        if memory_id in shadow and memory_id not in target:
+            # The caller reads the row, so its key tells it nothing new.
+            key = shadow[memory_id]["memory_key"]
+            plan.passed_over.append(_passed(memory_id, codes.PASSED_LABELLED, key))
+            continue
         if row is None:
             plan.passed_over.append(_passed(memory_id, codes.PASSED_NOT_PENDING))
             continue
@@ -250,6 +290,7 @@ async def _plan(
         plan.asked.append(CuratorAsked(memory_id=memory_id, memory_key=row["memory_key"]))
         plan.chosen.append((memory_id, prefix))
         plan.texts.append(text or "")
+    plan.counted = [judged[i] for i in sent if i in judged]
     return plan
 
 

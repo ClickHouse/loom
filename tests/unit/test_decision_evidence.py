@@ -525,6 +525,31 @@ def test_a_namespace_with_no_mirrored_source_checks_no_copy(docs, mirror, monkey
     assert llm.calls == [] and mirror["asked"] == []
 
 
+@pytest.mark.parametrize("ref", [REF, MIRRORED], ids=["own", "mirrored"])
+def test_a_label_condition_that_could_not_verify_marks_a_turn_read_the_servers(
+    docs, mirror, monkeypatch, ref: EvidenceRef
+) -> None:
+    """Fails when a mirrored copy's turns, read as private work, drop the mark of the label
+    condition the read applies when it rests on a grant that could not be read
+    (`label_scope.kept_rows` notes it): the request's ledger row counts it as the server's
+    failure, as for a document the namespace holds itself."""
+    from server.auth import fail_closed
+    from server.knowledge.app import discussion_reads
+
+    turn_texts = discussion_reads.turn_texts
+
+    async def unverified_texts(org: str, namespace: str, pairs: list[tuple[str, int]]) -> dict:
+        fail_closed.note_answered_unverified()
+        return await turn_texts(org, namespace, pairs)
+
+    monkeypatch.setattr(discussion_reads, "turn_texts", unverified_texts)
+    _llm(monkeypatch, _reply(owner="Ana Ruiz owns the rollout"))
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        verdicts, _, _ = _served_reads({"owner": "Ana Ruiz"}, ref)
+    assert verdicts.supported == {"owner"} and bag.answered_unverified
+
+
 @pytest.mark.parametrize(
     "reply",
     [TimeoutError("provider"), ConnectionError("provider"), "not json", '{"claims": []}'],
