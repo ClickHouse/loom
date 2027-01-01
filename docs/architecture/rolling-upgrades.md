@@ -36035,6 +36035,37 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_cascade_causes.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1361. **A person erasure's rewrite of a kept decision's records leaves an owner or
+      decision maker ref that holds none of the person's keys as stored** (no migration,
+      setting or wire field; the record JSON and the field row of such a ref differ by
+      build). The rewrite removes the person's keys from each record's `owner_ref` and
+      `decision_maker_ref`. Of the refs that name `keys` once, N writes again only one
+      whose `keys` hold one of them; N-1 writes again every ref that has a `keys` list, in
+      the form `decision.record` stores: no space after a separator, its members sorted by
+      name, characters outside ASCII escaped. A ref `decision.record` stored holds the
+      same text on both builds. A ref a record write stored in another form, which names
+      `keys` once and holds none of the person's keys, keeps its text, its field row's
+      state and that row's evidence id on N. N-1 stores the other text for it: a field row
+      stored `unknown` or `rejected` is written `value` with that text and no evidence id,
+      since rule 1282 keeps a stored state only while the value is the stored one, and a
+      `value` row holds that text and loses its evidence id. A ref N-1 wrote again stays
+      as N-1 wrote it on N, with its row. A ref that loses a key is written in that form
+      on both builds. N reads only the text entries of a ref's `keys` as keys and leaves
+      any other entry in the list; N-1 compares every entry, and its rewrite of a record
+      whose ref holds an entry it cannot compare does not complete until a run on N. A ref
+      whose text names `keys` more than once is read at its first member by the stored
+      match and the erasure's census and at its last by the rewrite. N writes it again in
+      that form whatever its `keys` hold, so the text names `keys` once and its field row
+      is written as a value the change brings, a `value` row with no evidence id; N-1
+      writes it again when its last `keys` is a list and leaves it as stored otherwise,
+      and an erasure whose census reads a key in the first member does not complete until
+      a run on N. A ref whose text nests deeper than the parser reads stays as stored on
+      N, and N-1's rewrite of its record does not complete until a run on N.
+      `tests/unit/test_record_rewrite_stored_values.py`,
+      `tests/unit/test_speaker_decisions_versions.py` and
+      `tests/unit/test_speaker_decisions_people.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1361. **A guarded `knowledge.delete` below a head ClickHouse does not hold says so in its
       `note`** (no migration, no setting, no stored form; the answer field `note`;
       `writes._delete`, `writes._delete_found`, `writes._head_conflict`). Under the
