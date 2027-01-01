@@ -29,10 +29,10 @@ from server.workers.status import record_pass
 
 WORKER = "content_compaction"
 
-# Not a setting: the most shards the cursor names. A shard id has at most 19 digits, and a
-# bound's end 10 and a bound in hours fewer, so 100 shards, the pass's start and the last
-# shard it finished keep the cursor within what the status row stores
-# (`pass_context.MAX_CURSOR`), which cuts a longer one to text no look can read.
+# Not a setting: the most shards the cursor names. A shard id has at most 19 digits, a
+# bound's end 10 and a bound in hours 3, so 100 shards, the pass's start and the last shard
+# it finished fit in what the status row stores (`pass_context.MAX_CURSOR`), which cuts a
+# longer cursor to text no look can read.
 _NAMED: Final = 100
 
 
@@ -93,7 +93,7 @@ def _cursor() -> tuple[int, dict[int, int], dict[int, int], int, int | None]:
     the look cannot read leaves the others."""
     return (
         _read("started", int, 0),
-        _read("failed", _per_shard, {}),
+        _read("failed", _failed, {}),
         _read("deferred", _per_shard, {}),
         _read("left", int, 0),
         _read("after", int, None),
@@ -109,6 +109,15 @@ def _read[T](key: str, parse: Callable[[Any], T], empty: T) -> T:
         return parse(value)
     except (TypeError, ValueError, AttributeError):
         return empty
+
+
+def _failed(value: Any) -> dict[int, int]:
+    """The cursor's failed shards, each with its bound in hours. An earlier build writes a
+    list of shards, each of which takes the shortest bound,
+    `content_compaction_interval_hours` (docs/architecture/rolling-upgrades.md, rule 4)."""
+    if isinstance(value, list):
+        return dict.fromkeys(map(int, value), settings.content_compaction_interval_hours)
+    return _per_shard(value)
 
 
 def _per_shard(value: Any) -> dict[int, int]:

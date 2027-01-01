@@ -2524,6 +2524,30 @@ async def test_the_compaction_worker_runs_once_an_interval_and_a_failed_shard_at
     assert ran == [None, {6: 100}, {6: 100}, None]
 
 
+async def test_a_look_runs_the_failed_shards_an_earlier_builds_cursor_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a look drops the failed shards of a cursor an earlier build wrote, a list
+    of shard ids with no bounds, so they wait for the next pass, or runs them with any bound
+    but the shortest."""
+    monkeypatch.setattr(settings, "content_compaction_interval_hours", 24)
+    started = int(datetime.now(UTC).timestamp()) - 3600
+    earlier = {"started": started, "failed": [6, 9], "deferred": {}, "left": 0}
+    cursor = {"value": json.dumps(earlier)}
+    ran: list[dict[int, int]] = []
+
+    async def retry(failed: Any, _deferred: Any, _started: datetime) -> cc.Result:
+        ran.append(dict(failed))
+        return cc.Result()
+
+    monkeypatch.setattr(cc, "retry", retry)
+    monkeypatch.setattr(pass_context, "resume_cursor", lambda: cursor["value"])
+    monkeypatch.setattr(pass_context, "set_cursor", lambda v: cursor.update(value=v))
+    await compaction_worker.run_pass()
+    assert ran == [{6: 24, 9: 24}]
+    assert json.loads(cursor["value"])["started"] == started
+
+
 async def test_a_shard_whose_rewrite_waits_for_a_writer_replica_is_tried_at_each_look(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

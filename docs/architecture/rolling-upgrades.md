@@ -234,6 +234,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    next reconciliation leaves the path out. N-1 reading N's record finds no map, so its
    backfill reads those paths again, refuses them again and writes its map back, which N
    ignores.
+   The `content_compaction` resume cursor holds in N-1 a list of the failed shards
+   (`failed`). N writes a map of each failed shard to the compaction bound the pass took for
+   it, and the last shard a pass finished (`after`), at once, an exception to this rule
+   that is safe because N-1 reads the map's keys as its shard ids and ignores `after`; a
+   cursor N-1 writes holds no `after`, so N's next pass starts at the lowest shard. N reads
+   N-1's list as those shards, each with `content_compaction_interval_hours`, the shortest
+   bound, so a look can rewrite such a shard once before its own bound.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.

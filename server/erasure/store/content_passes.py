@@ -586,18 +586,16 @@ def handed_pages(handed: Mapping[int, int]) -> list[tuple[list[int], bool]]:
     of more keys is a page alone, which the step deletes a key range at a time: each page
     comes with whether it is one."""
     pages: list[list[int]] = []
-    sizes: list[int] = []
-    width = 0
+    keys = width = 0
     for run, n in handed.items():
         added = ch_params.rendered_width(run)
-        if not pages or sizes[-1] + n > HANDED_PAGE_ROWS or width + added > ch_params.FIELD_BYTES:
+        if not pages or keys + n > HANDED_PAGE_ROWS or width + added > ch_params.FIELD_BYTES:
             pages.append([])
-            sizes.append(0)
-            width = 2  # the brackets
+            keys, width = 0, 2  # the brackets
         pages[-1].append(run)
-        sizes[-1] += n
+        keys += n
         width += added
-    return [(runs, n > HANDED_PAGE_ROWS) for runs, n in zip(pages, sizes, strict=True)]
+    return [(runs, len(runs) == 1 and handed[runs[0]] > HANDED_PAGE_ROWS) for runs in pages]
 
 
 async def page_end(c: ch.ContentShardClient, run: int, after: Key) -> Key | None:

@@ -2486,9 +2486,8 @@ rewrite. While the worker is off (`erasure_reclaim_enabled` false) no look moves
 so the line reads nothing and warns that no shard runs the pass: masked rows stay in their
 parts until merges, and erased heads, finished hold waits, unreferenced access groups and
 the centres of slices with an erased version are kept. A waiting shard whose rewrite then
-fails moves to the failed shards, which the line does not check. The pass's worker status
-lists the waiting shards too (`deferred`), but the status row cuts that field at 200
-characters, so it names only the first few.
+fails keeps waiting. The pass's worker status lists the waiting shards too (`deferred`), but
+the status row cuts that field at 200 characters, so it names only the first few.
 
 ### The space pass
 
