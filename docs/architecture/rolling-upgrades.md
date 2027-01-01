@@ -36689,7 +36689,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_hints_store_figures.py` and `tests/unit/test_pg_records.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1122. **A search trace row names the row each key came from, and a read judges each hit by
+1383. **A search trace row names the row each key came from, and a read judges each hit by
       that row** (`533_search_trace_returned_rows.sql` adds
       `loom.search_trace_log.returned_rows`, default `[]`; no setting, no wire field). N
       writes, for each key of `returned_keys` and in its order, the namespace the hit's row
