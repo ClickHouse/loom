@@ -112,6 +112,11 @@ _RRF_K = 60.0
 # The most candidates of a kind one search judges: what one read of keys walks at once.
 # not a setting: bounds the versions one search holds in this process
 _JUDGED_MAX = 4096
+# The least margin past the second the as-of set is built at which it tests the
+# retention window (`_heads_today_by`): where no deadline, or a short one, bounds a leg,
+# the search's time would otherwise outrun a margin of that deadline on most attempts.
+# Not a setting: only the refusal holds the guarantee, the margin only its rate.
+_HORIZON_FLOOR_S = 30
 # The kinds memory.search and memory.ask return with no time field and not with one:
 # none. Shared copies are returned at the time asked.
 MEMORY_KINDS: tuple[Kind, ...] = ()
@@ -317,15 +322,15 @@ def _heads_today_by() -> HeadsToday:
     """What the as-of set judges the readable heads today by: the deployment's window
     days, and the second it tests the window at, its horizon. The guards judge at their own
     instant, after the legs (`past_time.read_ranked`), and a head only falls due as time
-    passes, so the horizon is this second plus the deadline of one attempt of a leg
-    (`ch.caller_shaped_read_deadline_s`), or this second where no deadline bounds one. That
-    does not bound when the guards read: a leg waits for its slots before its deadline
-    starts, an attempt may be retried, and the shared legs run after. So the guards refuse
-    a request whose set tested the window when they read past the horizon with a window in
-    force (`search_outlived_horizon`), and otherwise count every key the set could miss.
-    The set may keep a key whose head falls due after their read, which the label check
-    drops."""
-    margin_s = math.ceil(caller_shaped_read_deadline_s())
+    passes, so the horizon is this second plus a margin: the deadline of one attempt of a
+    leg (`ch.caller_shaped_read_deadline_s`), and at least `_HORIZON_FLOOR_S`. No margin
+    bounds when the guards read: a leg waits for its slots before its deadline starts, an
+    attempt may be retried, and the shared legs run after. So the guards refuse a request
+    whose set tested the window when they read past the horizon with a window in force
+    (`search_outlived_horizon`), and otherwise count every key the set could miss. The
+    margin trades those refusals against the keys the set keeps whose head falls due after
+    the guards read, which the label check drops."""
+    margin_s = max(math.ceil(caller_shaped_read_deadline_s()), _HORIZON_FLOOR_S)
     return HeadsToday(int(time.time()) + margin_s, past_time.window_fallback())
 
 

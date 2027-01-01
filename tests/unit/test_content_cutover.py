@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from server.core import content_directory, content_placement, pg
+from server.core import content_directory, content_placement, pg, pg_cursors
 from server.core.content_directory import Entry
 from server.core.hashing import sha256_document_text
 from server.core.listed_names import LISTED_BYTES, quoted_scope
@@ -36,6 +36,7 @@ from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
 from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
 from server.knowledge.store import content_cutover as cutover_store
+from server.knowledge.store import content_restores
 from server.settings import settings
 
 AT = datetime(2026, 3, 4, 5, 6, 7)
@@ -334,8 +335,8 @@ def _org(
             raise fails[namespace]
         return True
 
-    monkeypatch.setattr(content_cutover.store, "namespaces", registered_namespaces)
-    monkeypatch.setattr(content_cutover.pg_cursors, "namespaces", synced_namespaces)
+    monkeypatch.setattr(cutover_store, "namespaces", registered_namespaces)
+    monkeypatch.setattr(pg_cursors, "namespaces", synced_namespaces)
     monkeypatch.setattr(content_cutover, "cutover_namespace", cutover_namespace)
     return tried
 
@@ -451,10 +452,10 @@ async def test_a_restarted_copy_logs_its_namespace_quoted(
     async def delete_pairs(*_: Any) -> None:
         raise Stop
 
-    monkeypatch.setattr(content_cutover.store, "done", not_done)
+    monkeypatch.setattr(cutover_store, "done", not_done)
     monkeypatch.setattr(content_cutover, "_place", made_before)
-    monkeypatch.setattr(content_cutover.content_directory, "writer_client", writer_client)
-    monkeypatch.setattr(content_cutover.content_restores, "delete_pairs", delete_pairs)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_restores, "delete_pairs", delete_pairs)
     caplog.set_level(logging.INFO, logger=content_cutover.__name__)
     with pytest.raises(Stop):
         await content_cutover.cutover_namespace("acme", namespace)

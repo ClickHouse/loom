@@ -443,10 +443,19 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     rows = [r for r in rows if r is target or not held(r)]
     stitched = "\n\n".join(str(r["content"]) for r in rows)
     # The passage is built from several chunks: it takes the strictest of their classes,
-    # each read with its parent key's rows under any identity of the namespace.
+    # each read with its parent key's rows under any agent, session and run of the
+    # namespace, inside the read's user bound: a row of another user classes no chunk.
     copied = chunk_class(
         *await with_parent_classes(
-            rows, org=input.org, namespace=input.namespace, session_id=None, session_ids=[], ch=ch
+            rows,
+            org=input.org,
+            namespace=input.namespace,
+            agent="*",
+            user_id=bound,
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            ch=ch,
         )
     )
 

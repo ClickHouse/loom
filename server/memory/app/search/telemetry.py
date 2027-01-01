@@ -18,6 +18,7 @@ from server.memory.api.models_search import MemorySearchInput, MemorySearchOutpu
 from server.memory.app import after_write, private_notes
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
+from server.memory.domain.search_sql import agent_filter
 from server.memory.domain.search_types import hit_row, is_shared_row, trace_row
 from server.memory.store.rows import IdentityKey
 
@@ -447,13 +448,17 @@ async def _schedule_auto_touch(
 def _schedule_recall_credit(input: MemorySearchInput, hits: list[Any]) -> None:
     """One recall credit per returned key, written in the background: observability only,
     never read by retrieval, so fire-and-forget rather than block on a memory_id lookup + N
-    writes. The request's consumer is the credit's audit column."""
+    writes. The request's consumer is the credit's audit column. A key's credit lands on
+    a row the search could serve: one inside the request's read scope and the agent,
+    user, session, session set and run the search was bounded to, the agent being the
+    one a private search names, as the fact leg bounds it (`agent_filter`)."""
     from server.observability.consumer import current_consumer
 
     _consumer = str(current_consumer() or "")
 
     async def _bg_usage() -> None:
         try:
+            from server.identity.app.request_scope import request_scope
             from server.memory.app import recall_credit
             from server.memory.store import usage as memory_repo_usage
 
@@ -463,13 +468,20 @@ def _schedule_recall_credit(input: MemorySearchInput, hits: list[Any]) -> None:
                 ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(h.memory_key)
             # Through the same funnel memory.ask's cited-used credit takes, rather than one
             # per row (which would credit every session's copy of a key), on a copy the
-            # reader's labels admit.
+            # reader's labels admit. The task keeps the request's context, so the scope is
+            # the request's; one that does not resolve writes no credit.
             await memory_repo_usage.record_usage_for_keys(
                 input.org,
                 ns_keys,
                 event_type="recall",
                 agent=input.agent,
                 consumer=_consumer,
+                scope=request_scope(),
+                read_agent=(agent_filter(input.agent) if input.scope == "private" else "") or None,
+                user_id=input.user_id,
+                session_id=input.session_id,
+                session_ids=list(input.session_ids),
+                run_id=input.run_id,
                 label=await recall_credit.reader_label(input.org, ns_keys),
             )
         except Exception as e:  # noqa: BLE001 — background recall credit must not fail the search

@@ -200,27 +200,51 @@ are conditions of these legs' statements: the fact leg, the chunk leg, records, 
 digests, the current-state observation, a computed date difference and `derived_aggregate`
 each pick only rows of that user, session or set of sessions, and with no user named
 session digests, the observation and the date difference pick among the rows written for
-no user. An entity summary restates memories of every session and an entity vector names a
-memory's key, and neither stores a session to test, so a search bounded to a session or to
-a set of sessions serves no entity summary and adds no entity-vector match to a row's
-entity boost.
+no user. Under a `run_id` the observation picks among the rows written under that run, and
+`derived_aggregate`, whose values store no run, counts a value only while the memory
+behind it is a row of that run. An entity summary restates memories of every session and
+an entity vector names a memory's key, and neither stores a session to test, so a search
+bounded to a session or to a set of sessions serves no entity summary and adds no
+entity-vector match to a row's entity boost. An entity vector stores no run either: a
+search filtered to a run reads it, and its match counts only for a row the search serves
+inside the run.
 
 These reads beside the legs take the same conditions: the `recent_first` and
 `anchor_first` rows, the rows a chunk takes its parent's entity overlap, dates and classes
-from, the entities `mention_boost` weighs and a hit's `include_usage` counters. The
-`recent_first` and `anchor_first` rows are those of the session the search is bounded to,
-inside the set of sessions when it names one too; a search bounded to a set alone reads
-the rows of the set's sessions, and one bounded to neither reads the rows written for no
-session. The rows that give a chunk its parent's entity overlap, dates and classes are the
-rows of the parent key inside the read's agent, user, session and run bounds, under either
-memory authority. The entities `mention_boost` weighs are read from the rows inside the
-read's user, session, set of sessions and run and, when the search names an agent, among
-that agent's rows and the shared rows. A hit's `include_usage` counters are read from the
-rows of the read's user, session and set of sessions; the folded reinforcement they are
-compared with is kept per user, not per session. `retrieval_cost_estimate` counts the
-reads that run: no entity-vector query and no entity embedding under a session bound, and
-no graph query or triple call for a search the graph stages do not run for (one bounded to
-a user, a session, a set of sessions or a run, and a private search of one agent's rows).
+from, the session digest a chunk takes its session's date from, the entities
+`mention_boost` weighs, a hit's `include_usage` counters and the keys the key-match arm
+tests before it reads. The `recent_first` and `anchor_first` rows are those of the session
+the search is bounded to, inside the set of sessions when it names one too; a search
+bounded to a set alone reads the rows of the set's sessions, and one bounded to neither
+reads the rows written for no session. `*` as a search's `user_id` or `session_id` is a
+name to its legs, not every user or session, and such a search reads no `recent_first` or
+`anchor_first` row. The rows that give a chunk its parent's entity overlap, dates and
+classes are the rows of the parent key inside the read's agent, user, session and run
+bounds, under either memory authority. The digest that gives a chunk its session's date is
+one written under the agent a private search names and under the read's user, so a digest
+another agent or user wrote for a session of the same name dates none of the read's
+chunks. A capture stores a session's digest under the request's `user_id` and the
+[raw-turn chunks it keeps for a person](extraction.md#drawn-from-restricted-items) under
+that person, so where the two differ a search bounded to the person dates such a chunk by
+its parent. The entities `mention_boost` weighs are read from the rows inside the read's
+user, session, set of sessions and run and, when the search names an agent, among that
+agent's rows and the shared rows. A hit's `include_usage` counters are read from the rows
+of the read's user, session, set of sessions and run and, when a private search names an
+agent, from that agent's rows; the folded reinforcement they are compared with is kept per
+agent and user, not per session or run. The key-match arm first tests whether any key can
+match, over the rows of the agent it names with the shared rows and of the read's user,
+session and set of sessions: a key only another agent, user or session holds starts no
+read of the arm, and `retrieval_work.key_match_precheck_skipped`, the namespaces whose
+read the test spared, says nothing of such a key. A recall credit lands on a row the
+search could serve: the newest live row of a returned key inside the request's read scope,
+the read's user, session, set of sessions and run and, when a private search names an
+agent, among that agent's rows; a returned key that holds no such row takes none. A hit
+whose leg names no row takes its body from a row of the read's session, from a row written
+for no session in a read bounded to none, and from none under a set of sessions alone.
+`retrieval_cost_estimate` counts the reads that run: no entity-vector query and no entity
+embedding under a session bound, and no graph query or triple call for a search the graph
+stages do not run for (one bounded to a user, a session, a set of sessions or a run, and a
+private search of one agent's rows).
 
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))
@@ -997,9 +1021,11 @@ records is answered with that fact first (per request `presupposition_rule`). Un
 ask sends `reinforce: false` or is a
 [measurement read](../observability/cost-and-usage.md#memory-usage-counters), cited keys
 get a `used_cited` usage event, so ranking follows use, and a `contradicted` consistency
-verdict gives the row it names a `contradicted` event. An ask whose knowledge read marks
-the request as reading a [mirror](../../architecture/document-sources.md#the-mirror) (it
-runs a mirror leg, or its plan could not be read) writes neither, for any row.
+verdict gives the row it names a `contradicted` event. Each lands on a row the ask could
+serve: the newest live row of the key inside the request's read scope and the agent,
+user, session and run the ask is bounded to. An ask whose knowledge read marks the
+request as reading a [mirror](../../architecture/document-sources.md#the-mirror) (it runs
+a mirror leg, or its plan could not be read) writes neither, for any row.
 
 When the retrieved memories hold a definition whose name another definition of the
 namespace also holds, the answering model is told to state each definition it is given
@@ -1098,14 +1124,17 @@ others a share. The prompt names the role of a source turn or a dated turn as `u
 `assistant` or `tool`, and as `turn` for any other role its row stores, `system`
 included; a dated turn that stores no role is named `user`.
 
-The rows and chunks an ask adds beside its searches are read under the agent, the user and
-the session its search reads under: the rows and chunks the question names outright and
-each hop of their chase, the chunks of the sessions its dates mention, the rows that
-state each option of a multiple-choice question, and bridge and facet completion. An ask
-bounded to a session (`session_id`, or `read_scope` `own_session`) adds no row or chunk of
-another session there, and a chunk it adds takes its parent's classes, and the hold of an
-unattested `external` parent, from the rows of the parent key under that agent, user and
-session.
+The rows and chunks an ask adds beside its searches are read under the agent, the user,
+the session and the run its search reads under: the rows and chunks the question names
+outright and each hop of their chase, the chunks of the sessions its dates mention, the
+rows that state each option of a multiple-choice question, and bridge and facet
+completion. An ask bounded to a session (`session_id`, or `read_scope` `own_session`) adds
+no row or chunk of another session there, one filtered to a run adds none written under
+another run, and a chunk it adds takes its parent's classes, and the hold of an
+unattested `external` parent, from the rows of the parent key under that agent, user,
+session and run. The chunks of the sessions its dates mention are dated by a session's
+digest written under the ask's agent and user, so an ask bounded to a person adds no chunk
+kept for that person by the date of a digest stored under another user.
 
 An ask reads raw conversation turns inside what its caller may read. The dated turns are
 `memory.recall`'s, so they lie in the caller's

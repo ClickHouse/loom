@@ -51,7 +51,7 @@ from server.core import (
     scan_slots,
     write_deadline,
 )
-from server.core.background import gather_or_cancel
+from server.core.background import eager_gather, gather_or_cancel
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -336,10 +336,11 @@ def caller_shaped_ceilings() -> dict[str, float]:
 
 
 def caller_shaped_read_deadline_s() -> float:
-    """The deadline of one attempt of a caller-shaped read, in seconds: the smaller of the
-    read class's (`class_timeout_s`) and the caller-shaped ceiling
-    (`ch_caller_shaped_max_execution_s`), each where it is positive; 0 where neither
-    bounds it."""
+    """The deadline this client sends with one attempt of a caller-shaped read, in
+    seconds: the smaller of the read class's (`class_timeout_s`) and the caller-shaped
+    ceiling (`ch_caller_shaped_max_execution_s`), each where it is positive; 0 where it
+    sends neither. A 0 is no bound ClickHouse keeps to: a read run as the reader user
+    (`ch_reader_user`) is still capped by the `loom_reader` profile."""
     bounds = (class_timeout_s("read"), float(settings.ch_caller_shaped_max_execution_s))
     return min((bound for bound in bounds if bound > 0), default=0.0)
 
@@ -2279,22 +2280,23 @@ class CHClient:
             await asyncio.gather(*proofs, return_exceptions=True)
             retired = list(self._retired.values())
             self._retired.clear()
-            for old in retired:
-                try:
-                    await old.close()
-                except Exception:  # noqa: BLE001 — closing is best effort
-                    pass
-                except BaseException:
-                    # A retired close waits for its statement, so a cut can land here: it
-                    # leaves no driver open. Forcing a driver that closed does nothing.
-                    for driver in retired:
+            try:
+                for old in retired:
+                    try:
+                        await old.close()
+                    except Exception:  # noqa: BLE001 — closing is best effort
+                        pass
+                if self._client is not None:
+                    await self._client.close()
+            except BaseException:
+                # A close waits for its statement, so a cut can land in any of them, and
+                # the current close can fail: no driver is left open. Forcing a closed
+                # driver does nothing.
+                for driver in [*retired, self._client]:
+                    if driver is not None:
                         driver._force_close()
-                    if self._client is not None:
-                        self._client._force_close()
-                        self._client = None
-                    raise
-            if self._client is not None:
-                await self._client.close()
+                raise
+            finally:
                 self._client = None
         finally:
             for kept, transport in enumerate(idle):
@@ -3657,16 +3659,11 @@ async def content_shard_client(host: str, port: int, database: str) -> ContentSh
 
 
 async def disconnect_content_shard_clients() -> None:
-    """Close every content shard client this process reached, all at once: a close that
-    fails or hangs leaves none of the others open, and a cut cancels each close still
-    running, which closes its drivers' connections without waiting for them. The first
-    failure is raised once every close ended."""
+    """Close every content shard client this process reached, all at once (`eager_gather`).
+    A close that is cut closes its drivers' connections without waiting for them."""
     clients = [client for client in _content_shards.values() if client.connected]
     _content_shards.clear()
-    ended = await asyncio.gather(*(c.disconnect() for c in clients), return_exceptions=True)
-    for result in ended:
-        if isinstance(result, BaseException):
-            raise result
+    await eager_gather([c.disconnect() for c in clients])
 
 
 def describe_cache_clear() -> None:

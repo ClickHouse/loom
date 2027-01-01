@@ -250,9 +250,18 @@ def one_of_unfolded[T](
     clickhouse-local. A list read through a subquery (`IN (SELECT arrayJoin(...))`) is
     kept too, but the query condition cache keeps no filter that holds a subquery, so each
     run of such a statement reads every granule its other conditions leave."""
-    terms, params = _terms(values, name, of, "")
-    listed = terms[0] if len(terms) == 1 else f"arrayConcat({', '.join(terms)})"
+    listed, params = array_unfolded(values, name, of=of)
     return f"has({listed}, {column})", params
+
+
+def array_unfolded[T](
+    values: Sequence[T], name: str, *, of: str = "String"
+) -> tuple[str, dict[str, list[T]]]:
+    """`values` as one array of the statement, and its parameters: `{name:Array(of)}`,
+    a list longer than one form field bound in as many parameters as it takes and joined
+    with `arrayConcat` (`one_of_unfolded`'s list)."""
+    terms, params = _terms(values, name, of, "")
+    return (terms[0] if len(terms) == 1 else f"arrayConcat({', '.join(terms)})"), params
 
 
 def one_of_by_statement[T](
