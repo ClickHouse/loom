@@ -230,6 +230,19 @@ def test_every_question_is_read_whole_with_the_long_question_trim_off(monkeypatc
     assert asks_for_docs(_question(60, "docs", 59))
 
 
+def test_naming_a_source_file_still_demotes_a_root_test_module() -> None:
+    """A traceback names the caller's script and a source file. Naming a file keeps
+    the entry-point lift off, and it still demotes a test module the opening did
+    not ask for. `test_requests.py` sits at the repository root, so only the prose
+    test-file rule matches it."""
+    test = _u("test_requests.py", 0.040)
+    impl = _u("requests/sessions.py", 0.030)
+    query = "Unicode method names raise UnicodeDecodeError in requests/sessions.py"
+    assert not asks_for_tests(query)
+    assert not asks_for_implementation(query)
+    assert _apply_fusion_signals([test, impl], query)[0].path == impl.path
+
+
 def test_a_report_that_mentions_a_test_and_a_release_keeps_both_path_penalties() -> None:
     """A pasted report names a test or a release where the fault showed; its fix is
     in source. A long prompt that opens with the request still gets what it asks for."""

@@ -822,7 +822,10 @@ no site.
 
 For a prose question, `code.search` favors implementation files over tests,
 benchmarks, lockfiles, CI workflows and documentation trees. A question that
-names a file or asks about one of those categories keeps its usual ranking.
+asks about one of those categories keeps its usual ranking, and so does a
+question that names only a file of that kind. Naming a source file does not
+turn the test penalty off: a test module the question also names, such as the
+script in a traceback, still ranks below the source.
 For a repository tour, search can lead with the source entry declared in the
 root `package.json` or a published workspace package. It favors a package whose
 directory matches the repository name. A tour also ranks licenses, locale

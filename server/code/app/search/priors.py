@@ -436,6 +436,28 @@ def _implementation_factor(
     return 1.0 + _ENTRY_LIFT if unit.path in entry_paths else 1.0
 
 
+def _counts_as_noise(
+    path: str,
+    mentions: tuple[str, ...],
+    *,
+    names_source: bool,
+    prose: bool,
+    preview_match: bool,
+) -> bool:
+    """Whether `path` takes the test and bench penalty.
+
+    `prose` applies the filename rules, so a root `test_*.py` counts. Naming
+    that path, when the question names no source file, keeps it. A report that
+    also names a source file is about the source, and a test path in it is
+    where the fault showed.
+    """
+    if not _noise_path(path, prose=prose, preview_match=preview_match):
+        return False
+    if names_source:
+        return True
+    return not any(_mention_matches_path(path, name) for name in mentions)
+
+
 def _apply_fusion_signals(
     ranked: list[CodeUnit],
     query: str,
@@ -463,6 +485,11 @@ def _apply_fusion_signals(
         prose_penalty = 1.0
     keywords = frozenset(t for t in q_tokens if len(t) > 2 and t not in _QUERY_STOPWORDS)
     embedded = embedded_idents(query)
+    # A question that names only a test module is about that module. A report that
+    # also names a source file is about the source, and a test path in it is where
+    # the fault showed.
+    mentions = file_mentions(query)
+    names_source = any(not _noise_path(name, prose=True) for name in mentions)
     implementation = prose and asks_for_implementation(query, intent)
     orient = implementation and _project_question(query)
     # A preview chooses files before declarations. A common word matching one
@@ -477,7 +504,13 @@ def _apply_fusion_signals(
     scored: list[tuple[CodeUnit, float]] = []
     for u in ranked:
         s = u.score
-        noisy = _noise_path(u.path, prose=implementation, preview_match=u.path in supported)
+        noisy = _counts_as_noise(
+            u.path,
+            mentions,
+            names_source=names_source,
+            prose=prose,
+            preview_match=u.path in supported,
+        )
         if not test_intent and noisy and not (prose and intent & _BENCH_INTENT):
             s *= _ORIENT_AUX if orient else _NOISE_PENALTY
         if implementation and not noisy:
@@ -621,17 +654,29 @@ def _kind_prior_table(requested: str | None) -> dict[str, float] | None:
     return _KIND_PRIOR_TABLES[name]
 
 
-def query_names_file(query: str) -> bool:
-    """A qualified path with any extension, or a file name with a known extension
-    ("WriteBufferFromS3.cpp", "src/IO/ReadBufferFromS3.h:40")."""
-    return any(
-        "/" in name
+def file_mentions(query: str) -> tuple[str, ...]:
+    """File names and paths a question writes, in order, as `query_names_file` reads
+    them ("WriteBufferFromS3.cpp", "src/IO/ReadBufferFromS3.h:40")."""
+    return tuple(
+        name
+        for name in _FILE_MENTION_RE.findall(query)
+        if "/" in name
         or lang_for_path(name)
         or detect_by_extension(name)
         or name.lower().endswith((".lock", ".lockb", ".sum"))
         or _LOCKFILE_RE.search(name)
-        for name in _FILE_MENTION_RE.findall(query)
     )
+
+
+def query_names_file(query: str) -> bool:
+    """A qualified path with any extension, or a file name with a known extension."""
+    return bool(file_mentions(query))
+
+
+def _mention_matches_path(path: str, name: str) -> bool:
+    """True when `name` is `path` or a slash-bounded suffix or prefix of it."""
+    path_l, name_l = path.lower(), name.lower().lstrip("./")
+    return path_l == name_l or path_l.endswith("/" + name_l) or name_l.endswith("/" + path_l)
 
 
 # The language tags of a path whose units keep the table's score under functions first.
