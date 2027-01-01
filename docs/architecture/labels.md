@@ -1743,6 +1743,19 @@ covers it. A `mine` list decides before it reads the stewardship items (`steward
 so it answers with the figures of a namespace that holds no document. A list of deleted documents
 holds its figures back on every page, since it reads on past the documents removed for privacy.
 
+The `stale_section` kind of `namespace.worklist` counts and lists the open marks that alarm under
+the namespace's own name (`document_marks.open_count`, `open_oldest`). A mark holds no label
+column, so each statement keeps one only where the request's condition admits its document, as the
+stale page does (`document_marks._served_open_set`), over the target's own rows
+(`label_scope.without_shadows`), since an entry is addressed in the namespace: a document carrying
+a removal the caller does not hold, or any removal where the removals could not be read, takes no
+place of the count or the page. Each loads its scope through `request_work.decided_scope`. A
+stewardship item's `open_marks` (`document_marks.open_counts`) and the weekly reminder's
+`stale_sections` (`open_summary`) count the marks under the namespace's own name whole: the first
+counts only the addresses whose head there the caller is served, an item the scope hides being
+answered as no item before it, and the second serves no caller and counts as the reminder's items
+read the plain filter.
+
 A `repo` list, and the repository totals of `knowledge.inspect`, find their namespaces in the
 org's open marks of every namespace, with no label condition and whatever namespace the caller
 reads (`marks_read.repo_namespaces`, `document_marks.repo_namespaces_page`, and the mark events

@@ -228,12 +228,14 @@ its state and reason alone.
   document carries its `anchors` and `marks`.
 - `namespace.worklist` lists the `stale_section` kind to every viewer: each section with
   an open mark that alarms (one whose open parts are all back to the text is left out),
-  the oldest first, with the document's address, the mark's id and worst
-  state and the section, never a commit, author or code path
+  on a document of the namespace's own that the viewer's labels let them read, the oldest
+  first, with the document's address, the mark's id and worst state and the section,
+  never a commit, author or code path
   ([the worklist](./namespaces-and-sharing.md#the-worklist)).
 - A document's stewardship item carries `open_marks` in every `stewardship.list`,
-  `stewardship.get`, `stewardship.assign` and `stewardship.review` answer, and the
-  weekly reminder counts `stale_sections` with the age of the oldest
+  `stewardship.get`, `stewardship.assign` and `stewardship.review` answer, for a document
+  the caller is listed an item of, and the weekly reminder counts `stale_sections` with
+  the age of the oldest, every open mark stored under the namespace's own name
   ([stewardship](../architecture/stewardship.md#reminders)).
 
 ## Reading a document with `knowledge.get`

@@ -37380,6 +37380,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_reliance_keys.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1402. **`namespace.worklist` counts and lists a stale section only on a document its
+      caller's labels serve** (no migration, no setting, no stored form, no wire field;
+      `document_marks.open_count` and `open_oldest` read under the caller's label scope,
+      over the namespace's own name). On N the `stale_section` kind's count, its
+      `capped` flag and its entries leave out the open marks of a document under the
+      namespace's own name that carries a removal the caller does not hold, or any
+      removal where the caller's removals could not be read; N-1 counts and lists them,
+      with the document's address, the mark's id and the section's label. So while both
+      builds serve, one call can answer a larger count and more entries on N-1 than on N.
+      N also holds back the store figures of the kind's two statements wherever the
+      caller's label scope reads a label column, as under a readable shadow set, where
+      N-1 holds them only where the org check has seen a label. Neither build lists a
+      labelled document's marks, which the derived shadow stores, and stewardship's
+      `open_marks` and the weekly reminder's `stale_sections` count as on N-1. Both
+      builds write the same rows, and a rollback needs no step.
+      `tests/unit/test_worklist_stale_served_marks.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
