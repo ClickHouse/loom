@@ -14,7 +14,9 @@ governed definition the query names, within the page's quarter and with its name
 nothing for a name two namespaces define differently, never serves a passage the caller
 cannot read, and sends its names in the shard's one candidate statement. The definitions are
 the term leg's match, faked here as it serves them; the cell's glossary tests cover the
-match."""
+match.
+A chunk that only the query's pair reaches within the budget is a lexical candidate with
+pairs, and comes first, and none without them."""
 
 from __future__ import annotations
 
@@ -251,6 +253,52 @@ async def test_a_whole_org_search_sends_one_candidate_statement_to_each_shard(
         for e in (entry, other)
     ]
     assert sorted(found) == sorted(held)
+
+
+def _united(i: int) -> str:
+    """Doc 0 says "united states" once; docs 1 to 4 say united three times and docs 5 to 8
+    states, in chunks whose postings outweigh doc 0's."""
+    if i == 0:
+        return "the united states"
+    return f"united united united rivers {i}" if i < 5 else f"states states states lakes {i}"
+
+
+async def test_a_chunk_only_its_pair_reaches_is_a_lexical_candidate_with_pairs_and_comes_first(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "cs-pairs")
+    await _docs(entry, 9, _united)
+    await refresh_term_stats(shards.pooled)
+    # A target of two postings a word, a third less beside the pair: each word's read stops
+    # at its heavier postings, before doc 0's.
+    monkeypatch.setattr(settings, "knowledge_content_lexical_postings_per_term", 1)
+    monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", 1.0)
+
+    async def documents_vector(text: str, model: str, *, reads: Any) -> list[float]:
+        return [float(x) for x in _query(entry, 0, 1)]
+
+    monkeypatch.setattr(content_embedding, "documents_vector", documents_vector)
+    params: list[Any] = []
+    _sent(monkeypatch, params)
+
+    async def search() -> content_search.ContentAnswer:
+        return await content_search.search(
+            entry.org, [entry.namespace], "united states", principals(), limit=5,
+            lexical_weight=LEXICAL,
+        )  # fmt: skip
+
+    answer = await search()
+    top = answer.hits[0]
+    assert (top.source_uri, top.text, top.lexical_rank) == (_uri(0), _united(0), 1)
+    assert params[-1]["x_pairs"] == [(entry.ns_id, term_id("united states"))]
+    # The words' reads alone, at their whole target, do not reach it.
+    monkeypatch.setattr(settings, "knowledge_content_lexical_pairs", False)
+    answer = await search()
+    assert "x_pairs" not in params[-1]
+    assert all(h.lexical_rank is None for h in answer.hits if h.source_uri == _uri(0))
+    assert {h.source_uri for h in answer.hits if h.lexical_rank is not None} <= {
+        _uri(i) for i in range(1, 9)
+    }
 
 
 @pytest.mark.parametrize("ranges", cut_ranges_bounds())

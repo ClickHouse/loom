@@ -33,6 +33,7 @@ from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain.content_postings import (
     CORPUS_TERM,
     LexicalPlan,
+    QueryPair,
     ScopeStats,
     TermStats,
 )
@@ -55,6 +56,8 @@ class _Scope:
     # Each term read, by namespace, merged over the namespace's slices; empty for a term no
     # slice holds.
     terms: Mapping[int, Mapping[int, TermStats]]
+    # Each shard's counted chunks, its slices' summed.
+    shards: Mapping[int, int]
 
 
 def _weight(entry: _Scope) -> int:
@@ -86,6 +89,19 @@ def query_terms(text: str) -> list[int]:
     return [postings.term_id(t) for t in bm25.query_tokens(text, min_len=bm25.MIN_TERM_LEN)]
 
 
+def query_pairs(text: str) -> list[QueryPair]:
+    """The query's kept-term pairs, each once, in query order: its words split and paired as
+    a writer pairs a chunk's (`content_postings.posting_rows`), so each id is the one
+    `pair_postings` holds."""
+    found = dict.fromkeys(postings.kept_pairs(postings.words(bm25.query_text(text))))
+    return [
+        QueryPair(
+            postings.term_id(postings.pair_text(a, b)), postings.term_id(a), postings.term_id(b)
+        )
+        for a, b in found
+    ]
+
+
 def slices(entries: Iterable[Entry]) -> list[Slice]:
     """The slices of the namespaces of `entries`: each on every shard that holds its writer
     buckets."""
@@ -98,12 +114,15 @@ def _read(
     """A scope's statistics from its rollup rows."""
     written: dict[Slice, int] = {}
     chunks = length = 0
+    shards: dict[int, int] = {}
     by_term: dict[int, dict[int, list[TermStats]]] = {t: {} for t in terms}
     for r in rows:
         term = int(r["term"])
         if term == CORPUS_TERM:
-            written[int(r["ns_id"]), int(r["shard"])] = int(r["refreshed_ms"])
-            chunks += max(int(r["chunks"]), 0)
+            shard, counted = int(r["shard"]), max(int(r["chunks"]), 0)
+            written[int(r["ns_id"]), shard] = int(r["refreshed_ms"])
+            chunks += counted
+            shards[shard] = shards.get(shard, 0) + counted
             length += max(int(r["postings"]), 0)
         elif term in by_term:
             stats = postings.term_stats(r["chunks"], r["crossings"])
@@ -112,7 +131,7 @@ def _read(
     merged = {
         t: {ns: postings.merged(found) for ns, found in held.items()} for t, held in by_term.items()
     }
-    return _Scope(checked, stamp, chunks, length, merged)
+    return _Scope(checked, stamp, chunks, length, merged, shards)
 
 
 async def scope_stats(
@@ -135,7 +154,8 @@ async def scope_stats(
             reading, fill, context=background.shared_load_context(), max_age_s=max_age_s
         )
     found = {t: held for t in terms if (held := kept.terms.get(t))}
-    return ScopeStats(kept.chunks, kept.length, found, tuple(sorted({ns for ns, _ in key[1]})))
+    namespaces = tuple(sorted({ns for ns, _ in key[1]}))
+    return ScopeStats(kept.chunks, kept.length, found, namespaces, kept.shards)
 
 
 async def _fill(key: tuple[int, tuple[Slice, ...]], terms: Sequence[int]) -> _Scope:
@@ -157,10 +177,14 @@ async def _fill(key: tuple[int, tuple[Slice, ...]], terms: Sequence[int]) -> _Sc
 
 
 def lexical_plan(
-    scope: ScopeStats, terms: Sequence[int], shares: Mapping[int, float]
+    scope: ScopeStats,
+    terms: Sequence[int],
+    shares: Mapping[int, float],
+    pairs: Sequence[QueryPair] = (),
 ) -> LexicalPlan:
     """The leg's plan for a reader of `shares[ns]` of each namespace `ns` (missing: not
-    estimated)."""
+    estimated), reading the query's `pairs` too unless `knowledge_content_lexical_pairs` is
+    off."""
     return postings.plan(
         scope,
         terms,
@@ -170,6 +194,7 @@ def lexical_plan(
         cap=settings.knowledge_content_lexical_df_share_cap,
         widen_below=settings.knowledge_content_lexical_widen_below_share,
         widen_max=settings.knowledge_content_lexical_widen_max,
+        pairs=pairs if settings.knowledge_content_lexical_pairs else (),
     )
 
 
@@ -180,6 +205,7 @@ def reset_cache() -> None:
 __all__ = [
     "Slice",
     "lexical_plan",
+    "query_pairs",
     "query_terms",
     "reset_cache",
     "scope_stats",

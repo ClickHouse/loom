@@ -22,6 +22,8 @@ the recall sample, an early page's coverage and its wait for a shard not timed, 
 statement a shard, a moved namespace's retry, a follow-up's moved or restoring namespace
 left out, a restricted reader at the planner's widening, and each namespace widened by the
 caller's share of it in a plan made off the event loop.
+A query's pair reads are one branch of `pair_postings`, each row weighed by what the shard
+read of its pair, and completion scores with the words' IDFs alone.
 tests/integration/test_content_search_pg.py runs a search on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -102,6 +104,7 @@ class SearchShard(Shard):
     TABLES: tuple[str, ...] = (
         *Shard.TABLES,
         "postings",
+        "pair_postings",
         "chunk_terms",
         "heads",
         "segments",
@@ -323,6 +326,101 @@ async def test_each_namespaces_read_of_a_term_takes_its_own_levels_and_keys_belo
     assert await read(mixed) == {8, 7, 18, 17}
     # A shard reads only the namespaces it holds.
     assert await read([*cuts, *limited], ns_ids=[other]) == {15, 13, 18}
+
+
+PAIR = postings.term_id("alpha beta")
+
+
+def _pair_posting(doc: int, *, ns: int = NS, count: int = 1) -> Any:
+    return _posting(PAIR, doc, count=count)._replace(ns_id=ns)
+
+
+def test_the_pair_reads_are_one_branch_of_pair_postings_and_none_leaves_the_statement() -> None:
+    reads = [TermRead(NS, ALPHA), TermRead(NS + 1, ALPHA, 3, 1 << 60), TermRead(NS, BETA, limit=4)]
+    idfs = {ALPHA: 1.5, BETA: 0.5}
+    words: dict[str, Any] = {"org_id": ORG}
+    alone = store.lexical_sql(words, [NS, NS + 1], reads, idfs, 10.0, 20)
+    weighed = {"org_id": ORG}
+    same = store.lexical_sql(
+        weighed, [NS, NS + 1], reads, idfs, 10.0, 20, pairs={PAIR: 2.0}, n=1000, shard_n=100
+    )
+    assert same == alone and weighed == words and "pair_postings" not in alone
+    paired = [
+        *reads,
+        TermRead(NS, PAIR, limit=30, pair=True),
+        TermRead(NS + 1, PAIR, limit=50, pair=True),
+        # On another shard: not in this one's statement.
+        TermRead(NS + 5, PAIR, limit=70, pair=True),
+    ]
+    params: dict[str, Any] = {"org_id": ORG}
+    sql = store.lexical_sql(
+        params, [NS, NS + 1], paired, idfs, 10.0, 20, pairs={PAIR: 2.0}, n=1000, shard_n=100
+    )
+    # One branch of pair_postings, each pair's best rows in each of its namespaces to the
+    # largest limit, under the bitmaps of its namespaces, beside the words' as they were.
+    assert sql.count("FROM pair_postings") == 1 and sql.count("FROM postings") == 2
+    assert (
+        f"FROM pair_postings WHERE org_id = {{org_id:UInt64}} AND "
+        f"{vector_codes.readable_term([NS, NS + 1])} AND (ns_id, term) IN "
+        "{x_pairs:Array(Tuple(UInt64, UInt64))} "
+        "ORDER BY level, doc_key8 LIMIT {x_pair_limit:UInt32} BY ns_id, term"
+    ) in sql
+    assert (params["x_pairs"], params["x_pair_limit"]) == ([(NS, PAIR), (NS + 1, PAIR)], 50)
+    assert (params["x_pair_terms"], params["x_pair_idfs"]) == ([PAIR], [2.0])
+    assert (params["x_n"], params["x_shard_n"]) == (1000, 100)
+    assert {k: v for k, v in params.items() if k in words} == words
+
+
+@needs_ch
+async def test_a_pair_row_weighs_with_the_rows_read_or_its_rarer_words_idf(
+    shard: SearchShard,
+) -> None:
+    other = NS + 1
+    for ns in (NS, other):
+        _wide(shard, [1], 1, ns=ns)
+    # The pair in docs 1 to 3 of one namespace, twice in doc 1, and in doc 4 of the other;
+    # alpha in docs 1 and 5.
+    pairs = [_pair_posting(1, count=2), _pair_posting(2), _pair_posting(3)]
+    _insert(shard, "pair_postings", [*pairs, _pair_posting(4, ns=other)])
+    _insert(shard, "postings", [_posting(ALPHA, 1), _posting(ALPHA, 5)])
+    scope = AccessScope(
+        frozenset({ANA}), {NS: HeadTerms(), other: HeadTerms()}, frozenset({NS, other})
+    )
+
+    async def scores(limit: int, rarer: float, ns_ids: Sequence[int] = (NS,)) -> dict[int, float]:
+        reads = [
+            TermRead(NS, ALPHA),
+            *(TermRead(ns, PAIR, limit=limit, pair=True) for ns in ns_ids),
+        ]
+        sql, params, _ = store.candidate_sql(
+            ORG, [NS, other], [], {}, scope, reads, {ALPHA: 1.5}, 10.0, keep=20, lexical=20,
+            coarse=8, pairs={PAIR: rarer}, n=1000, shard_n=100,
+        )  # fmt: skip
+        client: Any = shard
+        found = await store.candidates(client, 1, ORG, sql, params, {})
+        return {h.doc_key8: h.score for h in found.lexical}
+
+    def weight(tf: int, idf: float) -> float:
+        return bm25.term(float(tf), idf, dl=10, avgdl=10.0)
+
+    # Read whole, 3 rows under a limit of 5: their count against the shard's 100 chunks,
+    # each pair row beside the words' in its chunk's score.
+    whole = bm25.idf(3, 100)
+    assert await scores(5, 0.7) == pytest.approx(
+        {1: weight(1, 1.5) + weight(2, whole), 2: weight(1, whole), 3: weight(1, whole),
+         5: weight(1, 1.5)}
+    )  # fmt: skip
+    # Cut at a limit of 3: the rarer word's IDF, an upper bound on the pair's frequency...
+    assert (await scores(3, 0.7))[2] == pytest.approx(weight(1, 0.7))
+    # ... never below the rows read, against the scope's N: so with a rarer word the
+    # statistics do not hold yet.
+    assert (await scores(3, bm25.idf(0, 1000)))[2] == pytest.approx(weight(1, bm25.idf(3, 1000)))
+    # Cut in one namespace and read whole in the other, the bound holds for both, and the
+    # rows read count the shard's of both.
+    assert (await scores(3, 9.0, (NS, other)))[4] == pytest.approx(weight(1, bm25.idf(4, 1000)))
+    assert (await scores(3, 0.7, (NS, other)))[4] == pytest.approx(weight(1, 0.7))
+    # Read whole in both: the shard's rows against its chunks.
+    assert (await scores(5, 0.7, (NS, other)))[4] == pytest.approx(weight(1, bm25.idf(4, 100)))
 
 
 @needs_ch
@@ -567,6 +665,44 @@ async def test_completion_reads_chunk_terms_by_the_big_endian_posting_key(
     hidden = domain.complete(hits[1], 3, other, [BETA & 0xFFFFFFFF], [4], 8, idfs=idfs, avgdl=10.0)
     assert (hidden.hidden, hidden.hidden_passage) == (True, 9)
     assert await store.completion(client, ORG, []) == []
+
+
+async def test_completion_and_the_final_order_take_the_words_idfs_alone_with_pairs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Search(monkeypatch, [_entry("docs", NS, 1)])
+    terms, pairs = content_bm25.query_terms("alpha beta"), content_bm25.query_pairs("alpha beta")
+    scope = replace(_terms(terms, {NS: 10}), shards={1: 1000})
+    with_pairs = content_bm25.lexical_plan(scope, terms, {NS: 1.0}, pairs)
+    without = content_bm25.lexical_plan(scope, terms, {NS: 1.0})
+    assert any(r.pair for r in with_pairs.reads) and with_pairs.summed == without.summed
+    # Three candidates' chunk_terms rows: one holds a term whose low 32 bits are the pair's,
+    # which no query word takes.
+    keys = [bytes([d]) + bytes(15) for d in (1, 2, 3)]
+    held = [[ALPHA, BETA], [ALPHA, PAIR], [BETA]]
+    counts = [[1, 1], [3, 9], [2]]
+
+    async def completion(client: Any, org_id: int, hits: Any, query_id: str) -> list[Any]:
+        return [
+            {"ns_id": NS, "doc_key_hex": k.hex(), "content_version": 7, "chunk": 0,
+             "terms": [t & 0xFFFFFFFF for t in ts], "tfs": tfs, "chunk_length": 10}
+            for k, ts, tfs in zip(keys, held, counts, strict=True)
+        ]  # fmt: skip
+
+    monkeypatch.setattr(store, "completion", completion)
+    hits = [(1, Hit(NS, postings.doc_key8(k), 7, 0, 1, 0, 0, 1.0)) for k in keys]
+    until = time.monotonic() + 5
+    done = await app._complete(ORG, hits, with_pairs, app._Lost(), until)
+    assert done == await app._complete(ORG, hits, without, app._Lost(), until)
+    # The order BM25 over the words gives: the pair's count adds nothing.
+    idfs, avgdl = without.summed.idfs, without.summed.avgdl
+
+    def score(tfs: dict[int, int]) -> float:
+        return sum(bm25.term(float(n), idfs[t], dl=10, avgdl=avgdl) for t, n in tfs.items())
+
+    want = [score({ALPHA: 1, BETA: 1}), score({ALPHA: 3}), score({BETA: 2})]
+    assert [c.score for c in done] == pytest.approx(want)
+    assert [c.key[1] for c in sorted(done, key=lambda c: -c.score)] == [keys[0], keys[1], keys[2]]
 
 
 # -- the page -------------------------------------------------------------------------------
@@ -1209,7 +1345,8 @@ def _terms(terms: Sequence[int], lists: Mapping[int, int]) -> ScopeStats:
     """A scope's statistics: each term in a tenth of each namespace's 1,000 chunks, at
     `lists[ns]` postings in namespace `ns`."""
     held = {t: {ns: TermStats(100, ((0, 0, n),)) for ns, n in lists.items()} for t in terms}
-    return ScopeStats(1000 * len(lists), 10_000 * len(lists), held, tuple(sorted(lists)))
+    namespaces = tuple(sorted(lists))
+    return ScopeStats(1000 * len(lists), 10_000 * len(lists), held, namespaces, {})
 
 
 def _shard_of(client: Any) -> int:
@@ -2173,8 +2310,9 @@ async def test_a_restricted_reader_reads_the_planners_widened_ranges(
         return key
 
     terms = content_bm25.query_terms("alpha beta")
+    pairs = content_bm25.query_pairs("alpha beta")
     for share in (1.0, 0.05):
-        plan = content_bm25.lexical_plan(_terms(terms, fakes.lists), terms, {NS: share})
+        plan = content_bm25.lexical_plan(_terms(terms, fakes.lists), terms, {NS: share}, pairs)
         [first, *_] = plan.reads
         assert await cut_of(share) == first.key
     assert await cut_of(0.05) > await cut_of(1.0)
