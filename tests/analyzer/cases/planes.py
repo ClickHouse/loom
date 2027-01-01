@@ -38,6 +38,7 @@ from server.memory.domain.clean_up import GROUPS
 from server.tasks.store.rows import NONE_LEFT_OUT, LeftOut
 from tests.analyzer.cases._common import (
     AGENT,
+    LAPSED,
     MODEL,
     NS,
     ORG,
@@ -2038,7 +2039,8 @@ async def _belief_source_retry(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `session.receipt`, `session.list` and the memory half of
     `code.agent_sessions`, with and without background work that names an MCP connection's
-    run alone."""
+    run alone; the memories served, to a caller every row is served and to one whose labels
+    may hide a row of a namespace."""
     from server.core.session_sql import SessionRows
     from server.insights.store import session_cost
     from server.memory.store import reads, receipt_reads, usage
@@ -2055,7 +2057,10 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     await session_cost.ledger_cost(rows, connections, [], ch=ch)
     await session_cost.turn_cost(rows, ch=ch)
     await session_cost.call_facts(rows, ["q1"], ch=ch)
-    await receipt_reads.session_servings(rows, ch=ch)
+    every = LabelScope(targets=(NS, "n2"))
+    hiding = LabelScope(targets=(NS, "n2"), unheld={NS: (LAPSED,)})
+    await receipt_reads.session_servings(rows, every, ch=ch)
+    await receipt_reads.session_servings(rows, hiding, [NS], ch=ch)
     await reads.heads_at_keys(ORG, [NS, "n2"], ["k1"], ch=ch)
     await usage.session_signals(ORG, [NS], [_UUID], ["r1"], ch=ch)
     await run_state.own_namespaces(ch, ORG, ["human:ana@x"])
@@ -2064,6 +2069,9 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch, ORG, [NS, "n2"], admin=[NS], own_actors=["human:ana@x"], since=_DT, limit=51
     )
     await receipt_reads.served_counts(ORG, ["s1"], own_subjects=["ana@x"], since=_DT, ch=ch)
+    await receipt_reads.judged_served_counts(
+        ORG, ["s1"], [NS], scope=hiding, own_subjects=["ana@x"], since=_DT, ch=ch
+    )
 
 
 async def _principal_calls(ch: RecordingCH, c: dict[str, Any]) -> None:
