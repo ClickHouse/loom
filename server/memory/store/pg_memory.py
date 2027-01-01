@@ -7336,9 +7336,9 @@ async def redacted_owed(ago_s: float) -> tuple[str, str] | None:
     delivery owes MEMORY_ROW and points at a journal row that carries `redacted_at`, a
     time that long before Postgres's now, with a reason that does not start with the
     marker of an `anonymize` expiry (`_REDACTION_STAMPED`), so its send publishes the row
-    stamped. The row's version, which its writer drew from the clock, is no later than
-    that time either: a row written since is not counted, whatever stamp it stores. Nor
-    is a folded profile version (`_folded_profile`), which names no operand at its key.
+    stamped. The row's version, drawn from a writer's clock, is no later than that time
+    either: a row of a later version is not counted, whatever stamp it stores. Nor is a
+    folded profile version (`_folded_profile`), which names no operand at its key.
     What the redacted operand sweep asks before its walk starts, with the time since a
     process that stores an operand with no content hash could last stamp a row: a
     redaction stamped later deletes its operands itself. A parked delivery counts, since

@@ -1411,7 +1411,7 @@ async def test_a_redacted_revision_counts_while_its_delivery_can_still_send_its_
                 "memory_type": "profile",
                 "source_trace": "profile.fold:6f1f8a52-0000-4000-8000-000000000001",
             }
-            # A version drawn from the clock now, as every write draws its own.
+            # A version drawn from the clock now, as a write draws one.
             written_now: int = await conn.fetchval(
                 "SELECT (extract(epoch FROM now()) * 1000000000)::bigint"
             )

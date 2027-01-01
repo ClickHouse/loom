@@ -550,8 +550,8 @@ holds 1) and has a payload to send starts every `graph_relink` sweep no later th
 commit, so each sweep reads every row written since then
 ([delivery](../architecture/storage-authority.md#delivery)). One whose row was redacted
 while a server process that stored operands with no content hash could still write also
-holds the start of the `redacted_operand_sweep` worker's walk until it is retried or
-released, and the worker's log names its org and namespace. While one owes its memory row
+holds the start of the `redacted_operand_sweep` worker's walk until retried or released,
+and the worker logs one such delivery's org and namespace. While one owes its memory row
 or search document (`targets` holds 1 or 2), a `memory.search` of its namespace scores it
 from Postgres. While its revision is its key's live head, the search answers with
 `memory.search: writes_parked` in `degraded` when it cannot score it: past the gap's cap

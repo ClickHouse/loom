@@ -1355,9 +1355,10 @@ redaction of a memory it was built from stamps while it deletes no operand at th
 profile's key. Under the Postgres memory authority the worker starts once ClickHouse holds
 the row of every version redacted while a server process that stored no hash could still
 write; a parked delivery of such a version holds the start until it is sent (`loom
-deliveries release`), and the worker's log names its org and namespace. The worker reads
-each key once; a `memory.redact` of a version deletes its operands whenever the version
-was redacted ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
+deliveries release`), and the worker's log names the org and namespace of one such
+delivery. The worker reads each key once; a `memory.redact` of a version deletes its
+operands whenever the version was redacted ([rolling
+upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
 loses its `rejection_reason` and stays `rejected`. That holds for the version the call
