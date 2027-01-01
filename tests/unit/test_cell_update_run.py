@@ -190,41 +190,27 @@ async def test_singleton_noop_proves_local_durability_without_turnover(coordinat
         run.args.config, run.target = Path("target"), run.row["current_fp"]
     else:
         setattr(run.args, action, True)
-    await run.configuration()
+    answer = await run.configuration()
     assert events.count("durable") == 1
     assert "turnover" not in events
     assert "directory-" + action in events
+    # An unchanged pair answers a null `next`: the upgrade guide then runs no --finish.
+    assert answer["next"] is None and answer["changed_fields"] == []
+    assert answer["rollout"] == "complete"
 
 
-TRACKER_ORG = value(orgs=("tracker-org",))
-
-
-# The upgrade guide's tracker step tells the operator to read these fields.
+# The upgrade guide's tracker step: the new release's configured orgs drop the tracker org.
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("target", "expected"),
-    [
-        (value(), {"next": None, "changed_fields": [], "rollout": "complete"}),
-        (
-            TRACKER_ORG,
-            {
-                "next": cell.digest(TRACKER_ORG["fields"]),
-                "changed_fields": ["configured_orgs"],
-                "rollout": "reserved; roll out the target configuration before finish",
-            },
-        ),
-    ],
-)
-async def test_a_config_answer_names_whether_it_reserved_a_fingerprint(
-    coordinator, target, expected
-):
+async def test_config_without_the_former_tracker_org_reserves_a_next_digest(coordinator):
     run, _ = coordinator
-    run.row["next_fp"] = None
-    run.state = replace(run.state, current=run.row["current_fp"], pending=None)
-    run.args.config, run.target = Path("target"), target
+    former = value(orgs=("tracker-org",))
+    run.row["current_fp"], run.row["next_fp"] = former, None
+    run.state = replace(run.state, current=former, pending=None)
+    run.args.config, run.target = Path("target"), value()
     answer = await run.configuration()
-    assert {name: answer[name] for name in expected} == expected
-    assert run.state.pending == (None if expected["next"] is None else target)
+    assert answer["next"] == cell.digest(value()["fields"])
+    assert answer["changed_fields"] == ["configured_orgs"]
+    assert run.state.pending == run.target
 
 
 @pytest.mark.asyncio

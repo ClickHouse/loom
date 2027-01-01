@@ -1383,11 +1383,13 @@ involved. Upgrade in this order:
    `loom cell update --config` with the new configuration
    ([update a cell's configuration](cell-update.md)): when the fingerprint changes, it
    reserves the new one as the cell's next value and prints a `next` digest, with
-   `configured_orgs` among its `changed_fields`; when it does not, it reserves nothing and
-   prints `"next": null`. A replica whose fingerprint matches neither of the cell's values
-   answers 503 to every request but its health probes. An attaching later cell's configured
-   orgs are fixed at registration, so there keep the former tracker org named by an operator
-   namespace entry, which may read that org's self-service source by its name.
+   `configured_orgs` in its `changed_fields`; when it does not, it reserves nothing and
+   prints `"next": null`. The file overlays the command's own settings, so run it with the
+   settings of the cell's replicas: a replica whose fingerprint matches neither of the
+   cell's values answers 503 to every request but its health probes. An attaching later
+   cell's configured orgs are fixed at registration, so there keep the former tracker org
+   named by an operator namespace entry, which may read that org's self-service source by
+   its name.
 3. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
    release logs it as an unknown setting.
 4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 printed a
@@ -1396,9 +1398,9 @@ involved. Upgrade in this order:
    serves every entry under its `LOOM_TRACKER_ORG` and registers its directory rows
    there.
 
-A rollback stages the reverse: set `LOOM_TRACKER_ORG` again, reserve the older release's
-fingerprint with its `loom cell update --config` before the rollback when it differs, and
-run `loom cell update --finish` once no replica of the new release runs.
+A rollback stages the reverse: set `LOOM_TRACKER_ORG` again and run the older release's
+`loom cell update --config` with that configuration before the rollback. When it prints a
+`next` digest, run `loom cell update --finish` once no replica of the new release runs.
 
 During the rollout an older replica serves only its former tracker org's self-service
 sources; a call for another org's source that lands on it answers as for an unknown name.
