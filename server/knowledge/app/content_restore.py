@@ -95,7 +95,6 @@ from server.clients import clickhouse_cloud
 from server.core import ch, ch_errors, content_backups, content_directory, content_placement, pg
 from server.core.content_directory import Entry, Shard, ShardRefused
 from server.core.datetimes import iso_utc_ms
-from server.core.errors import BackendUnavailableError
 from server.core.listed_names import quoted_name
 from server.core.schema import content_migrate
 from server.erasure.app import content_masking
@@ -277,11 +276,17 @@ async def plan(
 
 
 async def _pointed(onto: int, backup_started: datetime) -> list[str]:
-    """The namespaces of the claimed moves onto `onto` (`content_moves.claimed_onto`) that a
-    whole restore whose backup started at `backup_started` points at the shard it restores
-    into: those that flipped by then. Each claimed move onto the lost shard did, or the
-    backup was refused (`content_moves.check_backup`), and none flips onto the shard it
-    restores into before the transaction that sets the lost one `replaced` commits."""
+    """The `org/namespace` of each claimed move onto `onto` (`content_moves.claimed_onto`)
+    that flipped by `backup_started`: the moves a whole restore points at the shard it
+    restores into.
+
+    `content_moves.check_backup` refuses a backup older than the flip of a claimed move
+    onto the lost shard, so each such move flipped by then. It skips a move whose namespace
+    an erasure renumbered after the claim, as it matches a move by its ns id: `claimed_onto`
+    leaves that move out, and the transaction that sets the lost shard `replaced` ends it
+    `dropped` (`content_moves.retarget`). Nothing flips onto the new shard before that
+    transaction commits, so a move that flipped onto it after the backup started is not one
+    the restore pointed."""
     return sorted(
         f"{m.org}/{m.namespace}"
         for m in await content_moves.claimed_onto(onto)
@@ -924,10 +929,10 @@ async def _set_back(move: content_moves.Move) -> bool:
         c = await content_directory.writer_client(source)
         placed = (await content_placement.rows(c, entry.org_id, [entry.ns_id])).get(entry.ns_id)
     except Exception as e:
-        # Only a source that does not answer is refused: one that answered with an error
-        # is not lost, and the error fails the run as it is. A failed connect comes
-        # wrapped (`ch.ContentShardClient.connect_once`), its cause being what failed.
-        cause = e.__cause__ if isinstance(e, BackendUnavailableError) and e.__cause__ else e
+        # Only a source that does not answer is refused: any other failure, an error it
+        # answered or a registry endpoint that is not host:port, does not show it lost, and
+        # fails the run as it is.
+        cause = ch_errors.shard_cause(e)
         if not ch_errors.no_answer(cause):
             raise
         # A whole restore of a lost source ends the move once its run row is written. It
@@ -1015,7 +1020,8 @@ async def restore_shard(
     `source_lost` where not (`content_moves.end_from`): the restore deletes what the backup
     held of such a namespace, which serves from the move's target. Each move onto the shard
     whose drop was claimed goes on from the shard the run restores into, and the report
-    names its namespace (`content_moves.retarget`)."""
+    names its namespace, but one whose namespace an erasure renumbered since the claim
+    ends `dropped` (`content_moves.retarget`)."""
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")

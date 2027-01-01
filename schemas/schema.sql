@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 375 tables + 8 views + 29 materialized views.
+-- Counts: 376 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (375)
+-- Tables (376)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -3230,6 +3230,11 @@ CREATE TABLE IF NOT EXISTS loom.document_drafts
     `evidence_class` LowCardinality(String) DEFAULT '',
     `unserved_version` UInt64 DEFAULT 0,
     `beside_version` UInt64 DEFAULT 0,
+    `input_namespaces` Array(String) DEFAULT [],
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `derived_from_run` String DEFAULT '',
+    `label_recorded` LowCardinality(String) DEFAULT '',
     INDEX idx_doc_drafts_actor actor TYPE bloom_filter GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
@@ -6451,6 +6456,23 @@ ORDER BY (org, namespace, agent, user_id, session_id, queue_id)
 TTL enqueued_at + toIntervalDay(30)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.memory_folds
+CREATE TABLE IF NOT EXISTS loom.memory_folds
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String),
+    `user_id` String DEFAULT '-',
+    `memory_key` String,
+    `memory_id` UUID,
+    `reinforcement_count` UInt32 DEFAULT 1,
+    `last_reinforced_at` DateTime DEFAULT now(),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, agent, user_id, memory_key, memory_id)
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
+
 -- loom.memory_instruction_refs
 CREATE TABLE IF NOT EXISTS loom.memory_instruction_refs
 (
@@ -8710,7 +8732,10 @@ CREATE TABLE IF NOT EXISTS loom.search_trace_log
     `loop_lag_ms` Float32 DEFAULT 0,
     `operation` LowCardinality(String) DEFAULT '',
     `actor` String DEFAULT '',
-    `source_class` LowCardinality(String) DEFAULT ''
+    `source_class` LowCardinality(String) DEFAULT '',
+    `returned_rows` Array(Tuple(
+        namespace String,
+        memory_id String)) DEFAULT []
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -10136,7 +10161,7 @@ SELECT
     status,
     confidence,
     pinned,
-    tags,
+    if(sensitivity = 'high', arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags) AS tags,
     sensitivity,
     source_class,
     actor,
@@ -10241,7 +10266,7 @@ SELECT
     status,
     confidence,
     pinned,
-    tags,
+    if(ever_high, arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags) AS tags,
     sensitivity,
     source_class,
     actor,

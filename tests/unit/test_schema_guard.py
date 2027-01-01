@@ -31,7 +31,7 @@ JOURNAL = {
         "CREATE TABLE IF NOT EXISTS loom.agent_events (a Int8) ENGINE = Memory;\n"
         "CREATE TABLE IF NOT EXISTS loom.memory (a Int8) ENGINE = Memory;\n"
     ),
-    BRANCH: "CREATE TABLE IF NOT EXISTS loom.memory_reinforcement (a Int8) ENGINE = Memory;\n",
+    BRANCH: "CREATE TABLE IF NOT EXISTS loom.memory_folds (a Int8) ENGINE = Memory;\n",
     "003_links.sql": "CREATE TABLE IF NOT EXISTS loom.memory_chunk_links (a Int8) ENGINE = Memory;\n",
     "004_alter.sql": "ALTER TABLE loom.agent_events ADD COLUMN IF NOT EXISTS b Int8;\n",
 }
@@ -114,7 +114,7 @@ def _pending(monkeypatch: pytest.MonkeyPatch, files: list[str] | None) -> None:
 
 def test_pending_created_tables_reads_the_journal_files() -> None:
     assert ss.pending_created_tables([BRANCH, "003_links.sql"]) == {
-        "memory_reinforcement": BRANCH,
+        "memory_folds": BRANCH,
         "memory_chunk_links": "003_links.sql",
     }
     # An ALTER-only file creates nothing; an unknown file guards nothing; None
@@ -145,25 +145,20 @@ def test_created_tables_sees_every_create_shape(tmp_path: Path) -> None:
 
 
 def test_statement_matching_is_by_whole_table_name() -> None:
-    tables = {"memory_reinforcement": BRANCH}
+    tables = {"memory_folds": BRANCH}
     assert (
-        ch_schema_guard.pending_table_named(
-            "SELECT * FROM loom.memory_reinforcement FINAL WHERE 1", tables
-        )
-        == "memory_reinforcement"
+        ch_schema_guard.pending_table_named("SELECT * FROM loom.memory_folds FINAL WHERE 1", tables)
+        == "memory_folds"
     )
     assert (
-        ch_schema_guard.pending_table_named("SELECT * FROM loom.memory_reinforcement_old", tables)
-        is None
+        ch_schema_guard.pending_table_named("SELECT * FROM loom.memory_folds_old", tables) is None
     )
     assert ch_schema_guard.pending_table_named("SELECT * FROM loom.memory", tables) is None
-    assert ch_schema_guard.pending_table_named(
-        "", tables, insert_table="loom.memory_reinforcement"
-    ) == ("memory_reinforcement")
-    assert ch_schema_guard.pending_table_named("", tables, insert_table="loom.memory") is None
-    assert (
-        ch_schema_guard.pending_table_named("SELECT * FROM loom.memory_reinforcement", {}) is None
+    assert ch_schema_guard.pending_table_named("", tables, insert_table="loom.memory_folds") == (
+        "memory_folds"
     )
+    assert ch_schema_guard.pending_table_named("", tables, insert_table="loom.memory") is None
+    assert ch_schema_guard.pending_table_named("SELECT * FROM loom.memory_folds", {}) is None
 
 
 def test_a_pending_table_outside_loom_is_matched_by_its_database() -> None:
@@ -190,18 +185,16 @@ async def test_a_read_of_a_pending_table_is_refused_before_the_driver(
     bag = rw.begin()
     with caplog.at_level(logging.WARNING, logger="server.core.ch_schema_guard"):
         with pytest.raises(SchemaPendingError) as ei:
-            await c.query_all(
-                "SELECT memory_key FROM loom.memory_reinforcement FINAL WHERE org = 'o'"
-            )
+            await c.query_all("SELECT memory_key FROM loom.memory_folds FINAL WHERE org = 'o'")
         with pytest.raises(SchemaPendingError):
-            await c.query_one("SELECT count() FROM loom.memory_reinforcement")
+            await c.query_one("SELECT count() FROM loom.memory_folds")
     assert fake.calls == []  # never reached ClickHouse: 0 code-60 exceptions
     assert ei.value.code == "SCHEMA_PENDING" and ei.value.status_code == 503
     assert ei.value.extra == {
-        "table": "memory_reinforcement",
+        "table": "memory_folds",
         "migration": BRANCH,
     }
-    assert bag.schema_skipped == ["memory_reinforcement"]  # once, not twice
+    assert bag.schema_skipped == ["memory_folds"]  # once, not twice
     warnings = [r for r in caplog.records if "pending migration" in r.getMessage()]
     assert len(warnings) == 1  # one line per (table, process)
 
@@ -212,13 +205,13 @@ async def test_writes_are_refused_and_ddl_is_not(monkeypatch: pytest.MonkeyPatch
     c = _client(fake)
     rw.begin()
     with pytest.raises(SchemaPendingError):
-        await c.insert("loom.memory_reinforcement", [{"a": 1}])
+        await c.insert("loom.memory_folds", [{"a": 1}])
     with pytest.raises(SchemaPendingError):
-        await c.execute("INSERT INTO loom.memory_reinforcement (a) VALUES (1)")
+        await c.execute("INSERT INTO loom.memory_folds (a) VALUES (1)")
     assert fake.calls == []
     # The migrator's own CREATE, and any DDL, passes: it is what ends the skew.
-    await c.execute("CREATE TABLE IF NOT EXISTS loom.memory_reinforcement (a Int8) ENGINE = Memory")
-    await c.execute("ALTER TABLE loom.memory_reinforcement ADD COLUMN b Int8")
+    await c.execute("CREATE TABLE IF NOT EXISTS loom.memory_folds (a Int8) ENGINE = Memory")
+    await c.execute("ALTER TABLE loom.memory_folds ADD COLUMN b Int8")
     assert [k for k, _ in fake.calls] == ["command", "command"]
 
 
@@ -264,8 +257,8 @@ async def test_an_additive_leg_continues_and_the_ledger_names_the_table(
     assert folded == 0 and rows[0]["rank_score"] == 0.9
     # No statement on the pending table reaches ClickHouse. The holds read beside the fold
     # reads a table the service has, and the fold's refusal cuts it.
-    assert not any("loom.memory_reinforcement" in sql for _, sql in fake.calls)
-    assert request_work_columns(bag)["schema_skipped"] == "memory_reinforcement"
+    assert not any("loom.memory_folds" in sql for _, sql in fake.calls)
+    assert request_work_columns(bag)["schema_skipped"] == "memory_folds"
 
 
 async def test_a_fully_migrated_service_sees_every_statement_unchanged(
@@ -276,12 +269,12 @@ async def test_a_fully_migrated_service_sees_every_statement_unchanged(
     c = _client(fake)
     rw.begin()
     stmts = [
-        "SELECT memory_key FROM loom.memory_reinforcement FINAL",
+        "SELECT memory_key FROM loom.memory_folds FINAL",
         "SELECT * FROM loom.memory WHERE 1",
     ]
     for sql in stmts:
         await c.query_all(sql)
-    await c.insert("loom.memory_reinforcement", [{"a": 1}])
+    await c.insert("loom.memory_folds", [{"a": 1}])
     issued = [sql for kind, sql in fake.calls if kind == "query" and not sql.startswith("DESCRIBE")]
     assert issued == stmts  # byte-identical text, same order
     assert rw.current() is not None and rw.current().schema_skipped == []
@@ -300,7 +293,7 @@ async def test_the_guard_reads_the_ledger_through_schema_status_once_per_ttl(
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: _Ledger())
     tables = await ch_schema_guard.pending_tables(now=1000.0)
-    assert tables == {"memory_reinforcement": BRANCH}
+    assert tables == {"memory_folds": BRANCH}
     assert await ch_schema_guard.pending_tables(now=1030.0) == tables and calls["n"] == 1
     await ch_schema_guard.pending_tables(now=1061.0)
     assert calls["n"] == 1  # schema_status's own 60 s cache answered
@@ -328,7 +321,7 @@ async def test_the_ledger_read_itself_is_never_guarded(monkeypatch: pytest.Monke
     monkeypatch.setattr(ch_mod, "get_client", lambda: c)
     tables = await ch_schema_guard.pending_tables(now=50.0)
     assert any(sql.startswith("SELECT filename FROM loom._migrations") for _, sql in fake.calls)
-    assert tables == {"memory_reinforcement": BRANCH}
+    assert tables == {"memory_folds": BRANCH}
 
 
 async def test_an_anomalous_ledger_idles_the_guard_instead_of_refusing_everything(
@@ -358,7 +351,7 @@ async def test_an_anomalous_ledger_idles_the_guard_instead_of_refusing_everythin
 
 
 def test_reset_cache_also_forgets_the_guard_set() -> None:
-    ch_schema_guard._schema_guard["tables"] = {"memory_reinforcement": BRANCH}
+    ch_schema_guard._schema_guard["tables"] = {"memory_folds": BRANCH}
     ch_schema_guard._schema_guard["at"] = 5.0
     ss.reset_cache()
     assert (

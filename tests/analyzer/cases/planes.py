@@ -1951,6 +1951,9 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
         "FROM documents ARRAY JOIN tags AS tag WHERE tag LIKE 'section:%' GROUP BY tag, month",
         "SELECT DISTINCT memory_key FROM memory_record_conflicts WHERE resolved_at IS NULL",
         "SELECT sum(used_count) FROM memory_usage_totals",
+        # A memory's tags are read through an expression, in the join and in a field.
+        "SELECT tag, length(tags) AS held, count() AS n FROM memory ARRAY JOIN tags AS tag "
+        "WHERE tag LIKE 'decision:%' GROUP BY tag, held ORDER BY n DESC",
     ):
         for label in scopes:
             sql, params = statement(report.parse(text), "loom", ORG, NS, label)
@@ -2645,17 +2648,6 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
         task_set={"agent": [], "environment": ["ci"], "model": ["m-large", ""], "consumer": []},
         now=_DT,
     )
-    # The pin section's count of the readers of every memory key of a namespace.
-    await receipt_reads.broad_readers(
-        ORG,
-        NS,
-        since=_DT,
-        recall_ops=["memory.search", "context.pack"],
-        min_readers=3,
-        min_days=3,
-        limit=2001,
-        ch=ch,
-    )
 
 
 async def _citation_credit_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -2836,6 +2828,7 @@ async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     keys = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
     await records.decision_record_history(ORG, NS, keys, ch=ch)
     await records.decision_rows_in_scope(ORG, NS, keys, scope=scope, ch=ch)
+    await records.decision_rows_in_scope(ORG, NS, keys, scope=scope, labelled=True, ch=ch)
     await records.key_row_facts(ORG, NS, keys, scope=scope, ch=ch)
     await records.namespaces_holding(ORG, keys[0], limit=11, ch=ch)
     since = 1_700_000_000_000_000_000
@@ -2862,16 +2855,19 @@ async def _owner_counts(ch: RecordingCH, _v: dict[str, Any]) -> None:
     """The open decisions of each owner who left, in one namespace and across the org, each
     with the class its oldest decision's row stores (`count_by_owner`); then a namespace's
     open owned decisions, of those owners and of any owner, from the first and from a
-    cursor (`open_owned_rows`)."""
+    cursor (`open_owned_rows`). Each read with and without the `high` decisions."""
     from server.memory.store import decision_owners
 
     owners = {"decision:owner:email:a@example.com": 1, "decision:owner:handle:b": 2}
-    await decision_owners.count_by_owner(ORG, NS, owners, ch=ch)
-    await decision_owners.count_by_owner(ORG, None, owners, ch=ch)
-    await decision_owners.open_owned_rows(ORG, NS, sorted(owners), limit=1000, ch=ch)
-    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, ch=ch)
+    await decision_owners.count_by_owner(ORG, NS, owners, with_high=False, ch=ch)
+    await decision_owners.count_by_owner(ORG, None, owners, with_high=True, ch=ch)
+    tags = sorted(owners)
+    await decision_owners.open_owned_rows(ORG, NS, tags, limit=1000, with_high=False, ch=ch)
+    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, with_high=True, ch=ch)
     after = (_DT, "decision:a", "m-1")
-    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, after=after, ch=ch)
+    await decision_owners.open_owned_rows(
+        ORG, NS, None, limit=1000, with_high=True, after=after, ch=ch
+    )
 
 
 async def _served_excerpts(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -3750,11 +3746,24 @@ async def _rows_along_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await triple_follow._rows_along_chains(scope, [_UUID], ch=ch)
 
 
+# The failed-run keys and the breadth read find as many keys as they ask for, so each
+# sends its statement again with the lookup of the keys a served row holds.
+_CURATOR_ROWS = rows_by_substring(
+    {
+        "ORDER BY fails DESC, key\n": [{"memory_key": "k1", "fails": 2}],
+        "ORDER BY readers DESC, item_key": [
+            {"item_key": "k1", "readers": 3, "sessions": 3, "days": 3}
+        ],
+    }
+)
+
+
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The statements of `server.memory.store.curator`. The status read of the harmed ids,
-    the stale code links and the citation read are statements of other modules."""
+    """The statements of `server.memory.store.curator` and the pin section's read of the
+    read record (`receipt_reads.broad_readers`). The status read of the harmed ids, the
+    stale code links and the citation read are statements of other modules."""
     from server.memory.store import curator as store
-    from server.memory.store import worklist
+    from server.memory.store import receipt_reads, worklist
 
     await store.proposal_queue(ORG, NS, ch=ch)
     await store.proposals_filed(ORG, NS, ch=ch)
@@ -3762,7 +3771,7 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The decisions people made on the proposals a stored opinion names.
     await store.decisions_by_people(ORG, NS, [_UUID], since_s=0, limit=5000, ch=ch)
     await store.harmed(ORG, NS, limit=20, ch=ch)
-    await store.failed_keys(ORG, NS, limit=20, ch=ch)
+    await store.failed_keys(ORG, NS, statuses=("active",), limit=1, ch=ch)
     await store.rows_by_key(ORG, NS, ["k1"], statuses=("active",), limit=20, ch=ch)
     # The rows at the identities the namespace's open problem reports name.
     await store.rows_by_identity(ORG, NS, [("a", "-", "-", "k1")], statuses=("active",), ch=ch)
@@ -3795,6 +3804,20 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, visible_to="a", ch=ch)
     await store.served_days(
         ORG, NS, window_days=7, min_days=3, statuses=("active",), limit=20, ch=ch
+    )
+    # The pin section's count of the readers of the memory keys, and of the keys a row it
+    # is served holds, under the installed scope.
+    await receipt_reads.broad_readers(
+        ORG,
+        NS,
+        since=_DT,
+        recall_ops=["memory.search", "context.pack"],
+        min_readers=3,
+        min_days=3,
+        limit=1,
+        statuses=("active", "conflicted"),
+        label=label_scope.without_requested(await label_scope.scope(ORG, [NS])),
+        ch=ch,
     )
     await store.served_days_of(ORG, [(NS, pin)], window_days=7, ch=ch)
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
@@ -4099,9 +4122,11 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     (`past_time_records.query_at`): the records statement, with a filter and a predicate
     of each value kind so every term renders over both the field rows and the record JSON,
     then the erasure fence and the start of the record history. In the `at_fenced` case
-    the fence holds a user, and the history start leaves that user's records out. The
-    decision schema picks the record that applied by its interval, a requirement's in each
-    writer's line, any other by its start."""
+    the fence holds a user: the statement is sent again with that user's records left
+    out, and so is the history start. In the `at_speaker_fenced` case it holds the
+    decision extractor, whose records the statement sent again leaves out. The decision
+    schema picks the record that applied by its interval, a requirement's in each writer's
+    line, any other by its start."""
     from server.core.past_time import Instants
     from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
     from server.memory.app import past_time_records
@@ -4130,6 +4155,19 @@ _RECORD_SCHEMAS = ("decision", "requirement", "vendor")
 # An unfinished user erasure the ledger read answers: the fence of `query_at` holds the user.
 _USER_ERASURE_ROWS = rows_by_substring(
     {"FROM loom.erasure_requests FINAL": [{"scope_type": "user_id", "scope_value": "alice"}]}
+)
+# An unfinished erasure of a person's words whose decisions reach the namespace: the fence
+# of `query_at` holds the decision extractor.
+_SPEAKER_ERASURE_ROWS = rows_by_substring(
+    {
+        "FROM loom.erasure_requests FINAL": [
+            {
+                "scope_type": "speaker",
+                "scope_value": f'{{"v":"speaker:fence","namespaces":["{NS}"],'
+                '"decisions_reach":"scope"}',
+            }
+        ]
+    }
 )
 
 
@@ -4527,6 +4565,19 @@ async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     with patch.object(pg, "enabled", return_value=True):
         doctor_rollback.rollback_checks(
             DISCLOSURE_MIGRATION - 1, query=query, pg_query=lambda sql, params: []
+        )
+
+
+async def _declassify_select(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A declassification's selection of each labelled table that holds tags, under a
+    filter by tags: tags that name no person, then tags that name a people tag of a
+    decision, under which the selection of memories keeps no `high` row."""
+    from server.memory.domain.decision_schema import OWNER_TAG
+    from server.memory.store import declassify
+
+    for tags in (("deploy",), ("deploy", f"{OWNER_TAG}ka")):
+        await declassify.select(
+            ORG, NS, declassify.Selector(tags=tags), entries=["legal#0"], removals=[], cap=50
         )
 
 
@@ -5830,7 +5881,11 @@ def cases() -> list[Case]:
             {},
         )
     )
-    out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(
+        Case(
+            "curator_status", "server.memory.store.curator", _curator_reads, {}, rows=_CURATOR_ROWS
+        )
+    )
     out.append(
         Case(
             "decision_sources",
@@ -5893,6 +5948,15 @@ def cases() -> list[Case]:
             _record_query_at,
             {"schema_name": _RECORD_SCHEMAS},
             rows=_USER_ERASURE_ROWS,
+        )
+    )
+    out.append(
+        Case(
+            "record_query.at_speaker_fenced",
+            "server.memory.store.record_query",
+            _record_query_at,
+            {"schema_name": _RECORD_SCHEMAS},
+            rows=_SPEAKER_ERASURE_ROWS,
         )
     )
     out.append(Case("decision_people", "server.memory.store.decision_people", _decision_people, {}))
@@ -6103,6 +6167,7 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("disclosure_reads", "server.memory.store.declassify", _disclosure_reads, {}))
+    out.append(Case("declassify_select", "server.memory.store.declassify", _declassify_select, {}))
     out.append(
         Case("labelled_list_heads", "server.memory.store.declassify", _labelled_list_heads, {})
     )

@@ -14,7 +14,7 @@ erasures a fence read name one of a set of people (`names_a_person`).
 Under the Postgres authority the fences (`unfinished_since`, `unfinished_reaching`,
 `open_namespace_erasures`) read Postgres's ledger, which records every saga before its
 first step and its end after the last; under the ClickHouse authority they read
-`loom.erasure_requests` with sequential consistency."""
+`loom.erasure_requests` with sequential consistency, as decision statements."""
 
 from __future__ import annotations
 

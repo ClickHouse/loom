@@ -32,7 +32,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import class_timeout_s, statement_timeout
-from server.core.ch_params import one_of
+from server.core.ch_params import one_of, spelled
 from server.core.datetimes import to_naive_utc
 from server.core.pg_registry import c_collated, folded
 from server.core.repo_base import _CHClient, _default_client
@@ -49,7 +49,7 @@ from server.memory.domain.trust import names_user
 def _theirs(actor: str) -> str:
     """The writer `actor` (SQL) is the user (`{spellings}`) or a token they made
     (`{tokens}`, as `tokens_made` reads them)."""
-    return f"({names_user(actor)} OR has({{tokens:Array(String)}}, lowerUTF8({actor})))"
+    return f"({names_user(actor)} OR {spelled(actor, 'tokens')})"
 
 
 _WROTE = names_user("actor")

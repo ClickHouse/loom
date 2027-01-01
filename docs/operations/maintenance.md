@@ -270,8 +270,9 @@ erasure by the time of its census, which precedes its completion. To reach the e
 completed since a moment, pass a time well before it: an earlier time only re-verifies
 more erasures, oldest first. For those it counts, and with `--resume`
 deletes, these in the saga's scope: the orphan row links (rows of
-`entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no live
-row and no row written since the saga's census), the read receipts and citation credits
+`entity_triple_rows`, `entity_edge_rows`, `entity_type_rows`, `memory_event_refs` and
+`memory_folds` whose memory has no live row and no row written since the saga's census),
+the read receipts and citation credits
 that landed after the census: a namespace's stamped before the second its census finished
 in, a user's stamped up to the second the erasure was recorded in
 ([read receipts](../architecture/read-receipts.md#erasure),
@@ -308,6 +309,13 @@ written before it: such an erasure may have left them computed from erased vecto
 With `--resume` each is re-centred from the rows left, one namespace at a time under
 its clusters lease and beside the documents a legal hold covers, and those rows are deleted
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
+For a namespace saga it also counts the rows of other namespaces whose labels name an
+erased namespace at an earlier incarnation and that the request's plan admits: those a
+write that checked its label before the erasure, or a derivation that read a reached row
+before the saga's `label_reached.erase` step, stored after the saga's census, and, from a
+build whose census did not count them, those stored after that step read what the name
+reaches. With `--resume` the saga's `label_reached.erase` step runs again under the
+request's plan ([labels](../architecture/labels.md#erasure)).
 A user saga's receipt and credit counts each read every row of the org under the DDL
 deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when one finds rows,
 its step's delete and a recount read them again: `--org` and `--id` narrow a run. A user

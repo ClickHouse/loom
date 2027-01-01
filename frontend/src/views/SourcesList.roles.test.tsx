@@ -1,8 +1,8 @@
 /**
  * Library → Sources by role, over one shared source of each native kind: every role reads
- * the rows; only a caller who administers the namespace (its admin, an org or a platform
- * admin) is offered Add a source, Edit items and Sync now, in the row menu and in the
- * source's details.
+ * the rows; only a caller who administers the namespace (its admin or an org admin) is
+ * offered Add a source, Edit items and Sync now, in the row menu and in the source's
+ * details.
  */
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

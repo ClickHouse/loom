@@ -62,6 +62,9 @@ REASONS = {
     "preserves: a hold preserves a withheld copy as any other",
     "bound": "it is the bound: the tags it reads of addresses its caller holds decide which "
     "of them a read leaves out",
+    "label term": "it reads the label columns of the documents at the addresses another "
+    "table's rows name only to keep the rows whose document the label condition admits, and "
+    "answers no document",
 }
 
 # The functions of a store module that return documents, chunks, their addresses,
@@ -123,6 +126,7 @@ READS: dict[str, frozenset[str]] = {
             "revision_by_ingestion",
             "revision_heads",
             "section_slice",
+            "served_tags",
             "set_members",
             "share_heads",
             "shared_document_count",
@@ -338,6 +342,7 @@ APPLIES = frozenset(
         "knowledge.app.discussion_reads.turn_texts",
         "knowledge.app.doc_set_resolve._Reads._keep",
         "knowledge.app.document_reads._ordinary_get_row",
+        "knowledge.app.document_reads._served_as_get",
         "knowledge.app.document_reads.served_heads",
         "knowledge.app.document_reads.document_heads",
         "knowledge.app.document_reads.document_heads_split",
@@ -832,6 +837,9 @@ TABLE_MODULES: dict[str, str] = {
     # A speaker erasure's residue names the tables as its census keys; it reads documents
     # through `speaker_documents`.
     "server/erasure/app/speaker_saga.py": "text",
+    # A namespace erasure's tables of the counts its receipt may tell name the tables as
+    # census keys; they hold no statement.
+    "server/erasure/domain/count_readers.py": "text",
     # A table TTL is refused while a hold is active where the namespace's retention
     # reaches the document tables; the text names them for that check.
     "server/identity/app/namespace.py": "text",
@@ -956,6 +964,9 @@ TABLE_MODULES: dict[str, str] = {
     # A facets dataset's statement reads the chunks under the count set's terms, which
     # `facet_reads.count_set` takes from a search's scope.
     "server/knowledge/store/facet_query.py": "through: knowledge.app.search._where",
+    # The held list's page and the held values' count read the held rows' documents only
+    # to keep the rows the label condition admits; the count names no document.
+    "server/knowledge/store/held_items.py": "label term, count",
     "server/knowledge/store/inspect.py": "store",
     "server/knowledge/store/item_links.py": "through: knowledge.app.link_filters._not_linked",
     "server/knowledge/store/near_duplicates.py": "count, "

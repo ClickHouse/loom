@@ -1741,9 +1741,10 @@ the destination and each shadow the caller can read. It checks parked and due de
 in one snapshot. After waiting it checks both again through the same generation before
 confirming replica markers. Releasing a delivery makes it due for publication. A
 delivery published during the wait can leave a marker that the queue must confirm. A
-`memory.record.query` at a past time whose label scope leaves out a removal waits at the
-same barrier, and refuses the same way, before it reads where the record history starts,
-since that read judges each record by ClickHouse's copy of its writer's memory row.
+`memory.record.query`, at present and at a past time, and `memory.record.conflicts` whose
+label scope leaves out a removal wait at the same barrier, and refuse the same way, before
+their first statement, since that statement, and where a past-time read's record history
+starts, judge each record by ClickHouse's copy of its writer's memory row.
 The graph's fences project a write's edges and facts only while the row holds its
 value (`graph_holders`):
 
@@ -2164,11 +2165,20 @@ ClickHouse retrieves and ranks; Postgres says what is current
   delivery is still owed. The usage fold raises the counters in
   `loom.memory_usage_counters` at once, since they need only the live head the pick named.
   Its ClickHouse writes, the counters in `loom.memory` and the boost in
-  `loom.memory_reinforcement`, need the row in `loom.memory`, so a fold pass that runs
+  `loom.memory_folds`, need the row in `loom.memory`, so a fold pass that runs
   before the delivery skips them. Each pass starts from the earliest total whose recall,
   evidence or last recall is ahead of its ClickHouse row, so a skipped recall or evidence
   credit lands there on the first pass after the delivery. A skipped `used`, `used_cited`
   or `harm` credit, which moves only the boost, lands the next time the row's totals move.
+- **Code state.** The code state of the hits a search annotates, a session start lists and
+  `memory.ask` grounds is judged on the authority's heads: the ids of the memories served at
+  the hits' identities (`pg_memory.served_ids_at`), under the request's label scope, and the
+  heads of those that hold a link (`pg_memory.served_heads_at`), inside its read scope too,
+  each key one lookup through the primary key. ClickHouse answers the links alone
+  (`code_links.live_links`), so a hit shows its link state once the link worker has written
+  its links, whether or not its row's delivery has landed, and none once the authority holds
+  its delete. A failed read of either store is noted in `degraded` and leaves the hits no
+  link state but `unlinked`, for one whose text names a file.
 - **No index on `row`.** No index of `memory_current` reads `row`, so a write that changes
   only `row` and the typed columns no index keys is a heap-only update.
   `063_drop_memory_current_newest_live.sql` drops the index `021` built on the live heads'
@@ -3060,7 +3070,8 @@ ClickHouse just before one: for that time the fences that leave abandoned sagas 
 completed row is swept after `LOOM_ERASURE_LEDGER_DAYS`, an unfinished one only once
 ClickHouse's ledger TTL (90 days) would drop it, since ClickHouse's fences hold on it until
 then. Under the ClickHouse authority each fence reads `loom.erasure_requests` with `FINAL`
-and sequential consistency.
+and sequential consistency, a decision statement with the query condition cache off
+([decision statements](clickhouse.md#decision-statements)).
 
 A head is served by its `value` text, and the checks of a commit that hash the value it
 holds (the review rule, a required suite) take that text alone
@@ -3324,7 +3335,14 @@ restatement of the same value is a copy too) or its live head is reached: they a
 scrubbed with it (`redaction_lineage`), and a restore of a key so deleted answers
 `redacted: true` and writes nothing. Text written anew later is reached by redacting
 that later version. The named version takes the latest redaction's time and reason; a copy
-keeps its first. A copy that an earlier build redacted and left its rejection reason in is
+keeps its first. Where an `anonymize` expiry stamped the named version, its reason stays as
+stored, `expired:anonymize` and what follows it, in the heads, the journal and ClickHouse;
+its `memory_redactions` row holds the call's reason, and a read that serves ClickHouse's
+copy scrubbed by that row serves the reason the copy stores. A later copy or a profile
+version that carries the expiry's stamp is scrubbed like the named version, not like a copy
+redacted before: it takes each call's time and keeps its reason as stored, in the same
+stores, and its `memory_redactions` row takes the call's time and reason while the journal
+holds the version. A copy that an earlier build redacted and left its rejection reason in is
 scrubbed again in ClickHouse, which clears the rejection reason
 ([rolling upgrades](rolling-upgrades.md#the-rules)), and keeps its first redaction time and
 reason there, as in its Postgres rows, which store no rejection reason: the boot cleared it
@@ -3624,14 +3642,19 @@ A text write answers either before it stores the original's bytes, embeds or ins
 chunk, from a read of the head's version it makes before it reads the document and again
 after it; a list delete, and a single delete of a source with no live row served, answer
 it where the same two reads around a read of the document find the head, and the 409 of
-a moved head where a write committed while the delete read. `knowledge.bulk_delete`
-answers neither over a head of the target its caller is not served, judged by the removals
-the head read returns, at an address where the caller is served no live document: it
-answers that address as it does without that head, but neither answers nor retires a chunk
-there ([labels](labels.md#one-current-version-per-key)). A single delete of an older live
-row is refused at the commit of its tombstone and answers the same 409 with the
-reason, or that of a moved head, by the same reads. The one case: a `knowledge.delete`
-at an address that holds a served document under each name
+a moved head where a write committed while the delete read. A single delete reads such a
+head under the namespace the call names that carries a removal its caller does not hold,
+a head it would not be served ([labels](labels.md#one-current-version-per-key)), as none
+and runs over what ClickHouse holds below it as with no head above, but retires none of
+the chunks there, which may be that head's own. `knowledge.bulk_delete` answers neither
+over a head of the target its caller is not served, judged by the removals the head read
+returns, at an address where the caller is served no live document: it answers that
+address as it does without that head, but neither answers nor retires a chunk there
+([labels](labels.md#one-current-version-per-key)). A single delete of an older live row
+is refused at the commit of its tombstone and answers the same 409 with the reason, or
+that of a moved head, by the same reads, whether or not its caller is served the head:
+the tombstone could land only by replacing that head, which no read serves. The one
+case: a `knowledge.delete` at an address that holds a served document under each name
 ([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
 served, and answers that 409 when the commit refuses the tombstone of the other, which
 stays live, and a read of the address serves it next. Another writer of the source (the

@@ -1042,7 +1042,7 @@ async def in_scope(org: str, namespace: str, role: Role) -> bool:
     the grant could not be read marks the request's answer the server's whatever private
     work surrounds the check (`fail_closed.keeping_unverified`): a connected source's
     checkout (its check, update and add, a live search leg and a fresh re-read) and a
-    source worker's setup, approval and live read all run it there."""
+    source worker's live read run it there."""
     with keeping_unverified():
         return await authz.row_in_scope(org, namespace, role)
 

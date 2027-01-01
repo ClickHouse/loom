@@ -838,7 +838,9 @@ async def test_the_history_of_a_high_key_past_its_expiry_lists_nothing(
 ) -> None:
     """A read of any version of a `high` key whose head is past its expiry answers as a
     key that never existed, under no retention window too. `memory.history` lists no
-    version of it and probes none of its texts."""
+    version of it and probes none of its texts. The guard names a key `high` when its
+    bounds do, so a listed version of it served without its text carries no people tag:
+    fails when the guard names no key `high`, or names one whose bounds are not."""
     version = INSTANTS.record_ns - 1
     expired = NOW - timedelta(hours=1)
     listed = [_listed(version, expires_at=expired.replace(tzinfo=None), sensitivity="high")]
@@ -849,12 +851,14 @@ async def test_the_history_of_a_high_key_past_its_expiry_lists_nothing(
     assert read == _judge(None, None, instants=_exact(version)) and read.row is None
     guard, probed = await _guard(monkeypatch, listed, _bounds(version, high=True), head)
     assert guard.hides(listed[0]) and probed == []
+    assert guard.high_key(listed[0])
     # A key with another label is listed, and so is a `high` key whose expiry is ahead.
     plain, probed = await _guard(monkeypatch, listed, _bounds(version), head)
     assert not plain.hides(listed[0]) and probed == [f"text of {version}"]
+    assert not plain.high_key(listed[0])
     ahead = _head(version, expires_at=NOW + timedelta(hours=1))
     kept, _ = await _guard(monkeypatch, listed, _bounds(version, high=True), ahead)
-    assert not kept.hides(listed[0])
+    assert not kept.hides(listed[0]) and kept.high_key(listed[0])
 
 
 async def test_the_history_of_a_key_behind_its_head_lists_nothing(
@@ -2842,6 +2846,132 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
     assert params["page"] == 11 and params["c_key"] == "k'" and params["prefix"] == "p'/"
 
 
+def _reduction(head: Any) -> str:
+    """The reduction's statement for a list with the head filters `head`, on one line."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.past_time import ScopeQuery, scope_reduction
+
+    sql, _ = scope_reduction(
+        ScopeQuery("o", "n", "*", "*", "*", head=head),
+        1_000,
+        scope=WHOLE_NAMESPACE,
+        label=LabelScope(targets=("n",)),
+        after=None,
+        limit=11,
+        since_s=1_700_000_000,
+        margin_s=60,
+        world=None,
+    )
+    return " ".join(sql.split())
+
+
+_WRITTEN_BY_THE_BOUND = " AND created_at <= toDateTime({k_settle:UInt32}, 'UTC')"
+
+
+@pytest.mark.parametrize(
+    "people",
+    [
+        ("deploy", "Decision:Owner:ka"),
+        ("decision:maker:kb",),
+        # U+0130: a tag the store's case mapping folds onto a people tag.
+        ("dec\u0130sion:owner:ka",),
+    ],
+)
+def test_the_reduction_under_a_people_tag_filter_keeps_no_key_that_is_ever_high(
+    people: tuple[str, ...],
+) -> None:
+    """A list at another time under a tag filter that names a people tag lists no key
+    that is `high` in any version, so its statement names none: the term is outside the
+    head test, which a key whose head rows differ passes untested, and the statement
+    reads the versions written after the bound, where a later life of the key may be
+    `high`. Fails when the statement names such a key, which the page would then judge
+    and count, or differs from the list's own in anything else."""
+    from server.core.tag_sql import TagFilter
+    from server.memory.store.past_time import HeadFilters
+
+    plain = _reduction(
+        HeadFilters(served=("active",), tag_filter=TagFilter(("deploy",), "folded_any"))
+    )
+    for tag_filter in (
+        TagFilter(people, "folded_any"),
+        TagFilter(("deploy",), "folded_any", exclude=people),
+    ):
+        named = _reduction(HeadFilters(served=("active",), tag_filter=tag_filter))
+        same_form = _reduction(
+            HeadFilters(
+                served=("active",),
+                tag_filter=TagFilter(
+                    ("deploy",), tag_filter.match, exclude=tag_filter.exclude and ("x",)
+                ),
+            )
+        )
+        assert _WRITTEN_BY_THE_BOUND in same_form and "ever_high" not in same_form
+        assert named == same_form.replace(
+            "AS counted_rows", "AS counted_rows, max(sensitivity = 'high') AS ever_high"
+        ).replace(_WRITTEN_BY_THE_BOUND, "").replace(
+            "HAVING counted_rows > 0 AND (", "HAVING counted_rows > 0 AND NOT ever_high AND ("
+        )
+        assert named.count("ever_high") == 2
+    assert "ever_high" not in plain
+
+
+def test_the_reduction_under_any_other_filter_reads_no_sensitivity() -> None:
+    """A list at another time whose tag filter names no people tag, one with no tag
+    filter and one about a world time list a `high` key, without its people tags: their
+    statement tests no sensitivity and reads the partitions written by the bound alone.
+    Fails when the term a people-tag filter adds reaches another list."""
+    from server.core.tag_sql import TagFilter
+    from server.memory.store.past_time import HeadFilters
+
+    for head in (
+        HeadFilters(served=("active",), tag_filter=TagFilter(("deploy", "decision"), "folded_all")),
+        HeadFilters(
+            served=("active",),
+            tag_filter=TagFilter(
+                ("kind:lesson",), "folded_any", exclude=("decision:outcome-known",)
+            ),
+        ),
+        HeadFilters(served=("active",), memory_type="decision", pinned_only=True),
+        None,
+    ):
+        sql = _reduction(head)
+        assert "sensitivity" not in sql and "ever_high" not in sql, head
+        assert sql.count(_WRITTEN_BY_THE_BOUND) == 1, head
+        assert "HAVING counted_rows > 0 AND (head_differs OR (" in sql, head
+
+
+@pytest.mark.parametrize(
+    ("asked", "withheld"),
+    [
+        ({"tags": ["deploy", "Decision:Owner:ka"]}, True),
+        ({"tags": ["decision:maker:kb"], "tags_every": True}, True),
+        ({"tags": ["dec\u0130sion:owner:ka"]}, True),
+        ({"tags": ["deploy"]}, False),
+        ({}, False),
+    ],
+)
+@pytest.mark.parametrize("field", ["known_as_of", "as_of"])
+async def test_a_list_at_another_time_that_names_a_people_tag_withholds_its_store_parts(
+    monkeypatch: pytest.MonkeyPatch, asked: dict[str, Any], withheld: bool, field: str
+) -> None:
+    """A list at another time under a tag filter that names a people tag reports no store
+    figures, as today's list does, about the record and about a world time. Fails when
+    such a list answers the statements counted or the bytes read in `Server-Timing`, or
+    when a list at another time that names no person withholds them."""
+    from server.core.request_work import RequestWork, bind
+    from server.memory.app import query as mq
+
+    _stub_page(monkeypatch, "none")
+    monkeypatch.setattr(mq, "_record_read_exposure", lambda *a, **k: None)
+    bag = RequestWork()
+    with bind(bag):
+        out = await mq.handle_memory_list(
+            _list_input(**{field: datetime(2020, 1, 1, tzinfo=UTC)}, **asked)
+        )
+    assert out.coverage is not None, "the list was read from the history"
+    assert bag.store_parts_withheld is withheld
+
+
 async def test_a_page_walks_versions_without_text_and_reads_it_for_the_ones_it_serves(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3892,11 +4022,15 @@ async def test_a_candidate_matched_on_another_text_is_not_served(
 
 
 async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> None:
-    """A read of named versions sends one statement for the versions at or below the
-    bound: the named ones keep their text and the others have none. Fails when the text
-    is read by a second statement, when a version that is not named keeps its text, or
-    when a slice of a long list parts a key from the versions named of it: the key's
-    list would then come back twice, or a named version without its text."""
+    """A read of named versions sends one statement, which reads each version asked at
+    itself: the rows of each version's page by the sort key, each name's `LIMIT` taken
+    for each version apart, then those rows whole, joined to the versions asked by a hash
+    of their key. A version asked whole keeps its text in its own list and every other
+    row has none. Fails when the text is read by a second statement, when a version that
+    is not asked whole keeps its text, when the versions are read at one bound, when each
+    row is matched to the versions asked by a pass over all of them, or when a slice of a
+    long list parts a key from the versions asked of it: the key's lists would then come
+    back twice."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
     from server.memory.store.sql import SERVED_VALUE
@@ -3904,8 +4038,9 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
 
     other = ("a", "-", "-", "k2")
     ch = RecordingCH(strict=False)
+    asked = [(KEY, 7), (other, 3), (KEY, 5)]
     await store.versions_naming(
-        "o", "ns", [(KEY, 7), (other, 3), (KEY, 5)], 9, scope=WHOLE_NAMESPACE, ch=ch
+        "o", "ns", asked, whole={(KEY, 7), (other, 3)}, scope=WHOLE_NAMESPACE, ch=ch
     )
     [call] = ch.calls
     sql = " ".join(call.sql.split())
@@ -3915,20 +4050,38 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     assert f"{only}memory_versions.value, '') AS value_text" in sql
     assert f"{only}toString(value_json), '') AS value_json" in sql
     assert sql.count(named) == 3
-    assert "version <= {k:UInt64}" in sql
-    # The cap holds under each name apart, so one name's versions never crowd out another's.
-    assert "LIMIT {per_key:UInt32} BY namespace, agent, user_id, session_id, memory_key" in sql
+    assert (
+        "SELECT * REPLACE (if(bound = version, value, '') AS value, if(bound = version,"
+        " value_text, '') AS value_text, if(bound = version, value_json, '') AS value_json)"
+    ) in sql
+    keys = "agent, user_id, session_id, memory_key"
+    joined = (
+        "INNER JOIN (SELECT t.1 AS agent, t.2 AS user_id, t.3 AS session_id, t.4 AS"
+        " memory_key, t.5 AS bound FROM (SELECT arrayJoin({asked:Array(Tuple(String, String,"
+        f" String, String, UInt64))}}) AS t)) AS asked USING ({keys})"
+    )
+    assert sql.count(joined) == 2 and "arrayFilter" not in sql
+    assert (
+        f"AND (namespace, {keys}, version) IN ( SELECT namespace, {keys}, version FROM"
+        f" (SELECT namespace, {keys}, version FROM loom.memory_versions FINAL PREWHERE"
+    ) in sql
+    assert sql.count("version <= {k:UInt64}") == 2
+    assert sql.count("WHERE version <= bound ORDER BY version DESC") == 2
+    assert sql.count("ORDER BY version DESC") == 2
+    assert sql.count(f"LIMIT {{per_key:UInt32}} BY bound, namespace, {keys}") == 2
     assert call.params["ids"] == [KEY, other]
-    assert call.params["named"] == [(*KEY, 7), (*KEY, 5), (*other, 3)]
-    assert (call.params["k"], call.params["per_key"]) == (9, store.VERSIONS_PER_KEY)
+    assert call.params["asked"] == [(*KEY, 7), (*KEY, 5), (*other, 3)]
+    assert call.params["named"] == [(*KEY, 7), (*other, 3)]
+    assert (call.params["k"], call.params["per_key"]) == (7, store.VERSIONS_PER_KEY)
 
-    # More keys than one bound list carries: every slice names its own keys' versions.
+    # More keys than one bound list carries: every slice asks its own keys' versions.
     long = [(("a", "-", "-", f"key-{i}-" + "x" * 500), v) for i in range(300) for v in (1, 2)]
     ch = RecordingCH(strict=False)
-    await store.versions_naming("o", "ns", long, 9, scope=WHOLE_NAMESPACE, ch=ch)
+    await store.versions_naming("o", "ns", long, whole=set(long), scope=WHOLE_NAMESPACE, ch=ch)
     assert len(ch.calls) > 1
     for call in ch.calls:
-        assert [n[:4] for n in call.params["named"][::2]] == call.params["ids"]
+        assert [n[:4] for n in call.params["asked"][::2]] == call.params["ids"]
+        assert call.params["named"] == call.params["asked"]
     assert [key for call in ch.calls for key in call.params["ids"]] == [k for k, _ in long[::2]]
 
 

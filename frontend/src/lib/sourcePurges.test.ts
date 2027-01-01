@@ -36,6 +36,13 @@ describe("sourcePurge", () => {
     );
   });
 
+  it("says a receipt served without its counts withholds them, with no number", () => {
+    const purge = sourcePurge(row({ ...base, removed: null, purged: null, deferred: null, late: true }));
+    expect(purge.words).toBe(
+      "Copies deleted for good after its credential was revoked, or deferred by legal holds; counts withheld; finished past its due time",
+    );
+  });
+
   it("reads an unreadable subject as nothing deleted, at the row's time", () => {
     const purge = sourcePurge({ ...row({}), subject: "not json" });
     expect(purge.doneAt).toBe("2026-04-01 09:41:00");

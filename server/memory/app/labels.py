@@ -78,7 +78,11 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, cast,
 from urllib.parse import urlencode
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
-from server.auth.namespace_labels import LabelSetsPastBound, LabelStateUnavailable
+from server.auth.namespace_labels import (
+    LabelSetsPastBound,
+    LabelStateUnavailable,
+    NamespaceLabelFacts,
+)
 from server.core import (
     audit_label,
     grant_cache,
@@ -120,6 +124,7 @@ from server.core.logging_config import log_value
 from server.core.per_item_scope import Rows
 from server.core.principals import PUBLIC
 from server.core.read_envelope import Applied
+from server.core.set_ids import u64
 from server.core.ttl_cache import TtlCache
 from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.identity.app import readers
@@ -151,6 +156,7 @@ from server.memory.domain.labels import (
     TargetFacts,
     WriterRule,
     is_person_entry,
+    stale_entry,
 )
 from server.memory.domain.memory_import import ALONE_OVER_LIMIT
 from server.memory.domain.memory_types import KIND_TYPES
@@ -279,6 +285,13 @@ DERIVATION_PENDING_TEXT: Final = (
 )
 LABEL_STATE_TEXT: Final = (
     "The label state this write needs could not be read or stored, so nothing was stored. Retry."
+)
+# A label computed before an erasure of a namespace it names gave that namespace a new
+# incarnation: no reader holds the earlier one, and the erasure may have read what its name
+# reaches before the row lands (`_fenced`, `erased_since`).
+LABEL_ERASED_TEXT: Final = (
+    "This write's label was computed before an erasure of a namespace it names, so its row "
+    "would be read by no one; nothing was stored. Retry."
 )
 # A write for a person whose login handle the directory's read did not answer
 # (`aliases.TooManySpellings`). It names no retry: the same write is refused until
@@ -2117,8 +2130,8 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
 
 
 # Why a kind's or a decision's row is never stored apart, the first sentence of each
-# refusal of one (`write._KIND_ROW_APART` and its held forms, `KIND_ROW_SHADOW_TEXT`,
-# `KIND_COPY_APART_TEXT`).
+# refusal of one (`write._KIND_ROW_APART`, its held forms and its move form,
+# `KIND_ROW_SHADOW_TEXT`, `KIND_COPY_APART_TEXT`, `KIND_COPY_OVER_TEXT`).
 KIND_ROW_STORED: Final = (
     "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
     "namespace, beside the typed record written with it, which a redaction pairs with the "
@@ -2150,6 +2163,14 @@ KIND_COPY_APART_TEXT: Final = (
     "Nothing was copied. Save the content there with memory.set under a type of no kind "
     "and without the `decision` tag."
 )
+# A copy whose label stores it apart over such a row of the destination at its key
+# (`retires_kind_row`).
+KIND_COPY_OVER_TEXT: Final = (
+    KIND_ROW_STORED + " Such a row holds this copy's key in the destination, and this "
+    "copy's label names namespaces or a person not every reader there reads: {names}, so "
+    "the copy would be stored apart and supersede that row. Nothing was copied. Copy it "
+    "under another target_key, one that holds no such row."
+)
 
 
 def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
@@ -2164,6 +2185,23 @@ def kind_row_apart(label: LabelSet, memory_type: str, tags: Collection[str]) -> 
     beside no typed record: a copy refuses it (`_copied_kind_row`) and a namespace.restore
     leaves it out (`snapshot_rows.restore_plan`)."""
     return label.stored_apart and is_kind_row(memory_type, tags)
+
+
+def retires_kind_row(pair: Pair[Any], stored_in: str, label: LabelSet) -> bool:
+    """Whether a keyed write of `label` whose row lands in `stored_in` supersedes a kind row
+    of the namespace itself (`is_kind_row`) that the request reads: when `label` stores the
+    row apart, one of the key's versions under the target that go with it (`Pair.others`,
+    which a memory.set and a copy tombstone once the row is in), whatever type and tags
+    the row has. That row's record would stay paired with a version no reader is served.
+    A kept row supersedes none, and a version the request does not read is never judged,
+    as it is never compared: it is superseded as any such version is."""
+    if not label.stored_apart:
+        return False
+    retired = pair.admitted(pair.others(stored_in, kept=is_kept(label)))
+    return any(
+        is_kind_row(str(rules.column(r, "memory_type", "")), rules.column(r, "tags") or ())
+        for r in retired
+    )
 
 
 def refuse_kind_row_in_shadow(
@@ -2934,14 +2972,17 @@ async def pair_versions[R](
 
 
 async def served_by[K, R](
-    org: str, groups: Mapping[K, Sequence[R]], scope: LabelScope
+    org: str, groups: Mapping[K, Sequence[R]], scope: LabelScope, *, table: str = ""
 ) -> dict[K, R | None]:
     """The version of each of `groups`, one key's or address's live versions, that the
     request is served, as `key_pair` serves one (a person's kept version to that person
     alone, never under the per-item mode `none`), or None: for a read that compares
-    against it and removes nothing. A capped shadow's unknown sets take one read for every
-    group (`_split_all`)."""
-    return {k: pair.served for k, pair in (await _split_all(org, groups, scope)).items()}
+    against it and removes nothing. Versions of `table`, a table that names its writer
+    (`label_scope.OWN_ACTOR_COLUMNS`), carry it, and the request is served its own of a set
+    it reads on its own rows alone (`LabelScope.own_only`), as `key_pairs` serves them. A
+    capped shadow's unknown sets take one read for every group (`_split_all`)."""
+    split = await _split_all(org, groups, scope, table=table)
+    return {k: pair.served for k, pair in split.items()}
 
 
 async def serves(org: str, row: Any) -> bool:
@@ -3086,11 +3127,14 @@ async def _tombstone_superseded(rows: Sequence[MemoryRow], op: str) -> None:
 
 
 @contextmanager
-def _unserved_apart() -> Iterator[None]:
-    """The block as `remove_unserved` runs its work: inside a request, private work under
-    the op's name with copies of the request's memos, whose log lines are logged once it
-    ends from no request (`private_work` with `logs_apart`); outside one, as written. Its
-    notes never reach a `degraded`."""
+def unserved_apart() -> Iterator[None]:
+    """The block as `remove_unserved` runs its work, for work over rows the request is not
+    served that the same call over none of them never runs (the end of what a hidden
+    document left at an address a write lands on, the retirement of its held rows): inside
+    a request, private work under the op's name with copies of the request's memos, whose
+    log lines are logged once it ends from no request (`private_work` with `logs_apart`);
+    outside one, or inside other private work, as written. Its notes never reach a
+    `degraded`. A label scope the work decides by is built before it."""
     with degradations.scoped():
         if codes_only() or not request_work.in_request():
             yield
@@ -3099,12 +3143,19 @@ def _unserved_apart() -> Iterator[None]:
             yield
 
 
+# What `remove_unserved` logs of a failure where the request's diagnostics withhold lines.
+_UNSERVED_LEFT_WITHHELD = (
+    "a removal of rows a request is not served failed, and they stay for the next write or delete"
+)
+
+
 async def remove_unserved(
     op: str,
     count: int,
     work: Callable[[], Awaitable[Any]],
     *,
     left: str | Callable[[], str] = "",
+    withheld: str = _UNSERVED_LEFT_WITHHELD,
 ) -> None:
     """Run `work()`, the removal of `count` rows that a write or delete by `op` leaves and
     that its request is not served (a version or a document under the other name, a key's
@@ -3120,17 +3171,20 @@ async def remove_unserved(
     request runs fewer statements for it. The request's time still includes it. A failure
     leaves what was not removed, for the key's next write or delete, and is logged for the
     operator from no request (`diagnostics.log_apart`), as `left` says, or as what it
-    returns once the work stopped (by default, that `count` rows stay). Outside a request (a
-    worker's pass, the CLI) it runs as written, for no caller."""
+    returns once the work stopped (by default, that `count` rows stay), with the op and
+    the error. Where the request's diagnostics withhold lines (other private work, a
+    request a mirror leg marked), what the work logs is dropped and the failure is the
+    fixed text `withheld` alone. Outside a request (a worker's pass, the CLI) it runs as
+    written, for no caller."""
     if not count:
         return
     try:
-        with _unserved_apart():
+        with unserved_apart():
             await work()
     except Exception as e:  # noqa: BLE001 — the caller's own work stands; the rows stay
         said = left() if callable(left) else left
         stays = said or f"{count} row(s) the request is not served stay"
-        log_apart(log, logging.WARNING, "%s: %s: %s", op, stays, error_summary(e))
+        log_apart(log, logging.WARNING, withheld, "%s: %s: %s", op, stays, error_summary(e))
 
 
 async def supersede_unserved(rows: Sequence[MemoryRow], op: str) -> None:
@@ -3233,7 +3287,9 @@ def label_columns(label: LabelSet) -> dict[str, Any]:
     }
 
 
-async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+async def record_write(
+    org: str, target: str, label: LabelSet, *, actor: str, as_stored: bool = False
+) -> None:
     """Store what a row of `label` written into `target` needs before the row: its label
     set under the target's shadow and each removal entry in the target's summary, by
     waited inserts (Postgres under its authority). A row is never stored without its
@@ -3244,11 +3300,19 @@ async def record_write(org: str, target: str, label: LabelSet, *, actor: str) ->
     and a removal entry stored, or held live where this process's summary lacks it, moves
     its removal watermark, so every process reads them again. Raises
     `DerivationPendingError` when the target's label state cannot be read or a write
-    fails: nothing of the write is stored, and the caller retries. A label this write's
-    per-item reads settled stores its item set before anything else (`record_items`)."""
+    fails, and before anything is stored when an entry or removal names a namespace at
+    another incarnation than its current one (`_fenced`): nothing of the write is stored,
+    and the caller retries. `as_stored`: the label of rows as they were stored, which a
+    restore, an import, a declassification or a reconcile writes again, is stored whatever
+    incarnation it names. A label this write's per-item reads settled stores its item set
+    before anything else (`record_items`)."""
+    incarnation = await _fenced(org, target, label, with_set=True, as_stored=as_stored)
     if label.attributed:
         await record_items(org, label)
-    await _record_entries(org, target, label, actor=actor, with_set=True)
+    if incarnation is not None:
+        await _record_entries(
+            org, target, label, incarnation=incarnation, actor=actor, with_set=True
+        )
 
 
 async def record_carried(org: str, target: str, label: LabelSet, *, actor: str) -> None:
@@ -3256,29 +3320,124 @@ async def record_carried(org: str, target: str, label: LabelSet, *, actor: str) 
     set, label set and removal entries are stored the same way, and its outcome is counted
     nowhere, since no per-item read of the write settled it
     (`loom.write.derived_from_mirror`)."""
+    incarnation = await _fenced(org, target, label, with_set=True)
     if label.attributed:
         await record_items(org, label, counted=False)
-    await _record_entries(org, target, label, actor=actor, with_set=True)
+    if incarnation is not None:
+        await _record_entries(
+            org, target, label, incarnation=incarnation, actor=actor, with_set=True
+        )
 
 
 async def record_removals(org: str, target: str, label: LabelSet, *, actor: str) -> None:
-    """The removal entries of `label` alone, stored as `record_write` stores them, for a
-    write whose own transaction stores the label set with its row (a Postgres
-    working-memory write). Raises `DerivationPendingError` as `record_write` does."""
-    await _record_entries(org, target, label, actor=actor, with_set=False)
+    """The item set of `label` when its per-item reads settled it, and its removal entries,
+    stored as `record_write` stores them, for a write whose own transaction stores the
+    label set with its row (a Postgres working-memory write). Raises
+    `DerivationPendingError` as `record_write` does."""
+    incarnation = await _fenced(org, target, label, with_set=False)
+    if label.attributed:
+        await record_items(org, label)
+    if incarnation is not None:
+        await _record_entries(
+            org, target, label, incarnation=incarnation, actor=actor, with_set=False
+        )
+
+
+async def _fenced(
+    org: str, target: str, label: LabelSet, *, with_set: bool, as_stored: bool = False
+) -> int | None:
+    """The target's incarnation, for a write that stores label state (its set when
+    `with_set`, its removal entries); None for one that stores none. Unless `as_stored`,
+    read in one statement with the incarnation of every namespace the label's entries and
+    removals name, the label state the row needs too: one that names an earlier
+    incarnation, of a label computed before an erasure of that namespace, refuses the write
+    with `LABEL_ERASED_TEXT`, whether this process stored its set before or not. No reader
+    holds that incarnation, and the erasure's step reads what the name reaches once, after
+    it gives the name its new incarnation (`label_reach.erase_label_reached`), so a row
+    stored now would stay after the erasure."""
+    stores = (with_set and label.stored_apart) or bool(label.reach_removed)
+    entries = () if as_stored else (*label.entries, *label.reach_removed)
+    if not stores and not _entry_namespaces(entries):
+        return None
+    facts, stale = await _current(org, entries, target)
+    if stale:
+        raise DerivationPendingError(LABEL_ERASED_TEXT)
+    return facts[target].incarnation if stores else None
+
+
+class LabelErased(Exception):
+    """A row about to be stored whose label names an incarnation an erasure replaced since
+    the label was computed, or a label set its shadow holds no more: no reader holds it,
+    so the row is not stored."""
+
+
+async def erased_since(org: str, entries: Iterable[str]) -> bool:
+    """Whether a label or removal entry of `entries` names an incarnation an erasure
+    replaced (`domain.labels.stale_entry`), read in one statement; False when none names a
+    namespace. A writer whose insert comes long after its label was computed and checked
+    (`record_write`), past a model call, page fetches or an embedding call, or in a retry,
+    asks again right before it. DerivationPendingError (`LABEL_STATE_TEXT`) when the
+    incarnations cannot be read."""
+    named = tuple(entries)
+    if not _entry_namespaces(named):
+        return False
+    return (await _current(org, named))[1]
+
+
+async def set_erased_since(org: str, shadow: str, columns: Mapping[str, Any]) -> bool:
+    """`erased_since` for a dependent row of `shadow` with the label `columns`
+    (`label_scope.DEPENDENT_COLUMNS`): its removal entries and the entries of its label
+    set, as this process's copy of the shadow's live sets holds them
+    (`namespace_labels.shadow_sets`), or else as that one set read by id
+    (`namespace_labels.live_sets_by_id`), for a set stored since the copy was read or past
+    those a read loads. True too when the shadow holds the set no more, since no read
+    serves its rows then. DerivationPendingError (`LABEL_STATE_TEXT`) when the sets cannot
+    be read."""
+    set_id = u64(int(columns.get("label_set_id") or 0))
+    entries: tuple[str, ...] = ()
+    if set_id:
+        try:
+            held = (await namespace_labels.shadow_sets(org, [shadow]))[shadow]
+            found = next((s for s in held.sets if s.label_set_id == set_id), None)
+            if found is None:
+                read = await namespace_labels.live_sets_by_id(org, shadow, [set_id])
+                found = next((s for s in read if s.label_set_id == set_id), None)
+        except Exception as e:  # any failure: a row whose label is unknown is not stored
+            raise DerivationPendingError(LABEL_STATE_TEXT) from e
+        if found is None:
+            return True
+        entries = found.entries
+    return await erased_since(org, (*entries, *(columns.get("reach_removed") or ())))
+
+
+def _entry_namespaces(entries: Iterable[str]) -> list[str]:
+    """The namespaces label or removal `entries` name, sorted, each once."""
+    return sorted({label_scope.removal_parts(e)[0] for e in entries if not is_person_entry(e)})
+
+
+async def _current(
+    org: str, entries: Sequence[str], *also: str
+) -> tuple[Mapping[str, NamespaceLabelFacts], bool]:
+    """The label facts of `also` and of each namespace `entries` name, read in one
+    statement (`namespace_labels.facts`), and whether an entry names an incarnation other
+    than its namespace's current one. DerivationPendingError (`LABEL_STATE_TEXT`) when
+    unread."""
+    named = _entry_namespaces(entries)
+    try:
+        facts = await namespace_labels.facts(org, [*also, *named])
+    except LabelStateUnavailable as e:
+        raise DerivationPendingError(LABEL_STATE_TEXT) from e
+    return facts, bool(stale_entry(entries, {n: facts[n].incarnation for n in named}))
 
 
 async def _record_entries(
-    org: str, target: str, label: LabelSet, *, actor: str, with_set: bool
+    org: str, target: str, label: LabelSet, *, incarnation: int, actor: str, with_set: bool
 ) -> None:
-    """`record_write` past the item set: the label set (when `with_set`) and the removal
-    entries."""
-    if not (with_set and label.stored_apart) and not label.reach_removed:
-        return
+    """`record_write` past the item set, under the target's `incarnation`: the label set
+    (when `with_set`) and the removal entries."""
     shadow = naming.shadow_of(target)
     keys = [label_scope.removal_parts(e) for e in label.reach_removed]
     try:
-        incarnation = (await namespace_labels.facts(org, [target]))[target].incarnation
         live = await namespace_labels.live_removals(org, target) if keys else None
     except LabelStateUnavailable as e:
         raise DerivationPendingError(LABEL_STATE_TEXT) from e

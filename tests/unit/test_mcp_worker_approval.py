@@ -7,14 +7,15 @@ from uuid import UUID
 import pytest
 
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX
+from server.auth.authz import row_in_scope
 from server.auth.jwt import AuthInfo
 from server.core import request_work
+from server.core.diagnostics import private_work
 from server.core.errors import (
     BackendUnavailableError,
     SessionProtectionRequiredError,
     ValidationError,
 )
-from server.knowledge.api.models_worker_setup import WorkerAccountsInput, WorkerProfilesInput
 from server.knowledge.app import mcp_worker_approval as approval
 from server.knowledge.app.mcp_worker_approval import (
     ApprovalChange,
@@ -25,8 +26,6 @@ from server.knowledge.app.mcp_worker_approval import (
     apply_worker_approval,
 )
 from server.knowledge.app.mcp_worker_routes import WorkerProfile, WorkerRoutes
-from server.knowledge.app.mcp_worker_setup_accounts import handle_worker_accounts
-from server.knowledge.app.mcp_worker_setup_profiles import handle_worker_profiles
 from server.knowledge.store.pg_mcp_worker_approvals import (
     LIVE,
     REFRESH,
@@ -36,7 +35,6 @@ from server.knowledge.store.pg_mcp_worker_approvals import (
 )
 from server.operations.base import Role
 from server.settings import settings
-from tests.unit.principals import acting_as
 
 _SCOPE = ApprovalKey("org", "team", UUID(int=3), "b" * 64)
 _CHANGE = ApprovalChange(_SCOPE, 4, LIVE, False)
@@ -261,33 +259,24 @@ async def test_an_unreadable_protection_proof_is_not_answered_as_a_refusal(monke
     assert unread.value is error
 
 
-@pytest.mark.parametrize("handler", ["approve", "profiles", "accounts"])
+@pytest.mark.parametrize("handler", ["approval", "member_in_private_work"])
 @pytest.mark.asyncio
-async def test_a_caller_whose_grant_could_not_be_read_marks_the_request(
+async def test_a_grant_that_could_not_be_read_marks_the_refusal_the_servers(
     monkeypatch, handler: str
 ) -> None:
-    """Fails when the private work a source worker's setup or approval handler runs whole in
-    drops the mark of its caller check (`_require_caller`): the caller is refused because
-    their grant could not be read, and the request's ledger row counts the refusal as
-    theirs."""
-    admin_check = handler != "accounts"
-    in_scope = approval.authz.row_in_scope
+    """Fails when a source worker setup handler, which runs whole as private work, answers
+    a caller whose grant could not be read as refused and drops the mark that makes the
+    refusal the server's (`authz.row_in_scope`): the ledger row counted it as the
+    caller's."""
     admin = _Admin(monkeypatch)
-    monkeypatch.setattr(approval.authz, "row_in_scope", in_scope)
-    # The gate's verdict when a read it needed failed; `row_in_scope` runs as it is.
-    reach = AsyncMock(return_value=None)
-    monkeypatch.setattr(approval.authz, "row_reach", reach)
+    monkeypatch.setattr(approval.authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(approval.authz, "row_reach", AsyncMock(return_value=None))
     bag = request_work.RequestWork()
-    with request_work.bind(bag), acting_as(admin.auth):
-        if handler == "approve":
-            with pytest.raises(WorkerSetupRefused):
-                await admin.apply()
-        elif handler == "profiles":
-            profiles = WorkerProfilesInput(org="org", namespace="team")
-            assert (await handle_worker_profiles(profiles)).status == "denied"
+    with request_work.bind(bag), pytest.raises(WorkerSetupRefused):
+        if handler == "approval":
+            await admin.apply()
         else:
-            accounts = WorkerAccountsInput(org="org", namespace="team")
-            assert (await handle_worker_accounts(accounts)).status == "denied"
-    reach.assert_awaited_once_with("org", "team", Role.ADMIN if admin_check else Role.VIEWER)
-    assert bag.answered_unverified
+            with private_work():
+                await approval.require_worker_member(admin.auth, "org", "team")
     admin.replace_on.assert_not_awaited()
+    assert bag.answered_unverified

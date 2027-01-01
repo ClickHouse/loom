@@ -1248,11 +1248,16 @@ erasure deletes it ([document sources](document-sources.md#erasure-and-audit)).
 `resource_count`, but never the resource ids. Its owner, while they still hold the
 writer role there, and the namespace's administrator also see `worker_id` and
 `profile_digest`. Only the owner sees `connection_id` and `connection_generation`
-(exact decimal text), since they name the owner's account. A listing reads the caller's
-grants and subject once, and only when it holds a registration. A failed read withholds
-only the fields it gates, and this entry marks the request as serving private detail
-only when it carries them; `knowledge.source.inspect`'s mirror plan marks a request on its
-own whenever the namespace has active mirrored sources. The entry carries no approval
+(exact decimal text), since they name the owner's account. Unless the request is
+narrowed to an audience, a list reads the caller's admin grant first, whatever the
+namespace holds, and an inspect reads it once it finds the source, whatever the source
+holds. The caller's subject is read once per request, when a registration or a
+connected source needs it, and the writer grant once, only for a registration the
+caller owns. A failed read withholds only the fields it gates, and a grant that could
+not be verified also counts the request as the server's failure in its ledger row. This
+entry marks the request as serving private detail only when it carries them;
+`knowledge.source.inspect`'s mirror plan marks a request on its own whenever the
+namespace has active mirrored sources. The entry carries no approval
 generation, route or credential, and it is `null` for every other source, including one
 assigned to a worker subject.
 

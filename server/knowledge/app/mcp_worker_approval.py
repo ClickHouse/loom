@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from server.auth import authz
 from server.auth.answer_tokens import is_answer_token
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.auth.session_protection import protected_for
 from server.core.diagnostics import private_work
 from server.core.errors import (
@@ -111,14 +112,18 @@ async def _require_caller(
     ):
         raise WorkerSetupRefused()
     try:
-        await session_admission.require(auth)
-        if hides_answer:
-            in_scope = await connected_accounts.in_scope(org, namespace, role)
-        else:
-            in_scope = await authz.row_in_scope(org, namespace, role, hides_answer=False)
-        if not in_scope:
-            raise WorkerSetupRefused()
-        owner_org, subject = await connected_accounts.own_subject(auth)
+        # The handlers run as private work: a grant that could not be read still makes the
+        # refusal the server's (`keeping_unverified`), unless the probe's refusal leaves the
+        # caller an answer with less (`hides_answer` false), which marks nothing.
+        with keeping_unverified():
+            await session_admission.require(auth)
+            if hides_answer:
+                in_scope = await authz.row_in_scope(org, namespace, role)
+            else:
+                in_scope = await authz.row_in_scope(org, namespace, role, hides_answer=False)
+            if not in_scope:
+                raise WorkerSetupRefused()
+            owner_org, subject = await connected_accounts.own_subject(auth)
     except (SessionProtectionRequiredError, AuthInsufficientError):
         raise WorkerSetupRefused() from None
     except ValidationError as error:

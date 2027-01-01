@@ -948,3 +948,32 @@ def test_a_stored_narrowing_splits_the_kept_decisions_under_its_switchs_change(
     assert world.narrowed == [(HOME, "notes", held.source_id, change)]
     assert registry.rows["notes"].access == domain.MIRRORED_ACCESS
     assert world.asked_with == [{SPLIT_OWED: entry.queued_at}]
+
+
+def test_a_label_condition_that_could_not_verify_marks_a_widening_preview(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the preview of a mirrored source's widening, which counts the decisions
+    that move as private work on a request marked as reading the mirror, drops the mark of
+    the label condition that count reads their records under when it rests on a gate read
+    that could not verify (`decision_moves.dry_run`, through
+    `records.kind_record_history`): the request counted as answered."""
+    from tests.unit._unverified_label import unverified_label_condition
+
+    _mirrored(registry, world)
+    unverified, counted = unverified_label_condition(monkeypatch), decision_moves.dry_run
+
+    async def dry_run(*args: Any, **kwargs: Any) -> decision_moves.MoveCounts:
+        await unverified()
+        return await counted(*args, **kwargs)
+
+    monkeypatch.setattr(decision_moves, "dry_run", dry_run)
+
+    async def call() -> tuple[Any, request_work.RequestWork]:
+        bag = request_work.begin()
+        body = KnowledgeSourceWorkerAssignPreviewInput(**_body(access="namespace").model_dump())
+        with _as(HOST):
+            return await assigned.handle_knowledge_source_worker_assign_preview(body), bag
+
+    preview, bag = asyncio.run(call())
+    assert preview.switch == "widen" and bag.answered_unverified

@@ -2450,9 +2450,13 @@ ClickHouse tables (`server/cli/cell_move_content.py`):
   whose service does not answer. No C1 process reaches them again, and without this they
   would keep the org's documents past the backup window erasure counts on.
 - **The passes.** Between the fences a pooled shard both cells hold has two masking passes,
-  compactions, hold release legs and org list checks walking it; each leaves out an org its
-  cell's registry lists in a state that refuses work, so only the cell that serves the org
-  works on its rows.
+  compactions, retired-version purges, hold release legs and org list checks walking it;
+  each leaves out an org its cell's registry lists in a state that refuses work, and every
+  org while its cell gate is shut, when that listing may be older than a fence, so only the
+  cell that serves the org works on its namespaces. The passes' shard-wide steps still run,
+  each with the same result whichever cell runs it: masking deletes the `placement` rows
+  below a dropped namespace's `dropped` row, and compaction deletes done hold waits by age
+  and rewrites and merges parts.
 
 A shard both cells hold is backed up by each cell that backs it up itself, under its own
 directory ([backups](content-shards.md#backups)): until removal an org's dedicated shards
@@ -2905,11 +2909,13 @@ another org.
   with no receipt and changes nothing. A call once `delete_after` has passed moves the org
   to `deleting` instead, as the start below does, and keeps the first receipt. A platform
   admin's `immediate` with a `reason` moves the org to `deleting` at once, from `active`
-  too, and on a scheduled org keeps its first receipt; an org admin's is refused with 422,
-  and its grace is at least a day whatever `LOOM_ORG_DELETE_GRACE_DAYS` says, so the
-  operator can always cancel its deletion. A platform admin's call naming the org its own
-  token acts in is refused with 422, as its suspension is, since that token could not cancel
-  it, unless the token is also an org admin of the org: then it is that org admin's call.
+  too, and on a scheduled org keeps its first receipt; its `org_delete` audit row
+  (`org.delete` with no router) records the reason, before or after `delete_after`; an org
+  admin's is refused with 422, and its grace is at least a day whatever
+  `LOOM_ORG_DELETE_GRACE_DAYS` says, so the operator can always cancel its deletion. A
+  platform admin's call naming the org its own token acts in is refused with 422, as its
+  suspension is, since that token could not cancel it, unless the token is also an org
+  admin of the org: then it is that org admin's call.
 - **The cancel.** During the grace, `org.update state=active` reactivates the org and
   clears `delete_after`, the requester, the reason and the receipt hash; the org's tokens
   work again. A `deleting` org refuses it. A schedule is in force only on a suspended org,
@@ -3116,8 +3122,10 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   ([deployment moves](deployment-moves.md)). Each write leaves its audit row in the org with
   actor `operator:<os user>`. On a cell the command runs with the cell's configuration and
   takes `--subject` alone, since the claim is in the router's directory. A Postgres
-  deployment with no router keeps no org admins, and the command refuses there: its platform
-  admins are its org-wide authority.
+  deployment with no router keeps no org admin rows, and the command refuses there: an org
+  admin holds `org_admin` on a token the host mints
+  (`loom mint-token --org <org> --subject <subject> --namespaces '*' --roles org_admin`),
+  audited in the org.
 - Moving to a router leaves both tables behind: the cell's owner claims start from the
   router's directory, and a platform admin reissues a claim for an org whose admins should
   carry over.

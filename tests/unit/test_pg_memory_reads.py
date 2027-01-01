@@ -179,6 +179,139 @@ async def test_heads_for_identity_reads_nothing_for_unstorable_text(fake: _PG) -
 
 
 @pytest.mark.asyncio
+async def test_served_ids_at_reads_the_served_heads_at_exact_identities(fake: _PG) -> None:
+    """The ids of the heads served at exact identities: each key one lookup under the name
+    its head is stored under, inside the label condition, a deleted head and a head of a
+    status no read serves left out. An identity and a target Postgres cannot store are
+    bound nowhere."""
+    fake.rows = [{"mid": "b"}, {"mid": "a"}]
+    idents = [("n", "a", "-", "-", "k"), ("n", "a", "u", "s", "k2"), (NUL, "a", "-", "-", "k")]
+    label = LabelScope(targets=("n", NUL))
+    assert await pg_memory.served_ids_at("o", idents, label) == ["a", "b"]
+    sql, args = fake.only()
+    assert args == (
+        ["o", "o"],
+        ["n", "n"],
+        ["a", "a"],
+        ["-", "u"],
+        ["-", "s"],
+        ["k", "k2"],
+        ["active", "conflicted"],
+        ["n"],
+    )
+    assert sql.startswith(f"SELECT DISTINCT c.memory_id::text AS mid {pg_memory._EXACT_KEYS} ")
+    assert "WHERE (namespace = ANY($8::text[])) AND" in sql
+    assert "row->>'tombstoned_at' IS NULL" in sql
+    assert "coalesce(row->>'status', 'active') = ANY($7::text[])" in sql
+
+
+@pytest.mark.asyncio
+async def test_served_ids_at_reads_a_shadow_on_the_label_columns_the_scope_names(
+    fake: _PG,
+) -> None:
+    """Each scope's condition on a head of the target's derived shadow is in the statement:
+    the sets it reads, the reader as the writer of a set it reads on its own rows alone, and
+    no head with a removal for a scope that holds none. Fails when the read names the
+    targets alone, which serves another reader's labelled head."""
+    ident, shadow = [("n", "a", "-", "-", "k")], shadow_of("n")
+    own = LabelScope(targets=("n",), org="o", own_only={shadow: frozenset({13})}, own_actor="sa:x")
+    for scope, bound, condition in (
+        (
+            LabelScope(targets=("n",), shadows={shadow: (7,)}),
+            (shadow, [7]),
+            "(namespace = ANY($8::text[]) OR (namespace = $9::text AND "
+            "(row->>'label_set_id')::numeric = ANY($10::numeric[])))",
+        ),
+        (
+            own,
+            (shadow, [13], "sa:x"),
+            "(namespace = ANY($8::text[]) OR (namespace = $9::text AND "
+            "(row->>'label_set_id')::numeric = ANY($10::numeric[]) "
+            "AND row->>'actor' = $11::text))",
+        ),
+        (
+            LabelScope(targets=("n",), summary_unread=True),
+            (),
+            "((namespace = ANY($8::text[])) AND "
+            "coalesce(jsonb_array_length((row->'reach_removed')), 0) = 0)",
+        ),
+    ):
+        fake.calls.clear()
+        await pg_memory.served_ids_at("o", ident, scope)
+        sql, args = fake.only()
+        assert args[7:] == (["n"], *bound)
+        assert f" WHERE {condition} AND row->>'tombstoned_at' IS NULL" in sql
+
+
+@pytest.mark.asyncio
+async def test_served_heads_at_reads_the_served_heads_inside_the_read_scope(fake: _PG) -> None:
+    """The heads served at exact identities, decoded: the statement of `served_ids_at` with
+    the head's typed columns and its row less the ciphertext, narrowed to the read scope's
+    user and session. Fails when a narrowed reader is served a head of another user or
+    session at an identity it names, or when the read selects a content key: it judges the
+    plain fields alone, and a sealed row's head holds no content in a sealed field."""
+    mid = str(uuid.uuid4())
+    typed = _head(memory_id=mid, content_sha256="ab")
+    plain = pg_memory.encode_row({"tags": ["repo:x"], "lock_until": datetime(2026, 1, 1)})
+    fake.rows = [{**{col: typed.get(col, "") for col in TYPED_HEAD_FIELDS}, "row": plain}]
+    idents = [("n", "a", "u", "s", "k"), (NUL, "a", "-", "-", "k")]
+    label = LabelScope(targets=("n",))
+    (head,) = await pg_memory.served_heads_at("o", idents, label=label, scope=OWN_SESSION)
+    assert (head["memory_id"], head["tags"], head["lock_until"]) == (
+        mid,
+        ["repo:x"],
+        datetime(2026, 1, 1),
+    )
+    assert (head["status"], [f for f in CONTENT_FIELDS if head.get(f)]) == ("active", [])
+    sql, args = fake.only()
+    assert args == (
+        ["o"],
+        ["n"],
+        ["a"],
+        ["u"],
+        ["s"],
+        ["k"],
+        ["active", "conflicted"],
+        ["n"],
+        "u",
+        "s",
+    )
+    assert sql.startswith(
+        f"SELECT {pg_memory._HEAD_TYPED}, c.row - '{SEALED}' AS row {pg_memory._EXACT_KEYS} "
+    )
+    assert "content_key" not in sql
+    assert sql.endswith(
+        " WHERE (namespace = ANY($8::text[])) AND row->>'tombstoned_at' IS NULL "
+        "AND coalesce(row->>'status', 'active') = ANY($7::text[]) "
+        "AND user_id = $9 AND session_id = $10"
+    )
+    fake.calls.clear()
+    await pg_memory.served_heads_at("o", idents, label=label, scope=WHOLE_NAMESPACE)
+    sql, args = fake.only()
+    assert len(args) == 8 and sql.endswith("= ANY($7::text[])")
+
+
+@pytest.mark.asyncio
+async def test_the_reads_at_identities_send_nothing_they_cannot_store_or_name(fake: _PG) -> None:
+    """An identity, an org or a target Postgres cannot store holds no head, and a scope
+    that names no target serves none: neither read sends a statement."""
+    ident = ("n", "a", "-", "-", "k")
+    named = LabelScope(targets=("n",))
+    for org, idents, label in (
+        ("o", [(NUL, *ident[1:])], named),
+        (NUL, [ident], named),
+        ("o", [ident], LabelScope(targets=(NUL,))),
+        ("o", [], named),
+        ("o", [ident], _ORG_WIDE),
+    ):
+        assert await pg_memory.served_ids_at(org, idents, label) == []
+        assert (
+            await pg_memory.served_heads_at(org, idents, label=label, scope=WHOLE_NAMESPACE) == []
+        )
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
 async def test_a_page_of_live_heads_narrows_and_continues_after_a_key(fake: _PG) -> None:
     fake.rows = [_record(_head())]
     after = ("o", "n", "a", "u", "s", "k0")
@@ -987,6 +1120,10 @@ async def test_live_heads_read_the_readers_own_heads_of_a_set_a_limit_refuses(
 
 @pytest.mark.asyncio
 async def test_key_heads_across_sessions_read_each_key_once(fake: _PG) -> None:
+    """Each key is read once, under the identity the scope binds, with its head's writer as
+    `head_actor`, the column `memory_import._labelled_head` judges a head's own rows by:
+    a head read without it is no writer's own row, and a re-run of `memory.import` writes
+    its entry again over the writer's own row of a set it reads on its own rows alone."""
     assert (
         await pg_memory.key_heads_across_sessions("o", "n", "a", "u", [NUL], scope=OWN_USER) == []
     )
@@ -999,6 +1136,7 @@ async def test_key_heads_across_sessions_read_each_key_once(fake: _PG) -> None:
     sql, args = fake.only()
     assert args[4] == ["k"] and "user_id = $6 AND session_id = $7" in sql
     assert "(row->>'valid_to')::timestamp AS head_valid_to" in sql
+    assert "coalesce(row->>'actor', '') AS head_actor" in sql
 
 
 @pytest.mark.asyncio
@@ -1014,6 +1152,28 @@ async def test_live_key_heads_keep_one_status_in_the_statement(fake: _PG) -> Non
     await pg_memory.live_key_heads("o", "n", ["k"], scope=WHOLE_NAMESPACE)
     sql, args = fake.only()
     assert args == ("o", "n", ["k"]) and "status" not in sql
+
+
+async def test_the_pinned_heads_of_a_key_are_read_under_both_names_in_one_statement(
+    fake: _PG,
+) -> None:
+    """Fails when the pin guard's read of the Postgres heads names the target alone, or
+    sends a statement per name: a labelled write's holders include the pinned heads of
+    its own label set in the shadow, and no head of another set is read. The names are a
+    term of their own beside the condition (`label_scope.pg_namespaces_with_key`), so each
+    key is a lookup per name."""
+    fake.rows = [_record(_head(namespace="n~derived", pinned=True, label_set_id=7))]
+    guarded = LabelScope(targets=("n",), shadows={"n~derived": (7,)})
+    (head,) = await pg_memory.pinned_key_heads("o", guarded, ["k2", "k1", NUL])
+    assert (head["namespace"], head["label_set_id"]) == ("n~derived", 7)
+    sql, args = fake.only()
+    assert args == ("o", ["k1", "k2"], ["n"], "n~derived", [7], ["n", "n~derived"])
+    assert "(namespace = ANY($6::text[]) AND (namespace = ANY($3::text[]) OR" in sql
+    assert "OR (namespace = $4::text AND" in sql
+    assert "(row->>'pinned')::boolean" in sql and "tombstoned_at' IS NULL" in sql
+    fake.calls.clear()
+    assert await pg_memory.pinned_key_heads("o", guarded, [NUL]) == []
+    assert fake.calls == []
 
 
 async def test_the_proposal_guard_reads_both_names_through_the_label_scope(

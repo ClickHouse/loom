@@ -352,6 +352,27 @@ async def test_the_passes_leave_out_an_org_a_move_between_cells_fences(
     assert [e.namespace for e in found.active] == ([] if fenced else ["team", "ops"])
 
 
+async def test_the_passes_take_nothing_while_the_cell_gate_is_shut(
+    shard: _Shard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # This process's listing may be older than a move's fence: no org is masked, compacted
+    # or purged, and no namespace dropped, until the gate opens.
+    docs = replace(TEAM, namespace="docs", ns_id=13, shards=(ShardRange(0, 3, 8),))
+
+    async def org_entries(_org: str, names: Any = None) -> list[Entry]:
+        return [TEAM, OPS, docs]
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    # The source copy of a whole move, which now serves from shard 8.
+    shard.placed.append(Placed(7, 13, 1, "dropping", 0, "acme", "docs"))
+    shut = False
+    monkeypatch.setattr(org_registry, "gate_shut", lambda: shut)
+    found = await cm.placements("shard-5", 5)
+    assert (len(found.active), found.dropped, len(found.moved)) == (2, [OLD], 1)
+    shut = True
+    assert await cm.placements("shard-5", 5) == cm.Placements([], [], [])
+
+
 async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advances(
     shard: _Shard,
 ) -> None:

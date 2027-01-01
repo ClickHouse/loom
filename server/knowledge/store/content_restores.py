@@ -241,7 +241,7 @@ async def restore_database(
     `system.backups` row is gone: the table is in memory, so a restart lost it, or a read
     reached a server the `RESTORE` did not run on. A run started again restores anew."""
     restore_id = f"content-restore-{uuid.uuid4().hex}"
-    await admin.execute(restore_sql(database, into, source, restore_id))
+    await admin.execute(restore_sql(database, into, source, restore_id), settings=ch.UNTIMED)
     while True:
         row = await admin.query_one(_RESTORE_STATUS, {"id": restore_id})
         if row is None:
@@ -333,8 +333,9 @@ _ERASURES = (
 
 async def erasures_since(cell: ch.CHClient, org: str, since: datetime) -> list[str]:
     """The user of each user erasure of `org` that may have run after `since`
-    (`_ERASURES`)."""
-    rows = await cell.query_all(_ERASURES, {"org": org, "since": since})
+    (`_ERASURES`). A decision statement: a restore leaves each user's content out."""
+    with ch.decision_reads():
+        rows = await cell.query_all(_ERASURES, {"org": org, "since": since})
     return [str(r["scope_value"]) for r in rows]
 
 

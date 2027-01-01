@@ -169,24 +169,23 @@ protections are incomplete ([document sources](document-sources.md#who-may-read)
 A personal token reads by default what its creator reads, save what only their sign-in
 session reads (below), and the person narrows it. With no namespaces named, or with `*`
 among them, its claim covers `*` at the role of the sign-in that minted it, as any
-delegated `*` token's is: `writer` for a person who administers no org, `admin` for an
-org or platform admin. The gate's creator cap (`_check_delegated`) holds it to the
-creator's live grant in each namespace on every request, so it reads and writes where
-the creator does, and covers a namespace the creator gains later. A person who
-administers no org gets a token that administers a namespace only where they name that
-namespace at `admin` at mint, so a default token of theirs that leaks, or that a prompt
-injection steers, grants, deletes and erases nothing; an org admin's default token
-administers where they hold an admin grant, unless they name a narrower list. A listing
-counts a delegated token's flat `admin` only where its creator holds an admin grant in
-the org (`authz.lists_as_flat_admin`), `grants.pending_for_me` lists a request only
-where the gate admits the token as the namespace's admin, never on its subject's admin
-grant alone, and memory search caps a delegated token's `top_k` at the lower of its role
-and its creator's grant. A named list keeps the roles
-asked for, each capped by the creator's grant at mint and on every request. A restricted
-namespace still needs the token's own grant there, which the mint caps at `writer`
-(`viewer` on a repository) and the restricted gate's two factors check, and a collection
-still needs its name in the claim (a child token reaches a collection as far as its
-creator does, below), so what an admin restricted stays restricted. A Standard token
+delegated `*` token's is: `writer` for a person who administers no org, `admin` for an org
+admin. The gate's creator cap (`_check_delegated`) holds it to the creator's live grant in
+each namespace on every request, so it reads and writes where the creator does, and covers a
+namespace the creator gains later. A person who administers no org gets a token that
+administers a namespace only where they name that namespace at `admin` at mint, so a default
+token of theirs that leaks, or that a prompt injection steers, grants, deletes and erases
+nothing; an org admin's default token administers where they hold an admin grant, unless
+they name a narrower list. A listing counts a delegated token's flat `admin` only where its
+creator holds an admin grant in the org (`authz.lists_as_flat_admin`),
+`grants.pending_for_me` lists a request only where the gate admits the token as the
+namespace's admin, never on its subject's admin grant alone, and memory search caps a
+delegated token's `top_k` at the lower of its role and its creator's grant. A named list
+keeps the roles asked for, each capped by the creator's grant at mint and on every request.
+A restricted namespace still needs the token's own grant there, which the mint caps at
+`writer` (`viewer` on a repository) and the restricted gate's two factors check, and a
+collection still needs its name in the claim (a child token reaches a collection as far as
+its creator does, below), so what an admin restricted stays restricted. A Standard token
 takes the same roles.
 
 The same token reads the person's connected accounts live, and the live sources that read
@@ -705,13 +704,13 @@ that org's admins gave it, audited in the org.
   (`namespace.resolve_subject`), and an op that matches its caller against a subject a row
   names, such as a task's poster or the subject that assigned a source, matches it, never
   the member (`tasks.common._caller_subject`). The keys a call is held to name it as it is
-  there too: its rate-limit actor bucket (`gates.rate_limit`), a report cursor bound to its
-  caller (`vector_search_report.paged`) and its replay row (`gates.idempotency_check`),
-  whose key stays hashed over its own org and subject. It creates nothing there: the creator
-  of a namespace, a collection, a repository or a tracker source administers it, so
-  `namespace.register` of a new name, `namespace.restore`, `collection.create`,
-  `code.repo.add` and `tracker.source.add` refuse it before any write, and `code.repo.add`
-  before it reads the remote (`registration.refuse_platform_creator`).
+  there too: its rate-limit actor bucket (`ratelimit.bucket_actor`), a report cursor bound
+  to its caller (`vector_search_report.paged`) and its replay row
+  (`gates.idempotency_check`), whose key stays hashed over its own org and subject. It
+  creates nothing there: the creator of a namespace, a collection, a repository or a tracker
+  source administers it, so `namespace.register` of a new name, `namespace.restore`,
+  `collection.create`, `code.repo.add` and `tracker.source.add` refuse it before any write,
+  and `code.repo.add` before it reads the remote (`registration.refuse_platform_creator`).
   `tests/unit/test_subject_in_census.py` fails on a grant read passed a token's subject
   straight, an `actor_for` call fed one outside `server/core/principals.py`, an unlisted
   read of a token's subject (`auth.subject` or `getattr(auth, "subject")`) or call of a
@@ -2134,14 +2133,13 @@ exist:
   snapshot's audit tail answer only the namespaces the caller's org-wide read shows
   (`context.resolve_org_scope`, the scope of an `audit.list` that names no namespace)
   and the namespace the row is filed under, which its reader reads, in stored order, and
-  count the others in `namespaces_hidden` and `ns_roles_hidden`. For an org admin or a
-  platform admin those are every namespace but the restricted namespaces, repositories
-  and collections it does not read and the namespaces whose default label the request
-  does not hold; `admin.users` leaves the memberships of the same restricted and
-  labelled namespaces out. The scope is resolved once per read, for the names a row lists
-  besides the namespace it is filed under, and not for rows that list no other; no name
-  takes a viewer check. A scope that cannot be read withholds every name but the row's
-  own namespace and marks the request.
+  count the others in `namespaces_hidden` and `ns_roles_hidden`. For an org admin those are
+  every namespace but the restricted namespaces, repositories and collections it does not
+  read and the namespaces whose default label the request does not hold; `admin.users`
+  leaves the memberships of the same restricted and labelled namespaces out. The scope is
+  resolved once per read, for the names a row lists besides the namespace it is filed under,
+  and not for rows that list no other; no name takes a viewer check. A scope that cannot be
+  read withholds every name but the row's own namespace and marks the request.
 - A user's export matches the user id in the subject its caller is answered.
   `erasure.export` of a `user_id` scope reads the audit rows whose stored subject holds
   the id as a substring, answers each by the rules above, and serves a row only when a
@@ -2298,20 +2296,19 @@ token that names it. The gate reads that from the namespace-kind directory
 (`NamespaceDirectory.is_deleted`), and refuses while it cannot be read. Every op that brings
 a soft-deleted namespace back (`namespace.register` with `active: true`, `code.repo.add`,
 `code.repo.add_branch`, `tracker.source.add`) asks this gate at admin, so of those sign-ins
-an org admin's or platform admin's can; a `writer` sign-in's own role stays below admin
-there, as on a live restricted namespace, and a delegated token never holds a grant above
-`writer` on one (`token_grants.restricted_grant_role`). A call reaches a soft-deleted
-namespace only by addressing it: no `all_mine` fan-out or `tracker.duplicate_check` sweep
-reads one, no call that names none lands in one (the default namespace,
-`memory.instructions_sync` without namespaces, an op addressed by a memory id alone), and
-`namespace.list_mine` does not list one, so once that list answers the dashboard neither
-offers it nor lands on it unless a link names it. Its admin can review it and bring it back
-without its memories reaching an agent's recall. Those fan-outs and listings read the
-namespace-kind directory (`namespace_kinds.deleted`), which fails open there: while it
-cannot be read and no snapshot is cached, nothing counts as deleted. An op addressed by a
-memory id alone reads it failing closed
-([row-scoped operations](#row-scoped-operations)): a holder kept on a guess could be a
-deleted namespace, which only a call that names it reads, so while the read fails the id
+an org admin's can; a `writer` sign-in's own role stays below admin there, as on a live
+restricted namespace, and a delegated token never holds a grant above `writer` on one
+(`token_grants.restricted_grant_role`). A call reaches a soft-deleted namespace only by
+addressing it: no `all_mine` fan-out or `tracker.duplicate_check` sweep reads one, no call
+that names none lands in one (the default namespace, `memory.instructions_sync` without
+namespaces, an op addressed by a memory id alone), and `namespace.list_mine` does not list
+one, so once that list answers the dashboard neither offers it nor lands on it unless a link
+names it. Its admin can review it and bring it back without its memories reaching an agent's
+recall. Those fan-outs and listings read the namespace-kind directory
+(`namespace_kinds.deleted`), which fails open there: while it cannot be read and no snapshot
+is cached, nothing counts as deleted. An op addressed by a memory id alone reads it failing
+closed ([row-scoped operations](#row-scoped-operations)): a holder kept on a guess could be
+a deleted namespace, which only a call that names it reads, so while the read fails the id
 answers as a missing one and the request counts as the server's failure. A delete or a
 claim release reaches the server process that served it at once and every other process
 within 30 seconds, as a namespace that `namespace.register` or `namespace.restore` brings
@@ -2344,10 +2341,10 @@ A write claim (`ns_write`) that leaves it out refuses (`write_ceiling`), and a t
 caller acting for a person (`X-Loom-On-Behalf-Of`) keeps the naming rule, since it carries
 its own claims. A namespace the source registered as restricted counts as one until its
 directory row is written; the row then decides, as it does for every read. The token's own
-role there still caps the grant, so a dashboard session of anyone but an org or platform
-admin (a `writer` token) cannot change or retire a private tracker even though its person
-holds the admin grant: that takes a token with the `admin` role, which an operator mints
-with `loom mint-token --roles admin`
+role there still caps the grant, so a dashboard session of anyone but an org admin (a
+`writer` token) cannot change or retire a private tracker even though its person holds the
+admin grant: that takes a token with the `admin` role, which an operator mints with
+`loom mint-token --roles admin`
 ([tracker sources](../features/tracker/record-contract.md#adding-a-tracker-source)).
 
 Every request admitted to the restricted namespace it names, through an op or a raw route,
@@ -3147,8 +3144,21 @@ each pair of handle and address once, its email verified or not, the subject fir
 an email's lower case, then the tied spellings sorted. A subject revocation also records
 each stored handle that is the subject in another case, with or without an address
 (`aliases.account_handles`, a second read, of the first 1,000 in sort order): a token
-carries its handle as stored, and the token check reads a revocation by exact subject. The
-read of the spellings takes 1,000 pairs, and a subject that more pairs name raises
+carries its handle as stored, and the token check reads a revocation by exact subject. That
+read folds the subject and each handle alike, as ClickHouse's `lowerUTF8` folds them:
+under ClickHouse-only in its statement, and under the Postgres authority in the registry
+head's statement and in Python (`ascii_case.lower_utf8`). Python's own lower-casing keeps a
+few capitals `lowerUTF8` lowers, such as U+A7DC, so a handle that is the subject in another
+case only by such a capital or the letter it lowers to (U+019B) is reached too. Where a
+subject or handle holds a capital sigma and a character Python's Unicode data reads
+otherwise than `lowerUTF8` does (`ascii_case.sigma_settled`), the two may lower that sigma
+to different forms. The ClickHouse statement then also reaches each handle `lowerUTF8`
+lowers to the subject's `str.lower()`, and reads a handle's own sigma as `lowerUTF8`
+lowers it; the Postgres read keeps a handle in the subject's other sigma form where the
+subject or the handle is not settled. So for the subject `ʕς` (U+0295), the stored handle
+`ʕΣ`, which Python lowers to the subject and `lowerUTF8` to `ʕσ`, is reached under the
+Postgres authority alone. The read of the spellings takes 1,000 pairs, and a subject
+that more pairs name raises
 (`aliases.TooManySpellings`). A subject revocation then records the subject as written, an
 email under its lower case too, those handles, and each spelling, as stored, of the
 accounts that hold it as their handle or verified email (the same read over the verified
@@ -4268,14 +4278,14 @@ that registers a name as new and makes its caller admin (`namespace.register`,
 or tracker source, which checks again under the account's claim after its remote probe)
 refuses a name in use unless the caller passes the gate's ADMIN check on it, within its
 token's limit on the name (`registration.refused_as_in_use`; for a collection name outside
-the tree, a platform admin). The refusal is the one a registered name's non-admin gets; the
-time it takes may still differ, as a registered name is answered before the in-use read.
-With auth off nobody is refused. An operator gives such a namespace an owner: `loom
-namespaces-adopt` registers the ones holding live memory, and an admin grant covers the
-rest, an ownerless auto-registered row (`owner_email = ''`, tagged `auto-registered`)
-included. An auto-registered row written before first writes checked for use may name an
-owner of a name that held another identity's data; an operator reviews rows tagged
-`auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
+the tree, no one). The refusal is the one a registered name's non-admin gets; the time it
+takes may still differ, as a registered name is answered before the in-use read. With auth
+off nobody is refused. An operator gives such a namespace an owner: `loom namespaces-adopt`
+registers the ones holding live memory, and an admin grant covers the rest, an ownerless
+auto-registered row (`owner_email = ''`, tagged `auto-registered`) included. An
+auto-registered row written before first writes checked for use may name an owner of a name
+that held another identity's data; an operator reviews rows tagged `auto-registered` and not
+`adopted`, with an owner, and re-registers one as its admin.
 
 A new name also takes the rule's alphabet: lowercase letters, digits and hyphens, starting
 with a letter or digit (`naming.fits_rule`). `namespace.register`, `namespace.restore` into
@@ -4516,7 +4526,7 @@ downloads everything else, PDF and SVG included.
 
 ## Rate limiting
 
-`server/core/ratelimit.py` keeps token buckets per (namespace, op class), per (org, op
+`server/core/ratelimit.py` keeps token buckets per (org, namespace, op class), per (org, op
 class) and per (org, credential, op class), plus an optional per-actor tier
 (`LOOM_RATELIMIT_ACTOR_FRACTION`) and, for a draw that names no namespace, a slot per
 (org, kind of call, the token's org and subject, op class), which no call that names
@@ -5419,9 +5429,13 @@ no search leg returns it. The other reads that could serve its value follow thre
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is
-  `high`), and the preview of a `memory.move` dry run. A `high` decision that a read serves
-  without its value carries no people field and no check flag either
-  ([who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)).
+  `high`), the preview of a `memory.move` dry run, and `erasure.speaker_preview` (an empty
+  `outcome` for a `high` decision it lists). A `high` decision that a read serves without
+  its value carries no people field and no check flag either, and the reads, filters and
+  tag counts that
+  [who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)
+  lists serve none of its people tags (`decision:owner:<key>`, `decision:maker:<key>`),
+  keep it under no person and count it under no people tag.
 - Read by key and audited: `memory.get`, `memory.get_by_id`, `memory.bulk_get`,
   `memory.history` (one row per version it serves of a row with any `high` version, since
   the version before a sweep labelled the row holds the same value unlabelled; a redacted
@@ -6846,7 +6860,7 @@ read-service connections, the bot keys, the delegations (read through
 `server.auth.consent` with the caller's view, as `delegation.list` reads them) and the
 tracker sources. A row is listed to the admins of its owning scope and of each namespace
 one of its uses names, cut to the reader's view (`server/identity/domain/credentials.py`):
-the deployment's to platform admins, the org's to its admins and platform admins, a
+the deployment's to platform admins, the org's to its org admins (`authz.org_reach`), a
 namespace's to the admins whose view holds it. A bot key never reaches a namespace admin,
 and its rows are not read for one; a delegation reaches only an admin whose view holds one
 of its namespaces. A call that names `holders` reads only those holders' rows, by each

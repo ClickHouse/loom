@@ -165,6 +165,13 @@ def take_wait_s(found: leases.WriterRow | None) -> float:
     return _ttl() + rmt_carry.send_bound_s()
 
 
+def operation_take_bound_s() -> float:
+    """How long `take_for_operation` tries for a lease before WriterStarting, which is as
+    long as its take runs for a holder that stopped before it: the row goes stale within a
+    TTL of the last renewal, then the take waits what it owes (`take_wait_s`)."""
+    return _ttl() + take_wait_s(None)
+
+
 # Not a setting: the sends, one after another, around a bucket's last batch and in its
 # release: the wait for an unanswered one before each; then the close of a batch that did
 # not land, its mark, log, heads and second mark, the wait for them, and the closing record.
@@ -581,7 +588,7 @@ async def take_for_operation(
     lease = leases.RowLease(name, ttl_s=_ttl(), holder=w.holder)
     # A row under the operation's own nonce is a handover whose answer was lost: it expires.
     asked = {lease.nonce}
-    deadline = time.monotonic() + 2 * _ttl() + rmt_carry.send_bound_s()
+    deadline = time.monotonic() + operation_take_bound_s()
     while time.monotonic() < deadline:
         found = await leases.writer_row(name)
         wait_s: float | None = None
