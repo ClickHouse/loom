@@ -725,7 +725,7 @@ async def warned(
         WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
           AND p.anchor_warnings != '[]' AND {current_of_live(source_uri, names)}
           AND p.source_uri >= {{after:String}}
-        ORDER BY p.source_uri
+        ORDER BY p.source_uri, p.namespace
         LIMIT {{limit:UInt32}}
         """,
         params,
@@ -734,7 +734,7 @@ async def warned(
 
 
 class MdLinkRow(TypedDict):
-    namespace: str  # the name that stores the record: the target's, or its derived shadow
+    namespace: str  # the name that stores the record: the report's namespace, or its derived shadow
     source_uri: str
     ordinal: int  # 1-based in the record's `md_links`, which are in text order
     section_key: str
@@ -857,7 +857,7 @@ class OverBudgetRow(TypedDict):
     section budget (their keys, heading paths, sizes and 0-based indexes), and what says
     where its text is owned."""
 
-    namespace: str  # the name that stores the record: the target's, or its derived shadow
+    namespace: str  # the name that stores the record: the report's namespace, or its derived shadow
     source_uri: str
     content_bytes: int
     big_keys: list[str]

@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -744,10 +744,18 @@ async def _missing_for_caller(org: str, links: list[parses.MdLinkRow]) -> list[p
 async def _live_for_caller(org: str, targets: Collection[Address]) -> set[Address]:
     """The targets that hold a live document the caller is served: one in a namespace the
     caller cannot read, a withheld document, and one its label scope there hides
-    (`documents.served_live_at`) read as missing."""
+    (`documents.served_live_at`) read as missing. The documents are judged at every
+    target in a namespace the caller reads (`link_targets.in_reach`), and the withheld
+    copies among those targets (`link_targets.not_withheld`, read over the same targets)
+    are left out of that answer, so what either read sends follows the targets the links
+    name and never a copy no caller reads, nor a document the caller is not served."""
     if not targets:
         return set()
-    return await served_live_at(org, await link_targets.readable(org, targets))
+    reached = await link_targets.in_reach(org, targets)
+    live, kept = await gather_or_cancel(
+        served_live_at(org, reached), link_targets.not_withheld(org, reached)
+    )
+    return live & kept
 
 
 async def _fold(
@@ -862,8 +870,7 @@ async def run_checks(
         if result is not None:
             pages[code] = await _page(run, code, result, sample_limit=sample_limit, after=after)
             _note(code, pages[code], out)
-    listed_all = [p for page in pages.values() for p in page.listed]
-    sections = await _addresses(org, namespace, listed_all)
+    sections = await _addresses(org, namespace, pages)
     for code, page in pages.items():
         out.findings.append(_finding(code, page, sections, sample_limit))
         out.rules_run.append(code)
@@ -973,25 +980,28 @@ def _not_checked(n: int) -> str:
 
 
 async def _addresses(
-    org: str, namespace: str, places: Sequence[Place]
-) -> dict[tuple[str, str, Key], str]:
-    """(record name, source_uri, key) -> the address of each listed place: one read of the
-    sections of the documents whose places name a section by key, each in the record of
-    the name that stores the place (`Place.namespace`, the report's namespace when empty),
-    so a labelled document's place is named from its own record in the derived shadow and
-    never from one at its address under the namespace."""
+    org: str, namespace: str, pages: Mapping[str, _Page]
+) -> dict[tuple[str, str, str, Key], str]:
+    """(code, record name, source_uri, key) -> the address of each listed place of each
+    rule's page: one read of the sections of the documents whose places name a section by
+    key, each in the record of the name that stores the place (`Place.namespace`, the
+    report's namespace when empty), so a labelled document's place is named from its own
+    record in the derived shadow and never from one at its address under the namespace.
+    Two rules can give one document's places the same key (an anchor warning's index and
+    a section's, a link's ordinal and a section's), so the code is part of the key."""
+    listed = [(code, p) for code, page in pages.items() for p in page.listed]
     keyed = sorted(
         {
             (p.namespace or namespace, p.source_uri)
-            for p in places
+            for _, p in listed
             if p.address is None and p.section_key != DOCUMENT_KEY
         }
     )
     found = await parses.sections_of_many(org, keyed) if keyed else {}
     lookups = {key: SectionLookup(from_record(cols)) for key, cols in found.items()}
-    out: dict[tuple[str, str, Key], str] = {}
-    for p in places:
-        at = (p.namespace, p.source_uri, p.key)
+    out: dict[tuple[str, str, str, Key], str] = {}
+    for code, p in listed:
+        at = (code, p.namespace, p.source_uri, p.key)
         if p.address is not None:
             out[at] = p.address
         elif p.section_key == DOCUMENT_KEY:
@@ -1004,7 +1014,7 @@ async def _addresses(
 
 
 def _finding(
-    code: str, page: _Page, sections: dict[tuple[str, str, Key], str], sample_limit: int
+    code: str, page: _Page, sections: dict[tuple[str, str, str, Key], str], sample_limit: int
 ) -> DocumentFinding:
     check = CHECKS[code]
     contract = check.contract
@@ -1014,7 +1024,7 @@ def _finding(
     places = [
         FindingSection(
             source_uri=p.source_uri,
-            section=sections[(p.namespace, p.source_uri, p.key)],
+            section=sections[(code, p.namespace, p.source_uri, p.key)],
             detail=p.detail,
             line=p.line,
             group=p.group,

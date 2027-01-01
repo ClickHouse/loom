@@ -1,11 +1,12 @@
 """The document check's statements, run as real SQL on clickhouse-local: broken anchors
-are read only at a live document and leave out what is muted, pending or not judged; a link holds at either of its addresses
-and only a current record at the links' parse version is read; a parse row behind its
-text is never current; derived_from sources gone page by edge id; the precision counts
-read one repository's closes in the window; the budgets read current records at the
-sizes' parse version, and they and the same-text read leave out a document kept out of
-the content checks; one document's same texts list its own places first, and a cut
-same-text read says so; the sections of many documents are read a form field at a time."""
+are read only at a live document and leave out what is muted, pending or not judged; a
+link holds at either of its addresses and only a current record at the links' parse
+version is read; a parse row behind its text is never current; derived_from sources gone
+page by edge id; the precision counts read one repository's closes in the window; the
+budgets read current records at the sizes' parse version, and they and the same-text
+read leave out a document kept out of the content checks; one document's same texts list
+its own places first, and a cut same-text read says so; the sections of many documents
+are read a form field at a time."""
 
 from __future__ import annotations
 

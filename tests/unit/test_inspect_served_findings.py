@@ -21,13 +21,17 @@ from typing import Any
 
 import pytest
 
+from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import label_scope, naming, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.app import document_checks as dc
 from server.knowledge.app import link_targets, marks_read
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.check_rules import LINKS_SINCE_PARSE_VERSION as LINKS
 from server.knowledge.store import document_anchors, document_parses, documents
+from server.knowledge.store.document_parses import ParseCoverage
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl
+from tests.unit.withheld_copies import SOURCE_ID, withhold
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -49,7 +53,8 @@ LINKS_OF = [
 def scoped(monkeypatch: pytest.MonkeyPatch) -> None:
     """The request's scope, as the real loader builds it: each target's readable shadow
     set, and its removal the caller does not hold; a shadow named as a target is read
-    plain. The caller reads NS and TEAM."""
+    plain. The caller reads NS and TEAM: the reach check (`link_targets.in_reach`) and the
+    withheld-copy filter are the real ones, over a stubbed grant."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         names = tuple(targets or ())
@@ -61,11 +66,11 @@ def scoped(monkeypatch: pytest.MonkeyPatch) -> None:
             loaded={naming.shadow_of(t): frozenset({READ, HIDDEN}) for t in own},
         )
 
-    async def readable(org: str, targets: Any) -> set[tuple[str, str]]:
-        return {t for t in targets if t[0] in (NS, TEAM)}
+    async def reach(org: str, namespace: str, role: Any) -> bool:
+        return namespace in (NS, TEAM)
 
     monkeypatch.setattr(label_scope, "_loader", load)
-    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "row_reach", reach)
     monkeypatch.setattr(dc, "repositories_by_id", lambda org: {})
 
 
@@ -89,14 +94,16 @@ def _moved(namespace: str, uri: str) -> str:
     )
 
 
-def _record(namespace: str, uri: str, heading: str = "Setup") -> str:
+def _record(
+    namespace: str, uri: str, heading: str = "Setup", links: Sequence[tuple[Any, ...]] = ()
+) -> str:
     """A parse record current for the document at the address, with an anchor warning,
-    one section under `heading` and two links."""
+    one section under `heading` and two links (`links`, when given)."""
     sections = [("s", ["Guide", heading], 1, 2, 0, 90, "h", "", "", "")]
     return (
         "INSERT INTO loom.document_parses (org, namespace, source_uri, doc_version,"
         " content_sha256, parse_version, md_links, anchor_warnings, sections, version) VALUES"
-        f" ('{ORG}', '{namespace}', '{uri}', 1, 'h-{uri}', {LINKS}, {LINKS_OF},"
+        f" ('{ORG}', '{namespace}', '{uri}', 1, 'h-{uri}', {LINKS}, {list(links or LINKS_OF)},"
         f" '{json.dumps(WARNING)}', {sections}, 1)"
     )
 
@@ -262,26 +269,74 @@ async def test_a_link_to_a_served_document_in_another_namespace_holds(
     assert [raw for _, _, raw in links] == ["link to `gone.md`: no Loom document there"] * 2
 
 
-async def test_the_check_and_the_anchor_totals_refuse_when_the_label_scope_cannot_be_read(
+# A copy of an assigned source of TEAM, at an address a link names.
+COPY = assigned_uri(SOURCE_ID, "doc-1")
+
+
+async def test_a_link_to_a_withheld_copy_reads_as_one_to_an_address_that_holds_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A scope that cannot be loaded fails the read, which inspect names in `skipped`
-    with every code of the check skipped: fails when the check or the totals answer
-    without the caller's condition."""
+    """A link into another namespace at a copy the withhold bound leaves out of every read
+    is broken as a link to an address that holds nothing is, and the check sends the same
+    statements: the documents are judged at every target in a namespace the caller reads,
+    and the withheld copies among those targets are left out of that answer. Fails when a
+    withheld copy drops its target before the judgement, which then sends other keys."""
+    link = ("s", 5, f"knowledge:team/{COPY}", TEAM, COPY, "")
+    linked = [_doc(NS, "a.md"), _record(NS, "a.md", links=[link])]
+    nothing = await _answer(monkeypatch, linked)
+    assert withhold(ORG, TEAM) == COPY  # its source was last verified past the bound
+    held = await _answer(monkeypatch, [*linked, _doc(TEAM, COPY)])
+    assert held == nothing
+    assert _places(held[0])["document_link_broken"] == [
+        ("a.md", "Setup", f"link to `knowledge:team/{COPY}`: no Loom document there")
+    ]
+
+
+async def _covered(*_: Any, **__: Any) -> ParseCoverage:
+    return ParseCoverage(live=1, unparsed=0, before_links=0, links_cut=0, before_bytes=0)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [RuntimeError("label state unread"), LabelStateUnavailable()],
+    ids=["a scope read that fails", "a label state the loader refuses"],
+)
+async def test_the_check_and_the_anchor_totals_refuse_when_the_label_scope_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Each read that takes the caller's scope fails when the scope cannot be loaded: the
+    anchor totals, the broken anchors and the judgement of link targets in another
+    namespace answer nothing under no condition. In the check, whose coverage read (which
+    loads the scope first) is stubbed here, a failed scope read skips each rule by name,
+    with no finding and a `skipped` line naming the error alone; a label state the loader
+    refuses (`LabelStateUnavailable`, a 503) fails the check. Fails when any of them
+    answers without the caller's condition."""
 
     async def unread(org: str, targets: Any) -> LabelScope:
-        raise RuntimeError("label state unread")
+        raise error
 
     monkeypatch.setattr(label_scope, "_loader", unread)
     _on(monkeypatch, LocalCH(*_world([*SERVED, *HIDDEN_DOCS])))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(type(error)):
         await document_anchors.totals(ORG, NS, [""])
-    with pytest.raises(RuntimeError):
-        await dc.run_checks(
-            ORG,
-            NS,
-            codes=CODES,
-            sample_limit=20,
-            named=_named,
-            mark_namespaces=marks_read.MarkNamespaces(ORG, op=dc.SOURCE_OP),
-        )
+    with pytest.raises(type(error)):
+        await document_anchors.broken(ORG, NS, code_namespaces=[""], after=None, limit=10)
+    with pytest.raises(type(error)):
+        await documents.served_live_at(ORG, {(TEAM, "x.md")})
+    monkeypatch.setattr(document_parses, "parse_coverage", _covered)
+    checked = dc.run_checks(
+        ORG,
+        NS,
+        codes=CODES,
+        sample_limit=20,
+        named=_named,
+        mark_namespaces=marks_read.MarkNamespaces(ORG, op=dc.SOURCE_OP),
+    )
+    if isinstance(error, LabelStateUnavailable):
+        with pytest.raises(LabelStateUnavailable):
+            await checked
+        return
+    out = await checked
+    assert (out.findings, out.rules_run) == ([], [])
+    assert out.rules_skipped == dict.fromkeys(CODES, "RuntimeError")
+    assert out.skipped == [f"{code}: RuntimeError" for code in CODES]

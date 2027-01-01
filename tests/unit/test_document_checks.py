@@ -137,7 +137,7 @@ class World:
         self.own: list[MdLinkRow] = []
         self.cross: list[MdLinkRow] = []
         self.present: set[str] = set()
-        self.readable: set[tuple[str, str]] = set()
+        self.reached: set[tuple[str, str]] = set()  # the targets in a namespace the caller reads
         self.live: set[tuple[str, str]] = set()  # the targets a served document is at
         self.gone: list[tuple[str, str, str]] = []
         self.sections: dict[str, list[SectionCol]] = {}
@@ -190,8 +190,8 @@ class World:
         p(dc.memory_links, "present_paths", self._read("present_paths", lambda *_: self.present))
         p(
             dc.link_targets,
-            "readable",
-            self._read("readable", lambda _org, targets: set(targets) & self.readable),
+            "in_reach",
+            self._read("in_reach", lambda _org, targets: set(targets) & self.reached),
         )
         p(
             dc,
@@ -419,7 +419,7 @@ async def test_unreadable_and_missing_cross_namespace_targets_read_alike(world: 
         _link("a.md", 3, "knowledge:secret/x.md", ns="secret", target="x.md"),
         _link("a.md", 4, "knowledge:team/deleted.md", ns="team", target="deleted.md"),
     ]
-    world.readable = {("team", "live.md"), ("team", "missing.md"), ("team", "deleted.md")}
+    world.reached = {("team", "live.md"), ("team", "missing.md"), ("team", "deleted.md")}
     world.live = {("team", "live.md"), ("secret", "x.md")}
     (f,) = (await _run(["document_link_broken"])).findings
     assert [s.line for s in f.sections] == [2, 3, 4]
@@ -810,6 +810,36 @@ async def test_budget_findings_name_each_document_and_section_with_its_bytes(
     assert sec.count == 2 and sec.samples_complete
     # both rules share one read
     assert len(world.calls["over_budget"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("codes", "named"),
+    [
+        (
+            ("anchor_invalid", "document_over_budget"),
+            {"anchor_invalid": ["Intro"], "document_over_budget": [""]},
+        ),
+        (
+            ("document_link_broken", "section_over_budget"),
+            {"document_link_broken": ["Intro"], "section_over_budget": ["Setup"]},
+        ),
+    ],
+    ids=["an anchor warning and the document's size", "a link and a section's size"],
+)
+async def test_places_two_rules_key_alike_keep_their_own_sections(
+    world: World, codes: tuple[str, str], named: dict[str, list[str]]
+) -> None:
+    """One document's places under two rules can share a key: an anchor warning's index 0
+    and the document's budget place, a link's ordinal 1 and the first section over budget
+    (index 0, key 1). Fails when one rule's place is named with the other's section."""
+    warning = {"code": "bad_syntax", "declared": "x", "channel": "", "section": "Intro"}
+    world.warned = [("a.md", json.dumps([{**warning, "detail": ""}]))]
+    world.over = [_over("a.md", 40_000, [("k-setup", ["Guide", "Setup"], 9_000, 0)])]
+    world.own = [_link("a.md", 104, "intro.md", ordinal=1)]
+    world.sections = {"a.md": [SETUP, INTRO]}
+    found = _by_code(await _run(list(codes)))
+    assert {code: [s.section for s in found[code].sections] for code in codes} == named
 
 
 @pytest.mark.asyncio

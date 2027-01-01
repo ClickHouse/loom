@@ -1787,20 +1787,23 @@ other caller, one whose removals could not be read included, is answered a null 
 skipped and a `skipped` line that names no count. A label state the loader cannot read fails the
 report with a 503, as the report's other reads of the same scope do.
 
-`knowledge.inspect`'s document check and its `anchors` totals take only the live documents
-the caller's label scope serves. An anchor row carries no label, so the anchor reads
-(`document_anchors.broken`, `totals`) read the anchors of the names the scope reads and
-keep one only where a live document the condition admits stands at its namespace and
-address, as the parse reports match a record to its document (below): the anchors of a
-document carrying a removal the caller does not hold, of one in a shadow set it does not
-read, and those left at an address whose document a labelled write moved into the shadow
-are in no finding, place or count. A link into another namespace holds only at a live
-document the caller's scope there admits, under the target's name or a shadow set it
-reads (`documents.served_live_at`), so a hidden target and a missing one read alike, and
-a document moved into a set the caller reads holds the link. A place is named from the
-record of the name that stores it. Each read decides the request's store figures by the
-scope first (`request_work.decided_scope`), and binds only the names the scope reads, so
-what it sends follows the scope and never what the addresses hold.
+`knowledge.inspect`'s document check and its `anchors` totals take only the live
+documents the caller's label scope serves. An anchor row carries no label, so the anchor
+reads (`document_anchors.broken`, `totals`) read the anchors of the names the scope
+reads and keep one only where a live document the condition admits stands at its
+namespace and address, as the parse reports match a record to its document
+([reading a shadow](#reading-a-shadow)): the anchors of a document carrying a removal
+the caller does not hold, of one in a shadow set it does not read, and those left at an
+address whose document a labelled write moved into the shadow are in no finding, place
+or count. A link into another namespace holds only at a live document the caller's scope
+there admits, under the target's name or a shadow set it reads
+(`documents.served_live_at`), so a hidden target and a missing one read alike, and a
+document moved into a set the caller reads holds the link. The withheld-copy check reads
+the same targets, those in a namespace the caller reads, and a withheld copy among them
+is left out of that answer. A place is named from the record of the name that stores it.
+Each read decides the request's store figures by the scope first
+(`request_work.decided_scope`), and binds only the names the scope reads, so what it
+sends follows the scope and never what the addresses hold.
 
 Each other table that stores a shadow's rows beside its target's sorts them the same way,
 under a key that starts with `(org, namespace)`: the documents with their chunks, copies,

@@ -28,8 +28,9 @@ from tests.unit.test_anchoring import BILLING, ORG, PRIVATE, T0, _doc, _plan, _W
 from tests.unit.test_anchoring import world as world  # the registry, index and stores
 
 Address = tuple[str, str]
-# The check of which link targets the caller may know of, before a case stands in for it.
-_READABLE = link_targets.readable
+# The check of which link targets are in a namespace the caller reads, before a case stands
+# in for it.
+_IN_REACH = link_targets.in_reach
 
 
 class _Caller:
@@ -52,7 +53,7 @@ def caller(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Caller:
     async def reach(org: str, namespace: str, role: authz.Role) -> bool:
         return namespace in c.reads
 
-    async def readable(org: str, targets: Collection[Address]) -> set[Address]:
+    async def in_reach(org: str, targets: Collection[Address]) -> set[Address]:
         return {t for t in targets if t[0] in c.reads}
 
     async def served_live(org: str, targets: Collection[Address]) -> set[Address]:
@@ -67,7 +68,7 @@ def caller(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Caller:
     monkeypatch.setattr(document_checks, "get_many_by_uris", stored)
     monkeypatch.setattr(code_readers, "row_reach", reach)
     monkeypatch.setattr(code_readers, "repositories_by_id", lambda org: dict(world.repos))
-    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "in_reach", in_reach)
     monkeypatch.setattr(document_checks, "served_live_at", served_live)
     return c
 
@@ -274,13 +275,13 @@ async def test_links_into_other_namespaces_past_the_bound_are_not_checked(
     monkeypatch.setattr(check_rules, "CROSS_LINKS_MAX", 2)
     caller.reads.add("team")
     asked: list[Address] = []
-    readable = link_targets.readable
+    in_reach = link_targets.in_reach
 
     async def counted(org: str, targets: Collection[Address]) -> set[Address]:
         asked.extend(targets)
-        return await readable(org, targets)
+        return await in_reach(org, targets)
 
-    monkeypatch.setattr(link_targets, "readable", counted)
+    monkeypatch.setattr(link_targets, "in_reach", counted)
     first = _text("# A\n\n[a](knowledge:team/a.md) [c](knowledge:team/c.md)\n", path="a.md")
     second = _text("# B\n\n[b](knowledge:team/b.md) [a](knowledge:team/a.md)\n", path="b.md")
     checked = await document_checks.check_texts(ORG, [first, second])
@@ -356,7 +357,7 @@ async def test_a_withheld_document_at_a_linked_address_notes_what_no_document_th
     async def served(org: str, namespace: str, uris: Collection[str], **_: object) -> list[str]:
         return [u for u in uris if (namespace, u) not in withheld]
 
-    monkeypatch.setattr(link_targets, "readable", _READABLE)
+    monkeypatch.setattr(link_targets, "in_reach", _IN_REACH)
     monkeypatch.setattr(authz, "_check_authorized_claims", claims)
     monkeypatch.setattr(link_targets.copy_freshness, "served", served)
 
@@ -370,6 +371,7 @@ async def test_a_withheld_document_at_a_linked_address_notes_what_no_document_th
 
     nothing = await checked()
     withheld.add(("ops", "x.md"))
+    caller.live.add(("ops", "x.md"))  # a live document, which the withheld filter leaves out
     hidden = await checked()
 
     assert nothing == (
