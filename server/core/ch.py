@@ -1084,6 +1084,62 @@ def _cache_sql_scans() -> None:
 
 _cache_sql_scans()
 
+# clickhouse-connect 1.14 packs each BFloat16 value of an insert in Python, two struct calls
+# a value (`BFloat16._write_column_binary`): about 1 s of CPU per 1,000 vectors of 3,072.
+# `_numpy_bfloat16` writes the same bytes with numpy. Delete through the
+# `_encode_bfloat16_with_numpy()` call, with test_ch_bfloat16_writes.py, once the driver
+# encodes the column without a Python loop.
+_BFLOAT16_DRIVERS = ("1.14.0",)
+
+
+def _numpy_bfloat16(write: Callable[..., None]) -> Callable[..., None]:
+    """The driver's BFloat16 column writer `write`, with numpy in its place for a column of
+    finite floats: each value's Float32 cut to its upper 16 bits, the bytes `write` would
+    send. Any other column (nullable, empty, not all numbers, long doubles, or not finite
+    as Float32) goes to `write`, which stores or refuses it as the driver does."""
+
+    @functools.wraps(write)
+    def write_column_binary(self: Any, column: Sequence[Any], dest: bytearray, ctx: Any) -> None:
+        import numpy as np  # the first insert of a BFloat16 column loads it
+
+        if len(column) and not self.nullable:
+            try:
+                values = np.array(column)
+            except (TypeError, ValueError, OverflowError):
+                values = None
+            # A long double would be cut to Float32 in one rounding here, and through a
+            # double in two by the driver.
+            if (
+                values is not None
+                and values.dtype.kind == "f"
+                and values.itemsize <= 8
+                and values.ndim == 1
+            ):
+                with np.errstate(over="ignore"):
+                    single = values.astype("<f4")
+                if np.isfinite(single).all():
+                    dest += (single.view("<u4") >> 16).astype("<u2").tobytes()
+                    return
+        write(self, column, dest, ctx)
+
+    return write_column_binary
+
+
+def _encode_bfloat16_with_numpy() -> None:
+    """Put `_numpy_bfloat16` in place of the driver's BFloat16 column writer on the driver
+    release it was checked against (`_BFLOAT16_DRIVERS`); another release is left alone. A
+    second call wraps the driver's own writer again, never the wrapper."""
+    if _DRIVER_RELEASE not in _BFLOAT16_DRIVERS:
+        return
+    from clickhouse_connect.datatypes.numeric import BFloat16
+
+    own = BFloat16._write_column_binary
+    own = getattr(own, "__wrapped__", own)
+    BFloat16._write_column_binary = _numpy_bfloat16(own)  # type: ignore[method-assign]
+
+
+_encode_bfloat16_with_numpy()
+
 
 # The driver releases whose own resend of a batch is read and run by a test through the
 # real driver: `_GuardedBatch` counts a resend only as those make it. On any other release
