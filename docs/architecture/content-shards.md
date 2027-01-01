@@ -1851,15 +1851,17 @@ logged as a warning when it is found, and once every namespace is tried, one
 within the bound on listed names, so a single run finds every namespace to fix. Any other
 failure ends the run at once. ClickHouse-only and Loom Lite never run it.
 
-A `done` mark holds only while main takes no write. A run that fails leaves the marks of the
-namespaces it verified, so main must take no write before the next run, or that run must
-clear the org's marks first: a namespace marked done is not copied again, and its shard copy
-would miss what main took in between, such as a fix of main's data made by serving the
-previous release again. A namespace that a document head or a sync member of main names
-and that has no mark, such as one main took its first writes into since the copy or one
-whose mark was cleared, is copied by the next run even after the copy ended, and step 9
-refuses until it is ([the run](#the-cutover-run)). A namespace the deployment made after
-the copy first ended lives on its shard alone and is never copied.
+A `done` mark holds only while main takes no write. A run that fails before the copy first
+ended leaves the marks of the namespaces it verified, so main must take no write before the
+next run, or that run must clear the org's marks first: a namespace marked done is not
+copied again, and its shard copy would miss what main took in between, such as a fix of
+main's data made by serving the previous release again. Once the copy first ended the
+deployment may serve, and its shards hold writes main never saw: main's tables are then
+history, the previous release must not serve again, and no mark is cleared. A namespace
+that a document head or a sync member of main names and that has no mark, such as one main
+took its first writes into since the copy, is copied by the next run even after the copy
+ended, and step 9 refuses until it is ([the run](#the-cutover-run)). A namespace the
+deployment made after the copy first ended lives on its shard alone and is never copied.
 
 ### The cutover run
 
@@ -1871,8 +1873,13 @@ while one holds the lease raises `LeaseBusy` at once. Each step records its end 
 last end and step 9's end, so a run stopped anywhere starts again where it stopped. Once the
 copy first ended the deployment may serve, and a namespace it makes lives on its shard
 alone. A run then copies only the namespaces that a document head or a sync member of main
-names with no verified copy (`store.unverified`), each as a stopped copy is copied again. It
-clears the last end before the first of them and records a new one after the last, so a run
+names with no verified copy (`store.unverified`), each as a stopped copy is copied again.
+One of them with a directory row whose shard may hold writes served since the first end is
+refused with `CutoverMismatch` and not copied: its batch log holds a row of it since an hour
+before that end, or no longer reaches back that far (`BATCH_LOG_DAYS`). A copy from main's
+tables would delete those writes, so an operator settles the namespace by hand and records
+it verified (`store.set_done`) once its shard holds what it should. The run clears the last
+end before the first namespace it copies and records a new one after the last, so a run
 stopped in between leaves step 9 refused, and every shard's backup is verified again against
 the new end. Under ClickHouse alone it sends no statement.
 
@@ -1907,8 +1914,11 @@ main's tables, which no statement writes after the copy (`content_restore.Base`)
 namespaces go `restoring`, the copy runs again onto a new database, then the batch logs and
 the erasure ledger since the copy first ended replay by the restore's rule
 ([restore](#restore)), and the namespaces serve again. It holds the `content-cutover` lease,
-so no run verifies a backup or drops main's tables meanwhile, and is refused once the
-shard's backup verified against the copy's last end or step 9 dropped main's tables.
+so no run verifies a backup or drops main's tables meanwhile. It is refused once the shard's
+backup verified against the copy's last end, once step 9 dropped main's tables, or once the
+batch logs, kept `BATCH_LOG_DAYS`, no longer reach back to an hour before the copy's first
+end, so the replay would miss writes; the shard is then restored from its newest backup
+instead.
 
 ## Stale readers
 

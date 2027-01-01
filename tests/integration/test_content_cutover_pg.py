@@ -22,12 +22,12 @@ every shard's backup verified: a killed run resumes, step 9 refuses before the c
 for every org or with a shard with no verified backup and is not held by a namespace made
 since, a namespace main took documents into after the copy is copied, with every shard
 backed up again, before step 9 drops, while a namespace made on its shard since keeps its
-rows, the namespaces owed a copy are those main holds heads or sync members of, a copy again
-stopped before its end leaves step 9 refused until every shard is backed up again, a
-namespace erasure's wait refuses its namespace before it is placed, a ClickHouse-only cell
-keeps its rows, and a shard lost before its backup verified, found by a connected process or
-one that connects first, is rebuilt from main's tables with what was written since
-replayed."""
+rows, the namespaces owed a copy are those main holds heads or sync members of, one whose
+shard took writes since the copy is refused and keeps them, a copy again stopped before its
+end leaves step 9 refused until every shard is backed up again, a namespace erasure's wait
+refuses its namespace before it is placed, a ClickHouse-only cell keeps its rows, and a
+shard lost before its backup verified, found by a connected process or one that connects
+first, is rebuilt from main's tables with what was written since replayed."""
 
 from __future__ import annotations
 
@@ -1820,10 +1820,10 @@ async def test_a_namespace_main_took_documents_into_after_the_copy_is_copied_bef
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Once the copy ended and every shard's backup verified, main takes a document into a
-    new namespace, as the previous release serving again does, and the org's marks are
-    cleared: step 9 refuses, the next run copies every namespace of the org again, verifies
-    every shard's backup again and only then drops main's tables, and the new document
-    reads on its shard."""
+    new namespace and the org's marks are cleared, with no write served on a shard since:
+    step 9 refuses, the next run copies every namespace of the org again, verifies every
+    shard's backup again and only then drops main's tables, and the new document reads on
+    its shard."""
     org = unique_org("cutover-again")
     await _one_document(org)
     events = _backups(monkeypatch)
@@ -1936,6 +1936,37 @@ async def test_a_copy_again_takes_mains_new_namespace_and_leaves_one_made_on_its
     assert await _entry(org, "made-since") == made
     assert (await _current(made, "doc://fresh")).state == "live"
     assert (await _current(await _entry(org, "later"), "doc://later")).state == "live"
+
+
+async def test_a_copy_again_refuses_a_namespace_whose_shard_took_writes_since_the_copy(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once the copy ended, the deployment writes a document on a namespace's shard, then
+    main takes another one into it and the org's marks are cleared: the next run refuses the
+    namespace rather than copy it again from main's tables, the served document stays, step
+    9 refuses and main's tables stay."""
+    _shard_writes(monkeypatch)
+    org = unique_org("cutover-served")
+    await _one_document(org)
+    _backups(monkeypatch)
+    await _copied_then_stopped(monkeypatch)
+
+    entry = await _entry(org)
+    written = await cw.submit(entry, [_write(entry, "doc://served", "written on its shard")])
+    assert written == [None]
+    await _one_document(org, "doc://later", "written on main since\n")
+    await pg.execute(
+        "DELETE FROM loom.cursors WHERE org = $1 AND consumer = $2", org, store.CONSUMER
+    )
+
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover_run.run()
+    assert quoted_scope(org, NS) in str(refused.value)
+    assert (await _current(entry, "doc://served")).state == "live"
+    assert await _entry(org) == entry
+    with pytest.raises(content_cutover_run.CutoverRefused, match="copy has not ended"):
+        await content_cutover_run.finish()
+    assert await pg.fetchval("SELECT to_regclass('loom.knowledge_heads') IS NOT NULL")
 
 
 async def test_a_copy_again_stopped_before_its_end_backs_every_shard_up_again(
