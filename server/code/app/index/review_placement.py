@@ -18,7 +18,8 @@ the file, so it sees such twins as one definition. It names a definition only wh
 or a chunk of the comment's own file still has its id, leaves a comment out only where
 that file is deleted or its text no longer has the name, and otherwise names the path
 alone: the comment of a deleted definition stays while the file still says its name, in a
-call, a comment, `__all__` or another definition.
+call, a comment, `__all__` or another definition. A name like `read#2` beside a `read` of
+the file may be the parser's number for a second `read`, so it names the path alone too.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from server.code.app.index import gitrepo, mirrors
 from server.code.app.index.pr_overlay import parse_symbols
 from server.code.app.symbol.diff import DEFINITION_KINDS
 from server.code.app.symbol.resolve import _innermost, definitions_at_lines
+from server.code.domain.anchor import unnumbered
 from server.code.domain.extract.lane_tree import TwinSymbol
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.store.pr_reviews_rows import ReviewComment
@@ -166,8 +168,9 @@ async def at_head(
     repo: Any, org: str, ns: str, comments: list[dict[str, Any]], *, after_ingest: bool = False
 ) -> tuple[list[dict[str, Any]], bool]:
     """`comments` as the indexed head reads them, in their order. One keeps its
-    definition's name where a symbol row or a chunk of its file has that id, and a
-    definition shows its first comment. Every comment of a deleted file is left out, and one
+    definition's name where a symbol row or a chunk of its file has that id, unless the
+    name looks numbered and a row of the file has it without the number, and a definition
+    shows its first comment. Every comment of a deleted file is left out, and one
     whose definition's name the file's text no longer has. Any other names its path
     alone. The flag is False where the index could not be read for these comments: each
     then stands on its path. With `after_ingest` the caller has just written the index, and
@@ -184,10 +187,9 @@ async def at_head(
                 org, ns, list(dict.fromkeys(str(c["path"]) for c in comments))
             )
             live = [p for p in dict.fromkeys(str(c["path"]) for c in placed) if indexed.get(p)]
-            held = {
-                (str(r["path"]), str(r["symbol_id"]))
-                for r in await _definition_rows(repo, org, ns, live)
-            }
+            rows = await _definition_rows(repo, org, ns, live)
+            held = {(str(r["path"]), str(r["symbol_id"])) for r in rows}
+            named = {(str(r["path"]), str(r["qualified_name"])) for r in rows}
             # the chunks are kept per path, which the rows are not
             missing = [
                 c
@@ -200,7 +202,7 @@ async def at_head(
                     org,
                     ns,
                     sorted({str(c["path"]) for c in missing}),
-                    sorted({_word(c) for c in missing}),
+                    sorted({word for c in missing for word in _words(c)}),
                     served_model_label(settings.embedding_model),
                 )
                 if missing
@@ -218,22 +220,28 @@ async def at_head(
         if not c.get("symbol"):
             out.append(c)
             continue
-        sid, word = str(c.get("symbol_id") or ""), _word(c)
+        sid, name = str(c.get("symbol_id") or ""), str(c["symbol"])
         tagged, said = chunks.get(path, (set(), set()))
         if (path, sid) in held or sid in tagged:
-            if (path, sid) not in taken:
+            # a method literally called `read#2` shares its id with a numbered second `read`,
+            # which takes it over once the method is gone
+            if unnumbered(name) != name and (path, unnumbered(name)) in named:
+                out.append({**c, "symbol": ""})
+            elif (path, sid) not in taken:
                 taken.add((path, sid))
                 out.append(c)
         # a file with no chunk gives no text to prove the name gone from
-        elif not (path in chunks and word and word not in said):
+        elif not (path in chunks and _words(c) - said):
             out.append({**c, "symbol": ""})
     return out, True
 
 
-def _word(comment: Mapping[str, Any]) -> str:
-    """The identifier a file's text must hold to still define the comment's symbol."""
-    words: list[str] = re.findall(r"\w+", str(comment["symbol"]))
-    return words[-1] if words else ""
+def _words(comment: Mapping[str, Any]) -> set[str]:
+    """The identifiers a file's text must all hold to still define the comment's symbol: the
+    last of its own name, and the last of that name without a number (`read` of `read#2`)."""
+    name = str(comment["symbol"]).rpartition("::")[2]
+    found = (re.findall(r"\w+", form) for form in (name, unnumbered(name)))
+    return {words[-1] for words in found if words}
 
 
 async def definitions_in_range_at(

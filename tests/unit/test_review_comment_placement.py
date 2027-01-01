@@ -1278,6 +1278,63 @@ async def test_a_name_that_only_looks_numbered_keeps_its_comment(
         assert (got, count) == ([reviewer] if reviewer else [], len(methods))
 
 
+_TS_LITERAL_BESIDE = _TS_TWINS.replace("}\n}\n", '}\n  "read#2"() { return 4; }\n}\n')
+_TS_LITERAL_ALONE = 'class C {\n  "read#2"() { return 4; }\n}\n'
+_TS_NUMBER = 'class C {\n  "#2"() { return 1; }\n}\n'
+_TS_CASES = 'class C {\n  "case #1"() { return 1; }\n  case() { return 2; }\n}\n'
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
+@pytest.mark.parametrize(
+    ("made_on", "line", "head", "kept"),
+    [
+        # once the method is gone the second `read` is numbered into its id
+        (_TS_LITERAL_BESIDE, 4, _TS_TWINS, [("c0", "")]),
+        # alive beside a `read`, its name cannot be told from the parser's number
+        (_TS_LITERAL_BESIDE, 4, _TS_LITERAL_BESIDE, [("c0", "")]),
+        (_TS_LITERAL_ALONE, 2, _TS_LITERAL_ALONE, [("c0", "read#2")]),
+        # not a number of `case`
+        (_TS_CASES, 2, _TS_CASES, [("c0", "case #1")]),
+        # a `2` left in the file does not hold a name whose `read` is gone
+        (_TS_LITERAL_ALONE, 2, "class C {\n  other() { return 2; }\n}\n", []),
+        # a name that is only a number asks the file for the number, not for its class
+        (_TS_NUMBER, 2, _TS_NUMBER.replace("C", "D"), [("c0", "")]),
+    ],
+    ids=[
+        "deleted-beside-twins",
+        "alive-beside-twins",
+        "alone",
+        "not-a-number",
+        "only-a-digit",
+        "only-a-number",
+    ],
+)
+async def test_the_pack_does_not_name_a_definition_by_what_may_be_a_number(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    made_on: str,
+    line: int,
+    head: str,
+    kept: list[tuple[str, str]],
+    merged: bool,
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    on = [("w/items.ts", made_on, line)]
+    assert await _pack_after(mirror, on, [("w/items.ts", head)], merged) == kept
+
+
+async def test_a_numbered_name_only_a_chunk_tags_names_its_path_beside_the_plain_one() -> None:
+    index = _Index({"a.ts": True}, [("a.ts", "a::C::read", 2, 2)])
+
+    async def held(*_: Any) -> dict[str, tuple[set[str], set[str]]]:
+        return {"a.ts": ({"a::C::read#2"}, {"read", "2"})}
+
+    index.definitions_held = held
+    comments = [_row(3, "a.ts", "a::C::read#2")]
+    kept, read = await review_placement.at_head(index, "o", "n", comments)
+    assert ([c["symbol"] for c in kept], read) == ([""], True)
+
+
 def test_a_named_comment_keeps_the_place_of_its_files_newest_one() -> None:
     others = [_row(8 - i, f"{name}.py", "") for i, name in enumerate("bcdef")]
     rows = [_row(9, "a.py", ""), *others, _row(1, "a.py", "a::kept")]
@@ -1527,7 +1584,8 @@ class _Lagging(_Index):
         self, org: str, ns: str, paths: list[str], **_: Any
     ) -> list[dict[str, Any]]:
         stale = self._stale("rows") or (self.late == "file" and not sequential_reads_active())
-        return [{"path": "a.py", "symbol_id": "a::removed"}] if stale else []
+        row = {"path": "a.py", "qualified_name": "a::removed", "symbol_id": "a::removed"}
+        return [row] if stale else []
 
     async def definitions_held(
         self, org: str, ns: str, paths: list[str], *_: Any
