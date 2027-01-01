@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
-from server.core import request_work
+from server.core import instances, request_work
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey, MemoryRow
@@ -40,9 +40,7 @@ APPLIES_WHEN_MIGRATION = 559
 async def require_cue_support(rows: Sequence[Mapping[str, Any]]) -> None:
     """Older publishers reject nonempty cues and older workers embed only the answer."""
     if any(row.get("applies_when") for row in rows):
-        from server.auth import machines
-
-        await machines.require_fleet_cached(APPLIES_WHEN_MIGRATION)
+        await instances.require_fleet_cached(APPLIES_WHEN_MIGRATION)
 
 
 async def insert_memory_versions(

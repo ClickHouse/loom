@@ -47,7 +47,10 @@ from server.auth.dpop import thumbprint
 from server.auth.keyring import MIN_RSA_BITS
 from server.core import governance_journal, instances, mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads, uncounted_in_request
-from server.core.errors import GrantBusyError, OverloadedError
+from server.core.errors import GrantBusyError
+from server.core.instances import ROLLOUT_INCOMPLETE as ROLLOUT_INCOMPLETE
+from server.core.instances import require_fleet_cached as require_fleet_cached
+from server.core.instances import rollout_refusal as rollout_refusal
 from server.core.repo_base import _CHClient
 from server.core.versions import next_version
 
@@ -131,39 +134,16 @@ async def access_token_maximum_ready(ch: Any) -> bool:
     return await fleet_at(ch, ACCESS_TOKEN_MIGRATION)
 
 
-# The text of every refusal with reason `rollout_incomplete`: a write that waits for
-# `fleet_at`, retried after 30 seconds.
-ROLLOUT_INCOMPLETE = "not every Loom server runs this version yet; try again in a minute"
-
-
 async def fleet_at(ch: Any, migration: int) -> bool:
     """Every live replica, in every deployment, runs `migration` or later
     (`instances.fleet_state`). An unread fleet answers False, so what it gates refuses."""
     return await instances.fleet_state(ch, migration) is True
 
 
-def rollout_refusal(*, stored_nothing: bool = False) -> OverloadedError:
-    """The refusal of a call that waits for every live replica to run a migration: 503
-    `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, retried after 30 seconds.
-    `stored_nothing`: the caller asks before it writes anything, so the refusal names
-    `retryable: true`; any other names no `retryable`, and the transport decides it."""
-    named = {"retryable": True} if stored_nothing else {}
-    return OverloadedError(
-        ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete", **named
-    )
-
-
 async def require_fleet(ch: Any, migration: int) -> None:
     """Refuse a write (`rollout_refusal`) until every live replica runs `migration`
     (`fleet_at`); an unread fleet refuses."""
     if not await fleet_at(ch, migration):
-        raise rollout_refusal()
-
-
-async def require_fleet_cached(migration: int) -> None:
-    """`require_fleet` on `instances.fleet_at_cached`'s answer, for a gate asked on
-    every request."""
-    if not await instances.fleet_at_cached(migration):
         raise rollout_refusal()
 
 

@@ -79,6 +79,7 @@ from server.core.ch import (
 )
 from server.core.datetimes import as_aware_utc, parse_iso_dt
 from server.core.election_fence import Term
+from server.core.errors import OverloadedError
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -554,6 +555,28 @@ async def fleet_at_cached(migration: int) -> bool:
     the lowest schema version this process keeps `FLEET_CACHE_S`. A fleet that cannot be
     read answers False and is kept for no later call."""
     return await fleet_state_cached(migration) is True
+
+
+# The text of every refusal with reason `rollout_incomplete`: a write that waits for
+# the live fleet, retried after 30 seconds.
+ROLLOUT_INCOMPLETE = "not every Loom server runs this version yet; try again in a minute"
+
+
+def rollout_refusal(*, stored_nothing: bool = False) -> OverloadedError:
+    """The refusal of a call that waits for every live replica to run a migration: 503
+    `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, retried after 30 seconds.
+    `stored_nothing`: the caller asks before it writes anything, so the refusal names
+    `retryable: true`; any other names no `retryable`, and the transport decides it."""
+    named = {"retryable": True} if stored_nothing else {}
+    return OverloadedError(
+        ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete", **named
+    )
+
+
+async def require_fleet_cached(migration: int) -> None:
+    """Refuse a write until every live replica runs `migration` or later."""
+    if not await fleet_at_cached(migration):
+        raise rollout_refusal()
 
 
 def live_rows() -> list[dict[str, Any]]:
