@@ -646,11 +646,7 @@ async def place_imported(
         or not asks_for_implementation(query)
     ):
         return ranked
-    calls = set()
-    for call in _CALL.finditer(query):
-        if query[: call.start()].rstrip().endswith((".", "::", "->")):
-            return ranked
-        calls.add((call[1], call[2]))
+    calls = set(_CALL.findall(query))
     if len(calls) != 1:
         return ranked
     package, name = calls.pop()

@@ -259,6 +259,9 @@ async def test_a_complete_chain_fits_when_the_first_hit_stays_a_pointer() -> Non
     [
         "Which functions wrap trimPrefix(bytes)?",
         "Which methods delegate to trimPrefix(bytes)?",
+        "What wraps trimPrefix(bytes)?",
+        "What delegates to trimPrefix(bytes)?",
+        "What forwards requests to trimPrefix(bytes)?",
         "How does send handle an exception from trimPrefix(bytes)?",
     ],
 )

@@ -21,7 +21,9 @@ from server.settings import settings
 _RESULT_QUESTION = re.compile(r"(?:^|[.?!]\s+)(?:what|which|does|do|will|would|can)\b", re.I)
 _OTHER_SUBJECT = re.compile(
     r"\b(?:which|what|list|identify|name|show)\s+(?:(?:other|class|public|private|the)\s+){0,2}"
-    r"(?:functions?|methods?|components?|routines?|handlers?|wrappers?)\s+\w+",
+    r"(?:functions?|methods?|components?|routines?|handlers?|wrappers?)\s+\w+"
+    r"|\b(?:what|which)\s+(?:else\s+)?"
+    r"(?:wraps?|delegates?|forwards?|routes?|passes|returns?|depends?|relies|dispatches)\b",
     re.I,
 )
 _LOOKUP = re.compile(

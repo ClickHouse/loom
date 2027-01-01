@@ -558,6 +558,9 @@ async def _check_import_page(
     [
         "match",
         "wrapper",
+        "wraps",
+        "delegates",
+        "sentence",
         "subject",
         "test_off_page",
         "two_calls",
@@ -663,7 +666,16 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
     rows = [rest[0], other, slot, *rest[1:], impl]
     if case == "test_off_page":
         rows[3].path = "tests/test_queue.py"
-    if case in ("match", "wrapper", "subject", "test_off_page"):
+    preserve_first = case in (
+        "wrapper",
+        "wraps",
+        "delegates",
+        "subject",
+        "spaced_owner",
+        "spaced_arrow",
+        "spaced_scope",
+    )
+    if case in ("match", "test_off_page") or preserve_first:
         rows[0] = CodeUnit(
             path="src/ops.py",
             symbol="src.ops::build",
@@ -701,6 +713,9 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
         "spaced_arrow": "What does this-> client.message(data) return?",
         "spaced_scope": "What does obj:: client.message(data) return?",
         "wrapper": "Which functions wrap client.message(data)?",
+        "wraps": "What wraps client.message(data)?",
+        "delegates": "What delegates to client.message(data)?",
+        "sentence": "The send failed. client.message(data) returned None. Why?",
         "subject": "How does build() handle an exception from client.message(data)?",
         "two_calls": "client.message(data) before client.options.clear(True) on a failed send",
         "named_slot": "What does client.message(data) return when flush() fails?",
@@ -738,13 +753,11 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
     expected = [str(i) for i in range(len(rows))]
     if case == "constructor":
         expected[2], expected[6] = expected[6], expected[2]
-    if case in ("match", "wrapper", "subject", "two_calls", "roomy", "test_off_page"):
+    if case in ("match", "two_calls", "roomy", "test_off_page", "sentence") or preserve_first:
         expected[2], expected[5] = expected[5], expected[2]
         assert ranked[2].symbol == OWNER and ranked[2].body == BODY
-        if case in ("match", "wrapper", "subject", "test_off_page"):
-            await _check_import_page(
-                index, st, ranked, query, caller=case in ("wrapper", "subject")
-            )
+        if case in ("match", "test_off_page") or preserve_first:
+            await _check_import_page(index, st, ranked, query, caller=preserve_first)
         assert st.result.score_explanation_extra == "public_import"
     elif case not in (
         "bad_hash",
