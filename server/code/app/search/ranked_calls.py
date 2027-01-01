@@ -9,17 +9,41 @@ from server.code.app.search import connectivity as graph
 from server.code.app.search.called_helpers import _SITES, _distinct_calls, _source, note_gap
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _QUERY_STOPWORDS, _noise_path
+from server.code.app.search.public_import import imported_function
+from server.code.app.search.ranked_python import source_lines
 from server.code.app.search.related_methods import _eligible, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.domain.extract.tokenize import code_tokens
+from server.code.domain.idents import spelled_names
 from server.code.domain.index.state import IndexState
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 
 
+def _exported(parts: tuple[str, ...], seed: CodeUnit, ranked: list[CodeUnit]) -> bool:
+    """A package can expose a class defined in a separate module."""
+    if not seed.path.endswith(".py") or len(parts) < 3:
+        return False
+    package, name, method = parts[:-2], parts[-2], parts[-1]
+    directory = seed.path.rpartition("/")[0]
+    if directory.split("/")[-len(package) :] != list(package) or not seed.symbol.endswith(
+        f"::{name}::{method}"
+    ):
+        return False
+    init = directory + "/__init__.py"
+    headers = [u for u in ranked[:_POOL_KEEP] if u.path == init and name in u.body]
+    if len(headers) != 1 or not (lines := source_lines(headers[0])):
+        return False
+    try:
+        module = imported_function(init, name, {init: "".join(lines)}, {seed.path}, method)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return module == seed.path
+
+
 def _paths(ranked: list[CodeUnit], query: str, names: set[str]) -> list[tuple[int, ...]]:
-    from server.code.app.answer_excerpts import called_names
+    from server.code.app.answer_excerpts import _suffix_length, called_names
 
     # Keep the first three positions intact. A second hop has to go through
     # a function already in those positions, never another speculative result.
@@ -29,15 +53,18 @@ def _paths(ranked: list[CodeUnit], query: str, names: set[str]) -> list[tuple[in
         if u.kind == "function" and u.via == "both" and 0 < len(u.body) <= MAX_BODY_CHARS
     }
     words = {w for w in code_tokens(query) if len(w) >= 4 and w not in _QUERY_STOPWORDS}
+    spellings, _ = spelled_names(query, _POOL_KEEP)
     paths: list[tuple[int, ...]] = []
     for start, calls in front.items():
         seed = ranked[start]
         subject = graph._leaf(seed.symbol)
         if subject not in names or _noise_path(seed.path, prose=True):
             continue
-        owners = set(re.findall(rf"\b(\w+)\s*(?:\.|::)\s*{re.escape(subject)}\s*\(", query))
-        qualifiers = seed.symbol.replace("::", ".").split(".")[:-1]
-        if owners and (not qualifiers or owners != {qualifiers[-1]}):
+        uses = [p for p in spellings if p[-1] == subject]
+        if not uses or any(
+            _suffix_length(p, seed.symbol) != len(p) and not _exported(p, seed, ranked)
+            for p in uses
+        ):
             continue
         if any(
             i != start
@@ -158,7 +185,22 @@ async def place_ranked_calls(
         or len(query) > MAX_BODY_CHARS
         or not query.endswith("?")
         or not _eligible(st, ranked, query, fixed=3)
-        or not (names := called_names(query))
+        or not (
+            names := called_names(query)
+            - _QUERY_STOPWORDS
+            - {
+                "if",
+                "else",
+                "while",
+                "switch",
+                "case",
+                "match",
+                "catch",
+                "except",
+                "return",
+                "yield",
+            }
+        )
         or not asks_for_behavior_source(query)
     ):
         return ranked

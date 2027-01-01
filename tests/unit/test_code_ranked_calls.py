@@ -148,6 +148,47 @@ async def test_caller_in_the_input_can_invoke_the_callback() -> None:
     assert st.body_group == (rows[2].unit_id, rows[-1].unit_id)
 
 
+@pytest.mark.parametrize("owner", ["other.panel", "other::panel", "other.panel.sub"])
+async def test_match_the_entire_qualified_name(owner: str) -> None:
+    repo, st, rows = _case(lang="py")
+    question = _DIRECT.replace("openView", f"{owner}.openView")
+    assert await _order(repo, st, rows, question, 5) == rows
+    assert not repo.reads
+
+
+@pytest.mark.parametrize("keyword", ["if", "while", "switch", "return", "catch"])
+async def test_control_flow_does_not_supply_a_second_call(keyword: str) -> None:
+    repo, st, rows = _case()
+    question = f"What does openView(data) return {keyword} (data) is empty?"
+    rows[-1].body = rows[-1].body.replace("source.read() + 1", f"{keyword} (source)")
+    assert await _order(repo, st, rows, question, 5) == rows
+    assert not repo.reads
+
+
+@pytest.mark.parametrize("module", ["panel", "other", "invalid"])
+async def test_explicit_package_import_can_supply_a_shorter_owner(module: str) -> None:
+    repo, st, rows = _case(lang="py")
+    seed = rows[2]
+    seed.symbol = "lib.panel::Window::openView"
+    st.ranked_symbols[seed.unit_id] = [seed.symbol]
+    repo.defs[0]["scope"] = seed.symbol
+    rows[5].path = "lib/__init__.py"
+    rows[5].kind = "other"
+    rows[5].symbol = ""
+    rows[5].body = (
+        f"from .{module} import Window\n" if module != "invalid" else "from . import Window(\n"
+    )
+    question = _DIRECT.replace("openView", "lib.Window.openView")
+    order = await place_ranked_calls(
+        cast(Any, repo), "acme", "code-packets", st, rows, question, []
+    )
+    if module == "panel":
+        assert order[3].symbol == rows[-1].symbol
+    else:
+        assert order is rows
+        assert not repo.reads
+
+
 @pytest.mark.parametrize(
     "query",
     [
