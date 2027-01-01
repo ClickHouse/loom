@@ -96,6 +96,7 @@ from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     EXTRACTOR_WRITER,
+    MOVED_CAUSE,
     SUPPORTING_STATES,
     LineageEdge,
     MemoryKey,
@@ -875,7 +876,7 @@ async def _edges_deleted(edges: Mapping[str, list[LineageEdge]]) -> set[str]:
     left: set[str] = set()
     for memory_key, of_key in sorted(edges.items()):
         written = await decision_sources.set_edge_state(
-            of_key, state="deleted", cause="moved", pass_id=_PASS
+            of_key, state="deleted", cause=MOVED_CAUSE, pass_id=_PASS
         )
         if written != len(of_key):
             left.add(memory_key)
@@ -1268,7 +1269,7 @@ async def _purge(
                 [extractor_key(namespace, k) for k in left],
                 identity=purge_store.EXTRACTOR,
                 lineage=True,
-                cause="moved",
+                cause=MOVED_CAUSE,
                 pass_id=_PASS,
                 vectors="now",
                 held_at=held,
