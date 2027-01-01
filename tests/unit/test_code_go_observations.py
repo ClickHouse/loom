@@ -225,6 +225,32 @@ async def test_a_changed_option_cannot_select_the_writer(index: int, old: str, n
     assert await _order(state, rows, _VISIT) == rows
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "j.Sorted = true",
+        "j.ready, j.Sorted = true, true",
+        "j.Sorted, j.ready = true, true",
+    ],
+)
+async def test_a_helper_writing_only_the_option_can_change_both_visitors(change: str) -> None:
+    rows, state = _visitors(), _state()
+    _pin(state, rows[1])
+    rows[-2].body = rows[-2].body.replace("j.pending =", "j.enableSort(); j.pending =")
+    rows[3] = _unit("EventLog::enableSort", f"func (j *EventLog) enableSort() {{ {change} }}", 26)
+    assert await _order(state, rows, _VISIT) == rows
+    assert not state.body_group
+
+
+async def test_a_helper_can_read_an_option_without_changing_it() -> None:
+    rows = _visitors()
+    rows[3] = _unit(
+        "EventLog::enabled", "func (j *EventLog) enabled() bool { return j.Sorted }", 26
+    )
+    order = await place_related(_state(), rows, _VISIT, [])
+    assert [u.unit_id for u in order[3:5]] == ["EventLog::Record", "EventLog::Register"]
+
+
 async def test_a_boolean_expression_is_not_a_known_option() -> None:
     rows, state = _visitors(), _state()
     _pin(state, rows[1])
@@ -347,6 +373,10 @@ async def test_a_later_receiver_call_can_overwrite_the_update(step: str) -> None
         "finish := j.finish; err := j.collect(items, accept); err = finish(err)",
         "finish := (j.finish); err := j.collect(items, accept); err = finish(err)",
         "finish, _ := j.finish, true; err := j.collect(items, accept); err = finish(err)",
+        "reset := func() { j.finish(nil) }; err := j.collect(items, accept); reset()",
+        "var reset = func() { j.finish(nil) }; err := j.collect(items, accept); reset()",
+        "err := j.collect(items, accept); accept(items[0])",
+        "later := accept; err := j.collect(items, accept); later(items[0])",
     ],
 )
 async def test_a_saved_or_outer_call_can_run_after_the_delegated_update(statements: str) -> None:
@@ -358,6 +388,20 @@ async def test_a_saved_or_outer_call_can_run_after_the_delegated_update(statemen
         "func (j *EventLog) finish(err error) error { "
         "j.names = j.validated; j.count = len(j.names); return err }",
         11,
+    )
+    assert await _order(state, rows, _LOAD) == rows
+    assert not state.body_group
+
+
+async def test_a_saved_closure_can_clear_the_fields_after_the_update() -> None:
+    rows, state = _load(), _state()
+    _pin(state, rows[1])
+    rows[0].body = rows[0].body.replace(
+        "err := j.collect(items, accept)",
+        "reset := func() { j.Reset() }; err := j.collect(items, accept); reset()",
+    )
+    rows[2] = _unit(
+        "EventLog::Reset", "func (j *EventLog) Reset() { j.names = nil; j.count = 0 }", 11
     )
     assert await _order(state, rows, _LOAD) == rows
     assert not state.body_group

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Sequence
 from itertools import combinations
 from typing import NamedTuple
@@ -109,11 +110,25 @@ def _writes(receiver: str, body: str) -> set[str]:
     return set(re.findall(rf"(?<![\w.]){receiver}\.(\w+)\s*=(?!=)", body))
 
 
-def _direct_call(receiver: str, prefix: str) -> bool:
+def _direct_call(receiver: str, source: str, call: re.Match[str]) -> bool:
     # An enclosing call, index expression or closure can run after the helper.
     # The declaration check has already verified matching delimiters.
+    prefix = source[: call.start()]
     if any(prefix.count(a) != prefix.count(b) for a, b in ("()", "[]", "{}")):
         return False
+    # A closure can carry the receiver past the update. Account for every
+    # literal and require its only use to be an argument of this call.
+    if "func" in source:
+        bindings = re.findall(r"\b(\w+)\s*:=\s*func\(", prefix)
+        names = Counter(re.findall(r"\w+", source))
+        args = source[call.end() :].partition(")")[0]
+        arguments = {arg.strip() for arg in args.split(",")}
+        if (
+            len(bindings) != names["func"]
+            or "(" in args
+            or any(name not in arguments or names[name] != 2 for name in bindings)
+        ):
+            return False
     # A method saved from the receiver can be called later under any name.
     # Allow preceding calls, field initializers and direct range operands.
     for use in re.finditer(rf"(?<![\w.]){receiver}\.\w+", prefix):
@@ -170,7 +185,7 @@ def _delegate(units: dict[str, CodeUnit], action: CodeUnit, fields: set[str]) ->
     if len(calls) > 12 or re.search(r"\b(?:go|defer)\b", source):
         return None
     for call in calls:
-        if not _direct_call(receiver, source[: call.start()]):
+        if not _direct_call(receiver, source, call):
             continue
         helper = units.get(f"{owner}::{call[1]}")
         if not helper or not (target := _writer(helper)):
@@ -261,25 +276,28 @@ def _appenders(
     owner = action.symbol.rpartition("::")[0]
     writers: dict[str, CodeUnit] = {}
     fields = {left, right}
+    observed = fields | options.keys()
     for unit in pool:
         if unnumbered(unit.symbol).rpartition("::")[0] != owner or not go_source(unit.path):
             continue
         if unit.elided or len(unit.body) > MAX_BODY_CHARS:
             return None
-        if not any(field in unit.body for field in fields):
+        if not any(field in unit.body for field in observed):
             continue
         if not (source := _clean(_lines(unit))):
             return None
+        # A helper can redirect both visitors without writing either list.
+        destinations = _possible_writes(source)
+        if options.keys() & set(destinations):
+            return None
         # A method that returns the receiver or lost a slot during deduplication
         # can still change the list. Require a single verified append per field.
-        destinations = _possible_writes(source)
         writes = [f for f in destinations if f in fields]
         if not writes:
             continue
         if (
             len(writes) != 1
             or writes[0] in writers
-            or options.keys() & set(destinations)
             or units.get(unit.symbol) is not unit
             or not (method := _writer(unit))
         ):
