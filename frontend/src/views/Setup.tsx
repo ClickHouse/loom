@@ -17,7 +17,7 @@ import { callReason } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
 import { isMemoryNamespace, kindOf } from "../lib/namespace";
 import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../lib/role";
-import { orgWideAdmin } from "../lib/publicGrantGate";
+import { orgWideAdmin } from "../lib/namespaceUpdate";
 import { ConnectAgentButton } from "../components/ConnectAgentButton";
 import { FIRST_CALL_POLL_MS, FIRST_CALL_WAIT_MS } from "../lib/clients";
 import { useVisiblePoll } from "../lib/hooks";
@@ -59,9 +59,9 @@ export function Setup() {
   // The org's identity source is an org admin's (org.identity_source is ORG_ADMIN), and the
   // org ops refuse every caller with auth off.
   const canManageIdentity = !!whoami?.authenticated && administersOrg(whoami);
-  // The org's embedding endpoint is set and read on an org admin's own token
+  // The org's embedding endpoint is set and read on an org admin's own token of that org
   // (`authz.org_reach`), never a scoped or delegated one.
-  const canRouteEmbedding = orgWideAdmin(whoami);
+  const canRouteEmbedding = orgWideAdmin(whoami, identity.org);
   // list_mine was fetched once at boot (App.tsx) — reuse it, never re-read.
   const mine = useStore((s) => s.myNamespaces);
   // A code index holds no vocabulary: Structure is a memory or tracker namespace's tab, and a

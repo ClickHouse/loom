@@ -232,7 +232,10 @@ DERIVED_TABLES: Final[Mapping[str, DerivedRule]] = MappingProxyType(
             ),
             "resolves_source",
         ),
-        # Served with its decision, a loom.memory row read under the scope.
+        # Served with its decision, a loom.memory row read under the scope. A purged
+        # decision has no row: the cascade counts read the label its purge recorded
+        # (`purged_label`, the head's name and removal entries), the one label field a
+        # resolving table holds (`tests/unit/test_derived_tables.py`).
         "loom.decision_sources": "resolves_source",
         # Served with its memory row.
         "loom.memory_code_links": "resolves_source",
@@ -1374,21 +1377,29 @@ def _groups(scope: LabelScope) -> dict[tuple[str, ...], list[str]]:
     return groups or {(): []}
 
 
-def keeps_every_row(scope: LabelScope, target: str) -> bool:
+def keeps_every_row(scope: LabelScope, target: str, sets: Collection[int] | None = None) -> bool:
     """Whether `scope` keeps every row of `target` and of its derived shadow, decided by
     the label state the scope was built from, never by a row: the removals were read and
-    none of the target's lapsed entries is one the request does not hold, the shadow's
-    sets were read whole (not capped, no set unread) and each one the loader found is read
-    under every mode (in `shadows`, carrying no items), and the target's own rows are read.
-    A count over every row of the namespace goes to such a caller alone. A request with no
-    caller (a worker, auth off) has no reader to hide a row from: its plain scope loads no
-    set, and it answers True."""
+    none of the target's lapsed entries is one the request does not hold (an entry whose
+    grant could not be verified is one), the shadow's sets were read whole (not capped, no
+    set unread) and each one the loader found is read under every mode (in `shadows`,
+    carrying no items, none read on the reader's own rows alone), and the target's own rows
+    are read. The sets are those the loader found (`loaded`), or `sets`, the shadow's live
+    set ids read since, which a set stored after the scope's copy was cached joins. A count
+    over every row of the namespace goes to such a caller alone. A request with no caller
+    (a worker, auth off) has no reader to hide a row from: its plain scope loads no set and
+    reads no shadow row, so it answers True on its copy, and on `sets` only while the
+    shadow holds no live set. A row of a set no longer stored is kept from every scope, and
+    this does not see it (`reads.shadow_holds_other_sets`)."""
     shadow = naming.shadow_of(target)
     if scope.summary_unread or scope.shadows_unread or scope.shadows_only:
         return False
     if scope.unheld.get(target) or shadow in scope.capped or scope.per_item.get(shadow):
         return False
-    return set(scope.shadows.get(shadow, ())).issuperset(scope.loaded.get(shadow, ()))
+    if scope.own_only.get(shadow):
+        return False
+    held = scope.loaded.get(shadow, ()) if sets is None else sets
+    return set(scope.shadows.get(shadow, ())).issuperset(held)
 
 
 def reads_plain(scope: LabelScope, target: str) -> bool:
@@ -2593,28 +2604,59 @@ def install(loader: Loader, labels_possible: LabelsPossible = _every_org) -> Non
     _loader, _labels_possible = loader, labels_possible
 
 
-def installed() -> bool:
-    return _loader is not None
+# The loader of a write no request carries, bound by `judged_as`; None elsewhere.
+_judged: ContextVar[Loader | None] = ContextVar("loom_label_judged", default=None)
+
+
+def scoped() -> bool:
+    """Whether `scope` answers through a loader here: the installed one, or the one
+    `judged_as` binds, in the workers child too. A read whose label scope was never
+    loaded is refused where it does, so it cannot take the plain filter by omission."""
+    return _loader is not None or _judged.get() is not None
+
+
+@contextmanager
+def judged_as(loader: Loader | None) -> Iterator[None]:
+    """Every `scope` of the block answers through `loader`, ahead of the installed loader
+    and in a process with none (the workers child), for a write that runs in no request: a
+    queued extraction's replay and the observe worker's distillation are judged in the
+    scope of no principal (`namespace_labels.unattended_loader`), which reads only the rows
+    every reader of the namespace reads. None binds nothing, so the block reads as any
+    other."""
+    if loader is None:
+        yield
+        return
+    bound = _judged.set(loader)
+    try:
+        yield
+    finally:
+        _judged.reset(bound)
 
 
 async def may_hold_labelled_rows(org: str) -> bool:
     """Whether a row of `org` may be one that not every reader of its namespace reads, as
-    the installed check answers it (True when it cannot read the org's label state).
-    False in a process with none installed, which has no loader either: every read there
-    takes the plain filter, so no row is hidden from any reader."""
-    return False if _labels_possible is None else await _labels_possible(org)
+    the installed check answers it (True when it cannot read the org's label state). In a
+    process with none installed, which has no loader either, False outside `judged_as`,
+    where every read takes the plain filter and no row is hidden from any reader, and True
+    inside it, where the bound loader may hide one, as `_every_org` answers."""
+    if _labels_possible is not None:
+        return await _labels_possible(org)
+    return _judged.get() is not None
 
 
 def readiness_check() -> readiness.CheckResult:
     """A process that serves requests has its loader: without one, every read would take
     the plain namespace filter and serve rows whose removal lapsed."""
-    return readiness.result(installed(), "the label scope loader is not installed")
+    return readiness.result(_loader is not None, "the label scope loader is not installed")
 
 
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
-    """The current request's scope over `targets` (None: every namespace of `org`); the
-    plain namespace filter when no loader is installed."""
+    """The current request's scope over `targets` (None: every namespace of `org`); inside
+    `judged_as`, the scope its loader answers; the plain namespace filter when no loader is
+    installed."""
     key = None if targets is None else tuple(sorted(set(targets)))
+    if (judged := _judged.get()) is not None:
+        return await judged(org, key)
     if _loader is None:
         return LabelScope(targets=key)
     return await _loader(org, key)

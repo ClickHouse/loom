@@ -64,6 +64,8 @@ class Store:
         self.edges: list[Edge] = []
         self.versions: list[Version] = []
         self.reads: list[str] = []
+        # Of each ladder read, whether it read the kind versions' states.
+        self.states_read: list[bool] = []
         self.delay = 0.0
 
     def rests(self, dependent: str, upstream_key: str, revised_at: float, **kw: Any) -> None:
@@ -112,7 +114,8 @@ class Store:
         ]
         return sorted(found, key=lambda kt: (-kt[1].timestamp(), kt[0]))[:limit]
 
-    async def ladder_versions(self, org: str, namespace: str, keys: list[str], **_: Any):
+    async def ladder_versions(self, org: str, namespace: str, keys: list[str], **kw: Any):
+        self.states_read.append(kw.get("states", True))
         return {k: [v for v in self.versions if v.memory_key == k] for k in keys}, set()
 
     async def pg_head_versions(self, *_: Any, **__: Any) -> tuple[dict[Any, Any], set[Any]]:
@@ -553,6 +556,9 @@ async def test_dependents_total_counts_the_edges_whose_source_holds_a_live_row(
     store.versions.append(ver("other/0", "id-other", -10, "d"))
     assert await upstream_worklist.dependents_total("o", "n", "up/0", scope=WHOLE_NAMESPACE) == 2
     assert await upstream_worklist.dependents_total("o", "n", "up/x", scope=WHOLE_NAMESPACE) == 0
+    # The count asks the ladder for no kind state: whether a source key holds a live row
+    # reads none.
+    assert store.states_read == [False]
 
 
 @pytest.mark.parametrize("kinds", [None, [], ["conflict"], ["upstream_changed", "conflict"]])

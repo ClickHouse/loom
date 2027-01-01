@@ -1,4 +1,5 @@
-"""The content scale ladder's rungs and gates (`bench/content_scale.py`). Pure: no I/O.
+"""The content scale ladder's rungs and gates (`bench/content_scale.py`). No I/O but reading
+a JSON file (`read_json`), such as the model file (`Model.read`).
 
 Four rungs measure the content shards' search path at growing sizes: L, 10^6 documents in
 local containers, and H1, H2 and H3, 10^8, 10^9 and 10^10 documents on services of their
@@ -12,12 +13,14 @@ gate, and gives its verdict: `pass`, `fail` with what follows the fail, or `reco
 a figure the rung measures and does not judge. A gate measured otherwise on a hosted rung
 has its line there (`RUNG_LINES`), and a hosted rung's spend, summed over its runs, is
 recorded beside its line. A figure a line needs and no section holds fails as not measured.
-Rung L's corpus is the generator's, which is load, not evidence: a gate whose figures read
-a recall, the rows scanned for one, scan work or term statistics is load there
-(`Gate.load`), and those figures' checks are recorded, never judged. Its checks that read
-no neighbourhood (`Gate.judged`) judge as written, and so do the other gates; a figure no
-section holds fails as not measured there too. A gate that judges a recall at rung L,
-`transitions`, reads a section measured on real vectors.
+Rung L's corpus is the generator's, which is load, not evidence: a gate whose figures read a
+recall, the rows scanned for one, scan work or term statistics is load there (`Gate.load`),
+and those figures' checks are recorded, never judged, measured or not. Its checks that read
+no neighbourhood (`Gate.judged`) judge as written, and a figure no section holds fails them
+as not measured, as it fails the other gates. The load gates' figures are judged on the
+hosted rungs, on real vectors, where a missing section fails: exhaustive at H1, latency at
+H1 and H2, lexical and cost at H2. A gate that judges a recall at rung L, `transitions`,
+reads a section measured on real vectors.
 The lines that rest on figures measured or priced before this harness, the lexical leg's
 cost fit, the statement counts per op, the vector leg's scoped p99, the scanned bytes a
 chunk, the planning line, the cost model's other lines, the reference ingest rate, the
@@ -28,9 +31,11 @@ rungs' other lines, come from a model file (`Model`), not from here.
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 import numpy as np
@@ -229,6 +234,15 @@ LISTS_PROBED = "the one-namespace class probes its lists"
 COLD_ORG = "cold org"  # the whole org's cold answers: complete or marked incomplete
 
 
+def read_json(path: str) -> Any:
+    """The JSON a file holds. ValueError naming the file when it holds none, since a decode
+    or parse error's own message names no file."""
+    try:
+        return json.loads(Path(path).read_text())
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from e
+
+
 @dataclass(frozen=True)
 class Model:
     """The lines measured or priced before this harness, read from the model file: none has
@@ -273,6 +287,11 @@ class Model:
     org_cpu_s_a_shard: float | None = None
     # Rung H3's: the CPU ms a statement of each of `CONTROL_CELL` the model estimates.
     control_cell_ms: Mapping[str, float] = field(default_factory=dict)
+
+    @classmethod
+    def read(cls, path: str | None) -> Model:
+        """The model file's lines, none without one."""
+        return cls.from_json(read_json(path) if path else {})
 
     @classmethod
     def from_json(cls, d: Mapping[str, Any]) -> Model:
@@ -2248,16 +2267,16 @@ def judge(rung: Rung, results: Results, model: Model) -> list[GateResult]:
 
 def as_load(found: GateResult, judged: Collection[str] = ()) -> GateResult:
     """A load gate's line. Every check is recorded with the verdict its line gave, after
-    `LOAD`, so its figures never fail the rung; the checks `judged` names, which read no
-    neighbourhood, and checks not measured keep their verdict. The line's remedies follow
-    its figures' fails, so none follows here."""
-    checks = [
-        c if c.name in judged or c == _missing(c.name) else _load_check(c) for c in found.checks
-    ]
+    `LOAD`, so its figures never fail the rung, measured or not; the checks `judged` names,
+    which read no neighbourhood, keep their verdict. The line's remedies follow its figures'
+    fails, so none follows here."""
+    checks = [c if c.name in judged else _load_check(c) for c in found.checks]
     return outcome(found.gate, checks)
 
 
 def _load_check(c: Check) -> Check:
+    if c == _missing(c.name):
+        return Check(c.name, "recorded", f"{LOAD}; not measured")
     detail = f"{LOAD}; {c.verdict}" + (f": {c.detail}" if c.detail else "")
     return Check(c.name, "recorded", detail)
 

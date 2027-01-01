@@ -38,7 +38,7 @@ from server.auth.personal_namespace import (
     personal_candidates,
 )
 from server.auth.sharing import PERSONAL_ALIAS
-from server.core import label_scope, request_work
+from server.core import label_scope, org_admins, request_work
 from server.core.ch import NoRoom, get_client, pool_has_room, stops_when_cut
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import (
@@ -434,8 +434,9 @@ async def why_not(auth: AuthInfo | None, org: str, *, provision: bool = False) -
     """Why the caller `auth` can keep no private note in `org` (a key of `_REFUSED`) though
     every server is `ready`, '' when it can, and the person's home, '' where none is known. A
     person who has none gets one with their first note: `provision` makes it, and without it
-    the token is judged on the home they would be given. An operator in another org has no
-    home there and is given none."""
+    the token is judged on the home they would be given, which an absorb that brings the org
+    keeps from being made (`absorb`). An operator in another org has no home there and is
+    given none."""
     if not settings.auth_actually_required():
         return "no_sign_in", ""
     person = person_behind(auth, org)
@@ -447,6 +448,9 @@ async def why_not(auth: AuthInfo | None, org: str, *, provision: bool = False) -
     if home is None:
         if provision:
             return "no_home", ""
+        # The first note's home waits for an absorb that brings the org (`_home_or_new`).
+        if await org_admins.absorb_brings(org):
+            return "absorb", ""
         return ("" if _reaches_new_home(auth, Role.WRITER, org, person) else "no_reach_yet"), ""
     return ("" if await allowed(auth, Role.WRITER, org, home) else "no_reach"), home
 

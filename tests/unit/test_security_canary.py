@@ -44,11 +44,29 @@ A, B = "loom-canary-a", "loom-canary-b"
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 SECRET = "unit-test-signing-secret-0123456789abcdef"
 ROUND = "0123456789abcdef0123456789abcdef"
+# A row of `absorbs_here.unlanded`'s read: an absorb begun here that brings ORG.
+CLAIM = {"move_id": "absorb:d2:x", "orgs": f'["{ORG}"]', "source": ""}
 
 
 async def _no_refused() -> list[str]:
     """`org_registry.work_refused` on a deployment that refuses no org."""
     return []
+
+
+@pytest.fixture(autouse=True)
+def claims(monkeypatch) -> dict[str, Any]:
+    """The rows `absorbs_here.unlanded`'s read answers, absorbs begun here and not landed
+    (none unless a test says so), and how many times it was read."""
+    seen: dict[str, Any] = {"absorbs": [], "reads": 0}
+
+    class _Claims:
+        async def query_all(self, sql, params=None, **_):
+            assert "loom.move_partitions" in sql
+            seen["reads"] += 1
+            return seen["absorbs"]
+
+    monkeypatch.setattr(app.org_admins, "get_client", _Claims)
+    return seen
 
 
 # ---------------------------------------------------------------- judging an answer
@@ -432,6 +450,22 @@ async def test_a_due_pass_starts_a_round(pass_env) -> None:
     assert pass_env["started"] == 2
 
 
+async def test_a_pass_while_an_absorb_brings_the_org_says_so(pass_env, monkeypatch) -> None:
+    """The worker's row names why no round started, beside the last round before it."""
+
+    async def absorbing(org):
+        raise app.OrgAbsorbing
+
+    monkeypatch.setattr(app, "start_or_attach", absorbing)
+    pass_env["latest"] = {
+        "round_id": "f" * 32,
+        "started_at": NOW - timedelta(days=2),
+        "ended_at": NOW - timedelta(days=2),
+    }
+    out = await worker.run_pass()
+    assert out["skipped"] == "absorb_unlanded" and out["last_round"] == "f" * 32
+
+
 async def test_a_pass_shows_callers_who_are_not_platform_admins_nothing(
     pass_env, monkeypatch
 ) -> None:
@@ -499,6 +533,39 @@ async def test_a_started_round_belongs_to_no_request(monkeypatch) -> None:
     round_id, started = await app.start_or_attach(ORG)
     assert started and app._held_round(f"host#{round_id}") == round_id
     assert spawned == [{"name": "security_canary.round", "detached": True}]
+
+
+async def test_no_round_starts_while_an_absorb_brings_the_canary_org(claims, monkeypatch) -> None:
+    """Fails when a start takes the round's lease while an absorb begun here brings the
+    org: the absorb's next pass would delete what the round made and stored. An absorb of
+    another org starts the round, and under the Postgres authority or on a cell no claim is
+    read."""
+    from server.core import org_admins
+
+    taken: list[str] = []
+
+    async def takes(org):
+        return True
+
+    async def take(name, **kw):
+        taken.append(name)
+        return object()
+
+    def spawn(coro, **kw):
+        coro.close()
+
+    monkeypatch.setattr(app, "takes_org", takes)
+    monkeypatch.setattr(app.leases, "take", take)
+    monkeypatch.setattr(app._tasks, "spawn", spawn)
+    claims["absorbs"] = [CLAIM]
+    with pytest.raises(app.OrgAbsorbing):
+        await app.start_or_attach(ORG)
+    assert taken == [] and claims["reads"] == 1
+    claims["absorbs"] = [{**CLAIM, "orgs": '["globex"]'}]
+    assert (await app.start_or_attach(ORG))[1] and taken == [app.LEASE]
+    claims["absorbs"] = [CLAIM]
+    monkeypatch.setattr(org_admins, "local", lambda: False)
+    assert (await app.start_or_attach(ORG))[1] and claims["reads"] == 2
 
 
 async def test_a_cell_that_does_not_take_the_org_starts_no_round(monkeypatch) -> None:
@@ -1474,6 +1541,30 @@ async def test_the_routes_on_a_cell_without_the_org_answer_409(monkeypatch) -> N
         assert refused.value.status_code == 409
         assert refused.value.to_detail()["reason"] == "canary_org_elsewhere"
         assert "this cell (eu-1)" in refused.value.message
+
+
+async def test_a_run_while_an_absorb_brings_the_org_answers_409(monkeypatch) -> None:
+    """`loom doctor --security` prints the reason at once, and no round starts."""
+    from server.insights.app import admin_routes
+
+    async def admin(request):
+        return None
+
+    async def absorbing(org):
+        raise app.OrgAbsorbing
+
+    async def never(*a, **k):
+        raise AssertionError("nothing is audited")
+
+    monkeypatch.setattr(admin_routes, "require_admin", admin)
+    monkeypatch.setattr(app, "start_or_attach", absorbing)
+    monkeypatch.setattr(admin_routes.audit, "emit", never)
+    monkeypatch.setattr(settings, "security_canary_org", ORG)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await admin_routes.admin_security_canary_run(object())  # type: ignore[arg-type]
+    assert refused.value.status_code == 409
+    assert refused.value.to_detail()["reason"] == "canary_org_absorbing"
+    assert "no round runs until it lands" in refused.value.message
 
 
 async def test_an_operator_from_another_org_is_named_in_the_canary_org_as_itself(

@@ -62,7 +62,11 @@ from server.memory.app import labels, past_time, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
-from server.memory.app.record_admission import admit_conflicts_read, admit_record_read
+from server.memory.app.record_admission import (
+    admit_conflicts_read,
+    admit_fenced_conflicts,
+    admit_record_read,
+)
 from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_conflicts, served_record
 from server.memory.domain.labels import LabelSet, Pair, column, labelled, row_label
@@ -1588,7 +1592,7 @@ class _Rewritten(NamedTuple):
 def _as_stated(held: record_rewrites.StoredField | None) -> RecordFieldInput | None:
     """The input that writes a field row stored `unknown` or `rejected` again as stored:
     that state and its evidence id, with no value. None for any other row."""
-    # An `absent` row is not kept: beside a value in the record's JSON it is what a rewrite
+    # An `absent` row is not kept beside a value in the record's JSON: it is what a rewrite
     # leaves when its record row is written and its field rows are not (every decision
     # record stores one for each empty field), and the next rewrite writes the value's row.
     if held is None or held.value_state not in ("unknown", "rejected"):
@@ -1608,17 +1612,17 @@ def _restamped_fields(
     was: Mapping[str, Any],
 ) -> _Rewritten:
     """A rewritten record: its JSON and one field input for each schema field the new JSON
-    or the stored rows hold. An empty value is `absent`. A field stored `unknown` or
-    `rejected` keeps that state and its evidence id (`_as_stated`) while its value is
-    empty or the one the JSON `was` holds, which its writer sent beside the state; a
-    value the change brings to it is a value. A value whose stored row holds it keeps its
-    evidence id; a value that is not a scalar, as no record stores one, is refused.
-    Without `scrub`, emptying a required field the record holds a value of is refused. A
-    value its field refuses is refused as a write's when the change brings it. One the
-    stored record's JSON `was` holds is not the change's to refuse: the field's stored
-    `value` row is written again as stored (`kept`), and with no such row, which a stored
-    write leaves for every value it takes, the value is written `absent` and null in the
-    JSON."""
+    or the stored rows hold. An empty value is `absent`, with the evidence id of a row
+    stored `absent`. A field stored `unknown` or `rejected` keeps that state and its
+    evidence id (`_as_stated`) while its value is empty or the one the JSON `was` holds,
+    which its writer sent beside the state; a value the change brings to it is a value. A
+    value whose stored row holds it keeps its evidence id; a value that is not a scalar,
+    as no record stores one, is refused. Without `scrub`, emptying a required field the
+    record holds a value of is refused. A value its field refuses is refused as a write's
+    when the change brings it. One the stored record's JSON `was` holds is not the
+    change's to refuse: the field's stored `value` row is written again as stored
+    (`kept`), and with no such row, which a stored write leaves for every value it takes,
+    the value is written `absent` and null in the JSON."""
     written = dict(record_json)
     fields: dict[str, RecordFieldInput] = {}
     kept: dict[str, record_rewrites.StoredField] = {}
@@ -1656,7 +1660,11 @@ def _restamped_fields(
                         "fields": [name],
                     },
                 )
-            fields[name] = stated if stated is not None else RecordFieldInput(state="absent")
+            # A stored `absent` row's id was stated for the absence, which stays.
+            evidence = (
+                held.evidence_id if held is not None and held.value_state == "absent" else None
+            )
+            fields[name] = stated or RecordFieldInput(state="absent", evidence_id=evidence)
             continue
         if stated is not None and name in was and same_value(value, was[name]):
             fields[name] = stated
@@ -1715,8 +1723,9 @@ async def restamp_records(
     field row that holds it is written again as stored, and with no field row the value is
     written `absent` and null in the JSON (`_restamped_fields`), so one such value never
     leaves a key unwritten. A field stored `unknown` or `rejected` is written again in
-    that state, with its evidence id, while the change leaves its value. A change that
-    makes a record active while another record of the key stays active is refused
+    that state, with its evidence id, while the change leaves its value, and one stored
+    `absent` with its evidence id while its value is empty. A change that makes a record
+    active while another record of the key stays active is refused
     (`SecondActiveRecordError`). Under the Postgres authority the key's held head and
     the pending `record.publish` rows of the records are rewritten first, under the
     key's record lock, and a record the authority holds at another version than the one
@@ -2325,10 +2334,19 @@ async def handle_memory_record_history(
     no version served or counted, as memory.history drops a fenced key. That covers the
     erased user's records, the decision extractor's under a speaker erasure whose
     decisions reach the namespace, and every record under an erasure of the namespace
-    (`past_time.Fence.drops_writer`). A ledger that fails fails the request."""
+    (`past_time.Fence.drops_writer`). A ledger that fails fails the request. The store
+    figures are decided by the request's label scope and the org before the first
+    statement (`request_work.scope_and_withhold`): the versions are read by the
+    namespace's name and the record's id, whose granule can hold versions of the derived
+    shadow beside them, and a scope that leaves out rows first reads the record and its
+    writer's row, where an unknown id finds neither and reads the versions. For an
+    audience the gate holds them back (`gates.read_scope`). No read waits at a delivery
+    barrier: under the Postgres authority the record is judged by its head there
+    (`pg_records.hidden_heads`)."""
     started_s = int(time.time())
     ids = [input.record_id]
     if not reach.narrowed():
+        await request_work.scope_and_withhold(input.org, [input.namespace])
         rows, states = await _record_rows(input.org, input.namespace, ids, history=True)
         fence = await past_time._fence(input.org, input.namespace, started_s)
         served = [_record_out(r, states) for r in _unfenced_versions(rows, fence)]
@@ -2462,10 +2480,14 @@ async def _unfenced_conflicts(
     person. The statement leaves them out before its `LIMIT`, sent again while the ledger
     read after it holds one it did not leave out (`past_time.unfenced_read`, from
     `started_s`, the request's start), so the page and its `truncated` are those of a
-    namespace that never held them. A fence over the namespace answers as an erased
-    namespace, with no row."""
+    namespace that never held them. A statement that leaves them out reads the
+    namespace's records, so it is admitted before it is sent (`admit_fenced_conflicts`,
+    which decides whether the store figures are held back). A fence over the namespace
+    answers as an erased namespace, with no row."""
 
     async def read(users: list[str], extractor: bool) -> list[dict[str, Any]]:
+        if users or extractor:
+            await admit_fenced_conflicts(input.org, label)
         return await record_query.record_conflicts(
             input, label, users, fenced_extractor=extractor, ch=get_client()
         )

@@ -38,6 +38,7 @@ import pytest
 from server.core import pg, set_ids
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.naming import shadow_of
+from server.erasure.domain import count_readers
 from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import wait_until
 from tests.integration._in_process import stores
@@ -236,10 +237,16 @@ async def _kept_left(out: dict[str, Any]) -> dict[str, int]:
 def _kept_holds(status: dict[str, Any]) -> tuple[int, dict[tuple[str, str], int]]:
     """The documents of the erasure `status` answers that holds kept, and those still
     waiting per (namespace, hold), as its waiting rows keep them: the status names the
-    holds and withholds their counts from its signed-in caller (`counts_withheld`)."""
-    assert status["counts_withheld"] is True and status.get("held_skipped") is None, status
-    assert {w["documents"] for w in status.get("waiting_on_holds") or []} <= {0}, status
-    return erasure_counts.held_documents(None, status["org"], status["erasure_id"])
+    holds, with these counts for a namespace erasure, and withholds a user erasure's from
+    its signed-in caller (`counts_withheld`)."""
+    assert status["counts_withheld"] is True, status
+    held, waiting = erasure_counts.held_documents(None, status["org"], status["erasure_id"])
+    told = status["scope_type"] in count_readers.SCOPES
+    assert status.get("held_skipped") == ((held or None) if told else None), status
+    for w in status.get("waiting_on_holds") or []:
+        kept = waiting.get((w["namespace"], w["hold_id"]), 0) if told else 0
+        assert w["documents"] == kept, status
+    return held, waiting
 
 
 def _seed_unreadable(ch_client: Any, org: str, ns: str) -> None:
@@ -288,7 +295,7 @@ async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_relea
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
     assert _kept_holds(status)[0] == 1
     assert status["waiting_on_holds"] == [
-        {"hold_id": "H-1", "namespace": ns, "documents": 0, "turns": 0}
+        {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
     ]
     assert _kept_holds(status)[1] == {(ns, "H-1"): 1}
     assert status["holds_partial"] is False
