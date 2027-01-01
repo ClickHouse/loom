@@ -69,7 +69,7 @@ from server.core import (
 from server.core.ch import decision_reads, write_limit_s
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.core.errors import PreconditionFailedError
-from server.core.naming import key_names
+from server.core.naming import key_names, target_of
 from server.erasure.app import entity_names
 from server.memory.app import (
     curation,
@@ -576,9 +576,13 @@ async def purge_derived(
     due_by: datetime,
 ) -> DerivedPurge:
     """Remove these rows of `namespace`, any writer's, with every version, under every
-    `memory_id` each ever held, and every copy. `kept`: the other rows at their keys,
-    which stay. First, once, the tables that name no writer at the keys no row of `kept`
-    holds, which are taken whole, and the suggestions of the rows
+    `memory_id` each ever held, and every copy. `kept`: the other rows at their keys under
+    either name of `namespace` (`naming.key_names`), which stay. The learning candidates,
+    procedure runs, suggestions, transcript chunk links and corrections of a row are
+    recorded under the namespace's name whichever name holds it (a labelled write stores
+    the row in the derived shadow), so they are taken there, and a row of `kept` under
+    either name keeps what it shares. First, once, the tables that name no writer at the
+    keys no row of `kept` holds, which are taken whole, and the suggestions of the rows
     (`store.delete_key_derived`). Then by the steps of `purge_decisions`' groups, one
     identity's keys a group: the ids and records read first; inside the forget fence, the
     Postgres authority's rows, the wait for the namespace's content sends, then every
@@ -593,10 +597,16 @@ async def purge_derived(
     if not identities or pass_context.stop_requested():
         return DerivedPurge(set(), set())
     whole = {store.key_of(i) for i in identities} - {store.key_of(i) for i in kept}
-    others = [store.writer_key_of(i) for i in kept]
-    partial = [store.writer_key_of(i) for i in identities if store.key_of(i) not in whole]
+    others = [store.writer_key_of(i) for i in kept if i[1] == namespace]
+    side = {store.writer_key_of(i) for i in kept}
+    # A suggestion names its row's identity and key, not the name that holds the row.
+    partial = [
+        row
+        for i in identities
+        if store.key_of(i) not in whole and (row := store.writer_key_of(i)) not in side
+    ]
     with governance_journal.not_journalled("decision.purge"):
-        await store.delete_key_derived(org, namespace, sorted(whole), partial)
+        await store.delete_key_derived(org, target_of(namespace), sorted(whole), partial)
     confirmed: set[IdentityKey] = set()
     mutations: dict[KeyInNamespace, set[str]] = {}
     for identity, group in groups_of(identities):
@@ -611,6 +621,7 @@ async def purge_derived(
                     group,
                     derived=True,
                     kept=others,
+                    side_kept=side,
                     vectors="window",
                     due_by=due_by,
                     mutations=mutations,
@@ -680,6 +691,7 @@ async def _purge_group(
     labels: bool = False,
     derived: bool = False,
     kept: Collection[KeyInNamespace] = (),
+    side_kept: Collection[KeyInNamespace] | None = None,
     vectors: Literal["now", "window"],
     due_by: datetime | None,
     mutations: dict[KeyInNamespace, set[str]] | None = None,
@@ -693,7 +705,9 @@ async def _purge_group(
     extractor's decision records, or with `derived` the identity's records of any schema and
     the tables only a derived row fills. `labels`: the label of each head read inside the
     fence is recorded on its key's edges (`_record_labels`). `kept`: the rows at the keys that
-    stay. `mutations`: the call's rows, each with every id it held, which the group's join
+    stay. `side_kept`: with `derived`, those under either name, which keep what they share
+    of the tables only a derived row fills, taken under the namespace's name (`kept` when
+    None). `mutations`: the call's rows, each with every id it held, which the group's join
     once its deletes ran, for the call to send their mutations once (`_send_mutations`);
     without it the group sends its own inside its fence, each carrying `tag`. `saga`: the
     erasure whose receipt counts the content keys the deletes take ('' for none).
@@ -762,6 +776,7 @@ async def _purge_group(
             due_by=due_by,
             derived=derived,
             kept=kept,
+            side_kept=kept if side_kept is None else side_kept,
         )
         await _group_mutations(org, namespace, identity, group, ids, mutations=mutations, tag=tag)
         uncertain(False)
@@ -1118,9 +1133,13 @@ async def _delete(
     due_by: datetime | None,
     derived: bool,
     kept: Collection[KeyInNamespace],
+    side_kept: Collection[KeyInNamespace],
 ) -> None:
     """Step 4 inside the fence, a part of the group at a time: every copy a lightweight
-    delete takes, the heads last. The mutations follow (`store.send_mutations`)."""
+    delete takes, the heads last, with `derived` the tables only a derived row fills under
+    the namespace's name, where a write records them whichever name holds the row, each
+    leaving a key a row of `side_kept` shares. The mutations follow
+    (`store.send_mutations`)."""
     for part in parts:
         part_ids = _ids_of(part, ids)
         part_records = sorted({r for k in part for r in records.get(k, ())})
@@ -1148,7 +1167,9 @@ async def _delete(
         await store.delete_links(org, namespace, unshared)
         await store.delete_after_graph(org, namespace, part, part_ids, identity=identity, kept=kept)
         if derived:
-            await store.delete_derived(org, namespace, part, identity=identity, kept=kept)
+            await store.delete_derived(
+                org, target_of(namespace), part, identity=identity, kept=side_kept
+            )
         # A purged decision's review records go with it (they hold who confirmed it and
         # their reason and note), under every id the key ever held.
         await decision_reviews.delete_by_memory_ids(

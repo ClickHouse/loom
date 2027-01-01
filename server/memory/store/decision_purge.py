@@ -36,7 +36,7 @@ from server.core import ch_params
 from server.core.ch import decision_reads, mutate_org, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.hashing import hash_text
-from server.core.naming import key_names
+from server.core.naming import key_names, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexSpec
@@ -441,13 +441,20 @@ _BY_SESSION: Final = (
     _NS + " AND agent = {agent:String} AND session_id = {session:String}"
     " AND memory_key IN {session_keys:Array(String)}"
 )
+# The group's identity at the keys no kept row holds under it (`_partial_keys`).
+_OWN: Final = (
+    _NS + " AND agent = {agent:String} AND user_id = {user:String}"
+    " AND session_id = {session:String} AND memory_key IN {own_keys:Array(String)}"
+)
 # The tables only a derived row fills, by its identity and key: a transcript chunk's links
 # and a procedure's runs, which name no user (a run names the agent and session that
-# reported it), by agent and session, and the corrections.
+# reported it), by agent and session, and the corrections. A write records them under
+# the namespace's name whichever name holds the row, so a kept row under either name may
+# share them.
 _DERIVED_DELETES: Final = (
     ("loom.memory_chunk_sources", _BY_SESSION),
     ("loom.procedure_runs", _BY_SESSION),
-    ("loom.memory_user_corrections", _MINE),
+    ("loom.memory_user_corrections", _OWN),
 )
 # The promoted row at a key and its history, which the shared identity's group takes.
 _SHARED_TABLES: Final = ("loom.shared", "loom.shared_versions")
@@ -467,10 +474,10 @@ _SUGGESTIONS_OF: Final = f"SELECT DISTINCT fingerprint FROM loom.memory_suggesti
 _SUGGESTION_TABLES: Final = ("loom.memory_suggestions", "loom.memory_suggestion_rejections")
 # Every identity holding a row at the keys under both names of the namespace, the history
 # included (no FINAL), so a row whose head a purge deleted while its history is left is
-# found again, and the promoted row at each key. A row's `written_at` is its last write
-# other than another hand's delete: the cascade's own tombstone counts, so a row the
-# cascade took out of reads stays found. A promoted row's is its promotion's time, which a
-# demote keeps.
+# found again, and the promoted row at each key, which a promotion writes under the
+# namespace's name alone. A row's `written_at` is its last write other than another
+# hand's delete: the cascade's own tombstone counts, so a row the cascade took out of
+# reads stays found. A promoted row's is its promotion's time, which a demote keeps.
 _IDENTITIES_AT: Final = (
     "SELECT namespace, agent, user_id, session_id, memory_key,"
     " maxIf(updated_at, tombstoned_at IS NULL OR startsWith(source_trace, {cascaded:String}))"
@@ -481,9 +488,9 @@ _IDENTITIES_AT: Final = (
     f" source_trace, memory_id, version FROM loom.memory_versions WHERE {_NAMES}{_KEYS})"
     " GROUP BY namespace, agent, user_id, session_id, memory_key"
     " UNION ALL SELECT namespace, {shared:String}, '-', '-', memory_key, max(promoted_at), ''"
-    f" FROM (SELECT namespace, memory_key, promoted_at FROM loom.shared WHERE {_NAMES}{_KEYS}"
+    f" FROM (SELECT namespace, memory_key, promoted_at FROM loom.shared WHERE {_NS}{_KEYS}"
     " UNION ALL SELECT namespace, memory_key, promoted_at FROM loom.shared_versions"
-    f" WHERE {_NAMES}{_KEYS}) GROUP BY namespace, memory_key"
+    f" WHERE {_NS}{_KEYS}) GROUP BY namespace, memory_key"
 )
 
 
@@ -509,20 +516,23 @@ def _partial_keys(
     keys: Sequence[str], identity: Identity, kept: Collection[KeyInNamespace]
 ) -> dict[str, list[str]]:
     """The keys a statement that binds part of the group's identity takes: `user_keys`
-    for one that binds its agent and user, `session_keys` for its agent and session, each
-    the keys where no row of `kept` holds the same columns."""
+    for one that binds its agent and user, `session_keys` for its agent and session,
+    `own_keys` for one that binds all three, each the keys where no row of `kept` holds
+    the same columns."""
     agent, user_id, session_id = identity
     by_user = {k for a, u, _s, k in kept if (a, u) == (agent, user_id)}
     by_session = {k for a, _u, s, k in kept if (a, s) == (agent, session_id)}
+    by_all = {k for a, u, s, k in kept if (a, u, s) == identity}
     names = sorted(set(keys))
     return {
         "user_keys": [k for k in names if k not in by_user],
         "session_keys": [k for k in names if k not in by_session],
+        "own_keys": [k for k in names if k not in by_all],
     }
 
 
 # The list parameters a statement may bind: one bound to an empty list reaches no row.
-_LISTS: Final = ("ids", "record_ids", "user_keys", "session_keys")
+_LISTS: Final = ("ids", "record_ids", "user_keys", "session_keys", "own_keys")
 
 
 def _reaches_none(where: str, params: Mapping[str, Any]) -> bool:
@@ -635,11 +645,13 @@ async def identities_at(
 ) -> dict[IdentityKey, Held]:
     """Every identity holding a row at `keys` under either name of `namespace`
     (`naming.key_names`), in `loom.memory` or its history, a tombstone or an older version
-    included, and the shared identity at each key `loom.shared` or its history holds
-    (`_IDENTITIES_AT`): one keyed statement a slice of the keys at a time. A row a labelled
-    write stored in the derived shadow is answered under the shadow's name."""
+    included, and the shared identity at each key `loom.shared` or its history holds under
+    the namespace's name (`_IDENTITIES_AT`): one keyed statement a slice of the keys at a
+    time. A row a labelled write stored in the derived shadow is answered under the
+    shadow's name."""
     params = {
         "org": org,
+        "ns": target_of(namespace),
         "names": key_names(namespace),
         "shared": SHARED_AGENT,
         "cascaded": CASCADE_PRIVACY_TRACE,
@@ -986,7 +998,10 @@ async def delete_derived(
 ) -> int:
     """The tables only a derived row fills, by its identity and the keys: for the shared
     identity the promoted rows of the keys and their history, for any other its transcript
-    chunk links, procedure runs and corrections. Answers the statements sent."""
+    chunk links, procedure runs and corrections, which a write records under the
+    namespace's name (the caller's `namespace`) whichever name holds the row, each leaving
+    a key where a row of `kept`, under either name, shares what it binds. Answers the
+    statements sent."""
     client = ch or _default_client()
     params = {**_scope(org, namespace, keys, identity), **_partial_keys(keys, identity, kept)}
     deletes = [(t, _NS + _KEYS) for t in _SHARED_TABLES] if identity == SHARED else _DERIVED_DELETES
@@ -1031,12 +1046,13 @@ async def delete_key_derived(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Once a derived purge call, before its groups: the learning candidates and procedure
-    runs at the keys of `whole`, where the call keeps no row, and every version of each
-    suggestion `suggestion_prints` finds, with its rejections, by fingerprint (a version
-    names only the row of its own write, so deleting the matching versions alone would let
-    FINAL serve an older one again). Each list is bound a part that fits one form field at
-    a time. Answers the statements sent."""
+    """Once a derived purge call, before its groups, under the namespace's name, where a
+    write records them whichever name holds its row: the learning candidates and
+    procedure runs at the keys of `whole`, where the call keeps no row under either name,
+    and every version of each suggestion `suggestion_prints` finds, with its rejections,
+    by fingerprint (a version names only the row of its own write, so deleting the
+    matching versions alone would let FINAL serve an older one again). Each list is bound
+    a part that fits one form field at a time. Answers the statements sent."""
     client = ch or _default_client()
     keys = sorted(set(whole))
     sent = 0

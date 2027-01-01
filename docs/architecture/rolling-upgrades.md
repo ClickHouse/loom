@@ -36196,40 +36196,66 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step, and the upgrade needs no operator step.
       `tests/unit/test_record_history_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
-1365. **A person erasure clears a person's people tags and finds the decisions that quote
-      them under the namespace's derived shadow too, and a provider's terms purge the rows
-      derived from a decision there** (no migration, no setting, no wire field;
-      `decision_purge.clear_people` through `decision_purge.tagged_heads`,
-      `decision_purge.people_left`, `pg_memory.tagged_left`, `decision_purge.identities_at`,
-      `speaker_decisions.find_decisions` with `apart`, `decision_purge.derived_identities`,
-      `decision_cascade_acts.purge_derived_of`). A labelled write stores a row in the
-      derived shadow with its identity, key and id, tags included, and leaves a move's
-      tombstone under the namespace's name, where a decision's records and edges and the
-      operator edge naming a derived row's key stay. On N, a person erasure's people clear
+1365. **A person erasure clears a person's people tags, and finds, judges, scrubs and
+      records outside its reach the decisions that quote them, under the namespace's
+      derived shadow too, and a provider's terms purge the rows derived from a decision
+      there** (no migration, no setting, no wire field; `decision_purge.clear_people`
+      through `decision_purge.tagged_heads`, `decision_purge.people_left`,
+      `pg_memory.tagged_left`, `decision_purge.identities_at`,
+      `speaker_decisions.find_decisions` with `apart`, `speaker_decisions.stored_rows`,
+      `speaker_decisions.judge_keys` with `apart`, `records.writer_versions` with
+      `every_name`, `decision_purge.version_ids`, `decision_purge.scrub_left`,
+      `speaker_outside._left_decisions`, `decision_purge.derived_identities`,
+      `decision_purge.purge_derived`, `decision_cascade_acts.purge_derived_of`). A labelled
+      write stores a row in the derived shadow with its identity, key and id, tags
+      included, and its versions there, and leaves a move's tombstone under the
+      namespace's name, where a decision's records and edges, the operator edge naming a
+      derived row's key, and a row's procedure runs, learning candidates, suggestions,
+      transcript chunk links and corrections stay. On N, a person erasure's people clear
       and its review leases take the rows at the decision's key under both names, its
       census counts the people tags left under both names on either authority, and its
       judge of a document reads a decision's row under the shadow's name where the
-      namespace's is a move's tombstone or gone (`decision_purge.heads_under_other_name`), so it
-      records and purges that decision; the terms cascade reads the rows derived from a
-      decision under both names and purges each name's rows in a call of their own. N-1
+      namespace's is a move's tombstone or gone (`decision_purge.heads_under_other_name`),
+      so it records and purges that decision. It reads such a decision's texts from that
+      row and its versions under both names, scrubs and counts a kept decision's versions
+      under both names, and records one it leaves outside its reach in
+      `loom.speaker_outside_rows` under the namespace with a row key naming the shadow and
+      the row's label set, which a later confirmation on N judges by the namespace's key.
+      The terms cascade reads the rows derived from a decision under both names, purges
+      each name's rows in a call of their own, and takes what a row recorded beside itself
+      under the namespace's name, keeping what a row kept under either name shares. N-1
       reads the namespace's name alone: its people clear leaves the person's tags on a row
-      in the shadow, its census passes with them, its judge never finds a decision stored in
-      the shadow, and its terms cascade leaves a derived row stored there and purges the
-      decision it was derived from, after which no pass on N finds that row through the
-      decision's edges again. While both serve, an erasure whose decisions step ran on N-1
-      and whose census runs on N finds the tags left in the shadow and reopens the step,
-      which N runs to the end; the reverse completes with the tags left, as every erasure
-      completed on N-1 did. A rollback needs no step: N-1 leaves the shadow's rows from then
-      on. `tests/unit/test_speaker_decisions_people.py`
+      in the shadow, its census passes with them, its judge never finds a decision stored
+      in the shadow, its scrub leaves a kept decision's versions there, and its terms
+      cascade leaves a derived row stored there, purges the decision it was derived from,
+      after which no pass on N finds that row through the decision's edges again, and takes
+      a key whole, runs and candidates included, where only a row in the shadow stays. N-1
+      lists a recorded decision whose row key names the shadow as it lists a shadow row,
+      only where the caller reads its label set; a confirmation on N-1 that reaches one
+      marks it judged and leaves the decision, as N-1 leaves every decision stored in the
+      shadow, so no later preview lists it. While both serve, an erasure whose decisions
+      step ran on N-1 and whose census runs on N finds the tags or versions left in the
+      shadow and reopens the step, which N runs to the end; the reverse completes with
+      them left, as every erasure completed on N-1 did. A rollback needs no step: N-1
+      leaves the shadow's rows from then on. `tests/unit/test_speaker_decisions_people.py`
       (`test_the_persons_tags_on_a_row_stored_in_the_shadow_are_found_and_counted`),
       `tests/unit/test_speaker_decisions_scrub.py`
-      (`test_the_authoritys_tag_census_counts_the_heads_under_both_names`),
+      (`test_the_authoritys_tag_census_counts_the_heads_under_both_names`,
+      `test_a_kept_decisions_version_stored_in_the_shadow_is_named_redacted_and_counted`),
       `tests/unit/test_speaker_decisions_revisions.py`
       (`test_the_erasure_finds_a_decision_a_labelled_write_stored_in_the_shadow`),
+      `tests/unit/test_speaker_decision_texts.py`
+      (`test_an_erasures_text_reads_take_a_decision_stored_in_the_shadow`),
+      `tests/unit/test_speaker_outside.py`
+      (`test_a_decision_stored_in_the_shadow_outside_the_reach_is_recorded_there_with_its_label`,
+      `test_a_later_confirmation_purges_a_decision_recorded_under_the_shadows_name`),
+      `tests/unit/test_outside_rows.py`
+      (`test_a_preview_lists_a_decision_stored_in_the_shadow_only_where_its_label_reads`),
       `tests/unit/test_decision_cascade_legs.py`
       (`test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_name`) and
-      `tests/unit/test_decision_purge.py` check N's side; the mixed-version gate does not
-      check this rule.
+      `tests/unit/test_decision_purge.py`
+      (`test_a_derived_call_under_the_shadow_takes_what_its_rows_recorded_under_the_name`)
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

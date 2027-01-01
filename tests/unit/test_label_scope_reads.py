@@ -1571,6 +1571,12 @@ PLAIN_SCOPE: dict[str, str] = {
         "the decision extraction reads every record of a key it may write over, so a hidden "
         "record never reopens a decision a person deleted"
     ),
+    "server.memory.store.records:writer_versions": (
+        "with `every_name` alone: a person erasure judges and scrubs every version of a "
+        "decision it reaches under both names of the namespace, since a labelled write "
+        "stores versions in the derived shadow and one left unread keeps the person's text; "
+        "it returns version numbers alone"
+    ),
     "server.memory.domain.search_sql:label_of": (
         "only with no loader installed (unit tests, the CLI), where `label_scope.scope` gives "
         "the same; a search query whose scope was never loaded is refused otherwise"

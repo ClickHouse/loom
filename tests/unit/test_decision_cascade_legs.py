@@ -1022,11 +1022,12 @@ async def test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_n
     namespace's derived shadow while its `derived_from` edge stays under the namespace's
     name, and the same writer's older row at that key under the namespace's name predates
     the decision. The shadow's row leaves reads by its tombstone and is purged by a call
-    of its own under the shadow's name, which keeps the rows there and none of the
-    namespace's, gets its own audit subject and counts as its own group; the older row is
-    kept. The decision waits for it as for any derived row. Fails when the derived purge
-    reads or purges the namespace's name alone: the shadow's row keeps text a provider's
-    terms removed once the decision is purged."""
+    of its own under the shadow's name, gets its own audit subject and counts as its own
+    group; the older row is kept, and each call hears it, since what a row records beside
+    itself goes under the namespace's name whichever name holds the row. The decision
+    waits for it as for any derived row. Fails when the derived purge reads or purges the
+    namespace's name alone: the shadow's row keeps text a provider's terms removed once
+    the decision is purged."""
     shadow = shadow_of(NS)
     older = ("acme", NS, "agent-y", "u2", "-", "note:y")
     apart = ("acme", shadow, "agent-y", "u2", "-", "note:y")
@@ -1037,7 +1038,7 @@ async def test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_n
     terms.heads[apart] = SimpleNamespace(memory_id="m-note:y", version=2, tombstoned_at=None)
     batch = terms.batch()
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
-    assert terms.purged_under == [(NS, sorted(DERIVED), {older}), (shadow, [apart], set())]
+    assert terms.purged_under == [(NS, sorted(DERIVED), {older}), (shadow, [apart], {older})]
     assert apart not in terms.rows and older in terms.rows
     assert terms.order().count("tombstone") == 3
     derived = [s for s in batch.subjects if s["reason"] == f"derived_from:{TERMS}"]

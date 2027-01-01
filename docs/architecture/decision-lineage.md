@@ -744,11 +744,15 @@ The derived rows are read and purged as follows.
   by the cascade's tombstone; a promoted row by a demote under the cascade's actor. The
   tombstone leaves the key's procedure runs to the purge. `decision_purge.purge_derived`
   then removes them ([the decision purge](#the-decision-purge)), one call for the rows
-  under each name, which keeps the other rows under that name. Every other row found at
-  the keys is kept:
-  one not derived, one past the pass's budget, one that did not leave reads. A purged
-  procedure's runs go by its agent and session, unless a kept row at the key has both. A
-  key where none is kept is taken whole, and only such a key loses every procedure run,
+  under each name. Every other row found at the keys, under either name, is kept: one not
+  derived, one past the pass's budget, one that did not leave reads. A write records a
+  row's procedure runs, learning candidates, suggestions, transcript chunk links and
+  corrections under the namespace's name whichever name holds the row, so each call takes
+  those there, and a row kept under either name keeps what it shares; the copies of a row
+  go under the name that holds it, beside the rows kept there. A purged procedure's runs
+  go by its agent and session, unless a kept row at the key has both, and its corrections
+  and suggestions by its identity, unless a kept row has the same. A key where no row is
+  kept under either name is taken whole, and only such a key loses every procedure run,
   its learning candidates and the suggestions naming it. The key links and graph rows go
   at a key no other row holds live, and the cached answers and precedents citing a key go
   whatever is kept there.
@@ -776,7 +780,7 @@ The derived rows are read and purged as follows.
   several and the last writer taken may give only its first keys; the rest wait with
   their decisions. The suggestions and the key tables go once
   per call, before its groups, each statement binding as many keys as one form field
-  holds. The mutations of the rows of every writer go once per call, after its groups and
+  holds; a key with rows going under both names is taken whole by each of its two calls. The mutations of the rows of every writer go once per call, after its groups and
   their residue checks, so however many writers derived rows from a decision, the pass
   after the one that deleted them finds none once the history's mutation is done, and
   one whose ids hold entity rows a pass later, since its history waits for their
@@ -1357,7 +1361,8 @@ reaches:
 - the group's agent, user and session and its keys, or the ids read for them: the heads,
   history, embeddings, records (of any schema; under Postgres the identity's record
   heads), conflicts, document statistics, entity rows, by-id references, proposals and
-  corrections;
+  corrections, which leave a key where a row the call keeps has the same identity under
+  the other name;
 - agent, user and key: a long value's chunks (with the session of its `memory.set`,
   `memory.set:<key>`, so a conversation's chunk naming the key as its parent stays), the
   reinforcement rows and the entity vectors; agent, session and key: a transcript chunk's
@@ -1370,9 +1375,14 @@ reaches:
   other identity holds live, and the cached answers and precedents citing a key. Once a
   call, before its groups: the learning candidates of a key taken whole (no row the call
   keeps is there), with every procedure run there, as a procedure's own delete takes its
-  key's ledger; and every version of a suggestion of a purged row, or naming a key taken
-  whole at either end or as the target, with that suggestion's rejections, by
-  fingerprint.
+  key's ledger; and every version of a suggestion of a purged row whose identity no kept
+  row has, or naming a key taken whole at either end or as the target, with that
+  suggestion's rejections, by fingerprint.
+
+A call under the derived shadow's name binds that name for the rows and their copies, and
+the namespace's name for the procedure runs, learning candidates, suggestions, transcript
+chunk links and corrections, which a write records there whichever name holds its row,
+and it judges what stays by the rows kept at its keys under either name.
 
 Its groups send no mutation. Once they ran, the call sends the mutations of the rows they
 left in one fence over them, one statement a table for the rows of every writer: a table

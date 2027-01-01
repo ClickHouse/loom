@@ -960,9 +960,14 @@ records under the namespace's name and leaves a move's tombstone there
 the erasure share) reads such a decision's row under the shadow's name where the
 namespace's row is a move's tombstone or gone (`speaker_decisions.find_decisions` with
 `apart`, through `decision_purge.heads_under_other_name`, the read the cascade judges by), so it
-finds, records and purges it, the purge taking its rows under both names. The preview
-reads the namespace's rows alone and lists no such decision, as a read of the namespace
-serves none.
+finds, records and purges it, the purge taking its rows under both names. Its texts are
+read from that row (`speaker_decisions.stored_rows`), and its memory versions under both
+names, where the judgement reads them and where the scrub of a kept decision names,
+redacts and counts them (`decision_purge.version_ids`, `decision_purge.scrub_left`). One
+the step leaves outside its reach is recorded with its key naming the shadow and its
+row's label set ([copies left outside](#copies-left-outside)). The preview reads the
+namespace's rows alone and lists no such decision, as a read of the namespace serves
+none.
 The person's keys are the entity person keys of the scope's emails, which the saga draws
 from the stored email hashes once the entity key is loaded, and those of the records the
 person's upstream ids name in the identity stream of each searched source of their kind,
@@ -1421,7 +1426,11 @@ confirmation, and for a decision its whole quotes of the person's turns
 the runs of the person's words it was found by (`FoundDecision.runs`), since a document
 the preview did not list, or one in an included mirror, has no runs recorded. A row keeps
 the few hashes its texts hold, never every run of a long source; a row rewritten after it
-was left is judged on the words it held then. The table holds keys, bases, label set ids
+was left is judged on the words it held then. A decision a labelled write stored in the
+namespace's derived shadow is recorded under the namespace with its key naming the shadow
+and its row's label set, as a shadow row is: a preview lists it only where its caller
+reads every namespace of that label set, and a later confirmation reads its texts where
+it is stored. The table holds keys, bases, label set ids
 and hashes, never text, and keeps no TTL: an unjudged row stays findable by the person's
 hashes it keeps until a later confirmation judges it. A stored scope names the person by
 at least one identifier, so every row keeps a hash that a later preview by the same

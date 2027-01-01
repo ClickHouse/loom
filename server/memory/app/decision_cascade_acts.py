@@ -1058,7 +1058,7 @@ async def purge_derived_of(
     promoted row included), under the namespace's name or its derived shadow's, where a
     labelled write stores it while its edge stays under the namespace's name: it is taken
     out of every read, then purged under the name that holds it, and the other rows at its
-    key under that name stay with what serves them. It is audited on the pass whose purge
+    key under either name stay with what serves them. It is audited on the pass whose purge
     deleted its head; a later pass that finds it again by its history while that history's
     mutation runs purges it again, unaudited. One hop: an edge into a derived row is not
     followed, nor a `depends_on` edge or a run reflection's. The extractor's row at a key of
@@ -1099,25 +1099,23 @@ async def purge_derived_of(
     sources = await _promotion_sources(batch, promoted)
     ready, with_head = await _leave_reads(batch, taken, promoted, cause)
     gone: set[IdentityKey] = set()
-    if ready:
-        deleted: set[IdentityKey] = set()
-        # One purge a name: a labelled write stores a derived row in the derived shadow.
-        for name in key_names(batch.namespace):
-            rows = [i for i in ready if i[1] == name]
-            if not rows:
-                continue
+    # One purge a name: a labelled write stores a derived row in the derived shadow. Each
+    # keeps what a row staying under either name shares (`decision_purge.purge_derived`),
+    # and audits the heads it deleted, so a later call that fails loses none of them.
+    kept = set(found) - set(ready)
+    for name in key_names(batch.namespace):
+        if rows := [i for i in ready if i[1] == name]:
             purged = await decision_purge.purge_derived(
                 batch.org,
                 name,
                 rows,
-                kept={i for i in found if i[1] == name} - set(rows),
+                kept=kept,
                 cause=cause,
                 pass_id=batch.pass_id,
                 due_by=due_by,
             )
             gone |= purged.confirmed
-            deleted |= purged.deleted
-        _audit_derived(batch, deleted & with_head, into, held, sources, cause)
+            _audit_derived(batch, purged.deleted & with_head, into, held, sources, cause)
     left = {key_of(i) for i in derived if i not in gone} | waiting
     return {k for k in memory_keys if not into.get(k, set()) & left}
 
