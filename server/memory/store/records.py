@@ -473,6 +473,12 @@ WHERE org = {{org:String}}
 _DECISION_ROWS_IN_SCOPE = f"""
 SELECT memory_key, user_id, session_id, actor, version,{_SCOPED_DECISION_ROWS}"""
 
+# The same with where each row is stored and its label columns, which the run's record
+# takes (`ScopedRow`).
+_LABELLED_DECISION_ROWS = f"""
+SELECT memory_key, user_id, session_id, actor, version, namespace, label_set_id,
+  reach_removed,{_SCOPED_DECISION_ROWS}"""
+
 # A slice's rows at most: a PR block reads its runs' keys (50 a run) and those its sent
 # block names, with a row for each identity that wrote one. A slice that reaches it is
 # refused whole (`RowsCutError`), so which rows the bound would keep does not matter.
@@ -606,13 +612,19 @@ class RecordHistory(NamedTuple):
 
 
 class ScopedRow(NamedTuple):
-    """A decision row inside a read scope."""
+    """A decision row inside a read scope. A read `labelled` gives it the namespace it is
+    stored in (a derived shadow's for a labelled row) and its label columns, as the run's
+    record takes a row (`request_work.note_served_row`); any other read leaves them '' and
+    None, which note nothing."""
 
     user_id: str
     session_id: str
     actor: str  # the writer of the row's newest version
     version: int  # that version
     live: bool  # alive now, as the upstream rule reads a row (`upstream.alive`)
+    namespace: str = ""
+    label_set_id: int | None = None
+    reach_removed: tuple[str, ...] | None = None
 
 
 def _writer(identity: tuple[str, str, str] | None) -> dict[str, str]:
@@ -1471,23 +1483,33 @@ async def decision_rows_in_scope(
     keys: list[str],
     *,
     scope: ReadFilters,
+    labelled: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[str, list[ScopedRow]]:
     """key -> each decision row at it inside `scope`, deleted ones included, the keys
     bound a slice at a time. A withdrawn or superseded decision stays known to whoever
-    could read its row; an erased one is gone. A key with no row in scope is absent."""
-    sql, params = await _in_scope(_DECISION_ROWS_IN_SCOPE, org, namespace, keys, scope)
+    could read its row; an erased one is gone. A key with no row in scope is absent.
+    `labelled`: each row with where it is stored and its label columns, for a caller that
+    notes them on the run's record (`decision_targets.namespace_hints`); no other read
+    takes those columns."""
+    sql = _LABELLED_DECISION_ROWS if labelled else _DECISION_ROWS_IN_SCOPE
+    sql, params = await _in_scope(sql, org, namespace, keys, scope)
     out: dict[str, list[ScopedRow]] = {}
     for r in await query_all_sliced(ch or _default_client(), sql, params, "keys"):
-        out.setdefault(str(r["memory_key"]), []).append(
-            ScopedRow(
-                str(r["user_id"]),
-                str(r["session_id"]),
-                str(r["actor"] or ""),
-                int(r["version"]),
-                bool(r["live"]),
-            )
+        row = ScopedRow(
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["actor"] or ""),
+            int(r["version"]),
+            bool(r["live"]),
         )
+        if labelled:
+            row = row._replace(
+                namespace=str(r["namespace"]),
+                label_set_id=int(r["label_set_id"] or 0),
+                reach_removed=tuple(str(e) for e in r["reach_removed"] or ()),
+            )
+        out.setdefault(str(r["memory_key"]), []).append(row)
     return out
 
 
@@ -1572,7 +1594,9 @@ async def namespaces_holding(
     org: str, key: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[str]:
     """The namespaces of `org` with an active decision record at `key`, at most `limit`,
-    in name order; under Postgres those holding its head."""
+    in name order; under Postgres those holding its head. The statement reads the records
+    of namespaces the caller cannot reach too, so its caller runs it apart from the
+    request (`decision_targets.namespace_hints`)."""
     if pg.enabled():
         return await pg_records.namespaces_holding(org, SCHEMA_NAME, key, limit=limit)
     params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME, "key": key, "lim": limit}

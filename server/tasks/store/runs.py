@@ -548,15 +548,23 @@ async def request_rows(
 
 
 # run.list's orders. Each ends on started_at and run_id (unique in a namespace under
-# FINAL), so an OFFSET page boundary never repeats or skips a run.
+# FINAL), so an OFFSET page boundary never repeats or skips a run. `{duration}` is the
+# duration a run sorts by (`list_runs`).
 LIST_ORDERS: dict[str, str] = {
     "started_desc": "started_at DESC, run_id DESC",
     "started_asc": "started_at ASC, run_id ASC",
-    "duration_desc": "duration_ms DESC, started_at DESC, run_id DESC",
-    "duration_asc": "duration_ms ASC, started_at ASC, run_id ASC",
+    "duration_desc": "{duration} DESC, started_at DESC, run_id DESC",
+    "duration_asc": "{duration} ASC, started_at ASC, run_id ASC",
     "relied_on_desc": "length(memories_used) DESC, started_at DESC, run_id DESC",
     "relied_on_asc": "length(memories_used) ASC, started_at ASC, run_id ASC",
 }
+# The duration a curator pass sorts by for a caller not served its figures: 0, the one its
+# row serves (`run_privacy.withhold_pass_figures`), so where a pass falls in an order by
+# duration tells nothing of how long it ran. The shape is `is_pass_run_id`'s; the prefix
+# test first spares every other run the pattern.
+_WITHHELD_DURATION = (
+    "if(startsWith(run_id, 'cur-') AND match(run_id, '^cur-[0-9]{10}$'), 0, duration_ms)"
+)
 
 
 async def list_runs(
@@ -569,11 +577,14 @@ async def list_runs(
     limit: int,
     offset: int,
     order_by: str,
+    pass_figures: bool,
 ) -> list[RunLedgerRow]:
     """One page of the namespace's runs matching the extra `where` fragments, in
-    `order_by` order (a key of LIST_ORDERS), `offset` runs in."""
+    `order_by` order (a key of LIST_ORDERS), `offset` runs in. `pass_figures`: the
+    caller is served the figures of a curator pass, its duration included."""
     # The order is written into the statement: only a LIST_ORDERS key gets that far.
-    order = LIST_ORDERS[order_by]
+    duration = "duration_ms" if pass_figures else _WITHHELD_DURATION
+    order = LIST_ORDERS[order_by].format(duration=duration)
     clauses = ["org = {org:String}", "namespace = {ns:String}", *where]
     rows: list[RunLedgerRow] = await ch.query_all(
         f"""

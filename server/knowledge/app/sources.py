@@ -1920,7 +1920,7 @@ async def _fill_revocations(
         admin = await viewer.admin(s)
         if not (admin or shown or domain.is_assigned(s)):
             continue
-        sync.revocation = _revocation_shown(item)
+        sync.revocation = _revocation_shown(item, admin=admin)
 
 
 async def _unlisted_revocations(
@@ -1941,27 +1941,27 @@ async def _unlisted_revocations(
         return []
     admin = bool(unlisted) and await viewer.admin_in(org, namespace)
     return [
-        KnowledgeSourceRevoked(name=item.name, revocation=_revocation_shown(item))
+        KnowledgeSourceRevoked(name=item.name, revocation=_revocation_shown(item, admin=admin))
         for item in unlisted
         if admin or item.prefix
     ]
 
 
-def _revocation_shown(item: revocation_queue.Revocation) -> KnowledgeSourceRevocation:
-    """A revocation entry as list and inspect answer it: its state and times, and its
-    counts and deferring holds only to a request that reads every copy
-    (`context.reads_every_copy`), as its receipt in the audit log is read; no counts and
-    no holds to every other, a namespace admin and a read narrowed to an audience
-    included."""
+def _revocation_shown(
+    item: revocation_queue.Revocation, *, admin: bool
+) -> KnowledgeSourceRevocation:
+    """A revocation entry as list and inspect answer it: its state and times, its counts
+    only to a request that reads every copy (`context.reads_every_copy`), as its receipt in
+    the audit log is read, and its deferring holds only to such a request whose admin grant
+    on the namespace is verified (`admin`), since a hold is shown to a namespace admin
+    alone. A caller with a principal, a namespace admin included, and a read narrowed to an
+    audience get neither; a request that reads every copy without a verified grant gets the
+    counts with the holds null."""
+    counts: dict[str, Any] = {}
     if reads_every_copy():
-        counts: dict[str, Any] = {
-            "removed": item.removed,
-            "purged": item.purged,
-            "deferred": item.deferred,
-            "hold_ids": [hold_label(h) for h in item.hold_ids],
-        }
-    else:
-        counts = {}
+        counts = {"removed": item.removed, "purged": item.purged, "deferred": item.deferred}
+        if admin:
+            counts["hold_ids"] = [hold_label(h) for h in item.hold_ids]
     return KnowledgeSourceRevocation(
         state=item.state,
         learned_at=_iso(item.learned_at),
