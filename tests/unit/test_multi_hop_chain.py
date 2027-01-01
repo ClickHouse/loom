@@ -155,7 +155,16 @@ async def test_a_bridge_row_the_pool_holds_is_not_added_twice(monkeypatch) -> No
 
     monkeypatch.setattr(settings, "memory_search_per_key_cap", 3)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
-    inp = SimpleNamespace(org="o", namespace="n", agent="a", user_id="u", session_id=None)
+    inp = SimpleNamespace(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        user_id="u",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+    )
     hits = await completion.bridge_rows_by_key(inp, "Otto Vance")
     assert (asked["per_key"], asked["lim"]) == (3, 6)
     pooled_hit = SimpleNamespace(memory_key="k", session_id="s1")
@@ -197,7 +206,16 @@ async def test_the_belt_judges_each_bridge_row_by_its_stamped_tags(monkeypatch) 
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     monkeypatch.setattr(belt, "read_row_tags", _no_key_read)
-    inp = SimpleNamespace(org="o", namespace="n", agent="a", user_id="u", session_id=None)
+    inp = SimpleNamespace(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        user_id="u",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+    )
     hits = await completion.bridge_rows_by_key(inp, "Otto Vance")
     req = SimpleNamespace(org="o", namespace="n", tags=["project:x"], tags_soft=False)
     work: dict[str, Any] = {}

@@ -935,7 +935,7 @@ async def judge_all(
 ) -> None:
     """`judge` on each (source_uri, newest row) of `targets`, with one rules read, for a
     call refused whole: the first refusal raised, naming up to REFUSED_URIS_MAX refused
-    addresses (`source_uris`)."""
+    addresses (`source_uris`), each once, even when two of its documents were refused."""
     read = await rules_of_writes(route_name, org=org, namespace=namespace, plans=(), actor=actor)
     rules = read.get(namespace, NO_RULES)
     refusals: list[tuple[str, DocumentLockedError]] = []
@@ -954,7 +954,8 @@ async def judge_all(
             refusals.append((uri, e))
     if refusals:
         first = refusals[0][1]
-        first.extra["source_uris"] = [uri for uri, _ in refusals[:REFUSED_URIS_MAX]]
+        refused = list(dict.fromkeys(uri for uri, _ in refusals))
+        first.extra["source_uris"] = refused[:REFUSED_URIS_MAX]
         raise first
 
 

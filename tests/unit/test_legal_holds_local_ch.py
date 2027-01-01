@@ -2341,6 +2341,103 @@ def test_a_moved_documents_tombstone_is_listed_and_counted_only_for_a_reader_of_
     assert asyncio.run(_heads_served(ch, _OTHER_SET)) == before
 
 
+def test_a_moved_documents_tombstone_stays_out_while_the_moved_row_waits_on_its_publication(
+    ch: clickhouse_local.KeptCH, labelled: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the row a labelled write moved into the derived shadow
+    can wait on its publication to ClickHouse after the tombstone it left under the
+    namespace landed there. Fails when a hold's page of documents or its held documents
+    per source, read for an admin who does not read set 9, list or count that tombstone
+    by ClickHouse's rows alone, which hold no shadow row at the address yet: the hold
+    answers as once the moved row lands. An admin who reads set 9 is served the tombstone
+    while the row waits, as ClickHouse holds it."""
+    from datetime import datetime
+
+    asyncio.run(ch.execute(_SHARED))
+    before = asyncio.run(_heads_served(ch, _OTHER_SET))
+    tombstone, moved = _MOVED.rsplit("),", 1)
+    assert SHADOW in moved
+    asyncio.run(ch.execute(f"{tombstone})"))
+    owed = {
+        "version": 2,
+        "superseded_at": None,
+        "label_set_id": 9,
+        "reach_removed": [],
+        "input_namespaces": [],
+    }
+    left = {**owed, "superseded_at": datetime(2026, 12, 2, 10), "label_set_id": 0}
+
+    async def heads_owed_among(
+        org: str, namespaces: list[str], *, limit: int
+    ) -> list[tuple[str, str, int, bool]]:
+        return [(SHADOW, "docs://moved", 2, False)] if SHADOW in namespaces else []
+
+    async def newest_rows(
+        org: str, namespace: str, uris: list[str], *_: Any, **__: Any
+    ) -> dict[str, dict[str, Any]]:
+        row = left if namespace == "team" else owed
+        return {u: {**row, "source_uri": u} for u in uris if u == "docs://moved"}
+
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(documents, "heads_owed_among", heads_owed_among)
+    monkeypatch.setattr(documents, "_newest_rows", newest_rows)
+    assert asyncio.run(_heads_served(ch, _OTHER_SET)) == before
+    assert "docs://moved" in asyncio.run(_heads_served(ch, _MOVED_SET))["page"]
+
+
+@pytest.mark.parametrize("cause", ["unavailable", "busy", "past the cap"])
+def test_a_hold_whose_moved_addresses_cannot_be_judged_refuses_its_page_and_leaves_counts_out(
+    ch: clickhouse_local.KeptCH, labelled: None, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    """Under the Postgres authority, for an admin who does not read set 9, while the
+    shadow's owed heads cannot be read, or number more than `MAX_SHADOW_OWED`. Fails when
+    the hold's page of documents answers from ClickHouse's rows alone, which would list the
+    tombstone of a move whose row waits, rather than 503 (the Postgres error's class, or
+    `BACKEND_UNAVAILABLE` with reason `shadow_owed_too_many`); or when its held documents
+    per source are answered rather than left out (None) and noted in `degraded`
+    (`hold_counts_unread`)."""
+    from server.core import pg
+    from server.core.errors import BackendUnavailableError, LoomServerError
+    from server.knowledge.app import legal_holds as app
+    from server.observability import degradations
+
+    asyncio.run(ch.execute(_SHARED))
+    tombstone, _ = _MOVED.rsplit("),", 1)
+    asyncio.run(ch.execute(f"{tombstone})"))
+    errors: dict[str, type[Exception]] = {
+        "unavailable": pg.PostgresUnavailableError,
+        "busy": pg.PgPoolBusyError,
+    }
+
+    async def heads_owed_among(
+        org: str, namespaces: list[str], *, limit: int
+    ) -> list[tuple[str, str, int, bool]]:
+        if cause in errors:
+            raise errors[cause]("Postgres did not answer")
+        return [(SHADOW, f"docs://owed/{n:05d}", 2, False) for n in range(limit)]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(documents, "heads_owed_among", heads_owed_among)
+    with pytest.raises(errors.get(cause, BackendUnavailableError)) as refused:
+        asyncio.run(_heads_served(ch, _OTHER_SET))
+    assert isinstance(refused.value, LoomServerError) and refused.value.status_code == 503
+    if cause == "past the cap":
+        assert refused.value.extra["reason"] == "shadow_owed_too_many"
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+
+    async def counts() -> tuple[dict[str, int] | None, list[str]]:
+        with degradations.scoped():
+            held = d.HeldSet(sources={"b": (9,)}, docs={})
+            found = await app.documents_on_hold(ORG, "team", held, _OTHER_SET)
+            return found, degradations.current()
+
+    found, degraded = asyncio.run(counts())
+    assert found is None
+    assert any("hold_counts_unread" in note for note in degraded)
+
+
 def test_an_org_that_holds_no_labelled_row_sends_the_statement_judged_by_removals_alone(
     ch: clickhouse_local.KeptCH,
 ) -> None:

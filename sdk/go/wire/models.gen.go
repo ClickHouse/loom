@@ -6487,27 +6487,27 @@ type ConsolidateMember struct {
 
 // ConsolidateOpened is a model used by Loom operations.
 type ConsolidateOpened struct {
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	Items     *int64 `json:"items,omitempty"`
+	Namespace string          `json:"namespace"`
+	Name      string          `json:"name"`
+	Items     Optional[int64] `json:"items,omitempty"`
 }
 
 // ConsolidateRetiring is a model used by Loom operations.
 type ConsolidateRetiring struct {
-	Namespace              string    `json:"namespace"`
-	Name                   string    `json:"name"`
-	Items                  *int64    `json:"items,omitempty"`
-	Shared                 *int64    `json:"shared,omitempty"`
-	OnlyHere               *int64    `json:"only_here,omitempty"`
-	OnlyHereNamed          *[]string `json:"only_here_named,omitempty"`
-	OnlyHereNamedTruncated *bool     `json:"only_here_named_truncated,omitempty"`
-	LabelledRows           *int64    `json:"labelled_rows,omitempty"`
-	LabelledRowsTruncated  *bool     `json:"labelled_rows_truncated,omitempty"`
-	Decisions              *int64    `json:"decisions,omitempty"`
-	DecisionsKept          *int64    `json:"decisions_kept,omitempty"`
-	Extendable             *bool     `json:"extendable,omitempty"`
-	Outcome                *string   `json:"outcome,omitempty"`
-	Done                   *bool     `json:"done,omitempty"`
+	Namespace              string           `json:"namespace"`
+	Name                   string           `json:"name"`
+	Items                  Optional[int64]  `json:"items,omitempty"`
+	Shared                 Optional[int64]  `json:"shared,omitempty"`
+	OnlyHere               Optional[int64]  `json:"only_here,omitempty"`
+	OnlyHereNamed          *[]string        `json:"only_here_named,omitempty"`
+	OnlyHereNamedTruncated Optional[bool]   `json:"only_here_named_truncated,omitempty"`
+	LabelledRows           Optional[int64]  `json:"labelled_rows,omitempty"`
+	LabelledRowsTruncated  Optional[bool]   `json:"labelled_rows_truncated,omitempty"`
+	Decisions              *int64           `json:"decisions,omitempty"`
+	DecisionsKept          *int64           `json:"decisions_kept,omitempty"`
+	Extendable             *bool            `json:"extendable,omitempty"`
+	Outcome                Optional[string] `json:"outcome,omitempty"`
+	Done                   *bool            `json:"done,omitempty"`
 }
 
 // ConsolidationRunRow is a model used by Loom operations.
@@ -15038,6 +15038,7 @@ type KnowledgeSourceConsolidateOutput struct {
 	LosingReachCount     *int64                      `json:"losing_reach_count,omitempty"`
 	Offers               *[]ConsolidateGrantOffer    `json:"offers,omitempty"`
 	PreviewSHA256        *string                     `json:"preview_sha256,omitempty"`
+	CountsWithheld       *bool                       `json:"counts_withheld,omitempty"`
 }
 
 // KnowledgeSourceContainer is a model used by Loom operations.
@@ -16493,6 +16494,7 @@ type KnowledgeSourceUpdateOutput struct {
 	Copies            *string                                       `json:"copies,omitempty"`
 	CopiesWithheldAt  *string                                       `json:"copies_withheld_at,omitempty"`
 	CopiesDeleteAt    *string                                       `json:"copies_delete_at,omitempty"`
+	CountsWithheld    *bool                                         `json:"counts_withheld,omitempty"`
 	Channels          *[]KnowledgeSourceChannel                     `json:"channels,omitempty"`
 	BackfillDays      Optional[int64]                               `json:"backfill_days,omitempty"`
 	ReadFloorDays     Optional[int64]                               `json:"read_floor_days,omitempty"`
@@ -23736,6 +23738,7 @@ type NamespaceFindingsHistoryOutput struct {
 	Codes          []StoredFindingCode `json:"codes"`
 	Days           []StoredFindingDay  `json:"days"`
 	NotShown       []string            `json:"not_shown"`
+	CountsWithheld *bool               `json:"counts_withheld,omitempty"`
 }
 
 // NamespaceGetInput is the request to namespace.get.

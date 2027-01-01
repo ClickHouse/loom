@@ -178,7 +178,7 @@ async def test_a_write_lands_its_version_and_a_write_over_it_supersedes_it(
     assert (row["source_uri"], row["source_id"]) == (URI, DIRECT)
     assert first.group is not None and bytes(row["access_group"]) == first.group.id
     assert (row["revision"], row["content_sha256"]) == (1, first.content_sha256)
-    assert row["key_no"] >= 1 and row["wrapped_key"] and row["enc"] == b""
+    assert row["key_no"] >= 1 and row["wrapped_key"] and row["enc"] == ""
     assert (row["agent"], row["user_id"], row["session_id"]) == ("-", "-", "-")
     version = head.content_version
     [log] = await _logs(entry)
@@ -500,8 +500,8 @@ async def test_a_retried_write_seals_a_version_of_its_own_past_the_one_it_withdr
     }
     # Each version's chunk holds one seal, and the live version reads whole.
     assert [await _rows(entry, "segments", v) for v in (failed, failed + 1)] == [1, 1]
-    read = await shard_segments.segments_at(entry.org, entry.namespace, {URI: (failed + 1, False)})
-    assert segments.join(read[URI]) == "second"
+    read = await shard_segments.versions_at(entry.org, entry.namespace, {URI: (failed + 1, False)})
+    assert segments.join(read[URI].segments) == "second"
 
 
 async def test_a_take_after_its_holders_died_closes_the_batch_they_left(

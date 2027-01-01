@@ -17,6 +17,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.datetimes import naive_utc_now
+from server.knowledge.app import shard_reads
 from server.memory.app import blacklist_guard
 from server.memory.app.drops import record_drop
 from server.memory.app.pipeline_state import WorkflowState
@@ -196,6 +197,16 @@ async def _file_postgres(
     if outcome == "decided":
         record_drop(state.org, state.namespace, "learnings.file", outcome, item=key)
     return outcome == "filed"
+
+
+async def shard_rule_promoted(org: str, namespace: str, agent: str, memory_key: str) -> bool:
+    """`learnings.rule_promoted` for a namespace whose documents live on content shards:
+    whether a live head serves a `learning://` document of the bot's rules under the key,
+    read from Postgres (`pg_learnings.rule_documents`) and then from the namespace's heads
+    by key (`shard_reads.live`). Every document is on its shards, so none is read from
+    ClickHouse. No path calls it until the content tier's cutover routes the check here."""
+    uris = await pg_learnings.rule_documents(org, namespace, agent, memory_key)
+    return bool(uris) and bool(await shard_reads.live(org, namespace, uris))
 
 
 async def _quotes(

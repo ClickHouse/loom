@@ -77,6 +77,7 @@ async def test_repo_lookup_uses_key_suffix_and_identity_eligibility() -> None:
         ch=ch,
         session_id=None,
         session_ids=[],
+        run_id=None,
     )
     assert rows and rows[0]["memory_key"] == "user_maya_age"
     sql, params = ch.calls[0]
@@ -98,7 +99,15 @@ async def test_empty_facets_skip_the_query() -> None:
 
     assert (
         await memory_repo.find_by_key_facet(
-            org="o", namespace="n", facets=["!!"], ch=_CH(), session_id=None, session_ids=[]
+            org="o",
+            namespace="n",
+            facets=["!!"],
+            ch=_CH(),
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
         == []
     )

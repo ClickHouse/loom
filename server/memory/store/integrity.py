@@ -64,8 +64,9 @@ WHERE tombstoned_at IS NULL AND status = 'active'
 # missing-row reconcile is the path most likely to break this (it would
 # re-embed a `high` row right after the sweep tombstoned its embedding).
 HIGH_WITH_EMBEDDING_SQL = """
-SELECT m.org AS org, m.namespace AS namespace, m.memory_key AS memory_key
-FROM (SELECT org, namespace, agent, user_id, session_id, memory_key
+SELECT m.org AS org, m.namespace AS namespace, m.agent AS agent, m.user_id AS user_id,
+       m.session_id AS session_id, m.memory_key AS memory_key, m.version AS version
+FROM (SELECT org, namespace, agent, user_id, session_id, memory_key, version
       FROM loom.memory FINAL
       WHERE tombstoned_at IS NULL AND sensitivity = 'high') AS m
 INNER JOIN (SELECT org, namespace, agent, user_id, session_id, memory_key

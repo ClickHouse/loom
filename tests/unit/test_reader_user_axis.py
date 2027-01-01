@@ -11,8 +11,10 @@ from server.memory.app.search.tiers import _prepend_anchor, _prepend_recent, _re
 def test_reader_user_id_is_the_wildcard_when_no_user_is_named():
     assert _reader_user_id(SimpleNamespace(user_id="-")) == "*"
     assert _reader_user_id(SimpleNamespace(user_id=None)) == "*"
-    assert _reader_user_id(SimpleNamespace()) == "*"
     assert _reader_user_id(SimpleNamespace(user_id=" eric ")) == "eric"
+    # the user is read off the input: one that holds no such field reads no user's rows
+    with pytest.raises(AttributeError, match="user_id"):
+        _reader_user_id(SimpleNamespace())
 
 
 @pytest.mark.asyncio
@@ -41,6 +43,7 @@ async def test_anchor_tier_reads_rows_written_under_actor_user_ids(monkeypatch):
         agent="*",
         user_id="-",
         session_id="-",
+        session_ids=[],
         run_id="r1",
         top_k=3,
     )
@@ -69,6 +72,7 @@ async def test_named_user_stays_pinned_for_the_recent_tier(monkeypatch):
         agent="*",
         user_id="eric",
         session_id="-",
+        session_ids=[],
         run_id="",
         top_k=3,
     )

@@ -554,10 +554,10 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
     admits, with the counts over all of them: the one derivation the list and the
     reminder share. An item whose target the scope hides is left out of the items and of
     every count, and nothing more is read of it. The reminder pass has no caller and
-    reads the plain filter, so it counts what a reader of no label who holds every
-    removal would: it leaves out an item stored in the namespace's derived shadow, which
-    a reader of its label is listed, and counts one whose row carries a removal, which a
-    caller who lacks it is not. The items are read whatever their targets the scope
+    reads in the scope of no principal (`reminders._turn`), so it counts what every reader
+    of its inbox reads: it leaves out an item stored in the namespace's derived shadow and
+    one whose row carries a removal entry whose rule lapsed, and past `label_removals_max`
+    every one whose row carries an entry. The items are read whatever their targets the scope
     admits, and the targets' reads follow them, so the request's scope of the namespace
     decides the request's store figures before the items are read
     (`request_work.withhold_store_parts_under`), as `_target_events` decides them: the

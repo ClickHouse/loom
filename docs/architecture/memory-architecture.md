@@ -2434,7 +2434,7 @@ that drives them are in [entity identity](entity-identity.md).
 | `projection_repair`       | `memory_projection_failures` (Postgres: its jobs)            | The failed chunk, evidence and graph projections, triple follow-up and expiry mirror left over                | No  |
 | `orphan_vector_reconcile` | Live embedding rows whose memory is tombstoned or gone       | Tombstones on `memory_embeddings` and `entity_vectors` (no mutation)                                          | No  |
 | `memory_expiry_sweep`     | Rows past `expires_at`                                       | The `on_expire` action, and a projection failure for a search mirror that failed                              | No  |
-| `sensitivity_sweep`       | Recent rows from paths that skip detection                   | A labelled version; `high` rows' embedding rows tombstoned                                                    | No  |
+| `sensitivity_sweep`       | Recent rows that skipped detection; embedded `high` rows     | A labelled version; `high` rows' embedding rows tombstoned, and an embedded `high` row's chunks               | No  |
 | `profile_consolidation`\* | A user's preference and decision memories (namespace opt-in) | One non-searchable `profile` section, loaded by `profile.render` / `context.pack`                             | Yes |
 | `structured_profile`      | Users' facts in namespaces with a profile schema             | A new version of each user's `structured_profile` row, held to the schema                                     | Yes |
 | `reflection_distill`\*    | Recent sessions without an outcome                           | Outcome labels, then `reflection` memories hidden from unfiltered recall                                      | Yes |
@@ -2589,52 +2589,60 @@ names, re-hashes links after a rules change, records the [called code that
 changed](#called-code-that-changed) and runs the policies
 ([following code](living-documents.md#following-code)).
 
-A link stores the name its row is stored under and the memory id, and every read and
-pass that joins links to memory heads matches them on that pair
-(`store.code_links.stored_at`), but for the copies a moved row takes, below. A person's
-kept version in the derived shadow holds the shared row's id and, with the same text,
-files, repository and user, the same inputs hash, and keeps links of its own.
-`memory.get`, `memory.list`, `memory.bulk_get`, `memory.get_by_id` and `memory.for_file`
-serve the code state of each row they read from the links stored at its name and id
-alone, a symbol's lessons and the path lessons take a served row's state and times from
-them, and a pass over a rewritten or deleted row writes or tombstones those links and
-leaves the other name's as they are. `memory.for_file` reads a file's links under the
-names it reads rows of, as a symbol's lessons do (`code_plane_reads.lesson_names`): the
-namespaces it reads and each derived shadow of them where the caller reads a label set,
-with no version an open publication request lets in. Those namespaces are the ones the
-request addresses, the caller's other namespaces it reads under the `all_mine` default
-scope, and, for a code answer, the ones whose rows the listing beside it reads
-(`for_file.listing_rows`): the path lessons and the decisions and constraints of the
-files read (`code_plane_reads.decisions_for_paths`). A reader of a shadow row's set is
-served the row with its code state, and the row's links bring it into the answer when
-its files do not name the path. A caller who reads no set of a shadow reads none of its
-links, so the answer and the statements sent are those of a namespace without that
-shadow's rows. A relabel in place keeps the name, so the links stay.
+A link stores the row it was made from: the name the row is stored under, its writer
+(agent, user, session and key) and the memory id, which end the sort keys of
+`memory_code_links` and `memory_event_refs`. Every read and pass that joins links or refs
+to memory heads matches them on those (`store.code_links.stored_at`), but for the copies
+a moved row takes, below. A person's kept version in the derived shadow holds the shared
+row's id and, with the same text, files, repository and user, the same inputs hash, and
+keeps links of its own. `memory.get`, `memory.list`, `memory.bulk_get`,
+`memory.get_by_id` and `memory.for_file` serve the code state of each row they read from
+the links made from that row alone, one page of rows of one id included
+(`code_state.state_of`), a symbol's lessons and the path lessons take a served row's
+state and times from them, and a pass over a rewritten or deleted row writes or
+tombstones those links and leaves other rows' as they are. The guidance reads
+(`guidance_code_states`, `guidance_event_flags`) match by name, id and inputs hash: two
+rows of one id under one name made from the same inputs say the same of the same code.
+`memory.for_file` reads a file's links under the names it reads rows of, as a symbol's
+lessons do (`code_plane_reads.lesson_names`): the namespaces it reads and each derived
+shadow of them where the caller reads a label set, with no version an open publication
+request lets in. Those namespaces are the ones the request addresses, the caller's other
+namespaces it reads under the `all_mine` default scope, and, for a code answer, the ones
+whose rows the listing beside it reads (`for_file.listing_rows`): the path lessons and
+the decisions and constraints of the files read (`code_plane_reads.decisions_for_paths`).
+A reader of a shadow row's set is served the row with its code state, and the row's links
+bring it into the answer when its files do not name the path. A caller who reads no set
+of a shadow reads none of its links, so the answer and the statements sent are those of
+a namespace without that shadow's rows. A relabel in place keeps the name, so the links
+stay.
 
 A row moved between the target and its derived shadow with its text, by a labelled
-restatement or a declassification, tombstones its row under the old name as it writes
-the new one, with source trace `superseded:label` (`labels.left_by_a_move`). A served row
-of the derived shadow with no link under its name, whose id holds live links in the
-target all made from the same inputs, takes copies of those links with their state,
-baseline, `changed_since` and changed callees when a read of the heads of its id, taken
-for such a row alone, finds every row of the id in the target left by a move and
-carrying no removal entry. A removal entry is what can hide a row of the target from a
-reader of its shadow, so a restore of the shadow row, or `namespace.restore`, by a caller
-who does not hold it tombstones that row unserved; its links hold a code state, and tell
-that it existed, which such a reader is not served. A row of the target takes no copies:
-one that comes from the shadow, by a declassification, by a restore of a key whose move
-its caller was not served, or by `namespace.restore`, is linked anew from its own text at
-the indexed head, as a new row is, and the history of the shadow row's code state is not
-carried, since it would reach every reader of the target. Beside a live row in the
-target, as for a kept version written with the shared row's text, the row is linked anew
-from its own text: the other row's links hold that row's code state, which a reader of
-this one may not be served. So is a row beside one a delete left there, as for a kept
-version written with the shared row's text in the batch that deleted the shared row, a
-row beside a move's tombstone that carries a removal entry, and a row whose id holds no
-head there. Each copy takes a fresh version, so it outlasts the tombstone of an earlier
-copy at its key, and is left uncovered so the follow engine checks it at the next head;
-the pass reads the row again after the insert, as it does a row it links, and links a
-text rewritten meanwhile. `memory.get`, `memory.list`, `memory.bulk_get`,
+restatement or a declassification, tombstones its row under the old name as it writes the
+new one, with source trace `superseded:label` (`labels.left_by_a_move`). A served row of
+the derived shadow with no link under its name takes copies only from the row of the same
+writer and id in the target (`store.other_name`): when every live link that row holds was
+made from the same inputs, it copies those links with their state, baseline,
+`changed_since` and changed callees, once a read of the heads of its id, taken for such a
+row alone, finds that row left by a move and carrying no removal entry. Another writer's
+row of the id in the target, such as a copy `namespace.restore` wrote there under another
+agent, holds the links made from its own text: it neither gives copies nor keeps them
+back. A removal entry is what can hide a row of the target from a reader of its shadow,
+so a restore of the shadow row, or `namespace.restore`, by a caller who does not hold it
+tombstones that row unserved; its links hold a code state, and tell that it existed,
+which such a reader is not served. A row of the target takes no copies: one that comes
+from the shadow, by a declassification, by a restore of a key whose move its caller was
+not served, or by `namespace.restore`, is linked anew from its own text at the indexed
+head, as a new row is, and the history of the shadow row's code state is not carried,
+since it would reach every reader of the target. Beside a live row of the same writer and
+id in the target, as for a kept version written with the shared row's text, the row is
+linked anew from its own text: the other row's links hold that row's code state, which a
+reader of this one may not be served. So is a row beside one a delete left there, as for
+a kept version written with the shared row's text in the batch that deleted the shared
+row, a row beside a move's tombstone that carries a removal entry, and a row whose writer
+and id hold no head there. Each copy takes a fresh version, so it outlasts the tombstone
+of an earlier copy at its key, and is left uncovered so the follow engine checks it at
+the next head; the pass reads the row again after the insert, as it does a row it links,
+and links a text rewritten meanwhile. `memory.get`, `memory.list`, `memory.bulk_get`,
 `memory.get_by_id`, `memory.for_file`, a symbol's lessons and the path lessons serve the
 code state the copies hold. The pass over a moved row's tombstone drops the old links. A
 row moved with another text is linked anew. The backfill reads rows by identity, so it
@@ -2643,10 +2651,16 @@ anew.
 
 `namespace.restore` with `rebind_agent` writes a snapshot of a namespace into that
 namespace with each memory's id under the other agent, so one id has rows under two keys
-of one name. Those rows share the links stored there, since the sort keys of
-`memory_code_links` and `memory_event_refs` end at the namespace and the id, with no
-writer, user, session or key: both rows read those links, and a pass over either writes
-them. Telling them apart needs those keys to hold the row's identity.
+of one name. Each row keeps the links and refs made from it, a merge of the tables' parts
+keeps both, and the pass links the copy from its own text as it links any row with none.
+`memory.for_file` answers one row a writer and id, so the original and the copy are each
+a hit where they name the file. The sweep, the uncovered links and the stale fingerprints
+page on the key before the writer, so a cursor names no writer: a full page leaves the
+rows of its last place and memory to the next page, which starts after the page's last
+whole one (`store.code_links._whole_places`). A `LIMIT ... WITH TIES` would end a page
+after them instead, but ClickHouse stops a read in key order early only at a plain
+`LIMIT`: with ties it reads on toward the table's end. The pending names, read in version
+order, end a page after every row of its version and place (`LIMIT ... WITH TIES`).
 
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition
@@ -3263,11 +3277,11 @@ Expiry is the writer's choice. `ttl_seconds`, `valid_to`, a type's or namespace'
 `on_expire`. Reads hide an expired row at once. `memory_expiry_sweep` (or
 `memory.sweep_expired`) then applies `on_expire` (`memory/app/expiry.py`):
 
-| `on_expire`           | Effect                                                                        |
-| --------------------- | ----------------------------------------------------------------------------- |
-| `tombstone` (default) | Tombstones the row.                                                           |
-| `demote`              | Clears expiry and scales confidence down.                                     |
-| `anonymize`           | Replaces the value with a marker, tombstones embeddings, keeps the shell row. |
+| `on_expire`           | Effect                                                                                                               |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `tombstone` (default) | Tombstones the row.                                                                                                  |
+| `demote`              | Clears expiry and scales confidence down.                                                                            |
+| `anonymize`           | Replaces the value with a marker, clears the columns a redaction clears, tombstones embeddings, keeps the shell row. |
 
 Each post-action requests exact-head admission. Under the ClickHouse authority,
 the source row is compared while holding the same per-key Keeper fence as every
@@ -3676,13 +3690,14 @@ undoes the earlier `as_agent` ones of the same actor and content.
   Revise after a mark, and another path's Contract after a withdraw. These are the belief
   revision rules for status: the newest deliberate act on the decision holds, and the
   extractor's re-mine is no deliberate act over a person's mark.
-- **Reads.** `decision_trust.trust_fields` reads the records of a page in one statement
-  (at most 500 per decision and 20,000 per statement; a decision past the first reads
-  unconfirmed and names `review_records_over_cap` in `degraded`) and folds
-  `confirmation` beside `origin`. A read of one decision (`memory.get`,
-  `memory.get_by_id`) also serves the review actions the caller may take, from the same
-  `allowed_actions`, with the sentence of each refusal; a read that could not decide them
-  offers none.
+- **Reads.** `decision_trust.trust_fields` reads the records of a call in one statement
+  (`decision_trust.trust_by_row` reads one call for a page whose ids each name one stored
+  row, plus one for each further stored row of an id; at most 500 per decision and 20,000
+  per statement; a decision past the first reads unconfirmed and names
+  `review_records_over_cap` in `degraded`) and folds `confirmation` beside `origin`. A
+  read of one decision (`memory.get`, `memory.get_by_id`) also serves the review actions
+  the caller may take, from the same `allowed_actions`, with the sentence of each refusal;
+  a read that could not decide them offers none.
 - **Editing a decision.** The editor requests `include_review_text` on `memory.get_by_id`.
   The same read that checks the actions supplies the active record of the row's writer.
   It returns `review_text` only when the caller may correct that decision and its

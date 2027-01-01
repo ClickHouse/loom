@@ -2,7 +2,7 @@
 (docs/architecture/content-shards.md#the-cutover-copy): the source a document is sealed
 under, the version its head serves and the state of each version main keeps, its segments
 from its chunks, its vectors of record from the provider's vectors, its head's plain
-columns and sealed metadata, and the checksum the verify compares.
+columns, sealed metadata and access group, and the checksum the verify compares.
 
 The copy reads the head's text whole, and every retained version's chunks. A head serves
 the chunks of the last commit that wrote any (`served`): a delete, a metadata edit or a
@@ -27,6 +27,8 @@ from uuid import UUID
 from server.core.hashing import sha256_document_text
 from server.core.vectors.prefix import project
 from server.knowledge.domain import segments as seg
+from server.knowledge.domain.access_groups import Group, list_group, namespace_group
+from server.knowledge.domain.access_list import from_json
 from server.knowledge.domain.content_seal import DIRECT
 from server.knowledge.domain.content_vectors import Int8Vector, int8_of
 from server.knowledge.domain.document_heads import TEXT_KEYS
@@ -113,11 +115,28 @@ def source_of(tags: Iterable[object], source_uri: str, sources: Sources) -> tupl
     return DIRECT, False
 
 
+def document_group(ns_id: int, source_id: UUID, row: Mapping[str, Any], classified: bool) -> Group:
+    """The access group of a document whose main row is `row`: its source's list's for a
+    mirrored copy, else its source's namespace-wide group. `classified`: the source's writer
+    classes its lists."""
+    access = str(row.get("access_json") or "")
+    if not access:
+        return namespace_group(ns_id, source_id)
+    return list_group(ns_id, source_id, from_json(access), classified=classified)
+
+
+def checked_at(group: Group, row: Mapping[str, Any]) -> str:
+    """When the list of `group`, the access group of a document whose main row is `row`, was
+    read, which its head keeps beside the group: '' for a namespace-wide group."""
+    return from_json(str(row.get("access_json") or "")).checked_at if group.access_json else ""
+
+
 @dataclass(frozen=True)
 class OldChunk:
     """One chunk row main keeps of a version: its index, text and context, where its
     window starts in the version's text (None when the row holds no start), its heading
-    path and speakers, its hidden mark and its embedding (empty when not embedded)."""
+    path and speakers, its hidden mark, its embedding (empty when not embedded), and its
+    heading's level and index and noise label, as its metadata records them."""
 
     chunk: int
     text: str
@@ -127,6 +146,9 @@ class OldChunk:
     speakers: tuple[str, ...] = ()
     mark: ChunkMark = ChunkMark()
     embedding: Sequence[float] = ()
+    depth: int = 0
+    section_idx: int = 0
+    noise: bool = False
 
 
 @dataclass(frozen=True)
@@ -209,7 +231,16 @@ def rebuilt(chunks: Sequence[OldChunk]) -> tuple[str, list[int]]:
 
 def _windows(chunks: Sequence[OldChunk], starts: Sequence[int], text: str) -> list[ChunkWindow]:
     return [
-        ChunkWindow(at, min(at + len(c.text), len(text)), c.path, c.speakers, c.mark)
+        ChunkWindow(
+            at,
+            min(at + len(c.text), len(text)),
+            c.path,
+            c.speakers,
+            c.mark,
+            depth=c.depth,
+            section_idx=c.section_idx,
+            noise=c.noise,
+        )
         for c, at in zip(chunks, starts, strict=True)
     ]
 

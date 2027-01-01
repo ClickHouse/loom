@@ -722,7 +722,17 @@ async def insert(rows: Sequence[LinkRow], *, ch: _CHClient | None = None) -> Non
     )
 
 
-async def gone_sources(
+class DerivedSource(TypedDict):
+    """One live `derived_from` edge of a live document and the source it names."""
+
+    source_uri: str  # the document that declares the edge
+    edge_id: str
+    target_namespace: str  # the source's address; '' on a scrubbed edge
+    target_uri: str
+    scrubbed: bool  # an erasure scrubbed the source from the edge (`target_key` 0)
+
+
+async def derived_sources(
     org: str,
     namespace: str,
     *,
@@ -730,16 +740,16 @@ async def gone_sources(
     limit: int,
     source_uri: str = "",
     ch: _CHClient | None = None,
-) -> list[tuple[str, str, str]]:
-    """(source_uri, edge id, state) of each live `derived_from` edge of a live document
-    whose source was deleted or is gone (a scrubbed edge reads gone), after `after`
-    (source_uri, edge id as text) in that order, at most `limit`. The order and the cursor
-    both compare the id as text. A live document the request may not read
-    (`label_scope`) has none: an edge is matched to its document by namespace and address,
-    so a document the request reads under the target or its shadow lends none of its
-    liveness to the edges of a hidden one at the same address. The read scans the
-    namespace by its names, so it holds the request's store figures back by its scope
-    (`request_work.decided_scope`)."""
+) -> list[DerivedSource]:
+    """Each live `derived_from` edge of a live document and the source it names, whatever
+    the edge's stored state, after `after` (source_uri, edge id as text) in that order, at
+    most `limit`: `derived_from_gone` judges each source for its caller, so which edges it
+    reads never follows a source's state. The order and the cursor both compare the id as
+    text. A live document the request may not read (`label_scope`) has none: an edge is
+    matched to its document by namespace and address, so a document the request reads
+    under the target or its shadow lends none of its liveness to the edges of a hidden one
+    at the same address. The read scans the namespace by its names, so it holds the
+    request's store figures back by its scope (`request_work.decided_scope`)."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
     since = (
         f" AND {after_key_sql(('source_uri', 'toString(edge_id)'), ('String', 'String'))}"
@@ -755,10 +765,11 @@ async def gone_sources(
     scope = await request_work.decided_scope(org, [namespace])
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, edge_id, state FROM {TABLE} FINAL
+        SELECT source_uri, toString(edge_id) AS edge, target_namespace, target_uri,
+               target_key = 0 AS scrubbed
+        FROM {TABLE} FINAL
         WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}
-          AND kind = 'derived_from'
-          AND (state IN ('deleted', 'gone') OR target_key = 0) AND tombstoned_at IS NULL
+          AND kind = 'derived_from' AND tombstoned_at IS NULL
           AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL
                                           WHERE org = {{org:String}}
                                             AND {label_scope.namespaces_sql(scope, params)}{one}
@@ -768,4 +779,13 @@ async def gone_sources(
         """,
         params,
     )
-    return [(str(r["source_uri"]), str(r["edge_id"]), str(r["state"])) for r in rows]
+    return [
+        DerivedSource(
+            source_uri=str(r["source_uri"]),
+            edge_id=str(r["edge"]),
+            target_namespace=str(r["target_namespace"]),
+            target_uri=str(r["target_uri"]),
+            scrubbed=bool(r["scrubbed"]),
+        )
+        for r in rows
+    ]

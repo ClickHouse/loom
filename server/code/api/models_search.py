@@ -171,8 +171,7 @@ class CodeSearchInput(
     # None = the deployment default (settings.code_search_bodies_default).
     bodies: Literal["auto", "none", "preview", "paths"] | None = Field(
         default=None,
-        description="paths or preview lines. "
-        "auto gives source, none cards. MCP defaults to places.",
+        description="paths or preview lines. auto gives source, none cards.",
     )
     # Chunk-kind prior override: None = code_search_kind_prior; "default" /
     # "flat" pick a table, "structural" applies only the phrasing rule, "functions_first"

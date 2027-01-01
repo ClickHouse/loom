@@ -48,6 +48,10 @@ _NOT_A_VERSION = {
     # `decided_ms`: a decision's time in entity.history's page cursor by entity; no table
     # stores it.
     "server/memory/domain/entity_history_cursor.py": 1,
+    # `_clock_ms`: the present on Postgres's clock, compared with the age in milliseconds
+    # of an older build's newest beat (`instances.read_below`); the walk's cursor keeps
+    # it as the time the walk began, and no row takes it as a version.
+    "server/memory/workers/redacted_operands.py": 1,
 }
 
 
