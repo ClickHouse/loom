@@ -22,9 +22,10 @@ A proposal stored in the derived shadow is passed over, since the worker never a
 one, and of an id's other rows the caller reads, the one the worker would read is judged.
 The request row holds ids, keyed hash prefixes and counts. The requester is named in the
 audit row alone, which holds counts and the request's id, and carries the removal entries
-of the rows judged, asked about or passed over, so that no reader whose label scope leaves
-one out is served counts that turn on it (docs/architecture/curator.md). The label scope
-decides the call's store figures before its first read, as for `curator.status`.
+of the row judged of each id, whether asked about or passed over, so that no reader whose
+label scope leaves one out is served counts that turn on it
+(docs/architecture/curator.md). The label scope decides the call's store figures before
+its first read, as for `curator.status`.
 """
 
 from __future__ import annotations
@@ -92,10 +93,10 @@ class _Plan:
     chosen: list[tuple[str, str]] = field(default_factory=list)
     # The cut text of each proposal asked about, in the order of `asked`.
     texts: list[str] = field(default_factory=list)
-    # The row judged of each id the plan judged, asked about or passed over: what the
-    # counts and the estimate of the audit row turn on, since that row decides how the id
-    # is answered, and it can be a copy that displaced another the plan would ask about.
-    # An id with no row of the namespace's own name counts as a missing one does.
+    # The row judged of each id, whether asked about or passed over: what the counts and
+    # the estimate of the audit row turn on, since that row decides how the id is
+    # answered, and it can be a copy that displaced another the plan would ask about. An
+    # id with no row of the namespace's own name counts as a missing one does.
     counted: list[Mapping[str, Any]] = field(default_factory=list)
 
 

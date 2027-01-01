@@ -812,6 +812,7 @@ async def test_the_audit_row_carries_the_removal_of_each_proposal_the_plan_judge
     carry no removal stores no label."""
     removal, other = "fin#0:default_label", "hr#0:default_label"
     displaced, unhashed = "ops#0:default_label", "eng#0:default_label"
+    unjudged = "legal#0:default_label"
     # A newer copy of the second id, marked high, is not the row the worker reads.
     copy = _proposal(2, version=2, high=True, memory_key="deploy/fact-2-copy")
     # Newer copies the worker reads over an older copy it would ask about: one with a
@@ -821,7 +822,7 @@ async def test_the_audit_row_carries_the_removal_of_each_proposal_the_plan_judge
     world.proposals = [
         _proposal(1, reach_removed=[removal]),
         _proposal(2),
-        {**copy, "reach_removed": [other]},
+        {**copy, "reach_removed": [unjudged]},
         _proposal(3, high=True, reach_removed=[other]),
         _proposal(4),
         {**opined, "reach_removed": [displaced]},
@@ -866,7 +867,14 @@ async def test_the_audit_row_carries_the_removal_of_each_proposal_the_plan_judge
         entry(unhashed),
     ]
     subject = json.dumps(audit_label.stored_subject(ORG, NS, row["subject"]), sort_keys=True)
-    for unheld, served in (((), True), ((removal,), False), ((displaced,), False)):
+    # The copy the plan does not judge decides no count: a scope that leaves it out is
+    # served the row.
+    for unheld, served in (
+        ((), True),
+        ((unjudged,), True),
+        ((removal,), False),
+        ((displaced,), False),
+    ):
         _reads(monkeypatch, label_scope.LabelScope(targets=(NS,), unheld={NS: unheld}))
         assert await audit_label.served(ORG, [subject]) == [served], unheld
 
