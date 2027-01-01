@@ -579,7 +579,7 @@ async def test_the_excerpt_read_keeps_the_best_rows_up_to_its_limit() -> None:
     )
     linked = [_named(f"k{n}", ID[c]) for n, c in enumerate("abcde", 1)]
     served = await code_plane_reads.served_excerpts(
-        "o", ["n"], linked, limit=3, changed=[ID["b"]], ch=ch
+        "o", ["n"], linked, limit=3, changed=[("n", ID["b"])], ch=ch
     )
     # code that still matches first, then pinned, then the most confident
     assert [r["memory_key"] for r in served] == ["k3", "k1", "k4"]

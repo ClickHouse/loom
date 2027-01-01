@@ -92,7 +92,7 @@ from server.memory.domain.copy_outcome import (
     deciding_copy,
     outcome_with,
     source_exclusion,
-    without_hidden_copies,
+    without_hidden_rows,
 )
 from server.memory.domain.copy_rules import (
     MAX_CANDIDATES,
@@ -725,10 +725,10 @@ async def evaluated(
     the source (`copy_rule_standing.owner_scope`); each proposal is stored under `actor`, and
     each proposal's audit row is written under `audit_actor` with `trigger`. The request's
     label scope decides what the caller is answered of the destination: a person's preview
-    and the owner's run judge it less the copies the caller is not served, which are no
-    copies for them (`copy_ops.judged_as_served`), and a run with nobody present and a
-    service account's preview judge every copy and answer what one the caller is not
-    served decided as a collision (`_as_served`)."""
+    and the owner's run judge it less the rows the caller is not served, which are no rows
+    for them (`copy_ops.judged_as_served`), and a run with nobody present and a service
+    account's preview judge every row and answer what a copy the caller is not served
+    decided as a collision (`_as_served`)."""
     org, namespace = str(stored["org"]), str(stored["namespace"])
     rule_id, source = str(stored["rule_id"]), str(stored["from_namespace"])
     judged = await _evaluate(
@@ -1017,7 +1017,7 @@ async def _evaluate(
     candidates whose current content enough readers besides the writer were served
     (`_served`). Conditions that name a people tag select no `high` memory
     (`holds_people_tag`), and the answer of such an evaluation reports no store figures.
-    With `caller_view` the destination is judged less the copies the caller is not served
+    With `caller_view` the destination is judged less the rows the caller is not served
     (`_outcomes`)."""
     _refuse_without_receipts(conditions)
     if holds_people_tag(conditions):
@@ -1072,9 +1072,10 @@ async def _evaluate(
         excluded = [source_exclusion(row, now=now) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
         # A labelled copy is stored in the destination's shadow: a key held under
-        # either name is the destination's. Every row decides; each says whether the
-        # caller reads it, for the answer. rows_at_keys holds the figures back too, but
-        # not for an empty list; repo.copies below reads every row of both names.
+        # either name is the destination's. Each row says whether the caller reads it,
+        # which decides whether it is judged for the caller and what the answer names.
+        # rows_at_keys holds the figures back too, but not for an empty list; repo.copies
+        # below reads every row of both names.
         await request_work.withhold_store_parts_in(org)
         held = await memory_repo.rows_at_keys(
             org,
@@ -1248,10 +1249,10 @@ def _outcomes(
     caller_view: bool,
 ) -> tuple[list[Outcome], list[Mapping[str, Any] | None]]:
     """Each candidate's outcome, in candidate order, and the row of `held` that answers for
-    it (`deciding_copy`), None for none. With `caller_view` a copy of the candidate the
-    caller is not served is no copy (`copy_outcome.without_hidden_copies`): it answers for
-    nothing and holds the key against nothing, so the outcome is the one beside no such
-    copy. Of two candidates with one key the first in `order` (`_plain_first`) a run would
+    it (`deciding_copy`), None for none. With `caller_view` a row the caller is not served
+    is no row (`copy_outcome.without_hidden_rows`): a copy of the candidate answers for
+    nothing, and no row holds the key against it, so the outcome is the one beside no such
+    row. Of two candidates with one key the first in `order` (`_plain_first`) a run would
     write keeps the key, and every later one collides with it."""
     at_key: dict[str, list[dict[str, Any]]] = {}
     for h in held:
@@ -1265,7 +1266,7 @@ def _outcomes(
             continue
         rows_at_key = at_key.get(row.memory_key, [])
         if caller_view:
-            rows_at_key = without_hidden_copies(row, rows_at_key, _admitted)
+            rows_at_key = without_hidden_rows(row, rows_at_key, _admitted)
         copy = deciding_copy(row, rows_at_key)
         outcome = outcome_with(row, rows_at_key, copy)
         if row.memory_key in taken:
