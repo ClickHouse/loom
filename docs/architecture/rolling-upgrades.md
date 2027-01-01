@@ -37664,6 +37664,53 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_served_open_mark_counts.py` checks N's side;
       the mixed-version gate does not check this rule.
 
+1412. **A conflict count the count cache answers, and every part of `memory.health`, hold
+      the request's store figures back** (no migration, no setting, no stored form, no wire
+      field; `conflicts_ops._review_counts_cached`, `health.handle_memory_health`,
+      `request_work.withhold_store_parts_under`). The conflict counts are kept per scope,
+      caller and audience, and a decision anywhere in the namespace drops them, one on a row
+      the caller cannot read too. N decides the hold under the scope `count_review` reads
+      before it looks in the cache, so a `conflicts.list` `count_only` call that the cache
+      answers holds the figures back as the read that filled it did. N's `memory.health`
+      decides once, under the scope of its namespace, before any of its parts starts: its
+      live rows and its event refs take the namespace by its names, its upstream count reads
+      the namespace's edges before its walk holds, and its conflicted count may come from
+      the cache. Both hold under a scope whose condition reads a label column and, in an org
+      that may hold a labelled row, under any other scope. Such a request's `Server-Timing`
+      carries no `ch` or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
+      `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 holds nothing on a cached count, and
+      `memory.health`'s figures at most once its count read or its upstream walk holds them,
+      so while both builds serve, the figures N-1 reports for such a request can still
+      follow a decision on a row the caller is not served or grow with such a row. A label
+      state that cannot be read refuses both calls on N (503 `label_state_unavailable`)
+      before their first statement, a cache hit too; N-1 answers a `count_only` hit from the
+      cache, and `memory.health` with `events_only` with `conflicted` unread. A cache hit on
+      N takes the request's label scope and notes it as a miss does, which N-1 does not on a
+      hit: the scope's note on the reply (`namespace_labels._note_taken`), the shadows a
+      recorded run's call records when it notes no served row, and a
+      `namespace.platform_access` audit row for a caller a platform grant admits. Otherwise
+      both builds answer the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_memory_scan_store_figures.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1413. **A decision move copies no `deleted` edge, and its clean-up leaves a deletion the
+      cascade's counts take** (no migration, no setting, no stored form, no wire field;
+      `decision_moves._EDGES`, `decision_sources.set_edge_state`). A key keeps one
+      address-less `deleted` row per document namespace, which records what left the
+      namespace that holds it at the key, a decision purged for good there or one that moved
+      away, and counts, if at all, only there. N's move copies every edge of the key but
+      those rows; N-1 copies them too, so the namespace it writes to counts the copy as a
+      deletion of its own, for a caller whose scope leaves no row of it out when the purge
+      recorded no label and for every caller in an org that holds no labelled row. N's
+      clean-up at the source (cause `moved`) writes no address-less row where that row holds
+      a deletion the counts take, and deletes the moved decision's edges there all the same;
+      N-1 writes its `moved` row over it, and the deletion then counts for no caller. While
+      both serve, a move's rows follow the build that ran it, and the rows a move of N-1
+      wrote stay as written on N. Both builds read the rows the other writes alike: the
+      counts and a move's read of its landed copy (`decision_moves.copied_keys`) are
+      unchanged. A rollback needs no step. `tests/unit/test_decision_move_edges.py` checks
+      N's side; the mixed-version gate does not check this rule.
+
 1412. **A draft is served by the label it records, and an erasure of a label namespace
       takes each draft that carries its removal** (no migration; `drafts.label_served`,
       `document_drafts._served`, `drafts._hidden_from`, `code_drafts.code_draft_states`,

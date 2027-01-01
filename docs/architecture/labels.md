@@ -1839,7 +1839,17 @@ the duplicates of `memory.dedup_list` and `memory.dedup_collapse`
 and credit steps under the reader's label (`usage.newest_key_ids`), which run in their
 request's context and can end before its figures are reported. A status, an id, a run id
 or a key without its writer is no prefix of the sort key past the namespace, so each of
-these reads the namespace by its names. The scratchpad's block reads of
+these reads the namespace by its names. `memory.health` decides once, under the scope of its
+namespace, before any of its parts starts (`health.handle_memory_health`): its live rows
+(`health._live_rows`) and its event refs (`event_refs.cued_in_namespace`) take the namespace
+by its names, its upstream count reads the namespace's edges before its walk holds, and its
+conflicted count may come from the cache, so a label state that cannot be read refuses the
+call before its first statement. The conflict counts that `conflicts.list` and
+`memory.health` read are kept per scope, caller and audience for
+`memory_conflicts_count_ttl_s`, and a decision anywhere in the namespace drops them, one on
+a row the caller cannot read too, so `conflicts_ops._review_counts_cached` decides under the
+scope `count_review` reads before it looks in the cache, and a count the cache answers holds
+the figures back as the read that filled it did. The scratchpad's block reads of
 `loom.working_memory` (`scratchpad.run_rows`, `_session_rows`, before the Postgres blocks
 too) and the key reads of `loom.memory_embeddings` (`entities.row_entities`,
 `procedure._load_key_embeddings`) decide the same way. The reads of a row's usage events by
@@ -4629,7 +4639,9 @@ person. Who reads such a decision is the current list of the item it governs fro
   (the key's other name, which a move's tombstone records, as does a row the purge read
   under that name) counts for no caller. Nor does a `deleted` edge a decision move's own
   clean-up writes (cause `moved`): the decision lives on in another namespace, or held no
-  row here already. A scope that leaves no row of the namespace out
+  row here already. A move copies no `deleted` edge, and its clean-up writes no `moved`
+  row over one that records a decision purged for good, so that deletion counts in the
+  namespace that purged it alone. A scope that leaves no row of the namespace out
   (`LabelScope.leaves_out`) counts every other edge, those of a decision with no row under
   either name and a label not known included. In an org that may hold a labelled row its
   statement also reads the decision rows of the namespace and of the shadow sets the scope
