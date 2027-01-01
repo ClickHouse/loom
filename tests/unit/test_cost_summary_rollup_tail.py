@@ -260,8 +260,8 @@ def test_the_rollup_statement_counts_unpriced_ops_by_the_callers_keys(monkeypatc
     ) in sql
     assert (
         "toDate(ts) BETWEEN {from_d:Date} AND {to_d:Date} AND unpriced_calls > 0 "
-        "AND mirror_marked = 0 AND namespace = {ns:String} AND agent = {agent:String} "
-        "GROUP BY org, day, operation ) )"
+        "AND mirror_marked = 0 AND namespace = {ns:String} AND agent = {agent:String}"
+        f"{cost_store.EVENTS_SERVED} GROUP BY org, day, operation ) )"
     ) in sql
     assert sql.count("toUInt64(0) AS unpriced") == 2 and "sum(unpriced) AS unpriced_ops" in sql
     assert [(r.operation, r.unpriced_ops) for r in out.rows] == [("memory.ask", 3)]
