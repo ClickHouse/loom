@@ -29,7 +29,7 @@ from server.knowledge.api.models_catalog import ModeAdvice, ModeMove
 from server.knowledge.app import contract_view
 from server.knowledge.domain import contract_choice, rolling
 from server.knowledge.domain.mode_advice import (
-    COPY_RULES,
+    LIVE_RULES,
     Advice,
     DataSetMode,
     Move,
@@ -435,8 +435,8 @@ def card_advice(
     """The newest generation's moves that still apply (`holds`) against each data set's mode
     now (`at`), with when their figures were read, the figures to a namespace admin
     (`admin`) alone; None when none does. Where the card's counts are `withheld`, no figure
-    is shown, and no move whose rule reads figures taken over every copy (`COPY_RULES`):
-    the spend and the reads of a copy the caller's labels may hide move them."""
+    is shown, and only the moves of rules that read live calls alone (`LIVE_RULES`): every
+    other rule reads the spend or the reads of copies the caller's labels may hide."""
     advice = _advice(row)
     if advice is None or advice.read_at is None:
         return None
@@ -452,7 +452,7 @@ def card_advice(
         for m in advice.moves
         if (mode := at.get(m.data_set)) is not None
         and holds(m, mode)
-        and not (withheld and m.rule in COPY_RULES)
+        and (not withheld or m.rule in LIVE_RULES)
     ]
     if not moves:
         return None

@@ -39170,9 +39170,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_decision_purge.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1453. **What a shared source's turns, the mining worker, the catalogue's copy counts and
-      spend and a source's retirement records counted goes only to a caller whose labels
-      keep every row of the namespace, and so does an assigned source's mining** (no
+1453. **What a shared source's turns, the mining worker, the catalogue's copy counts,
+      spend and fields and a source's retirement records counted goes only to a caller
+      whose labels keep every row of the namespace, and so does an assigned source's
+      mining** (no
       migration, no setting, no stored form; one wire field, the catalogue card's
       `counts_withheld`, and the update answer's `counts_withheld` also marks a
       re-derivation's, a channel's and a preview's withheld counts;
@@ -39191,10 +39192,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `documents` or `cost_30d`, its items no `documents`, `oldest_at` or `newest_at`, its
       progress no figure and its `mode_advice` no `signals` and no `demote_live` move, and
       marks the card `counts_withheld`; it reads the label scope of each namespace with
-      such a source when `fields` asks for `items`, `progress`, `mode_advice`, or `cost_30d`
-      as a namespace admin, and no count generation or ledger row of a source it
-      withholds, where N-1 read the scope only when `progress` was asked of a namespace
-      with a shared or assigned source.
+      such a source when the request fills `items` or `mode_advice`, both filled by
+      default, `progress`, or `cost_30d` for a namespace admin, and no count generation or
+      ledger row of a source it withholds, where N-1 read the scope only when `progress`
+      was asked of a namespace with a source assigned to a worker subject with namespace
+      access. `search.query`'s catalogue section, whose item hits fill `items`, and
+      `knowledge.get` of a `catalog://` address decide the same, and hold back the
+      request's store figures where they withhold. N keeps a source's fields row, whose
+      missing fields every reader's card shows and whose probe flag follows them, over the
+      copies that carry no removal entry, where N-1 keeps it over every copy; while both
+      builds write, a card shows the fields row the last complete listing wrote, by
+      either build.
       `knowledge.source.list_org`, `knowledge.source.sync_now`'s `requeued`, and in
       `knowledge.source.update` the channels, a re-derivation's counts and a profile
       preview's backfill `items` decide the same, and each holds back the request's
@@ -39212,7 +39220,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_turn_counts_labels.py`,
       `tests/unit/test_retirement_counts_labels.py`,
       `tests/unit/test_item_derive_pass.py`, `tests/unit/test_source_duplicates.py`,
-      `tests/unit/test_slack_private_listing.py` and `tests/unit/test_catalog_cards.py`
+      `tests/unit/test_slack_private_listing.py`, `tests/unit/test_catalog_cards.py`,
+      `tests/unit/test_catalog_card_advice.py`, `tests/unit/test_catalog_uri.py`,
+      `tests/unit/test_catalog_fields.py` and `tests/unit/test_source_items_view.py`
       check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them

@@ -1987,7 +1987,11 @@ make it once with their governance counts. The catalogue's card counts every cop
 spend books every copy's writes, and its mode advice reads both, so it answers such a
 caller no `documents` or `cost_30d` for such a source, no advice `signals` and no
 `demote_live` move, and its progress passes no admitted figure; it decides only when the
-request asks for one of those parts, and reads no count or spend of a source it withholds.
+request fills a part that reads such a figure (`items` or `mode_advice`, both filled by
+default, `progress`, or `cost_30d` to a namespace admin), and reads no count or spend of a
+source it withholds. A source's fields row, whose missing fields and probe flag every
+reader's card shows, is kept over the copies that carry no removal entry, as the document
+set counts are, so it needs no decision.
 A removal's counts go as
 [counts over every document](#counts-over-every-document) says, and a revocation purge's
 counts and holds only to a request with no principal whose read is not narrowed
@@ -7263,8 +7267,9 @@ caller counts every row. Where the caller's label scope cannot be read,
   reads of the copies, so of each such source it answers no card `documents` or
   `cost_30d`, no channel or team item's `documents`, `oldest_at` or `newest_at`, no
   progress figure, no advice `signals` and no `demote_live` move, and marks the card
-  `counts_withheld`. It decides only for a request that asks for `items`, `progress`,
-  `mode_advice`, or `cost_30d` as a namespace admin, leaving the flag out otherwise, and
+  `counts_withheld`. It decides only for a request that fills a part that reads such a
+  figure (`items` or `mode_advice`, both filled by default, `progress`, or `cost_30d` to a
+  namespace admin), leaving the flag out otherwise, and
   reads no count generation or ledger row of a source it withholds; `list_org`
   answers no `detail`, `failed_counts` or `lagging_container`. A retry by
   `knowledge.source.sync_now` answers such a caller no `requeued`. An update answers its

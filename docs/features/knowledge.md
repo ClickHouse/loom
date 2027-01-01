@@ -3060,8 +3060,9 @@ least `viewer`.
 
 When a full listing of a source shown to every reader of its namespace completes, Loom
 reads the fields its copies carry, the copies that listing left, without holding up the
-listing. A field an example relies on that none of them carries is missing and flags the
-card. An incremental turn reads only what changed, so it changes no verdict, and a field
+listing. Every reader of the namespace is shown the same fields, so a copy under a removal
+entry, which a reader who lacks the entry is not served, adds none. A field an example
+relies on that none of them carries is missing and flags the card. An incremental turn reads only what changed, so it changes no verdict, and a field
 only a few copies carry is not missing. A `github` source lists each repository whole at
 its own times, so its fields are read after a turn that ends one of those listings, once
 every repository has had one. A mirrored source's fields are not read, since they would
@@ -3195,8 +3196,8 @@ it to choose where to search.
   `documents`, `oldest_at` and `newest_at` null, `progress` with no figure, and
   `mode_advice` with no `signals` and no `demote_live` move, which reads the spend and the
   reads of the copies, and says so with `counts_withheld: true`. The flag is set only when
-  `fields` asks for one of those parts (`items`, `progress`, `mode_advice`, or `cost_30d`
-  to a namespace admin) and left out otherwise
+  the request fills a part that reads such a figure (`items` or `mode_advice`, both filled
+  by default, `progress`, or `cost_30d` to a namespace admin) and left out otherwise
   ([counts over every document](../architecture/labels.md#counts-over-every-document)).
 - `mode_advice` holds the moves of a data set's mode that its reads, live legs and spend
   over a window advise, computed once a day

@@ -259,7 +259,7 @@ class _Want:
     def copy_figures(self, admin: bool) -> bool:
         """Whether a part reads a figure taken over every copy of a source: the items'
         counts, the progress, the spend, which books every copy's writes, to an admin, and
-        the mode advice, whose `COPY_RULES` read the spend and the reads of the copies."""
+        the mode advice, whose rules but `LIVE_RULES` read the spend and the copies' reads."""
         return (
             self.counts
             or self.has("progress")

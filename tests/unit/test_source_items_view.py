@@ -716,6 +716,32 @@ async def test_a_tracker_every_reader_reads_shows_its_turn_s_counts_and_reads_no
     assert world["read"] == [] and world["prepared"] == 0
 
 
+@pytest.mark.parametrize("mode", ["shared", "connected", "worker"])
+@pytest.mark.parametrize("counted", [True, False], ids=["counted", "withheld"])
+def test_a_namespace_source_s_walk_figures_follow_the_decision_whatever_its_mode(
+    mode: str, counted: bool
+) -> None:
+    """A source whose copies live in the namespace counts its channels and teams over every
+    copy, a hidden one's included, whatever its credential mode. Fails when a read whose
+    counts are withheld is shown a channel's or a team's figure of such a source that
+    `served` does not name, so the figures fail open for a mode this build serves no
+    other way; or when a counted read is not shown them."""
+    chat = dataclasses.replace(PUBLIC, credential_mode=mode)
+    tracker = KnowledgeSource(
+        ORG, NS, "tracker", "linear", SID, items=[{"type": "workspace"}], credential_mode=mode
+    )
+    counts = {SID: {f"channel:{QUIET}": 4}}
+    seen = source_items_view.Seen(
+        frozenset(), "knowledge.source.list", counts=counts, counted=counted
+    )
+    channels = seen.view(chat, [KnowledgeSourceChannel(id=QUIET, name="seeded-quiet")])
+    teams = seen.team_view(tracker, [KnowledgeSourceTeam(id="T-OPS", name="Ops", documents=4)])
+    figures = (channels.documents, teams.documents, channels.walked, teams.walked)
+    assert figures == (
+        ({QUIET: 4}, {"T-OPS": 4}, True, True) if counted else ({}, {}, False, False)
+    )
+
+
 def test_an_audit_row_names_whole_the_items_a_list_shows_a_reader_no_copy_admits() -> None:
     """An audit row names whole the items a list shows a reader of the namespace whom no
     copy admits, and every other item by its type: of a chat source of member access, of

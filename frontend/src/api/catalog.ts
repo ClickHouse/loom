@@ -423,11 +423,14 @@ export interface CatalogCard {
   progress?: KnowledgeSourceProgress | null;
   /** The header of a card an earlier page served, carrying this page's items of it. */
   continued?: boolean;
-  /** Set where the server withheld the copies the card and its items counted, and the
-   *  spend booked for them, from a caller whose labels may hide a document of the
-   *  namespace: `documents`, `cost_30d`, each item's `documents`, `oldest_at` and
-   *  `newest_at` read null, and `mode_advice` holds no `signals` and no `demote_live`
-   *  move. Absent otherwise, and when the request asked for none of those parts. */
+  /** Set, for a source whose copies live in the namespace, where the server withheld the
+   *  copies the card and its items counted, and the spend booked for them, from a caller
+   *  whose labels may hide a document of the namespace, or could not be read:
+   *  `documents`, `cost_30d`, each item's `documents`, `oldest_at` and `newest_at` read
+   *  null, `progress` names no figure, and `mode_advice` holds no `signals` and no
+   *  `demote_live` move. Set only when the request fills a part that reads such a figure
+   *  (`items` or `mode_advice`, both filled by default, `progress`, or `cost_30d` to a
+   *  namespace admin); absent otherwise. */
   counts_withheld?: boolean;
 }
 

@@ -843,7 +843,9 @@ was full, complete and `ok`, or a complete and `ok` `github` turn that ended a
 repository's full listing once every repository has had one: `TurnResult.listed_whole`),
 `catalog_probe.record_fields` starts a task that reads the distinct tag prefixes of the
 source's live copies and keeps them in its fields row, so neither the commit's answer
-nor the sync turn waits for the read. After such a listing those copies are the
+nor the sync turn waits for the read. The row is shown to every reader of the namespace,
+so it reads only the copies that carry no removal entry, as the document set counts do
+([counts over every document](labels.md#counts-over-every-document)). After such a listing those copies are the
 documents it listed, the unchanged ones a worker did not send included, so a field only
 unchanged documents carry is never flagged as missing. An example field outside that set
 is missing. When it changes the verdict, or the last probe flags the card, the examples

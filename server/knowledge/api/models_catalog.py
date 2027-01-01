@@ -690,8 +690,9 @@ class CatalogCard(BaseModel):
     documents: int | None = None
     # True where your labels may hide a document of the namespace, or could not be read,
     # for a source whose copies live in the namespace, which are counted whole, a hidden
-    # one's included, and `fields` names a part that reads such a figure (`items`,
-    # `progress`, `mode_advice`, or `cost_30d` to a namespace admin): `documents`, each
+    # one's included, and the request fills a part that reads such a figure (`items` or
+    # `mode_advice`, both filled by default, `progress`, or `cost_30d` to a namespace
+    # admin): `documents`, each
     # item's `documents`, `oldest_at` and `newest_at`, and `cost_30d` are null, `progress`
     # names no figure, as knowledge.source.list answers, and `mode_advice` carries no
     # `signals` and no move that reads the spend or the reads of the copies. Left out when
