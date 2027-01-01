@@ -4,6 +4,7 @@ hidden values overlap in a text."""
 
 from __future__ import annotations
 
+import random
 import re
 import sys
 import unicodedata
@@ -1172,9 +1173,9 @@ def test_a_cleaned_text_cut_at_a_side_masks_the_part_of_a_spelling_inside_a_word
     """Fails when a text that spells cleaned headings and is cut at a side does not read
     `masked` in place of the word that holds the part of a spelling it begins or ends
     with there, or when a text that spells none does at a part inside a word; when a
-    heading line that ends a text cut at its end does not read so at the part it ends
-    with; or when one reads so in a text that is not cut, or where the line does not end
-    the text."""
+    heading line that begins a text cut at its start, or ends one cut at its end, does
+    not read so at the part it begins or ends with; or when one reads so in a text that
+    is not cut, or at a side where the line does not begin or end the text."""
     terms = _terms("ACME Corp")
     at_end, at_start = "Plans > xACME Co", "me CorpTM renewal"
 
@@ -1186,14 +1187,18 @@ def test_a_cleaned_text_cut_at_a_side_masks_the_part_of_a_spelling_inside_a_word
     assert terms.mask(last_line, cut=Cut.END).text == f"# Plans\n\n## {MASKED}"
     assert terms.mask(last_line).text == last_line
     assert terms.mask(first_line, cut=Cut.END).text == first_line
+    assert _terms("ACME # 70").mask("# 70s renewal", cut=Cut.START).text == f"{MASKED} renewal"
+    assert _terms("ACME # 70").mask("# 70s renewal").text == "# 70s renewal"
+    second_line = "The plan.\n\n# 70s renewal"
+    assert _terms("ACME # 70").mask(second_line, cut=Cut.START).text == second_line
 
 
 def test_a_spelling_widened_over_the_word_it_stands_in_keeps_its_class() -> None:
     """Fails when a text that spells cleaned headings and holds a value of each of two
     classes, each inside a longer word of its own, is not counted under both classes;
     when a range of a heading line of a text read by whole words is not placed in the
-    text or loses its class; or when a spelling such a line holds on whole words is two
-    ranges."""
+    text or loses its class; when a spelling such a line holds on whole words is two
+    ranges; or when the line after a heading line is not read by whole words."""
     terms = Terms.of([("customer_id", "ACME Corp"), ("contact", "low")])
 
     m = terms.mask("Plans > Overflow of ACME Corporation", cleaned=True)
@@ -1209,19 +1214,26 @@ def test_a_spelling_widened_over_the_word_it_stands_in_keeps_its_class() -> None
     assert (m.text, m.cuts) == (f"Call {MASKED}.\n\n# {MASKED}", ((5, 14), (19, 27)))
     assert m.classes == {"contact", "customer_id"}
     assert terms.mask("## ACME Corp renewal").cuts == ((3, 12),)
+    assert (
+        terms.mask("# Overflow\nbelow the ACME Corporation line").text
+        == f"# {MASKED}\nbelow the ACME Corporation line"
+    )
 
 
-# A line of a text read by whole words that holds a value with letters written after it,
-# and the line as it reads: a heading line reads `masked` in place of that word.
+# A line of a text read by whole words, and the line as it reads under ACME Corp: a
+# heading line reads masked in place of the word the spelling stands in, and any other
+# line (None) is read by whole words.
 _LINES = [
     pytest.param("# ACME CorpTM", "# masked", id="one #"),
     pytest.param("###### ACME CorpTM", "###### masked", id="six #"),
     pytest.param("#\tACME CorpTM", "#\tmasked", id="a tab after the run"),
-    pytest.param("   ## ACME CorpTM", "   ## masked", id="three blanks before"),
-    pytest.param("    ### ACME CorpTM", "    ### masked", id="four blanks before"),
+    pytest.param("   #### ACME CorpTM", "   #### masked", id="three blanks before"),
+    pytest.param("    ##### ACME CorpTM", "    ##### masked", id="four blanks before"),
     pytest.param("\t## ACME CorpTM", "\t## masked", id="a tab before"),
     pytest.param("> ## ACME CorpTM", "> ## masked", id="a quote mark before"),
+    pytest.param(">> # ACME CorpTM", ">> # masked", id="two quote marks before"),
     pytest.param("#ACME CorpTM", None, id="no blank after the run"),
+    pytest.param("#\nACME CorpTM", None, id="a line feed after the run"),
     pytest.param("####### ACME CorpTM", None, id="seven #"),
     pytest.param("Plans ## ACME CorpTM", None, id="the run inside the line"),
     pytest.param("ACME CorpTM\n=====", None, id="underlined"),
@@ -1241,6 +1253,68 @@ def test_a_heading_line_begins_with_one_to_six_hashes_and_a_blank_or_a_tab(
 
     assert m.text == (masked or line)
     assert m.classes == ({"customer_id"} if masked else set())
+
+
+# How a line of a text starts, with whether that makes it a heading line, and how it goes
+# on: a value with letters written after it, before it, on both sides and on neither, and
+# two values, each inside a longer word.
+_LINE_STARTS = [
+    ("# ", True),
+    ("## ", True),
+    ("### ", True),
+    ("#### ", True),
+    ("##### ", True),
+    ("###### ", True),
+    ("#\t", True),
+    ("   ## ", True),
+    ("> ## ", True),
+    (">> # ", True),
+    ("#", False),
+    ("####### ", False),
+    ("Plans ## ", False),
+]
+_LINE_ENDS = [
+    "ACME CorpTM",
+    "reACME Corp",
+    "reACME CorpTM",
+    "ACME Corp",
+    "Overflow of ACME CorpTM",
+]
+
+
+def _joined(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """`ranges` in text order, those that share a character as one."""
+    out: list[tuple[int, int]] = []
+    for start, stop in sorted(ranges):
+        if out and start < out[-1][1]:
+            out[-1] = (out[-1][0], max(stop, out[-1][1]))
+        else:
+            out.append((start, stop))
+    return out
+
+
+def test_a_text_reads_as_its_whole_words_and_as_each_heading_line_of_it_read_alone() -> None:
+    """Fails when a text of heading lines and other lines, in any order and with an empty
+    line between some, is not replaced at the ranges it holds read by whole words and at
+    those each heading line of it holds read alone as a text that spells cleaned
+    headings: when a range of a line that is no heading line is kept, when a range of a
+    heading line is dropped, or when a range is placed at another offset."""
+    terms = Terms.of([("customer_id", "ACME Corp"), ("contact", "low")])
+    lines = [(start + end, heading) for start, heading in _LINE_STARTS for end in _LINE_ENDS]
+    walk = random.Random(0)
+    for _ in range(300):
+        text, expected = "", []
+        for line, heading in walk.choices(lines, k=walk.randint(1, 8)):
+            if text:
+                text += walk.choice(("\n", "\n\n"))
+            if heading:
+                alone = terms.replaced(line, cleaned=True)
+                expected += [(len(text) + a, len(text) + b) for a, b, _ in alone]
+            text += line
+        # With each `#` written as `+` the text holds no heading line.
+        expected += [(a, b) for a, b, _ in terms.replaced(text.replace("#", "+"))]
+
+        assert [(a, b) for a, b, _ in terms.replaced(text)] == _joined(expected), text
 
 
 _SIGN_WORD = f"{_L1}{_SIGN}{_L2}"

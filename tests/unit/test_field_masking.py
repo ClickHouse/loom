@@ -67,14 +67,17 @@ from server.knowledge.app import (
     field_masking,
     ingest,
     ingest_jobs,
+    ingest_run,
     item_labels,
     sources,
     synthesize,
 )
 from server.knowledge.app.search import HybridSearchQuery
+from server.knowledge.domain import convert, unfurl
 from server.knowledge.domain.citations import compared_text
 from server.knowledge.domain.discussion import CitedSpan
 from server.knowledge.domain.docset import FacetPredicate
+from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.domain.grep_match import CUT, LINE_CHARS_MAX
 from server.knowledge.domain.hidden_text import Served
@@ -1471,6 +1474,38 @@ async def test_a_list_preview_cut_inside_a_heading_line_masks_a_value_inside_a_l
 
     assert row.content_preview == f"# Plans\n\n## {MASKED} ren"
     assert world.counted == [("customer_id", "list", 1)]
+
+
+async def test_a_heading_a_renderer_of_a_files_blocks_writes_masks_a_value_inside_a_longer_word(
+    world: ClassedWorld,
+) -> None:
+    """Fails when the line either renderer of a file's blocks writes for a heading, or
+    that line as a quoted page holds it, holds a value of a class the caller lacks
+    inside a longer word and does not read `masked` in place of that word, or when the
+    three texts are not counted."""
+    world.value("t/1", "ACME Corp")
+    artifact = Artifact(
+        format="html",
+        parser="test",
+        parser_version="1",
+        blocks=(Block(id="b0", type="heading", text=_JOINED, depth=2),),
+        coverage=Coverage(unit="chars", total=len(_JOINED), extracted=len(_JOINED)),
+    )
+    text = ingest_run.render_text(artifact).content
+    markdown = convert.artifact_markdown(artifact).content
+    url = "https://a.example.com/x"
+    quoted = unfurl.quote_block(url, datetime(2030, 1, 2, tzinfo=UTC), markdown)
+
+    masked = await field_masking.masked_texts(
+        ORG, [(("support", "t/1"), t) for t in (text, markdown, quoted)], "fetch"
+    )
+
+    assert [m.text for m in masked] == [
+        f"## {_JOINED_MASKED}",
+        f"## {_JOINED_MASKED}",
+        f"> Unfurled from {url} at 2030-01-02T00:00:00Z\n>\n> ## {_JOINED_MASKED}",
+    ]
+    assert world.counted == [("customer_id", "fetch", 3)]
 
 
 async def test_a_request_that_reads_the_class_reads_a_cleaned_heading_as_stored(
