@@ -1552,7 +1552,7 @@ def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatc
 
 
 # A module that builds a semaphore in each form the finder reads as kept past one call,
-# and in the two it leaves out.
+# and in the three it leaves out.
 FORMS = """\
 import asyncio
 import threading
