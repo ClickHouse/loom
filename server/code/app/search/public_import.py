@@ -44,22 +44,49 @@ _MAX_SECONDS = 0.15  # not a setting: limit the share an excerpt takes of the se
 _RANK_SECONDS = 0.35  # not a setting: one optional read within the same request budget
 
 
-def _changes_export(
-    tree: ast.Module, owner: str, method: str, *, bindings: list[ast.AST] | None = None
-) -> bool:
-    # Class bodies execute on import. Decline direct access to a live
-    # namespace here, since even a later write through an alias can replace
-    # the function. A helper using its own locals never runs by definition.
-    scope = bindings.copy() if bindings is not None else py_member_reads._binding_nodes(tree)
+def _import_scope(bindings: list[ast.AST]) -> list[ast.AST]:
+    # Class bodies execute on import. Comprehension variables are local,
+    # but a target can also write to a module attribute or dictionary.
+    scope = bindings.copy()
+    targets: list[ast.AST] = []
     for node in scope:
         if isinstance(node, ast.ClassDef):
             scope.extend(
                 py_member_reads._binding_nodes(ast.Module(body=node.body, type_ignores=[]))
             )
-        if isinstance(node, ast.Name) and node.id in {"globals", "locals", "vars", "exec", "eval"}:
-            return True
-        if isinstance(node, ast.Attribute) and node.attr == "__dict__":
-            return True
+        elif isinstance(node, ast.comprehension):
+            targets.extend(ast.walk(node.target))
+    return scope + targets
+
+
+def _namespace_access(node: ast.AST) -> bool:
+    # A later write through a dictionary alias leaves no binding to check.
+    match node:
+        case ast.Name(id=name) | ast.Attribute(attr=name) | ast.alias(name=name):
+            return name in {
+                "globals",
+                "locals",
+                "vars",
+                "exec",
+                "eval",
+                "__dict__",
+                "__globals__",
+                "__builtins__",
+                "f_globals",
+                "f_locals",
+                "getattr",
+            }
+    return False
+
+
+def _changes_export(
+    tree: ast.Module, owner: str, method: str, *, bindings: list[ast.AST] | None = None
+) -> bool:
+    scope = _import_scope(
+        bindings if bindings is not None else py_member_reads._binding_nodes(tree)
+    )
+    if any(map(_namespace_access, scope)):
+        return True
     # A qualified write can replace the export through an alias. Decline
     # either name without guessing the receiver. For free functions a
     # setter in an unrelated function need not change the module.
