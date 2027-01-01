@@ -142,7 +142,8 @@ async def place_related(
     if _OTHER_SUBJECT.search(query):
         return ranked
     if ranked[0].path.endswith(".py") and (hook := select_emitted_hook(ranked, query, duplicates)):
-        return _place(st, ranked, query, duplicates, hook, python_parts=True)
+        generator, documentation = hook
+        return _place(st, ranked, query, duplicates, (generator,), documentation=documentation)
     if "@" not in query and (failure := select_failure(ranked, query, duplicates)):
         # A package can also export a function with the package name.
         # "What does pkg use?" refers to the qualifier of pkg.api here.
@@ -151,9 +152,7 @@ async def place_related(
             "it",
             query,
         )
-        return _place(
-            st, ranked, query, duplicates, failure.helpers, entry=failure.entry, python_parts=True
-        )
+        return _place(st, ranked, query, duplicates, failure.helpers, entry=failure.entry)
     selected = _select(ranked, query, duplicates)
     if not selected and "@" in query and ranked[0].path.endswith(".py"):
         selected = await select_decorator(ranked, query, duplicates, verify_factory)
@@ -184,7 +183,7 @@ def _place(
     *,
     priority: tuple[int, ...] = (),
     entry: int | None = None,
-    python_parts: bool = False,
+    documentation: int | None = None,
 ) -> list[CodeUnit]:
     from server.code.app.answer_excerpts import asks_for_named_callers
     from server.code.app.search.function_question import asks_for_wrapper
@@ -193,6 +192,7 @@ def _place(
         name = bare_name(ranked[i].symbol)
         if asks_for_named_callers(query, name) or asks_for_wrapper(query, name):
             return ranked
+    python_parts = entry is not None or documentation is not None
     if (
         not all(_one_definition(ranked[i], duplicates, python_parts=python_parts) for i in selected)
         or len({u.unit_id for u in ranked}) != len(ranked)
@@ -205,7 +205,8 @@ def _place(
     # Reserve the public card before larger helpers can exhaust a small page.
     placement = selected if entry is None or entry in selected else (entry, *selected)
     order = _order(ranked, placement, query, fixed)
-    if not order:
+    # A pinned hit can make an earlier result the one that leaves the page.
+    if not order or (documentation is not None and documentation not in order[:_FIRST_PAGE]):
         return ranked
     # A short page can fit the direct pair even when the supporting bodies are too large.
     group = priority or selected

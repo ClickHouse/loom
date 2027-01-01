@@ -21,8 +21,8 @@ def _hook(query: str, leader: CodeUnit) -> tuple[str, str] | None:
     if len(hooks) != 1 or "?" not in query or "~~~" in query or "```" in query:
         return None
     name = hooks.pop()
-    api = re.escape(bare_name(leader.symbol))
-    owners = {m[1] for m in re.finditer(rf"(?<![\w.])([a-z]\w*)\.{api}\s*\(", query)}
+    api = bare_name(leader.symbol)
+    owners = {m[1] for m in re.finditer(rf"(?<![\w.])([a-z]\w*)\.{re.escape(api)}\s*\(", query)}
     if len(owners) != 1:
         return None
     owner = owners.pop()
@@ -33,6 +33,7 @@ def _hook(query: str, leader: CodeUnit) -> tuple[str, str] | None:
     from server.code.app.search import function_question as question
 
     prose = question._QUALIFIED_CALL.sub("call(", query)
+    requests = (part for part in re.split(r"(?<=[.?!])\s+", query) if part.endswith("?"))
     if (
         not asks_about_behavior(query)
         or not question._implementation_request(query)
@@ -40,6 +41,7 @@ def _hook(query: str, leader: CodeUnit) -> tuple[str, str] | None:
         or question._LOCATION.search(prose)
         or question._OTHER_SUBJECT.search(prose)
         or question._asks_for_its_callers(query)
+        or any(asks_for_named_callers(part, api) for part in requests)
         or asks_for_named_callers(query, name)
         or asks_for_named_callers(query, "hook")
         or re.search(r"\bexamples?\b", query, re.I)
@@ -166,10 +168,10 @@ def _emits(unit: CodeUnit, duplicates: list[CodeUnit], call: str) -> bool:
 
 def select_emitted_hook(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
-) -> tuple[int, ...]:
-    """Only a documented package hook in a visible generated call can move."""
+) -> tuple[int, int] | None:
+    """Identify the generator and the public function that documents its hook."""
     if not ranked or "__" not in query or len(ranked) + len(duplicates) > 2 * _POOL:
-        return ()
+        return None
     leader = ranked[0]
     if (
         leader.kind != "function"
@@ -178,7 +180,7 @@ def select_emitted_hook(
         or not source_lines(leader)
         or not (target := _hook(" ".join(query.split()), leader))
     ):
-        return ()
+        return None
     name, owner = target
     package = leader.path.rpartition("/")[0]
     call = f"self.{name}()"
@@ -191,7 +193,7 @@ def select_emitted_hook(
         and production_source(u)
     ]
     if len(candidates) != 1:
-        return ()
+        return None
     i, unit = candidates[0]
     if (
         not 0 < i < len(ranked)
@@ -202,11 +204,9 @@ def select_emitted_hook(
         or is_generated_file(unit.path)
         or not _emits(unit, duplicates, call)
     ):
-        return ()
+        return None
     mention = re.compile(rf"\b{re.escape(name)}\b")
-    # A new hit takes the last slot away from the current page.
-    retained = _FIRST_PAGE - int(i >= _FIRST_PAGE)
-    for entry in ranked[:retained]:
+    for j, entry in enumerate(ranked[:_FIRST_PAGE]):
         if (
             entry.path == unit.path
             and entry.via == "both"
@@ -216,5 +216,5 @@ def select_emitted_hook(
             and (fn := plain_function(entry, duplicates))
             and mention.search(ast.get_docstring(fn, clean=False) or "")
         ):
-            return (i,)
-    return ()
+            return i, j
+    return None
