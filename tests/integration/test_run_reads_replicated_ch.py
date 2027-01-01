@@ -99,8 +99,8 @@ def replicas(raw: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, s
             )
             # Every table but run_reads that a reply's record reads, copied empty: a row served
             # without its label columns makes the record read the org's label removal entries.
-            # The gate key's control_state is stubbed in `org`, not copied: a KeeperMap copy
-            # keeps loom's Keeper path and its keys.
+            # The gate key's control_state is stubbed for every test (tests/_run_record_gate.py),
+            # not copied: a KeeperMap copy keeps loom's Keeper path and its keys.
             raw.command(f"CREATE TABLE {db}.label_removals AS {source}.label_removals")
         describe_cache_clear()
         monkeypatch.setattr(settings, "ch_database", names[0])

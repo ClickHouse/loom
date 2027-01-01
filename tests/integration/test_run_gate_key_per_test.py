@@ -1,7 +1,7 @@
 """The run record's gate key that another process of the deployment stored, on the test's
 own stores, through the real HTTP transport in this process: each test starts with the gate
-never opened (`tests/integration/conftest.py`), so a server in this process that reads no
-live replica serves a bot that can write instead of refusing it. Skips without LOOM_CH_HOST.
+never opened (`tests/_run_record_gate.py`), so a server in this process that reads no live
+replica serves a bot that can write instead of refusing it. Skips without LOOM_CH_HOST.
 """
 
 from __future__ import annotations

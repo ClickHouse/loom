@@ -71,6 +71,7 @@ import pytest_asyncio
 
 from tests import _loop_state
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
+from tests._run_record_gate import _run_reads_gate_never_opened  # noqa: F401 — a fixture
 from tests.integration import _moved_tables, _session_protection
 from tests.integration._bisect_links import bisect_world  # noqa: F401 — a fixture
 from tests.integration._fake_notes import notes  # noqa: F401 — a fixture
@@ -417,31 +418,6 @@ def isolated_retirement_gate() -> Iterator[None]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(retirement, "_gate", retirement.RetirementGate())
         yield
-
-
-@pytest.fixture(autouse=True)
-def _run_reads_gate_never_opened() -> Iterator[None]:
-    """No process of the deployment has found the run record's gate open: its key reads
-    absent and takes no write, and no test carries this process's answer to the next. A key
-    that a server, or a lifespan run in this process, stored on these stores would otherwise
-    make a test that sends no heartbeat refuse a bot 503 `fleet_unread`. The gate still
-    opens on a live replica at the migration, such as CI's server. A test of the gate
-    replaces `run_reads.store.gate_opened` and `note_gate_opened`."""
-    from server.memory.app import run_reads
-
-    async def absent() -> bool:
-        return False
-
-    async def no_write() -> None:
-        return None
-
-    # Before too: a module-scoped fixture may have asked the gate before this one ran.
-    run_reads._reset_for_tests()
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(run_reads.store, "gate_opened", absent)
-        patch.setattr(run_reads.store, "note_gate_opened", no_write)
-        yield
-    run_reads._reset_for_tests()
 
 
 @pytest.fixture(scope="session", autouse=True)
