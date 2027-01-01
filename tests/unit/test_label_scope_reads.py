@@ -1816,6 +1816,26 @@ async def converted_after_a_directory_subquery(ch, org, ns, key="org"):
     )
 
 
+async def converted_bounded_by_unrolled_runs(ch, org, ns):
+    params = {"org": org, "ns": ns}
+    names = await label_scope.where(params, org=org, targets=[ns])
+    return await ch.query_all(
+        f"SELECT 1 FROM loom.memory FINAL WHERE {names} AND memory_key IN (SELECT key FROM "
+        "loom.agent_runs ARRAY JOIN memories_used AS key WHERE namespace = {ns:String})",
+        params,
+    )
+
+
+async def converted_unrolling_its_own_rows(ch, org, ns):
+    params = {"org": org, "ns": ns}
+    names = await label_scope.where(params, org=org, targets=[ns])
+    return await ch.query_all(
+        "SELECT tag FROM loom.memory FINAL ARRAY JOIN tags AS tag "
+        f"WHERE {names} AND namespace = {{ns:String}}",
+        params,
+    )
+
+
 DIRECTORY = "loom.namespaces"
 
 
@@ -1913,10 +1933,12 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     or a converted read that keeps its own namespace term; or fails one that takes the
     condition itself, through a condition builder, a labelled org scope or a nested
     function, or hands it to a statement builder, or keeps a namespace term on a table
-    without labels read beside it or in a subquery that bounds it, a value formatted
-    between that table and the term, or a table named through a constant; or passes a
-    term left in a statement that joins a labelled table to one without labels, or one
-    after a subquery of a table without labels, which bounds the labelled table's read."""
+    without labels read beside it or in a subquery that bounds it, its rows unrolled by an
+    `ARRAY JOIN` or not, a value formatted between that table and the term, or a table
+    named through a constant; or passes a term left in a statement that joins a labelled
+    table to one without labels, one after a subquery of a table without labels, which
+    bounds the labelled table's read, or one on a labelled table whose rows an `ARRAY JOIN`
+    unrolls."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _FIXTURE)
     index = label_reads.analyse([module], {"server.fixture:_statement"})
     reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
@@ -1933,6 +1955,8 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
         "converted_joining_a_directory_read",
         "converted_bounded_by_a_directory_read",
         "converted_after_a_directory_subquery",
+        "converted_bounded_by_unrolled_runs",
+        "converted_unrolling_its_own_rows",
         "converted_bounded_by_a_named_directory_read",
         "through_builder",
         "org_wide",
@@ -1959,6 +1983,7 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
         "converted_keeping_its_term",
         "converted_joining_a_directory_read",
         "converted_after_a_directory_subquery",
+        "converted_unrolling_its_own_rows",
     }
 
 
