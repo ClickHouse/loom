@@ -7390,6 +7390,17 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
         parameters={"org": org, "ns": secret, "run": run},
     ).result_rows
     assert stored == [(2,)]
+    wait_until(
+        lambda: (
+            ch_client.query(
+                "SELECT uniqExact(memory_key) FROM loom.memory WHERE org = {org:String}"
+                " AND namespace = {ns:String}",
+                parameters={"org": org, "ns": secret},
+            ).result_rows
+            == [(2,)]
+        ),
+        description="the memories of the unreadable namespace are stored",
+    )
 
     assert _without_timing(ok("run.reliance", reliance)) == before
     refused = _post(control_plane_url, ann, "run.reliance", {**reliance, "namespaces": [secret]})

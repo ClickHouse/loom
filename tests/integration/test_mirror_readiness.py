@@ -84,8 +84,8 @@ def test_a_red_prerequisite_keeps_mirrors_off_and_every_surface_names_it(
     lowest_live(monkeypatch, instances.schema_version())
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     monkeypatch.setattr(mirror_readiness, "_kept", (0.0, False))
-    # The doctor is a process of its own: another test may have left this process's client
-    # connected on a loop that is closed.
+    # The doctor is a process of its own, which runs its own event loop: another test may have
+    # left this process's client connected on the session's loop.
     monkeypatch.setattr(ch, "_ch", ch.CHClient())
 
     async def surfaces() -> tuple[Any, ...]:

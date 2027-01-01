@@ -219,6 +219,8 @@ async def test_ladder_version_then_nearest_then_none(
     deleted it and of a key one agent wrote too. A key no row was ever stored at is not listed."""
     ns = _ns("ladder")
     copy = "the orders cluster is restored from the newest snapshot"
+    # A live shared copy alone does not count as a row stored at its key, so the item is
+    # listed only beside this one. Drop it once a live copy counts.
     _put(
         ch_client,
         {"org": ORG, "namespace": ns},
@@ -1125,11 +1127,13 @@ async def test_served_text_erased_since_is_unavailable(
         assert (answer["found"], answer["items"]) == (False, [])
         assert answer["coverage"]["gaps"] == never["coverage"]["gaps"]
         return
+    # The key was judged: it is left out because no row holds it, not because the read failed.
+    assert ("receipts", "access_unchecked") not in _gaps(answer)
     assert answer["items"] == []
     assert [g for g in answer["coverage"]["gaps"] if g["kind"] == "memory"] == []
 
 
-async def test_a_head_an_erasure_stamped_answers_as_never_held(
+async def test_a_head_an_erasure_stamped_answers_with_no_text(
     client: httpx.AsyncClient,  # noqa: F811
     me: dict[str, str],  # noqa: F811
     ch_client: Any,
