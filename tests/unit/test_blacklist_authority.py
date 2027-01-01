@@ -24,7 +24,6 @@ from server.core import request_work
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.memory.api.models_blacklist import BlacklistAddInput, BlacklistRemoveInput
 from server.memory.api.models_bulk import MemoryBulkSetOutput
-from server.memory.app import blacklist_guard
 from server.memory.app.blacklist_guard import REGEX_MAX_LENGTH, compile_regex
 from server.operations.base import Role
 
@@ -49,13 +48,6 @@ REMOVE_ALLOWED = {
     "org": {"ORG_ADMIN"},
     "global": {"PLATFORM_ADMIN"},
 }
-
-
-@pytest.fixture(autouse=True)
-def _outside_a_request() -> None:
-    """No request's regex budget: a test that served an op in this process leaves its own,
-    partly spent, in the context these tests run in."""
-    blacklist_guard.per_value_budget()
 
 
 def _auth(role: str, org: str = ORG, namespaces=(NS,)) -> AuthInfo:
