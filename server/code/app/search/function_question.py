@@ -342,6 +342,8 @@ def _group_lookup(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> boo
     # like a lookup. Keep any request outside those tokens intact.
     if not _LOOKUP.search(query):
         return False
+    # A decorator in the setup can be named define without requesting a definition.
+    query = re.sub(r"(?<![\w.])@\w+\.\w+(?=\s*\()", "@decorator", query)
     for unit in page:
         if unit.unit_id in ids and unit.kind == "function":
             name = bare_name(unnumbered(unit.symbol))

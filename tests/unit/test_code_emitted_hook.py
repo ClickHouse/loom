@@ -175,6 +175,8 @@ def test_a_generated_api_can_identify_a_handwritten_builder() -> None:
 
 
 def test_the_emitted_call_can_follow_a_decorated_setup_on_the_same_page() -> None:
+    from server.code.app.search.function_question import group_subject
+
     lead = _unit("record", _PUBLIC, 1)
     other = _unit("other", "def other():\n    pass\n", 14)
     head = _unit("render", _HEAD, 20)
@@ -187,3 +189,5 @@ def test_the_emitted_call_can_follow_a_decorated_setup_on_the_same_page() -> Non
     result = place_related(state, [lead, other, call], query, [head, tail])
     assert result == [lead, call, other]
     assert state.body_group == (call.unit_id,)
+    assert group_subject(query, result, state.body_group)
+    assert not group_subject(query + " Where is the call?", result, state.body_group)
