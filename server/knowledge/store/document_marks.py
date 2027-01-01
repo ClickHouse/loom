@@ -1155,12 +1155,29 @@ async def open_counts(
 async def open_summary(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
-    """How many marks are open in the namespace, and the earliest opening of an open part
-    that is not back to the text (None when no open mark alarms)."""
+    """How many marks are open under the namespace's own name, and the earliest opening of
+    an open part that is not back to the text (None when no open mark alarms), counting
+    only the marks of the documents the request's label condition admits there: a mark
+    holds no label column, so its document decides, as a stale page's do (`stale_page`).
+    The plain filter admits every document of the name, and reads none. The weekly
+    reminder reads it in the scope of no principal, which leaves out a document that
+    carries a removal entry whose rule lapsed."""
+    scope = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    marks = (
+        f"FROM {OPEN} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+        " AND tombstoned_at IS NULL"
+    )
+    admitted = ""
+    if not scope.plain:
+        documents = label_scope.namespaces_sql(scope, params, prefix="sd")
+        admitted = (
+            " AND source_uri IN (SELECT source_uri FROM loom.documents FINAL"
+            f" WHERE org = {{org:String}} AND {documents}"
+            f" AND source_uri IN (SELECT source_uri {marks}))"
+        )
     rows = await (ch or _default_client()).query_all(
-        f"SELECT count() AS marks, min(oldest_alarm_at) AS oldest FROM {OPEN} FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
-        {"org": org, "ns": namespace},
+        f"SELECT count() AS marks, min(oldest_alarm_at) AS oldest {marks}{admitted}", params
     )
     if not rows:
         return 0, None
