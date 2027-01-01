@@ -523,13 +523,14 @@ async def test_owed_heads_among_reads_each_namespaces_key_range_to_the_limit(
     pg_conn: Any, org: str, ns: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the one read of several derived shadows' owed heads answers out of
-    (namespace, address) order, past its limit over them all, misses a parked delivery or
-    a tombstone, names a published head, or reads more of a shadow's deliveries under a
-    backlog than the limit: each shadow takes one ordered range of the deliveries' primary
-    key that stops at the limit. `= ANY` over the key's second column under one `ORDER BY`
-    is no ordered read on Postgres 16, which then reads every delivery of the shadows."""
+    (namespace, address) order or past its limit over them all, misses a parked delivery
+    or a tombstone, names a published head, or, at the limit the server binds, reads more
+    deliveries under a backlog than the limit: each shadow takes one ordered range of the
+    deliveries' primary key, and the read stops at the limit's owed heads over them all.
+    `= ANY` over the key's second column is no ordered read on Postgres 16, and a sort of
+    the answer in the statement reads every shadow's range to the limit first."""
     from server.core import pg
-    from server.knowledge.store import pg_documents
+    from server.knowledge.store import documents, pg_documents
 
     shadows = [f"{ns}-{k}~derived" for k in "abc"]
     try:
@@ -561,7 +562,9 @@ async def test_owed_heads_among_reads_each_namespaces_key_range_to_the_limit(
         ]
         asked = [*reversed(shadows), f"{ns}-absent~derived"]
         assert await pg_documents.owed_heads_among(org, asked, limit=50) == owed
-        assert await pg_documents.owed_heads_among(org, asked, limit=3) == owed[:3]
+        # Past the limit which owed heads come back is not decided: every caller refuses.
+        cut = await pg_documents.owed_heads_among(org, asked, limit=3)
+        assert len(cut) == 3 and set(cut) <= set(owed)
 
         sent: list[Any] = []
         fetch = pg.fetch
@@ -571,7 +574,7 @@ async def test_owed_heads_among_reads_each_namespaces_key_range_to_the_limit(
             return await fetch(sql, *args)
 
         monkeypatch.setattr(pg, "fetch", record)
-        limit = 11
+        limit = documents.MAX_SHADOW_OWED + 1
         await pg_documents.owed_heads_among(org, shadows, limit=limit)
         ((sql, args),) = sent
         # Each shadow's backlog of 2,000 owed copies, under statistics taken with them. The
@@ -591,10 +594,11 @@ async def test_owed_heads_among_reads_each_namespaces_key_range_to_the_limit(
 
         deliveries, heads, walked = _scans(plan)
         assert _by_key(deliveries, "knowledge_deliveries_pkey", "namespace = n.namespace"), walked
-        # One range a shadow, each read in key order to the limit and no further.
-        assert deliveries["Actual Loops"] == len(shadows), walked
+        # The first shadow's range, read in key order, holds the limit's owed heads: the
+        # read stops there and reads no other shadow's.
+        assert deliveries["Actual Loops"] == 1, walked
         assert _rows_read(deliveries) <= limit, walked
-        assert heads["Actual Loops"] <= limit * len(shadows), walked
+        assert heads["Actual Loops"] <= limit, walked
         assert _by_key(heads, "knowledge_heads_pkey", "source_uri = d.source_uri"), walked
     finally:
         for table in ("knowledge_deliveries", "knowledge_heads"):

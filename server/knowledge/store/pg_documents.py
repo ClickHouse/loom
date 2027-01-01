@@ -942,11 +942,14 @@ async def owed_heads_among(
 ) -> list[tuple[str, str, int, bool]]:
     """(namespace, address, revision, deleted) of the heads of `namespaces`, live and
     tombstone, any writer, whose own delivery is owed or parked, in (namespace, address)
-    order and at most `limit` over them all, in one statement. For each namespace it reads
-    the deliveries of its range of the primary key in order until `limit`, and for each
-    the head at its address, as `owed_prefixes` reads a range a prefix: a filter of the
-    namespaces with `= ANY` under one `ORDER BY` is no ordered read of the key on
-    Postgres 16, which then reads every delivery of the namespaces before the limit."""
+    order and at most `limit` over them all, in one statement. For each namespace in turn
+    it reads the deliveries of its range of the primary key in address order, as
+    `owed_prefixes` reads a range a prefix, and for each the head at its address, and it
+    stops at `limit` owed heads over them all, past the settled deliveries not yet swept
+    and the older versions' deliveries in a range. Which heads it answers when more are
+    owed is not decided, and every caller refuses there. A filter of the namespaces with
+    `= ANY` is no ordered read of the key on Postgres 16, and a sort of the answer in the
+    statement would read every namespace's range to the limit first."""
     names = sorted({n for n in namespaces if not pg.unstorable(n)})
     if pg.unstorable(org) or not names:
         return []
@@ -959,16 +962,15 @@ async def owed_heads_among(
         "WHERE NOT d.settled AND h.org = d.org AND h.namespace = d.namespace "
         "AND h.source_uri = d.source_uri AND h.version = d.version LIMIT 1) h "
         "WHERE d.org = (SELECT $1::text) AND d.namespace = n.namespace "
-        "ORDER BY d.source_uri LIMIT $3) o "
-        "ORDER BY o.namespace, o.source_uri LIMIT $3",
+        "ORDER BY d.source_uri LIMIT $3) o LIMIT $3",
         org,
         names,
         limit,
     )
-    return [
+    return sorted(
         (str(r["namespace"]), str(r["source_uri"]), int(r["revision"]), bool(r["deleted"]))
         for r in rows
-    ]
+    )
 
 
 async def owed_heads_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:

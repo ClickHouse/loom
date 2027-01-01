@@ -6166,26 +6166,28 @@ list's page in the `stale_since` order, which judges a deleted document whatever
 asked), a legal hold's page of documents (`knowledge.legal_hold.get` with `documents`,
 `waiting_only` or `if_removed`, for a caller who may not read every row of the
 namespace) and its counts per source (`documents_on_hold` in `knowledge.source.list` and
-`knowledge.source.inspect`) leave such a tombstone out the same way, in the statement that reads the page (`documents._moved_in`, through
-`documents.judged_and` and `documents.outranked_and` for the lists), so it takes no
-place on a page, moves no cursor and counts under no folder prefix, as once the moved
-row lands. They read the owed heads of the shadows of every namespace they list in one
-statement (`documents.heads_owed_among`), and the bound is over them all, once a request:
-a list of many namespaces reads no more owed heads, and binds no more addresses, than a
-list of one. Parked deliveries count among the owed heads and are not retried on their
-own, so more than 1,000 of them refuse those reads until an operator retries or removes
-them, as the [Postgres operations](../operations/postgres.md#what-the-boot-checks) page
-describes (`postgres.parked_knowledge_deliveries` counts them). The addresses found are bound as two lists
-whatever the number of namespaces, the addresses and the keys of the (namespace,
-address) pairs, each in as many parameters as it takes (`ch_params.array_unfolded`) and
-narrowed as the read is, so a backlog of the shadows' publication stays within what one
-form field carries and a read of a few addresses reads no other's rows. Under the ClickHouse authority a
-write lands before it answers, so no moved row waits and the term binds no list: the
-deployment decides it, never a row. The read runs once a request, as private work, since
-which addresses it judges follows the shadow's heads whatever label they carry. When the
-authority does not answer it, or another read of the request found it not answering
-first (`documents.authority_unanswered`, which `knowledge.inspect` calls when its read of
-the namespace's commits, its job comparison or its listing check finds Postgres not
+`knowledge.source.inspect`) leave such a tombstone out the same way, in the statement
+that reads the page (`documents._moved_in`, through `documents.judged_and` and
+`documents.outranked_and` for the lists), so it takes no place on a page, moves no
+cursor and counts under no folder prefix, as once the moved row lands. They read the
+owed heads of the shadows of every namespace they list in one statement
+(`documents.heads_owed_among`), and the bound is over them all, once a request: a list
+of many namespaces reads no more owed heads, and binds no more addresses, than a list of
+one. Parked deliveries count among the owed heads and are not retried on their own, so
+more than 1,000 of them refuse those reads until an operator retries or removes them, as
+the [Postgres operations](../operations/postgres.md#what-the-boot-checks) page describes
+(`postgres.parked_knowledge_deliveries` counts them). The addresses found are bound as
+two lists whatever the number of namespaces, the addresses and the keys of the
+(namespace, address) pairs, each in as many parameters as it takes
+(`ch_params.array_unfolded`) and narrowed as the read is, so a backlog of the shadows'
+publication stays within what one form field carries and a read of a few addresses reads
+no other's rows. Under the ClickHouse authority a write lands before it answers, so no
+moved row waits and the term binds no list: the deployment decides it, never a row. The
+read runs once a request, as private work, since which addresses it judges follows the
+shadow's heads whatever label they carry. When the authority does not answer it, or
+another read of the request found it not answering first
+(`documents.authority_unanswered`, which `knowledge.inspect` calls when its read of the
+namespace's commits, its job comparison or its listing check finds Postgres not
 answering), every later read of the request that has no list yet fails with an error of
 that class, without asking the authority again. `knowledge.inspect` names each such
 section in `skipped`, with `ShadowOwedTooMany` past the bound; a list or a hold's page

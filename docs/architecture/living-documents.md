@@ -1537,29 +1537,29 @@ write left when it moved the document into the shadow takes no place on the page
 marks it held are still open ([labels](labels.md#reading-a-shadow)). Under the Postgres
 authority both orders judge too, by the committed heads, a moved document's tombstone
 whose moved row waits on its publication to ClickHouse, and answer 503 while Postgres
-does not answer or more than 1,000 heads of the listed namespaces' shadows wait
-together (`documents._moved_in`). The tag, date,
-`property_equals`, `exclude_replaced` and withhold filters reach that statement as a term
-over the two key columns (`documents.documents_term`), built only when one is set, from
-the clauses the list by time uses, so each keeps the same documents in either order. A
-list's cursor is bound to the org, its order and its namespaces (`encode_bound_cursor`),
-and a `repo` list's to the repository alone: its namespaces are derived and gated again on
-every page, so one that gains its first open mark in the repository or loses its last
-between two pages leaves the keyset valid. A stale or `mine` list never reads the mirrored
-leg: it pages a namespace's own documents by their open marks or stewardship items, and a
-source's copy carries its marks where it is read (hits, `knowledge.get`,
-`knowledge.outline`, a plain list's row), keyed by the address it is stored at
-(`list_living.stored_at` on a list row). `mine` keeps the documents whose stewardship item
-the caller is responsible for, by the derivation `stewardship.list` uses, and fails the
-list when a namespace's items cannot be derived, never serving a cut list as whole. A
-stale list derives the same items after its rows are read, for the namespaces on the page
-alone, to fill `steward` and `responsible`, which degrade (`stewards_unread`) when a
-namespace's items cannot be derived or it holds more than one read derives. The stale page
-and the `stale` filter run under the caller-shaped ceilings (`list_living.stale_shaped`):
-each reads the namespaces' open set and, over a derived shadow, the episodes of its open
-rows, and in an org that may hold a labelled row the page's judgement of a deleted
-document reads the document rows of the namespaces and their shadows at the addresses it
-judges, whatever their label. Those the caller is not served are included and count toward
+does not answer or more than 1,000 heads of the listed namespaces' shadows wait together
+(`documents._moved_in`). The tag, date, `property_equals`, `exclude_replaced` and
+withhold filters reach that statement as a term over the two key columns
+(`documents.documents_term`), built only when one is set, from the clauses the list by
+time uses, so each keeps the same documents in either order. A list's cursor is bound to
+the org, its order and its namespaces (`encode_bound_cursor`), and a `repo` list's to
+the repository alone: its namespaces are derived and gated again on every page, so one
+that gains its first open mark in the repository or loses its last between two pages
+leaves the keyset valid. A stale or `mine` list never reads the mirrored leg: it pages a
+namespace's own documents by their open marks or stewardship items, and a source's copy
+carries its marks where it is read (hits, `knowledge.get`, `knowledge.outline`, a plain
+list's row), keyed by the address it is stored at (`list_living.stored_at` on a list
+row). `mine` keeps the documents whose stewardship item the caller is responsible for,
+by the derivation `stewardship.list` uses, and fails the list when a namespace's items
+cannot be derived, never serving a cut list as whole. A stale list derives the same
+items after its rows are read, for the namespaces on the page alone, to fill `steward`
+and `responsible`, which degrade (`stewards_unread`) when a namespace's items cannot be
+derived or it holds more than one read derives. The stale page and the `stale` filter
+run under the caller-shaped ceilings (`list_living.stale_shaped`): each reads the
+namespaces' open set and, over a derived shadow, the episodes of its open rows, and in
+an org that may hold a labelled row the page's judgement of a deleted document reads the
+document rows of the namespaces and their shadows at the addresses it judges, whatever
+their label. Those the caller is not served are included and count toward
 `max_rows_to_read`, so an open set past the ceilings fails the list with a 422 that says
 how to narrow it, rather than answering otherwise.
 
