@@ -1146,14 +1146,15 @@ takes its rows, and no partition: one org's set is small beside its shards' rows
 **Training.** A writer's training check (`content_training_check_seconds`) also starts a
 check of its org, under the org's lease `content-org-lists:<org_id>`. The check counts the
 org's code rows on each shard from the bitmaps (`COUNT` rows, zero for a shard the org
-left), deletes the set of a model no namespace serves any more with its shard rows, then
-does one step of what is due for each model its namespaces serve:
+left). It deletes the set of a model no namespace serves any more, generation by
+generation, in step 1's order. Then it does one step of what is due for each model its
+namespaces serve:
 
 1. a generation neither complete nor being built, which a stopped training or an older
    complete one left, is deleted: first its own row and its `COMPLETE` record, which writers
    and searches read, then, once `content_org_lists_state_ttl_s` and the send bound have
-   passed, its shard rows and the rest. A deletion cut short leaves rows with no generation
-   row, which the next check deletes;
+   passed, its rows on every shard of the org, then the rest. A deletion cut short leaves
+   rows with no generation row, which the next check deletes the same way;
 2. a generation being built re-lists each namespace serving the model on each of its shards.
    The first check that leaves none to re-list records the namespaces serving it then
    (`SWEPT`), and a later check turns the generation `COMPLETE` once the masking pass has

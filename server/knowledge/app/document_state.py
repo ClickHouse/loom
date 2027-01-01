@@ -114,21 +114,26 @@ async def admitted_head_facts(
     org: str, namespace: str, keys: Iterable[str]
 ) -> dict[str, HeadFacts]:
     """`head_facts` less the addresses whose newest row, a deleted one included, the
-    request's label condition leaves out (`documents.label_hidden`): each answers as an
-    address with no row, for a count its caller reads. A withheld copy is kept: the copy
-    freshness bound is not applied, so a caller that serves a document applies it itself.
-    Every head is read whatever the condition keeps, so the scope of the namespace's
-    target and the org decide, before the read, whether the request holds its store
-    figures back (`request_work.withhold_store_parts_under`), and the condition's own
-    read is decided by the scope alone: none while it leaves no row of the namespace
-    out."""
+    request's label condition leaves out, and those whose document a labelled write moved
+    into the derived shadow under a set the condition leaves out, whose tombstone the
+    shadow's row outranks (`documents.label_hidden` with `deleted_heads`): each answers as
+    an address with no row, for a count its caller reads. A withheld copy is kept: the
+    copy freshness bound is not applied, so a caller that serves a document applies it
+    itself. Every head is read whatever the condition keeps, so the scope of the
+    namespace's target and the org decide, before the read, whether the request holds its
+    store figures back (`request_work.withhold_store_parts_under`), and the condition's
+    own reads, under the namespace and its shadow, are decided by the scope and the org's
+    label state: none while the scope leaves no row of the namespace out and the org
+    holds no labelled row."""
     from server.knowledge.store import documents as documents_repo
 
     wanted = sorted(set(keys))
     scope = await label_scope.scope(org, [target_of(namespace)])
     await request_work.withhold_store_parts_under(org, scope)
     facts = await head_facts(org, namespace, wanted)
-    hidden = await documents_repo.label_hidden(org, namespace, wanted, scope=scope)
+    hidden = await documents_repo.label_hidden(
+        org, namespace, wanted, scope=scope, deleted_heads=True
+    )
     return {uri: f for uri, f in facts.items() if uri not in hidden}
 
 
