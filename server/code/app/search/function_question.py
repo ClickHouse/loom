@@ -279,8 +279,15 @@ _SOURCE_SUBJECT = (
     r"\s+(?:(?:other|class|public|private|the)\s+){0,2}"
 )
 _RUNTIME_CONDITION = re.compile(
-    r"^(?:(?:if|when|once|after|before)\s+(?:(?:I|we)\b|\w+\s*\()|"
+    r"^(?:(?:if|when|once|after|before)\s+(?:(?:I|we)\s+"
+    r"(?:call|invoke|disable|enable|restart|reload|reset|send|run)\b|\w+\s*\()|"
     r"with\s+(?:[\w-]+\s+){1,4}(?:enabled|disabled|on|off)\b)",
+    re.I,
+)
+_EVIDENCE_REQUEST = re.compile(
+    r"(?:^including|(?:^|,\s*|\b(?:and|also|please|then)\s+)"
+    r"(?:include|provide|show|give|list|cite))\s+"
+    r"(?:[\w-]+\s+){0,4}(?:links?|citations?|call sites?)\b",
     re.I,
 )
 
@@ -340,7 +347,12 @@ def _runtime_request(prefix: str, text: str) -> str:
     # An introductory phrase can request references. Expand the caller
     # and handler cases only for a direct question or a runtime condition.
     condition = _RUNTIME_CONDITION.match(prefix)
-    if prefix and (not condition or _source_lookup(prefix)):
+    if prefix and (
+        not condition
+        or _LOOKUP.search(prefix)
+        or _LOCATION.search(prefix)
+        or _source_lookup(prefix)
+    ):
         return text
     if condition:
         text = re.sub(
@@ -372,16 +384,14 @@ def asks_for_behavior_source(query: str) -> bool:
         ask = _REQUEST.search(part)
         if not ask and not re.search(r"(?:\?|\bplease[.!]?)$", part, re.I):
             continue
-        text = (
-            _runtime_request(part[: ask.start()], part[ask.start() :].lstrip(", ")) if ask else part
-        )
-        if _source_lookup(text) or re.search(
-            r"(?:^including|(?:^|,\s*|\b(?:and|also|please|then)\s+)"
-            r"(?:include|provide|show|give|list|cite))\s+"
-            r"(?:(?:the|its|their|source|code|exact|relevant|supporting)\s+){0,3}"
-            r"(?:links?|citations?|call sites?)\b",
-            part,
-            re.I,
+        prefix = part[: ask.start()] if ask else ""
+        request = part[len(prefix) :].lstrip(", ")
+        text = _runtime_request(prefix, request)
+        if (
+            _source_lookup(text)
+            or _EVIDENCE_REQUEST.match(prefix)
+            or _EVIDENCE_REQUEST.match(text)
+            or (text != request and _EVIDENCE_REQUEST.search(text))
         ):
             return False
         if ask and " " in text and (text.endswith("?") or ask.start() == 0):
