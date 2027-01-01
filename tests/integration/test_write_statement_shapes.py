@@ -22,11 +22,12 @@ matched a request of one of them (`run_targets`). The server runs with
 `LOOM_CH_LOG_COMMENT_SEQ_SITE`, so a sequential read names its site. A registry's
 refresh read is not flagged, and neither is a scan a process caches
 (`mode_shapes.CACHED_SCANS`). The reads that fill a process's cache of state past the
-caller's scope, such as the blacklist's patterns and watermark, are the request's private
-work (`ch.uncounted_in_request`): they carry no request id, only the first word of the tag
+caller's scope, such as the blacklist's patterns and watermark, and under the ClickHouse
+authority a write's refusal reads, are the request's private work
+(`ch.uncounted_in_request`): they carry no request id, only the first word of the tag
 current when they run. Under the request's own tag that is the op alone, which no request
 matches; after the request switched its tag it is that tag's word, so `_tagged` matches the
-fill between the send and the answer as it matches the switched tag's other statements.
+read between the send and the answer as it matches the switched tag's other statements.
 Under the ClickHouse authority `memory.set` must show its insert fences, the control that
 the rules see a KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in
 CI, so a Postgres statement on one of these paths fails its request, and every request
@@ -849,7 +850,9 @@ _UNMERGED_PURGES = frozenset(
     )
 )
 # An erasure step reads every replica's system.mutations until each has finished the
-# mutation it started, so how many times depends on how long the mutation takes.
+# mutation it started, so how many times depends on how long the mutation takes. This is
+# the statement for a ClickHouse of one replica, as CI's is (`replicas.read`): on a cluster
+# the step reads `clusterAllReplicas`, another shape.
 _POLL = statement_shape(
     "SELECT mutation_id, done AS is_done, parts_left AS parts_to_do,"
     " failure AS latest_fail_reason, created AS create_time FROM (SELECT mutation_id,"
@@ -1070,11 +1073,16 @@ async def _sent_once(
     return rows, _counted(rows), earlier
 
 
+def _is_poll(line: str) -> bool:
+    """Whether a snapshot line is a statement of `_POLL`'s shape."""
+    return line.rpartition(" shape=")[2] == _POLL
+
+
 def _counted(rows: list[dict[str, Any]]) -> Counter[str]:
     """The lines of a request's statements, each poll's once."""
     counts = shape_counts(rows, _REFRESH_READS | _UNMERGED_PURGES)
     for line in counts:
-        if line.rpartition(" shape=")[2] == _POLL:
+        if _is_poll(line):
             counts[line] = 1
     return counts
 
@@ -1170,12 +1178,13 @@ _POLLING_OP = "erasure.request.user_id"
 def _require_poll(op: str, counts: Counter[str]) -> None:
     """Fail when `_POLLING_OP` sent no statement of `_POLL`'s shape: its step then repeats
     another statement, and that one's count, the mutation's time, would be in the file."""
-    if op != _POLLING_OP or any(line.rpartition(" shape=")[2] == _POLL for line in counts):
+    if op != _POLLING_OP or any(_is_poll(line) for line in counts):
         return
     pytest.fail(
         f"{op} sent no statement of `_POLL`'s shape, so the read its step repeats until the "
-        "mutation ends is another statement, counted as many times as it ran: put the "
-        "statement the step sends now in `_POLL`",
+        "mutation ends is another statement, counted as many times as it ran: a ClickHouse "
+        "with more than one replica gets another poll than CI's, so run against one replica; "
+        "if it was one, put the statement the step sends now in `_POLL`",
         pytrace=False,
     )
 
