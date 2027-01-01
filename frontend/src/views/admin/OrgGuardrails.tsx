@@ -25,7 +25,7 @@ import {
   PUBLIC_SWITCH_REMOVALS,
   publicHeldWords,
 } from "../../lib/publicGrantWords";
-import { orgWideAdmin } from "../../lib/publicGrantGate";
+import { orgWideAdmin } from "../../lib/namespaceUpdate";
 import { useIdentity, useStore } from "../../lib/state";
 import { useAbortableEffect } from "../../lib/hooks";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -288,7 +288,7 @@ function PublicGrantsPanel() {
   const identity = useIdentity();
   // Turning the switch on takes the org-wide view (`authz.org_reach`): an org admin on
   // a scoped or delegated token turns it off only.
-  const mayTurnOn = useStore((s) => orgWideAdmin(s.whoami));
+  const mayTurnOn = useStore((s) => orgWideAdmin(s.whoami, identity.org));
   const [state, setState] = useState<OrgPublicGrants | null>(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<unknown>(null);

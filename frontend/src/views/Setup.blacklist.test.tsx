@@ -321,15 +321,26 @@ describe("Setup's remembered connect choice", () => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
   });
 
-  it("blocked storage (a throwing getItem) renders the default client instead of crashing", async () => {
-    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
-      throw new DOMException("blocked", "SecurityError");
+  it("retries a blocked session read and defaults to the first client when preferences stay blocked", async () => {
+    let sessionBlocked = true;
+    const read = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key) {
+      if (sessionBlocked || key.startsWith("loom_last_mcp_")) throw new DOMException("blocked", "SecurityError");
+      return read.call(this, key);
     });
     const admin = starAdmin;
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
-    await userEvent.click(await screen.findByRole("button", { name: /Create token/ }, WAIT));
+    expect(
+      await screen.findByText(/Allow site storage for Loom to read your session/, undefined, WAIT),
+    ).toBeInTheDocument();
+    const create = screen.getByRole("button", { name: /Create token/ });
+    expect(create).toBeDisabled();
+    sessionBlocked = false;
+    await userEvent.click(screen.getByRole("button", { name: "Retry loading namespaces" }));
+    await waitFor(() => expect(create).toBeEnabled());
+    await userEvent.click(create);
     const picker = await screen.findByLabelText(/^Connect/, undefined, WAIT);
     expect(picker).toHaveTextContent("Claude Code");
   });

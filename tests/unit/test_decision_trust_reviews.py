@@ -23,6 +23,7 @@ from server.memory.app import decision_trust
 from server.memory.app.decision_trust import review_versions, trust_fields
 from server.memory.domain.review_state import ReviewRecord
 from server.memory.store import decision_reviews
+from server.memory.store.reads import LiveHead
 from server.observability import degradations
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
@@ -1209,15 +1210,16 @@ async def test_a_read_by_id_serves_the_people_and_the_lead_they_wait_for(reads, 
 @pytest.mark.asyncio
 async def test_a_person_s_kept_version_waits_for_no_review(reads, ana):
     """A person's kept version keeps the decision's id beside the shared version and takes
-    the namespace's record, its lead with it, while decision.review acts on the shared
-    version alone. Fails when the kept version is named the people lead the shared one
-    waits for."""
+    the namespace's record, its lead with it, while the request is served that shared
+    version, which decision.review acts on alone. Fails when the kept version is named the
+    people lead the shared one waits for."""
     shared = _decision()
     kept = _decision(
         memory_id=shared["memory_id"],
         namespace=naming.shadow_of("team"),
         input_namespaces=["user:ana@acme.com#kept"],
     )
+    reads.shared[(ORG, *decision_trust._key(shared))] = LiveHead(shared["memory_id"], ())
     reads.active = [_active(shared, {"outcome": "Ship", "owner": "Ann", "owner_basis": "field"})]
     assert (await _one(shared, with_actions=True)).review_kinds == ["people_lead"]
     t = await _one(kept, with_actions=True)
@@ -1276,12 +1278,12 @@ async def test_a_decision_stored_in_the_shadow_offers_no_rewrite(
     reads, ana, monkeypatch, stored, writes
 ):
     """A decision with a pending revision kept under the namespace and an owner whose
-    account left, read by a writer of the namespace or a reader below writer. Stored in
-    the namespace's derived shadow by a labelled write, it fails when the read offers
-    correct or accept, which decision.review refuses for want of a live record, or names
-    either among a reader's refusals; when it names owner_inactive, since decision.review
-    corrects no decision stored there; or when the caller's grants are read on the shadow,
-    which opens to no token, so the namespace's writer is refused every action."""
+    account left, read by a writer of the namespace or a reader below writer. Stored in the
+    namespace's derived shadow, it fails when the read offers correct or accept, which
+    decision.review refuses there 422 `label_too_wide`, or names either among a reader's
+    refusals; when it names owner_inactive, since decision.review corrects no decision
+    stored there; or when the caller's grants are read on the shadow, which opens to no
+    token, so the namespace's writer is refused every action."""
     _shadow_reads(monkeypatch, writes=writes)
     row = _decision(tags=["decision:owner:k1"])
     reads.active = [_active(row, {"outcome": "Ship on Monday"})]
@@ -1310,11 +1312,12 @@ async def test_a_persons_kept_version_of_a_decision_offers_and_refuses_no_action
     them: decision.review acts on the shared version alone, so an offer judged from the
     kept row's own facts and the records under its own name could offer what
     decision.review refuses, such as a confirm to a person whose confirmation of the
-    shared version stands. Fails too when the kept row is not served the people fields
-    of the key's active record and the `people_unconfirmed` reason they give, which the
-    shared row is served."""
+    shared version stands. Fails too when the kept row, beside the shared row it is served,
+    is not served the people fields of the key's active record and the
+    `people_unconfirmed` reason they give, which the shared row is served."""
     _shadow_reads(monkeypatch, writes=True)
     row = _decision()
+    reads.shared[(ORG, *decision_trust._key(row))] = LiveHead(row["memory_id"], ())
     body = {"outcome": "Ship on Monday", "owner": "Ann", "owner_basis": "field"}
     reads.active = [_active(row, body)]
     reads.pending = {row["memory_key"]: [_proposal(row)]}
@@ -1369,7 +1372,10 @@ async def test_a_mined_decision_stored_in_the_shadow_is_judged_by_its_namespaces
     body = {"outcome": "Ship on Monday", "owner": "Ann", "owner_basis": "field"}
     reads.active = [_active(row, body, rid="r-beta-date")]
     reads.rederiving[_key(row)] = {"r-beta-date"}
-    t = await _one({**row, "namespace": SHADOW}, with_actions=True)
+    moved = {**row, "namespace": SHADOW}
+    # The row carries no label entries, so its own head tells it is no kept version.
+    reads.shared[(ORG, *_key(moved))] = LiveHead(row["memory_id"], ("team#7",))
+    t = await _one(moved, with_actions=True)
     assert (t.origin, t.rederiving, t.review_actions) == ("meeting", True, [])
     assert t.review_refusals == dict.fromkeys(["confirm", "reject", "withdraw"], "rederiving")
     assert t.people is not None and t.people.owner is not None and t.people.owner.name == "Ann"
@@ -1398,19 +1404,95 @@ async def test_a_decision_whose_owner_left_is_named_and_a_failed_directory_read_
         return decision_owners.InactiveOwners(owner_tags={"decision:owner:k1": 1})
 
     monkeypatch.setattr(decision_owners, "inactive_keys", inactive_keys)
-    assert await decision_trust.owners_left(ORG, [untagged]) == set() and reads == []
-    named = await decision_trust.owners_left(ORG, [left, kept, untagged])
-    assert named == {left["memory_id"]}
+    none = await decision_trust.owners_left(ORG, [untagged])
+    assert none == frozenset() and reads == []
+    found = await decision_trust.owners_left(ORG, [left, kept, untagged])
+    assert found == {left["memory_id"]}
     # A decision whose outcome is known, or that expired, is no open one: the queue's
     # owner_inactive kind never lists it, so no read names it.
     known = _decision(tags=["decision:owner:k1", "decision:outcome-known"])
     expired = _decision(tags=["decision:owner:k1"], expires_at=datetime(2020, 1, 1))
-    assert await decision_trust.owners_left(ORG, [known, expired]) == set()
+    assert await decision_trust.owners_left(ORG, [known, expired]) == frozenset()
 
     async def unreadable(org):
         raise RuntimeError("directory unreachable")
 
     monkeypatch.setattr(decision_owners, "inactive_keys", unreadable)
     with degradations.scoped() as noted:
-        assert await decision_trust.owners_left(ORG, [left]) == set()
+        assert await decision_trust.owners_left(ORG, [left]) == frozenset()
     assert any("decision_trust: owners_unread" in n for n in noted)
+
+
+@pytest.mark.asyncio
+async def test_an_owner_who_left_is_named_on_no_decision_served_without_its_value(monkeypatch):
+    """A read that writes no audit row serves a `high` decision without its people, and a
+    row handed over without its `sensitivity` is read as `high`. Fails when such a row is
+    named as one whose owner left, when the directory is read for such rows alone, or
+    when a row of another class is no longer named."""
+    from server.memory.app import decision_owners
+
+    tag = "decision:owner:k1"
+    high = _decision(tags=[tag], sensitivity="high")
+    unstated = _decision(tags=[tag])
+    del unstated["sensitivity"]
+    medium = _decision(tags=[tag], sensitivity="medium")
+    plain = _decision(tags=[tag])
+
+    reads: list[str] = []
+
+    async def inactive_keys(org):
+        reads.append(org)
+        return decision_owners.InactiveOwners(owner_tags={tag: 1})
+
+    monkeypatch.setattr(decision_owners, "inactive_keys", inactive_keys)
+    assert await decision_trust.owners_left(ORG, [high, unstated]) == frozenset()
+    assert reads == []
+    found = await decision_trust.owners_left(ORG, [high, unstated, medium, plain])
+    assert found == {medium["memory_id"], plain["memory_id"]}
+
+
+@pytest.mark.asyncio
+async def test_a_read_of_a_high_decision_names_no_owner_who_left(reads, ana, monkeypatch):
+    """Fails when the `review_kinds` of a `high` decision whose owner left name
+    `owner_inactive` to a writer, or when those of a decision of another class do not."""
+    from server.memory.app import decision_owners
+
+    async def inactive_keys(org):
+        return decision_owners.InactiveOwners(owner_tags={"decision:owner:k1": 1})
+
+    monkeypatch.setattr(decision_owners, "inactive_keys", inactive_keys)
+    high = _decision(tags=["decision:owner:k1"], sensitivity="high")
+    assert (await _one(high, with_actions=True)).review_kinds == []
+    medium = _decision(tags=["decision:owner:k1"], sensitivity="medium")
+    assert (await _one(medium, with_actions=True)).review_kinds == ["owner_inactive"]
+
+
+@pytest.mark.asyncio
+async def test_a_high_decision_whose_owner_left_is_named_by_its_items_list(monkeypatch):
+    """`owner_inactive` names no `high` decision, and `owner_unadmitted` names one by its
+    item's list whether or not its owner left. Each decision here is one the caller
+    reviews whose item's list refuses its owner. Fails when the `high` one whose owner
+    left loses `owner_unadmitted` or is named `owner_inactive`, when the `high` one whose
+    owner stayed loses `owner_unadmitted`, or when one of another class whose owner left
+    is named anything but `owner_inactive`."""
+    from server.memory.app import decision_owners
+
+    async def inactive_keys(org):
+        return decision_owners.InactiveOwners(owner_tags={"decision:owner:k1": 1})
+
+    monkeypatch.setattr(decision_owners, "inactive_keys", inactive_keys)
+    gone = _decision(tags=["decision:owner:k1"], sensitivity="high")
+    stays = _decision(tags=["decision:owner:k2"], sensitivity="high")
+    plain = _decision(tags=["decision:owner:k1"], sensitivity="medium")
+    rows = [gone, stays, plain]
+    mids = [r["memory_id"] for r in rows]
+    out = {mid: decision_trust.TrustFields(origin="recorded") for mid in mids}
+    reviews = decision_trust._Reviews(
+        facts={mid: SimpleNamespace(status="active") for mid in mids},  # type: ignore[misc]
+        records=None,
+        writable=frozenset(),
+    )
+    await decision_trust._set_kinds(ORG, out, rows, reviews, mids, mids)
+    assert out[gone["memory_id"]].review_kinds == ["owner_unadmitted"]
+    assert out[stays["memory_id"]].review_kinds == ["owner_unadmitted"]
+    assert out[plain["memory_id"]].review_kinds == ["owner_inactive"]

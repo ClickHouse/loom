@@ -155,13 +155,17 @@ def _census(monkeypatch: pytest.MonkeyPatch, tables: dict[str, int], noncurrent:
     monkeypatch.setattr(erasure_census, "bucket_census", bucket)
 
 
+# A namespace erasure's request row whose saga holds no reach plan.
+NO_PLAN: Any = {"detail": ""}
+
+
 def test_noncurrent_versions_alone_fail_the_saga_with_the_reason_whole(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _census(monkeypatch, {"loom.chunks": 0}, (2, BucketReach(True, None, True)))
     holder: dict[str, Any] = {}
     with pytest.raises(saga_steps.NoncurrentUnexpiredError) as ei:
-        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "a", holder))
+        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "a", holder, NO_PLAN))
     assert holder["per_table"][NONCURRENT_RESIDUE] == 2 and holder["count"] == 2
     assert holder["bucket"] == BucketReach(True, None, True)
 
@@ -180,7 +184,7 @@ def test_other_residue_beside_the_versions_keeps_the_census_counts(
     _census(monkeypatch, {"loom.chunks": 1}, (2, BucketReach(True, None, True)))
     holder: dict[str, Any] = {}
     with pytest.raises(saga_steps.ErasureResidueError) as ei:
-        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "a", holder))
+        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "a", holder, NO_PLAN))
     assert not isinstance(ei.value, saga_steps.NoncurrentUnexpiredError)
     reason = str(saga_steps.ErasureStepError("verify.residue", ei.value))
     assert reason.startswith("verify.residue: ErasureResidueError: ")
@@ -204,7 +208,7 @@ def test_a_rule_passes_the_census_and_the_receipt_bounds_the_versions(
 ) -> None:
     _census(monkeypatch, {"loom.chunks": 0}, (0, BucketReach(True, 1, True)))
     holder: dict[str, Any] = {}
-    assert asyncio.run(saga_steps._step_verify_residue("o", "namespace", "a", holder)) == 0
+    assert asyncio.run(saga_steps._step_verify_residue("o", "namespace", "a", holder, NO_PLAN)) == 0
     at = datetime(2026, 3, 4, 10, 0, 0)
     reach = asyncio.run(saga._reach(_run(holder), dict(holder["per_table"]), at))
     assert reach is not None

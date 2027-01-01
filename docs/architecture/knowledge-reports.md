@@ -99,6 +99,30 @@ person cannot be folded still reads as a maintainer, unmatched as the reporter. 
 off no token names a caller, so every caller is the reporter, as every caller is a
 maintainer.
 
+Nor do the request's figures say it. A read addressed by a report's id decides whether the
+caller administers the namespace before the report is read, whatever the read finds, and
+for a caller who is no maintainer the read is private work (`ch.uncounted_in_request`):
+only the stored row says whether the report is the caller's, and its rows and bytes would
+tell another person's report from no report. That read counts in no `ch` or `pg` part of
+`Server-Timing` and in no statement figure of the ledger row, so another person's report
+and a missing id give the same answer, the same statements and the same figures. This
+holds for `get` (and `run.revision_runs`, which reads a report by its rule), the related
+reports a `get` lists, the related reports a submit or an update names,
+`knowledge.reports.evidence`, a `report:` reference of a correction
+([corrections](corrections.md)) and a report a suite case's origin names ([regression
+suites](regression-suites.md)). A maintainer reads every report, so their reads stay
+counted, with two exceptions. `knowledge.reports.evidence` answers the reporter alone, so
+its read of the report is private work for every caller. The reports the cases of a
+`knowledge.suites.get` answer name are read in one statement, private work unless the
+caller administers every namespace it reads. A reporter who is no maintainer loses the
+figures of the reads of reports alone: their own report's and those of the reports it
+relates. The role check does not depend on any report and stays counted, as does the rest
+of the request. A read that serves one report (`served_report`) takes the label scope
+before the read, counted. Under ClickHouse `latest_many` and `reporters` take the scope
+inside the read, so where the request has not taken it before, its build is private work
+too; a check of it that cannot be verified still marks the answer the server's
+(`fail_closed.noting_unverified_private`).
+
 The caller must be able to read the target: a memory key is read as `memory.get` reads it
 under the body's identity tuple (`readable_version` in `server/memory/app/handlers.py`,
 which serves nothing of the row), a document as `knowledge.get` reads it. A target the
@@ -268,10 +292,10 @@ admin of the report's namespace may not read, so a hit of another namespace, a h
 mirrored copy and a hit whose key the namespace no longer holds are left out. Nothing
 counts them: the answer is the one a report with fewer hits gives. Both checks run on
 every such read of a report with hits. Under the Postgres memory authority the memory
-check starts once ClickHouse holds every revision the namespace committed
-(`published_reads`). A check that fails fails the read, never serving the hits
-unchecked. A hit's key is an identifier, as `target_key` is, and the read serves no text
-of the item. The list's rows carry no search.
+check starts once ClickHouse holds every revision the namespace committed that the
+reader's label scope admits (`published_reads`). A check that fails fails the read, never
+serving the hits unchecked. A hit's key is an identifier, as `target_key` is, and the
+read serves no text of the item. The list's rows carry no search.
 
 A mirrored copy's access list can change with each revision its source publishes, and no
 copy keeps the list of an earlier revision, so reading the copy now does not prove the
@@ -457,13 +481,17 @@ missing report a 404. This `reason` is not the op's `reason` field, which holds 
 maintainer's words.
 
 An accepted [correction plan](corrections.md#reports) resolves each report it names
-through this same update, as the reviewer who accepted it: a report about a memory row
-on the revision readers are served of the row the plan's item published, which is the
-published version or that of a later copy of the row, and a report with no target by a
-reference to the row the plan added. Every rule above applies, so a resolution the rules
-refuse leaves the report open and the plan's line holds the refusal's code. A report
-someone resolved or dismissed meanwhile is left as it is. A plan resolves no report on a
-document: such a report is resolved or dismissed here, by a maintainer.
+through this same update, as the reviewer who accepted it. A report on a procedure is
+resolved once the procedure serves the plan's graph with no revision under test, on the
+version of the procedure's row the accept reads then: each evaluation of the procedure
+rewrites the row, so that version can be later than the published one. A report about
+any other memory row is resolved on the revision readers are served of the row the
+plan's item published, which is the published version or that of a later copy of the
+row. A report with no target is resolved by a reference to the row the plan added. Every
+rule above applies, so a resolution the rules refuse leaves the report open and the
+plan's line holds the refusal's code. A report someone resolved or dismissed meanwhile
+is left as it is. A plan resolves no report on a document: such a report is resolved or
+dismissed here, by a maintainer.
 
 Whether a resolve needs a revision or a reference is known only once the report is read, so
 these rules run under the report's claim (under the Postgres authority, before a write
@@ -552,7 +580,8 @@ stale read (409).
 `knowledge.reports.evidence` lets the reporter add references to their own report; any
 other caller is answered not found, also while another change holds the report's claim,
 since the reporter is checked before the claim (under the Postgres authority no claim is
-waited for, and the reporter is checked on each read of the report). A report waiting for
+waited for, and the reporter is checked on each read of the report). Each read of the
+report is private work, which no figure of the request counts. A report waiting for
 evidence goes back to `taken` when a maintainer holds it, else to `open`.
 
 ## Removal requests
@@ -573,12 +602,18 @@ in one of two ways:
 An item the caller cannot read, or that is gone, answers 404 with one message, whatever
 the reason, so a request never says whether a link names something the caller cannot
 read. A mirrored copy answers so too: it is removed where its source is held, and no
-admin of the namespace removes it, so the dashboard offers no request on one. A document
-whose turn map names no author, and a memory that is not a decision from a meeting or a
-chat, are refused 422 with `reason` `not_discussion`. `remove_what` is `item` (keep the
-meeting, thread or page out of Loom) or `my_words` (remove the requester's words from
-it), and `note` holds up to 2,000 characters for the admins. A token that names no person
-cannot file one while auth is required.
+admin of the namespace removes it, so the dashboard offers no request on one. A link is
+resolved under the caller's label scope, the request's store figures held back first
+(`sources.document_address` with `scope`): a form whose newest row carries a removal
+entry the caller does not hold holds nothing, and so does one whose document a labelled
+write moved into the derived shadow under a set the caller does not read, so a message
+link whose thread the caller cannot read names its channel-day, as when no thread is
+stored, and the request is filed about the day, with the same reads, or answers 404. A
+document whose turn map names no author, and a memory that is not a decision from a
+meeting or a chat, are refused 422 with `reason` `not_discussion`. `remove_what` is
+`item` (keep the meeting, thread or page out of Loom) or `my_words` (remove the
+requester's words from it), and `note` holds up to 2,000 characters for the admins. A
+token that names no person cannot file one while auth is required.
 
 The report's id hashes the org, the namespace, the requester, the target and
 `remove_what`, and not the note: the same person asking the same thing about the same

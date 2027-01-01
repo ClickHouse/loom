@@ -48,7 +48,7 @@ BLOCK = 65_536
 # layers read apart, and a granule a layer's border crosses is read in each layer.
 FINAL_READS = 2
 # What the count may run past its slice: the cut statement's return and the event loop's
-# turn.
+# turn, times `latency_budget_multiplier`.
 CUT_WITHIN_S = 0.25
 QUERY = "ledger writers row lock balance update"
 # The rows of the mixed namespace that rest on its revised upstream.
@@ -378,12 +378,14 @@ async def _cut_count(ch: Any, namespace: str, monkeypatch: pytest.MonkeyPatch) -
     """`memory.health`'s staleness on `namespace`, which may hold a counted edge, once
     its one count ended inside its slice."""
     from server.memory.app.upstream_worklist import HEALTH_SLICE_S
+    from server.settings import settings
 
     staleness, _, counts = await _health(ch, namespace, monkeypatch)
     assert staleness.upstream_edges is True
     [(slice_s, took)] = counts
     assert slice_s <= HEALTH_SLICE_S
-    assert took <= slice_s + CUT_WITHIN_S, (took, slice_s)
+    bound = slice_s + CUT_WITHIN_S * settings.latency_budget_multiplier
+    assert took <= bound, (took, slice_s)
     return staleness
 
 

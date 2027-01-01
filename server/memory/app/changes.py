@@ -343,8 +343,12 @@ def _change(row: ChangedKey) -> MemoryChange:
     agent, user_id, session_id, memory_key = row.key
     recorded_after = bound_time(row.version_after)
     # A later write of a retired key carries the key's `invalid_at` forward, older than
-    # the write's own stamp: the change is then dated by the write.
-    retired_at = None if row.retired_at is None else as_aware_utc(row.retired_at)
+    # the write's own stamp: the change is then dated by the write. An after version that
+    # a version of the other name was picked over until later took effect then
+    # (`ChangedKey.took_effect`).
+    took = [] if row.retired_at is None else [as_aware_utc(row.retired_at)]
+    if row.took_effect is not None:
+        took.append(bound_time(row.took_effect))
     return MemoryChange(
         agent=agent,
         user_id=user_id,
@@ -355,7 +359,7 @@ def _change(row: ChangedKey) -> MemoryChange:
         recorded_before=None if row.version_before is None else bound_time(row.version_before),
         version_after=row.version_after,
         recorded_after=recorded_after,
-        changed_at=recorded_after if retired_at is None else max(recorded_after, retired_at),
+        changed_at=max([recorded_after, *took]),
         actor=row.actor,
         source_class=fenced_class(row.source_class),
         source_trace=trace_body(row.source_trace),

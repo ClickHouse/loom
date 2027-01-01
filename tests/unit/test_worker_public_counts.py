@@ -12,8 +12,12 @@ import pytest
 
 from server.knowledge.app import source_retirements as cleanup
 from server.workers import pass_context, status, status_store, supervisor
+from server.workers.registry import WorkerSpec
 
 WORKER = cleanup.WORKER
+INTERVAL = 900.0
+# The wait the loop chose after the pass, other than the interval.
+CHOSEN_WAIT = 60.0
 COUNTS = {
     "expired_silent": 2,
     "expired_waiting": 1,
@@ -24,8 +28,13 @@ COUNTS = {
 }
 
 
+async def _no_pass() -> None:
+    return None
+
+
 def _row(monkeypatch: pytest.MonkeyPatch, ctx: pass_context.PassContext) -> dict[str, Any]:
-    """The fields the supervisor queues for `ctx`'s pass."""
+    """The fields the supervisor queues for `ctx`'s pass, whose loop then waits
+    CHOSEN_WAIT."""
     recorded: dict[str, Any] = {}
     monkeypatch.setattr(status_store, "record_pass", lambda name, **kw: recorded.update(kw))
     supervisor._record_status_row(
@@ -33,7 +42,9 @@ def _row(monkeypatch: pytest.MonkeyPatch, ctx: pass_context.PassContext) -> dict
         started=time.monotonic() - 17,
         success=True,
         partial=ctx,
+        spec=WorkerSpec(ctx.worker, INTERVAL, _no_pass),
         state=supervisor.LoopState(),
+        next_wait=CHOSEN_WAIT,
     )
     return recorded
 
@@ -125,10 +136,12 @@ def test_a_private_pass_records_the_code_and_the_counts_and_nothing_else(
     assert row["error"] == "SYNC_FAILED"
 
 
-def test_a_private_pass_that_declares_nothing_writes_the_row_it_wrote_before(
+def test_a_private_pass_that_declares_nothing_records_only_its_interval_as_its_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a private pass with no declared count gains a detail."""
+    """Fails when a private pass with no declared count gains a detail or a field other than
+    its interval and wait, or when that wait is the one the loop chose rather than the
+    interval: an idle, behind or retry wait would tell how the private work went."""
     with pass_context.ensure_pass(WORKER) as ctx:
         ctx.private_work = True
         row = _row(monkeypatch, ctx)
@@ -144,18 +157,23 @@ def test_a_private_pass_that_declares_nothing_writes_the_row_it_wrote_before(
         "namespace",
         "trigger",
         "detail",
+        "interval_s",
+        "next_wait_s",
     }
+    assert row["interval_s"] == row["next_wait_s"] == INTERVAL
 
 
 def test_a_pass_that_did_no_private_work_keeps_its_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a count declared by a pass that touched no private source is lost."""
+    """Fails when a count declared by a pass that touched no private source is lost, or when
+    its row records a wait other than the one its loop chose."""
     with pass_context.ensure_pass(WORKER) as ctx:
         ctx.outcome = {"items_done": 2}
         pass_context.public_counts(**COUNTS)
         row = _row(monkeypatch, ctx)
     assert json.loads(row["detail"]) == {"items_done": 2, **COUNTS}
+    assert row["next_wait_s"] == CHOSEN_WAIT
 
 
 def test_a_count_declared_outside_a_pass_changes_nothing_and_does_not_raise() -> None:

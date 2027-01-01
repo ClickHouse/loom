@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -33,7 +34,8 @@ _REFUSED = {"gateway_status": 429, "gateway_code": "budget_exceeded"}
 
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
-    c = ManualClock(t=1000.0)
+    # from now, when the process-wide copies were read (`_revocation_snapshot_loaded`)
+    c = ManualClock(t=time.monotonic())
     monkeypatch.setattr(holds.time, "monotonic", c.monotonic)
     monkeypatch.setattr(
         "server.memory.workers.embedding.utc_now",

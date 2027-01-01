@@ -285,7 +285,9 @@ class Operation:
             `stores_content`, `stores_lines`, `stores_turns` and this.
         ingest: the op stores content an upstream carries in (a source's documents):
             the same label, with an implicit `labels: []` when the request's run and its
-            token's run recorded no read. An op sets at most one of the two.
+            token's run recorded no read, and a write that per-item reads attribute
+            refused, since a source's copy carries no item. An op sets at most one of
+            the two.
         maturity: ``stable`` | ``experimental`` (MATURITIES).
             Declared per op; the reach census (scripts/codegen/op_reach_census.py,
             tests/unit/test_op_reach_census.py) fails an op that has no

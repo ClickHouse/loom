@@ -162,3 +162,20 @@ def test_writing_modes_need_an_explicit_org(monkeypatch) -> None:
     for mode in (["--behavioral"], []):
         monkeypatch.setattr(sys, "argv", ["erasure_compliance.py", "--token", "t", *mode])
         assert b.main() == 2
+
+
+def test_a_withheld_receipts_residue_is_read_from_the_ledger_row(monkeypatch) -> None:
+    asked: list[tuple[str, dict[str, str] | None]] = []
+
+    def ledger(_url: str, _user: str, _password: str, sql: str, params=None) -> str:
+        asked.append((sql, params))
+        return '{"n":3,"residue":"{\\"loom.memory\\": 3, \\"loom.chunks\\": 0}"}\n'
+
+    monkeypatch.setattr(b, "_ch", ledger)
+    ch = ("http://ch", "u", "p")
+    assert b.ledger_residue(ch, "e-1", "loom") == (3, {"loom.memory": 3, "loom.chunks": 0})
+    [(sql, params)] = asked
+    assert "loom.erasure_requests" in sql and "argMax(residue, version)" in sql
+    assert params == {"id": "e-1"}
+    monkeypatch.setattr(b, "_ch", lambda *_a, **_k: '{"n":0,"residue":""}\n')
+    assert b.ledger_residue(ch, "e-1") == (0, {})

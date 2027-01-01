@@ -3,8 +3,8 @@ that rest on a memory that changed after they were written or last confirmed
 (`server.memory.domain.upstream`), found by a walk over the namespace's counted edges;
 and the counted edges of live memories into one key, which `memory.backlinks` counts.
 
-`evaluate` walks the edges in windows of at most `SCAN_ROWS` edge rows of any relation, in
-key order from the namespace's first key: where a window ends, then its counted edges. Of
+`evaluate` walks the edges in windows of at most `SCAN_ROWS` edge rows, in key order from
+the namespace's first key, each read with where it ends (`operator_edges.edge_window`). Of
 the upstream keys a window's edges point at, it keeps those whose rows changed state after
 the first edge into them (`changed_upstreams`, at most `SCAN_UPSTREAMS` a window, newest
 first), and, in a namespace that holds kind rows (`holds_state_rows`, read once a walk),
@@ -17,20 +17,37 @@ reads only. Given an upstream key it reads only the edges into that key. The wal
 at the namespace's end, at its slice or, counting, at `COUNT_STOP` notes; one that
 stopped early, or whose prefilter filled, is `capped`, and its counts are floors. A row
 whose history cannot be read whole is neither listed nor counted, and the answer's
-`degraded` names it. A namespace with no counted edge answers after one statement
-(`any_counted_edge`).
+`degraded` names it. Where a row may be hidden from the reader, each edge read takes only
+the edges out of a key that holds a live row the reader reads inside its scope
+(`operator_edges._served_only`), and a window, read in one statement, ends past
+`SCAN_ROWS` of those: a row hidden from the reader neither makes the walk run, nor fills a
+window's prefilter, nor dates an upstream's change, nor adds a statement to the walk, nor
+turns `memory.health`'s `upstream_edges` true. That is every
+namespace of an org that has stored a label set or holds a removal entry
+(`label_scope.may_hold_labelled_rows` answers per org). A read scope narrowed below the
+namespace that a caller passes is judged too, though neither `memory.health` nor
+`namespace.worklist` serves a token bound below the namespace today. Elsewhere every
+counted edge counts, one out of a key no live row holds too.
+A namespace with no edge the walk takes answers after one statement (`any_counted_edge`),
+sent within what is left of the op's budget less the margin the reads after it keep
+(`_check_bound`); the walk's slice is taken from what that statement leaves, and
+`memory.health` starts no walk after one that took the whole slice.
 
 The lister reads with sequential consistency, so a list read after a settle answered shows
 it settled on any replica. Its count reads plainly, unless the caller already reads with
 sequential consistency (`namespace.worklist`'s `fresh`), whose scope it keeps; the count
 `memory.health` reports reads plainly. Nothing is kept: every call reads again. Under the
 Postgres authority the prefilter reads ClickHouse's history, so a change the projection
-has not delivered yet is found by a read after it lands.
+has not delivered yet is found by a read after it lands, and the edge reads judge
+ClickHouse's rows, so a row whose head took a removal or moved into the shadow there still
+counts until its revision lands.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
+import time
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
@@ -47,6 +64,7 @@ from server.core.ch import (
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
 from server.core.datetimes import to_naive_utc
 from server.core.errors import BackendTimeoutError
+from server.core.repo_base import _CHClient
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.app import upstream
@@ -175,19 +193,17 @@ async def _walk(
         while after is not None:
             if upstream_key is None:
                 with statement_timeout(left()):
-                    end = await operator_edges.window_end(
-                        org, namespace, after=after, rows=SCAN_ROWS
-                    )
-                with statement_timeout(left()):
-                    edges = await operator_edges.counted_edge_window(
-                        org, namespace, after=after, end=end
+                    edges, end = await operator_edges.edge_window(
+                        org, namespace, after=after, rows=SCAN_ROWS, scope=scope
                     )
             else:
                 end = None
                 with statement_timeout(left()):
                     edges = [
                         e
-                        for e in await operator_edges.edges_into(org, namespace, [upstream_key])
+                        for e in await operator_edges.edges_into(
+                            org, namespace, [upstream_key], scope=scope
+                        )
                         if counted(e)
                     ]
             into: dict[str, list[Edge]] = {}
@@ -305,11 +321,12 @@ async def list_upstream_changed(
     the rows the caller did not write, so the read is the caller's own."""
     mode: Mode = "list" if limit else "count"
     found = Evaluation([], False)
-    if upstream_key is not None or await _holds_counted_edge(org, namespace, mode):
+    scope = request_scope()
+    if upstream_key is not None or await _holds_counted_edge(org, namespace, scope, mode):
         found = await evaluate(
             org,
             namespace,
-            scope=request_scope(),
+            scope=scope,
             slice_s=min(SLICE_S, request_time_left_s("namespace.worklist") - MARGIN_S),
             mode=mode,
             op="namespace.worklist",
@@ -320,17 +337,30 @@ async def list_upstream_changed(
     return answer
 
 
-async def _holds_counted_edge(org: str, namespace: str, mode: Mode) -> bool:
-    """Whether the namespace may hold a counted edge, read as the walk reads: a false is
-    exact, so the walk is skipped."""
-    with reads(mode):
-        return await operator_edges.any_counted_edge(org, namespace)
+async def _holds_counted_edge(org: str, namespace: str, scope: ReadFilters, mode: Mode) -> bool:
+    """Whether the namespace may hold a counted edge out of a key that holds a live row the
+    request reads inside `scope`, read as the walk reads: a false is exact, so the walk is
+    skipped. It runs inside what the walk's slice is taken from (`_check_bound`), so a cut
+    raises and the kind answers as unavailable."""
+    with reads(mode), _check_bound("namespace.worklist", MARGIN_S):
+        return await operator_edges.any_counted_edge(org, namespace, scope=scope)
+
+
+def _check_bound(op: str, margin: float) -> AbstractContextManager[None]:
+    """The bound of the counted-edge check: what is left of `op`'s budget less `margin`,
+    which the reads after it keep, so the check and the walk after it end inside the
+    budget. With nothing left it raises `TimeoutError` before any statement is sent; with
+    no request bound (a worker pass) the statement takes its class bound."""
+    left = request_time_left_s(op) - margin
+    if left <= 0:
+        raise TimeoutError
+    return statement_timeout(left) if math.isfinite(left) else nullcontext()
 
 
 class UpstreamCount(NamedTuple):
     """`memory.health`'s count: the notes (None when the count failed), whether that is a
-    floor, and whether the namespace may hold a counted edge (None when that read
-    failed)."""
+    floor, and whether the namespace may hold a counted edge (None when that read failed
+    or was cut)."""
 
     flagged: int | None
     lower_bound: bool
@@ -339,18 +369,28 @@ class UpstreamCount(NamedTuple):
 
 async def count_upstream_flagged(org: str, namespace: str, *, scope: ReadFilters) -> UpstreamCount:
     """The notes of the namespace's rows inside `scope`, read plainly: 0 after one
-    statement where no counted edge exists, else a count bounded by what is left of
-    `memory.health`'s budget, at most `HEALTH_SLICE_S`, and a floor when cut."""
+    statement where the namespace holds no edge the walk takes (`any_counted_edge`), else
+    a count bounded by what is left of `memory.health`'s budget, at most `HEALTH_SLICE_S`,
+    and a floor when cut. That statement runs within what is left of the budget less
+    `HEALTH_MARGIN_S`, and one cut answers as one that failed. A check that took the whole
+    slice answers the floor without starting the walk."""
+    started = time.monotonic()
     try:
-        with plain_reads():
-            edges = await operator_edges.any_counted_edge(org, namespace)
-    except Exception as e:  # noqa: BLE001 — the count is one part of the report
+        with plain_reads(), _check_bound("memory.health", HEALTH_MARGIN_S):
+            edges = await operator_edges.any_counted_edge(org, namespace, scope=scope)
+    except Exception as e:  # noqa: BLE001 — the count is one part of the report, a cut check too
         degradations.partial("memory.health", "upstream_unavailable", type(e).__name__)
         return UpstreamCount(None, False, None)
     if not edges:
         return UpstreamCount(0, False, False)
     slice_s = min(HEALTH_SLICE_S, request_time_left_s("memory.health") - HEALTH_MARGIN_S)
-    if slice_s <= 0:
+    # Where a row may be hidden, the walk's first window repeats the check's scan of the
+    # namespace's rows for the served keys, so a check that took the slice leaves a walk
+    # cut before that window answers. Elsewhere the check is one read of the edges that
+    # stops at the first counted one, usually 10 to 17 ms: one that took the slice means
+    # statements answer slowly, and the first window sends at least two in sequence (its
+    # bound, then its edges), so it would not answer inside the slice either.
+    if time.monotonic() - started >= slice_s:
         return UpstreamCount(0, True, True)
     try:
         found = await evaluate(
@@ -362,14 +402,33 @@ async def count_upstream_flagged(org: str, namespace: str, *, scope: ReadFilters
     return UpstreamCount(len(found.flagged), found.capped, True)
 
 
-async def dependents_total(org: str, namespace: str, key: str, *, scope: ReadFilters) -> int:
+async def dependents_total(
+    org: str, namespace: str, key: str, *, scope: ReadFilters, ch: _CHClient | None = None
+) -> int:
     """The counted edges into `key` whose `from_key` holds a live row inside `scope`: the
-    edges into the key, then the versions at their source keys."""
-    edges = [e for e in await operator_edges.edges_into(org, namespace, [key]) if counted(e)]
+    edges into the key, read through `ch` (`counted_edges_into`), then the versions at
+    their source keys (`held_dependents`)."""
+    edges = await counted_edges_into(org, namespace, key, ch=ch)
+    return await held_dependents(org, namespace, edges, scope=scope)
+
+
+async def counted_edges_into(
+    org: str, namespace: str, key: str, *, ch: _CHClient | None = None
+) -> list[Edge]:
+    """The counted edges into `key`, read through `ch`, whatever holds their source keys."""
+    return [e for e in await operator_edges.edges_into(org, namespace, [key], ch=ch) if counted(e)]
+
+
+async def held_dependents(
+    org: str, namespace: str, edges: Sequence[Edge], *, scope: ReadFilters
+) -> int:
+    """How many of `edges` come out of a key that holds a live row inside `scope`: the
+    versions at their source keys, with no kind state, which whether a row is live does
+    not read. No edges, no read."""
     if not edges:
         return 0
     versions, _ = await upstream_reads.ladder_versions(
-        org, namespace, sorted({e.from_key for e in edges}), scope=scope
+        org, namespace, sorted({e.from_key for e in edges}), scope=scope, states=False
     )
     held = upstream.held_keys(versions, datetime.now(UTC))
     return sum(e.from_key in held for e in edges)

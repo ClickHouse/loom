@@ -98,6 +98,37 @@ def test_a_block_s_own_closing_marker_is_rewritten_under_a_nonce_of_any_shape():
             assert block.count(f"<</{kind} {nonce}>>") == 1
 
 
+def test_the_marker_words_of_a_data_block_are_its_data_and_its_code():
+    """A reader that replaces words of a line Loom composed leaves the marker words of
+    each `data` block as composed. Fails when the ranges of a marker cover its label,
+    leave out its code, or come out of order; or when text that is no `data` marker (a
+    marker of another kind, a code of another case or length, a label with a blank)
+    gives a range."""
+    opening, closing = "<<data title 9b6d5193>>", "<</data 9b6d5193>>"
+    assert pf.data_marker_words(opening) == [(0, 6), (12, 23)]
+    assert (opening[:6], opening[6:12], opening[12:]) == ("<<data", " title", " 9b6d5193>>")
+    assert pf.data_marker_words(closing) == [(0, 7), (7, 18)]
+    line = f"  - x (title: {opening} one {closing}) (path: {opening} two {closing})"
+    words = pf.data_marker_words(line)
+    assert words == sorted(words)
+    assert [line[a:b] for a, b in words] == ["<<data", " 9b6d5193>>", "<</data", " 9b6d5193>>"] * 2
+    for text in (
+        "<<memory k1 9b6d5193>> one <</memory 9b6d5193>>",
+        "<<data title 9B6D5193>> <</DATA 9b6d5193>>",
+        "<<data title 9b6d519>> <</data 9b6d51930>>",
+        "<<data two words 9b6d5193>> <<data title 9b6d5193 >>",
+        "<<data title _>> <</data _>>",
+    ):
+        assert pf.data_marker_words(text) == []
+    for block in (
+        pf.fence_data("title", "Billing spec", "9b6d5193"),
+        pf.fenced_line("scenario", "Billing spec"),
+    ):
+        opened, code, closed, again = (block[a:b] for a, b in pf.data_marker_words(block))
+        assert (opened, closed, again) == ("<<data", "<</data", code) and pf.has_fence(block)
+        assert block.startswith(opened) and block.endswith(code)
+
+
 def test_a_block_printed_on_one_line_holds_no_marker_a_line_break_split():
     """A renderer that prints a fenced text and its markers on one line writes the text's
     line breaks as blanks before it is fenced. Joined after the fence, the two halves of

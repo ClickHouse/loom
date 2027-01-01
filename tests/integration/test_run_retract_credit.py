@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
@@ -314,7 +315,8 @@ async def test_a_persons_erasure_takes_them_off_their_labels_and_the_fold_still_
             {"org": org, "scope_type": "user_id", "scope_value": person, "requester": "ops"},
         )
         assert erased["status"] == "completed"
-        census = erased["census"]
+        erasure_counts.withheld(erased)
+        census = erasure_counts.ledger_census(ch_client, erased["erasure_id"])
         assert census["loom.memory_usage_events"] == 0 and set(census.values()) == {0}, census
         left = ch_client.query(
             "SELECT actor, run_id, count(), sum(event_count) FROM loom.memory_usage_events "

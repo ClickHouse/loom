@@ -21,6 +21,7 @@ from server.auth.context import set_current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.core import ch
 from server.core.errors import BackendUnavailableError
+from server.core.grant_cache import GrantMap
 from server.insights.app import compliance_sections as sections
 from server.operations import registry
 from server.operations.base import Role
@@ -182,7 +183,9 @@ async def test_a_scope_that_hid_namespaces_for_a_failed_read_stops_the_plan(
         async def repositories(self, org: str) -> list[str]:
             return []
 
-    async def unread_grant(auth: Any, role: Role, org: str, namespace: str) -> bool | None:
+    async def unread_grant(
+        auth: Any, role: Role, org: str, namespace: str, *, grants: GrantMap | None = None
+    ) -> bool | None:
         fail_closed.note_unreadable()  # as a grant read that fails notes it
         return None
 
@@ -490,6 +493,36 @@ async def test_governance_lists_sources_live_sources_trackers_then_holds(monkeyp
     world.namespaces["acme"] = ["team", "alpha", "beta"]
     assert await sections.READERS["governance"].estimate("acme", WINDOW) == 3 * 1024
     assert world.calls == []
+
+
+async def test_governance_keeps_whether_a_sources_counts_were_withheld(monkeypatch) -> None:
+    """Fails when a source whose counts the listing withheld from the exporting admin
+    reaches the file with its 0 and {} counts and no `counts_withheld`, which would read
+    as real zeros, or when a hold row carries its own flag over no count."""
+    world = World().install(monkeypatch)
+    world.namespaces["acme"] = ["team"]
+    _team_world(world)
+    withheld = {
+        "name": "calls",
+        "kind": "recording",
+        "retention_pending": 0,
+        "excluded_items": {},
+        "pending_changes": [{"id": "pc_1", "cause": "retention", "documents": None}],
+        "counts_withheld": True,
+    }
+    world.serve("knowledge.source.list", "acme", "team", {"sources": [withheld]})
+    world.serve(
+        "knowledge.legal_hold.list",
+        "acme",
+        "team",
+        {"holds": [{"hold_id": "h1", "namespace": "team", "counts_withheld": True}]},
+    )
+    [sources, holds] = await section_pages("governance")
+    [row] = [r for r in sources if r.get("name") == "calls"]
+    assert row["counts_withheld"] is True
+    assert (row["retention_pending"], row["excluded_items"]) == (0, {})
+    assert row["pending_changes"][0]["documents"] is None
+    assert holds == [{"hold_id": "h1", "namespace": "team"}]
 
 
 def test_one_live_listing_page_holds_every_live_source_a_namespace_may_hold() -> None:

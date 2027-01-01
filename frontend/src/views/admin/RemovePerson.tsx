@@ -10,13 +10,31 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { previewRemoval, removePerson, type PersonRemoved } from "../../api/person";
-import { humanizeError } from "../../lib/errorWords";
+import { ApiError } from "../../lib/errors";
+import { humanizeError, refusalLine } from "../../lib/errorWords";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { Alert } from "../../components/ui";
 
 // What person.remove refuses as no person (`principals.subject_refusal`, `has_aliases`).
 const NO_PERSON_PREFIXES = ["sa:", "user:", "group:", "agent:", "platform:", "unmapped:"];
 const NO_PERSON_NAMES = ["", "*", "everyone", "public"];
+
+// The reasons of person.remove's own 503s (server/identity/app/person_remove.py), whose
+// words say what ran and what to send next.
+const UNFINISHED_REASONS = new Set(["erasure_unfinished", "removal_unfinished"]);
+
+/** What a removal that stopped part way had finished, from its refusal's `erasure_ids` and
+ *  `released`; null when it had finished neither. */
+function finishedLine(err: unknown): string | null {
+  if (!(err instanceof ApiError)) return null;
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  const ids = list(err.detail.erasure_ids);
+  const released = list(err.detail.released);
+  const done: string[] = [];
+  if (ids.length > 0) done.push(`completed ${ids.length > 1 ? "erasures" : "erasure"} ${ids.join(", ")}`);
+  if (released.length > 0) done.push(`released ${released.join(", ")}`);
+  return done.length > 0 ? `Before it stopped, the removal ${done.join(" and ")}.` : null;
+}
 
 /** Whether `subject` may name a person person.remove takes: no service account, end user,
  *  group, agent, operator, `everyone` or `public`. */
@@ -55,6 +73,7 @@ export function RemovePersonDialog({
   const [eraseRows, setEraseRows] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [finished, setFinished] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     setPlan(null);
@@ -73,10 +92,16 @@ export function RemovePersonDialog({
     if (!ready) return;
     setBusy(true);
     setError(null);
+    setFinished(null);
     try {
       onRemoved(await removePerson(org, subject, eraseRows));
     } catch (e) {
-      setError(humanizeError(e));
+      // A resend repeats each step harmlessly, so the removal's own 503s show the server's
+      // words alone; any other failure, such as a store's 503 from a step they do not name,
+      // keeps its lead-in and tail.
+      const unfinished = e instanceof ApiError && UNFINISHED_REASONS.has(String(e.detail.reason));
+      setError(unfinished ? refusalLine(e) : humanizeError(e));
+      setFinished(finishedLine(e));
       setBusy(false);
     }
   };
@@ -130,7 +155,23 @@ export function RemovePersonDialog({
             checked={eraseRows}
             onCheckedChange={(x) => setEraseRows(x === true)}
           />
-          {error && <Alert role="alert" state="danger" text={error} />}
+          {error && (
+            <Alert
+              role="alert"
+              state="danger"
+              text={
+                finished ? (
+                  <>
+                    {error}
+                    <br />
+                    {finished}
+                  </>
+                ) : (
+                  error
+                )
+              }
+            />
+          )}
         </div>
         <ModalFooter>
           <Button type="secondary" htmlType="button" disabled={busy} onClick={onClose}>

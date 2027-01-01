@@ -36,6 +36,7 @@ ANA = "ana@acme.com"
 _ERASING = move._erasing  # the handler's own read: the `store` fixture stands one in
 _TABLES = (
     "documents",
+    "document_label_heads",  # each document's newest row, its view's, erased after it
     "legal_holds",
     "knowledge_mirrors",  # a hold read takes a mirror's holds from its namespace
     "erasure_hold_waits",
@@ -115,7 +116,11 @@ class _World:
 def world(store: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _World:
     """No document, hold or erasure: a case puts its own. A move's copy and tombstone are
     built as the handler builds them and inserted into `loom.documents`."""
-    ch = clickhouse_local.KeptCH(tmp_path, *(clickhouse_local.ddl(t) for t in _TABLES))
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        *(clickhouse_local.ddl(t) for t in _TABLES),
+        clickhouse_local.view("document_label_heads_mv"),
+    )
     store["src"] = {}
 
     async def copy(
@@ -196,7 +201,11 @@ async def test_a_document_stays_out_of_an_address_a_namespace_erasure_waits_on(
 
     with mutations.doc_filter_scope(await world.leg_filter("dst")):
         assert await steps_memory.delete_documents_by_namespace(ORG, "dst", ch=world.ch) == 1
+        # and its label head, in the step after it
+        assert await steps_memory.delete_label_heads_by_namespace(ORG, "dst", ch=world.ch) == 1
     assert [d[:3] for d in await world.documents()] == [("src", 10, False)]
+    heads = await world.ch.query_all("SELECT namespace, version FROM loom.document_label_heads")
+    assert [tuple(h.values()) for h in heads] == [("src", 10)]
 
 
 async def test_a_document_stays_out_of_a_waiting_address_whose_hold_is_still_active(

@@ -44,6 +44,7 @@ on:
         "tests/__init__.py",
         "tests/_loop_state.py",
         "tests/_per_item_scope.py",
+        "tests/_run_record_gate.py",
         "tests/_shards.py",
         "tests/conftest.py",
         "tests/fixtures/bpf.py",
@@ -111,6 +112,7 @@ on:
         "tests/__init__.py",
         "tests/_loop_state.py",
         "tests/_per_item_scope.py",
+        "tests/_run_record_gate.py",
         "tests/_shards.py",
         "tests/conftest.py",
         "tests/fixtures/bpf.py",
@@ -145,7 +147,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: docker-smoke-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # Ordinary merges share one running build and the newest waiting push.
+  # Keep release gates (docker_smoke_gate.sh), reruns and dispatches on their commit.
+  group: >-
+    docker-smoke-${{ github.event_name == 'pull_request' && github.ref ||
+    github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+    github.run_attempt == '1' && github.event.head_commit.message &&
+    !startsWith(github.event.head_commit.message, 'Release ') && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
