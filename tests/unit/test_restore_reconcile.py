@@ -62,6 +62,8 @@ from tests.unit import clickhouse_local
 from tests.unit._document_people_conn import HEADS, OWED, DocumentPeopleConn
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_redact_anonymized_version import (
+    _EXPIRY_REASONS,
+    _FIRST_AT,
     _FIRST_REASON,
     _MID,
     _PROFILE,
@@ -1834,8 +1836,8 @@ def test_a_replayed_redaction_of_a_version_an_expiry_stamped_names_no_reason_and
     `redact_version` is handed neither and is not stated only, and the scrub of a restored
     head binds `|`. Any other entry is run again with what it stores: the text before its
     last bar as the reason and the text after it as the actor, a word the marker starts
-    with included, the reason of a stated-only scrub as stated only, and the stored text
-    whole on a restored head."""
+    with and a reason that holds the marker after its start included, the reason of a
+    stated-only scrub as stated only, and the stored text whole on a restored head."""
     from types import SimpleNamespace
 
     import server.memory.store as memory_repo
@@ -1897,24 +1899,37 @@ def test_a_replayed_redaction_of_a_version_an_expiry_stamped_names_no_reason_and
     assert replayed("leak|ci") == (("leak", "ci", False), "leak|ci")
     assert replayed("|ci") == (("", "ci", False), "|ci")
     assert replayed("expired|ci") == (("expired", "ci", False), "expired|ci")
+    later = f"leak {ANONYMIZED_REASON}|ci"
+    assert replayed(later) == ((f"leak {ANONYMIZED_REASON}", "ci", False), later)
     erasure = f"{ERASURE_SCRUB_REASON}|ci"
     assert replayed(erasure) == ((ERASURE_SCRUB_REASON, "ci", True), erasure)
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_redactions_clickhouse_lists_hold_an_expirys_version_only_where_a_redaction_scrubbed_it() -> (
-    None
-):
+@_EXPIRY_REASONS
+async def test_the_redactions_clickhouse_lists_hold_an_expirys_version_only_where_a_redaction_scrubbed_it(
+    stamped: str,
+) -> None:
     """`redaction.redacted_since` over a key that holds the version an `anonymize` expiry
     wrote, the tombstone a delete wrote over it, which carries the expiry's stamp, and a
     later copy a redaction scrubbed: it lists the copy alone. Once a redaction scrubbed
     the expiry's version and the tombstone it lists them after the copy, in the order of
-    their redaction, each with the reason the expiry stamped."""
-    stamped = f"{ANONYMIZED_REASON}|retention"
+    their redaction, each with the reason the expiry stamped. A version of another memory
+    whose reason holds no marker is listed whatever its value holds."""
+    # A version of another memory, redacted before the copy: its reason holds no marker
+    # and its value is not the redacted one.
+    other = "22222222-2222-4222-8222-222222222222"
+    unmarked = (
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, value, memory_id, content_sha256, version, redacted_at, "
+        "redaction_reason) VALUES ('o', 'n', 'a', '-', '-', 'other', 'semantic', '\"kept\"', "
+        f"'{other}', '{'c' * 64}', 1, toDateTime({_FIRST_AT - 60}), 'expired|ci')"
+    )
     ch = _StatefulLocalCH(
         clickhouse_local.ddl("memory"),
         clickhouse_local.ddl("memory_versions"),
         *_deleted_after_expiry(stamped, rejected=True),
+        unmarked,
     )
     after = datetime(2023, 11, 1)
 
@@ -1922,12 +1937,13 @@ async def test_the_redactions_clickhouse_lists_hold_an_expirys_version_only_wher
         rows = await redaction_store.redacted_since(after, ch=ch)
         return [(r["org"], r["memory_id"], int(r["version"]), r["redaction_reason"]) for r in rows]
 
+    kept = ("o", other, 1, "expired|ci")
     copy = ("o", _MID, 4, _FIRST_REASON)
-    assert await listed() == [copy]
+    assert await listed() == [kept, copy]
 
     assert await _redact_versions(ch, 2, head=None) == [3, 4]
 
-    assert await listed() == [copy, ("o", _MID, 2, stamped), ("o", _MID, 3, stamped)]
+    assert await listed() == [kept, copy, ("o", _MID, 2, stamped), ("o", _MID, 3, stamped)]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
