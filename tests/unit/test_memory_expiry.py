@@ -8,7 +8,6 @@ EXPIRED refusal with revive.
 from __future__ import annotations
 
 import json
-import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -25,7 +24,8 @@ from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
 from server.memory.domain.expire_reasons import ANONYMIZED_SHA
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
-from server.memory.store import MemoryRow, build_memory_version_row, identity_key, redaction
+from server.memory.domain.sealed_memory import SCRUBBED
+from server.memory.store import MemoryRow, build_memory_version_row, identity_key
 from tests.unit.memory_store import one_holder
 
 _NOW = datetime(2026, 9, 12, 12, 0, 0)
@@ -297,12 +297,12 @@ def test_plans() -> None:
     assert a["content_sha256"] and a["on_expire"] == ""
 
 
-def test_an_anonymized_shell_carries_no_side_column_of_the_row_it_replaces() -> None:
-    """The shell an `anonymize` expiry writes replaces the row's text. The row's evidence,
-    rejection reason, concepts and set-aside note are text about that value, which a
-    redaction clears with it, so the shell carries none of them and keeps its other tags
-    and the reason its writer gave the timer. Fails when the version row the sweep
-    inserts still holds one of them."""
+def test_an_anonymized_shell_clears_the_columns_a_redaction_clears() -> None:
+    """The shell an `anonymize` expiry writes replaces the row's value with the marker and
+    clears the columns a redaction clears with a value (`sealed_memory.SCRUBBED`, and the
+    set-aside note among the tags); the row's other tags and the reason its writer gave
+    the timer stay. Fails when the version row built from the plan still holds one of
+    them."""
     row = _row(
         on_expire="anonymize",
         expire_reason="gdpr",
@@ -314,24 +314,13 @@ def test_an_anonymized_shell_carries_no_side_column_of_the_row_it_replaces() -> 
     shell = build_memory_version_row(
         row, version=101, **X.plan(row, now=_NOW, cfg=X.ExpiryConfig())
     )
-    assert (shell["evidence"], shell["rejection_reason"], shell["concepts"]) == ("", "", [])
+    cleared = {column: value for column, value in SCRUBBED.items() if column != "value"}
+    assert {column: shell[column] for column in cleared} == cleared
+    assert shell["value"] == '"[EXPIRED]"' and shell["content_sha256"] == ANONYMIZED_SHA
     assert shell["tags"] == ["team:support", "priority"]
     assert shell["expire_reason"] == "gdpr" and shell["memory_key"] == row.memory_key
-
-
-_SCRUB_ASSIGNS = re.compile(r"(\w+) = ")
-
-
-def test_the_shell_clears_every_column_a_redaction_clears() -> None:
-    """A redaction rewrites a row's value and clears the columns that hold text about it
-    (`redaction._MEMORY_SCRUB`). The expiry's shell states its own value and hash and
-    clears each of the others, so the two cannot drift: a column a redaction learns to
-    clear is one the shell must clear too. Fails when the scrub assigns a column the
-    shell's overrides do not."""
-    cleared = set(_SCRUB_ASSIGNS.findall(redaction._MEMORY_SCRUB.split("UPDATE", 1)[1]))
-    assert {"value", "value_json", "evidence", "rejection_reason", "tags"} <= cleared
-    row = _row(on_expire="anonymize")
-    assert cleared <= X.plan(row, now=_NOW, cfg=X.ExpiryConfig()).keys()
+    # Each shell gets lists of its own.
+    assert shell["concepts"] is not SCRUBBED["concepts"]
 
 
 class _CH:
@@ -435,7 +424,13 @@ async def test_sweep_writes_one_batched_insert_and_mirrors(monkeypatch: pytest.M
     rows = [
         _row(memory_key="a"),
         _row(memory_key="b", on_expire="demote", confidence=0.9),
-        _row(memory_key="c", on_expire="anonymize"),
+        _row(
+            memory_key="c",
+            on_expire="anonymize",
+            evidence="said so",
+            concepts=["churn"],
+            tags=["team:support", f"{SET_ASIDE_NOTE}call them first"],
+        ),
         _row(memory_key="d", lock_mode="read_only", lock_reason="hold"),  # tombstone refused
         _row(memory_key="e", lock_mode="no_delete", on_expire="demote"),  # value write allowed
     ]
@@ -454,6 +449,9 @@ async def test_sweep_writes_one_batched_insert_and_mirrors(monkeypatch: pytest.M
     assert written["a"]["tombstoned_at"] is not None
     assert written["b"]["expires_at"] is None and written["b"]["confidence"] == 0.45
     assert written["c"]["value"] == '"[EXPIRED]"' and written["c"]["redacted_at"] is not None
+    # The shell the sweep inserts holds no column a redaction clears.
+    assert (written["c"]["evidence"], written["c"]["concepts"]) == ("", [])
+    assert written["c"]["tags"] == ["team:support"]
     assert written["e"]["lock_mode"] == "no_delete"  # the lock rides the version row
     assert all(r["version"] > 100 for r in written.values())
     assert sorted(tomb_keys) == ["a", "c"]  # tombstone + anonymize drop the embeddings
