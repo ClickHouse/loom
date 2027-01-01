@@ -2,7 +2,8 @@
 the request's label scope of the namespace. It admits three reads: memory.record.query
 with no time field (`records._matching`, for an audience too), memory.record.query at a
 past time (`past_time_records.query_at`), and memory.record.conflicts
-(`records.handle_memory_record_conflicts`).
+(`records.handle_memory_record_conflicts`), whose statement the erasure fence can send
+again over the records (`admit_fenced_conflicts`).
 
 Each holds the request's store figures back where they could tell a row the request is not
 served from no row, decided by the scope and the org before the statement, whatever it
@@ -33,15 +34,29 @@ async def admit_conflicts_read(org: str, namespace: str, label: label_scope.Labe
     """Admit memory.record.conflicts of `namespace` under `label`. A scope that leaves out
     rows of the namespace (`LabelScope.narrows`) has the statement judge the conflict rows'
     records, reading records and writers' rows the request is not served, so it holds the
-    request's store figures back. Any other read takes the namespace's conflict rows alone,
-    unless the erasure ledger names a user or holds the decision extractor's records, when
-    it judges the records too, and keeps them: a conflict row carries no label and none is
-    stored in a derived shadow, since a record write that carries a label, or folds over a
-    record that does, records none, and the records it judges then are records its scope
-    admits. Then the writers' rows are waited for (`_writers_published`)."""
+    request's store figures back. Any other read takes the namespace's conflict rows alone
+    and keeps them: a conflict row carries no label and none is stored in a derived shadow,
+    since a record write that carries a label, or folds over a record that does, records
+    none. A statement the erasure fence sends over the records is admitted apart
+    (`admit_fenced_conflicts`). Then the writers' rows are waited for
+    (`_writers_published`)."""
     if label.narrows:
         request_work.withhold_store_parts()
     await _writers_published(org, namespace, label)
+
+
+async def admit_fenced_conflicts(org: str, label: label_scope.LabelScope) -> None:
+    """Admit a memory.record.conflicts statement that leaves out the records of the
+    writers an erasure's fence holds (`record_query.record_conflicts` with fenced users or
+    the decision extractor), before it is sent. It judges the conflict rows' records by
+    reading the namespace's records under `label`, so it holds the request's store figures
+    back as a read of labelled rows at keys does, decided by the scope and the org
+    whatever the statement finds (`request_work.withhold_store_parts_under`). A scope
+    whose condition reads a label column reads versions, and the shadow's records of other
+    label sets, that the request is not served. Under the plain filter, in an org that may
+    hold a labelled row, a merged granule at the edge of the namespace's records can hold
+    records of its derived shadow sorted beside them, which the statement reads too."""
+    await request_work.withhold_store_parts_under(org, label)
 
 
 async def _writers_published(org: str, namespace: str, label: label_scope.LabelScope) -> None:

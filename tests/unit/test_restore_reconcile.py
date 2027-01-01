@@ -4666,26 +4666,122 @@ def test_a_clickhouse_replay_of_a_user_erasure_runs_the_cached_response_step_its
     assert "llm_response_cache.delete" in checkpoints[-1]["steps_completed"]
 
 
+# A namespace erasure's steps over its stored answers, in saga order, and a list scope.
+_NAMESPACE_ANSWERS = ["ask_precedents.delete", "llm_response_cache.delete"]
+_NAMESPACE_LIST = '{"namespaces":["a","b"]}'
+
+
 @pytest.mark.parametrize(
-    "scope_type, scope_value",
-    [("namespace", "a"), ("namespace_list", '{"namespaces":["a","b"]}')],
+    "scope_type, scope_value, done, listed, restored_status",
+    [
+        ("namespace", "a", _NAMESPACE_ANSWERS, [], "in_progress"),
+        ("namespace_list", _NAMESPACE_LIST, _NAMESPACE_ANSWERS, [], "in_progress"),
+        (
+            "namespace",
+            "a",
+            [*_NAMESPACE_ANSWERS, "code_answers.delete"],
+            ["code_answers.delete"],
+            "in_progress",
+        ),
+        (
+            "namespace_list",
+            _NAMESPACE_LIST,
+            [*_NAMESPACE_ANSWERS, "code_answers.delete"],
+            ["code_answers.delete"],
+            "in_progress",
+        ),
+        ("namespace", "a", ["ask_precedents.delete"], [], "in_progress"),
+        # The row an earlier run of the reconcile left pending.
+        ("namespace", "a", _NAMESPACE_ANSWERS, [], "failed"),
+    ],
 )
-def test_a_clickhouse_replay_of_a_namespace_erasure_leaves_out_the_cached_response_step_its_restored_checkpoint_names(
-    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
+def test_a_clickhouse_replay_of_a_namespace_erasure_runs_the_stored_answer_steps_its_restored_checkpoint_names(
+    monkeypatch: pytest.MonkeyPatch,
+    scope_type: str,
+    scope_value: str,
+    done: list[str],
+    listed: list[str],
+    restored_status: str,
 ) -> None:
-    """Fails when a replay of a namespace erasure, of one namespace or of a list, runs
-    `llm_response_cache.delete` again over a restored checkpoint that names it: a replay
-    runs the step whatever the checkpoint names for a user erasure alone, and the
-    pending row of a namespace erasure lists the step as its checkpoint does."""
+    """Fails when a replay of a namespace erasure, of one namespace or of a list, leaves
+    out `ask_precedents.delete` or `llm_response_cache.delete` because the restored
+    checkpoint names it: the two steps delete `memory.ask` precedents and cached model
+    responses alone, and a replay runs no census whose count would open them again, so a
+    replay runs each whatever the checkpoint names, once and in saga order, and its
+    pending row lists neither. `code_answers.delete` is left out where the checkpoint
+    names it too."""
     order, checkpoints, _ = _clickhouse_replay(
         monkeypatch,
         fail=False,
-        done=["llm_response_cache.delete"],
+        done=done,
+        restored_status=restored_status,
         scope_type=scope_type,
         scope_value=scope_value,
     )
-    assert checkpoints[0]["steps_completed"] == ["llm_response_cache.delete"]
-    assert "llm_response_cache.delete" not in order
+    pending = checkpoints[0]
+    assert pending["status"] == "failed"
+    assert pending["steps_completed"] == listed
+    assert pending["current_step"] == len(listed)
+    ran = [n for n in order if n != "bump" and not n.startswith("checkpoint:")]
+    replayed = [n for n, _ in replay._replayed(scope_type, "clickhouse")]
+    assert ran == [n for n in replayed if n not in listed]
+    assert [n for n in ran if n in _NAMESPACE_ANSWERS] == _NAMESPACE_ANSWERS
+    assert checkpoints[-1]["status"] == "completed"
+    assert set(_NAMESPACE_ANSWERS) <= set(checkpoints[-1]["steps_completed"])
+
+
+@pytest.mark.parametrize(
+    "entry, runs",
+    [
+        ({}, ["llm_response_cache.delete", "document_people.scrub"]),
+        ({"scope_type": "namespace", "scope_value": "a"}, _NAMESPACE_ANSWERS),
+        ({"scope_type": "namespace_list", "scope_value": _NAMESPACE_LIST}, _NAMESPACE_ANSWERS),
+    ],
+)
+def test_a_clickhouse_replay_leaves_out_every_other_step_its_restored_checkpoint_names(
+    monkeypatch: pytest.MonkeyPatch, entry: dict[str, str], runs: list[str]
+) -> None:
+    """Over a restored checkpoint that names every step of a replay, the replay runs, of
+    the steps of its step table, those it runs whatever the checkpoint names and no
+    other, in saga order: a namespace erasure's `ask_precedents.delete` and
+    `llm_response_cache.delete`, a user erasure's `llm_response_cache.delete` and name
+    rewrite. Its pending row lists every other step. Fails when a third step joins a
+    namespace erasure's two, or `ask_precedents.delete` a user erasure's."""
+    scope_type = entry.get("scope_type", "user_id")
+    names = _names(replay._replayed(scope_type, "clickhouse"))
+    order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=sorted(names), **entry)
+    assert [n for n in order if n != "bump" and not n.startswith("checkpoint:")] == runs
+    pending = checkpoints[0]
+    assert pending["status"] == "failed"
+    assert pending["steps_completed"] == sorted(names - set(runs))
+    assert pending["current_step"] == len(names - set(runs))
+
+
+def test_the_stored_answer_steps_a_replay_always_runs_are_steps_of_their_scope() -> None:
+    """Each step over stored answers that a replay after a ClickHouse restore runs
+    whatever the restored checkpoint names is a step of its scope's replay, bound in the
+    scope's step table to the function over its stored-answer table. Fails on a name no
+    step of the scope carries, and where a step table binds one of the names to another
+    function: read then whether that function still deletes stored answers alone."""
+    from server.erasure.app.saga_steps import steps_for
+    from server.erasure.store import steps_graph
+
+    of_namespace = {
+        "ask_precedents.delete": steps_graph.delete_ask_precedents_by_namespace,
+        "llm_response_cache.delete": steps_graph.delete_llm_response_cache_by_namespace,
+    }
+    bound = {
+        "user_id": {"llm_response_cache.delete": steps_graph.delete_llm_response_cache_by_user},
+        "namespace": of_namespace,
+        "namespace_list": of_namespace,
+    }
+    assert set(replay._STORED_ANSWER_STEPS) == set(bound)
+    for scope_type, names in replay._STORED_ANSWER_STEPS.items():
+        assert names <= _names(replay._replayed(scope_type, "clickhouse")), scope_type
+        assert names == set(bound[scope_type]), scope_type
+        table = dict(steps_for(scope_type))
+        for name in sorted(names):
+            assert table[name] is bound[scope_type][name], (scope_type, name)
 
 
 def test_a_clickhouse_replay_of_a_user_erasure_runs_the_cached_response_step_a_pending_row_names(

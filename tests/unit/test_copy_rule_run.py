@@ -660,7 +660,10 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         return state.label
 
     async def insert(rows: list[Any], read: list[Any], **named: Any) -> int:
-        state.inserts.append((rows[0], read[0], {k: v for k, v in named.items() if k != "ch"}))
+        sent = {k: v for k, v in named.items() if k not in ("ch", "on_send", "on_commit")}
+        state.inserts.append((rows[0], read[0], sent))
+        named["on_send"]()
+        named["on_commit"]()
         return 0
 
     async def enforce(**named: Any) -> None:
@@ -849,8 +852,13 @@ async def test_a_labelled_copy_supersedes_the_version_under_the_other_name(
     async def record_write(*args: Any, **named: Any) -> None:
         return None
 
+    async def unlinked(pairs: Any, **_: Any) -> list[bool]:
+        # The copy carries its copy's id into the shadow, judged by the cases below.
+        return [False]
+
     monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
     monkeypatch.setattr(labels, "record_write", record_write)
+    monkeypatch.setattr(labels, "landings_wider", unlinked)
     one.label = LabelSet(("k#0",), (), "person", "person")
     one.other = _held(status="rejected", content_sha256=H2)
     out = await one.copy()
@@ -881,6 +889,122 @@ async def test_a_copy_that_carries_a_removal_is_not_counted_for_every_reader(
         ["n#0:everyone"],
     )
     assert one.proposed.everyone is False
+
+
+@pytest.mark.parametrize(
+    ("held", "retired"),
+    [(("k#0", "legal#0"), True), (("k#0",), False)],
+    ids=["narrower", "same_label"],
+)
+async def test_a_copy_over_its_copy_in_the_shadow_under_a_narrower_label_retires_its_links(
+    one: Any, monkeypatch: pytest.MonkeyPatch, held: tuple[str, ...], retired: bool
+) -> None:
+    """The rule's undecided copy is stored in the shadow under `k` and `legal`, and the
+    source now reads `k` alone: the copy written over it keeps its id. Fails when its links
+    to the turns stored in the shadow beside the old version stay live, which readers of
+    `k` alone then open; or when a copy under the same label retires them."""
+    from server.memory.app import handlers
+    from server.memory.store import apart_turns
+
+    done: list[Any] = []
+
+    async def retire(org: str, shadow: str, rows: list[Any], **_: Any) -> None:
+        done.append(("retired", shadow, rows, len(one.inserts)))
+
+    async def landed(rows: list[Any], *, op: str, confirmed: bool, ch: Any = None) -> None:
+        done.append(("landed", op, confirmed, len(one.inserts)))
+
+    async def tombstone(rows: list[Any], **_: Any) -> list[Any]:
+        return list(rows)
+
+    async def record_write(*args: Any, **named: Any) -> None:
+        return None
+
+    monkeypatch.setattr(apart_turns, "retire_links_of", retire)
+    monkeypatch.setattr(labels, "retire_landed_rows", landed)
+    monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    one.label = LabelSet(("k#0",), (), "person", "person")
+    one.head = _held(
+        namespace=shadow_of(TEAM),
+        status="proposed",
+        content_sha256=H2,
+        input_namespaces=held,
+        label_set_id=LabelSet(held, (), "person", "person").label_set_id,
+    )
+    out = await one.copy()
+    [(row, _, _)] = one.inserts
+    assert (out.target_memory_id, row["namespace"]) == (mid("the-copy"), shadow_of(TEAM))
+    expected = [
+        ("retired", shadow_of(TEAM), [("a", mid("the-copy"))], 0),
+        ("landed", "memory.copy_rule.run", True, 1),
+    ]
+    assert done == (expected if retired else [])
+
+
+@pytest.mark.parametrize(
+    ("beside", "retired"),
+    [(None, True), (("k#0", "legal#0"), True), (("k#0",), False)],
+    ids=["no_head", "narrower_beside", "same_label_beside"],
+)
+async def test_a_copy_that_carries_its_copys_id_into_the_shadow_is_judged_by_its_heads(
+    one: Any, monkeypatch: pytest.MonkeyPatch, beside: tuple[str, ...] | None, retired: bool
+) -> None:
+    """The rule's undecided copy is under the destination's own name, and the source now
+    reads `k`: the copy written into the shadow keeps that copy's id, with no head at its
+    identity there. Fails when its links to the turns stored in the shadow stay live with
+    no head of the id under its key there to judge them by, or beside a head of it at
+    another identity under `k` and `legal`; or when one beside a head under `k` retires
+    them; or when those heads, which the request may not be served, are read on its
+    counted work."""
+    from server.core import diagnostics
+    from server.memory.app import handlers
+    from server.memory.store import apart_turns
+
+    done: list[Any] = []
+    asked: list[list[Any]] = []
+
+    async def heads(rows: list[Any], **_: Any) -> list[list[Any]]:
+        assert diagnostics.codes_only()
+        asked.append([(r["namespace"], r["memory_id"], r["memory_key"]) for r in rows])
+        if beside is None:
+            return [[]]
+        head = _held(
+            namespace=shadow_of(TEAM),
+            agent="b",
+            input_namespaces=beside,
+            label_set_id=LabelSet(beside, (), "person", "person").label_set_id,
+        )
+        return [[head]]
+
+    async def retire(org: str, shadow: str, rows: list[Any], **_: Any) -> None:
+        done.append(("retired", shadow, rows))
+
+    async def landed(rows: list[Any], *, op: str, confirmed: bool, ch: Any = None) -> None:
+        done.append(("landed", op, confirmed))
+
+    async def tombstone(rows: list[Any], **_: Any) -> list[Any]:
+        return list(rows)
+
+    async def record_write(*args: Any, **named: Any) -> None:
+        return None
+
+    monkeypatch.setattr(labels, "heads_under_keys", heads)
+    monkeypatch.setattr(apart_turns, "retire_links_of", retire)
+    monkeypatch.setattr(labels, "retire_landed_rows", landed)
+    monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    one.label = LabelSet(("k#0",), (), "person", "person")
+    one.other = _held(status="proposed", content_sha256=H2)
+    out = await one.copy()
+    [(row, _, _)] = one.inserts
+    assert (out.target_memory_id, row["namespace"]) == (mid("the-copy"), shadow_of(TEAM))
+    assert asked == [[(shadow_of(TEAM), mid("the-copy"), "a")]]
+    expected = [
+        ("retired", shadow_of(TEAM), [("a", mid("the-copy"))]),
+        ("landed", "memory.copy_rule.run", True),
+    ]
+    assert done == (expected if retired else [])
 
 
 def _labels_from_source(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:

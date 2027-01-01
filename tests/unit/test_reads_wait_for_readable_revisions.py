@@ -260,12 +260,13 @@ async def _keys_held(monkeypatch: pytest.MonkeyPatch) -> Any:
     return await key_holders.keys_held(_ORG, _NS, ["k"])
 
 
-async def _keys_read(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """The served-key check of a search's hits (`key_holders.keys_read`), whose wait covers
-    the namespace and its readable shadow; given no key it reads no row past the wait."""
+async def _trace_hits_read(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The served-hit check of a search's trace (`key_holders.trace_hits_read`), whose wait
+    covers the namespace and its readable shadow; given no hit it reads no row past the
+    wait."""
     from server.memory.app import key_holders
 
-    return await key_holders.keys_read(_ORG, _NS, [])
+    return await key_holders.trace_hits_read(_ORG, _NS, set())
 
 
 async def _run_keys_served(monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -352,7 +353,7 @@ _ADMIT = [
 _PUBLISHED_READS = [
     pytest.param(_inventory, False, id="namespace.inventory"),
     pytest.param(_keys_held, False, id="key-holders"),
-    pytest.param(_keys_read, True, id="served-keys"),
+    pytest.param(_trace_hits_read, True, id="served-hits"),
     pytest.param(_run_keys_served, True, id="run-served-keys"),
     pytest.param(_validate, True, id="namespace.validate"),
 ]
