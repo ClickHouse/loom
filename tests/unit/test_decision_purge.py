@@ -48,6 +48,12 @@ class _World:
         self.incarnations: dict[str, set[str]] = {}
         self.entity_rows: set[str] = set()  # ids with entity rows
         self.versions_left: set[str] = set()  # keys whose history is still readable
+        # Keys with rows left under the derived shadow's name, where a labelled write stores
+        # a decision, and the names whose history mutations do not finish at once.
+        self.shadow_left: set[str] = set()
+        self.slow_names: set[str] = set()
+        # The name each lightweight delete bound: (step, namespace).
+        self.deleted_under: list[tuple[str, str]] = []
         self.running: dict[str, int] = {}
         self.edges: dict[tuple, list[Any]] = {}
         self.edge_writes: list[tuple[list[Any], dict[str, Any]]] = []
@@ -175,6 +181,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def delete_embeddings(org: str, ns: str, keys: list[str], **kw: Any) -> None:
         note(f"embeddings:{kw['vectors']}")
+        w.deleted_under.append(("embeddings", ns))
 
     async def request_index_purge(spec: Any, org: str, ns: str, **kw: Any) -> None:
         assert spec is MEMORY_CHUNK_INDEX
@@ -184,6 +191,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         org: str, ns: str, keys: list[str], ids: dict, records: list, **kw: Any
     ) -> int:
         note("rows")
+        w.deleted_under.append(("rows", ns))
         w.row_ids.append({k: sorted(v) for k, v in ids.items()})
         w.deleted_records.append(list(records))
         w.identities.append(("rows", kw["identity"], kw["derived"]))
@@ -233,29 +241,29 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.tags.append(tag)
         if w.mutations_fail:
             raise RuntimeError("mutations refused")
+        left = w.shadow_left if is_shadow(ns) else w.versions_left
         held = sorted({i for v in rows.values() for i in v} & w.entity_rows)
-        ready = sorted(
-            r for r, v in rows.items() if r[3] in w.versions_left and not set(v) & set(held)
-        )
+        ready = sorted(r for r, v in rows.items() if r[3] in left and not set(v) & set(held))
         sent = [
             (table, values)
             for table, values in (("entity_edge_rows", held), ("memory_versions", ready))
             if values and table not in w.running
         ]
-        if w.instant and ready and "memory_versions" not in w.running:
-            w.versions_left -= {r[3] for r in ready}
+        if w.instant and ready and "memory_versions" not in w.running and ns not in w.slow_names:
+            left -= {r[3] for r in ready}
         w.sent += sent
         return [table for table, _ in sent]
 
     async def delete_heads(org: str, ns: str, keys: list[str], **kw: Any) -> None:
         note("heads_delete")
+        w.deleted_under.append(("heads", ns))
         w.identities.append(("heads_delete", kw["identity"]))
 
     async def residue(org: str, ns: str, keys: list[str], ids: dict, **kw: Any) -> dict[str, int]:
         note("residue")
         w.by_id.append(kw.get("by_id", False))
         owner = {i: k for k, v in ids.items() for i in v}
-        left = {k: 1 for k in keys if k in w.versions_left}
+        left = {k: 1 for k in keys if k in (w.shadow_left if is_shadow(ns) else w.versions_left)}
         for i in w.entity_rows | (w.by_id_left if kw.get("by_id") else set()):
             if i in owner:
                 left[owner[i]] = left.get(owner[i], 0) + 1
@@ -759,6 +767,11 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "residue",
         "pg_heads",
         "pg_record_heads",
+        # The residue check under the shadow's name, which holds no row of the keys: no
+        # group runs there.
+        "residue",
+        "pg_heads",
+        "pg_record_heads",
         "edges",
         "set_edge_state",
         "focus_resting",
@@ -918,6 +931,103 @@ async def test_a_key_with_no_head_here_records_the_label_of_its_row_under_the_ot
     assert log.index("heads:other@fence") < log.index("labels@fence")
 
 
+def _stored_apart(world: _World) -> tuple[Any, ...]:
+    """The decision `decision:a` of `team` a labelled write stored in the derived shadow:
+    the plain tombstone it left under `team` (`SUPERSEDED_TRACE`) and its live head under
+    the shadow's name, with the decision's identity and id, each name with a history.
+    Answers its key."""
+    shadow = shadow_of("team")
+    a = _key("team", "decision:a")
+    moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
+    world.heads = {
+        (ORG, *a): _head("m-a", **moved),
+        (ORG, shadow, *a[1:]): _head("m-a", namespace=shadow, reach_removed=["r#0:set"]),
+    }
+    world.incarnations = {"decision:a": {"m-a"}}
+    world.versions_left = {"decision:a"}
+    world.shadow_left = {"decision:a"}
+    return a
+
+
+async def test_a_decision_stored_in_the_shadow_loses_its_rows_there_before_its_edges_go(
+    world: _World,
+) -> None:
+    """A labelled write stored the decision in the derived shadow under its identity and
+    id, leaving a plain tombstone under `team`, and the decision's edges stay under `team`.
+    Fails when the purge deletes only the rows under `team` and confirms the key: the head
+    under the shadow's name, its history, vectors and every other copy keep the decision's
+    text after the edges read `deleted`, and no later pass finds the key again. Fails too
+    when the rows under the shadow's name go before the fence under `team` recorded the
+    key's label (the label would then be read from no row), when a label is recorded
+    inside the shadow's fence, or when the edges are written before the shadow's rows are
+    gone."""
+    shadow = shadow_of("team")
+    a = _stored_apart(world)
+    world.instant = True
+    assert await app.purge_decisions(ORG, [a], cause="retention", pass_id="p", vectors="now") == 1
+    steps = ("embeddings", "rows", "heads")
+    assert world.deleted_under == [(s, "team") for s in steps] + [(s, shadow) for s in steps]
+    assert world.pg_pairs == [[("team", "m-a")], [(shadow, "m-a")]]
+    assert world.shadow_left == set() and world.heads == {}
+    here, there = world.fences
+    assert here["gates"] != there["gates"]
+    # One record, inside the fence under `team`, of the tombstone there: the other name.
+    assert world.labels == [{a: ("m-a", (shadow, ()))}]
+    log = world.log
+    assert log.index("labels@fence") < log.index("rows@fence")
+    last_delete = len(log) - 1 - log[::-1].index("heads_delete@fence")
+    assert log.count("heads_delete@fence") == 2 and last_delete < log.index("set_edge_state")
+
+
+async def test_a_key_whose_rows_under_the_other_name_are_left_keeps_its_edges(
+    world: _World,
+) -> None:
+    """The deletes under the shadow's name ran, and the history's mutation there has not
+    finished. Fails when the key is confirmed: its edges would read `deleted` while its
+    history under the shadow's name holds its text. The next call finds nothing under
+    either name, records no label over the one the first call's fence recorded, runs no
+    group under the shadow's name, and confirms."""
+    shadow = shadow_of("team")
+    a = _stored_apart(world)
+    world.instant = True
+    world.slow_names = {shadow}
+    assert await app.purge_decisions(ORG, [a], cause="retention", pass_id="p", vectors="now") == 0
+    assert world.edge_writes == [] and world.shadow_left == {"decision:a"}
+    assert ("heads", shadow) in world.deleted_under
+    world.shadow_left, world.deleted_under, world.fences = set(), [], []
+    assert await app.purge_decisions(ORG, [a], cause="retention", pass_id="p", vectors="now") == 1
+    assert all(ns == "team" for _, ns in world.deleted_under) and len(world.fences) == 1
+    assert world.labels == [{a: ("m-a", (shadow, ()))}]
+    assert len(world.edge_writes) == 1
+
+
+@pytest.mark.parametrize(
+    ("cause", "lineage"),
+    [(MOVED_CAUSE, True), (ERASURE_CAUSE, False)],
+    ids=["a decision move", "a user erasure's records"],
+)
+async def test_a_purge_of_one_name_leaves_the_rows_under_the_other(
+    world: _World, cause: str, lineage: bool
+) -> None:
+    """A decision move copies the rows under the namespace's name alone, and a user
+    erasure's census finds each record under the name that holds it and judges its
+    writers there: neither purge takes rows under the other name. Fails when one does."""
+    a = _stored_apart(world)
+    world.instant = True
+    done = await app.purge_keys(
+        ORG,
+        [a],
+        identity=store.EXTRACTOR,
+        lineage=lineage,
+        cause=cause,
+        pass_id="p",
+        vectors="now",
+    )
+    assert done == [a]
+    assert all(ns == "team" for _, ns in world.deleted_under)
+    assert world.shadow_left == {"decision:a"} and len(world.fences) == 1
+
+
 async def test_the_names_only_the_group_holds_are_pruned_before_its_rows_go_and_after(
     world: _World,
 ) -> None:
@@ -982,7 +1092,9 @@ async def test_a_busy_fence_leaves_its_group_for_the_next_call(world: _World) ->
         ORG, [_key("one", "k"), _key("two", "k")], cause="retention", pass_id="p", vectors="now"
     )
     assert confirmed == 1
-    assert world.log.count("residue") == 1 and world.log.count("pg@fence") == 1
+    # The namespace's residue check and the one under its shadow's name, of the group whose
+    # fence was free.
+    assert world.log.count("residue") == 2 and world.log.count("pg@fence") == 1
 
 
 async def test_a_key_committed_again_during_the_deletes_stays_unconfirmed(
@@ -1186,6 +1298,8 @@ async def test_a_group_too_wide_for_one_field_is_cut(
     world.names = {keys[0][4]: ["ana ruiz"]}
     parts: list[dict] = []
     checked: list[tuple[list[str], dict]] = []
+    # The residue checks under the shadow's name, which bind the keys alone.
+    probed: list[list[str]] = []
 
     async def delete_rows(
         org: str, ns: str, part: list[str], ids: dict, records: list, **kw: Any
@@ -1194,7 +1308,11 @@ async def test_a_group_too_wide_for_one_field_is_cut(
         return 1
 
     async def residue(org: str, ns: str, part: list[str], ids: dict, **kw: Any) -> dict[str, int]:
-        checked.append((list(part), ids))
+        if is_shadow(ns):
+            assert ids == {}
+            probed.append(list(part))
+        else:
+            checked.append((list(part), ids))
         return {}
 
     monkeypatch.setattr(app.store, "delete_rows", delete_rows)
@@ -1204,6 +1322,7 @@ async def test_a_group_too_wide_for_one_field_is_cut(
     # the residue check binds the same parts as the deletes, never the whole group
     assert [ids for _, ids in checked] == parts
     assert sorted(k for part, _ in checked for k in part) == sorted(k[4] for k in keys)
+    assert sorted(k for part in probed for k in part) == sorted(k[4] for k in keys)
     for ids in parts:
         width = 2 + sum(ch_params.rendered_width(i) for v in ids.values() for i in v)
         assert width <= ch_params.FIELD_BYTES

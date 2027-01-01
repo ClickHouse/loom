@@ -10,17 +10,20 @@ into the label its key's edges record (not for an erasure, whose confirm deletes
 decision move, whose `deleted` edges no count takes), then come the Postgres authority's rows (the
 memory heads, then the record heads and the record jobs' copies, each step waiting out the sends it
 scrubbed), under Postgres the wait for the namespace's content sends in flight, and then every other
-ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too, and
-only for the keys with nothing left, once each one's lineage links are deleted under the review
-lease of the row it held (`decision_lineage_links.erase_purged`, which also sends the set of each
-decision that links to it without that link, or with the link naming the namespace that holds it
-once its rows here are gone), are the lineage edges written `deleted`, each keeping the label it
-recorded. A key whose rows are still readable (a running mutation, a fence that was busy, a delivery
-that landed during the deletes) or whose links were not deleted keeps its edges and is answered
-unconfirmed, for the caller's next call, as is the group while a content send of its namespace may
-still land. No content refusal is recorded: a purged decision is not refused. Under Postgres the
-keys' content keys go with their rows and mark the org owed a retirement: they are unreadable after
-its next one, which no edge waits for.
+ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too; then,
+for the keys with nothing left here that a residue check under the key's other name (the derived
+shadow, where a labelled write stores a decision) finds rows of, the same steps there but the
+label's record, and a residue check again (`_purge_other_name`); and only for the keys with nothing
+left under either name, once each one's lineage links are deleted under the review lease of the
+row it held (`decision_lineage_links.erase_purged`, which also sends the set of each decision that
+links to it without that link, or with the link naming the namespace that holds it once its rows
+here are gone), are the lineage edges written `deleted`, each keeping the label it recorded. A key
+whose rows are still readable (a running mutation, a fence that was busy, a delivery that landed
+during the deletes) or whose links were not deleted keeps its edges and is answered unconfirmed,
+for the caller's next call, as is the group while a content send of its namespace may still land.
+No content refusal is recorded: a purged decision is not refused. Under Postgres the keys' content
+keys go with their rows and mark the org owed a retirement: they are unreadable after its next
+one, which no edge waits for.
 
 `purge_derived` runs the same group steps over the rows any writer derived from a decision
 a provider's terms purge (`removals.TERMS_CAUSES`), each group one identity's keys, with
@@ -33,7 +36,8 @@ are its own cascade's. A group that fails is the next pass's, and a stopped pass
 further group.
 
 `purge_keys` runs `purge_decisions`' steps over the keys of another identity, with no
-lineage: the shared proven-query records a user erasure removes by their writer.
+lineage and under the namespace's name alone: the shared proven-query records a user erasure
+removes by their writer.
 
 `settle_versions` and `purge_versions` apply a removal's plan for one decision that keeps
 some of its versions (`decision_removal.decide_versions`): the first settles the versions
@@ -223,7 +227,8 @@ async def purge_decisions(
     window, closed no later than `due_by`; `now` asks for the rebuild at the next audit.
     `saga`: the erasure whose receipt counts the content keys the purge deletes ('' for
     none). Idempotent. Answers the keys confirmed purged (edges written `deleted`); the
-    caller calls again with the rest."""
+    caller calls again with the rest. A key's rows under the namespace's other name, where a
+    labelled write stored the decision, go too (`purge_keys`' `both_names`)."""
     confirmed = await purge_keys(
         org,
         keys,
@@ -234,6 +239,7 @@ async def purge_decisions(
         vectors=vectors,
         due_by=due_by,
         saga=saga,
+        both_names=True,
     )
     return len(confirmed)
 
@@ -261,6 +267,7 @@ async def purge_keys(
     moved_to: str | None = None,
     renamed: Mapping[str, str] = NONE_MOVED,
     with_ids: Mapping[str, Collection[str]] | None = None,
+    both_names: bool = False,
 ) -> list[MemoryKey]:
     """`purge_decisions` for the keys of `identity`: a key of another identity raises
     ValueError. `lineage` (the extractor's decisions, which alone have lineage edges and
@@ -281,7 +288,12 @@ async def purge_keys(
     at the key `renamed` names for it there (its own for none: a narrowing's move writes a
     decision under its list origin). `with_ids`: memory ids the caller found at each key
     beyond those its versions and head hold, as records and edges keep them once a
-    retention window took the versions (`_purge_group`). Answers the keys confirmed."""
+    retention window took the versions (`_purge_group`). `both_names`: a key whose rows
+    under the namespace's name read clean then loses its rows under the key's other name
+    (`_purge_other_name`), and is confirmed only once neither name holds any; a decision
+    move's purge leaves them, since its copy takes the rows under the namespace's name
+    alone, and so does the purge of the records a user erasure finds under the name that
+    holds each. Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     confirmed: list[MemoryKey] = []
@@ -306,6 +318,17 @@ async def purge_keys(
                     held_at=held_at,
                     with_ids=with_ids,
                 )
+                if done and both_names:
+                    done = await _purge_other_name(
+                        org,
+                        namespace,
+                        identity,
+                        done,
+                        vectors=vectors,
+                        due_by=due_by,
+                        saga=saga,
+                        tag=tag,
+                    )
                 if done and lineage:
                     done = await decision_lineage_links.erase_purged(
                         org,
@@ -768,6 +791,40 @@ async def _purge_group(
         schemas=schemas,
         by_id=with_ids is not None,
     )
+
+
+async def _purge_other_name(
+    org: str,
+    namespace: str,
+    identity: store.Identity,
+    keys: list[str],
+    *,
+    vectors: Literal["now", "window"],
+    due_by: datetime | None,
+    saga: str,
+    tag: str,
+) -> list[str]:
+    """Of `keys`, whose rows under `namespace` read clean, those with nothing left under the
+    key's other name either (`proposal_review.other_name`: the derived shadow, where a
+    labelled write stores a decision with its identity and id, leaving a tombstone here).
+    The residue check there finds the keys it holds rows of, and only those take the
+    group's steps there, with no label recorded: this call's fence under `namespace`
+    recorded each key's label before any delete, reading the head under the other name
+    where the namespace held none, so the label outlives the rows it was read from. A key
+    whose rows there are not all gone yet is the caller's next call's."""
+    others = [other_name((org, namespace, *identity, k)) for k in keys]
+    other = others[0][1]
+    parts = list(ch_params.chunks_multi(keys, widths=_widths({}, {})))
+    clean = set(await _clean(org, other, identity, parts, {}, others, schemas=(SCHEMA_NAME,)))
+    held = [k for k in keys if k not in clean]
+    if not held:
+        return keys
+    gone = set(
+        await _purge_group(
+            org, other, identity, held, vectors=vectors, due_by=due_by, saga=saga, tag=tag
+        )
+    )
+    return [k for k in keys if k in clean or k in gone]
 
 
 async def _group_mutations(
