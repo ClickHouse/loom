@@ -71,6 +71,8 @@ class CodeSearchResult:
     # budgeted). The continuation cursor stores its ids so the next page is
     # a point read, not a re-search (code/app/search_cursor.py).
     pool: list[CodeUnit] = dc_field(default_factory=list)
+    # A continuation's declaration is rebuilt from live chunks on a later page.
+    signature_parts: dict[str, tuple[str, ...]] = dc_field(default_factory=dict)
     # Constrained search: a pattern / path filter narrowed both legs' pools;
     # matched_files is the pre-count the cap was read on.
     constrained: bool = False

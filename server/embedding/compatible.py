@@ -29,9 +29,9 @@ from server.core.errors import ProviderUnavailableError
 from server.embedding import routed
 from server.embedding._cache import cached_embed
 from server.embedding._provider import (
+    Cl100kCount,
     MalformedEmbedding,
-    check_size,
-    count_tokens,
+    check_sizes,
     fit_query,
     refuse_too_long,
     retrying,
@@ -61,7 +61,7 @@ def endpoint_url(base_url: str) -> str:
     )
 
 
-class CompatibleEmbedder:
+class CompatibleEmbedder(Cl100kCount):
     """A strict embeddings-protocol adapter; returned vectors must match dim."""
 
     # The module that reports this client's usage (usage meter).
@@ -163,9 +163,6 @@ class CompatibleEmbedder:
             results[slot] = result
         return [results[index] for index in range(len(texts))]
 
-    def count_tokens(self, text: str) -> int:
-        return count_tokens(text)
-
     def route_model(self) -> str:
         return self.model_name
 
@@ -187,8 +184,9 @@ class CompatibleEmbedder:
         # The endpoint states no tokenizer; its limit is the one the deployment states,
         # checked only when set.
         if self.max_input_tokens is not None:
-            for text in texts:
-                check_size(text, self.max_input_tokens, self.model_name, count=self.count_tokens)
+            await check_sizes(
+                texts, self.max_input_tokens, self.model_name, count=self.count_tokens
+            )
         async with routed.call(self, query=False) as route_model:
             if route_model is None:
                 return await self._sent_in_turn(texts)
