@@ -22,6 +22,43 @@ _BOUND = re.compile(
 )
 
 
+def _plain_method(source: ScriptCalls, name: str, start: int, end: int) -> bool:
+    """The bound property must be the enclosing method, with no visible replacement."""
+    uses = source._occurrences(name.encode())
+    if not uses:
+        return False
+    definitions = 0
+    for node in uses:
+        if node.type != "property_identifier":
+            return False
+        prop = node.parent
+        if prop.type == "method_definition" and prop.start_byte <= start < end <= prop.end_byte:
+            definitions += 1
+            continue
+        if prop.type == "property_signature":
+            continue
+        if prop.type != "member_expression" or prop.child_by_field_name("property") != node:
+            return False
+        use = prop.parent
+        if use.type == "call_expression" and use.child_by_field_name("function") == prop:
+            continue
+        if (
+            use.type == "member_expression"
+            and start <= use.start_byte < use.end_byte <= end
+            and use.parent.type == "call_expression"
+            and use.parent.child_by_field_name("function") == use
+        ):
+            continue
+        if use.type == "parenthesized_expression" and use.parent.type == "if_statement":
+            continue
+        if use.type == "ternary_expression":
+            continue
+        if use.type == "unary_expression" and use.children[0].type == "typeof":
+            continue
+        return False
+    return definitions == 1
+
+
 def _steps(root: CodeUnit, data: bytes, key: str) -> list[str]:
     """Use the indexer's receiver checks, including shadowed or reassigned keys."""
     if b"\\u" in data or re.search(rb"\b(?:eval|with)\s*\(", data):
@@ -29,7 +66,8 @@ def _steps(root: CodeUnit, data: bytes, key: str) -> list[str]:
     pf = parse_typescript(root.path, data)
     if pf.tree is None or pf.tree.root_node.has_error:
         return []
-    calls = ScriptCalls(pf).symbol_calls(pf)
+    source = ScriptCalls(pf)
+    calls = source.symbol_calls(pf)
     owner, _, name = root.symbol.rpartition("::")
     entry = [
         e
@@ -41,7 +79,7 @@ def _steps(root: CodeUnit, data: bytes, key: str) -> list[str]:
     edge = entry[0]
     start, end = edge.site_ranges[0]
     bound = _BOUND.match(data[start:end].decode())
-    if not bound or bound.groups() != (key, name):
+    if not bound or bound.groups() != (key, name) or not _plain_method(source, name, start, end):
         return []
     ids = [edge.from_symbol_id, edge.to_symbol_id]
     # An intermediate helper can delegate the actual writes to a second method.

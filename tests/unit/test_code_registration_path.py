@@ -77,11 +77,35 @@ def test_follow_only_one_unambiguous_delegate(rows, delegate: str, expected: lis
         ("this[remember]", "other[remember]"),
         ("return this;", "this[remember](); return this;"),
         ("this[remember]", "// this[remember]"),
+        ("mute(names)", "[mute](names)"),
+        ("mute(names)", "constructor() { this.mute = other; }\n  mute(names)"),
+        ("mute(names)", "mute = other;\n  mute(names)"),
+        ("return this;", "Track.prototype.mute = other; return this;"),
+        ("return this;", "(this.mute) = other; return this;"),
+        ("return this;", "delete this.mute; return this;"),
+        ("return this;", "this['mute'] = other; return this;"),
     ],
 )
 def test_the_same_method_must_bind_itself_at_one_call_site(rows, before: str, after: str) -> None:
     source = _SOURCE.replace(before.encode(), after.encode())
+    if after.startswith("[mute]"):
+        source = b"const mute = Symbol();\n" + source
     assert _steps(unit_from_chunk(rows["mute"]), source, "remember") == []
+
+
+def test_calls_and_option_reads_do_not_replace_the_method(rows) -> None:
+    source = (
+        _SOURCE
+        + b"""
+interface Options { mute?: string }
+function play(track: Track, opt: Options) {
+  if (opt.mute) track.mute(typeof opt.mute === 'string' ? opt.mute : '')
+}
+"""
+    )
+    assert _steps(unit_from_chunk(rows["mute"]), source, "remember") == [
+        rows[name]["symbol_ids"][0] for name in ("mute", "remember", "store")
+    ]
 
 
 @pytest.fixture
