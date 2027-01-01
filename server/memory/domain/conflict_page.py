@@ -58,29 +58,26 @@ def row_cursor(row: Mapping[str, Any], namespace: str) -> str:
     return seal_handle(SEAL_PURPOSE, packed)
 
 
-def max_chars() -> int:
-    """The longest row cursor opened: the request-body limit (`max_request_bytes`, 0 for
-    none), within which the transport has already read the body. Nothing else bounds the
-    key and identity a position names."""
-    return settings.max_request_bytes or sys.maxsize
-
-
 def row_position(cursor: str, namespace: str, before_version: int) -> tuple[str, ...]:
     """The position `cursor` names, one value per `ROW_ORDER` column, for a listing of
     `namespace` sent with `before_version`. A text this server did not seal as a row
     cursor is the caller's error (422 `CURSOR_INVALID`), and the envelope it opens to is
     refused as `cursor_envelope.unpack` refuses: one that does not decode to a row
-    position, or one made for another namespace or version."""
-    opened = open_sealed(SEAL_PURPOSE, cursor) if len(cursor) <= max_chars() else None
+    position, or one made for another namespace or version. The longest cursor opened is
+    the request-body limit (`max_request_bytes`, 0 for none), within which the transport
+    has already read the body: nothing else bounds the key and identity a position names."""
+    longest = settings.max_request_bytes or sys.maxsize
+    opened = open_sealed(SEAL_PURPOSE, cursor) if len(cursor) <= longest else None
     if opened is None:
         raise CursorInvalidError(
             "Start again without a cursor. The cursor is not one this server answered."
         )
+    # The sealed text bounded what was opened, so the envelope needs no bound of its own.
     fields = cursor_envelope.unpack(
         opened,
         _CHECKS,
         _digest(namespace, before_version),
-        max_chars(),
+        len(opened),
         position=", ".join(_CHECKS),
     )
     stored = shadow_of(namespace) if fields["shadow"] else namespace

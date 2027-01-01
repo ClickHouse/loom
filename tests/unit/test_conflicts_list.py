@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.code.domain.units import reply_chars
 from server.core import label_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
@@ -27,7 +28,9 @@ from server.memory.domain import conflict_page
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import conflicts as conflicts_repo
 from server.memory.store.reads import LiveHead
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.transport.reply_budget import Measure, fit_reply, reply_budget, shape_of
 from tests.unit.test_decision_trust import _classed_record, _minute
 from tests.unit.test_decision_trust import reads as reads  # the fixture
 from tests.unit.test_decision_trust import records as records  # the fixture
@@ -442,6 +445,58 @@ async def test_a_row_cursor_longer_than_the_request_body_limit_is_a_422(
             ConflictsListInput(org="o", namespace="n", before_version=20, row_cursor=cursor)
         )
     assert (refused.value.status_code, refused.value.code) == (422, "CURSOR_INVALID")
+
+
+# How MCP measures a reply: its JSON with non-ASCII characters escaped.
+_MCP = Measure(whole=reply_chars, ascii=True)
+
+
+async def _fitted_over_mcp(answer: ConflictsListOutput, sent: dict[str, Any]) -> dict[str, Any]:
+    """`answer` to the call `sent` as MCP fits it to the transport ceiling
+    (`mcp_reply_max_chars`) by the shape of `conflicts.list`; the answer is over it."""
+    payload, budget = answer.model_dump(mode="json"), reply_budget(None, None, mcp=True)
+    shape = shape_of(OPERATIONS_BY_NAME["conflicts.list"])
+    assert shape is not None and budget.chars is not None
+    assert _MCP.whole(payload) > budget.chars
+    fitted = await fit_reply(
+        payload, budget, op="conflicts.list", args=sent, shape=shape, measure=_MCP
+    )
+    assert _MCP.whole(fitted.payload) <= budget.chars
+    return fitted.payload
+
+
+@pytest.mark.asyncio
+async def test_an_mcp_reply_over_its_budget_leaves_out_rows_and_keeps_the_row_cursor_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page whose last row holds a key of 17,000 characters answers a row cursor longer
+    than its rows, and the reply is over the MCP ceiling: the cut leaves out the last
+    rows and names the replay that serves them, and the cursors stay whole. Fails when
+    the op declares no shape: the default cut, measured on the reply, finds the row cursor
+    the longest text and cuts it, and the next page cannot be read."""
+    value = json.dumps("x" * 2_000)
+    located = [_located(40 - n, value) for n in range(3)]
+    located += [{**_located(37, value), "memory_key": "k" * 17_000}, _located(36, value)]
+    answer = await _listed(monkeypatch, located, limit=4)
+    assert answer.next_row_cursor is not None
+    served = await _fitted_over_mcp(answer, {"org": "o", "namespace": "n", "limit": 4})
+    assert served["next_row_cursor"] == answer.next_row_cursor
+    assert (served["next_before_version"], served["next_version_cursor"]) == (37, "37")
+    kept = [row["memory_key"] for row in served["rows"]]
+    assert kept == ["decision/40", "decision/39", "decision/38"]
+    assert served["cut"]["dropped"] == 1 and served["cut"]["next"]["arguments"]["reply_offset"]
+
+
+@pytest.mark.asyncio
+async def test_an_mcp_reply_of_keys_over_its_budget_leaves_out_keys() -> None:
+    """A `keys_only` answer over the MCP ceiling leaves out its last keys, in order, and
+    names the replay that serves them. Fails when the shape names the rows alone: the
+    answer holds none to leave out, and the reply is refused."""
+    keys = [f"decision/{n:05d}-{'x' * 40}" for n in range(1_500)]
+    sent = {"org": "o", "namespace": "n", "keys_only": True}
+    served = await _fitted_over_mcp(ConflictsListOutput(rows=[], keys=keys), sent)
+    assert 0 < len(served["keys"]) < len(keys) and served["keys"] == keys[: len(served["keys"])]
+    assert served["cut"]["next"]["arguments"]["reply_offset"]
 
 
 @pytest.mark.asyncio
