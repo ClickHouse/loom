@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
@@ -78,19 +80,21 @@ def _case(lang: str = "py", caller: str = "") -> tuple[_Packets, _SearchState, l
     return repo, st, rows
 
 
+@contextmanager
+def _pinned(repo: _Packets) -> Iterator[None]:
+    path = repo.defs[0]["path"]
+    with patch.object(script_bindings, "verified_sources", return_value={path: repo.source(path)}):
+        yield
+
+
 async def _order(
     repo: _Packets,
     st: _SearchState,
     rows: list[CodeUnit],
     query: str,
     depth: int,
-    *,
-    suffix: str = "",
 ) -> list[CodeUnit]:
-    root, helper = rows[0], rows[-1]
-    gap = "\n" * (helper.start_line - root.end_line - 1)
-    source = (root.body + gap + helper.body + suffix).encode()
-    with patch.object(script_bindings, "verified_sources", return_value={root.path: source}):
+    with _pinned(repo):
         return await _rank(repo, st, rows, query, depth)
 
 
@@ -104,7 +108,8 @@ async def _order(
 )
 async def test_do_not_offer_a_replaced_helper(lang: str, suffix: str) -> None:
     repo, st, rows = _case(lang)
-    assert await _order(repo, st, rows, _QUERY, 5, suffix=suffix) == rows
+    repo.suffix = suffix
+    assert await _order(repo, st, rows, _QUERY, 5) == rows
     assert not st.body_group
 
 
@@ -125,9 +130,8 @@ async def test_first_page_keeps_the_final_return_and_its_helper(lang: str) -> No
 @pytest.mark.parametrize("lang", ["py", "ts"])
 async def test_both_function_bodies_must_match_the_pinned_module(lang: str) -> None:
     repo, st, rows = _case(lang)
-    root, helper = rows[0], rows[-1]
-    gap = "\n" * (helper.start_line - root.end_line - 1)
-    source = (root.body.replace("data", "input") + gap + helper.body).encode()
+    root = rows[0]
+    source = repo.source(root.path).replace(b"data", b"input")
     with patch.object(
         script_bindings, "verified_sources", return_value={root.path: source}
     ) as read:
@@ -234,10 +238,12 @@ async def test_direct_return_keeps_the_cursor_order_and_page_budget() -> None:
 )
 async def test_only_a_direct_call_on_the_return_path_qualifies(body: str) -> None:
     repo, st, rows = _case(caller=body)
-    assert (
-        await place_ranked_calls(cast(Any, repo), "acme", "code-packets", st, rows, _QUERY, [])
-        is rows
-    )
+    repo.calls = [(0, 1, body[: body.index("render(")].count("\n") + 1)]
+    with _pinned(repo):
+        assert (
+            await place_ranked_calls(cast(Any, repo), "acme", "code-packets", st, rows, _QUERY, [])
+            is rows
+        )
     assert not st.body_group
 
 
@@ -291,7 +297,7 @@ async def test_the_helper_needs_one_live_target_and_room_on_the_page(problem: st
         case "split":
             duplicates = [rows[-1].model_copy(update={"unit_id": "more"})]
     read = AsyncMock(return_value=edges)
-    with patch.object(repo, "edges_for_symbols", read):
+    with _pinned(repo), patch.object(repo, "edges_for_symbols", read):
         assert (
             await place_ranked_calls(
                 cast(Any, repo), "acme", "code-packets", st, rows, _QUERY, duplicates
