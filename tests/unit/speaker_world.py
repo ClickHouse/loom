@@ -418,8 +418,10 @@ class World:
     decision_stored: dict[MemoryKey, tuple[str, int]] = field(default_factory=dict)
     # key -> the versions of a decision's head under its namespace's name and under its
     # other name (the writer's clock, nanoseconds), None where it has none; (None, None)
-    # for one not named. A purge takes both, and one handed the versions its caller read
-    # refuses a key whose head stands at another (`decision_purge.HeadsMoved`).
+    # for one not named. A purge takes both; one handed the versions its caller read
+    # refuses a key whose head under the namespace's name stands at another
+    # (`decision_purge.HeadsMoved`), and leaves one whose head under the other name does
+    # unconfirmed, with that head.
     decision_heads: dict[MemoryKey, tuple[int | None, int | None]] = field(default_factory=dict)
     # key -> who wrote a decision's head under its other name; the extractor ('') for
     # one not named
@@ -1105,20 +1107,26 @@ class World:
             held_there: Mapping[str, int] | None = None,
         ) -> list[MemoryKey]:
             w.calls.append("purge_decisions")
-            if since := sorted(k[4] for k in keys if moved(k, (held_at, held_there))):
+            if since := sorted(k[4] for k in keys if moved(k, (held_at, None))):
                 raise decision_purge.HeadsMoved(since)
             w.purged_keys.append(list(keys))
+            # A key whose head under the other name moved keeps its rows there and is left
+            # unconfirmed (`decision_purge._purge_other_name`).
+            there = {k for k in keys if moved(k, (None, held_there))}
             for k in keys:
-                w.decision_heads.pop(k, None)
+                if k in there:
+                    w.decision_heads[k] = (None, w.decision_heads[k][1])
+                else:
+                    w.decision_heads.pop(k, None)
             # Every head goes, confirmed or not, so no later find_decisions finds one.
             for uri, found in w.quoting.items():
                 w.quoting[uri] = [f for f in found if f.key not in keys]
             for at, mined in w.mined.items():
                 w.mined[at] = [m for m in mined if m[0].key not in keys]
-            w.stored_keys -= set(keys) - w.unconfirmed
-            for k in set(keys) - w.unconfirmed:
+            w.stored_keys -= set(keys) - w.unconfirmed - there
+            for k in set(keys) - w.unconfirmed - there:
                 w.people_rows.pop(k, None)
-            return sorted(set(keys) & w.unconfirmed)
+            return sorted(set(keys) & (w.unconfirmed | there))
 
         async def decision_rows(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, Any]:
             # The served row of each decision with texts or versions, where it is stored.

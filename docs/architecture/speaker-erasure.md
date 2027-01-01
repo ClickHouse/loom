@@ -1013,22 +1013,23 @@ a later confirmation ([copies left outside](#copies-left-outside)).
 
 The judged keys are then settled. Each to purge is purged with every version and copy
 under both names over those head versions (`speaker_decisions.purge_held`): a key whose
-head stands at another version, or stands where the judgement read none, was written
-since, and stays, recorded as moved. Each kept one's recorded changes are written, then
-each purge confirmed is recorded in its verdict, so no later judgement purges that key
-again, whatever is written at it since. Once every purge is confirmed the worker files a
-hash-only `erasure.shadow_judged` audit row under `-` with the erasure's id as its request
-id and the counts of the decisions purged, kept and recorded outside the reach, then
-writes the mark. The row is one of the saga's rows: it is served where the saga's
-`erasure.started` row is, and a caller who does not read counts is served it without
-them. A purge left unconfirmed leaves the erasure unmarked, and the next judgement
+head under either name stands at another version, or stands where the judgement read none,
+was written since, and its rows under that name stay (a write under the namespace's name
+keeps its rows under both), recorded as moved. Each kept one's recorded changes are
+written, then each purge confirmed is recorded in its verdict, so no later judgement
+purges that key again, whatever is written at it since. Once every purge is confirmed the
+worker files a hash-only `erasure.shadow_judged` audit row under `-` with the erasure's id
+as its request id and the counts of the decisions purged, kept and recorded outside the
+reach, then writes the mark. The row is one of the saga's rows: it is served where the
+saga's `erasure.started` row is, and a caller who does not read counts is served it
+without them. A purge left unconfirmed leaves the erasure unmarked, and the next judgement
 purges that key again from its record, as its heads are gone; a key written since its
-judgement stays, is recorded as moved and counted as kept, and leaves the erasure
-unmarked for one more judgement. A failure leaves the erasure to a later pass, and the
-receipt stays as the saga wrote it. The recovery worker runs on the one process that
-holds the worker supervisor's lease; while two copies overlap during a handover, one that
-finds the saga's claim held by the other leaves the judgement to it, counting no failure,
-and one that finds the erasure marked after both listed it does nothing more.
+judgement stays, is recorded as moved and counted as kept, and leaves the erasure unmarked
+for one more judgement. A failure leaves the erasure to a later pass, and the receipt
+stays as the saga wrote it. The recovery worker runs on the one process that holds the
+worker supervisor's lease; while two copies overlap during a handover, one that finds the
+saga's claim held by the other leaves the judgement to it, counting no failure, and one
+that finds the erasure marked after both listed it does nothing more.
 
 Some decisions stay out of reach: those of an erasure whose records expired with its
 ledger row (about 90 days after the request, or `erasure_ledger_days` under the Postgres

@@ -553,10 +553,13 @@ async def written_since(org: str, keys: Collection[MemoryKey], since: int) -> se
 async def purge_held(
     org: str, keys: Sequence[MemoryKey], held: Mapping[MemoryKey, HeldAt], *, erasure_id: str
 ) -> tuple[list[MemoryKey], list[MemoryKey]]:
-    """`purge` over the heads a judgement read (`held`, from `head_versions`), a namespace
-    at a time: a key whose head under either name stands at another version, or stands
-    where the judgement read none, was written since, and is left out. Answers the keys
-    still unconfirmed and those left out."""
+    """`purge` over the heads a judgement read (`held`, the `held_at` of its `head_rows`),
+    a namespace at a time: a key whose head under either name stands at another version,
+    or stands where the judgement read none, was written since and is left out.
+    HeadsMoved names such a key under the namespace's name; under its other name the
+    purge keeps the key's rows there and leaves it unconfirmed (`_purge_other_name`), and
+    one read of the heads of the keys left unconfirmed tells it apart from a key whose
+    purge waits. Answers the keys still unconfirmed and those left out."""
     left: list[MemoryKey] = []
     moved: list[MemoryKey] = []
     for _ns, page in sorted(by_namespace(set(keys)).items()):
@@ -565,12 +568,17 @@ async def purge_held(
             at = {k[4]: v for k in todo if (v := held[k][0]) is not None}
             there = {k[4]: v for k in todo if (v := held[k][1]) is not None}
             try:
-                left += await purge(org, todo, erasure_id=erasure_id, held_at=at, held_there=there)
+                waits = await purge(org, todo, erasure_id=erasure_id, held_at=at, held_there=there)
             except decision_purge.HeadsMoved as e:
                 since = [k for k in todo if k[4] in e.keys]
                 moved += since
                 todo = [k for k in todo if k not in since]
                 continue
+            if waits:
+                now = await head_rows(org, waits)
+                since = [k for k in waits if (h := now[k][1]) and h.version != held[k][1]]
+                moved += since
+                left += [k for k in waits if k not in since]
             break
     return left, moved
 

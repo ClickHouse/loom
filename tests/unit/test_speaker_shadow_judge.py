@@ -410,9 +410,10 @@ async def test_a_key_written_again_after_its_purge_was_left_unconfirmed_stays(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One judgement leaves d1's purge unconfirmed (its heads are gone) and confirms d2's.
-    A write then stores d1 again: the next judgement's purge finds d1's head at a version
-    it never judged, leaves it, records it as moved and leaves the erasure unmarked; the
-    one after marks it, d1 counted as kept."""
+    A write then stores d1 again: the next judgement's purge finds d1's head in the
+    shadow at a version it never judged, so it takes d1's rows under the namespace's name
+    alone and leaves d1 unconfirmed, which the judgement records as moved, leaving the
+    erasure unmarked; the one after marks it, d1 counted as kept."""
     w = _world(monkeypatch)
     d1 = _mined(w, "d1", 1, sw.SHIP)
     d2 = _mined(w, "d2", 1, sw.SHIP)
@@ -422,11 +423,12 @@ async def test_a_key_written_again_after_its_purge_was_left_unconfirmed_stays(
     w.unconfirmed = set()
     w.decision_heads[d1.key] = (TOMBSTONE, COMPLETED_NS + 9)
     assert not await _judge(w)
-    assert w.purged_keys == [[d1.key, d2.key]] and not _marked(w)
+    assert w.purged_keys == [[d1.key, d2.key], [d1.key]] and not _marked(w)
     assert _verdict(w, d1) == {"moved": True, "rev": 2}
+    assert w.decision_heads[d1.key] == (None, COMPLETED_NS + 9)
     assert await _judge(w)
-    assert w.purged_keys == [[d1.key, d2.key]] and _marked(w)
-    assert w.decision_heads[d1.key] == (TOMBSTONE, COMPLETED_NS + 9)
+    assert w.purged_keys == [[d1.key, d2.key], [d1.key]] and _marked(w)
+    assert w.decision_heads[d1.key] == (None, COMPLETED_NS + 9)
     assert _counts(w) == [(1, 1, 0)]
 
 

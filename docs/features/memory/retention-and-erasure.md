@@ -225,10 +225,12 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   while that write is still on its way from Postgres to ClickHouse; one that quotes
   someone else stays; one written again between two judgements stays. The
   worker files an `erasure.shadow_judged` audit row with the erasure's id and how many
-  decisions it purged, kept and recorded outside the erasure's reach. An erasure whose
-  records have expired (about 90 days after its request) is not judged again, and
-  neither is a decision whose Postgres head came back with a restore of Postgres to a
-  point between the erasure's completion and its judgement
+  decisions it purged, kept and recorded outside the erasure's reach. The judgement reads
+  only the documents and mirror copies the erasure's preview recorded, so it reaches
+  nothing of an erasure whose records have expired (about 90 days after its request) or
+  whose org `loom instance absorb` moved under another name before the judgement. A
+  decision whose Postgres head came back with a restore of Postgres to a point between
+  the erasure's completion and its judgement stays
   ([decisions version by version](../../architecture/speaker-erasure.md#decisions-version-by-version)).
 - When a provider's terms end a source's text, the rows of any writer at a key declared
   `derived_from` such a decision, written since it was mined, are first taken out of

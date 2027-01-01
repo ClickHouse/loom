@@ -4,7 +4,8 @@ tables' mutations and calls again with the keys left, within `PURGE_SETTLE_S`, a
 answers the keys still unconfirmed for the caller to keep.
 
 A defect these fail on: a first call that leaves a key answered as done, a confirmed key
-purged again, a wait past the bound, or a busy mutation table spun on without a pause."""
+purged again, a wait past the bound, a busy mutation table spun on without a pause, or a
+key written since its judgement purged, or taken for one whose purge waits."""
 
 from __future__ import annotations
 
@@ -141,3 +142,32 @@ async def test_a_purge_over_held_heads_leaves_a_key_written_since(
         ([_A, _B], {"decision:a": 5}, {"decision:a": 9, "decision:b": 4}),
         ([_A], {"decision:a": 5}, {"decision:a": 9}),
     ]
+
+
+async def test_a_key_whose_head_under_the_other_name_moved_is_told_from_one_that_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A purge leaves a key whose head under the other name stands at another version than
+    its caller judged unconfirmed rather than naming it (`_purge_other_name`): `purge_held`
+    reads the heads of the keys left and leaves that key out, where a key whose head there
+    is gone, or stands where it was judged, waits."""
+    _c = ("eng", "extractor", "-", "-", "decision:c")
+    _d = ("eng", "extractor", "-", "-", "decision:d")
+
+    async def purge(org: str, keys: list[Any], **kw: Any) -> list[Any]:
+        return [k for k in keys if k != _A]
+
+    async def head_rows(org: str, keys: list[Any]) -> dict[Any, Any]:
+        heads = {
+            _B: (None, speaker_decisions.Head(7, "human:ada")),
+            _c: (None, speaker_decisions.Head(8, "")),
+            _d: (None, None),
+        }
+        return {k: heads[k] for k in keys}
+
+    monkeypatch.setattr(speaker_decisions, "purge", purge)
+    monkeypatch.setattr(speaker_decisions, "head_rows", head_rows)
+    held = {_A: (5, 9), _B: (None, 4), _c: (3, 8), _d: (3, 6)}
+    keys = [_d, _c, _B, _A]
+    left, moved = await speaker_decisions.purge_held("o", keys, held, erasure_id="e1")
+    assert (left, moved) == ([_c, _d], [_B])
