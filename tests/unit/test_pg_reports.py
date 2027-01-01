@@ -138,7 +138,8 @@ def test_the_open_indexes_write_the_open_states_as_literals() -> None:
 
 
 def test_the_keys_hold_every_name_the_user_rule_reads() -> None:
-    read = set(re.findall(r"lowerUTF8\((\w+)\)", predicates.REPORT_PERSON)) - {"u"}  # the fold's own
+    # `u` is the fold's own name.
+    read = set(re.findall(r"lowerUTF8\((\w+)\)", predicates.REPORT_PERSON)) - {"u"}
     assert read == set(rules.PERSON_COLUMNS)
 
 
