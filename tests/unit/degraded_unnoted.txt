@@ -850,6 +850,7 @@ server/memory/app/expiry.py::emit_sweep_event::1                                
 server/memory/app/expiry.py::record_mirror_failures::1                                 write
 server/memory/app/extract/client.py::extractor_llm_cache_on::1                         settings
 server/memory/app/extract/evidence.py::_link_apart::1                                  write
+server/memory/app/extract/evidence.py::_retire_own::1                                  write  # retires a capture's links its recheck could not check, up to the first failure: the failure it records next has the repair retire them
 server/memory/app/extract/handler.py::_account_build::1                                telemetry
 server/memory/app/extract/handler.py::_account_build::2                                telemetry
 server/memory/app/extract/handler.py::_project_extraction._project_chunks::1           write
@@ -894,8 +895,10 @@ server/memory/app/kind_records.py::record_kind::1                               
 server/memory/app/kind_status.py::after_erased_user::1                                 write
 server/memory/app/labels.py::_publishers::1                                            fail_closed  # who could publish a kept row, unread: the write's answer offers no request_publication route, as when no one could; the write stands
 server/memory/app/labels.py::_read_people::1                                           fail_closed  # the target's readers unread count as not all admitted, as readers that cannot all be named do: the write is kept, and one stored labelled answers withheld without kept_in in place of a count
+server/memory/app/labels.py::_record_unretired::1                                      write  # records a second retirement of a row's links that failed or ran before the row may land: a record that fails is logged, as no other store can hold it
 server/memory/app/labels.py::relabel_in_place::1                                       write  # relabels a row's vectors in place (a declassification, an item re-point): the row's new version stands, and vectors under the old label serve fewer readers
 server/memory/app/labels.py::remove_unserved::1                                        write  # rows the request is not served stay for the key's next write or delete, logged from no request: the answer must not reveal them
+server/memory/app/labels.py::retire_landed_rows::1                                     write  # retires a row's links in the shadow once its write was sent: the row may be in, and a failure is recorded for the projection repair, which retires them again
 server/memory/app/labels.py::set_stored::1                                             write  # announces a label set its Postgres commit stored with the row: the answer is whole, and the sets' TTL bounds what other processes keep
 server/memory/app/labels.py::supersede_other_name::1                                   write  # the stored row stands; reads resolve the two names by the served version
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served

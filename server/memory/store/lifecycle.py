@@ -579,6 +579,7 @@ async def _insert_clickhouse_copies(
     ch: _CHClient | None,
     then: Callable[[], Awaitable[int | None]] | None,
     landed: Callable[[], Awaitable[None]] | None,
+    on_send: Callable[[], None] | None,
     on_commit: Callable[[], None] | None,
     exact: bool,
     refuse_values: bool,
@@ -614,6 +615,7 @@ async def _insert_clickhouse_copies(
                 read_heads=heads,
                 copies=True,
                 guard_heads=guard_heads,
+                on_send=on_send,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
                 before_write=before_write,
@@ -644,6 +646,7 @@ async def insert_versions_over_heads(
     sources: Sequence[tuple[str, int]] = (),
     live_source_matches: Callable[[MemoryRow], bool] | None = None,
     policy: Mapping[tuple[str, str], int] | None = None,
+    on_send: Callable[[], None] | None = None,
     on_commit: Callable[[], None] | None = None,
     exact: bool = False,
     refuse_values: bool = False,
@@ -682,7 +685,8 @@ async def insert_versions_over_heads(
     runs. `sources`: the revisions the rows copy (`Admission.sources`). With
     `live_source_matches` each must still match its live head even if versions tie.
     Postgres checks the predicate at commit. ClickHouse checks it before
-    fencing the exact heads. `on_commit` is called once
+    fencing the exact heads. `on_send` is called right before the rows' insert or commit
+    is sent, past every refusal before it on ClickHouse, and `on_commit` once
     the rows are in, before holder cleanup or publication can fail. A commit whose
     publication is pending is done. `caused`, under Postgres: jobs enqueued in the rows'
     commit, so both land or neither does. `before_write`, on ClickHouse: awaited inside the
@@ -711,6 +715,7 @@ async def insert_versions_over_heads(
             ch=ch,
             then=then,
             landed=landed,
+            on_send=on_send,
             on_commit=on_commit,
             exact=exact,
             refuse_values=refuse_values,
@@ -733,6 +738,7 @@ async def insert_versions_over_heads(
         follow_ups=then is not None,
         refuse_values=refuse_values,
         caused=caused,
+        on_send=on_send,
         heads_first=heads_first,
     )
     answer, failed, returned = 0, None, False
@@ -780,13 +786,14 @@ async def _commit_over_heads(
     follow_ups: bool,
     refuse_values: bool,
     caused: Sequence[jobs.Spec],
+    on_send: Callable[[], None] | None,
     heads_first: bool,
 ) -> pg_memory.Committed:
     """The Postgres commit of `insert_versions_over_heads`: `rows` over the heads `read`
     beside them and `guard_heads`, admitted only over those very versions, with the
-    targets each row owes, the heads compared before the admission with `heads_first`
-    (`Admission.heads_first`). A moved head (`HeadChangedError`) or write policy is 503
-    `ADMISSION_CONTENDED`."""
+    targets each row owes, `on_send` called right before it is sent, the heads compared
+    before the admission with `heads_first` (`Admission.heads_first`). A moved head
+    (`HeadChangedError`) or write policy is 503 `ADMISSION_CONTENDED`."""
     check_memory_rows(rows)
     heads = {identity_key(r): e for r, e in zip(rows, read, strict=True)}
     heads.update(guard_heads or {})
@@ -805,6 +812,8 @@ async def _commit_over_heads(
     )
     plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
     owed = [plain | (pg_memory.SEARCH_DOC if d else 0) for d in documented or [False] * len(rows)]
+    if on_send is not None:
+        on_send()
     try:
         return await pg_publish.commit(
             rows,

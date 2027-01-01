@@ -2067,6 +2067,7 @@ def _under_postgres(monkeypatch) -> _Authority:
         return decide(w)
 
     async def commit(_w: Any, rows: list[dict[str, Any]], targets: int, **kw: Any) -> Any:
+        _w.sent = True  # as `commit_set_rows` marks it: the write is sent from the commit on
         authority.commits.append((rows, targets, kw.get("documents")))
         authority.heads.update({memory_repo.identity_key(r): dict(r) for r in rows})
         return NS()

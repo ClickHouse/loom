@@ -296,6 +296,7 @@ from server.memory.api.models_records import (
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.app import (
     blacklist_guard,
+    copy_ops,
     curation,
     decision_cascade_acts,
     decision_current,
@@ -319,19 +320,25 @@ from server.memory.app import (
     items_gone,
     labels,
     link_ends,
+    namespace_rollback,
     person_identity,
+    projection_failures,
     records,
     run_reads,
+    snapshot_rows,
     speaker_decisions,
 )
+from server.memory.app import evidence as memory_evidence
 from server.memory.domain import refusals as refusal_domain
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_split import Part, SplitPlan
 from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
+from server.memory.domain.rollback import RollbackAction
 from server.memory.store import (
     Identity,
     MemoryRow,
     WriterKey,
+    apart_turns,
     conflict_resolver,
     conflicts,
     decision_sources,
@@ -3587,6 +3594,88 @@ async def _rolling_version_heads(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 1
 
 
+async def _stored_apart_link_repair(client: _SettingsRecorder) -> None:
+    """The repair's read of whether the rows a capture stored apart still stand for the
+    versions it stored, before it links them, and its read of the links to retire of a
+    row it finds gone."""
+    failure = projection_failures.ProjectionFailureRow(
+        failure_id="f1",
+        org="acme",
+        namespace="team~derived",
+        agent="a",
+        projection=projection_failures.BELIEF_SOURCES_APART,
+        source_operation="memory.set_from_messages",
+        source_resource_id="r",
+        memory_keys=["k"],
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={
+            "evidence_ids": ["00000000-0000-4000-8000-00000000000b"],
+            "memory_ids": ["00000000-0000-4000-8000-00000000000a"],
+            "versions": {"00000000-0000-4000-8000-00000000000a": {"version": 7}},
+        },
+    )
+    reason = await projection_failures._retry_apart_links(
+        failure, ["00000000-0000-4000-8000-00000000000b"], ch=client
+    )
+    assert reason == "version_changed"
+
+
+async def _restored_link_retirement(client: _SettingsRecorder) -> None:
+    """A restore's read, before its first batch, of every head of its ids in the shadow."""
+    row = {
+        "org": "acme",
+        "namespace": "team~derived",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+        "memory_id": "00000000-0000-4000-8000-00000000000a",
+        "input_namespaces": ["hr#0"],
+        "reach_removed": [],
+    }
+    await snapshot_rows.ShadowHeads.read([row], ch=client)
+
+
+async def _stored_apart_target_recheck(client: _SettingsRecorder) -> None:
+    """The recheck's read of a found head's key in the target, a newer version there
+    leaving the shadow's standing for nothing."""
+    head = _HEAD.model_copy(update={"namespace": "team~derived"})
+
+    async def found(*a: Any, **kw: Any) -> dict[str, Any]:
+        return {_HEAD.memory_id: [head]}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(memory_evidence, "heads_of_ids_for_write", found)
+        await memory_evidence.unlink_moved(
+            "acme",
+            "team~derived",
+            {_HEAD.memory_id: ("deploy_day", 1, None)},
+            ["00000000-0000-4000-8000-00000000000b"],
+            ch=client,
+        )
+
+
+async def _rollback_heads(client: _SettingsRecorder) -> None:
+    """A rollback's read of the heads its reinstated versions are put back over."""
+
+    async def versions(*a: Any, **kw: Any) -> list[MemoryRow]:
+        return [_HEAD]
+
+    action = RollbackAction(
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="deploy_day",
+        action="reinstate",
+        version_from=2,
+        version_to=1,
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.memory.store.fetch_version_rows", versions)
+        await namespace_rollback._reinstated("acme", "team", [action], ch=client)
+
+
 async def _viewer_compute(client: _SettingsRecorder) -> None:
     """A compute read by a caller who is not an org admin: the compute statement, which
     leaves the held and marked rows out, so its answer decides which calls the caller reads
@@ -3791,6 +3880,49 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision sample admitted documents": _decision_sample_admitted_documents,
     "per-item review reads": _per_item_review_reads,
     "derived purge reads": _derived_purge_reads,
+    # Which links of a memory a declassification retires before it widens the row.
+    "declassified link retirement": lambda c: apart_turns.retire_links(
+        "acme",
+        "team~derived",
+        "k",
+        "00000000-0000-4000-8000-00000000000a",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Whether the rows a failed capture link stored apart stand at the versions it stored.
+    "stored apart link repair": _stored_apart_link_repair,
+    # Whether a row stored apart still stands for the version a capture or repair linked.
+    "stored apart link recheck": lambda c: memory_evidence.unlink_moved(
+        "acme",
+        "team~derived",
+        {"00000000-0000-4000-8000-00000000000a": ("k", 7, None)},
+        ["00000000-0000-4000-8000-00000000000b"],
+        ch=c,
+    ),
+    # Which rows a restore puts back in a derived shadow under a label wider than the head
+    # of their ids at their identity there, or than every head under their key, whose links
+    # it retires.
+    "restored rows' link retirement": _restored_link_retirement,
+    # What a write that lands in a derived shadow where it has no head is judged by: every
+    # head of its id under its key there.
+    "heads of an id under its key": lambda c: labels.heads_under_keys(
+        [
+            {
+                "org": "acme",
+                "namespace": "team~derived",
+                "memory_key": "k",
+                "memory_id": "00000000-0000-4000-8000-00000000000a",
+            }
+        ],
+        ch=c,
+    ),
+    # Whether the key of a row stored apart holds a newer version in the target.
+    "stored apart link recheck in the target": _stored_apart_target_recheck,
+    # What a rollback puts back over, and whose links it retires.
+    "rollback heads": _rollback_heads,
+    # What a copy rule's copy replaces, and whose links it retires.
+    "copy heads": lambda c: copy_ops.copy_heads(
+        [("acme", n, "-", "-", "-", "k") for n in ("team", "team~derived")], ch=c
+    ),
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
     "instance export erasures": lambda c: instance_export._erasures(c, ["acme"]),

@@ -30539,6 +30539,7 @@ export interface RunRow {
   metadata?: Record<string, unknown>;
   budget_usd?: number;
   budget_seconds?: number;
+  counts_withheld?: boolean;
 }
 
 export interface PrivateSignal {
