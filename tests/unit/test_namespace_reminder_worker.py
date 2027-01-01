@@ -18,7 +18,9 @@ from typing import Any
 
 import pytest
 
-from server.core import lease_writes
+from server.auth import namespace_labels
+from server.core import label_scope, lease_writes
+from server.core.label_scope import LabelScope
 from server.core.leases import LeaseBusy
 from server.memory.app import reminders as app
 from server.memory.app.stewardship import Attention
@@ -528,3 +530,67 @@ async def test_a_key_without_a_trigger_posts_nothing(land: Field) -> None:
     brief = json.loads(land.tasks()[0]["brief"])
     assert brief["waiting"] == {"proposals_pending": 40}
     assert brief["objective"] == "Waiting in team: 2 overdue, 40 pending proposals."
+
+
+# ---- the label scope the counts read in ----------------------------------------------
+
+# A removal entry whose rule lapsed: only a reader the gate admits to `elsewhere` reads the
+# rows that carry it.
+ENTRY = "elsewhere#1:exclude"
+
+
+def _no_principal(
+    land: Field, monkeypatch: pytest.MonkeyPatch, **scope: Any
+) -> list[tuple[str, LabelScope]]:
+    """Binds the scope of no principal to one that leaves out the rows carrying `ENTRY`, or
+    to the one `scope` sets, and records the scope each count of the pass reads under."""
+    seen: list[tuple[str, LabelScope]] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        unheld = {t: (ENTRY,) for t in targets or ()}
+        return LabelScope(targets=targets, **(scope or {"unheld": unheld}))
+
+    async def derive(org: str, namespace: str, now: datetime) -> Attention:
+        seen.append(("attention", await label_scope.scope(org, [namespace])))
+        return await land.derive(org, namespace, now)
+
+    async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
+        seen.append(("waiting", await label_scope.scope(org, [namespace])))
+        return dict(land.waiting)
+
+    monkeypatch.setattr(namespace_labels, "unattended_loader", lambda: load)
+    monkeypatch.setattr(app.stewardship, "attention", derive)
+    monkeypatch.setattr(app, "waiting", waiting)
+    return seen
+
+
+async def test_every_count_reads_the_rows_every_reader_of_the_inbox_reads(
+    land: Field, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the stewardship standing or the waiting counts are read under the plain
+    namespace filter, so a row that carries a removal entry some reader of the inbox does
+    not hold joins the counts posted to every one of them."""
+    seen = _no_principal(land, monkeypatch)
+    await land.add("team")
+    assert (await land.run())[0] == _outcome(namespaces=1, posted=1)
+    assert [(what, dict(s.unheld)) for what, s in seen] == [
+        ("attention", {"team": (ENTRY,)}),
+        ("waiting", {"team": (ENTRY,)}),
+    ]
+    # The binding ends with the turn.
+    assert (await label_scope.scope(ORG, ["team"])).plain
+
+
+async def test_a_turn_whose_removal_entries_are_unread_posts_and_cancels_nothing(
+    land: Field, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn counts under a scope whose removals could not be read: it hides
+    every row that carries an entry, rows a reader of the inbox may read, so the turn would
+    post counts short of them or cancel a reminder that waits on them."""
+    await land.add("team")
+    assert (await land.run())[0] == _outcome(namespaces=1, posted=1)
+    before = land.tasks()
+    land.attention["team"] = SETTLED
+    seen = _no_principal(land, monkeypatch, summary_unread=True, removals_unverified=True)
+    assert (await land.run())[0] == _outcome(namespaces=1, failed=1)
+    assert seen == [] and land.tasks() == before

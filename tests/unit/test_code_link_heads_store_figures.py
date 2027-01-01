@@ -74,7 +74,7 @@ CODE_NS = "code-widgets"
 PATH = "src/app.py"
 COMMIT = "c" * 40
 # The shadow memory the worlds differ by, of a label set the caller does not read.
-LINKED = (SHADOW, "a", "-", "-", "k", MID)
+LINKED = code_links.StoredAt(SHADOW, "a", "-", "-", "k", MID)
 
 # The scopes a reader of NS may hold: its shadow's label set 1, and neither.
 READS_A_SET = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, org=ORG)
@@ -166,7 +166,7 @@ HEADS: dict[str, Read] = {
     "heads_by_identity": lambda: code_links.heads_by_identity(ORG, [LINKED], scope=WHOLE_NAMESPACE),
     "served_heads": lambda: code_links.served_heads(ORG, [LINKED[:5]], scope=WHOLE_NAMESPACE),
     "path_hint_heads": lambda: code_links.path_hint_heads(
-        ORG, [(SHADOW, MID)], until=time.monotonic() + 60
+        ORG, [LINKED], until=time.monotonic() + 60
     ),
 }
 
@@ -421,7 +421,7 @@ _OTHER_KEYS = [
 ]
 # The shadow's head of set 1 at key `j`, which the caller reads, asked beside the hidden
 # memory.
-READABLE = (SHADOW, "a", "-", "-", "j", "00000000-0000-0000-0000-000000000002")
+READABLE = code_links.StoredAt(SHADOW, "a", "-", "-", "j", "00000000-0000-0000-0000-000000000002")
 
 
 def _heads(*rows: tuple[str, str, str, int]) -> str:

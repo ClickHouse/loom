@@ -72,6 +72,7 @@ from server.memory.app.projection_errors import (
 from server.memory.domain import probation
 from server.memory.domain.graph_quality import IntervalRepair
 from server.memory.domain.labels import LabelIds, stands_for
+from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
 from server.memory.domain.trust import subject_of
 from server.memory.store import apart_turns
 from server.memory.store import pg_projection_repairs as pg_repairs
@@ -1853,7 +1854,7 @@ async def _retry_memory_chunks(
               AND session_id = {{sid:String}}
               AND source_resource_id = {{source:String}}
               {"AND evidence_id IN {ids:Array(UUID)}" if apart else ""}
-            ORDER BY evidence_id, created_at DESC
+            ORDER BY evidence_id, {TIE_TO_TOMBSTONE} DESC
             LIMIT 1 BY evidence_id
         )
         WHERE tombstoned_at IS NULL
@@ -2017,16 +2018,16 @@ async def _live_refs(failure: ProjectionFailureRow, *, ch: Any) -> list[tuple[in
     if not refs:
         return []
     live = await ch.query_all(
-        """
+        f"""
         SELECT toString(evidence_id) AS evidence_id
         FROM (
             SELECT evidence_id, tombstoned_at
             FROM loom.memory_evidence
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
-              AND agent = {agent:String}
-              AND evidence_id IN {ids:Array(UUID)}
-            ORDER BY evidence_id, created_at DESC
+            WHERE org = {{org:String}}
+              AND namespace = {{ns:String}}
+              AND agent = {{agent:String}}
+              AND evidence_id IN {{ids:Array(UUID)}}
+            ORDER BY evidence_id, {TIE_TO_TOMBSTONE} DESC
             LIMIT 1 BY evidence_id
         )
         WHERE tombstoned_at IS NULL

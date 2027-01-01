@@ -133,7 +133,7 @@ SEGMENTS: Final = "segments"
 # The coverage reason of a page still short after its last refill round.
 PAGE_SHORT: Final = "page_short"
 # The coverage reason of the namespaces whose chunks wait for a vector, or are outside their
-# org's embedding cap, searched by their words alone.
+# org's embedding cap, searched by their words alone (not at all by a vector-only search).
 UNEMBEDDED: Final = "unembedded"
 # The lexical leg's plan of a scope with no term statistics: it reads nothing.
 _NO_LEXICAL: Final = LexicalPlan(Summed(0, 0.0, {}), (), (), {}, {})
@@ -154,8 +154,9 @@ class Stage(StrEnum):
 @dataclass(frozen=True)
 class ContentHit:
     """One passage of the page: its document's namespace, address, title and tags, its
-    content version, chunk and window text, its fused score, its rank in each leg and, for
-    one only the glossary leg's names found, the name its text holds."""
+    content version, chunk and window text, its fused score, its rank in each leg, for one
+    only the glossary leg's names found, the name its text holds, its head's stored class
+    and revision, and whether its segment's section is noise."""
 
     namespace: str
     source_uri: str
@@ -168,6 +169,9 @@ class ContentHit:
     vector_rank: int | None
     lexical_rank: int | None
     glossary_name: str | None = None
+    source_class: str = ""
+    revision: int = 0
+    noise: bool = False
 
 
 @dataclass(frozen=True)
@@ -1287,6 +1291,9 @@ async def _hits(
             vector_rank=f.vector_rank,
             lexical_rank=f.lexical_rank,
             glossary_name=name,
+            source_class=str(c.head["source_class"]),
+            revision=int(c.head["revision"]),
+            noise=opened[0].noise,
         )
     return out, unnamed
 
@@ -1308,12 +1315,12 @@ def _coverage(
 ) -> list[LegCoverage]:
     """The answer's coverage: the namespaces left out; the namespaces whose chunks wait for
     a vector, or are outside their org's embedding cap (`waiting`), searched by their words
-    alone; then one knowledge entry for the first that holds of: the deadline cut an embed,
-    the term statistics, a shard's plan or statement, a stage, or the glossary leg's match;
-    the term statistics, a shard's plan or statement failed, or a namespace's vector leg was
-    lost (named); an early page left a shard unanswered; the page is short after its last
-    refill round; the lexical leg's read of a term stopped at a namespace's boundary (`cut`,
-    named), which also marks the entry's `lexical` as capped."""
+    alone, if at all; then one knowledge entry for the first that holds of: the deadline cut
+    an embed, the term statistics, a shard's plan or statement, a stage, or the glossary
+    leg's match; the term statistics, a shard's plan or statement failed, or a namespace's
+    vector leg was lost (named); an early page left a shard unanswered; the page is short
+    after its last refill round; the lexical leg's read of a term stopped at a namespace's
+    boundary (`cut`, named), which also marks the entry's `lexical` as capped."""
     out = []
     left = content_directory.left_out_coverage(sorted(found.left_out))
     if left is not None:
@@ -1428,6 +1435,7 @@ async def search(
     mirrors: Mapping[str, ReadPlan] | None = None,
     glossary: bool | None = None,
     glossary_namespaces: Sequence[str] = (),
+    vector_only: bool = False,
 ) -> ContentAnswer:
     """Search `namespaces` of `org`, the token's org, each one the caller reads (all the
     org's with `whole_org`), for `query`, as a caller of `principals`, for a page of `limit`
@@ -1440,12 +1448,17 @@ async def search(
     it has no default, so each caller passes the weight it serves. `glossary`: run the
     glossary leg (None: as `content_search_glossary` says) over the definitions of
     `glossary_namespaces`, or of the first of `namespaces`, each checked as a read before
-    anything is read (`content_glossary`)."""
+    anything is read (`content_glossary`). `vector_only`: no term is read and no glossary leg
+    runs, so the vector leg alone ranks, as a semantic read does."""
     if include_hidden:
         document_rules.require_person("include_hidden")
     started = time.monotonic()
     async with content_glossary.matching(
-        org, namespaces, query, glossary=glossary, glossary_namespaces=glossary_namespaces
+        org,
+        namespaces,
+        query,
+        glossary=False if vector_only else glossary,
+        glossary_namespaces=glossary_namespaces,
     ) as match:
         plans = mirrors or {}
         shown = frozenset(
@@ -1453,7 +1466,7 @@ async def search(
             for name, plan in plans.items()
             for source in access_scope.shown_sources(plan, name)
         )
-        terms = content_bm25.query_terms(query)
+        terms = [] if vector_only else content_bm25.query_terms(query)
         vectors: dict[str, LegQuery] = {}
         room = glossary_search.glossary_room(limit)
         for attempt in range(2):
@@ -1501,8 +1514,7 @@ async def search(
             return ContentAnswer([], coverage, 0, 0, match.result() if match is not None else None)
         org_id = scope.entries[0].org_id
         keep = vector_leg.keep(len(scope.shards))
-        # A namespace with no serving model has no vectors yet: its lexical leg is all it
-        # has.
+        # A namespace with no serving model has no vectors yet: only its words can find it.
         unembedded = [e.namespace for e in scope.entries if e.models and e.models[0] not in vectors]
         # Rescoring, its follow-ups and completion end by their cut-off, leaving the page
         # its p99.

@@ -152,6 +152,7 @@ from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import key_write_lock, pg_delete_checks, protection_gate
+from server.memory.store.code_links import StoredAt
 from server.memory.store.delete_checks import (
     WITHDRAWAL_MIGRATION,
     checked_state_sha256,
@@ -1164,7 +1165,7 @@ async def _row_get(
         or (row.memory_type == "decision" and "use_guidance" in input.fields)
     )
 
-    async def code_states() -> dict[str, CodeStateOut]:
+    async def code_states() -> dict[StoredAt, CodeStateOut]:
         if not (wants_states(input.fields) or wants_dependencies(input.fields)):
             return {}
         return await read_states("memory.get", input.org, [row], within_s=None)
@@ -1240,8 +1241,8 @@ async def _row_get(
         label=await labels.view_of(input.org, row, disclosable=True),
         **served,
     )
-    set_states([out], states)
-    set_dependencies(out, states)
+    set_states([(out, row)], states)
+    set_dependencies(out, row, states)
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     if governed_by:
         _item_words(out, trust, input.namespace, governed_by)
@@ -3812,7 +3813,7 @@ async def handle_memory_get_by_id(
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     if to_reader:
-        set_states([out], await read_states("memory.get_by_id", input.org, [row]))
+        set_states([(out, row)], await read_states("memory.get_by_id", input.org, [row]))
     if input.with_entity_types and omit_value:
         # The row's entity names are its content: the answer serves none, so it types none.
         out.entity_types, out._entity_types_read = {}, True

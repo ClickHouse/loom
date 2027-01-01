@@ -191,6 +191,13 @@ def key_names(namespace: str) -> list[str]:
     return [target, shadow_of(target)]
 
 
+def other_key_name(namespace: str) -> str:
+    """The other of the two names a key of `namespace` is held under (`key_names`): a
+    target's derived shadow, or a shadow's target."""
+    target = target_of(namespace)
+    return shadow_of(target) if target == namespace else target
+
+
 def every_key_name(namespaces: Iterable[str]) -> list[str]:
     """The `key_names` of each of `namespaces`, each once and sorted: the names a read of
     those namespaces' keys binds."""

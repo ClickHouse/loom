@@ -42,6 +42,7 @@ from server.core import label_scope, request_work
 from server.core.label_scope import LabelScope
 from server.memory.app import code_plane_reads, path_lessons
 from server.memory.app.code_link_reads import inputs_now
+from server.memory.domain.code_link_keys import WRITER
 from server.memory.store import code_links
 from server.memory.store.code_links import LINK_COLS
 from server.observability.event_args import request_work_columns
@@ -164,7 +165,9 @@ async def _symbol_lessons(
     from server.code.domain.anchor import Definition
     from server.memory.store import code_plane_reads as store
 
-    link = _link("m1") | {"anchored_path": PATH}
+    row = _excerpt("m1", "notes/reader")
+    # made from the stored row `row` is read from
+    link = _link("m1") | {c: row[c] for c in WRITER} | {"anchored_path": PATH}
     table = _SymbolLinks([link, *others] if mine else others)
 
     async def head(org: str, cns: str) -> str:
@@ -185,7 +188,7 @@ async def _symbol_lessons(
     async def served(org: str, nss: Any, memories: Any, *, limit: int, changed: Any) -> Any:
         _note(len(memories))
         ids = {m[-1] for m in memories}
-        return [e for e in [_excerpt("m1", "notes/reader")] if e["mid"] in ids]
+        return [e for e in [row] if e["mid"] in ids]
 
     async def for_memories(org: str, ids: Any) -> list[dict[str, Any]]:
         return [link] if "m1" in ids else []
@@ -295,7 +298,8 @@ class _HintStore:
         assert "FROM loom.memory FINAL" in sql, sql
         _note(len(params["candidates"]))
         self.clock.advance(self.spent)
-        return [_head() | {"namespace": ns, "mid": mid} for ns, mid in params["candidates"]]
+        named = ("namespace", "agent", "user_id", "session_id", "memory_key", "mid")
+        return [_head() | dict(zip(named, at, strict=True)) for at in params["candidates"]]
 
 
 # Each code answer whose lessons read a hint, with the source spans its handler hands the
@@ -339,6 +343,9 @@ def _hint_world(
             "value": '"Read rows in order."',
             "code_state": "",
             "memory_id": f"{inp.namespace}/{inp.path}",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
         }
         return ([hit] if inp.namespace == HOME else []), False
 

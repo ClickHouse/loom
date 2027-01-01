@@ -154,6 +154,33 @@ async def test_the_type_leads_but_the_call_and_its_helper_get_the_space(
     assert st.result.tokens_returned <= cap
 
 
+async def test_a_resolved_method_can_bring_its_helper_on_every_page_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
+    rows = _rows("CountAll")
+    rows.insert(1, rows.pop(6).model_copy(update={"score": 0.9}))
+    original = [u.unit_id for u in rows]
+    for depth in (1, 2, 3, 5, 8):
+        st = _state()
+        st.definition_rows = [{"chunk_id": "CountAll", "kind": "function", "symbol_ids": ["s"]}]
+        st.work["named_definitions"] = 1
+        ordered = await _order(st, rows, "What does Tree.CountAll() return?", k=depth)
+        assert [u.unit_id for u in ordered] == [
+            "Tree",
+            "CountAll",
+            "nodes",
+            "Plant",
+            "Add",
+            "Prune",
+            "New",
+            "Old",
+        ]
+        assert st.result.pool == ordered
+        assert st.body_group == ("CountAll", "nodes")
+        assert [u.unit_id for u in rows] == original
+
+
 @pytest.mark.parametrize("decay", [0.0, 0.5])
 @pytest.mark.parametrize("repeated", ["Prune", "nodes", "CountAll"])
 async def test_unrelated_repeats_only_refill_after_the_same_distinct_prefix(
