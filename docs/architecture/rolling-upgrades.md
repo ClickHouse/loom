@@ -38411,7 +38411,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_copy_rule_hidden_bound.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1432. **A decision purge takes a decision's rows under the namespace's derived shadow, the
+1436. **A decision purge takes a decision's rows under the namespace's derived shadow, the
       cascade judges such a decision by its rows under both names, and the cascade's
       counts judge an edge with no row by the label its purge recorded** (no migration, no
       setting, no wire field; `decision_purge.purge_decisions`,
