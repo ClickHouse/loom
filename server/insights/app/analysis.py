@@ -958,7 +958,7 @@ async def _run(input: InsightsQueryInput, report: Report) -> InsightsQueryOutput
     sets = None
     if specs:
         sets = await doc_sets.resolve(
-            input.org, input.namespace, specs, form=_doc_set_form_for_call()
+            input.org, input.namespace, specs, form=_doc_set_form_for_call(), tested=report.tested
         )
     query, params = reports.statement(
         report, store.target_database(), input.org, input.namespace, label
@@ -993,9 +993,11 @@ async def _run(input: InsightsQueryInput, report: Report) -> InsightsQueryOutput
     rows = rows[:limit]
     # The native driver can return no column metadata for an empty result.
     fields = report.fields if rows or types else ()
+    counts = report.counted if fields else ()
     return InsightsQueryOutput(
         columns=[
-            AnalysisColumn(name=f.label(), type=t) for f, t in zip(fields, types, strict=True)
+            AnalysisColumn(name=f.label(), type=t, counts=c)
+            for f, t, c in zip(fields, types, counts, strict=True)
         ],
         rows=[[_json_value(v) for v in row] for row in rows],
         row_count=len(rows),

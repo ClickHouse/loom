@@ -95,6 +95,7 @@ from server.memory.domain.lineage import (
     MemoryKey,
     Quote,
     own_edges,
+    restore_edge,
 )
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.quote_turns import said_time, speaker_person_keys
@@ -149,11 +150,12 @@ class Placed:
     kind: PlacedKind
     key: str = ""
     # Why a `deferred` candidate waits for a mining of the same revision, which may place
-    # it: the model's reply could not be read, its target's lease was busy, or the target
-    # or this document's edge on it moved since it was read. '' for every other deferral:
-    # a lost model call (the caller reports it), a change before the versions gate, a
-    # stored edge a fresh one never replaces, which another mining of the same revision
-    # finds again, a label wait, and a target being stated again.
+    # it: the model's reply could not be read, its target's lease was busy, the target or
+    # this document's edge on it moved since it was read, or a person's restore of the
+    # target waits for the cascade's pass to keep it on its edges. '' for every other
+    # deferral: a lost model call (the caller reports it), a change before the versions
+    # gate, a stored edge a fresh one never replaces, which another mining of the same
+    # revision finds again, a label wait, and a target being stated again.
     retry: str = ""
     # The reason the 503 of the decisions' joined label names (`derivation_pending`,
     # `rollout_incomplete`) when it cannot be derived or kept yet: a label wait, which the
@@ -171,6 +173,7 @@ _UNREADABLE: Final = "the model's placement reply could not be read"
 _BUSY: Final = "its review lease was busy"
 _MOVED: Final = "it moved since it was read"
 _EDGE_MOVED: Final = "this document's edge on it moved since it was read"
+_RESTORING: Final = "a person's restore of it waits for the cascade's pass"
 _UNSEARCHED: Final = "a link scope could not be searched"
 
 
@@ -777,10 +780,11 @@ async def _asked_documents(
         namespace, *_writer, key = decision
         if (author := authors[namespace].get(key)) is None:
             continue
-        for e in own_edges(str(row.memory_id), edges.get(decision, [])):
-            if e.state != "live" or e.record_ids:
-                continue
-            if not decision_lineage.frozen_by(row, e, content_author=author):
+        own = own_edges(str(row.memory_id), edges.get(decision, []))
+        if decision_lineage.frozen_by(row, restore_edge(own), content_author=author):
+            continue
+        for e in own:
+            if e.state == "live" and not e.record_ids:
                 docs.setdefault(namespace, set()).add((e.doc_namespace, e.source_uri, key))
     return docs
 
@@ -958,6 +962,19 @@ async def _found_in(
     return sorted(found, key=lambda f: f.similarity, reverse=True)
 
 
+def _restore_unkept(read: _Target, here: LineageEdge | None) -> bool:
+    """Whether a person's restore the served target's own edges mark waits for the cascade's
+    next pass: none of them is kept for it yet, every one `retired`, or this document's edge
+    is one of them, `retired`. The pass keeps the restore on the edges at gone documents and
+    turns those at live ones live (R8); placed before it, a `live` edge of this document
+    would take the restore with it, and a change would write over the text the person
+    restored."""
+    if not decision_lineage.served(read.row):
+        return False
+    own = [e for e in read.edges if e.memory_id == str(read.row.memory_id)]
+    return restore_edge(own) is None or (here is not None and here.state == "retired")
+
+
 def _counted[P: Placed | None](placed: P) -> P:
     record_decision_lineage("new" if placed is None else placed.kind)
     return placed
@@ -976,13 +993,15 @@ async def _place(
     """The candidate placed onto `hit`, whose row must carry `removals` (`_owed`), under its
     review lease, as `kind` says: a restatement, or a change by said time
     (`decision_versions.place`), whose version or proposal is audited once written, the
-    audit row saying whether this document's edge then landed. A busy lease defers it,
-    and so does a stored edge of this document that a fresh one never replaces, before
-    anything is written. An edge that did not land defers it too: a version or proposal
-    written before it then rests on no edge of this document, which the retire step or
-    the next mining settles. A target whose remaining sources are stating it again
-    (`_rederiving`), read under its lease, defers it as a wait. A lease lost while its
-    writes ran goes up, and so does a version or a proposal the blacklist refuses."""
+    audit row saying whether this document's edge then landed. A busy lease defers it, and
+    so does a stored edge of this document that a fresh one never replaces, before anything
+    is written, and so does a person's restore of the target the cascade has yet to keep on
+    its edges (`_restore_unkept`), for a mining of the same revision once it has. An edge
+    that did not land defers it too: a version or proposal written before it then rests on
+    no edge of this document, which the retire step or the next mining settles. A target
+    whose remaining sources are stating it again (`_rederiving`), read under its lease,
+    defers it as a wait. A lease lost while its writes ran goes up, and so does a version or
+    a proposal the blacklist refuses."""
     from server.memory.app.decision import version_payload
     from server.memory.app.decision_review import review_lease
 
@@ -999,7 +1018,12 @@ async def _place(
             if read is None:
                 return Placed("deferred", hit.key, _MOVED)
             here = decision_lineage.stored_at(read.edges, (ctx.doc_namespace, ctx.source_uri))
-            if here is not None and decision_lineage.left_as_stored(here, read.row):
+            restored = decision_lineage.restore_marked_by(read.row, read.edges)
+            if restored and _restore_unkept(read, here):
+                return Placed("deferred", read.key, _RESTORING)
+            if here is not None and decision_lineage.left_as_stored(
+                here, read.row, restored=restored
+            ):
                 return Placed("deferred", read.key)
             target = await _prepared(read, ordered=kind == "changes")
             if target is None:
@@ -1140,9 +1164,8 @@ async def _reread(ctx: PlaceContext, hit: _Found, removals: Collection[str]) -> 
     )
     edges = [e for e in edges if e.state != "deleted"]
     record = svc.parse_record_json(rec.record_json)
-    kept = next((e for e in edges if e.kept_by), None)
     frozen = decision_lineage.decision_frozen_reason(
-        row, record, kept, content_author=authors.get(hit.key)
+        row, record, restore_edge(edges), content_author=authors.get(hit.key)
     )
     return _Target(
         row=row,

@@ -567,7 +567,8 @@ def test_each_dashboard_type_names_its_server_models_fields() -> None:
         if model is not SourceCardSummary:  # the card of inspect and a write, not this op's
             found: set[str] = set()
             _keys(page, model, found)
-            assert found >= set(model.model_fields) - {"continued"}, name
+            # A card leaves these out when false, and no page of the fixture sets them.
+            assert found >= set(model.model_fields) - {"continued", "counts_withheld"}, name
     # The answer's own fields, less the envelope's and the audience echo's, which the
     # dashboard does not read.
     output = set(KnowledgeCatalogOutput.model_fields)

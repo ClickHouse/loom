@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from server.code.app.search.python_bindings import (
     binding_counts,
@@ -235,6 +235,9 @@ def _unchanged(
     methods: dict[str, list[int]],
     chain: list[_Function],
     hidden: Sequence[CodeUnit],
+    *,
+    read_method: Callable[[CodeUnit], _Function | None] = _method,
+    settings: frozenset[str] = frozenset(),
 ) -> bool:
     # An earlier method or the constructor can replace a later call's target.
     names = {f.name for f in chain}
@@ -251,6 +254,8 @@ def _unchanged(
     # A discarded result does not make a call free of side effects. Check
     # visible direct callees once, without expanding the chain recursively.
     others = set().union(*(_calls(fn, include_discarded=True) for fn in chain)) - names
+    if settings and "__init__" in others:
+        return False
     indices = [i for call in others for i in methods.get(call, ())]
     if len(indices) > 12:
         return False
@@ -262,10 +267,15 @@ def _unchanged(
     ):
         return False
     for i in indices:
-        if not (other := _method(ranked[i])):
+        if not (other := read_method(ranked[i])):
             return False
         chain = [*chain, other]
-    return not any(writes_attribute(ast.walk(fn), names) for fn in chain)
+    # Only the initial constructor may set the options that connect two readers.
+    protected = names | settings
+    return not any(
+        writes_attribute(ast.walk(fn), names if fn.name == "__init__" else protected)
+        for fn in chain
+    )
 
 
 def _replaced(unit: CodeUnit, declarations: dict[str, dict[int, str]], targets: set[str]) -> bool:

@@ -596,3 +596,34 @@ async def test_a_width_the_coded_tables_cannot_take_is_refused_before_any_probe(
     embedding = result.checks[-1]
     assert embedding.code == ("ready" if ready else "unsupported_dimensions")
     assert embed.await_count == (1 if ready else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["openai", "compatible", "gemini", "bedrock"])
+async def test_a_cl100k_embedder_whose_encoding_does_not_load_names_the_variable(
+    monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    """A save on a replica that lacks the cl100k file, such as an air-gapped one on the
+    local embedder, says where the file goes rather than answer a bare provider error. The
+    load, which may fetch the file, runs off the event loop."""
+    from server.embedding import _provider
+
+    unloaded = "the cl100k encoding did not load (OSError): put it where TIKTOKEN_CACHE_DIR names"
+    loaded_on: list[bool] = []
+
+    def refusal() -> _provider.TokenEncoderUnavailable:
+        loaded_on.append(_running_loop())
+        return _provider.TokenEncoderUnavailable(unloaded)
+
+    def _running_loop() -> bool:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        return True
+
+    monkeypatch.setattr(validation, "encoder_refusal", refusal)
+    base_url = "https://embed.example/v1" if provider == "compatible" else ""
+    result = await validation._check("embedding", provider, "m", "sk-test-not-real", 256, base_url)
+    assert (result.ready, result.code, result.detail) == (False, "unsupported_provider", unloaded)
+    assert loaded_on == [False]

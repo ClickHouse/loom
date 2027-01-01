@@ -117,6 +117,7 @@ import {
   sourceActions,
   syncBadge,
   syncCountsWithheld,
+  SHARED_SYNC_COUNTS_WITHHELD,
   SYNC_COUNTS_WITHHELD,
   SYNC_COUNTS_WITHHELD_BADGE,
   syncCounts,
@@ -753,6 +754,30 @@ describe("a held retirement", () => {
     expect(syncCountsWithheld({ ...entry, access: "mirrored", counts_withheld: true })).toBe(false);
     expect(syncCountsWithheld({ ...entry, kind: "slack", counts_withheld: true })).toBe(false);
     expect(syncCountsWithheld(entry)).toBe(false);
+  });
+
+  // Fails when a shared source's withheld turn reads as counted, as "Synced", or with a tip
+  // about retirements it cannot hold, or a mirrored source's counts read as withheld.
+  it("a shared source's withheld turn is withheld too, with its own tip", () => {
+    const shared = {
+      kind: "slack",
+      worker_subject: "",
+      managed_by: "",
+      credential_mode: "shared",
+      access: "namespace",
+    };
+    expect(syncCountsWithheld({ ...shared, counts_withheld: true })).toBe(true);
+    // Counted, a mirrored source's and an older server's entry.
+    expect(syncCountsWithheld({ ...shared, counts_withheld: false })).toBe(false);
+    expect(syncCountsWithheld({ ...shared, access: "mirrored", counts_withheld: true })).toBe(false);
+    expect(syncCountsWithheld(shared)).toBe(false);
+    const zeros = { ...HELD, absent_held: 0, copies: 0 };
+    expect(syncBadge(zeros, "shared", 0, "", { countsWithheld: true })).toEqual({
+      text: SYNC_COUNTS_WITHHELD_BADGE,
+      tone: "muted",
+      tip: SHARED_SYNC_COUNTS_WITHHELD,
+    });
+    expect(SHARED_SYNC_COUNTS_WITHHELD).not.toContain("retirement");
   });
 
   // Fails when the Sources toggle counts an entry whose row draws no held line (a source
