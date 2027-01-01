@@ -305,7 +305,17 @@ def test_a_single_ranked_method_must_agree_with_its_declaring_outline(change: st
     assert select_receiver(rows, _SETTING) == ((0, 5) if change == "overload" else ())
 
 
-def test_a_base_constructor_can_replace_a_subclass_method() -> None:
+@pytest.mark.parametrize(
+    "header",
+    [
+        "class Packet(Base):",
+        "class Packet(Base,):",
+        "class Packet(Base):  # standard packet",
+        "class Packet(\n    Base,\n):",
+        "class Packet(Base, Extra):",
+    ],
+)
+def test_a_base_constructor_can_replace_a_subclass_method(header: str) -> None:
     rows = _parts()
     rows.append(
         CodeUnit(
@@ -314,10 +324,11 @@ def test_a_base_constructor_can_replace_a_subclass_method() -> None:
             end_line=38,
             symbol="src.message::Packet",
             kind="class_skeleton",
-            body="class Packet(Base):\n    def render_text(self):\n    def collect(self):",
+            body=f"{header}\n    def render_text(self):\n    def collect(self):",
         )
     )
-    assert select_receiver(rows, _QUESTION) == (0, 4, 2)
+    if header == "class Packet(Base):":
+        assert select_receiver(rows, _QUESTION) == (0, 4, 2)
     rows.append(
         _method("__init__", 4, "    def __init__(self): self.collect = other", owner="Base")
     )

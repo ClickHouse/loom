@@ -108,21 +108,7 @@ def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> t
         return select_go(ranked, query, duplicates)
     if root.path.endswith(_SCRIPT):
         return select_script(ranked, query)
-    selected = select_receiver(ranked, query)
-    if not selected:
-        return ()
-    # The class header and constructor can settle which instance receives
-    # the call. An unseen alternative makes that evidence ambiguous.
-    owners = {ranked[i].symbol.rpartition("::")[0] for i in selected}
-    for unit in duplicates:
-        if unit.path != root.path:
-            continue
-        scope, _, member = unnumbered(unit.symbol).rpartition("::")
-        if unnumbered(unit.symbol) in owners or (
-            scope in owners and member in {"__init__", "__setattr__", "__getattribute__"}
-        ):
-            return ()
-    return selected
+    return select_receiver(ranked, query, duplicates)
 
 
 def place_related(

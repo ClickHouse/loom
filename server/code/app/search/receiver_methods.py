@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Sequence
 
 from server.code.app.search.python_bindings import (
     binding_counts,
@@ -18,6 +19,7 @@ from server.code.domain.units import CodeUnit, _python_class_without_doc_prefix
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _BODY_CHARS = 4096
 _HELPERS = 3
+_HOOKS = {"__init__", "__getattribute__", "__setattr__"}
 
 
 def _method(unit: CodeUnit) -> _Function | None:
@@ -128,9 +130,12 @@ def _reads_setting(fn: _Function, key: str) -> bool:
     )
 
 
-def _base(ranked: list[CodeUnit], scope: str) -> tuple[str, CodeUnit] | None:
+def _base(ranked: list[CodeUnit], scope: str) -> tuple[str, CodeUnit | None] | None:
+    """A visible but unresolved base list makes the receiver uncertain."""
     root = ranked[0]
     outlines = [u for u in ranked if u.path == root.path and unnumbered(u.symbol) == scope]
+    if not outlines:
+        return "", None
     if len(outlines) != 1:
         return None
     outline = outlines[0]
@@ -144,6 +149,8 @@ def _base(ranked: list[CodeUnit], scope: str) -> tuple[str, CodeUnit] | None:
         return None
     module, _, owner = scope.rpartition("::")
     header = _python_class_without_doc_prefix(outline).body.partition("\n")[0]
+    if re.fullmatch(rf"class\s+{re.escape(owner)}\s*(?:\(\s*\))?:\s*", header):
+        return "", outline
     match = re.fullmatch(rf"class\s+{re.escape(owner)}\s*\(\s*(\w+)\s*\)\s*:\s*", header)
     if not match or match[1] == owner:
         return None
@@ -195,7 +202,9 @@ def _unchanged(
     return not any(writes_attribute(ast.walk(fn), names) for fn in chain)
 
 
-def select_receiver(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
+def select_receiver(
+    ranked: list[CodeUnit], query: str, hidden: Sequence[CodeUnit] = ()
+) -> tuple[int, ...]:
     """Keep the leading method and its short chain of same-file instance calls."""
     if len(ranked) < 2:
         return ()
@@ -214,9 +223,18 @@ def select_receiver(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
         return ()
     query = " ".join(query.split())
     key = _question(root, fn, owner, query)
-    if key is None:
+    if key is None or (context := _base(ranked, scope)) is None:
         return ()
-    base = _base(ranked, scope)
+    base, outline = context
+    # A hidden constructor can replace even a method defined in the subclass.
+    owners = {scope, base} - {""}
+    for unit in hidden:
+        if unit.path != root.path:
+            continue
+        symbol = unnumbered(unit.symbol)
+        parent, _, leaf = symbol.rpartition("::")
+        if symbol in owners or (parent in owners and leaf in _HOOKS):
+            return ()
     methods: dict[str, list[int]] = {}
     words = set(re.findall(r"\w+", query)) - {name}
     for i, unit in enumerate(ranked[1:], 1):
@@ -231,12 +249,7 @@ def select_receiver(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
             return ()
         if unit.path != root.path:
             continue
-        # A base constructor can override even a method defined in this class.
-        inherited = (
-            base
-            and parent == base[0]
-            and (key or leaf in {"__init__", "__getattribute__", "__setattr__"})
-        )
+        inherited = base and parent == base and (key or leaf in _HOOKS)
         if parent == scope or inherited:
             if leaf in words:
                 return ()
@@ -268,10 +281,10 @@ def select_receiver(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
         ):
             return ()
         if unit.symbol != f"{scope}::{fn.name}" and (
-            not base
+            not outline
             or (fn.name.startswith("__") and not fn.name.endswith("__"))
-            or unit.end_line >= base[1].start_line
-            or re.search(rf"\b{re.escape(fn.name)}\b", base[1].body)
+            or unit.end_line >= outline.start_line
+            or re.search(rf"\b{re.escape(fn.name)}\b", outline.body)
         ):
             return ()
         if key and not _reads_setting(fn, key):
