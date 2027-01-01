@@ -2653,14 +2653,22 @@ def scoped() -> bool:
     return _loader is not None or _judged.get() is not None
 
 
+def judging() -> bool:
+    """Whether a `judged_as` binding answers `scope` here: the block is a write that runs in
+    no request, judged as no principal, so a guard hides from it each row that scope leaves
+    out, as from a request that cannot read the row."""
+    return _judged.get() is not None
+
+
 @contextmanager
 def judged_as(loader: Loader | None) -> Iterator[None]:
     """Every `scope` of the block answers through `loader`, ahead of the installed loader
-    and in a process with none (the workers child), for a write that runs in no request: a
-    queued extraction's replay and the observe worker's distillation are judged in the
-    scope of no principal (`namespace_labels.unattended_loader`), which reads only the rows
-    every reader of the namespace reads. None binds nothing, so the block reads as any
-    other."""
+    and in a process with none (the workers child, the CLI), for a write that runs in no
+    request: a queued extraction's replay, the observe worker's distillation, the curator's
+    dry run of a drafted answer, `reflection_distill`'s contrast reflection and an instance
+    transfer's import are judged in the scope of no principal
+    (`namespace_labels.unattended_loader`), which reads only the rows every reader of the
+    namespace reads. None binds nothing, so the block reads as any other."""
     if loader is None:
         yield
         return
@@ -2698,6 +2706,30 @@ async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     if _loader is None:
         return LabelScope(targets=key)
     return await _loader(org, key)
+
+
+# Set inside `unnoted_scope`: the loader notes none of what the scope it answers lets in.
+_unnoted: ContextVar[bool] = ContextVar("loom_label_scope_unnoted", default=False)
+
+
+async def unnoted_scope(org: str, targets: Iterable[str] | None) -> LabelScope:
+    """`scope(org, targets)` for a check that serves no row, such as a wait for publication
+    (`pg_validation.caller_scope`): the loader notes none of what the scope lets in
+    (`noting`), no shadow on the reply and no platform grant on the call's audit rows, which
+    stay those of the reads that serve rows, each of which notes them when it takes the
+    scope. The gate checks a load makes still note what they note for the request, such as
+    the namespaces the audience cut."""
+    token = _unnoted.set(True)
+    try:
+        return await scope(org, targets)
+    finally:
+        _unnoted.reset(token)
+
+
+def noting() -> bool:
+    """Whether the loader notes what the scope it answers lets in: not inside
+    `unnoted_scope`."""
+    return not _unnoted.get()
 
 
 async def _current(org: str, targets: Iterable[str] | None, requested: bool) -> LabelScope:
@@ -3005,6 +3037,13 @@ _CAPTURE_WAITING = (
     "whole; no search or fetch serves it, only its landing reads it"
 )
 
+_CHANGE_ASKS = (
+    "an agent's ask to change a memory, stored in the memory's namespace and served only "
+    "with that memory's head, under the label of what its asker read, kept in the label "
+    "columns, which a reader's label scope must admit for each ask of a change "
+    "(`change_requests._served`)"
+)
+
 _CONTENT_THROUGH_HEAD = (
     "a content shard's rows of a document, served only through a join with the document's "
     "head (`CONTENT_HEAD_TABLES`), which carries the label"
@@ -3206,7 +3245,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.entity_pairs",
                 "loom.knowledge_gaps",
                 "loom.memory_categories",
-                "loom.memory_change_requests",
                 "loom.memory_doc_stats",
                 "loom.memory_folds",
                 "loom.memory_record_conflicts",
@@ -3222,6 +3260,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             _PIPELINE,
         ),
         "loom.memory_user_corrections": _OWN_CORRECTIONS,
+        "loom.memory_change_requests": _CHANGE_ASKS,
         # Each document's newest row of `loom.documents`, its label columns among them, which
         # its view copies: only the held rows' label term reads it, to judge a held row by
         # the row it copies, and no read serves a row of it.

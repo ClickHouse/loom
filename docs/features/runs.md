@@ -48,10 +48,11 @@ On `run.get`, `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and
 It counts the distinct keys returned by the searches logged under the `run_id` from a minute
 before the run began; a search labelled with the id more than a minute before its `run.begin`
 is not counted. Under the [Postgres memory authority](../architecture/storage-authority.md),
-`run.get` first waits for ClickHouse to hold what the namespace committed and answers 503
-when it lags past the wait, whatever keys the run was served. `run.complete` with the log on
-waits the same way but is never refused for it: when the wait fails, the close is stored as
-usual and answers `recalled: -1`.
+`run.get` first waits for ClickHouse to hold every revision committed in the namespace and
+its derived shadow that your label scope admits, and answers 503 when it lags past the
+wait, whatever keys the run was served. `run.complete` with the log on waits the same way but
+is never refused for it: when the wait fails, the close is stored as usual and answers
+`recalled: -1`.
 
 Which revision of a memory row or document a read of the run carried is kept apart, in
 `loom.read_receipts` under the run's `run_id`, so it can still be told after the item
@@ -1204,22 +1205,25 @@ served by the same rule: none while your labels may hide a row of the namespace,
 otherwise each key only while every row stored at it is one you read. A key left out
 answers as if the list never held it, and so does its version in `used_versions`.
 `run.get` judges them in the read that judges its recalled keys, and `run.reliance` judges
-its report's keys by the same rule, so a key you are not served is left out of its report
-too (a receipt of that key lists it as served unreported). `run.list` judges every key of a
+its report's keys and the memory items its receipts name by the same rule
+([what is not listed](#what-is-not-listed)). `run.list` judges every key of a
 page in one read, made when `fields` asks for one of those lists or for `used_versions`, or
 names no field, as the SDKs' default does: one statement for the keys, a read of the derived
 shadow's live label sets, and a scan of the shadow's stored memory rows for one of a set no
 longer stored, whose work grows with the labelled rows the shadow holds, within what is left
 of the op's latency budget (at least 100 ms). A per-item decision's key adds a read of
-whether the namespace holds its live row. Under the Postgres memory authority the request
-first waits for ClickHouse once, as `run.get` does, for its lists and its `memory_activity`
-filter alike. When the read does not end in time, ClickHouse lags past the wait, the wait
-finds Postgres down or every connection to it busy, or the page stores more than 5,000
-distinct keys, the lists the fields ask for answer empty and `degraded` names
-`stored_keys_unread`; the runs are still listed, and a key is never served unjudged. The
-same Postgres failure after the wait, at the read of the shadow's label sets, fails the
-request with a 503 instead. Raising the op's budget (`LOOM_LATENCY_BUDGET_OVERRIDES`) gives
-a large namespace's pages more time; a smaller `limit` keeps a page under the key bound. The
+whether the namespace holds its live row. Under the Postgres memory authority a
+statement also asks Postgres for a shadow row of a set no longer stored that
+ClickHouse may not show yet, and the request first waits once for ClickHouse to
+hold what your label scope admits, as `run.get` does, for its lists and its
+`memory_activity` filter alike. When the read does not end in time, ClickHouse lags
+past the wait, the wait finds Postgres down or every connection to it busy, or the page
+stores more than 5,000 distinct keys, the lists the fields ask for answer empty and
+`degraded` names `stored_keys_unread`; the runs are still listed, and a key is never served
+unjudged. The same Postgres failure after the wait, at the read of the shadow's label sets,
+fails the request with a 503 instead. Raising the op's budget
+(`LOOM_LATENCY_BUDGET_OVERRIDES`) gives a large namespace's pages more time; a smaller
+`limit` keeps a page under the key bound. The
 dashboard draws such a page's Used and Wrote figures as unread, and so the lists of a run
 opened from it until the run's own read answers. While your labels may hide a row of the
 namespace, `run.list` with `memory_activity` and its `relied_on_*` orders read every run's
@@ -1655,9 +1659,13 @@ list it counts the items the run was served (`returned`, `reported` and `reporte
 those its agent reported using, "at least" the first on a cut list. It shows a
 Namespace column when an item was read outside the run's namespace, and says under the
 list which namespaces were read and how many were not. After a refusal it offers the
-run's namespace alone. A memory's key opens the memory in the namespace that holds it; a
-document's opens it on the Documents page only when the Runs page's namespace holds it,
-since the Documents page reads that namespace.
+run's namespace alone. When the answer names `stored_keys_unread` in `degraded`, it says
+above the list that the list leaves out the memories, which could not be checked against
+your access this time, adds "Try again in a moment." unless the run is past one of the
+bounds or a key read answered more rows than its ceiling (`KeyRowsPastCeiling`), which a
+retry meets again, and lists the rest. A memory's key opens the memory in the namespace that
+holds it; a document's opens it on the Documents page only when the Runs page's namespace
+holds it, since the Documents page reads that namespace.
 
 Each memory and document row with a revision listed offers **Report a problem…**, which
 files a [problem report](knowledge.md#knowledge-reports) about the item in the namespace
@@ -1760,6 +1768,22 @@ answers without the session's reads while a rolling upgrade lasts
   `loom.read_receipts_private`, which the list does not read, and so does any other
   answer for each item it carried under a reserved name, such as a derived shadow's
   ([the private store](../architecture/read-receipts.md#the-private-store)).
+- **A memory key your labels hide.** A receipt and a report name a key, whoever read it,
+  and not which row. A memory item, and a key of the run's report with its version and its
+  `misled` and `likely_used` marks, is listed only while you read every row stored at the
+  key, and none of a namespace where your labels may hide a row
+  ([labels](../architecture/labels.md)). A key left out answers as if the run was never
+  served it and never reported it, takes no place in the 500 items, and a request whose
+  every receipt is of such a key answers `found: false`. Under the Postgres
+  memory authority the call first waits for ClickHouse once, for what your
+  label scope admits, loaded once over every namespace the call names, and it
+  judges a namespace's keys only where that scope and the namespace's own scope
+  both read every row. When that wait fails, the judgment of the keys does
+  not end within the op's latency budget or reads more rows than its keys' ceiling, or the
+  receipts hold more than 5,000 items or name, with the report, more than 5,000 keys, no
+  memory item and no reported key is listed, `degraded` names `stored_keys_unread` and the
+  coverage's gaps name `access_unchecked`, so the coverage is not complete; documents,
+  skills and catch-up positions are still listed.
 - **An item of a namespace the call did not name.** A receipt is filed under the
   namespace that holds the item, and the call reads the run's namespace and the ones it
   names. A report keeps only keys of the run's namespace.

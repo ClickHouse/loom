@@ -674,11 +674,13 @@ def test_run_list_caps_its_wait_for_postgres_short_of_what_is_left_of_its_budget
 def test_run_list_records_a_wait_for_postgres_that_ends_at_its_cap(ledger, monkeypatch) -> None:
     """Fails when a wait for Postgres that ClickHouse never catches up with runs on to the
     request's deadline, which cuts it unrecorded, rather than ending at its cap: past the
-    barrier's statement, which saw a revision of the namespace owed, `admit_seen` runs as
-    it is and records the wait in `loom.pg.search_wait_ms` as "deadline", and the page
-    answers its lists unread with one note. The reserve is widened here, so a loaded
-    machine's late timer cannot let the deadline cut first; its own size is a timing bound
-    a unit test cannot prove."""
+    barrier's statement, which saw a revision of the namespace owed, `admit_seen` runs as it
+    is and records the wait in `loom.pg.search_wait_ms` as "deadline", and the page answers
+    its lists unread with one note. The cap and the record are the barrier's part alone: a
+    name the scope reads in part waits through `admit_readable`, which records nothing and
+    moves its end on, so the deadline bounds it. The reserve is widened here, so a loaded
+    machine's late timer cannot let the deadline cut first; its own size is a timing bound a
+    unit test cannot prove."""
     from server.core import request_work
     from server.memory.app import pg_delivery
     from server.memory.app.search import pg_validation
@@ -818,9 +820,9 @@ def test_run_list_fails_when_a_read_of_its_folds_check_fails(
 def test_run_reliance_serves_no_reported_key_run_get_leaves_out(ledger, monkeypatch, case) -> None:
     """Fails when run.reliance answers a key of the run's stored report that run.get leaves
     out for the same caller, the version reported beside it, or a `misled` or `likely_used`
-    mark it stored, or reads the receipts of such a key as reported: the report's keys name
-    no row, so they take run.get's rule there too. Its answer is that of the run whose
-    report never named them."""
+    mark it stored: the report's keys name no row, so they take run.get's rule there too.
+    Its answer is that of the run whose report never named them. The receipts of such a
+    key are left out too (`test_run_reliance_keys`)."""
     from server.tasks.app import run_as_served
     from server.tasks.store import runs as runs_store_module
 
@@ -833,12 +835,10 @@ def test_run_reliance_serves_no_reported_key_run_get_leaves_out(ledger, monkeypa
     assert got.run is not None
     left_out = set(held["memories_used"]) - set(got.run.memories_used)
     assert left_out and left_out <= HIDDEN
-    asked: list[list[str]] = []
 
-    async def receipted(ch: Any, org: str, ns: str, label: Any, reported: Any, **_: Any) -> Any:
-        asked.append([entry.key for entry in reported])
+    async def receipted(*_: Any, **__: Any) -> Any:
         # No receipt: each reported key answers as one the record does not hold.
-        return [], False
+        return []
 
     async def kept(*_: Any) -> bool:
         return True
@@ -857,7 +857,6 @@ def test_run_reliance_serves_no_reported_key_run_get_leaves_out(ledger, monkeypa
     assert answers[0] == answers[1]
     keys = {item["key"] for item in answers[0]["items"]}
     assert keys == set(got.run.memories_used) and not keys & HIDDEN
-    assert asked[0] == asked[1] == list(never["memories_used"])
 
 
 def _page_statement(fake: _FakeCH) -> str:
