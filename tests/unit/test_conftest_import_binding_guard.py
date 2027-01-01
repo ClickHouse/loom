@@ -553,8 +553,9 @@ from server.workers import loop_hold
 
 def test_a_watch_that_saw_a_hold_a_minute_ago():
     loop = asyncio.new_event_loop()
-    stop = loop_hold.watch(loop, 0.05)
-    loop_hold._note_hold(None, 0.05, time.monotonic() - 60)
+    # A bound far longer than the test, so the thread notes no hold before the stop.
+    stop = loop_hold.watch(loop, 60.0)
+    loop_hold._note_hold(None, 60.0, time.monotonic() - 60)
     stop.set()
     loop.close()
     assert loop_hold.may_have_held(1.0) is False
