@@ -279,6 +279,25 @@ async def _run_keys_served(monkeypatch: pytest.MonkeyPatch) -> Any:
     return await key_holders.run_keys_served(_ORG, _NS, "r1", 5)
 
 
+async def _run_list(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """run.list's one wait before it judges the keys its rows store
+    (`run._stored_keys_published`), which covers the namespace and its readable shadow: a
+    wait that runs out answers the lists unread, `degraded` naming `stored_keys_unread`,
+    rather than a 503. Its answer: whether the wait passed, and the notes it left."""
+    from contextlib import AsyncExitStack
+
+    from server.observability import degradations
+    from server.tasks.api.models_run import RunListInput
+    from server.tasks.app import run
+
+    with degradations.scoped():
+        async with AsyncExitStack() as held:
+            published = await run._stored_keys_published(
+                RunListInput(org=_ORG, namespace=_NS), held
+            )
+        return published, [note.split(" (")[0] for note in degradations.current()]
+
+
 async def _validate(monkeypatch: pytest.MonkeyPatch) -> Any:
     """namespace.validate, whose checks read the namespace and its readable shadow: a wait
     that runs out is a `skipped` line of its report rather than a 503."""
@@ -355,6 +374,7 @@ _PUBLISHED_READS = [
     pytest.param(_keys_held, False, id="key-holders"),
     pytest.param(_trace_hits_read, True, id="served-hits"),
     pytest.param(_run_keys_served, True, id="run-served-keys"),
+    pytest.param(_run_list, True, id="run.list"),
     pytest.param(_validate, True, id="namespace.validate"),
 ]
 _REVIEW_ROWS = [pytest.param(_proposals, True, id="memory.proposals")]
@@ -840,12 +860,6 @@ _EVERY_REVISION = {
         "every row at the key decides the write"
     ),
     ("server/memory/app/finding_counts.py", "_waiting"): "a pass with no caller",
-    ("server/memory/app/key_holders.py", "names_served"): (
-        "judging a stored key needs every row at it, hidden ones among them"
-    ),
-    ("server/tasks/app/run.py", "_stored_keys_published"): (
-        "judging a stored key needs every row at it, hidden ones among them"
-    ),
     ("server/memory/app/team_promotion.py", "_groups"): (
         "every supporting copy decides the publication, whoever reads it"
     ),

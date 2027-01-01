@@ -1212,15 +1212,17 @@ names no field, as the SDKs' default does: one statement for the keys, a read of
 shadow's live label sets, and a scan of the shadow's stored memory rows for one of a set no
 longer stored, whose work grows with the labelled rows the shadow holds, within what is left
 of the op's latency budget (at least 100 ms). A per-item decision's key adds a read of
-whether the namespace holds its live row. Under the Postgres memory authority the request
-first waits for ClickHouse once, as `run.get` does, for its lists and its `memory_activity`
-filter alike. When the read does not end in time, ClickHouse lags past the wait, the wait
-finds Postgres down or every connection to it busy, or the page stores more than 5,000
-distinct keys, the lists the fields ask for answer empty and `degraded` names
-`stored_keys_unread`; the runs are still listed, and a key is never served unjudged. The
-same Postgres failure after the wait, at the read of the shadow's label sets, fails the
-request with a 503 instead. Raising the op's budget (`LOOM_LATENCY_BUDGET_OVERRIDES`) gives
-a large namespace's pages more time; a smaller `limit` keeps a page under the key bound. The
+whether the namespace holds its live row. Under the Postgres memory authority a statement
+also asks Postgres for such a row ClickHouse may not show yet, and the request first waits
+once for ClickHouse to hold what your label scope admits, as `run.get` does, for its lists
+and its `memory_activity` filter alike. When the read does not end in time, ClickHouse lags
+past the wait, the wait finds Postgres down or every connection to it busy, or the page
+stores more than 5,000 distinct keys, the lists the fields ask for answer empty and
+`degraded` names `stored_keys_unread`; the runs are still listed, and a key is never served
+unjudged. The same Postgres failure after the wait, at the read of the shadow's label sets,
+fails the request with a 503 instead. Raising the op's budget
+(`LOOM_LATENCY_BUDGET_OVERRIDES`) gives a large namespace's pages more time; a smaller
+`limit` keeps a page under the key bound. The
 dashboard draws such a page's Used and Wrote figures as unread, and so the lists of a run
 opened from it until the run's own read answers. While your labels may hide a row of the
 namespace, `run.list` with `memory_activity` and its `relied_on_*` orders read every run's

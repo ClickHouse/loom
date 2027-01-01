@@ -1128,19 +1128,20 @@ async def other_sets_unpublished(
     statement, when `tables` leaves out loom.memory: a delivery publishes there alone,
     entity summaries leave no marker, and a chunk is judged with its parent's memory
     rows (`key_holders._judged_tables`). For a read that judges the shadow's rows in
-    `tables` against every set stored now (`key_holders.trace_hits_read`) after a wait
-    that leaves out the revisions its caller does not read and confirms no direct
-    write's marker: a user's erasure deletes sets without waiting for the rows that
-    carry them, so such a row can still be in flight. One statement whatever it finds,
-    each kind one range of its index: memory_deliveries_owed and the markers' primary
-    key each read no further than `UNPUBLISHED_MAX` + 1 rows, whatever target or table a
-    row names; memory_deliveries_parked, in no order, as far as `UNPUBLISHED_MAX` + 1
-    parked deliveries owing the memory row and past those parked with PAYLOAD_CLEARED or
-    owing no memory row, which that index does not tell apart. Each row read is one
-    probe of the journal's. A kind holding more than `UNPUBLISHED_MAX` such rows answers
-    True, since the rows past the bound are not judged. It reads set ids alone, and its
-    condition passes over rows the caller does not read, so that caller runs it as
-    private work."""
+    `tables` against every set stored now (`key_holders.trace_hits_read`, which judges a
+    run's stored keys too, and `key_holders.names_served`) after a wait that leaves out
+    the revisions its caller does not read, waits for no parked delivery and confirms no
+    direct write's marker: a user's erasure deletes sets without waiting for the rows
+    that carry them, so such a row can still be in flight. One statement whatever it
+    finds, each kind one range of its index: memory_deliveries_owed and the markers'
+    primary key each read no further than `UNPUBLISHED_MAX` + 1 rows, whatever target or
+    table a row names; memory_deliveries_parked, in no order, as far as
+    `UNPUBLISHED_MAX` + 1 parked deliveries owing the memory row and past those parked
+    with PAYLOAD_CLEARED or owing no memory row, which that index does not tell apart.
+    Each row read is one probe of the journal's. A kind holding more than
+    `UNPUBLISHED_MAX` such rows answers True, since the rows past the bound are not
+    judged. It reads set ids alone, and its condition passes over rows the caller does
+    not read, so that caller runs it as private work."""
     if pg.unstorable(org) or pg.unstorable(shadow):
         return False  # Postgres holds no such scope, so nothing of it is owed
     if "loom.memory" not in tables:

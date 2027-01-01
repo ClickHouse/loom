@@ -568,28 +568,27 @@ def _judged_left() -> float:
 
 async def _stored_keys_published(input: RunListInput, held: AsyncExitStack) -> bool:
     """Whether the one wait for Postgres of a run.list request that reads a run's stored
-    key lists, in its fold, its order or its fields, passed: under the Postgres authority,
-    until ClickHouse holds every revision committed in the namespace and its shadow
-    (`published_reads`, entered on `held`, which the request holds until its lists are
-    judged, so neither the fold's check nor the page's judgment waits again, and the reads
-    after it run sequentially where the wait says so). It runs as private work, within
-    what is left of the op's judged budget (`_judged_left`), for every such request,
-    whatever the caller's labels or the page's keys: the wait is capped short of that
-    (`_STORED_KEYS_WAIT_RESERVE_S`), and the deadline is the backstop, chiefly for the
-    barrier's read. When it fails, with Postgres down or its pool busy too, or runs past
-    that, `degraded` names `stored_keys_unread`: the fold then reads every run's lists as
-    empty and the page serves none of them."""
+    key lists, in its fold, its order or its fields, passed: under the Postgres
+    authority, until ClickHouse holds every revision committed in the namespace and its
+    shadow that the caller's label scope admits (`published_reads`, with the scope
+    `pg_validation.caller_scope` loads, entered on `held`, which the request holds until
+    its lists are judged, so neither the fold's check nor the page's judgment waits
+    again, and the reads after it run sequentially where the wait says so). It runs as
+    private work, within what is left of the op's judged budget (`_judged_left`), for
+    every such request, whatever the caller's labels or the page's keys: the wait is
+    capped short of that (`_STORED_KEYS_WAIT_RESERVE_S`), and the deadline is the
+    backstop, chiefly for the barrier's read. When it fails, with Postgres down or its
+    pool busy too, or runs past that, `degraded` names `stored_keys_unread`: the fold
+    then reads every run's lists as empty and the page serves none of them."""
     every = [input.namespace, shadow_of(input.namespace)]
+    scope = await pg_validation.caller_scope(input.org, every)
     left = _judged_left()
     cap = left - _STORED_KEYS_WAIT_RESERVE_S
     try:
         with private_work(logs_after=True), op_named():
             async with asyncio.timeout(left):
-                # Every revision, whatever the caller reads: judging a stored key needs
-                # every row at it, and a wait scoped to the caller would miss an
-                # unpublished row hidden from it and serve the key.
                 await held.enter_async_context(
-                    pg_validation.published_reads(input.org, every, cap_s=cap)
+                    pg_validation.published_reads(input.org, every, cap_s=cap, scope=scope)
                 )
     except (TimeoutError, *pg_validation.UNPUBLISHED_ERRORS) as e:
         degradations.partial("run.list", "stored_keys_unread", e)

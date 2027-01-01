@@ -316,13 +316,13 @@ async def _other_sets_in_shadow(
     """Whether `shadow` holds a row of a label set other than `live_sets`, in ClickHouse in
     `tables` (`reads.shadow_holds_other_sets`) or, under the Postgres authority, one
     ClickHouse may not show yet, an unconfirmed direct write's marker counting as one
-    (`pg_memory.other_sets_unpublished`): no wait before the judgment waits for a parked
-    delivery, `trace_hits_read`'s leaves out the revisions the caller does not read and
-    confirms no direct write, and a user's erasure deletes sets without waiting for the
-    rows that carry them. Postgres is asked first, so a row it no longer holds as owed,
-    parked or unconfirmed is one ClickHouse shows by the time it is asked. Both are
-    asked whatever the first answers, so which statements run follows the hits, the
-    scope and the live sets alone."""
+    (`pg_memory.other_sets_unpublished`): the wait before the judgment leaves out the
+    revisions the caller does not read, waits for no parked delivery and confirms no
+    direct write, and a user's erasure deletes sets without waiting for the rows that
+    carry them. Postgres is asked first, so a row it no longer holds as owed, parked or
+    unconfirmed is one ClickHouse shows by the time it is asked. Both are asked whatever
+    the first answers, so which statements run follows the hits, the scope and the live
+    sets alone."""
     unpublished = pg.enabled() and await pg_memory.other_sets_unpublished(
         org, shadow, live_sets, tables
     )
@@ -343,22 +343,21 @@ async def names_served(org: str, namespace: str) -> bool:
     The scope is taken first, where its notes reach the request. For a scope that hides
     no row the reads follow as private work, with the op in each statement's
     `log_comment` (`ch.op_named`), once ClickHouse holds every revision committed in the
-    namespace and its shadow under the Postgres authority (`published_reads`, which a
-    caller that waited for them already does not repeat). Whether the reads run follows
-    the scope; whether the Postgres statement and the ClickHouse read of other sets run
-    follows the shadow's live sets too. Raises what the wait or a read raises
-    (`pg_validation.UNPUBLISHED_ERRORS` among them, a busy pool's on the live-set read
-    too): the caller decides what a failure answers."""
+    namespace and its shadow that the scope admits under the Postgres authority
+    (`published_reads`, which a caller that waited for them already does not repeat): a
+    scope that hides no row of the namespace waits for all of it, and a revision of the
+    shadow it leaves out is of a set it does not read, which `_reads_every_set` finds.
+    Whether the reads run follows the scope; whether the Postgres statement and the
+    ClickHouse read of other sets run follows the shadow's live sets too. Raises what
+    the wait or a read raises (`pg_validation.UNPUBLISHED_ERRORS` among them, a busy
+    pool's on the live-set read too): the caller decides what a failure answers."""
     label = await label_scope.scope(org, [namespace])
     if not label_scope.keeps_every_row(label, namespace):
         return False
     shadow = naming.shadow_of(namespace)
     tables = {SHADOW_ROW_TABLES["key"]}
     with private_work(logs_after=True), op_named():
-        # Every revision, whatever the caller reads: judging a stored key needs every row
-        # at it, and a wait scoped to the caller would miss an unpublished row hidden from
-        # it and serve the key.
-        async with pg_validation.published_reads(org, [namespace, shadow]):
+        async with pg_validation.published_reads(org, [namespace, shadow], scope=label):
             return await _reads_every_set(org, namespace, label, tables)
 
 

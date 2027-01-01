@@ -36661,10 +36661,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       while such a delivery is parked, where N-1 may serve them, and on a replicated
       ClickHouse N refuses a judgment with a chunk's hit among its hits after a chunk is
       written to the shadow, until a confirm sees its rows, where N-1 waits for that
-      confirm and serves them. While both builds serve, the same read can wait, answer 503
-      or note a parked write by the replica that served it. The statements read the tables
-      N-1 reads and write nothing. No operator step is needed and a rollback needs none.
-      `tests/unit/test_reads_wait_for_readable_revisions.py` and
+      confirm and serves them. N judges the keys a run's row stores (`run.get`,
+      `run.list`, `run.reliance`) and the `run.list` fold check by the same rule: under
+      the Postgres authority each sends the Postgres statement once every live set is read
+      and serves no stored key while it finds such a row. N-1 judges no stored key and
+      serves those lists as stored. While both builds serve, the same read can wait,
+      answer 503 or note a parked write by the replica that served it. The statements read
+      the tables N-1 reads and write nothing. No operator step is needed and a rollback
+      needs none. `tests/unit/test_reads_wait_for_readable_revisions.py` and
       `tests/unit/test_key_holders.py` check N's side, and the `integration-postgres` job
       runs N's statements (`tests/integration/test_pg_delivery_barrier.py`); the
       mixed-version gate does not check this rule.
