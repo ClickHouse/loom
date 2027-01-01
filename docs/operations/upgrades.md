@@ -693,6 +693,20 @@ placed, a set of `hnsw` that would place one is refused, no `ivf` band is alloca
 `loom.vector_index.parts` and `loom.vector_index.part_budget` are not reported. Searches,
 writes and placed indexes go on.
 
+## The remote-replica grant for erasure
+
+On a self-hosted replicated cluster, every erasure reads each replica before it records a
+step: `system.mutations` for each delete, a vector index table's partitions before a
+partition drop, and `loom.namespaces` for an org deletion
+([replicated MergeTree tables](./deployment.md#replicated-mergetree-tables)). The user on
+each remote replica needs `SELECT` on `system.mutations` and on the Loom tables. Before
+the upgrade, grant it as step 4 of that section lists, for example
+`GRANT SELECT ON loom.* TO <user>` on each replica beside the system tables it already
+reads. Without it, each erasure step that reads the replicas fails with code 497, every
+attempt counts, and the saga ends abandoned after its attempts: once the grant is in
+place, resume each one with `loom erasure-re-verify --resume`. A deployment on one server,
+or on ClickHouse Cloud, needs no step.
+
 ## Embedding key at boot
 
 Every Loom server and workers process refuses to boot when the embedder it serves needs a

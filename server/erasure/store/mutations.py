@@ -97,11 +97,13 @@ class ReplicaUnreachable(BackendUnavailableError):
     """A replica did not answer an erasure's read of every replica: no connection try
     reached it, or the connection to it broke or timed out (`ch_errors.no_answer`). An
     outage, so the saga gives the attempt back (`saga._gives_back_attempt`) and the
-    recovery worker runs it again once the replica answers. A replica that answers with a
-    refusal, such as one whose remote user lacks the grant (497), is no outage, and its
-    attempt counts. So does a replica that accepts the read and then hangs: the read
-    reaches its own deadline first (`BackendTimeoutError`, or 159 from
-    `max_execution_time`), which a costly read reaches as well."""
+    recovery worker runs it again once the replica answers. So does an erasure's partition
+    drop that a replica did not apply within ClickHouse's wait for an inactive replica
+    (UNFINISHED, `steps_index_vectors`). A replica that answers with a refusal, such as
+    one whose remote user lacks the grant (497), is no outage, and its attempt counts. So
+    does a replica that accepts the read and then hangs: the read reaches its own deadline
+    first (`BackendTimeoutError`, or 159 from `max_execution_time`), which a costly read
+    reaches as well."""
 
 
 class WaitCut(BackendUnavailableError):
@@ -152,6 +154,12 @@ def cut_at(at: float) -> Iterator[None]:
         yield
     finally:
         _CUT_AT.reset(token)
+
+
+def cut_left() -> float:
+    """Seconds until the enclosing `cut_at` ends the waits inside it; infinite outside
+    one."""
+    return _CUT_AT.get() - time.monotonic()
 
 
 # The saga whose steps are running, for the mutation tag. With the saga id in
@@ -863,7 +871,6 @@ async def wait_for_mutation(
         cluster = await replica_cluster(ch)
     sql, params = _mutation_read(cluster, table, tag, pending_only=pending_only)
     budget = float(settings.erasure_mutation_wait_s if wait_s is None else wait_s)
-    cut = _CUT_AT.get()
     started = time.monotonic()
     seen = False
     # The polls in a row that report a failure: when the first came, and how many of them
@@ -934,12 +941,10 @@ async def wait_for_mutation(
                 f"mutation {tag} on {table} still running after {elapsed:.0f}s "
                 f"(parts_to_do={row.get('parts_to_do') if row else '?'}{last_failure})"
             )
-        left = cut - time.monotonic()
+        left = cut_left()
         if left <= 0:
-            raise WaitCut(
-                f"the wait for mutation {tag} on {table} reached the end of its pass "
-                f"after {elapsed:.0f}s"
-            )
+            # What a caller reads: no statement tag or table, as `caller_text` shows it.
+            raise WaitCut("a wait for a mutation reached the end of its worker pass")
         await asyncio.sleep(min(mutation_poll_s(elapsed), left))
 
 

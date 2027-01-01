@@ -139,15 +139,15 @@ def _gives_back_attempt(e: BaseException) -> bool:
     while the erasure's ledger row is open every intake send of its scope refuses at its
     policy read, so no new one appears. Nor does a step that could not read the legal
     holds of its scope (`HoldsUnreadableError`), or whose read of every ClickHouse replica
-    one did not answer (`ReplicaUnreachable`): an outage never abandons a deletion. A
-    replica that refuses that read, as one whose remote user lacks the grant, counts: the
-    saga ends abandoned until a person fixes the grant and resumes it. Nor does a step or
-    census whose wait for a mutation its worker pass's end cut (`WaitCut`, `pass_cut`): the
-    pass ran out, not the wait. A wait that ran out its own limit counts
-    (`MutationStillRunning`). Nor does a step refused while a namespace is being restored
-    (`NamespaceRestoring`): a restore ends, or waits for an operator, so it never abandons
-    a deletion. Nor does a user
-    saga's hypothesis status step that waits for another unfinished erasure
+    one did not answer, or whose partition drop an inactive replica left unfinished
+    (`ReplicaUnreachable`): an outage never abandons a deletion. A replica that refuses
+    that read, as one whose remote user lacks the grant, counts: the saga ends abandoned
+    until a person fixes the grant and resumes it. Nor does a step or census whose wait
+    for a mutation its worker pass's end cut (`WaitCut`, `pass_cut`): the pass ran out,
+    not the wait. A wait that ran out its own limit counts (`MutationStillRunning`). Nor
+    does a step refused while a namespace is being restored (`NamespaceRestoring`): a
+    restore ends, or waits for an operator, so it never abandons a deletion. Nor does a
+    user saga's hypothesis status step that waits for another unfinished erasure
     (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. Nor
     does a step whose write another unfinished erasure holds back (`ErasureUnfinished`, a
     speaker rewrite in a namespace under erasure): no namespace, list or session step

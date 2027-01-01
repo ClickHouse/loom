@@ -37383,9 +37383,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       as running, and its count of `loom.namespaces` reads every replica; the retention and
       patch-fold workers count a mutation they find by `latest_mutation` done the same way,
       leaving out a replica that does not answer, which still counts against its being
-      done. Under N a replica that does not answer an erasure's read, or a wait its pass
-      cut, gives the saga's attempt back, and a replica that refuses the read or a wait
-      that runs out its own limit counts it. N-1
+      done. Under N a replica that does not answer an erasure's read, a partition drop an
+      inactive replica leaves unfinished, or a wait its pass cut, gives the saga's attempt
+      back, and a replica that refuses the read or a wait that runs out its own limit
+      counts it; the recovery pass starts no saga in its last minute. N-1
       reads the replica its statement reaches, so on a self-hosted replicated cluster a
       step N-1 runs can be recorded, and its saga completed, while another replica has not
       applied the step's mutation and serves the rows to a read it reaches, until that

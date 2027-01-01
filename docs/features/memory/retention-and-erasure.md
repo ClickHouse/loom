@@ -954,27 +954,33 @@ flowchart TD
   person erasure's replay included.
 - **A replica outage never abandons an erasure.** A replica that does not answer fails
   the attempt without counting it, and the recovery worker runs the saga again once the
-  replica answers. Inside the recovery pass, each wait for a delete, a step's own and the
-  census's, ends a minute before the pass's deadline, and a wait cut there counts no
-  attempt either; a released hold's run of its documents stops at its share of its pass
-  and leaves the documents waiting. A wait that runs out its own limit counts the
-  attempt. A replica that refuses the read, as when its remote user lacks the grant the
+  replica answers. So does a partition drop that an inactive replica leaves unfinished.
+  Inside the recovery pass, each wait Loom polls for a delete, a step's own and the
+  census's, ends a minute before the pass's deadline, a wait cut there counts no attempt
+  either, and the pass starts no saga in that last minute, which it keeps for its
+  terminal rows and its alerts' readings. A released hold's run of its documents stops at
+  its share of its pass and leaves the documents waiting. A wait that runs out its own
+  limit counts the attempt. A replica that refuses the read, as when its remote user
+  lacks the grant the
   [deployment guide](../../operations/deployment.md#replicated-mergetree-tables) sets up,
   counts it, and so does one that accepts the read and then hangs until the read's own
-  deadline. Such a saga ends abandoned after its attempts ([abandoned
-  sagas](#abandoned-sagas)): fix the cause, then resume it with
-  `loom erasure-re-verify --resume`. A replica that answers but never applies a delete,
-  as one that lost its Keeper session, holds each step that waits for it to the pass's
-  cut, since a step's own limit (an hour by default) outlasts the pass, so its saga is
-  run again at each pass and recorded failed meanwhile. Inside an erasure's quorum
-  writes, a synchronous statement's wait accepts the active replicas, but the census
-  waits for every replica, so an inactive replica holds the saga until it catches up:
-  given back while it does not answer, and ended abandoned after its attempts when the
-  census wait runs out. A replica that never comes back holds every erasure, and
-  `LoomErasureBehind` fires once a saga stays failed for 15 minutes or one has been in
-  progress for a day: bring the replica back, or drop it from the Replicated database or
-  the `LOOM_CH_CLUSTER` cluster definition, and the next recovery pass runs the saga
-  again.
+  deadline. Such a saga ends abandoned after its attempts
+  ([abandoned sagas](#abandoned-sagas)): fix the cause, then resume it with
+  `loom erasure-re-verify --resume`.
+- **A replica that lost its Keeper session** still answers reads but applies no new
+  delete, and its replica is inactive. Either outcome can follow. A step that waits for
+  it reaches the pass's cut, since a step's own limit (an hour by default) outlasts the
+  pass, and its attempt is given back; a partition drop's attempt is given back too. A
+  step run again that counts nothing left on a replica that applied the delete sends
+  nothing, and the census then waits for the inactive replica: inside an erasure's
+  quorum writes a synchronous statement's wait accepts the active replicas, but the
+  census waits for every replica, and a census wait that runs out its 5 minutes counts,
+  so such a saga can end abandoned after its attempts. The fix is the same either way:
+  bring the replica back, or drop it from the Replicated database or the
+  `LOOM_CH_CLUSTER` cluster definition, then resume an abandoned saga with
+  `loom erasure-re-verify --resume`; the recovery worker runs the others again. A
+  replica that never comes back holds every erasure, and `LoomErasureBehind` fires once a
+  saga stays failed for 15 minutes or one has been in progress for a day.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),

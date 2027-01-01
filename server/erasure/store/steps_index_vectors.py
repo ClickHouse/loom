@@ -33,6 +33,7 @@ from collections.abc import Collection, Sequence
 from typing import Any, Final
 
 from server.core.ch import decision_settings
+from server.core.ch_errors import UNFINISHED_CODE, error_code
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index.classes import CLASS_INDEXES, index_graphs
 from server.core.vectors.index.staging import checked_ids
@@ -265,6 +266,35 @@ _PARTITIONS_ON_REPLICAS = (
 # the step is recorded and the census counts. The index build's drops go without it: they
 # remove copies the build no longer needs, and an inactive replica would fail each one.
 EVERY_REPLICA: Final = ", alter_sync = 2"
+# How long ClickHouse waits for an inactive replica before such a drop answers UNFINISHED
+# (`replication_wait_for_inactive_replica_timeout`, its default).
+_INACTIVE_WAIT_S: Final = 120  # not a setting: ClickHouse's default
+
+
+async def _drop_on_every_replica(ch: _CHClient, drop: str, partition_id: str) -> None:
+    """Send an erasure's `drop` of `partition_id`, which answers once every replica has
+    dropped it (`EVERY_REPLICA`). Inside `mutations.cut_at` ClickHouse's wait for an
+    inactive replica ends at the cut, and past the cut no drop starts (`WaitCut`).
+    UNFINISHED, a replica that did not drop it within that wait (an inactive one, as after
+    it lost its Keeper session), raises `ReplicaUnreachable`, which gives the attempt
+    back: the active replicas dropped it, and a run again drops it again while the
+    listing of every replica finds it."""
+    left = mutations.cut_left()
+    if left < 1:
+        raise mutations.WaitCut("a partition drop reached the end of its worker pass")
+    params = {"partition_id": partition_id}
+    try:
+        if left >= _INACTIVE_WAIT_S:
+            await ch.execute(drop, params=params)
+        else:
+            wait = {"replication_wait_for_inactive_replica_timeout": int(left)}
+            await ch.execute(drop, params=params, settings=wait)
+    except Exception as e:
+        if error_code(e) != UNFINISHED_CODE:
+            raise
+        raise mutations.ReplicaUnreachable(
+            "an inactive ClickHouse replica did not drop the partition"
+        ) from e
 
 
 async def _drop_partitions(
@@ -282,8 +312,8 @@ async def _drop_partitions(
     costs one read. `every_replica`: the listing reads every replica (`replica_cluster`),
     so a run again after a drop that did not end drops again a partition another replica
     still holds, and each drop answers once every replica has dropped it
-    (`EVERY_REPLICA`); a replica that does not answer the listing fails the step
-    (`mutations.ReplicaUnreachable`)."""
+    (`EVERY_REPLICA`, `_drop_on_every_replica`); a replica that does not answer the
+    listing fails the step (`mutations.ReplicaUnreachable`)."""
     drop = _DROPS[table] + (EVERY_REPLICA if every_replica else "")
     ch = ch or _default_client()
     cluster = await mutations.replica_cluster(ch) if every_replica else ""
@@ -303,7 +333,10 @@ async def _drop_partitions(
     # Refused before any drop: an id of another shape is not one this step read.
     checked_ids(table, (partition_id for partition_id, _ in partitions))
     for partition_id, _ in partitions:
-        await ch.execute(drop, params={"partition_id": partition_id})
+        if every_replica:
+            await _drop_on_every_replica(ch, drop, partition_id)
+        else:
+            await ch.execute(drop, params={"partition_id": partition_id})
     return sum(n for _, n in partitions)
 
 

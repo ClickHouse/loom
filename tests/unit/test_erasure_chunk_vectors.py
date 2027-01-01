@@ -189,6 +189,71 @@ def test_a_replica_that_does_not_answer_the_listing_fails_the_step(
     assert ch.executed == [] and isinstance(raised.value.__cause__, DatabaseError)
 
 
+class _Inactive(_StubCH):
+    """Replica 2 is inactive: it lost its Keeper session, still answers the listing with
+    the partition it holds, and never applies a drop, so each drop sent to wait for every
+    replica answers UNFINISHED once ClickHouse's wait for it runs out. Keeps the settings
+    each drop was sent with."""
+
+    def __init__(self) -> None:
+        super().__init__([(_A, 3)])
+        self.sent: list[dict[str, Any] | None] = []
+
+    async def execute(
+        self, sql: str, params: Any = None, settings: dict[str, Any] | None = None
+    ) -> None:
+        self.executed.append((sql, params or {}))
+        self.sent.append(settings)
+        raise DatabaseError(
+            "Code: 341. DB::Exception: Timeout exceeded while waiting for replicas "
+            "['r2'] to process entry log-0000000042. Probably some replicas are inactive. "
+            "(UNFINISHED)"
+        )
+
+
+def test_a_drop_an_inactive_replica_leaves_unfinished_gives_the_attempt_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an erasure's partition drop that an inactive replica left unfinished
+    counts the saga's attempt: every erasure of a namespace with vector partitions would
+    end abandoned after its attempts while a replica is down, where a read that replica
+    does not answer gives the attempt back."""
+    from server.erasure.app import saga
+
+    monkeypatch.setattr(steps.mutations, "replica_cluster", _on_a_cluster)
+    ch = _Inactive()
+    with pytest.raises(steps.mutations.ReplicaUnreachable) as raised:
+        asyncio.run(steps.drop_partitions_by_namespace("o", "ns", ch=ch))
+    assert len(ch.executed) == 1 and ch.sent == [None]
+    assert isinstance(raised.value.__cause__, DatabaseError)
+    failed = saga_steps.ErasureStepError("chunk_vectors.drop", raised.value)
+    assert saga._gives_back_attempt(failed)
+
+
+@pytest.mark.parametrize(
+    ("left_s", "sent"),
+    [(30.0, [{"replication_wait_for_inactive_replica_timeout": 30}]), (0.5, [])],
+    ids=["before-the-cut", "past-the-cut"],
+)
+def test_a_drops_wait_for_an_inactive_replica_ends_at_its_pass_s_cut(
+    monkeypatch: pytest.MonkeyPatch, left_s: float, sent: list[dict[str, Any]]
+) -> None:
+    """Inside a worker pass, ClickHouse's wait for an inactive replica (120 s by default)
+    could hold the pass past its deadline. Fails when a drop sent within that wait of the
+    cut waits longer than the cut leaves, or when a drop starts past the cut, which then
+    gives the attempt back (`WaitCut`) with nothing sent."""
+    from server.erasure.app import saga
+
+    monkeypatch.setattr(steps.mutations, "replica_cluster", _on_a_cluster)
+    monkeypatch.setattr(steps.mutations, "cut_left", lambda: left_s)
+    ch = _Inactive()
+    with pytest.raises((steps.mutations.ReplicaUnreachable, steps.mutations.WaitCut)) as raised:
+        asyncio.run(steps.drop_partitions_by_namespace("o", "ns", ch=ch))
+    assert ch.sent == sent
+    assert isinstance(raised.value, steps.mutations.WaitCut) is (not sent)
+    assert saga._gives_back_attempt(saga_steps.ErasureStepError("chunk_vectors.drop", raised.value))
+
+
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_listing_of_every_replica_runs_on_the_index_table() -> None:
     """The listing of every replica, with its cluster read as one replica's `view()`, on

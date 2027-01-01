@@ -99,10 +99,12 @@ from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store import steps_proven as proven_steps
 from server.erasure.store.mutations import (
     MutationsAhead,
+    WaitCut,
     completed,
     current_doc_filter,
     current_saga,
     cut_at,
+    cut_left,
     doc_filter_scope,
     find_pending_mutation,
     mutation_poll_s,
@@ -215,18 +217,19 @@ def mirrors_reached(scope: _NS) -> int:
 # saga's commands, past which the attempt counts: well inside the recovery worker's pass
 # (`recovery.MAX_PASS_SECONDS`, 900 s).
 CENSUS_WAIT_S: Final = 300.0  # not a setting: sized to fit the recovery pass deadline
-# What a wait for a mutation leaves of its worker pass, for the run's terminal rows.
-_PASS_MARGIN_S: Final = 60.0  # not a setting: the terminal rows' share of the pass
+# What a wait for a mutation leaves of its worker pass, for the run's terminal rows and the
+# recovery pass's tail, within which `recovery.run_pass` starts no saga.
+PASS_MARGIN_S: Final = 60.0  # not a setting: the terminal rows' share of the pass
 
 
 def pass_cut(stop_at: float | None = None) -> AbstractContextManager[None]:
     """End each wait for a mutation inside the block (`mutations.cut_at`)
-    `_PASS_MARGIN_S` before the running worker pass's deadline, or at `stop_at`
+    `PASS_MARGIN_S` before the running worker pass's deadline, or at `stop_at`
     (monotonic, a leg's share of the pass) when that comes first: a wait cut there raises
     `WaitCut`, which gives the attempt back, so a replica that never lists a command (one
     that lost its Keeper session) cannot hold the pass past its terminal rows. No end
     outside a pass with no `stop_at`."""
-    end = time.monotonic() + pass_context.time_left() - _PASS_MARGIN_S
+    end = time.monotonic() + pass_context.time_left() - PASS_MARGIN_S
     return cut_at(end if stop_at is None else min(end, stop_at))
 
 
@@ -972,7 +975,8 @@ async def _mutations_waited(tag: str, deadline: float) -> bool:
     pace of a wait for a mutation (`mutation_poll_s`). Once its own end, the purge runs
     again at once: it sends nothing to a table another writer's mutation runs on, and its
     residue check confirms the keys whose rows are gone. Outside a saga a mutation carries
-    no tag, so none is the step's."""
+    no tag, so none is the step's. Inside `pass_cut` the wait for other writers' ends at
+    the cut too, with `WaitCut`, as a wait for the step's own does."""
     own = False
     for table in decision_purge.MUTATION_TABLES if tag else ():
         if await find_pending_mutation(table, tag) is not None:
@@ -982,7 +986,9 @@ async def _mutations_waited(tag: str, deadline: float) -> bool:
         return True
     started, waited = time.monotonic(), False
     while (wait := deadline - time.monotonic()) > 0 and await decision_purge.mutations_running():
-        await asyncio.sleep(min(mutation_poll_s(time.monotonic() - started), wait))
+        if (cut := cut_left()) <= 0:
+            raise WaitCut("a wait for other writers' mutations reached the end of its worker pass")
+        await asyncio.sleep(min(mutation_poll_s(time.monotonic() - started), wait, cut))
         waited = True
     return waited
 

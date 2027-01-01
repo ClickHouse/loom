@@ -29,6 +29,7 @@ from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store.steps_proven import ProvenRecords
 from server.erasure.workers import recovery
 from server.settings import settings
+from server.workers import pass_context
 from server.workers.registry import pass_deadline_seconds
 from tests.unit import clickhouse_local
 from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
@@ -366,6 +367,142 @@ async def test_a_mutation_out_of_memory_does_not_hold_the_recovery_pass(
     (failed,) = [c for c in checkpoints if c["status"] == "failed"]
     assert failed["row"]["id"] == "e1" and failed["row"]["attempts"] == 1
     assert failed["failure_reason"] == "memory.tombstone: MutationFailed"
+
+
+class _NeverDone:
+    """A replica that never lists a command the saga sends, as one that lost its Keeper
+    session: each poll reads the command running on the replicas taken together, and the
+    probe before a send finds none pending. Counts 3 rows to mutate."""
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        return {"n": 3}
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        return None
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        assert "FROM system.mutations" in sql
+        return [] if "is_done = 0" in sql else [_RUNNING]
+
+
+@pytest.mark.usefixtures("no_mirrors")
+async def test_a_recovery_pass_cuts_a_saga_a_replica_holds_and_keeps_its_tail(
+    monkeypatch: pytest.MonkeyPatch, _mutation_clock: ManualClock
+) -> None:
+    """A replica never lists the first saga's delete. Fails when the saga's own run does
+    not end the step's wait a minute before the pass's deadline (`pass_cut` in
+    `saga._run_steps`), when that cut counts the attempt or leaves the row other than
+    failed, when the pass starts the second saga in the minute it keeps, or when the
+    pass's tail (the Postgres ledger copy, the saga states `LoomErasureBehind` reads, the
+    owner notices) does not run before the supervisor cuts the pass."""
+    ran: list[str] = []
+    checkpoints: list[dict[str, Any]] = []
+    tail: list[str] = []
+    judged: list[BaseException] = []
+    held = _NeverDone()
+
+    def stuck_row(erasure_id: str) -> dict[str, Any]:
+        return {
+            "id": erasure_id,
+            "org": "o",
+            "scope_type": "namespace",
+            "scope_value": "lme-1",
+            "requester": "cli",
+            "actor": "",
+            "urgency": "normal",
+            "attempts": 0,
+            "steps_completed": [],
+            "requested_at": datetime.now(UTC).replace(tzinfo=None),
+        }
+
+    async def stuck(**kw: Any) -> list[dict[str, Any]]:
+        return [stuck_row("e1"), stuck_row("e2")]
+
+    async def none(*args: Any, **kw: Any) -> list[Any]:
+        return []
+
+    async def one_step(org, namespace, *, completed, row, verify=None, external=True):
+        ran.append(row["id"])
+        return [
+            await saga._do_step(
+                step_name="memory.tombstone",
+                step_fn=lambda: memory_steps.delete_memory_by_namespace(org, namespace, ch=held),
+                completed=completed,
+                row=row,
+            )
+        ]
+
+    async def record(**kw: Any) -> None:
+        checkpoints.append(kw)
+
+    async def nothing(*args: Any, **kw: Any) -> None:
+        return None
+
+    async def no_residue(*args: Any, **kw: Any) -> dict[str, int]:
+        return {}
+
+    def tail_part(name: str) -> Any:
+        async def part(*args: Any) -> None:
+            tail.append(name)
+
+        return part
+
+    gives_back = saga._gives_back_attempt
+
+    def judge(e: BaseException) -> bool:
+        judged.append(e)
+        return gives_back(e)
+
+    monkeypatch.setattr(erasure_ledger, "list_stuck_in_progress", stuck)
+    monkeypatch.setattr(erasure_ledger, "list_unabandoned_exhausted", none)
+    monkeypatch.setattr(erasure_ledger, "waiting", none)
+    monkeypatch.setattr(saga, "_saga_namespace", one_step)
+    monkeypatch.setattr(saga, "checkpoint", record)
+    monkeypatch.setattr(saga, "_gives_back_attempt", judge)
+    monkeypatch.setattr(saga.audit, "emit", nothing)
+    monkeypatch.setattr(saga.webhooks, "announce_erasure", nothing)
+    monkeypatch.setattr(erasure_census, "residue_census", no_residue)
+    monkeypatch.setattr(erasure_census, "table_residue", no_residue)
+    monkeypatch.setattr(recovery, "_keep_pg_ledger", tail_part("ledger"))
+    monkeypatch.setattr(recovery, "_publish_saga_states", tail_part("states"))
+    monkeypatch.setattr(recovery, "_settle_owner_notices", tail_part("notices"))
+    monkeypatch.setattr(saga_steps, "time", _mutation_clock)
+    monkeypatch.setattr(pass_context, "time", _mutation_clock)
+    began = _mutation_clock.monotonic()
+    with pass_context.ensure_pass("erasure_recovery") as ctx:
+        ctx.deadline_at = began + recovery.MAX_PASS_SECONDS
+        # As the supervisor runs a pass (`_bounded_pass`).
+        async with asyncio.timeout(recovery.MAX_PASS_SECONDS):
+            res = await recovery.run_pass(recovery.RecoveryConfig())
+    cut_at = recovery.MAX_PASS_SECONDS - saga_steps.PASS_MARGIN_S
+    assert ran == ["e1"] and res.resumed == 1 and res.completed == 0
+    assert _mutation_clock.monotonic() - began == cut_at
+    assert judged and all(isinstance(e.cause, erasure_mutations.WaitCut) for e in judged)
+    (failed,) = [c for c in checkpoints if c["status"] == "failed"]
+    assert failed["row"]["id"] == "e1" and failed["row"]["attempts"] == 0
+    assert tail == ["ledger", "states", "notices"]
+
+
+async def test_the_purge_s_wait_for_other_writers_ends_at_its_pass_s_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The proven-query purge waits for another writer's mutation on its tables for up to
+    its own `erasure_mutation_wait_s`. Fails when that wait runs past its pass's cut, which
+    the supervisor then cuts before the pass records the attempt, or when the cut counts
+    the attempt."""
+    _no_sleep(monkeypatch)
+
+    async def running() -> bool:
+        return True
+
+    monkeypatch.setattr(saga_steps.decision_purge, "mutations_running", running)
+    monkeypatch.setattr(saga_steps, "cut_left", lambda: 0.0)
+    # The step's own deadline a second away: a wait the cut does not end returns there.
+    with pytest.raises(erasure_mutations.WaitCut) as raised:
+        await saga_steps._mutations_waited("", saga_steps.time.monotonic() + 1.0)
+    assert not _counted(raised.value)
 
 
 # The statement of a step that binds the org alone, as a saga runs it.
