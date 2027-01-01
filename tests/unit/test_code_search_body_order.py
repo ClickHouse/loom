@@ -122,6 +122,10 @@ def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> Non
         "How does the Runner constructor use ops.compose(x)?",
         "What happens when I call ops.compose(x) from the build() method?",
         "How does ops.build handle an exception from ops.compose(x)?",
+        "How does self.build handle an exception from ops.compose(x)?",
+        "How does this.build handle an exception from ops.compose(x)?",
+        "How does this->build handle an exception from ops.compose(x)?",
+        "How does self.compose compare with ops.compose(x)?",
         "How does `build` handle an exception from ops.compose(x)?",
         "How does get_runner().build() handle an exception from ops.compose(x)?",
         "How does (*Builder).build(x) handle an exception from ops.compose(x)?",
@@ -134,6 +138,12 @@ def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> Non
 )
 def test_another_target_keeps_ordinary_body_order(query: str) -> None:
     assert called_body(query, [_body("ops::build"), _body("ops::compose")]) is None
+
+
+@pytest.mark.parametrize("other", ["Queue.x", "`x`", "this->x", "owner::x"])
+def test_short_names_still_identify_a_second_result(other: str) -> None:
+    rows = [_body("ops::Queue::x"), _body("ops::compose")]
+    assert called_body(f"How does {other} handle exceptions from ops.compose(x)?", rows) is None
 
 
 def test_a_matching_method_suffix_cannot_change_the_written_owner() -> None:
@@ -258,3 +268,10 @@ def test_a_long_argument_list_cannot_hide_a_second_named_target() -> None:
     rows = [_body("src.ops::build"), _body("src.ops::compose")]
     query = "What does ops.compose(raw_url, raw_body, http_headers, path_params, query_params, user_name, config_path) pass to `build`?"
     assert called_body(query, rows) is None
+
+
+@pytest.mark.parametrize("reference", ["parse.parse", "lib.parse.parse", "parse::parse"])
+def test_the_module_and_function_can_share_a_name(reference: str) -> None:
+    rows = [_body("ops::build"), _body("lib.parse::parse")]
+    assert called_body(f"How does {reference}(x) handle empty input?", rows) == 1
+    assert called_body(f"How does {reference}(x) compare with other.parse(y)?", rows) is None

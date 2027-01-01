@@ -22,6 +22,7 @@ _LOOKUP = re.compile(
     re.I,
 )
 _QUALIFIED_CALL = re.compile(r"(?<![\w.:])(?:\w+(?:\.|::))+(\w+)\s*\(")
+_EXPLICIT_LEAF = re.compile(r"(?:(?:\.|::|->)\s*|(?<!\w)`)(\w+)\b(?!\s*(?:\.|::|->)\s*\w)")
 _PATH_ARGUMENT = re.compile(r"""\s*(['"])([\w./-]+\.\w+)\1\s*\)""")
 _LOCATION = re.compile(
     r"\b(?:director(?:y|ies)|locations?|folders?|(?:file|path)names?|modules?)\b", re.I
@@ -230,8 +231,10 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
         or re.search(r"\bconstructor\b", query, re.I)
         or query_names_file(query)
         or any(u.namespace for u in units)
-        or len(spelled_names(query, _MAX_CONTEXT_UNITS + 1)[0]) > _MAX_CONTEXT_UNITS
     ):
+        return None
+    parts, pasted = spelled_names(query, _MAX_CONTEXT_UNITS + 1)
+    if pasted or len(parts) > _MAX_CONTEXT_UNITS:
         return None
     symbols = [unnumbered(u.symbol) for u in units]
     targets = named_targets(query, symbols)
@@ -245,14 +248,19 @@ def called_body(query: str, units: list[CodeUnit]) -> int | None:
         return None
     unit = units[index]
     name = bare_name(symbols[index])
+    # Search terms can omit a short name or strip a receiver like self.
+    # Such a reference can still identify a competing result on this page.
+    leaves = set(_EXPLICIT_LEAF.findall(query)) - {name}
+    if not leaves.isdisjoint(map(bare_name, symbols)):
+        return None
     # A public function can be re-exported. A method with a different
     # receiver cannot stand in for a member of the requested class.
     if (
         unit.kind != "function"
         or not unit.body
         or called_names(query) != {name}
-        # The call set folds two owners of the same name into one.
-        or len(re.findall(rf"\b{re.escape(name)}\b", query)) != 1
+        # A name can occur in its own qualifier, as in parse.parse().
+        or len(re.findall(rf"\b{re.escape(name)}\b(?!\s*(?:\.|::|->)\s*\w)", query)) != 1
         or unit.body.startswith(continuation_prefixes())
         or unit.elided
         or unit.granularity != "unit"
