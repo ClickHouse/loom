@@ -36920,6 +36920,104 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_for_file_shadow_links.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1389. **A rewrite that is no erasure writes a required field `absent` when the record's
+      stored JSON holds no value of it** (no migration, setting or wire field; the
+      refusal's condition in `records._restamped_fields`). A rewrite without `scrub`
+      (`records.restamp_records`) whose change leaves a required field empty is refused
+      400 `MISSING_REQUIRED_FIELD`, with nothing of the call written, on both builds while
+      the record's stored JSON holds a value of the field beside a field row stored
+      `value`. N asks the stored JSON whether the record holds a value; N-1 asks the field
+      row alone. They differ for a record whose stored JSON holds members and no value of
+      a required field (an empty text, null or no key) beside a `value` row: a rewrite
+      that empties the field leaves one when its record row is written and its field rows
+      are not, and a record write that sends a required field as a value with an empty
+      text stores one. N writes such a record again: the field's row `absent` with no
+      evidence id, the JSON as the change holds it, every other field as the rewrite
+      writes it. N-1 answers the 400 for every rewrite of that record that is no erasure,
+      whatever it changes, and writes nothing of the call: the settle of the key's
+      versions (`decision_current.retire_versions`), `unmark_source_gone`, `stamp_said`,
+      the `source_gone` mark of the cascade's restamp, the close of the version before a
+      history version, the handoff of a governing item, the decision maker backfill, which
+      logs it and leaves the key, the write of a version stated again that leaves a
+      required text empty, which fails its try, and a person's `confirm` in
+      `decision.review`, which answers it to its caller after its review record is stored.
+      A rewrite of a record whose stored text does not read as an object with a member (a
+      text that does not parse, an empty object, a value that is no object) stays refused
+      on both builds while its change leaves empty a required field that holds a `value`
+      row: the field rows are then the only copy of the record's values. A record N wrote
+      again holds an `absent` row for the field, which neither build refuses. The erasure
+      form writes an emptied required field `absent` on both builds. While both builds
+      serve, a key that holds such a record is rewritten by whichever build takes the
+      call, so a refusal on N-1 clears once a rewrite of the record lands on N. A rollback
+      needs no step. `tests/unit/test_record_rewrite_stored_values.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
+1390. **The curator's dry run of a drafted answer, `reflection_distill`'s contrast
+      reflection and an instance transfer's import are judged beside only the rows every
+      reader of the namespace reads, and no write judged so is told of a pinned row that
+      scope leaves out** (no migration, no setting, no stored form, no wire field;
+      `label_scope.judged_as`, `label_scope.judging`,
+      `namespace_labels.unattended_loader`). N binds the label scope of no principal around
+      each of these writes, whoever the pass or the transfer runs for, so no row whose
+      removal lapsed, and while the removals are unread no row that carries one, is their
+      peer or keeper. N-1 judges them with the plain filter and weighs every row, the lapsed
+      ones included. While both serve, a draft N-1 checks can end `duplicate_of_fact` or
+      `pinned_conflict` beside such a row, a contrast reflection N-1 writes can be merged
+      into or refused by one, and an import N-1 runs can fold a memory into one or be
+      declined by a close pinned one and count it `memories_not_admitted`, where N takes
+      none of them as a peer or keeper. A pinned row that holds a write's key under another
+      agent, user or session refuses another text on both builds. On N, the pin guard of
+      every write judged as no principal hides such a row that carries a lapsed entry, so
+      it refuses the row's own text too and names no row: these three writes, and the
+      replay of a queued capture and the observe worker's distillation, which N-1 already
+      judges as no principal. N-1 hides the row from their batch path alone. Its replay of
+      a fact written alone, the observe worker's notes, its draft and its reflection write
+      the row's own text beside it, and name the row where they refuse another text; its
+      import writes a memory of the row's text beside it, where N declines it and counts it
+      `memories_not_admitted`. A row N-1 judged so keeps its status and links after the
+      upgrade. Neither build stores anything new, so a rollback needs no step.
+      `tests/unit/test_worker_write_label_scope.py` and
+      `tests/unit/test_queued_write_label_scope.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1391. **A delete, a write and `knowledge.inspect` read a moved document's tombstone as no
+      document for a caller who does not read the moved row** (no migration, no setting,
+      no wire field; no stored row changes shape; `documents.moved_away`,
+      `documents.moved_and`, `documents.judges_deleted_heads`). On N, where the caller is
+      served no live document at an address, `knowledge.delete`, `knowledge.bulk_delete`,
+      `knowledge.add`, `knowledge.upsert` and `knowledge.bulk_add` judge the namespace's
+      tombstone by the row a labelled write moved into the derived shadow, and
+      `knowledge.inspect` leaves that tombstone out of its one-document read and its
+      counts, the chunks left live below it out of its chunk totals, and reads its
+      source's jobs as those of a source with no document, as `namespace.tune` reads the
+      sources whose format no extractor takes. N-1 takes the tombstone for a deleted
+      document the caller is served: its delete deletes it again, retiring the chunks left
+      below it, forgetting its dataset snapshots, filing a governance removal and
+      answering their count, and refuses 423 on a legal hold over a source the tombstone
+      carries; its write carries the tombstone's original and links, and a write that
+      drops a held source tag of the tombstone is refused 423 as over a served document;
+      its `knowledge.inspect` answers the tombstone, counts it among deleted documents,
+      earlier revisions and retired versions, counts the chunks below it live and takes it
+      for a write that replaced its source's jobs, and so does its `namespace.tune`. N
+      answers those as at an address that holds nothing, but for the rules of any hidden
+      document: a write's revision is numbered past the tombstone, a write that drops a
+      held source tag of it is refused 422 `row_key_held`, and a single write is refused
+      422 `row_key_held` where a hold covers the moved document it would remove. In an org
+      that may hold a labelled row, N sends the keyed label read under both names at the
+      addresses where the caller is served no live document: a delete under its claim, a
+      write before its claim and again under it for an address whose head changed since.
+      A delete's legal hold check sends it for every address the delete names whenever
+      the target's holds name a source, before the claim, and again under it only for an
+      address whose served document is stored in the shadow. There `knowledge.bulk_add`
+      reads the target's holds before its claims and again under them, and
+      `knowledge.inspect` and `namespace.tune` hold their request's store figures back. A
+      caller who reads the set, and every address no labelled write moved, are answered
+      the same on both builds. Rows N-1 wrote stay as written, so a rollback needs no
+      step. `tests/unit/test_moved_address_writes.py`,
+      `tests/unit/test_knowledge_inspect_sql.py` and
+      `tests/unit/test_inspect_moved_address.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

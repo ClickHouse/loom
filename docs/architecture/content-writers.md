@@ -224,13 +224,13 @@ bug leaves.
    lease is held. A log that fails stops the batch with an error: while the cell's
    ClickHouse takes no write, writes stop and reads go on.
 4. **Rows.** In parallel, every one answered before the heads: the new versions' segments,
-   their postings, `chunk_terms` rows and `term_df` deltas (each version's delta under its
-   own deduplication token), the `vectors` rows reused from the document's live version by
-   input digest and the `embed_queue` rows of the other chunks, under each model the
-   namespace's directory row queues a chunk under (`model_switch.queued_models`), the row as
-   this process caches it at the batch, none for a document outside its org's embedding cap
-   ([the embedding drain](content-shards.md#the-embedding-drain)); the `metering` rows of
-   the namespace's counts of chunks without a vector ([unembedded
+   their postings and pairs, `chunk_terms` rows and `term_df` deltas (each version's delta
+   under its own deduplication token), the `vectors` rows reused from the document's live
+   version by input digest and the `embed_queue` rows of the other chunks, under each model
+   the namespace's directory row queues a chunk under (`model_switch.queued_models`), the
+   row as this process caches it at the batch, none for a document outside its org's
+   embedding cap ([the embedding drain](content-shards.md#the-embedding-drain)); the
+   `metering` rows of the namespace's counts of chunks without a vector ([unembedded
    chunks](content-shards.md#unembedded-chunks)), of its live documents and of the text
    bytes the batch writes, under the batch's token ([metering](content-shards.md#metering));
    the live versions' vectors are read at
