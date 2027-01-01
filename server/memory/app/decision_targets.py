@@ -437,10 +437,9 @@ def _served_record(
 ) -> DecisionRecord | RecordHistory | None:
     """The record whose text a view serves, and which the run's record takes of it: the
     active record the reader is served, else the key's last record when the key holds no
-    active one. The last record stands in for no active one the reader's read of the
-    active records left out (its own label, or its writer's row,
-    `record_writers.writer_hidden`): that record is the history's newest too, and its text
-    is not served. None for neither."""
+    active one. Within one namespace, an active record the reader's read left out (its own
+    label, or its writer's row, `record_writers.writer_hidden`) is the history's newest
+    too, so the key serves no text rather than an older record's. None for neither."""
     if current is not None:
         return current
     return history if history is not None and not history.newest_active else None
