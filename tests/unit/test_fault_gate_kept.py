@@ -9,7 +9,6 @@ services, its key or the run's user."""
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import sys
@@ -293,13 +292,9 @@ def test_a_replica_runs_a_read_the_other_sends_it_as_the_run_s_user(
     assert _cluster_logins(env) == [run, run]
 
 
-def test_a_stack_started_without_the_gate_logs_in_as_the_dev_user(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_stack_started_without_the_gate_logs_in_as_the_dev_user() -> None:
     # As the integration cases start it: compose sees neither cluster login variable.
-    for name in ("LOOM_REPLICAS_CLUSTER_USER", "LOOM_REPLICAS_CLUSTER_PASSWORD"):
-        monkeypatch.delenv(name, raising=False)
-    assert _cluster_logins(dict(os.environ)) == [(CH_USER, CH_PASSWORD)] * 2
+    assert _cluster_logins({}) == [(CH_USER, CH_PASSWORD)] * 2
 
 
 def test_the_cell_attaches_with_the_dev_and_the_run_s_user_allowed(
