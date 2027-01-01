@@ -49,6 +49,13 @@ def test_follow_only_explicit_package_bindings() -> None:
     assert imported_function(PUBLIC, "message", imports, {same_name}) == same_name
 
 
+def test_a_stored_instance_setter_and_a_module_fallback_keep_the_explicit_export() -> None:
+    imports = {INIT: "from ._queue import message\n__getattr__ = other_exports\n"}
+    assert imported_function(INIT, "message", imports, {MODULE}) == MODULE
+    source = BODY + "set_field = object.__setattr__\n"
+    assert lookup._definition(_page().results[1], source, "message")
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -67,6 +74,8 @@ def test_follow_only_explicit_package_bindings() -> None:
         "from ._queue import message\nimport builtins\nbuiltins.globals()['message'] = len\n",
         "from builtins import globals as names\nfrom ._queue import message\nnames()['message'] = len\n",
         "from ._queue import message\n[None for globals()['message'] in (len,)]\n",
+        "from ._queue import message\nimport sys\nsys.modules[__name__].__setattr__('message', len)\n",
+        "from ._queue import message\nimport sys\nsys.modules[__name__].__delattr__('message')\n",
         "def load():\n    from ._queue import message\n",
         "from ._queue import (\n    message,\n",
     ],
@@ -131,6 +140,10 @@ def test_the_imported_function_and_its_extent_use_one_syntax_tree() -> None:
         "getattr(message, '__globals__')['message'] = len",
         "[None for globals()['message'] in (len,)]",
         "[None for module.message in (len,)]",
+        "import sys\nsys.modules[__name__].__setattr__('message', len)",
+        "import sys\nsys.modules[__name__].__delattr__('message')",
+        "import sys\nwrite = setattr\nwrite(sys.modules[__name__], 'message', len)",
+        "module.__getattribute__('__dict__')['message'] = len",
         "exec(source)",
         "def reset(x=(message := None)): pass",
         "match value:\n    case {'message': message}: pass",

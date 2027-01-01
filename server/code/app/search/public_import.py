@@ -62,7 +62,14 @@ def _import_scope(bindings: list[ast.AST]) -> list[ast.AST]:
 def _namespace_access(node: ast.AST) -> bool:
     # A later write through a dictionary alias leaves no binding to check.
     match node:
-        case ast.Name(id=name) | ast.Attribute(attr=name) | ast.alias(name=name):
+        # Storing an unbound instance setter is different from calling it.
+        case ast.Call(func=ast.Attribute(attr=name) | ast.Name(id=name)):
+            return name in {"__getattr__", "__getattribute__", "__setattr__", "__delattr__"}
+        case (
+            ast.Name(id=name, ctx=ast.Load())
+            | ast.Attribute(attr=name, ctx=ast.Load())
+            | ast.alias(name=name)
+        ):
             return name in {
                 "globals",
                 "locals",
@@ -75,6 +82,8 @@ def _namespace_access(node: ast.AST) -> bool:
                 "f_globals",
                 "f_locals",
                 "getattr",
+                "setattr",
+                "delattr",
             }
     return False
 
