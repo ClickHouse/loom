@@ -2552,11 +2552,14 @@ what an earlier one left.
   memory id the decision's key holds where it stays, is carried there first, at that key,
   as a removal carries one; only those ids are checked, and the requests of the other
   decisions' ids go with the key. With no stamp stored none is carried, and the key stays
-  `busy` while that store lacks such a request, the request in place. The narrowing reads
-  the stamp once before it clears any key of the decision and deletes it, while it is the
-  one read, once every key is clear. The purge is confirmed only once none is left; each
-  link another decision holds to the key is dropped, and the key stays `busy` while one
-  still names it or its holders cannot be read, since the decision moved there next would
+  `busy` while that store lacks such a request, the request in place. The narrowing
+  reads the stamp once before it clears any key of the decision, passes it to each such
+  purge, and deletes it, while it is the one read, only once every key is clear: its
+  removal of the decision's own copy at another key (`decision_moves.remove_moved`)
+  carries with the stamp and leaves it stored, so a key left `busy` finds the same stamp
+  at a later run. The purge is confirmed only once none is left; each link another
+  decision holds to the key is dropped, and the key stays `busy` while one still names
+  it or its holders cannot be read, since the decision moved there next would
   be named by it. Such leftovers are no live decision's: a removal not confirmed
   leaves them, so does a memory retention window, which deletes a key's rows and versions
   but no record or edge, and so does an edge a document's new copy repointed after a
@@ -2818,6 +2821,7 @@ reader still reads, so it is split by version rather than moved whole.
   id, as a removal whose rows went leaves until its edges are written `deleted`. Each is
   removed under the decision's review lease, as a move's copy left behind is
   ([path changes](#path-changes), Copies left behind; `decision_moves.remove_moved`),
+  the move's stamp read once before any key is cleared and deleted once all are clear,
   and no part is copied onto it. The decision is left `busy` while any of it is left,
   and `refused` while a write made at its key since keeps it, those rows staying, or
   `edited` either way when its split would lose a writer's own edit (below); otherwise

@@ -2895,9 +2895,8 @@ def _purging_left(
     """Fakes for `decision_moves.purge_left` at `OTHER_KEY` of the mirror: the review
     lease of `busy_lease` held by another; `head`, the key's newest row as read before the
     purge; a head (`head`) or a tombstone (`tombstone`) written there `since` that read,
-    which the purge's fence finds; a purge `confirmed` or not; the lineage read of the
-    decisions whose links name the key (`holders`, or what it raises); and the memory ids
-    the source's key of a `copy_of` holds, the decision's own."""
+    which the purge's fence finds; a purge `confirmed` or not; and the lineage read of the
+    decisions whose links name the key (`holders`, or what it raises)."""
     out = _Left()
 
     @contextlib.asynccontextmanager
@@ -2922,9 +2921,6 @@ def _purging_left(
         out.deleted.extend(k[-1] for k in keys)
         return list(keys) if confirmed else []
 
-    async def incarnations(org: str, namespace: str, keys: list[str], **_: Any) -> dict:
-        return {k: {ID} for k in keys}
-
     async def lineage_holders(_org: str, address: str) -> list[tuple[str, str]]:
         assert address == decision_address(MIRROR, OTHER_KEY)
         if isinstance(holders, Exception):
@@ -2938,7 +2934,6 @@ def _purging_left(
     monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", fence_head)
     monkeypatch.setattr(decision_purge, "purge_keys", purge_keys)
     monkeypatch.setattr(item_links_read, "lineage_holders", lineage_holders)
-    monkeypatch.setattr(decision_moves.purge_store, "incarnations", incarnations)
     monkeypatch.setattr(decision_moves, "PURGE_WAIT_S", 0.45)
     return out
 
@@ -3103,10 +3098,10 @@ async def test_an_ask_filed_on_the_copy_a_purged_key_held_is_carried_to_where_it
     the collection, where the decision stays, at its key there, with the stamp the move
     stored (`since`, which the caller read), before the key's deletes run; the links to
     the key are dropped all the same, and the stamp is left for the caller to delete once
-    every copy is cleared. Only the copy's memory ids are checked: a request of the other
-    decision's leftovers goes with the key, as one the copy brought there, written before
-    the stamp, does. With no stamp stored nothing is carried and the key stays `busy`,
-    every request in place."""
+    every copy is clear. Only the memory ids the caller names for the copy (`copy_ids`,
+    and its own) are checked: a request of the other decision's leftovers goes with the
+    key, as one the copy brought there, written before the stamp, does. With no stamp
+    stored nothing is carried and the key stays `busy`, every request in place."""
     done = _purging_left(monkeypatch, head=SimpleNamespace(memory_id=ID, version=7))
     asks: dict[str, dict[tuple[str, str], int]] = {
         MIRROR: {
@@ -3123,10 +3118,6 @@ async def test_an_ask_filed_on_the_copy_a_purged_key_held_is_carried_to_where_it
 
     async def copied_head(_org: str, row: Any, *of: str) -> bool:
         return True
-
-    async def incarnations(org: str, namespace: str, keys: list[str], **_: Any) -> dict:
-        assert (namespace, keys) == (COLLECTION, [KEY])
-        return {KEY: {ID, EARLIER_INCARNATION}}
 
     async def purge_keys(org: str, keys: list[Any], **kw: Any) -> list[Any]:
         done.purges.append({**kw, "keys": keys})
@@ -3153,14 +3144,19 @@ async def test_an_ask_filed_on_the_copy_a_purged_key_held_is_carried_to_where_it
         return []
 
     monkeypatch.setattr(decision_moves, "_copied_head", copied_head)
-    monkeypatch.setattr(decision_moves.purge_store, "incarnations", incarnations)
     monkeypatch.setattr(decision_purge, "purge_keys", purge_keys)
     monkeypatch.setattr(decision_moves.store, "copy_change_requests", copy_asks)
     monkeypatch.setattr(decision_moves.change_requests, "labelled_asks", no_labels)
     source = (COLLECTION, KEY, ID)
     since = STAMP if stamped else None
     got = await decision_moves.purge_left(
-        ORG, MIRROR, OTHER_KEY, {ID, OTHER_ID}, copy_of=source, since=since
+        ORG,
+        MIRROR,
+        OTHER_KEY,
+        {ID, OTHER_ID},
+        copy_of=source,
+        copy_ids={ID, EARLIER_INCARNATION},
+        since=since,
     )
     assert got == left
     assert control.keys == {key: stored}
