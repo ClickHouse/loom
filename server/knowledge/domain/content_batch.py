@@ -54,6 +54,7 @@ BEFORE_HEADS: Final = (
     "vector_codes_org",
     "chunk_terms",
     "postings",
+    "pair_postings",
     "term_df",
     "dataset_rows",
     "embed_queue",

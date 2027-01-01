@@ -23,7 +23,7 @@ from server.memory.app import write as write_mod
 from tests.unit import clickhouse_local
 from tests.unit import test_write_verdict_readable_peers as peers
 from tests.unit.test_queued_write_label_scope import labels  # noqa: F401 — autouse fixture
-from tests.unit.test_write_verdict_readable_peers import _CASES, LAPSED, NS, _set
+from tests.unit.test_write_verdict_readable_peers import _CASES, LAPSED, NS, STANDING, _set
 
 ORG = "test"  # the org the memory.set harness writes to
 
@@ -260,20 +260,97 @@ async def test_an_imported_memory_beside_a_row_some_reader_is_not_served_lands_a
     identity and bytes that carries an entry lapsed for some of its readers, and holding
     none: the import writes the memory and counts the same in both. Fails when the batch
     call reads the target with the plain filter, which folds the memory into that row and
-    counts it `memories_not_admitted`."""
+    counts it `memories_not_admitted`. Such a row every reader reads still takes it in, so
+    the identity read runs in the bound scope."""
     hidden = await _imported(monkeypatch, LAPSED)
     missing = await _imported(monkeypatch, None)
     assert hidden == missing == {"memories": 1}
+    assert await _imported(monkeypatch, STANDING) == {"memories": 0, "memories_not_admitted": 1}
+
+
+def _holder_row(value: str, removed: str) -> str:
+    """A pinned row of the imported memory's key and user under another agent, in the
+    scope every session reads, holding `value` and carrying `removed`."""
+    from server.core.hashing import sha256_value
+
+    quoted = value.replace("'", "\\'")
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, memory_id, value, content_sha256, status, version, pinned, "
+        f"reach_removed) VALUES ('{ORG}', '{NS}', 'claude', 'u', '-', 'user_task_brought', "
+        f"'semantic', generateUUIDv4(), '{quoted}', '{sha256_value(value)}', 'active', 1, 1, "
+        f"{[removed] if removed else []})"
+    )
+
+
+async def _key_held(
+    monkeypatch: pytest.MonkeyPatch, removed: str | None, value: str | None = None
+) -> dict[str, int]:
+    """The counts an instance transfer's import of one memory leaves, beside a pinned row
+    of its key and user under another agent holding `value` (None: the memory's own
+    text) and carrying `removed` (None: no such row). The batch call runs the real read of
+    the rows that hold its keys on clickhouse-local (`bulk_set._bulk_existing_lookup`) and
+    the real skip gate of the entry over them (`bulk_rows._bulk_skip_gate`), and declines
+    the entry the gate skips."""
+    from server.core.hashing import sha256_value
+    from server.memory.app import bulk_rows, bulk_set
+    from tests.unit.test_bulk_identity_dedup import VALUE
+
+    held = VALUE if value is None else value
+    rows = [] if removed is None else [_holder_row(held, removed)]
+    local = clickhouse_local.LocalCH(clickhouse_local.ddl("memory"), *rows)
+
+    async def batch(input: Any, **_: Any) -> Any:
+        state = bulk_rows._BulkWriteState()
+        await bulk_set._bulk_existing_lookup(local, input, state)
+        (entry,) = input.entries
+        sha = sha256_value(entry.value)  # the entry's hash, as the skip gate takes it
+        holder = bulk_rows._pinned_holder(state, entry, sha, input.session_id)
+        skipped = bulk_rows._bulk_skip_gate(entry, sha, state, None, holder)
+        return _answered_batch(input, not skipped)
+
+    return await _merged(monkeypatch, _brought(VALUE), batch)
+
+
+@pytest.mark.pinned_holders  # the real read of the rows that hold its key
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_an_imported_memory_beside_a_pinned_key_holder_some_reader_is_not_served_lands_as_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two worlds for an instance transfer, the target holding a pinned row of the memory's
+    key and text under another agent of its user that carries an entry lapsed for some of
+    its readers, and holding none: the import writes the memory in both, as a write of
+    the holder's own text passes beside it. Fails when the batch's key-holder guard marks
+    that row hidden in the bound scope, as a request whose scope leaves it out does, and
+    refuses the entry beside it."""
+    hidden = await _key_held(monkeypatch, LAPSED)
+    missing = await _key_held(monkeypatch, None)
+    assert hidden == missing == {"memories": 1}
+
+
+@pytest.mark.pinned_holders  # the real read of the rows that hold its key
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_pinned_key_holder_of_another_text_declines_an_imported_memory_whatever_it_carries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the bound scope keeps the batch's key-holder read from finding a pinned
+    row of the memory's key under another agent: one of another text declines the memory,
+    whether every reader reads it or its entry lapsed, as it declines any write."""
+    other = "User's task branch is main."
+    for removed in (STANDING, LAPSED):
+        declined = await _key_held(monkeypatch, removed, other)
+        assert declined == {"memories": 0, "memories_not_admitted": 1}
 
 
 async def _declined(monkeypatch: pytest.MonkeyPatch, removed: str | None) -> dict[str, Any]:
     """What an instance transfer's import of one memory worded as the pinned case's value
     leaves, beside the case's close pinned peer carrying `removed` (None: no such row):
     the answer of the check of the entry and the import's counts. The batch call stands
-    in with `memory.set`'s check of the entry, the conflict check `memory.bulk_set` runs
-    for each entry too (`conflicts.check_on_commit`, its peers read beside the write), and
-    declines the entry the check refuses."""
-    from tests.unit.test_memory_set_verdict import _input
+    in with a `memory.set` of the entry under the batch's identity, whose conflict check
+    `memory.bulk_set` runs for each entry too (`conflicts.check_on_commit`, its peers read
+    beside the write), and declines the entry the check refuses. The batch's own
+    key-holder guard is not run here (`_key_held` runs it)."""
+    from server.memory.api.models_crud import MemorySetInput
 
     counts: dict[str, int] = {}
 
@@ -281,8 +358,21 @@ async def _declined(monkeypatch: pytest.MonkeyPatch, removed: str | None) -> dic
         seen: list[Any] = []
 
         async def batch(input: Any, **_: Any) -> Any:
+            (entry,) = input.entries
+            request = MemorySetInput(
+                org=input.org,
+                namespace=input.namespace,
+                agent=input.agent,
+                user_id=input.user_id,
+                session_id=input.session_id,
+                memory_key=entry.memory_key,
+                memory_type=entry.memory_type,
+                value=entry.value,
+                classify=False,
+                wait_for_verdict=True,
+            )
             try:
-                await _answering(seen)(_input(value=value))
+                await _answering(seen)(request)
             except Exception:  # noqa: BLE001 — a refusal declines the entry
                 pass
             return _answered_batch(input, not isinstance(seen[-1], Exception))
@@ -301,8 +391,12 @@ async def test_an_imported_memory_beside_a_pinned_row_some_reader_is_not_served_
     carries an entry lapsed for some of its readers, and holding none: the import writes
     the memory and counts the same in both. Fails when the batch call judges the entry
     with the plain filter, where that pinned row declines it and the import counts it
-    `memories_not_admitted`."""
+    `memories_not_admitted`. Such a row every reader reads still declines it, so the
+    check reads its peers in the bound scope."""
     hidden = await _declined(monkeypatch, LAPSED)
     missing = await _declined(monkeypatch, None)
     assert hidden == missing
     assert missing["answer"][0] == "clear" and missing["counts"] == {"memories": 1}
+    standing = await _declined(monkeypatch, STANDING)
+    assert standing["answer"][:2] == ("refused", "HTTPException")
+    assert standing["counts"] == {"memories": 0, "memories_not_admitted": 1}

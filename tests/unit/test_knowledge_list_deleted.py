@@ -4,6 +4,7 @@ brings back, a privacy removal left out, and its cursor, over fakes of every rea
 
 from __future__ import annotations
 
+import base64
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -12,7 +13,8 @@ from typing import Any
 import pytest
 
 from server.core import audit_label, label_scope, request_work
-from server.core.errors import CursorOrderChangedError, ValidationError
+from server.core.cursors import decode_bound_key
+from server.core.errors import BackendUnavailableError, CursorOrderChangedError, ValidationError
 from server.core.naming import shadow_of
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import (
@@ -28,7 +30,7 @@ from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import deletions, documents, source_exclusions
 from server.knowledge.store import sources as source_store
-from server.memory.app import decision_lineage
+from server.memory.app import decision_lineage, filled_pages
 from server.memory.app.decision_lineage import RestorableCounts
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -88,6 +90,8 @@ class _World:
         self.readable: set[str] = set()  # the other namespaces the caller reads
         self.page_calls: list[dict[str, Any]] = []
         self.retirement_reads = 0
+        # whether the request held its store figures back at each page and records read
+        self.held: list[bool] = []
 
         async def readable(org: str, ns: str, more: Any) -> list[str]:
             return [ns]
@@ -97,12 +101,16 @@ class _World:
 
         async def list_deleted(org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
             self.page_calls.append(kw)
+            self.held.append(request_work.store_parts_withheld())
             rows = sorted(self.rows, key=lambda r: (r["deleted_at"], r["source_uri"]), reverse=True)
             if kw["before"] is not None:
                 rows = [r for r in rows if (r["deleted_at"], r["source_uri"]) < kw["before"]]
             return [dict(r) for r in rows[: kw["limit"]]]
 
         async def records_of(org: str, ns: str, uris: Any) -> Any:
+            self.held.append(request_work.store_parts_withheld())
+            # the real read refuses more addresses than this
+            assert len(set(uris)) <= document_removals.MAX_ADDRESSES
             self.record_reads.append(ns)
             held = {"eng": self.records, SHADOW: self.shadow_records}.get(ns, {})
             return {u: held[u] for u in uris if u in held}
@@ -322,6 +330,143 @@ async def test_an_ordinary_lists_cursor_says_the_order_changed(
     monkeypatch.setattr(document_reads, "list_cursor_reads", lambda cursor, org, nss: True)
     with pytest.raises(CursorOrderChangedError):
         await world.page(cursor="an-ordinary-cursor")
+
+
+# The scope a deleted-documents cursor of `eng` with no prefix is bound to.
+_SCOPE = ["knowledge.list:deleted", "acme", "eng"]
+
+
+def _opened(cursor: str) -> Any:
+    """The (deleted_at, address) a deleted-documents cursor of `eng` holds."""
+    return json.loads(decode_bound_key(cursor, _SCOPE))
+
+
+def _hidden(world: _World, *uris: str) -> None:
+    """`uris` as documents removed for privacy, each by its own record."""
+    world.records.update({u: [_privacy(u, f"id-{u}")] for u in uris})
+
+
+# A document removed for privacy between two rows served.
+_GONE = AT - timedelta(minutes=1)
+_C_AT = AT - timedelta(minutes=2)
+
+
+def _one_removed(world: _World) -> None:
+    world.rows = [
+        doc("a.md"),
+        doc("drive/salary-review.docx", at=_GONE),
+        doc("c.md", at=_C_AT),
+        doc("d.md", at=AT - timedelta(minutes=3)),
+    ]
+    _hidden(world, "drive/salary-review.docx")
+
+
+async def test_a_page_reads_past_a_row_removed_for_privacy_to_a_full_page(world: _World) -> None:
+    """Fails when the page is cut before the privacy filter: a document removed for privacy
+    on the page leaves it short while its cursor says more follow. The page reads on until
+    it holds `limit` rows."""
+    _one_removed(world)
+    first = await world.page(limit=2)
+    assert [r["source_uri"] for r in first.rows] == ["a.md", "c.md"] and first.next_cursor
+    second = await world.page(limit=2, cursor=first.next_cursor)
+    assert [r["source_uri"] for r in second.rows] == ["d.md"] and second.next_cursor is None
+
+
+async def test_a_cursor_stands_at_a_row_served_not_at_one_removed_for_privacy(
+    world: _World,
+) -> None:
+    """Fails when the page reads `limit + 1` rows, leaves such a document out of the first
+    `limit`, and cuts the cursor at the last of those `limit`, which can be that document
+    removed for privacy, whose address and deletion time the cursor spells to every reader
+    of the namespace. The cursor stands at the last row the page serves."""
+    _one_removed(world)
+    cursor = (await world.page(limit=2)).next_cursor
+    assert cursor
+    raw = base64.urlsafe_b64decode(cursor)
+    assert b"salary-review" not in raw and f"{_GONE:%Y-%m-%dT%H:%M}".encode() not in raw
+    assert _opened(cursor) == [_C_AT.replace(tzinfo=UTC).isoformat(), "c.md"]
+
+
+async def test_a_page_of_rows_removed_for_privacy_answers_a_full_page_or_none(
+    world: _World,
+) -> None:
+    """Fails when a page of documents removed for privacy answers no row and a cursor:
+    the page reads on past them to the rows that follow, and answers none, with no cursor,
+    when none follows."""
+    hidden = [f"h{i}.md" for i in range(3)]
+    world.rows = [doc(u, at=AT - timedelta(seconds=i)) for i, u in enumerate(hidden)]
+    world.rows += [doc(u, at=AT - timedelta(minutes=i + 1)) for i, u in enumerate(["a.md", "b.md"])]
+    _hidden(world, *hidden)
+    page = await world.page(limit=2)
+    assert [r["source_uri"] for r in page.rows] == ["a.md", "b.md"] and page.next_cursor is None
+    world.rows = world.rows[:3]
+    page = await world.page(limit=2)
+    assert page.rows == [] and page.next_cursor is None
+
+
+async def test_a_read_past_a_row_removed_for_privacy_reads_its_records_in_parts(
+    world: _World,
+) -> None:
+    """Fails when a read past a document removed for privacy names more addresses in one
+    records read than that read takes (`document_removals.MAX_ADDRESSES`): a page of 500
+    that one such document leaves short asks for 1,002 rows and gets 1,001, and the
+    records read refuses them, a 500 that only that hidden document brings."""
+    world.rows = [doc("hidden.md")]
+    world.rows += [doc(f"{i:04}.md", at=AT - timedelta(seconds=i + 1)) for i in range(1501)]
+    _hidden(world, "hidden.md")
+    page = await world.page(limit=500)
+    assert [r["source_uri"] for r in page.rows] == [f"{i:04}.md" for i in range(500)]
+    assert page.next_cursor and _opened(page.next_cursor)[1] == "0499.md"
+
+
+async def test_a_row_removed_for_privacy_in_a_later_part_of_the_records_read_is_left_out(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the records of a read are kept from one of its parts alone: with parts
+    of two addresses, the read of `g`, `a`, `b` and `h` takes `g`'s records in its first
+    part and `h`'s in its second, and either document, both removed for privacy, would be
+    listed if its part were lost."""
+    monkeypatch.setattr(document_removals, "MAX_ADDRESSES", 2)
+    uris = ["g.md", "a.md", "b.md", "h.md", "d.md"]
+    world.rows = [doc(u, at=AT - timedelta(minutes=i)) for i, u in enumerate(uris)]
+    _hidden(world, "g.md", "h.md")
+    page = await world.page(limit=3)
+    assert [r["source_uri"] for r in page.rows] == ["a.md", "b.md", "d.md"]
+    assert page.next_cursor is None
+
+
+async def test_a_page_that_finds_no_row_after_its_last_within_the_scan_bound_refuses(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page reads past documents removed for privacy without a bound, or
+    answers short past it: with the bound patched to 8 rows, a page of one over `a.md` and
+    20 such documents after it refuses with 503, although it found `a.md`, since no row
+    after it was found within the bound. With the bound as it stands, the same list
+    answers `a.md` alone and no cursor."""
+    hidden = [f"h{i:02}.md" for i in range(20)]
+    world.rows = [doc("a.md")]
+    world.rows += [doc(u, at=AT - timedelta(seconds=i + 1)) for i, u in enumerate(hidden)]
+    _hidden(world, *hidden)
+    page = await world.page(limit=1)
+    assert [r["source_uri"] for r in page.rows] == ["a.md"] and page.next_cursor is None
+    monkeypatch.setattr(filled_pages, "_PAGE_SCAN_MAX", 8)
+    with pytest.raises(BackendUnavailableError, match=r"knowledge\.list"):
+        await world.page(limit=1)
+
+
+@pytest.mark.parametrize("hidden", [True, False], ids=["a row hidden", "none hidden"])
+async def test_a_page_holds_its_store_figures_back(world: _World, hidden: bool) -> None:
+    """Fails when a page reads with its store figures, at its first read or any after: the
+    statements and bytes of the reads past documents removed for privacy would tell a page
+    that read past such documents from one that read none, in `Server-Timing` and the
+    ledger row, so every page holds them back before it reads, whether one was left out or
+    not."""
+    world.rows = [doc("a.md"), doc("b.md", at=AT - timedelta(minutes=1))]
+    if hidden:
+        _hidden(world, "a.md")
+    with request_work.bind(request_work.RequestWork()):
+        await world.page(limit=1)
+    assert world.held and all(world.held)
 
 
 async def test_the_page_reads_inside_the_restore_window(world: _World) -> None:

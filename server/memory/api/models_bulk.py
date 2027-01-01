@@ -20,6 +20,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL
+from server.core.numbers import WireFloat
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import Note
 from server.memory.api.models_common import (
@@ -102,7 +103,7 @@ class _BulkSetEntry(LabelFields):
     memory_key: str
     memory_type: MemoryType = "semantic"
     value: dict[str, Any] | list[Any] | str | int | float | bool
-    confidence: float = 1.0
+    confidence: WireFloat = 1.0
     # Provenance tag of the entry, as memory.set's, with the same prefixes refused.
     source_trace: str = ""
     # `external` / `imported` only — a downgrade the caller may declare; the

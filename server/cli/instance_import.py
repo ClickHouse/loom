@@ -2067,14 +2067,16 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
     add again. The import runs in no request, in the transfer worker or the CLI: each
     call is judged in the label scope of no principal (`namespace_labels.unattended_loader`),
     beside only the rows every reader of the target reads, so no row whose removal lapsed
-    folds an entry in or declines it as a pinned peer. A key such a row holds is still
-    the target's (`_held_keys`): its memory is left out and counted
+    folds an entry in or declines it as a close pinned peer. A pinned row that holds an
+    entry's key under another name still declines another text whatever it carries, as
+    it declines any write, and a key a row of the entry's identity holds is still the
+    target's (`_held_keys`): its memory is left out and counted
     `memories_the_target_holds`."""
     from server.auth import namespace_labels
     from server.core import label_scope
     from server.core.pg_lease import PublicationPending
     from server.memory.api.models_bulk import MemoryBulkSetInput
-    from server.memory.app import bulk_set
+    from server.memory.app.bulk_set import handle_memory_bulk_set
     from server.memory.store.refusals import content_policy_row
 
     t = (d.target_org, d.target)
@@ -2105,7 +2107,7 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
         landed = "memories"
         try:
             with label_scope.judged_as(namespace_labels.unattended_loader()):
-                out = await bulk_set.handle_memory_bulk_set(
+                out = await handle_memory_bulk_set(
                     MemoryBulkSetInput.model_validate(
                         {**scope, "detect_updates": False, "entries": entries}
                     ),
