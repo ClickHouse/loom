@@ -24,6 +24,7 @@ from server.auth.jwt import AuthInfo
 from server.core import diagnostics, label_scope, pg, request_work, unconfirmed
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import provenance
+from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.retrieval import vector_search
 from server.memory.app.search import overlay, pg_validation
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
@@ -762,12 +763,13 @@ class _Search:
         self.noted: list[str] = []
         # memory_key -> (version, hidden) of the head Postgres holds of each key of "n".
         self.heads: dict[str, tuple[int, bool]] = {}
-        # memory_key -> version of a deleted head of a key of "n" the scope admits, and of a
-        # key's head under "n~derived" that the scope leaves out, (version, live).
-        self.deleted: dict[str, int] = {}
+        # memory_key -> (version, by a move) of a deleted head of a key of "n" the scope
+        # admits, and (version, live) of a key's head under "n~derived" the scope leaves out.
+        self.deleted: dict[str, tuple[int, bool]] = {}
         self.shadow: dict[str, tuple[int, bool]] = {}
-        # (namespace, seq, writer) of each revision a writer committed that is still owed.
-        self.written: list[tuple[str, int, str]] = []
+        # (namespace, seq, writer, parked) of each revision a writer committed that is still
+        # owed, or whose delivery parked while its row is the key's live head.
+        self.written: list[tuple[str, int, str, bool]] = []
         # For each private head read: whether it read none of the memos the last head read
         # outside private work read, nor those an earlier private head read read (`_memos`).
         self.private: list[bool] = []
@@ -839,9 +841,9 @@ class _Search:
     def _heads(self, sql: str, args: tuple[Any, ...]) -> list[dict[str, Any]]:
         """Each document's head, every one in `heads` live and of the document's type: a
         hidden one only where the statement reads whether the label scope admits it; a
-        deleted one (`deleted`) only where the statement reads the key's head under its
-        other name and that one (`shadow`) is live or newer; a key with no entry has no
-        head that shows its document. A row holds only the columns the statement selects
+        deleted one (`deleted`) only where a move deleted it, the statement reads the key's
+        head under its other name and that one (`shadow`) is live or newer; a key with no
+        entry has no head that shows its document. A row holds only the columns the statement selects
         (`selected`)."""
         if diagnostics.codes_only():
             mine = _memos()
@@ -858,15 +860,16 @@ class _Search:
             self.public_memos = _memos()
             self.store.calls.append((sql, args))
         judged = "AS admitted" in sql
-        other_name = "AS moved" in sql
+        other_name = "AS by_a_move" in sql and "AS moved" in sql
         names = "namespace agent user_id session_id memory_key memory_type version content_sha256"
         found = []
         for doc in zip(*args[1:9], strict=True):
             head = self.heads.get(doc[4])
             moved = False
             if head is None and doc[4] in self.deleted:
-                version, other = self.deleted[doc[4]], self.shadow.get(doc[4])
-                moved = other_name and other is not None and (other[1] or other[0] > version)
+                (version, by_a_move), other = self.deleted[doc[4]], self.shadow.get(doc[4])
+                moved = other_name and by_a_move and other is not None
+                moved = moved and (other[1] or other[0] > version)
                 head = (version, False) if moved else None
             if head is None or (head[1] and not judged) or not doc[6]:
                 continue
@@ -934,13 +937,13 @@ class _Search:
         marked: bool,
         parked: Any = None,
     ) -> pg_memory.Pending:
-        """The owed revisions `actor` committed in `namespaces` (`written`)."""
-        found = [
-            pg_memory.Unpublished(n, seq, 0)
-            for n, seq, writer in self.written
-            if n in namespaces and writer == actor
+        """The owed revisions `actor` committed in `namespaces`, and whether one of its
+        parked live heads is there (`written`)."""
+        own = [
+            (n, seq, p) for n, seq, writer, p in self.written if n in namespaces and writer == actor
         ]
-        return pg_memory.Pending(found, False)
+        found = [pg_memory.Unpublished(n, seq, 0) for n, seq, p in own if not p]
+        return pg_memory.Pending(found, parked is not None and any(p for *_, p in own))
 
 
 # What a world holds: a function that adds its revisions to a search.
@@ -1059,9 +1062,58 @@ async def test_the_callers_own_labelled_write_in_a_shadow_it_reads_holds_the_sea
     there."""
     monkeypatch.setattr(provenance, "writer_actor", lambda fallback="": _ME)
     search = _Search(monkeypatch, scope)
-    search.written = [("n~derived", 9, _ME), ("n~derived", 10, "human:bo")]
+    search.written = [("n~derived", 9, _ME, False), ("n~derived", 10, "human:bo", False)]
     # One statement outside the wait: the gap statement of "n", which finds no gap.
     assert await search.outcome() == ({}, bool(waited), waited, [], [], 1)
+
+
+async def test_a_parked_live_head_of_the_callers_in_a_shadow_it_reads_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller's labelled write in "n~derived" is the key's live head there and its
+    delivery parked. Fails when the caller's parked head is not named in `writes_parked`,
+    where nothing waits for it and ClickHouse holds an older version of its key or none,
+    when the search waits for it, or when another writer's parked head there is named."""
+    monkeypatch.setattr(provenance, "writer_actor", lambda fallback="": _ME)
+    search = _Search(monkeypatch, _READS_SHADOW)
+    search.written = [("n~derived", 9, _ME, True)]
+    assert await search.outcome() == ({}, False, [], [], ["parked"], 1)
+    theirs = _Search(monkeypatch, _READS_SHADOW)
+    theirs.written = [("n~derived", 9, "human:bo", True)]
+    assert await theirs.outcome() == ({}, False, [], [], [], 1)
+
+
+async def test_the_callers_own_labelled_write_past_the_deadline_answers_projection_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller's labelled write in "n~derived" is still owed, and the gap statement of
+    "n" takes a second. Fails when the wait for the caller's revision does not end at the
+    one deadline the search set before its first read, LOOM_PG_PROJECTION_WAIT_MS from
+    then, or when a wait that ends there does not answer 503 PROJECTION_BEHIND."""
+    clock = ManualClock(t=100.0)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 5_000)
+    monkeypatch.setattr(pg_validation, "time", clock)
+    monkeypatch.setattr(provenance, "writer_actor", lambda fallback="": _ME)
+    search = _Search(monkeypatch, _READS_SHADOW)
+    search.written = [("n~derived", 9, _ME, False)]
+    gap = pg.fetch
+
+    async def slow_gap(sql: str, *args: Any) -> list[dict[str, Any]]:
+        clock.advance(1.0)
+        return await gap(sql, *args)
+
+    async def behind(
+        org: str, namespace: str, through: int, *, deadline: float, seqs: Any, **_: Any
+    ) -> None:
+        search.waited.append((namespace, through, list(seqs), deadline))
+        raise ProjectionBehindError("behind")
+
+    monkeypatch.setattr(pg, "fetch", slow_gap)
+    monkeypatch.setattr(pg_validation, "wait_searchable", behind)
+    with pytest.raises(ProjectionBehindError) as refused:
+        await search.outcome()
+    assert (refused.value.code, refused.value.status_code) == ("PROJECTION_BEHIND", 503)
+    assert search.waited == [("n~derived", 9, [9], 105.0)]
 
 
 @pytest.mark.parametrize("cap_s", [None, 0.5])
@@ -1304,7 +1356,7 @@ async def test_a_key_moved_to_a_head_the_caller_does_not_read_under_its_other_na
     without = await _validated(quiet, ranking[:2], ranking[2:], named=named, **limits)
     moved_world = _Search(monkeypatch, whole)
     moved_world.heads = {key: head for key, head in quiet.heads.items() if key != "k"}
-    moved_world.deleted = {"k": 3}
+    moved_world.deleted = {"k": (3, True)}
     moved_world.shadow = {"k": shadow}
     moved = await _validated(moved_world, ranking[:2], ranking[2:], named=named, **limits)
     published = _Search(monkeypatch, whole)
@@ -1315,18 +1367,26 @@ async def test_a_key_moved_to_a_head_the_caller_does_not_read_under_its_other_na
     assert "k" not in moved[1] + moved[2]
 
 
-async def test_a_deleted_head_newer_than_the_one_left_out_under_the_other_name_counts(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("deleted", "shadow"),
+    [((3, True), (2, False)), ((20, False), (30, True))],
+    ids=["moved_after_a_deletion_there", "plain_deletion"],
+)
+async def test_a_deletion_the_caller_reads_decides_whatever_the_other_name_holds(
+    monkeypatch: pytest.MonkeyPatch, deleted: tuple[int, bool], shadow: tuple[int, bool]
 ) -> None:
-    """The key's head under "n~derived", which the caller's scope leaves out, was deleted
-    before the key's head under "n" was: the newer deletion, which the caller reads,
-    decides, as in the world with no head under the other name. Fails when the hit answers
-    as one of a key with no head there, counted in no `stale_dropped`."""
+    """The key's head under "n" is a deletion the caller reads, and its head under
+    "n~derived" is one the caller's scope leaves out. In the first case a move made the
+    deletion under "n" after the head under "n~derived" was deleted; in the second the
+    deletion under "n" is a plain one, not a move's, and a labelled write stored the key
+    under "n~derived" since. The deletion under "n" decides in both, as in the world with
+    no head under the other name. Fails when the hit answers as one of a key with no head
+    there, counted in no `stale_dropped`."""
     worlds = []
-    for shadow in ({}, {"k": (2, False)}):
+    for other in ({}, {"k": shadow}):
         search = _Search(monkeypatch, label_scope.LabelScope(targets=("n",)))
         search.heads = {"x": (3, False), "y": (3, False)}
-        search.deleted, search.shadow = {"k": 3}, shadow
+        search.deleted, search.shadow = {"k": deleted}, other
         worlds.append(await _validated(search, ["k", "x"], ["y"], named=False))
     assert worlds[0][1:] == worlds[1][1:]
     assert worlds[1][6] == 1

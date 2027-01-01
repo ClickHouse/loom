@@ -185,37 +185,54 @@ async def test_live_versions_report_apart_a_key_moved_to_a_head_left_out_under_i
     conn: Any,
 ) -> None:
     """With no principal the condition is the plain filter of "n", which leaves out every
-    row of "n~derived". A document whose head under "n" is deleted is reported apart where
-    the key's head under "n~derived" is live, or deleted under a newer version, and refused
-    where that head was deleted before the one under "n", is of another session, or where
-    the head under "n" is live."""
+    row of "n~derived". A document whose head under "n" is the deletion a move made is
+    reported apart where the key's head under "n~derived" is live, or deleted under a newer
+    version, and refused where that head was deleted before the one under "n", or is of
+    another session, where the head under "n" is live, or where it is a plain deletion,
+    whatever the head under "n~derived" holds."""
     shadow = {"namespace": "n~derived"}
+    move = {"tombstoned_at": PAST, "source_trace": "superseded:label"}
     for key in ("moved", "moved_deleted", "deleted_after", "other_session"):
-        await _written(conn, key, (10, SHA_A), (30, SHA_A), tombstoned_at=PAST)
+        await _written(conn, key, (10, SHA_A), (30, SHA_A), **move)
     await _head(conn, "moved", 20, SHA_B, **shadow)
     await _head(conn, "moved_deleted", 40, SHA_B, tombstoned_at=PAST, **shadow)
     await _head(conn, "deleted_after", 20, SHA_B, tombstoned_at=PAST, **shadow)
     await _head(conn, "other_session", 20, SHA_B, session="s2", **shadow)
     await _written(conn, "live_here", (10, SHA_A), (30, SHA_B))
     await _head(conn, "live_here", 20, SHA_B, **shadow)
+    await _written(conn, "plain_deleted", (10, SHA_A), (20, SHA_A), tombstoned_at=PAST)
+    await _head(conn, "plain_deleted", 30, SHA_B, **shadow)
     hidden = [_doc("moved", 10), _doc("moved_deleted", 10)]
-    refused = [_doc("deleted_after", 10), _doc("other_session", 10), _doc("live_here", 10)]
+    refused = [
+        _doc("deleted_after", 10),
+        _doc("other_session", 10),
+        _doc("live_here", 10),
+        _doc("plain_deleted", 10),
+    ]
     assert await pg_memory.live_versions("o", hidden + refused) == (set(), set(hidden))
 
 
 async def test_chunk_heads_report_apart_a_writer_holding_a_head_left_out_under_the_other_name(
     conn: Any,
 ) -> None:
-    """A writer whose key's head under "n" is deleted and whose head under "n~derived",
-    which the plain filter of "n" leaves out, is live is reported apart; a head under
-    another namespace's shadow is not the key's."""
-    await _head(conn, "k", 1, session="s1", value="one", tombstoned_at=PAST)
+    """A writer whose key's head under "n" is the deletion a move made and whose head of
+    that session under "n~derived", which the plain filter of "n" leaves out, is live is
+    reported apart. A plain deletion under "n" is not a move's, a head of another session
+    under "n~derived" is not the one a move left, and a head under another namespace's
+    shadow is not the key's."""
+    move = {"tombstoned_at": PAST, "source_trace": "superseded:label"}
+    await _head(conn, "k", 3, session="s1", value="one", **move)
     await _head(conn, "k", 2, session="s1", value="two", namespace="n~derived")
     await _head(conn, "j", 3, session="s1", value="three")
     await _head(conn, "j", 4, session="s2", value="four", namespace="m~derived")
+    await _head(conn, "plain", 3, session="s1", value="five", tombstoned_at=PAST)
+    await _head(conn, "plain", 4, session="s1", value="six", namespace="n~derived")
+    await _head(conn, "elsewhere", 3, session="s1", value="seven", **move)
+    await _head(conn, "elsewhere", 2, session="s2", value="eight", namespace="n~derived")
     await seal_as_boot(conn)
     moved, kept = ("n", "a", "u", "k"), ("n", "a", "u", "j")
-    served, apart = await pg_memory.chunk_heads("o", [moved, kept])
+    plain, elsewhere = ("n", "a", "u", "plain"), ("n", "a", "u", "elsewhere")
+    served, apart = await pg_memory.chunk_heads("o", [moved, kept, plain, elsewhere])
     assert list(served) == [kept] and apart == {moved}
 
 

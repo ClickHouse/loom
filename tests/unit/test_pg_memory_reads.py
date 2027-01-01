@@ -499,15 +499,25 @@ async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) 
     sql, args = fake.only()
     # Each writer's key under its other name too, where a labelled write moves it.
     assert args[:6] == ("o", ["n", "n"], ["a", "a"], ["u", "u"], ["k", "j"], ["n~derived"] * 2)
+    # A move's deletion tells the search to probe the other name, by its trace.
+    assert (args[6:7] == ("superseded:label",)) is servable
     # Search serves only unexpired heads it may show; the check of a writer reads them all.
     assert ("rejected" in sql) is servable
     assert ("AND NOT coalesce(" in sql) is servable
-    # Whether a writer holds a head left out, under either name of its key: one probe a
-    # writer, which stops at the first, run with the writers apart from their heads.
+    # Whether a writer holds a head left out, or a move's deletion whose key holds one
+    # under its other name: one probe a writer, which stops at the first, run with the
+    # writers apart from their heads.
     probe = " LIMIT 1) w ON true OFFSET 0) h LEFT JOIN LATERAL ("
     assert (probe in sql and "coalesce(w.hidden, false) AS hidden" in sql) is servable
-    either = "WHERE c.org = $1 AND c.namespace IN (h.namespace, h.other) AND c.memory_key"
-    assert (either in sql) is servable
+    moved = (
+        "(c.row->>'tombstoned_at' IS NOT NULL AND c.row->>'source_trace' = $7 "
+        "AND EXISTS (SELECT 1 FROM loom.memory_current o WHERE o.org = $1 "
+        "AND o.namespace = h.other AND o.agent = c.agent AND o.user_id = c.user_id "
+        "AND o.session_id = c.session_id AND o.memory_key = c.memory_key "
+        "AND (o.row->>'tombstoned_at' IS NULL OR o.version > c.version) "
+        "AND NOT coalesce("
+    )
+    assert (moved in sql) is servable
     assert " OFFSET 0) h LEFT JOIN LATERAL (" in sql and "h.hidden FROM (SELECT " in sql
     # Each writer's heads by index, in a probe the planner cannot flatten into a join.
     assert "LEFT JOIN LATERAL (" in sql and sql.endswith(" OFFSET 0) head ON true")
@@ -1632,7 +1642,8 @@ async def test_live_versions_judge_a_document_by_the_content_hash_it_carries(
         return {**dict(zip(names.split(), doc, strict=True)), **heads, **judged}
 
     hidden = ("n", "a", "u", "s", "k3", "", 2, "")
-    # A head deleted under "n" while the key's head under "n~derived" is one left out.
+    # A head a move deleted under "n" while the key's head under "n~derived" is one left
+    # out.
     moved = ("n", "a", "u", "s", "k4", "", 1, "")
     answers = [
         [
@@ -1667,20 +1678,27 @@ async def test_live_versions_judge_a_document_by_the_content_hash_it_carries(
         [7, 9, 3, 2, 1],
         [sha, "", "", "", ""],
         ["n~derived"] * 5,
+        "superseded:label",
         ["n"],
     )
     # Whether the request's label scope admits the head is read whatever the head holds.
-    admitted = "coalesce((c.namespace = ANY($11::text[])), false)"
+    admitted = "coalesce((c.namespace = ANY($12::text[])), false)"
     assert f"{admitted} AS admitted" in heads
     assert "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256), false)" in heads
     assert "memory_journal" not in heads
     # One head a document, by index, in a probe the planner cannot flatten into a join.
     assert "CROSS JOIN LATERAL (SELECT c.memory_id, c.version, c.content_sha256" in heads
-    # Under an admitted head that is deleted, one probe of the key's head under its other
-    # name, for a live one the scope leaves out or a newer one, whatever it holds.
+    # Under an admitted head a move deleted, and no other deletion, one probe of the key's
+    # head under its other name, for a live one the scope leaves out or a newer one,
+    # whatever it holds.
+    by_a_move = (
+        "coalesce(c.row->>'tombstoned_at' IS NOT NULL AND c.row->>'source_trace' = $11, "
+        "false) AS by_a_move"
+    )
+    assert by_a_move in heads
     assert (
         "LIMIT 1) head LEFT JOIN LATERAL (SELECT true AS hidden FROM loom.memory_current c "
-        "WHERE head.admitted AND head.deleted AND c.org = $1 AND c.namespace = h.other "
+        "WHERE head.admitted AND head.by_a_move AND c.org = $1 AND c.namespace = h.other "
         "AND c.agent = h.agent AND c.user_id = h.user_id AND c.session_id = h.session_id "
         "AND c.memory_key = h.memory_key "
         "AND (c.row->>'tombstoned_at' IS NULL OR c.version > head.version) "

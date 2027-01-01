@@ -48,10 +48,11 @@ async def admit(
     The legs also serve the rows of each derived shadow of its namespaces that the scope
     reads a label set of (`split_by_scope`'s `own`), where a labelled write is stored, and
     which has no gap read either: the search waits there for the caller's own revisions
-    alone, found by their writer (`pg_validation._admit_own`, as private work), on the same
+    alone, found by their writer (`pg_validation.admit_own`, as private work), on the same
     deadline, so a search right after the caller's labelled write reads it, and names a
     parked live head of the caller's there. Another writer's revision there holds nothing,
-    whoever may read it, as in every other read made for a caller."""
+    whoever may read it, as in every other read made for a caller. Past the deadline the
+    wait answers 503 PROJECTION_BEHIND, as the others do."""
     scope = await pg_validation.caller_scope(org, namespaces)
     if scope is None:  # no Postgres authority
         return {}, False
@@ -64,7 +65,7 @@ async def admit(
     readable = await pg_validation.admit_readable(
         org, split.apart, owed=pg_memory.SEARCHED, scope=scope, deadline=deadline, parked="heads"
     )
-    own = await pg_validation._admit_own(
+    own = await pg_validation.admit_own(
         org, split.own, owed=pg_memory.SEARCHED, deadline=deadline, parked="heads"
     )
     return overlays, readable or own or sequential
