@@ -9,7 +9,7 @@ from server.code.app.search.related_methods import place_related
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.domain.extract.chunker import continuation_prefix
 from server.code.domain.extract.lang_python import module_scope
-from server.code.domain.units import CodeUnit
+from server.code.domain.units import CodeUnit, budget_units
 
 _QUERY = (
     "I use orbit.record() with a default name. In __orbit_after_load__ I change the name. "
@@ -191,32 +191,41 @@ def test_the_front_page_connects_the_hook_to_the_generator_file() -> None:
     assert select_emitted_hook([entry, comment, generator], _QUERY, []) is None
 
 
-async def test_the_generator_cannot_push_its_documentation_off_the_page() -> None:
+@pytest.mark.parametrize("pinned", [False, True])
+async def test_the_generator_cannot_push_its_documentation_off_the_page(pinned: bool) -> None:
     entry = _unit("record", "def record():\n    return factory()\n", 1, "src/orbit/api.py")
     public = _unit("orbit", _PUBLIC.replace("record", "orbit"), 1)
     generator = _unit("render", _SOURCE, 20)
     others = [_unit(f"read{i}", f"def read{i}():\n    pass\n", 50 + i * 3) for i in range(3)]
+    hook = _unit("__orbit_after_load__", "def __orbit_after_load__():\n    pass\n", 80)
     ranked = [entry, *others, public, generator]
+    expected = [entry, public, generator, *others]
+    if pinned:
+        ranked = [entry, *others[:2], public, hook, generator]
+        expected = [entry, public, generator, others[0], hook, others[1]]
     state = _SearchState(
         CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
     )
-    assert await place_related(state, ranked, _QUERY, []) == ranked
-    assert not state.body_group
-    # The named hook pins the last slot, making the documentation the last movable hit.
-    hook = _unit("__orbit_after_load__", "def __orbit_after_load__():\n    pass\n", 80)
-    pinned = [entry, *others[:2], public, hook, generator]
-    assert await place_related(state, pinned, _QUERY, []) == pinned
-    assert not state.body_group
+    assert await place_related(state, ranked, _QUERY, []) == expected
+    assert state.body_group == (generator.unit_id,)
+    assert state.supporting_ids == (public.unit_id,)
+
+
+async def test_a_long_generator_card_cannot_hide_the_public_description() -> None:
+    entry = _unit("record", "def record():\n    return factory()\n", 1, "src/orbit/api.py")
+    public = _unit("orbit", _PUBLIC.replace("record", "orbit"), 1)
+    generator = _unit("render", _SOURCE, 20)
+    generator.description = "How to generate an entire class. " * 20
+    others = [_unit(f"read{i}", f"def read{i}():\n    pass\n", 50 + i * 3) for i in range(3)]
+    state = _SearchState(
+        CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
+    )
     retained = [entry, *others[:2], public, others[2], generator]
     assert select_emitted_hook(retained, _QUERY, []) == (5, 3)
     assert select_emitted_hook([entry, *others[:2], generator, public], _QUERY, []) == (3, 4)
-    assert await place_related(state, retained, _QUERY, []) == [
-        entry,
-        generator,
-        *others[:2],
-        public,
-        others[2],
-    ]
+    _, cap = budget_units(retained[:4], 0, bodies="none")
+    order = await place_related(state, retained, _QUERY, [])
+    assert public.unit_id in {u.unit_id for u in budget_units(order[:5], cap)[0]}
     assert state.body_group == (generator.unit_id,)
 
 
@@ -260,5 +269,7 @@ async def test_the_emitted_call_can_follow_a_decorated_setup_on_the_same_page() 
     result = await place_related(state, [lead, other, call], query, [head, tail])
     assert result == [lead, call, other]
     assert state.body_group == (call.unit_id,)
-    assert group_subject(query, result, state.body_group)
-    assert not group_subject(query + " Where is the call?", result, state.body_group)
+    assert state.supporting_ids == (lead.unit_id,)
+    ids = state.body_group + state.supporting_ids
+    assert group_subject(query, result, ids)
+    assert not group_subject(query + " Where is the call?", result, ids)
