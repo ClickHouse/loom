@@ -3184,7 +3184,7 @@ Upgrading to the first release after 1.4 does not roll: it is
     `lowerUTF8` lowers, and beside a character its Unicode data reads otherwise it can
     pick the other sigma, so an older build left out a stored handle that is such a
     subject in another case only by one of them, and that handle's tokens stay valid
-    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1339). List the
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1343). List the
     unexpired revocations: `loom revoke-token --list --json` on the host lists them all,
     and `GET /v1/admin/revocations?limit=10000` up to 10,000, newest first. Each row
     carries its subject (`jti`), its `kind`, its `org`, its `revoked_by`, its
@@ -4481,7 +4481,7 @@ it again once the newer build serves, as in step 28 (rule 1324).
 A subject revocation the previous build records can leave out a stored handle that is its
 subject in another case only by a capital Python keeps and `lowerUTF8` lowers, the letter
 it lowers to, or a sigma the two lower apart; send it again once the newer build serves,
-as in step 29 (rule 1339).
+as in step 29 (rule 1343).
 
 An erasure the previous build completes once entity types exist leaves the type rows in
 its scope, which hold entity names from the erased memories; once the newer build serves

@@ -35458,7 +35458,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_keyed_label_reads.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1339. **A subject revocation reaches each stored handle that is its subject in another
+1343. **A subject revocation reaches each stored handle that is its subject in another
       case as `lowerUTF8` reads a case** (no migration, setting, stored form or wire
       field; `aliases.account_handles`, `ascii_case.lower_utf8`). N folds the subject and
       each stored handle alike: under ClickHouse-only both with `lowerUTF8` in the
