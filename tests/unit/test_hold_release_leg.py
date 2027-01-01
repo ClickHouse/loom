@@ -1054,7 +1054,11 @@ def test_a_mirrors_revocation_deferral_is_judged_by_its_registry_row(
     """Fails when a mirror's deferral of cause `credential_revoked` is judged with no row,
     which removes the copy of a worker source that read its upstream again since, and of
     a Slack source whose token clock stopped, which its own evaluator keeps; or when a
-    record of another cause there is judged by the namespace's row."""
+    record of another cause there is judged by the namespace's row. The Slack source is a
+    member-access one, handed over naming the mirror, whose token clock its namespace's
+    row still holds."""
+    from server.knowledge.domain.sources import MIRRORED_ACCESS
+
     again = DEFERRED_AT + timedelta(hours=1)
     worker = {"credential_mode": "worker", "worker_subject": "agent:w"}
     leg.sources["drive"] = KnowledgeSource(
@@ -1064,12 +1068,13 @@ def test_a_mirrors_revocation_deferral_is_judged_by_its_registry_row(
         kind,
         "s-1",
         created_at=DEFERRED_AT - timedelta(days=30),
-        **({} if kind == "slack" else worker),
+        **({"access": MIRRORED_ACCESS} if kind == "slack" else worker),
     )
     detail = {"status": "ok", "verified_at": again.isoformat()} if kind == "gdrive" else {}
 
     async def states(org: str, ns: str, sources: dict[str, str]) -> dict[str, Any]:
         assert ns == NS
+        assert kind != "slack" or sources == {"drive": "s-1"}  # the namespace's row, by name
         return {n: {"state_value": "", "detail": json.dumps(detail)} for n in sources}
 
     monkeypatch.setattr(hold_release.sources_store, "read_states", states)

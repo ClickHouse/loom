@@ -248,7 +248,7 @@ EXCLUDE_AUTHOR_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 # not a setting: the wire's bound, as EXCLUDE_AUTHORS_MAX
 BOT_THREAD_KEEPS_MAX = 100
 # A channel name prefix whose channels' bot-only threads a source keeps, as stored: at most
-# a channel name's 80 characters, with no space or `#`, and casefolded
+# a channel name's 80 characters, with no whitespace or `#`, and casefolded
 # (`bot_thread_prefix`). not a setting: the wire's bound, as BOT_THREAD_KEEPS_MAX
 BOT_THREAD_PREFIX_RE = re.compile(r"^[^\s#]{1,80}$")
 # The `excluded_author` removal's entry for a thread the bot thread rule left out: no

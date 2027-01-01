@@ -39313,8 +39313,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       release, and `tests/unit/test_hold_release_leg.py` a mirror's judgement; the
       mixed-version gate does not check this rule.
 
-||||||| 9a812f9856e
-
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

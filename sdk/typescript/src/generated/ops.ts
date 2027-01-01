@@ -16026,7 +16026,7 @@ export interface KnowledgeSourceBotThreads {
   keep_channels?: string[];
   /** Bot and member ids, as `exclude_authors` names them, whose threads are kept in any channel; none by default. */
   keep_authors?: string[];
-  /** Channel name prefixes, such as `alerts-` (1-80 characters once casefolded, no space or `#`, matched case-insensitively), whose channels' bot-only threads are… */
+  /** Channel name prefixes, such as `alerts-` (1-80 characters once casefolded, no whitespace or `#`, matched case-insensitively), whose channels' bot-only threads… */
   keep_channel_prefixes?: string[];
 }
 

@@ -645,7 +645,6 @@ def test_a_released_hold_judges_a_bot_thread_by_its_channel_s_current_name(
     its name, keeps one whose channel's name is unknown or matches no prefix, or decides
     one on a sync state it could not read or that holds no channel map."""
     from server.knowledge.app import slack_release, source_controls
-    from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources as sources_store
 
     rule = BotThreads(True, keep_channel_prefixes=("alerts-",))
@@ -670,3 +669,44 @@ def test_a_released_hold_judges_a_bot_thread_by_its_channel_s_current_name(
     uri = slack.thread_address("T0123TEAM", CID, slack.ts_of(AT))
     record: Any = SimpleNamespace(removal_id="r1", rule_id=BOT_THREAD_MARK, source_uri=uri)
     assert asyncio.run(slack_release.excluded_author(src, [record])) == {"r1": verdict}
+
+
+def test_a_released_hold_keeps_a_mirrored_source_s_bot_thread_while_it_names_no_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a member-access source's row that names no mirror (one judging records
+    of its own namespace, as after its name is reused) has its bot-thread records judged
+    on its namespace's row, which holds none of its channels: a copy its prefixes keep
+    would then be removed on names its own sync never read."""
+    from dataclasses import replace
+
+    from server.knowledge.app import slack_release, source_controls
+    from server.knowledge.domain.sources import MIRRORED_ACCESS
+    from server.knowledge.store import sources as sources_store
+
+    mirror = "acl-" + "b" * 24
+    reads: list[tuple[str, dict[str, str]]] = []
+
+    async def controls_of(src: Any) -> Controls:
+        return Controls(SID, bot_threads=BotThreads(True, keep_channel_prefixes=("alerts-",)))
+
+    async def fleet(migration: int) -> bool:
+        return True
+
+    async def read_states(org: str, ns: str, ids: dict[str, str]) -> dict[str, Any]:
+        reads.append((ns, ids))
+        detail = json.dumps({"slack_channels": {CID: {"name": "design"}}})
+        return {key: {"detail": detail} for key in ids}
+
+    monkeypatch.setattr(source_controls, "controls_of", controls_of)
+    monkeypatch.setattr(slack_release, "fleet_at_cached", fleet)
+    monkeypatch.setattr(sources_store, "read_states", read_states)
+    src = KnowledgeSource("o", "n", "chat", "slack", SID, access=MIRRORED_ACCESS)
+    uri = slack.thread_address("T0123TEAM", CID, slack.ts_of(AT))
+    record: Any = SimpleNamespace(removal_id="r1", rule_id=BOT_THREAD_MARK, source_uri=uri)
+    assert asyncio.run(slack_release.excluded_author(src, [record])) == {"r1": "keep"}
+    assert reads == []
+    # Named by its mirror, the record is judged on the names of its own state there.
+    homed = replace(src, mirror=mirror)
+    assert asyncio.run(slack_release.excluded_author(homed, [record])) == {"r1": "remove"}
+    assert reads == [(mirror, {SID: SID})]
