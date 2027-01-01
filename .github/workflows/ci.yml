@@ -3201,11 +3201,12 @@ jobs:
           echo "control plane never became healthy"
           tail -100 server.log
           exit 1
-      # `-rfEs`: the short summary lists each skipped case with its reason, beside the
-      # failures, so a case it names neither way passed.
+      # `-rfEs --no-fold-skipped`: the short summary names each failed, errored and skipped
+      # case by its node id, a skip with its reason. Without the flag pytest folds skips
+      # that share a `pytest.skip` call into one line that names no case.
       - name: pytest tenant isolation
         run: >-
-          pytest -q -rfEs
+          pytest -q -rfEs --no-fold-skipped
           tests/integration/test_cross_principal_leakage.py
           tests/integration/test_read_scope_isolation.py
           tests/integration/test_role_matrix.py

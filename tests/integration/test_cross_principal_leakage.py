@@ -28696,8 +28696,8 @@ def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
     )
     with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
         who = c.get("/v1/whoami", headers={"Authorization": f"Bearer {delegated}"}).json()
-    # `consent.verify` refuses every delegation token while delegation is off. Any other
-    # refusal is a failure of the case, not a server without delegation.
+    # Matched on the refusal's text: `consent.verify`'s reason code, `delegation_inactive`,
+    # also covers an ended bot and an inactive account.
     if who.get("reason") == "delegation is turned off":
         pytest.skip("the server under test has delegation off")
     assert who.get("act") == bot_subject, who
