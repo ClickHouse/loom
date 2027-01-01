@@ -516,9 +516,11 @@ inside the promotion's `reversible_for_days` window, default 7, up to 90). A sea
 promotion. `memory.promote` and `memory.demote` need `admin`. A row written from reads of
 other namespaces, which is served only to a reader of all of them, or one that carries a
 removal ([labels](../architecture/labels.md)), is not promoted (422
-`LABELLED_COPY_REFUSED`): the shared layer carries no label. `memory.cross_promote` copies a
-row into another namespace, with provenance and a label computed from the row, for a caller
-who is admin on both.
+`LABELLED_COPY_REFUSED`): the shared layer carries no label. A row whose timer's `on_expire`
+is `anonymize` is not promoted either (422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`) until the
+timer is cleared (`memory.touch` with `clear_expiry`): the shared layer carries no expiry.
+`memory.cross_promote` copies a row into another namespace, with provenance and a label
+computed from the row, for a caller who is admin on both.
 
 A `definition` is promoted only:
 

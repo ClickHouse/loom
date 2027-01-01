@@ -225,6 +225,10 @@ rows with an `expires_at`. The sweep still processes observation timers there.
 Under the Postgres authority no table TTL deletes memory. The sweep handles both
 expiries and observation timers.
 
+`memory.promote` refuses a row whose timer's `on_expire` is `anonymize` (422
+`ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry. Clear the
+timer (`memory.touch` with `clear_expiry`) to promote it.
+
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
 row's `on_expire` and `expire_reason` with it, and so does a `memory.restore` of a deleted

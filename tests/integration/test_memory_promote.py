@@ -8,6 +8,7 @@ Covers the explicit promotion path:
   - demote of a non-existent shared key is an idempotent no-op
   - source memory's private layer is unaffected by promote/demote
   - audit_log records both events
+  - a row whose timer anonymizes it is refused until the timer is cleared
   - a definition is promoted from its namespace-wide row with the hash memory.get serves
   - a promotion and a demotion move the namespace's memory write mark
   - memory.definitions.list writes no row
@@ -169,6 +170,26 @@ async def test_promote_nonexistent_source_returns_404(detector) -> None:
     with pytest.raises(Exception) as ei:
         await detector.memory.promote("never-existed")
     assert "RESOURCE_NOT_FOUND" in str(ei.value)
+
+
+@pytest.mark.asyncio
+async def test_promote_refuses_a_row_whose_timer_anonymizes_it(detector) -> None:
+    """A row with a timer whose action is `anonymize` is refused with its own code; once
+    the timer is cleared the same row is promoted."""
+    await detector.memory.set(
+        "timed_note",
+        {"note": "kept for a while"},
+        memory_type="semantic",
+        labels=[],
+        ttl_seconds=3600,
+        on_expire="anonymize",
+    )
+    with pytest.raises(Exception) as ei:
+        await detector.memory.promote("timed_note")
+    assert "ANONYMIZE_EXPIRY_PROMOTION_REFUSED" in str(ei.value)
+    await detector.memory.touch("timed_note", clear_expiry=True)
+    result = await detector.memory.promote("timed_note")
+    assert result["shared_memory_key"] == "timed_note"
 
 
 @pytest.mark.asyncio
