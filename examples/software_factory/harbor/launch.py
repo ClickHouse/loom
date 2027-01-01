@@ -860,7 +860,8 @@ def main(argv=None):
                 "--max-spend-usd",
                 type=budget,
                 help="Stop before an attempt or blind judgment that could pass this amount, "
-                "counting each at $3.60",
+                f"counting each at ${PER_ATTEMPT_HIGH_USD:.2f}; --study corrections also stops "
+                "before a repeat that could pass it",
             )
             child.add_argument(
                 "--repeats", type=int, default=SERIES_REPEATS, help="Corrections: repeats to run"
