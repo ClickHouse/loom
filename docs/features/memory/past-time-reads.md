@@ -195,9 +195,9 @@ name in all: where the caller may read fewer than 256, it reads every version it
 read too, up to 512. `cut` is listed for a key whose read under one name holds 256
 versions the caller may read or reaches 512 versions, on a read by key and on a list
 alike, and only when none of the versions read decides it. A version the caller may not
-read takes none of the 256 places, so it keeps no version the caller may read out of a
-read and changes no `cut`, though one that decides still answers as a key that never
-existed. It comes without its value and the columns drawn from it. The 512 versions hold
+read takes none of the 256 places, so short of 512 versions it keeps no version the
+caller may read out of a read and changes no `cut`, though one that decides still answers
+as a key that never existed. It comes without its value and the columns drawn from it. The 512 versions hold
 the newest 256 under the name whatever the caller may read, so the version that decides
 among those is always read, and a key the caller may read no version of answers as one
 that never existed. Only a name with fewer than 256 versions the caller may read among
