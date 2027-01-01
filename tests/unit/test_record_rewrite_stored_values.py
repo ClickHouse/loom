@@ -14,6 +14,13 @@ brings; one that writes a field its record stores `unknown` or `rejected` as a
 `value`, or without the evidence its row holds; one that drops the evidence an `absent`
 row holds while its field is empty; and one that keeps an `absent` row beside a value in
 the record's text, which a rewrite whose field rows are not written leaves.
+
+A rewrite that is no erasure judges a required field it leaves empty by the record's
+stored text: it is refused while that text holds a value of the field, and writes the
+field `absent` while the text holds none beside a field row that holds one, which a
+rewrite whose field rows are not written, or a record write sent an empty text, leaves.
+A defect these fail on: a rewrite refused for a required field its record's text already
+holds empty, and one that empties a required field whose value the text holds.
 """
 
 from __future__ import annotations
@@ -28,6 +35,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.core import pg
+from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
 from server.memory.app import records as record_app
 from server.memory.app import speaker_decisions as sd
 from server.memory.domain import decision_schema
@@ -409,6 +417,70 @@ async def test_a_refused_value_the_change_brings_is_refused_as_a_writes(
         "field": "confidence",
     }
     assert held.restamped == {} and held.field_rows == [] and held.deleted == []
+
+
+# The outcome, a required field, with no value: as a change's JSON names it, and as a
+# stored record's text holds it.
+NO_VALUE = [
+    pytest.param({"outcome": ""}, id="empty-text"),
+    pytest.param({"outcome": None}, id="null"),
+    pytest.param({}, id="no-key"),
+]
+
+
+@pytest.mark.parametrize("emptied", NO_VALUE)
+async def test_a_rewrite_that_is_no_erasure_is_refused_a_required_value_it_empties(
+    monkeypatch: pytest.MonkeyPatch, emptied: dict[str, Any]
+) -> None:
+    """A rewrite that is no erasure of both records of a key, one change of which leaves
+    the outcome with no value (an empty text, null or no key) while its record's text
+    holds one, is refused 400 naming the field, and nothing of the call is written, the
+    other record's change included. Fails when a rewrite that is no erasure writes a
+    required field `absent` over a value its record's text holds."""
+    held = _install(monkeypatch, SAID, _field_rows(SAID))
+    left = {k: v for k, v in SAID.items() if k != "outcome"} | emptied
+    changes = {
+        GOOD: _reviewed(held, GOOD),
+        OTHER: record_app.RecordChange(left | {"decision_maker_basis": "reviewed"}, read_version=2),
+    }
+    with pytest.raises(HTTPException) as refused:
+        await record_app.restamp_records(ORG, NS, "decision", KEY, changes)
+    assert refused.value.status_code == 400
+    assert refused.value.detail == {
+        "code": "MISSING_REQUIRED_FIELD",
+        "message": "required field 'outcome' emptied",
+        "fields": ["outcome"],
+    }
+    assert held.restamped == {} and held.field_rows == [] and held.deleted == []
+
+
+@pytest.mark.parametrize("stored", NO_VALUE)
+async def test_a_rewrite_that_is_no_erasure_writes_a_required_field_its_text_holds_empty_absent(
+    monkeypatch: pytest.MonkeyPatch, stored: dict[str, Any]
+) -> None:
+    """A record's text holds no value of the outcome (an empty text, null or no key)
+    beside a field row that holds one with an evidence id: what a rewrite that empties
+    the field leaves when its record row is written and its field rows are not. A
+    rewrite that is no erasure sets another field. It writes the record: the outcome's
+    row `absent` with no evidence id, the text as it held the field, the field it sets,
+    and no lower row is deleted. Fails when the value the field row holds refuses the
+    rewrite, which refuses every later rewrite of the key that is no erasure, or when
+    the row written keeps the value or its evidence id."""
+    whole = {k: v for k, v in SAID.items() if k != "outcome"} | stored
+    rows = _field_rows(SAID) | {
+        "outcome": StoredField("ship", "value", EVIDENCE, "string", 0.0, False)
+    }
+    held = _install(monkeypatch, whole, rows)
+    changes = {OTHER: _reviewed(held, OTHER)}
+    assert await record_app.restamp_records(ORG, NS, "decision", KEY, changes) == 1
+    assert held.record(OTHER) == {**whole, "decision_maker_basis": "reviewed"}
+    written = held.rows(OTHER)
+    assert written["outcome"] == ("absent", "", 0.0, False)
+    assert _evidence(held, OTHER, "outcome") is None
+    assert written["reasoning"] == ("value", "safer", 0.0, False)
+    assert written["decision_maker_basis"] == ("value", "reviewed", 0.0, False)
+    assert sorted(written) == sorted({*SAID, "decision_maker_basis"})
+    assert held.deleted == []
 
 
 async def test_the_postgres_step_is_given_the_rows_of_a_rewrite_over_stored_values(
@@ -961,6 +1033,182 @@ async def test_the_field_rows_of_a_rewritten_record_are_read_back_as_the_rewrite
     assert {int(r["version"]) for r in read} == {int(stored["version"])}
     assert int(stored["version"]) > 2
     assert _strict(stored["record_json"]) == {**whole, "owner_ref": _ref([])}
+
+
+_RECORD_BACK = (
+    "SELECT record_json, version FROM loom.memory_records FINAL WHERE record_id = {rid:UUID}"
+)
+
+
+def _record_tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
+    """The record tables as the schema declares them, on ClickHouse alone, which a record
+    write and a rewrite then read and write, under the decision schema's fields."""
+    ch = KeptCH(tmp_path, *(ddl(t) for t in _TABLES), view("memory_record_versions_mv"))
+
+    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
+        by_name = {str(f["field_name"]): f for f in FIELDS}
+        return "00000000-0000-0000-0000-000000000007", FIELDS, by_name, ""
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(record_app, "_active_schema", schema)
+    monkeypatch.setattr(record_app, "get_client", lambda: ch)
+    monkeypatch.setattr(record_rewrites, "_default_client", lambda: ch)
+    monkeypatch.setattr(purge_store, "_default_client", lambda: ch)
+    return ch
+
+
+async def _served(ch: KeptCH, rid: str) -> tuple[dict[str, Any], int, dict[str, tuple[Any, ...]]]:
+    """What FINAL serves of the record `rid`: its text, its version, and its field rows by
+    field name, each as `_field_row` writes one. Fails when a field is served in two
+    rows."""
+    (record,) = await ch.query_all(_RECORD_BACK, {"rid": rid})
+    read = await ch.query_all(_READ_BACK, {"rid": rid})
+    rows = {
+        r["field_name"]: (
+            r["org"],
+            r["namespace"],
+            r["schema_name"],
+            r["field_type"],
+            r["state"],
+            r["value_string"],
+            r["value_number"],
+            r["value_bool"],
+            r["evidence"],
+            int(r["version"]),
+            r["tombstoned_at"],
+            int(r["label_set_id"]),
+            r["reach_removed"],
+        )
+        for r in read
+    }
+    assert len(rows) == len(read)
+    return _strict(record["record_json"]), int(record["version"]), rows
+
+
+def _field_row(
+    version: int,
+    state: str,
+    text: str = "",
+    number: float = 0.0,
+    flag: bool = False,
+    *,
+    kind: str = "string",
+    evidence: str | None = None,
+) -> tuple[Any, ...]:
+    """A field row of the key's records as `_served` reads one, every column but its
+    creation time: no tombstone time, no label set and no removal entry."""
+    return (ORG, NS, "decision", kind, state, text, number, flag, evidence, version, None, 0, [])
+
+
+class _NoFieldRows:
+    """A client whose insert of field rows fails, which a rewrite sends after its record
+    rows are written."""
+
+    async def insert(self, table: str, _rows: list[dict[str, Any]]) -> None:
+        assert table == "loom.memory_record_fields"
+        raise ConnectionError("the field rows are not written")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_rewrite_that_is_no_erasure_completes_over_a_scrub_that_wrote_no_field_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the tables as the schema declares them: a record with a `value` row for each of
+    its fields, the outcome's with an evidence id, and an owner ref that holds the
+    person's key. The erasure form scrubs it and its insert of field rows fails: the
+    record row is written with its texts empty, and FINAL still serves each field row as
+    stored. A rewrite that is no erasure then sets the record's revision, as a settle of
+    the key's versions does. It writes the record. The rows read back are one for each
+    field the text names, all at the one version the rewrite writes, which is the record
+    row's and above the scrub's. Each is compared on its org, namespace, schema, type,
+    state, three values, evidence id, tombstone time and label columns: each emptied
+    text, required or not, `absent` with no value and no evidence id, the category as
+    the `value` its row held, and the owner ref without the key, the scrub's mark and
+    the revision as the values the text holds. Fails when the rewrite is refused for a
+    required text its record's text already holds empty, which refuses every later
+    rewrite of the key that is no erasure, when an emptied text is read back as a
+    `value` or with the evidence id its value held, or when a field is read back in no
+    row, in two, or at another version."""
+    ch = _record_tables(tmp_path, monkeypatch)
+    whole = {**SAID, "alternatives": "wait a week"}
+    record = {k: v for k, v in _row(OTHER, _text(whole), "active").items() if v is not None}
+    await ch.insert("loom.memory_records", [record])
+    of = {"org": ORG, "namespace": NS, "schema_name": "decision", "record_id": OTHER}
+    of |= {"field_type": "string", "version": 2}
+    proof = {"outcome": {"evidence_id": EVIDENCE}}
+    await ch.insert(
+        "loom.memory_record_fields",
+        [
+            of | {"field_name": name, "value_string": str(value)} | proof.get(name, {})
+            for name, value in whole.items()
+        ],
+    )
+    monkeypatch.setattr(record_app, "get_client", _NoFieldRows)
+    with pytest.raises(ConnectionError):
+        await sd.restamp_kept(ORG, DECISION, [OTHER], person_keys=PKEYS)
+    monkeypatch.setattr(record_app, "get_client", lambda: ch)
+    emptied = ("scenario", "reasoning", "outcome", "alternatives")
+    scrubbed = {**whole, **dict.fromkeys(emptied, ""), "owner_ref": _ref([]), "scrubbed": True}
+    text, scrub, rows = await _served(ch, OTHER)
+    assert text == scrubbed and scrub > 2
+    assert rows == {
+        name: _field_row(2, "value", str(value), evidence=proof.get(name, {}).get("evidence_id"))
+        for name, value in whole.items()
+    }
+    change = record_app.RecordChange({**text, "revision": 2}, read_version=scrub)
+    assert await record_app.restamp_records(ORG, NS, "decision", KEY, {OTHER: change}) == 1
+    text, version, rows = await _served(ch, OTHER)
+    assert text == {**scrubbed, "revision": 2} and version > scrub
+    assert rows == {
+        **{name: _field_row(version, "absent") for name in emptied},
+        "category": _field_row(version, "value", "deploy"),
+        "owner_ref": _field_row(version, "value", _ref([])),
+        "scrubbed": _field_row(version, "value", "true", 1.0, True, kind="boolean"),
+        "revision": _field_row(version, "value", "2", 2.0, True, kind="integer"),
+    }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_required_text_a_record_write_stored_empty_is_rewritten_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the tables as the schema declares them: a record write sends the outcome, a
+    required field, as a value with an empty text. The write takes it, as its check
+    counts a required field present in any state: the record's text holds the empty text
+    and the field's row is a `value` with no text. A rewrite that is no erasure then
+    sets another field. It writes the record: the outcome's row is read back `absent`,
+    the text holds the empty text as stored, the field set is read back as its value and
+    every other field as the `value` its row held, all at the one version the rewrite
+    writes, above the write's. Fails when a record write refuses a required field sent
+    empty or stores it otherwise, which this case then no longer reaches, when the
+    rewrite is refused for the field, or when a row is read back in another state, with
+    another value or at another version."""
+    ch = _record_tables(tmp_path, monkeypatch)
+    said = {"category": "deploy", "scenario": "rollout", "reasoning": "safer", "outcome": ""}
+    rid = await record_app.write_closed_record(
+        MemoryRecordWriteInput(
+            org=ORG,
+            namespace=NS,
+            schema_name="decision",
+            memory_key=KEY,
+            agent="planner",
+            fields={name: RecordFieldInput(value=value) for name, value in said.items()},
+        )
+    )
+    text, wrote, rows = await _served(ch, rid)
+    assert text == said
+    assert rows == {name: _field_row(wrote, "value", value) for name, value in said.items()}
+    change = record_app.RecordChange(
+        {**text, "decision_maker_basis": "reviewed"}, read_version=wrote
+    )
+    assert await record_app.restamp_records(ORG, NS, "decision", KEY, {rid: change}) == 1
+    text, version, rows = await _served(ch, rid)
+    assert text == {**said, "decision_maker_basis": "reviewed"} and version > wrote
+    assert rows == {
+        **{name: _field_row(version, "value", value) for name, value in said.items()},
+        "outcome": _field_row(version, "absent"),
+        "decision_maker_basis": _field_row(version, "value", "reviewed"),
+    }
 
 
 def test_a_record_text_holds_a_number_json_has_no_token_for_as_its_text() -> None:
