@@ -230,6 +230,10 @@ def _fields(pool: _Pool, entry: CodeUnit, owner: str, name: str, prose: str) -> 
     # the ranking between implementations if the group exceeds the budget.
     fields = re.findall(r"(?m)^\s*(?:pub )?\w+:\s*([A-Z]\w*)\s*,", source)
     trait = traits.pop()
+    # The type can implement the trait by hand and ignore some fields,
+    # even when only its impl block made the pool.
+    if f"{owner}::impl {trait}" in pool.by_name:
+        return []
     found = [m for field in dict.fromkeys(fields) if (m := pool.trait(field, trait, other))]
     return [entry, *sorted(found, key=lambda u: -u.score)] if 1 <= len(found) <= 2 else []
 
@@ -297,7 +301,7 @@ def select_rust(
         # Each formatter needs its own conversion on the result.
         factories = list(_ASSOCIATED.finditer(prose))
         if (
-            re.search(r"\b(?:fmt|Debug)\b", prose)
+            re.search(r"\b(?:fmt|debug)\b|[{}]", prose, re.I)
             or len(factories) != prose.count("to_string()")
             or not all(_OUTPUT.match(prose, m.end()) for m in factories)
         ):
