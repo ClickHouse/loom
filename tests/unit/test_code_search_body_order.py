@@ -76,13 +76,21 @@ async def test_a_short_body_frees_space_for_a_result_that_almost_fit(
     assert await _find(query, top_k=3, token_budget=cap) == (full, pool, cap)
 
 
-@pytest.mark.parametrize("call", ["ops.compose", "library.ops.compose"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What does ops.compose(clean, save) pass to the last function in the pipeline?",
+        "What does library.ops.compose(clean, save) pass to the last function in the pipeline?",
+        "What return value does ops.compose(clean, save) produce?",
+        "Which return type does ops.compose(clean, save) use?",
+        "Which routes does ops.compose(clean, save) handle?",
+    ],
+)
 async def test_the_named_call_keeps_its_body_without_spending_another_place(
-    monkeypatch: pytest.MonkeyPatch, call: str
+    monkeypatch: pytest.MonkeyPatch, query: str
 ) -> None:
     # Hold the two legs' order fixed while measuring what fits on that page.
     monkeypatch.setattr(settings, "code_fusion_signals", False)
-    query = f"What does {call}(clean, save) pass to the last function in the pipeline?"
     page, pool, _ = await _find(query, token_budget=0)
     assert [u.unit_id for u in page] == ["first", "call"]
     cards, _ = budget_units(page, 0, bodies="none")
@@ -222,6 +230,7 @@ def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> Non
         "What does the documentation say about ops.compose(x)?",
         "Which functions wrap ops.compose(x)?",
         "Which functions return ops.compose(x)?",
+        "What returns ops.compose(x)?",
         "What class methods delegate to ops.compose(x)?",
         "Which components pass their output through ops.compose(x)?",
         "What other routines depend on ops.compose(x)?",
