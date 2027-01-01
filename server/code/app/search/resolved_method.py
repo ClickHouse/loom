@@ -38,6 +38,10 @@ def _qualified(method: CodeUnit, query: str) -> bool:
     return True
 
 
+def _requests(query: str) -> str:
+    return " ".join(s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?"))
+
+
 def _subject(query: str, page: list[CodeUnit]) -> bool:
     from server.code.app.answer_excerpts import called_names
     from server.code.app.search.function_question import asks_for_behavior_source, group_subject
@@ -52,7 +56,7 @@ def _subject(query: str, page: list[CodeUnit]) -> bool:
         return False
     # The actual question can ask for a different method that never
     # reached the page. A plain verb alone does not name that method.
-    request = " ".join(s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?"))
+    request = _requests(query)
     parts, _ = spelled_names(request, _MAX_NAMES)
     target = bare_name(method.symbol)
     owner = re.escape(bare_name(page[0].symbol))
@@ -64,13 +68,15 @@ def _subject(query: str, page: list[CodeUnit]) -> bool:
     ):
         return False
     # In a result question, 'do I get' does not refer to a method called get.
-    subject = re.sub(
-        r"\b(?:do|did|will|would) (?:I|we|you) get\b(?!\s*\()", "", request, flags=re.I
-    )
+    subject = re.sub(r"\b(?:do|did|will|would) (?:I|we|you) get\b(?!\s*\()", "", query, flags=re.I)
+    # A plain name like 'peek' can be absent from the result cards
+    # even though its declaration is present in the outline.
+    members = set(re.findall(r"\b(?:def|fn)\s+(\w+)", page[0].body))
     return (
         all(p[-1] == target for p in parts)
         and called_names(query) <= {target}
-        and group_subject(subject, page, (method.unit_id,))
+        and not (members - {target}).intersection(re.findall(r"\b\w+\b", subject))
+        and group_subject(_requests(subject), page, (method.unit_id,))
     )
 
 

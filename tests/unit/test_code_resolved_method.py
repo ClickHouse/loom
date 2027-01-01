@@ -153,13 +153,23 @@ async def test_setup_method_keeps_the_outline_for_questions_about_the_type(
     assert await _reply(st, page, cap, query) == budget_units(page, cap)[0]
 
 
-@pytest.mark.parametrize("second", ["q.peek()", "q.peek", "peek()", "self.peek()"])
-async def test_a_second_operation_in_the_setup_keeps_the_outline(second: str) -> None:
+@pytest.mark.parametrize(
+    "second",
+    [
+        "Now I call q.peek(). What does it return?",
+        "Now I call q.peek. What does it return?",
+        "Now I call peek(). What does it return?",
+        "Now I call self.peek(). What does it return?",
+        "What does peek return?",
+        "What if I call peek?",
+    ],
+)
+async def test_a_second_operation_keeps_the_outline(second: str) -> None:
     st, page, cap = _example(True)
     page[0].body = page[0].body.replace(
         "# An unrelated entry in the outline.", "def peek(self) -> int | None: ...", 1
     )
-    query = f"I used Queue.take_one previously. Now I call {second}. What does it return?"
+    query = f"I used Queue.take_one previously. {second}"
     previous, _ = budget_units(page, cap)
     assert "def peek" in previous[0].body and previous[1].elided
     assert await _reply(st, page, cap, query) == previous
