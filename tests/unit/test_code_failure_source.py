@@ -302,6 +302,71 @@ def test_a_handler_can_import_the_error_or_its_parent_under_an_alias(handled: st
     assert _helpers([*rows, header], _QUESTION, []) == (4, 3, 2)
 
 
+@pytest.mark.parametrize(
+    ("imports", "action"),
+    [
+        (
+            "from .rules import PostalCodeError as BadCode",
+            "if len(address.code) < 3: raise BadCode('short postal code')\n"
+            "    return validate(address)",
+        ),
+        (
+            "from contextlib import suppress as ignore",
+            "with ignore(ValueError): return validate(address)",
+        ),
+        (
+            "Invalid = (ValueError, LookupError)",
+            "try: return validate(address)\n    except Invalid: return None",
+        ),
+        (
+            "from .rules import PostalCodeError as P\nInvalid = (P, LookupError)",
+            "try: return validate(address)\n    except Invalid: return None",
+        ),
+    ],
+)
+def test_a_caller_can_raise_or_suppress_a_failure_under_another_name(
+    imports: str, action: str
+) -> None:
+    rows = _pool()
+    path = "parcel/api.py"
+    rows[0] = _unit("route", 10, f"def route(address):\n    {action}\n", path=path)
+    rows.append(
+        _unit("", 1, f"from .rules import validate\n{imports}\n", kind="file_header", path=path)
+    )
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
+def test_a_caller_may_catch_an_ancestor_of_an_imported_exception() -> None:
+    rows = _pool()
+    rows[0] = _unit(
+        "route",
+        44,
+        "def route(address):\n    try: return validate(address)\n    except ValueError: return None\n",
+    )
+    rows[1].body = rows[1].body.replace("ValueError", "AddressError")
+    rows.append(_unit("", 1, "from .base import AddressError\n", kind="file_header"))
+    assert _helpers(rows, _QUESTION, []) == ()
+    rows.append(
+        _unit(
+            "AddressError",
+            1,
+            "class AddressError(ValueError): pass\n",
+            path="parcel/base.py",
+            kind="class_skeleton",
+        )
+    )
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
+@pytest.mark.parametrize("target", [0, 4])
+def test_calling_a_generator_does_not_execute_its_body(target: int) -> None:
+    rows = _pool()
+    rows[0] = _unit("route", 1, 'def route(address):\n    validate(address)\n    return "ok"\n')
+    rows[target].body += "    yield address\n"
+    rows[target].end_line += 1
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
 def test_follow_returned_wrappers_through_a_constructor() -> None:
     rows = _pool()
     rows[0] = _unit(
@@ -360,6 +425,24 @@ def test_ambiguous_delegates_cannot_connect_the_public_call_to_a_raise() -> None
     rows.append(_unit("check", 50, "def check(item): return validate(item)\n"))
     assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
     rows.append(_unit("check", 10, "def check(item): return item\n", path="parcel/other.py"))
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
+@pytest.mark.parametrize("action", ["return", "raise ValueError", "break", "continue"])
+def test_a_guard_can_exit_before_the_check_that_names_the_input(action: str) -> None:
+    rows = _pool()
+    rows[4] = _unit(
+        "validate",
+        30,
+        "def validate(addresses):\n"
+        "    for item in addresses:\n"
+        "        if item.zone is None:\n"
+        f"            {action}\n"
+        "        if not valid(item.zone):\n"
+        "            raise PostalCodeError(item.zone)\n",
+    )
+    assert _helpers(rows, _QUESTION, []) == (4,)
+    rows[4].body = rows[4].body.replace("PostalCodeError(item.zone)", "PostalCodeError()")
     assert _helpers(rows, _QUESTION, []) == ()
 
 
@@ -689,6 +772,21 @@ def _state() -> _SearchState:
         run_vector=True,
         fusion_signals=True,
     )
+
+
+@pytest.mark.parametrize("entry", [1, 2, 3, 4])
+async def test_the_validator_fills_the_slots_around_a_named_entry_point(entry: int) -> None:
+    public, error, convert, writer, rule = _pool()
+    others = [_unit(f"other{i}", i, f"def other{i}(): pass\n") for i in range(45, 48)]
+    rows = [error, *others, convert, writer, rule]
+    rows.insert(entry, public)
+    expected = [error, rule, writer, convert]
+    expected.insert(entry, public)
+    state = _state()
+    order = await place_related(state, rows, _QUESTION, [])
+    assert order == [*expected, *others]
+    assert state.body_group == (rule.unit_id, writer.unit_id, convert.unit_id)
+    assert state.supporting_ids == (public.unit_id,)
 
 
 async def test_a_complete_raise_split_across_two_results_keeps_its_helpers_on_page_one() -> None:

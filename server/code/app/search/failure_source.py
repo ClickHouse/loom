@@ -160,7 +160,8 @@ def _caught_by(ranked: list[CodeUnit], cls: CodeUnit) -> set[str]:
             return caught
         parent = _one(ranked, cls.path, f"{module_scope(cls.path)}::{name}")
         if not parent:
-            return caught
+            # An imported parent can inherit from a type caught by the caller.
+            return set()
         cls = parent[1]
         if cls.kind != "class_skeleton" or len(cls.body) > MAX_BODY_CHARS:
             return set()
@@ -170,25 +171,43 @@ def _caught_by(ranked: list[CodeUnit], cls: CodeUnit) -> set[str]:
 def _caught_in(
     ranked: list[CodeUnit], path: str, fn: ast.FunctionDef, caught: set[str]
 ) -> set[str]:
-    """A handler can name a local alias of the exception or any of its parents."""
-    if not any(isinstance(node, ast.ExceptHandler | ast.withitem) for node in ast.walk(fn)):
+    """Check visible aliases in handlers and competing raises on the path."""
+    nodes = list(ast.walk(fn))
+    # Calling a generator does not establish that any of its statements ran.
+    if any(isinstance(n, ast.Yield | ast.YieldFrom) for n in nodes):
+        return set()
+    if not any(isinstance(n, ast.ExceptHandler | ast.withitem | ast.Raise) for n in nodes):
         return caught
-    scopes: list[ast.AST] = [fn]
+    bindings = list(nodes)
+    remaining = _MAX_CANDIDATES
     for row in ranked:
-        if row.path != path or row.kind not in {"other", "file_header"} or "as" not in row.body:
+        if row.path != path or row.kind not in {"other", "file_header"}:
+            continue
+        if "=" not in row.body and not re.search(r"\bas\b", row.body):
             continue
         name = next((n for n in sorted(caught) if n in row.body), None)
         if not name:
             continue
-        if len(scopes) > _MAX_CANDIDATES or not (module := _module_chunk(row, name)):
+        if not remaining or not (module := _module_chunk(row, name)):
             return set()
-        scopes.append(module)
-    return caught | {
-        node.asname
-        for scope in scopes
-        for node in ast.walk(scope)
-        if isinstance(node, ast.alias) and node.name in caught and node.asname
+        remaining -= 1
+        bindings.extend(_binding_nodes(module))
+    names = caught | {
+        n.asname for n in bindings if isinstance(n, ast.alias) and n.name in caught and n.asname
     }
+    for n in bindings:
+        match n:
+            case (
+                ast.Assign(targets=[ast.Name(id=alias)], value=value)
+                | ast.AnnAssign(target=ast.Name(id=alias), value=ast.expr() as value)
+            ):
+                if isinstance(value, ast.Name | ast.Attribute | ast.Tuple) and _catches(
+                    value, names
+                ):
+                    names.add(alias)
+    if any(_raises(n, alias, competing=True) for alias in names - caught for n in nodes):
+        return set()
+    return names
 
 
 def _catches(expr: ast.AST, caught: set[str]) -> bool:
@@ -207,11 +226,9 @@ def _can_propagate(nodes: list[ast.AST], error: str, caught: set[str]) -> bool:
             isinstance(s, _EXITS) and not _reraises(s, error) for s in node.finalbody
         ):
             return False
-        if isinstance(node, ast.withitem):
-            match node.context_expr:
-                case ast.Call(func=ast.Name(id="suppress") | ast.Attribute(attr="suppress")):
-                    if _catches(node.context_expr, caught):
-                        return False
+        # The suppressor itself can also be imported under another name.
+        if isinstance(node, ast.withitem) and _catches(node.context_expr, caught):
+            return False
         if isinstance(node, ast.ExceptHandler) and (
             node.type is None or _catches(node.type, caught)
         ):
@@ -316,9 +333,7 @@ def _site(
                     ),
                     body=[stmt],
                     orelse=[],
-                ) if receiver == obj and key == field:
-                    if isinstance(stmt, _EXITS):
-                        continue
+                ) if receiver == obj and key == field and not isinstance(stmt, _EXITS):
                     default = stmt
             raised_with_field = (obj, field) in _reads(raised, terms)
             if default or raised_with_field:
