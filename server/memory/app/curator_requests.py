@@ -259,7 +259,7 @@ async def _plan(
         read = next((r for r in held if not r["high"] and not r["scoped"]), held[0])
         judged[memory_id] = read
         # A row without a content hash names no content an opinion could be stored on,
-        # and the worker reads no older row in its place.
+        # and `curator.status` judges that row, so no older row is judged in its place.
         if read["content_sha256"]:
             rows[memory_id] = read
     sendable = [r for r in rows.values() if not r["high"] and not r["scoped"]]

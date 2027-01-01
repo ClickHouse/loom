@@ -966,7 +966,7 @@ async def test_a_proposals_section_beside_a_hidden_proposal_tells_none(
     async def running(org: str, ns: str) -> Any:
         return curator_status._Running("off", "off", None, None, [], False)
 
-    async def judged(org: str, ns: str, *, overridden: bool) -> Any:
+    async def judged(org: str, ns: str, *, overridden: bool, pass_figures: bool) -> Any:
         return CuratorOpinions(), None
 
     monkeypatch.setattr(curator_status, "_running", running)

@@ -1340,9 +1340,10 @@ async def test_a_request_reads_each_id_it_names_whatever_the_scan_cap(
     assist: _Assist, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the read of the ids a request names is cut at a scan cap below their
-    number, or when a named proposal past the cut of a full read is dropped as a decided
-    one is: the request would close `done` with no opinion and no `unanswered` entry for
-    a proposal its plan counted and priced."""
+    number, so a request for as many proposals as a pass takes up asks about fewer; or
+    when a named proposal past the cut of a full read is listed under `unanswered`,
+    which no reader of the request serves and which only puts the proposal behind every
+    other one in later passes, as one whose call failed."""
     await assist.tick()
     monkeypatch.setattr(settings, "memory_proposals_scan_cap", 2)
     assist.proposals = [_proposal(n) for n in (1, 2, 3)]
@@ -1353,12 +1354,14 @@ async def test_a_request_reads_each_id_it_names_whatever_the_scan_cap(
 
     # Two copies of proposal 4 fill a read of two rows, and proposal 5 lies past the cut.
     assist.model.calls.clear()
-    assist.proposals = [*_two_copies(4), _proposal(5)]
+    assist.proposals = [*_two_copies(4), _proposal(5), _proposal(6)]
     row = await assist.request((4, 0), (5, 0))
     assert assist.model.asked() == [4]
-    assert row["metadata"]["unanswered"] == [
-        {"memory_id": _id(5), "hash_prefix": opinions.hash_prefix(_sha(5)), "guide_revision": 3}
-    ]
+    assert row["metadata"]["unanswered"] == []
+    # It waits for a pass, at its place there: before the older proposal 6.
+    monkeypatch.setattr(settings, "memory_proposals_scan_cap", 2000)
+    await assist.tick()
+    assert assist.model.asked() == [4, 41, 5, 6]
 
 
 @pytest.mark.asyncio

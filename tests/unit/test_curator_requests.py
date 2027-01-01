@@ -730,7 +730,7 @@ async def test_a_proposal_stored_in_the_shadow_is_passed_over_by_its_own_code(
     assert alone.state == "nothing_to_ask" and len(world.rows) == 1
 
 
-async def test_the_plan_judges_the_row_of_an_id_the_worker_reads(world: _World) -> None:
+async def test_the_plan_judges_the_row_of_an_id_the_status_judges(world: _World) -> None:
     """Fails when the plan judges another row of an id than `curator.status` judges for
     the caller. A namespace restored into itself under another agent holds a pending
     proposal's id under a second key at a higher version, and the copies' texts can

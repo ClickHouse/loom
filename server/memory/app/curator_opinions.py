@@ -312,11 +312,7 @@ async def _eligible(org: str, namespace: str, guide_revision: int) -> list[dict[
 
 
 async def _chosen(
-    org: str,
-    namespace: str,
-    guide_revision: int,
-    chosen: Sequence[tuple[str, str]],
-    work: ModelWork,
+    org: str, namespace: str, guide_revision: int, chosen: Sequence[tuple[str, str]]
 ) -> list[dict[str, Any]]:
     """The proposals a request names that are still to ask about, in the request's
     order: each `(id, hash prefix)` of `chosen` with a copy that is a pending proposal a
@@ -329,9 +325,8 @@ async def _chosen(
     first `OPINIONS_A_PASS` distinct ids, as many as a pass takes up, each with the
     prefix it is first named with. The read takes the newest
     `LOOM_MEMORY_PROPOSALS_SCAN_CAP` rows of those ids, or as many rows as ids when the
-    ids are more. When it comes back full, a named proposal it did not find may lie past
-    the cut: it is left on `work` under `unanswered`, as one the step took up and has no
-    opinion on, and not dropped as a decided one is."""
+    ids are more: a named proposal past that cut is not asked about, and waits for a pass
+    at its place there."""
     first: dict[str, str] = {}
     for memory_id, prefix in chosen:
         first.setdefault(memory_id, prefix)
@@ -347,14 +342,7 @@ async def _chosen(
             prefix = hash_prefix(r["content_sha256"])
             copies[(r["id"], prefix)] = {**r, "hash_prefix": prefix}
     asked = await opinion_keys(org, namespace)
-    todo = [key for key in chosen if (*key, guide_revision) not in asked]
-    if len(found) == limit:
-        work.unanswered += [
-            {"memory_id": memory_id, "hash_prefix": prefix, "guide_revision": guide_revision}
-            for memory_id, prefix in todo
-            if (memory_id, prefix) not in copies
-        ]
-    return [copies[key] for key in todo if key in copies]
+    return [copies[key] for key in chosen if key in copies and (*key, guide_revision) not in asked]
 
 
 async def _ask(
@@ -451,7 +439,7 @@ async def run_step(
     todo = await (
         _eligible(org, namespace, guide.revision)
         if chosen is None
-        else _chosen(org, namespace, guide.revision, chosen, work)
+        else _chosen(org, namespace, guide.revision, chosen)
     )
     texts = await store.opinion_texts(org, namespace, todo, chars=codes.OPINION_TEXT_MAX)
     capture = await capture_consent.resolve_or_off(org, namespace) if texts else "off"

@@ -36195,9 +36195,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       another agent holds it. N's pass takes up, of each id, the newest copy of each
       content hash that has no opinion at the guide's revision, and sends each call the
       text of the copy it took up. N's request step reads the copies of the ids the
-      request names, at most the scan cap of rows or as many as the ids, asks about the
-      copy whose content has the prefix filed, and lists a named proposal a full read did
-      not find under `unanswered`. N's `opinions` section lists each id once, under the
+      request names, at most the scan cap of rows or as many as the ids, and asks about the
+      copy whose content has the prefix filed; a named proposal past that cut waits for a
+      pass. N's `opinions` section lists each id once, under the
       key of its newest row the caller's label scope admits under the namespace's own
       name, and judges it against that row's content hash; a row of the derived shadow
       takes no entry, and a caller not served the pass's figures is listed no
