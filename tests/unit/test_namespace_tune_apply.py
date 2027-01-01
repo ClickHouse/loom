@@ -327,7 +327,7 @@ async def test_an_unpublished_projection_fails_the_call_before_any_read_or_write
 
     drafts = await _drafts()
 
-    async def behind(*_: object) -> bool:
+    async def behind(*_: object, **__: object) -> bool:
         raise ProjectionBehindError()
 
     monkeypatch.setattr(pg_validation, "admit", behind)

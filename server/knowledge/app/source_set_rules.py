@@ -70,6 +70,7 @@ from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.removal_request import requester_of
+from server.knowledge.domain.served_counts import LABELS_FIELD
 from server.knowledge.domain.source_controls import (
     PENDING_DELAY,
     PREVIEW_TTL,
@@ -1222,15 +1223,14 @@ def set_rules_audit_subject(input: KnowledgeSourceSetRulesInput, response: Any) 
         "removed": removed,
         "change_ids": [c.get("id", "") for c in response.get("pending_changes") or []]
         or ([input.cancel_pending] if input.cancel_pending else []),
-        # Every reader of the namespace's audit lists the row: the counts only where no
-        # reader is hidden a document (`served_counts.recorded`), and none the answer
-        # withheld.
+        # Recorded whole, with the lapsed removal entries they were decided under, and null
+        # where the answer counted nothing: each reader of the namespace's audit is served
+        # them where its labels hide no document they count (`served_counts.audit_subject`).
         "matches": None
         if any(p.get("counts_withheld") for p in previews)
-        else served_counts.recorded(sum(int(p.get("matches") or 0) for p in previews)),
-        "documents": None
-        if would.get("counts_withheld")
-        else served_counts.recorded(int(would.get("documents") or 0)),
+        else sum(int(p.get("matches") or 0) for p in previews),
+        "documents": None if would.get("counts_withheld") else int(would.get("documents") or 0),
+        LABELS_FIELD: served_counts.labels(),
         "changed": bool(response.get("changed")),
     }
 

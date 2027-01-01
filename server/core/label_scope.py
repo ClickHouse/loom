@@ -135,12 +135,14 @@ CAPTURE_TURNS_MIGRATION: Final = 507
 # no user in the shadow, or in the target under a label that carries a removal, is refused
 # until every live build runs it.
 IMPORT_CHUNKS_MIGRATION: Final = 533
-# The migration that adds the label columns and `withheld` to the mark episodes
-# (schemas/migrations/539_document_mark_labels.sql). Its build stamps a derived shadow's
-# episodes with the label of the document version each describes and takes those a label
-# namespace's erasure reaches, so that erasure starts only once every live build runs it:
-# a saga an older build resumes would complete leaving them.
-EPISODE_LABEL_MIGRATION: Final = 539
+# The first build whose label namespace erasure takes the turns a capture stored apart
+# beside the facts it takes, which carry no label column, and whose census counts them
+# (schemas/migrations/555_label_reach_turns_gate.sql, no statement): an older build's step
+# leaves them, and no census finds them once the facts are gone. So that erasure starts
+# only once every live build runs it. It comes after the build that takes a derived
+# shadow's reached mark episodes (schemas/migrations/539_document_mark_labels.sql), which
+# the same wait covers.
+LABEL_REACH_TURNS_MIGRATION: Final = 555
 # A row's label columns: its label set id and its removals (`label_set_id`,
 # `reach_removed`).
 RowLabel = tuple[int, tuple[str, ...]]
@@ -2882,7 +2884,9 @@ _CAPTURE_TURNS = (
     "there, under the user that fact is stored under, where a read serves them only through "
     "the links of a memory it serves; a read that serves a session's turns reads the "
     "namespace alone, the check of who may delete a session counts one only for its writer "
-    "and an admin, and an erasure or the chunk repair finds them by session or id"
+    "and an admin, and an erasure or the chunk repair finds them by session or id, and an "
+    "erasure of a name the label of those facts names through the links of the facts it "
+    "takes and the raw-turn chunks it reaches"
 )
 _DOCUMENT_PART = (
     "part of a document's stored form (bytes, parses, anchors, links, marks, held values, "
