@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from server.core import leases
+from server.core import instances, leases
 from server.core.hashing import sha256_value
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryRestoreInput
@@ -254,6 +254,9 @@ def _deleted_row(memory_type: str, value: Any) -> MemoryRow:
 async def test_restore_only_reuses_the_vector_of_the_same_answer_and_cues(
     monkeypatch: pytest.MonkeyPatch, changed: str
 ) -> None:
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(instances, "fleet_at_cached", AsyncMock(return_value=True))
     existing = _deleted_row("semantic", "Zoe").model_copy(update={"applies_when": ["offline"]})
     ch = _CH(
         [

@@ -23,7 +23,7 @@ from fastapi import HTTPException
 
 import server.memory.app.handlers as mem_handlers
 import server.memory.app.move as mv
-from server.core import label_scope
+from server.core import instances, label_scope
 from server.core.errors import LoomServerError, ValidationError
 from server.core.hashing import served_content_sha256, sha256_value, sha256_value_json
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
@@ -287,6 +287,9 @@ def _redirect_row(ch: _CH) -> dict[str, Any]:
 def test_plain_move_writes_the_destination_through_memory_set_with_the_sources_columns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(instances, "fleet_at_cached", AsyncMock(return_value=True))
     h = _Harness(monkeypatch, source=_source(applies_when=["replica lag"]))
     out = _move(_inp())
 

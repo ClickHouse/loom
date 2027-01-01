@@ -2082,7 +2082,11 @@ async def _commit_followers(conn: Any, caused: Sequence[jobs.Spec]) -> None:
     await jobs.enqueue_all(caused, conn=conn)
 
 
-def _encoded_commit_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+async def _prepare_commit_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    from server.memory.store.inserts import require_cue_support
+
+    # Check before committing any head or delivery, not when a publisher sends it.
+    await require_cue_support(rows)
     stored = [encode_row(r) for r in rows]
     if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
         # A namespace's generation shares its key with the policy generations.
@@ -2130,7 +2134,7 @@ async def commit_versions(
     copy's deleted memory before both (`_refuse_deleted_copies`), followed, with
     `Admission.heads_first`, by the heads' recheck."""
     started = time.monotonic()
-    stored = _encoded_commit_rows(rows)
+    stored = await _prepare_commit_rows(rows)
     per_row = _version_delivery_targets(stored, targets)
     per_scope, scopes, heads, keys = _batch_indexes(stored, admission)
     check_keys = _checked_keys(keys, admission)

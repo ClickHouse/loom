@@ -1945,6 +1945,34 @@ def _version_row(**over: Any) -> dict[str, Any]:
     return build_memory_version_row(_memory_head(), **over)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cues,ready", [([], False), (["billing"], False), (["billing"], True)])
+async def test_fleet_gate_for_recall_cues(monkeypatch, cues, ready):
+    from server.core import instances
+    from server.core.paths import MIGRATIONS_DIR
+
+    fleet = AsyncMock(return_value=ready)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet)
+    admission = AsyncMock(side_effect=RuntimeError("reached admission"))
+    monkeypatch.setattr(pg_memory.suite_gate, "read", admission)
+    batch = [_version_row(), _version_row(memory_key="second", applies_when=cues)]
+    commit = pg_memory.commit_versions(
+        batch, [{}, {}], writer="a", rules={}, protection=frozenset()
+    )
+    if cues and not ready:
+        with pytest.raises(OverloadedError, match="not every Loom server"):
+            await commit
+        admission.assert_not_awaited()
+    else:
+        with pytest.raises(RuntimeError, match="reached admission"):
+            await commit
+    if cues:
+        (migration,) = MIGRATIONS_DIR.glob("*_memory_applies_when.sql")
+        fleet.assert_awaited_once_with(int(migration.name.split("_")[0]))
+    else:
+        fleet.assert_not_awaited()
+
+
 def test_a_copy_of_the_row_a_write_replaces_drawn_above_it_sends_it_back() -> None:
     """memory.apply labels the head while a set of a new value is in flight: the label,
     drawn after the set's version, keeps the value the set replaces, and the head would

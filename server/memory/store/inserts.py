@@ -34,6 +34,17 @@ def check_memory_rows(rows: Sequence[Mapping[str, Any]]) -> None:
             )
 
 
+APPLIES_WHEN_MIGRATION = 559
+
+
+async def require_cue_support(rows: Sequence[Mapping[str, Any]]) -> None:
+    """Older publishers reject nonempty cues and older workers embed only the answer."""
+    if any(row.get("applies_when") for row in rows):
+        from server.auth import machines
+
+        await machines.require_fleet_cached(APPLIES_WHEN_MIGRATION)
+
+
 async def insert_memory_versions(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -103,6 +114,8 @@ async def insert_memory_versions(
         if publish_now:
             await pg_publish.publish(committed)
         return len(rows)
+    if not published:
+        await require_cue_support(rows)
     ch = ch or _default_client()
     from server.memory.store import refusals
     from server.memory.store.write_fence import checked_write

@@ -12,12 +12,13 @@ import time
 from datetime import timedelta
 from types import SimpleNamespace as NS
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import audit_label
+from server.core import audit_label, instances
 from server.core.datetimes import utc_now
 from server.core.errors import BackendUnavailableError, ProviderUnavailableError
 from server.core.hashing import sha256_value
@@ -1084,6 +1085,7 @@ async def test_a_verdict_lands_on_the_row_as_changed_while_its_check_ran(
         ),
         "duplicate": _duplicate("duplicate"),
     }
+    monkeypatch.setattr(instances, "fleet_at_cached", AsyncMock(return_value=True))
     ch, calls = _wire(monkeypatch, results[verdict], existing_by_id=_existing_row())
     head = _stored_beside_a_peer(monkeypatch, ch)
     check = cf.check_on_commit
