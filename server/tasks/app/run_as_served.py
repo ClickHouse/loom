@@ -140,7 +140,7 @@ def _live(head: Any, now: datetime) -> bool:
 
 def _held(ladder: dict[str, list[LadderVersion]], key: str) -> list[Held]:
     """The versions the memory history holds of `key`, as `resolve` takes them."""
-    return [Held(v.key_id[:3], v.version, v.sha256) for v in ladder.get(key, [])]
+    return [Held(v.key_id[:3], v.version, v.sha256, v.readable) for v in ladder.get(key, [])]
 
 
 def _ladder_matches(
@@ -155,9 +155,11 @@ def _ladder_matches(
     of shared copies holds of the key (`resolve`), by key, with the lowest version
     listed of each key a list of which is cut (`floors`); the identity each item's
     `now` is judged under (that of its newest matched revision, else the one identity
-    that holds the key); the (identity, version) pairs to read; and those read for
-    the guards of their key alone: the newest version of a key no revision matched,
-    so its `now` is judged over the key's versions, as a read by key judges it."""
+    that holds a version of the key the caller may read); the (identity, version) pairs
+    to read; and those read for the guards of their key alone: the newest version the
+    caller may read of a key no revision matched, so its `now` is judged over the key's
+    versions, as a read by key judges it. A version the caller may not read is neither
+    a holder nor that newest version, as where it was never written."""
     resolved: dict[str, list[Resolved]] = {}
     identity: dict[str, KeyId] = {}
     asked: list[tuple[KeyId, int]] = []
@@ -169,12 +171,13 @@ def _ladder_matches(
         matches = [resolve(revision, held, copies, floor) for revision in item.revisions]
         resolved[item.key] = matches
         found = [(*m.held.identity, item.key) for m in matches if m.held is not None]
-        holders = {h.identity for h in held}
+        readable = [h for h in held if h.readable]
+        holders = {h.identity for h in readable}
         if found:
             identity[item.key] = found[0]
         elif len(holders) == 1 and not any(m.shared for m in matches):
             identity[item.key] = (*next(iter(holders)), item.key)
-            guards.append((identity[item.key], max(h.version for h in held)))
+            guards.append((identity[item.key], max(h.version for h in readable)))
         asked += [((*m.held.identity, item.key), m.held.version) for m in matches if m.held]
     return resolved, identity, asked, guards
 

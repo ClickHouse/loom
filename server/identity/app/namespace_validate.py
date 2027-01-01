@@ -586,11 +586,14 @@ _CODE_LINKS_STALE = (
 
 
 async def _code_links_stale(params: dict[str, Any]) -> list[dict[str, Any]]:
-    """`code_links_stale`'s rows, newest check first, in the shape the SQL checks give."""
+    """`code_links_stale`'s rows, newest check first, in the shape the SQL checks give.
+    The check is named in `skipped`, not counted as zero, where the links it listed have
+    all left the authority's heads (`stale_links` with `counted`), as `code_rename_edits`
+    and the `code_unlinked_*` checks are where their rows all left."""
     from server.memory.app.code_link_reads import stale_links
 
     links = await stale_links(
-        params["org"], params["ns"], params["keys"] or None, limit=params["lim"]
+        params["org"], params["ns"], params["keys"] or None, limit=params["lim"], counted=True
     )
     return [
         {

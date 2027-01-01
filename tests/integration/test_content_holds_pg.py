@@ -729,7 +729,7 @@ async def test_the_masking_pass_masks_a_held_namespace_as_any_other(shards: Shar
 
     result = content_masking.Result()
     await content_masking.mask_shard(shard_id, result)
-    assert await content_masking.mask_postings(c, await content_passes.now(c)) == 1
+    assert await content_masking.mask_postings(c, shard_id, await content_passes.now(c)) == 1
     assert result.namespaces >= 1
     assert not await _version_rows(c, entry, HELD, old.content_version)
     assert await _segments(c, entry, HELD, old.content_version) == 1
