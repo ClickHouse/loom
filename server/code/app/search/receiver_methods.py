@@ -150,22 +150,31 @@ def _base(ranked: list[CodeUnit], scope: str) -> tuple[str, CodeUnit] | None:
     return f"{module}::{match[1]}", outline
 
 
-def _class_rebinding(ranked: list[CodeUnit], selected: list[int]) -> bool:
+def _conflicting_outline(outline: CodeUnit, method: CodeUnit) -> bool:
     # Method bodies are separate chunks. A class outline retains assignments
     # but can have incomplete signatures, so it need not parse as Python.
-    names = {ranked[i].symbol.rpartition("::") for i in selected}
-    for row in ranked:
-        if row.kind != "class_skeleton" or row.path != ranked[0].path:
-            continue
-        for parent, _, name in names:
-            if unnumbered(row.symbol) != parent:
-                continue
-            if row.elided or len(row.body) > _BODY_CHARS:
-                return True
-            target = rf"\b{re.escape(name)}\b"
-            if re.search(rf"{target}\s*(?:[,:=]|[-+*/%&|^@<>]+=)|\bdel\s+{target}", row.body):
-                return True
-    return False
+    parent, _, name = method.symbol.rpartition("::")
+    if unnumbered(outline.symbol) != parent:
+        return False
+    if (
+        outline.symbol != parent
+        or outline.elided
+        or len(outline.body) > _BODY_CHARS
+        or not 0 < outline.start_line < method.start_line <= method.end_line <= outline.end_line
+    ):
+        return True
+    target = rf"\b{re.escape(name)}\b"
+    if re.search(rf"{target}\s*(?:[,:=]|[-+*/%&|^@<>]+=)|\bdel\s+{target}", outline.body):
+        return True
+    # Overload signatures can precede one implementation.
+    header = re.compile(rf"\s*(?:async\s+)?def\s+{target}\s*[(\[]")
+    previous = ""
+    definitions = 0
+    for line in outline.body.splitlines():
+        if header.match(line) and previous not in {"@overload", "@typing.overload"}:
+            definitions += 1
+        previous = line.strip()
+    return definitions > 1
 
 
 def _unchanged(
@@ -271,6 +280,11 @@ def select_receiver(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
         chain.append(fn)
         if key:
             break
-    if len(selected) == 1 or _class_rebinding(ranked, selected):
+    if len(selected) == 1 or any(
+        _conflicting_outline(row, ranked[i])
+        for row in ranked
+        if row.kind == "class_skeleton" and row.path == root.path
+        for i in selected
+    ):
         return ()
     return tuple(selected) if _unchanged(ranked, methods, chain) else ()

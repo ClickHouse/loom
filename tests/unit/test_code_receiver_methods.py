@@ -284,6 +284,27 @@ def test_a_rebinding_in_the_declaring_class_hides_the_old_method(inherited: bool
     assert select_receiver(rows, _SETTING if inherited else _QUESTION) == ()
 
 
+@pytest.mark.parametrize("change", ["duplicate", "other class", "overload"])
+def test_a_single_ranked_method_must_agree_with_its_declaring_outline(change: str) -> None:
+    rows = _signed()
+    stub = "    async def should_refresh(self, settings): ...\n"
+    if change == "overload":
+        stub = "    @overload\n" + stub
+    rows.append(
+        CodeUnit(
+            path=rows[0].path,
+            start_line=11 if change == "other class" else 2,
+            end_line=18,
+            symbol="src.message::Packet",
+            kind="class_skeleton",
+            body="class Packet:\n"
+            + ("" if change == "other class" else stub)
+            + "    def should_refresh(self, settings):\n    # …\n",
+        )
+    )
+    assert select_receiver(rows, _SETTING) == ((0, 5) if change == "overload" else ())
+
+
 def test_a_base_constructor_can_replace_a_subclass_method() -> None:
     rows = _parts()
     rows.append(
