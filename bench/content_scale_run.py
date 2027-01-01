@@ -767,7 +767,7 @@ async def daily_step(shard: int) -> None:
     and the caller's tag kept for its own."""
     with ch.query_tag(load.MASKING_TAG):
         c = await content_directory.writer_client(shard)
-        await content_masking.mask_postings(c, await content_passes.now(c))
+        await content_masking.mask_postings(c, shard, await content_passes.now(c))
 
 
 async def _on_stack(
