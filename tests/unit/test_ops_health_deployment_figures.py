@@ -348,12 +348,12 @@ def test_with_no_class_admitted_the_withheld_answer_names_no_class_the_size_fits
     monkeypatch.setattr(_ch, "get_client", lambda: _CH(80_000_000))
     cap = next(c for c in _health(_org_admin()).checks if c.name == "capacity_class")
     assert (cap.status, cap.repair) == ("ok", "")
-    assert cap.detail == f"{cc.NONE_ADMITTED}; {ops_mod.FIGURES_WITHHELD}"
     assert (cap.data["state"], cap.data["next_class"], cap.data["next_run"]) == (
         "none_admitted",
         None,
         "",
     )
+    assert cap.detail == f"{cc.NONE_ADMITTED}; {ops_mod.FIGURES_WITHHELD}"
 
 
 def test_a_request_with_no_principal_while_auth_is_on_reads_no_figure() -> None:
