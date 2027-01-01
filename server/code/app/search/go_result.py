@@ -101,7 +101,8 @@ def select_go_result(
     definition: str,
 ) -> tuple[int, ...]:
     """Use the resolved package call to disambiguate a method, even after file diversity."""
-    from server.code.app.search.function_question import asks_for_behavior_source
+    from server.code.app.answer_excerpts import asks_for_named_callers
+    from server.code.app.search.function_question import asks_for_behavior_source, asks_for_wrapper
 
     if len(query) > MAX_BODY_CHARS or not query.endswith("?") or "." not in query:
         return ()
@@ -116,9 +117,12 @@ def select_go_result(
     ):
         return ()
     text = _QUOTED.sub("_", query).replace("`", "")
-    package = re.escape(selector.partition(".")[0])
+    package, _, producer = selector.partition(".")
+    package = re.escape(package)
+    # A function parameter or receiver can shadow the package just as
+    # a local assignment can. Do not infer lexical scope from a signature.
     if any(c in text for c in ('"', "//", "/*", "~~~")) or re.search(
-        rf"\b(?:var|const)\s+(?:\w+\s*,\s*)*{package}\b|"
+        rf"\b(?:func|import)\b|\b(?:var|const|type)\s+(?:\w+\s*,\s*)*{package}\b|"
         rf"\b{package}\b(?:\s*,\s*\w+)*\s*:?=(?!=)",
         text,
     ):
@@ -136,7 +140,14 @@ def select_go_result(
         prose,
         flags=re.I,
     )
-    if not asks_for_behavior_source(prose):
+    # Keep an explicit subject such as "the function wrapping Open".
+    # The shared wrapper check treats "the function" alone as a pronoun.
+    subject = re.sub(r"\b(?:the|that|this) (method|function)\b", r"\1", prose, flags=re.I)
+    if (
+        not asks_for_behavior_source(prose)
+        or asks_for_named_callers(prose, producer)
+        or asks_for_wrapper(subject, producer)
+    ):
         return ()
     units = _members(source, ranked, duplicates)
     if units.get(source.symbol) is not source:

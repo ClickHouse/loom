@@ -74,6 +74,11 @@ async def test_chaining_rechecks_the_type_after_each_call(steps: str) -> None:
         "pack := alternate",
         "var pack Proxy",
         "var first, pack Proxy",
+        "func check(pack *Client)",
+        "func (pack *Client) validate()",
+        "func check(first, pack *Client)",
+        "type pack Worker",
+        'import pack "foreign/source"',
         "pack = client",
         "pack, ok := clients[id]",
         "pack, ok = clients[id]",
@@ -136,11 +141,19 @@ async def test_neither_a_name_nor_a_different_receiver_establishes_the_call(q: s
     assert not st.body_group
 
 
-async def test_a_caller_request_keeps_the_method_that_makes_the_call() -> None:
+@pytest.mark.parametrize(
+    "q",
+    [
+        "I run pack.Open(buf, mode).Size(). What other methods call it and why?",
+        "When do other methods call pack.Open(buf, mode).Size()?",
+        "Which functions call pack.Open(buf, mode).Size() and what do they do?",
+        "What does the function wrapping pack.Open(buf, mode).Size() return?",
+    ],
+)
+async def test_a_caller_request_keeps_the_method_that_makes_the_call(q: str) -> None:
     st, rows = _state(), _rows()
     rows[4] = _unit("Log", "func Log(p Page) { println(p.Size()) }", 27)
     _pin(st, rows[0])
-    q = "I run pack.Open(buf, mode).Size(). What other methods call it and why?"
     order = await _order(st, rows, q)
     assert rows[4].unit_id in [u.unit_id for u in order[:5]]
     assert not st.body_group
