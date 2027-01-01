@@ -25,6 +25,19 @@ import time
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
+from server.code.app.answer_excerpts import (
+    declares_owner,
+    fit_excerpts,
+    member_bodies,
+    named_bodies,
+    primary_covers_names,
+    related_pair,
+    rendered_code,
+    restore_bodies,
+    self_contained_call,
+    source_for_pointers,
+    text_cost,
+)
 from server.code.app.answers_cache import (
     _exact_cached,
     _pre_synthesis_cache_on,
@@ -33,7 +46,6 @@ from server.code.app.answers_cache import (
     _serve_from_cache,
 )
 from server.code.app.answers_entry import (
-    _EXCERPT_CHARS,
     _EXPAND_SYSTEM,
     _HISTORY_NOTE,
     _MAX_CONTEXT_UNITS,
@@ -49,6 +61,7 @@ from server.code.app.answers_entry import (
 from server.code.app.common import AsOfAcross
 from server.code.app.history import holds_tracker_records
 from server.code.app.search import CodeSearchResult
+from server.code.domain.index.question_kind import QUESTION_STOPWORDS, asks_about_behavior
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.core.errors import ModelEndpointInsecure, error_kind
@@ -73,10 +86,7 @@ def names_pr_or_issue(question: str) -> bool:
     return bool(_PR_OR_ISSUE_RE.search(question or ""))
 
 
-_QUESTION_STOPWORDS = frozenset(
-    "how does do the a an are is where what when why in on of for to from "
-    "with and or get set old new".split()
-)
+_MIN_EXPANSION_TERMS = 2
 
 
 async def ask(
@@ -207,6 +217,11 @@ async def _answer_fresh(
     # excerpt is still answerable from them, so an empty unit list abstains only when
     # the history is empty too.
     history = history_lines(retrieval.history or {})
+    token_budget = search_kwargs.get("token_budget", 0)
+    # Even a pointer can exceed the budget. An empty page after a match must
+    # not become a negative cache entry for larger requests in this bucket.
+    if token_budget and not retrieval.abstain and not retrieval.units and not history:
+        return _budget_exhausted(retrieval)
     # NONE is only a proposal, not stronger evidence than the repository index. This
     # extra check costs retrieval only for suspected off-repository questions and keeps
     # a repository-specific expansion prompt from rejecting another indexed stack.
@@ -236,17 +251,44 @@ async def _answer_fresh(
             answer="",
             citations=_citations_of(retrieval.units),
         )
-    return await _grounded_answer(ctx, llm, retrieval, history)
+    return await _grounded_answer(
+        ctx,
+        llm,
+        retrieval,
+        history,
+        token_budget=token_budget,
+        fill_cards=search_kwargs.get("bodies", "auto") == "auto",
+    )
+
+
+def _budget_exhausted(retrieval: CodeSearchResult) -> AskResult:
+    result = AskResult(
+        source="abstained",
+        abstain=True,
+        abstain_reason="context budget exhausted",
+        retrieval=retrieval,
+    )
+    _mark_incomplete(
+        result, "context budget exhausted", "No repository evidence fit the context budget."
+    )
+    return result
 
 
 async def _grounded_answer(
-    ctx: _AskCtx, llm: Any, retrieval: CodeSearchResult, history: list[str]
+    ctx: _AskCtx,
+    llm: Any,
+    retrieval: CodeSearchResult,
+    history: list[str],
+    *,
+    token_budget: int = 0,
+    fill_cards: bool = True,
 ) -> AskResult:
-    repo, org, ns, question = ctx.repo, ctx.org, ctx.ns, ctx.question
-    units = retrieval.units[:_MAX_CONTEXT_UNITS]
-    if units:
-        units = units + await _expand_mechanism(repo, org, ns, question, units, ctx.model)
-    memory = await _inject_memory_context(question, _asking_org(org))
+    org, question = ctx.org, ctx.question
+    units, history, memory, source_first = await _answer_context(
+        ctx, retrieval, history, token_budget, fill_cards
+    )
+    if not units and not history:
+        return _budget_exhausted(retrieval)
     try:
         # Judged by the namespace of each unit a search over several namespaces served, by
         # the bound memory namespace its excerpts come from, and by the tracker the history
@@ -260,8 +302,9 @@ async def _grounded_answer(
                 llm,
                 question,
                 units,
-                memories=[f"[{m.label}] {m.text}" if m.label else m.text for m in memory.items],
+                memories=[_memory_line(m) for m in memory.items],
                 history=history,
+                source_first=source_first,
             )
     except ModelEndpointInsecure as exc:
         # held unsent (logged where held): the cited evidence, as for a failed synthesis
@@ -282,13 +325,16 @@ async def _grounded_answer(
     # but NEVER memoized: a cached junk answer is served forever. An answer grounded in
     # a non-public memory namespace is served to this caller and never memoized for the
     # next one. A memoized one names the memory it quoted, for the erasure saga.
-    answer, coverage = _split_coverage(answer)
+    answer, coverage = _split_coverage(
+        answer, question=question, marker_in_prompt=synthesis.marker_in_prompt
+    )
     result = AskResult(
         answer=answer,
         citations=citations,
         source="synthesized",
         retrieval=retrieval,
         tokens_returned=len(answer) // 4,
+        context_tokens=0 if synthesis.refused else synthesis.context_tokens,
         coverage=coverage,
         # the files the synthesis was SHOWN: an entry is stale when any of them changes,
         # cited or not
@@ -308,8 +354,20 @@ async def _grounded_answer(
         result.abstain = True
         result.abstain_reason = "synthesis_refused"
         result.source = "abstained"
+    locations_only = (
+        bool(token_budget)
+        and fill_cards
+        and not history
+        and not memory.items
+        and all(u.elided and not u.body.strip() and not u.signature.strip() for u in units)
+    )
+    if locations_only and not result.abstain:
+        _disclose_locations(result, question)
+    # A location may answer a navigation question. A similar question with
+    # the same identifiers can ask about behavior instead.
     result.memoize = (
-        not result.partial
+        not locations_only
+        and not result.partial
         and result.coverage != "none"
         # a history of numbered items is read under this caller's grant on the tracker,
         # records or none, and the cache is served to every reader of the code namespace
@@ -317,6 +375,19 @@ async def _grounded_answer(
         and await _memory_context_cacheable(org, memory)
     )
     return result
+
+
+def _disclose_locations(result: AskResult, question: str) -> None:
+    """The model can locate code by name. An explanation needs source."""
+    note = "The model saw only names and locations."
+    if asks_about_behavior(question):
+        _mark_incomplete(
+            result,
+            "only code locations fit the context budget",
+            note + " Check the source to confirm behavior.",
+        )
+    else:
+        result.note = f"{result.note} {note}".strip()
 
 
 def _synthesis_unavailable(
@@ -386,6 +457,8 @@ async def _expand_mechanism(
     question: str,
     units: list[CodeUnit],
     model: str,
+    *,
+    primary_agreement: bool = False,
 ) -> list[CodeUnit]:
     """Retrieval can land the right FILE while the implementing function's
     chunk ranks below the context cutoff. Recover it structurally: score
@@ -395,8 +468,8 @@ async def _expand_mechanism(
     try:
         from server.code.domain.extract.tokenize import code_tokens
 
-        qtok = {t for t in code_tokens(question) if len(t) > 2 and t not in _QUESTION_STOPWORDS}
-        if not qtok:
+        qtok = {t for t in code_tokens(question) if len(t) > 2 and t not in QUESTION_STOPWORDS}
+        if len(qtok) < _MIN_EXPANSION_TERMS:
             return []
         paths = list(dict.fromkeys(u.path for u in units))[:8]
         covered = {(u.path, u.symbol) for u in units}
@@ -405,12 +478,21 @@ async def _expand_mechanism(
         for s in syms:
             ntok = set(code_tokens(str(s["name"])))
             overlap = len(ntok & qtok)
-            if overlap >= 2 and (str(s["path"]), str(s["qualified_name"])) not in covered:
+            if (
+                overlap >= _MIN_EXPANSION_TERMS
+                and (str(s["path"]), str(s["qualified_name"])) not in covered
+            ):
                 scored.append((overlap + min(overlap / max(len(ntok), 1), 0.99), s))
         scored.sort(key=lambda t: -t[0])
         out: list[CodeUnit] = []
         seen_chunks = {u.unit_id for u in units if u.unit_id}
         ranked = [symbol for _, symbol in scored[: _MAX_EXPANSION_UNITS * 2]]
+        # The score's integer part is the overlap. Keep stronger matches and
+        # named dependencies even when the first result looks decisive.
+        if primary_agreement and ranked and int(scored[0][0]) == _MIN_EXPANSION_TERMS:
+            names = {re.split(r"::|\.", str(s["name"]))[-1] for s in ranked}
+            if primary_covers_names(question, units, names, syms):
+                return []
         matches: dict[int, dict[str, Any] | None] = {}
         for index, s in enumerate(ranked):
             if len(out) >= _MAX_EXPANSION_UNITS:
@@ -437,7 +519,8 @@ async def _expand_mechanism(
                     start_line=int(best.get("start_line") or 0),
                     end_line=int(best.get("end_line") or 0),
                     symbol=str(s["qualified_name"]),
-                    kind="mechanism_expansion",
+                    kind=str(best.get("kind") or "other"),
+                    via="mechanism_expansion" if best.get("scope") == s["qualified_name"] else "",
                     signature=str(s.get("signature") or ""),
                     body=str(best.get("content") or ""),
                 )
@@ -539,6 +622,8 @@ class _SynthesisResult(NamedTuple):
     text: str
     partial_reason: str
     refused: bool
+    context_tokens: int
+    marker_in_prompt: bool
 
 
 @staged("code_answer")
@@ -548,30 +633,33 @@ async def _synthesize(
     units: list[CodeUnit],
     memories: list[str] | None = None,
     history: list[str] | None = None,
+    source_first: bool = False,
 ) -> _SynthesisResult:
-    excerpts = "\n\n".join(
-        f"[{u.path}:{u.start_line}-{u.end_line}] {u.symbol}{u.signature}\n{u.body[:_EXCERPT_CHARS]}"
-        for u in units
-    )
-    prompt = f"Question: {question}\n\nCode excerpts:\n\n{excerpts or '(none)'}"
+    excerpts, tokens = rendered_code(units, source_first=source_first)
+    if source_first:
+        prompt = f"Code excerpts:\n\n{excerpts}\n\nQuestion: {question}"
+    else:
+        prompt = f"Question: {question}\n\nCode excerpts:\n\n{excerpts or '(none)'}"
     if history:
         # The repository's own PR / issue records are authoritative for "was it merged",
         # "who opened it", "which issue does it link to" — questions the code text
         # cannot answer.
-        joined = "\n".join(f"- {h}" for h in history)
+        joined = _bullets(history)
         prompt += _HISTORY_NOTE + joined
+        tokens += text_cost(joined)
     if memories:
         # Reverse enrichment: the code index shows WHAT the code is; the memory
         # plane holds WHY (the decisions, PR rationale, prior incidents) — which
         # the code alone cannot answer. Offer it as clearly-labeled background,
         # never as a substitute for the cited code.
-        joined = "\n".join(f"- {m}" for m in memories)
+        joined = _bullets(memories)
         prompt += _MEMORY_NOTE + joined
+        tokens += text_cost(joined)
     res = await llm.complete(_SYNTH_SYSTEM, prompt, max_tokens=llm_max_tokens("code_answer_synth"))
     stop = str(getattr(res, "stop_reason", "") or "")
     reason = "" if is_complete_stop(stop) else "synthesis limited by provider"
     refused = stop in {"content_filter", "refusal", "content_filtered", "guardrail_intervened"}
-    return _SynthesisResult(str(res.text).strip(), reason, refused)
+    return _SynthesisResult(str(res.text).strip(), reason, refused, tokens, "COVERAGE:" in prompt)
 
 
 class MemoryExcerpt(NamedTuple):
@@ -593,14 +681,133 @@ class MemoryContext:
     items: tuple[MemoryExcerpt, ...] = ()
 
 
+def _bullets(lines: list[str]) -> str:
+    return "\n".join(f"- {line}" for line in lines)
+
+
+def _memory_line(item: MemoryExcerpt) -> str:
+    return f"[{item.label}] {item.text}" if item.label else item.text
+
+
+class _Evidence(NamedTuple):
+    units: list[CodeUnit]
+    history: list[str]
+    memory: MemoryContext
+    source_first: bool = False
+
+
+async def _answer_context(
+    ctx: _AskCtx, retrieval: CodeSearchResult, history: list[str], limit: int, fill_cards: bool
+) -> _Evidence:
+    seeds = retrieval.units[:_MAX_CONTEXT_UNITS]
+    extra = []
+    if seeds:
+        extra = await _expand_mechanism(
+            ctx.repo,
+            ctx.org,
+            ctx.ns,
+            ctx.question,
+            seeds,
+            ctx.model,
+            primary_agreement=(
+                not limit
+                and fill_cards
+                and not history
+                and seeds[0].lexical_rank == seeds[0].vector_rank == 1
+                and not retrieval.partial
+                and retrieval.epistemic != "partial"
+                and not retrieval.constrained
+            ),
+        )
+    memory = await _inject_memory_context(ctx.question, _asking_org(ctx.org))
+    units = seeds + extra
+    if not limit:
+        return _Evidence(units, history, memory)
+    cost = _evidence_cost(units, history, memory)
+    sparse = fill_cards and sum(u.elided for u in seeds) * 2 > len(seeds)
+    can_restore = sparse and not history and not memory.items and bool(retrieval.pool)
+    complete_page = can_restore and not retrieval.partial and retrieval.epistemic != "partial"
+    if complete_page:
+        member = member_bodies(ctx.question, seeds, extra, retrieval.pool, limit)
+        if member:
+            return _Evidence(member, history, memory, cost > limit and declares_owner(member))
+    if cost <= limit:
+        if complete_page and asks_about_behavior(ctx.question):
+            pair = related_pair(ctx.question, seeds, extra, retrieval.pool, limit)
+            if pair:
+                return _Evidence(pair, history, memory)
+        if can_restore and not extra:
+            source = source_for_pointers(ctx.question, seeds, retrieval.pool[0], limit, cost)
+            if source:
+                return _Evidence([source], history, memory)
+        return _Evidence(units, history, memory)
+    if can_restore:
+        direct = named_bodies(ctx.question, seeds, retrieval.pool, limit)
+        if direct:
+            return _Evidence(direct, history, memory, self_contained_call(ctx.question, direct))
+        restored = _matching_bodies(ctx.question, seeds, extra, retrieval.pool, limit)
+        if restored:
+            return _Evidence(restored, history, memory)
+    return _fit_context(units, history, memory, limit, ctx.question)
+
+
+def _evidence_cost(units: list[CodeUnit], history: list[str], memory: MemoryContext) -> int:
+    _, code = rendered_code(units)
+    return (
+        code
+        + text_cost(_bullets(history))
+        + text_cost(_bullets([_memory_line(m) for m in memory.items]))
+    )
+
+
+def _matching_bodies(
+    question: str, seeds: list[CodeUnit], extra: list[CodeUnit], pool: list[CodeUnit], limit: int
+) -> list[CodeUnit]:
+    """Replace outlines only when the restored names cover two question terms."""
+    from server.code.domain.extract.tokenize import code_tokens
+
+    concrete = [u for u in extra if u.kind != "class_skeleton"]
+    shown, used = fit_excerpts(seeds + concrete, question, limit, 0)
+    restore_bodies(shown, pool, limit, used, question, seeds)
+    hidden = {u.unit_id for u in seeds if u.elided}
+    terms = {t for t in code_tokens(question) if len(t) > 2 and t not in QUESTION_STOPWORDS}
+    matches: set[str] = set()
+    for unit in shown:
+        if unit.unit_id in hidden and unit.body:
+            matches.update(terms.intersection(code_tokens(unit.symbol.rsplit("::", 1)[-1])))
+    return shown if len(matches) >= 2 else []
+
+
+def _fit_context(
+    units: list[CodeUnit],
+    history: list[str],
+    memory: MemoryContext,
+    limit: int,
+    question: str,
+) -> _Evidence:
+    """Reserve whole history records, then code and any remaining memory records."""
+    records: list[str] = []
+    for line in history:
+        if text_cost(_bullets([*records, line])) <= limit:
+            records.append(line)
+    shown, used = fit_excerpts(units, question, limit, text_cost(_bullets(records)))
+    notes: list[MemoryExcerpt] = []
+    for item in memory.items:
+        cost = text_cost(_bullets([_memory_line(m) for m in [*notes, item]]))
+        if used + cost <= limit:
+            notes.append(item)
+    return _Evidence(shown, records, MemoryContext(memory.org, memory.namespace, tuple(notes)))
+
+
 def _asking_org(target_org: str) -> str:
     """The org a `code.ask`'s memory enrichment is charged to: the org the in-flight gate
     charges, which is the verified caller's org, else `target_org` when the token has no
     single org (a wildcard-org token or auth off)."""
-    from server.auth.context import current_caller
+    from server.auth.context import current_auth
     from server.core.naming import present
 
-    caller = present(current_caller()[1])
+    auth = current_auth()
+    caller = present(auth.org if auth is not None else None)
     return target_org if caller in (None, "*") else caller
 
 
@@ -761,15 +968,44 @@ async def _memory_context_cacheable(org: str, memory: MemoryContext) -> bool:
         return False
 
 
-def _split_coverage(answer: str) -> tuple[str, str]:
-    """Strip the trailing self-grade line; default to 'partial' when the
-    model forgot it (cache rather than lose a probably-fine answer)."""
+def _split_coverage(
+    answer: str, *, question: str = "", marker_in_prompt: bool = False
+) -> tuple[str, str]:
+    """Only the requested final line can establish full coverage."""
     lines = answer.rstrip().splitlines()
     if lines and lines[-1].strip().upper().startswith("COVERAGE:"):
         grade = lines[-1].split(":", 1)[1].strip().lower()
         body = "\n".join(lines[:-1]).rstrip()
         return body, grade if grade in ("full", "partial", "none") else "partial"
-    return answer, "partial"
+
+    # A model can put the label first or join it to the last sentence.
+    # The same text can be literal output, including a line from an excerpt.
+    if (
+        answer.count("COVERAGE:") != 1
+        or marker_in_prompt
+        or "coverage" in question.casefold()
+        or re.search(
+            r"\b(?:verbatim|literal(?:ly)?|exact(?:ly)?|stdout|stderr|outputs?|"
+            r"print(?:s|ed|ing)?|emits?|logs?|quoted?|writes?)\b",
+            question,
+            re.I,
+        )
+        or "```" in answer
+        or "~~~" in answer
+    ):
+        return answer, "partial"
+    first = re.match(r"COVERAGE: (full|partial|none)\r?\n", answer)
+    if first:
+        body = answer[first.end() :].lstrip("\r\n")
+        grade = first[1]
+    else:
+        last = re.search(r"(?<=[.?!]) COVERAGE: (full|partial|none)\Z", answer)
+        if not last:
+            return answer, "partial"
+        body = answer[: last.start()]
+        grade = last[1]
+    # A misplaced declaration of missing evidence still bars shared reuse.
+    return body, "none" if grade == "none" else "partial"
 
 
 _CITE_MARKER_RE = re.compile(r"\[([^\[\]:]+):(\d+)")

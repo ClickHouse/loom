@@ -661,7 +661,7 @@ describe("Assistant: the worklist card", () => {
       items: WORKLIST.items.map((i) => ({ ...i, served_count: 0, served_agents: 0, last_served_at: null })),
     });
     expect(card).toHaveTextContent(
-      "No agent read is recorded in this namespace in the last 30 days; the order is by last write.",
+      "No agent read of a row you can read is recorded in the last 30 days; the order is by last write.",
     );
     // A count the namespace does not record is not a row's own zero.
     for (const li of within(card).getAllByRole("listitem")) {
@@ -1777,6 +1777,38 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
+  // Fails if a stale-evidence entry omits the namespace prefix or the published revision,
+  // which would fail to open the skill or open a newer draft in its place.
+  it("opens a stale published skill at its published revision", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("skill_evidence_changed", 1, { settle_op: "skill.save", listing_role: "writer" }),
+      ],
+      entries: [
+        entry({
+          kind: "skill_evidence_changed",
+          target_kind: "skill",
+          target_key: "deploy-notes",
+          agent: "-",
+          ref: "",
+          revision: 2,
+          state: "published",
+          label: "deploy-notes",
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Stale skill evidence");
+    await userEvent.click(within(row).getByRole("button", { name: "Open deploy-notes to review changed evidence" }));
+    expect(navigate).toHaveBeenLastCalledWith("skills", {
+      query: { skill: "team-alerts/deploy-notes", revision: "2" },
+    });
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
   // Fails if a document draft opens anywhere but its review over its document in the Library.
   it("opens a document draft in the Library's review", async () => {
     const navigate = vi.fn();
@@ -2170,7 +2202,7 @@ describe("Assistant: the worklist card", () => {
         ref,
         revision: 2,
         state,
-        label: "tickets: error_codes v2: 73 more correct labels to promote",
+        label: "tickets: error_codes v2: undecided; label samples to decide it",
       });
     const card = await openWorklist({
       ...WORKLIST,
@@ -2178,11 +2210,11 @@ describe("Assistant: the worklist card", () => {
         ...WORKLIST.kinds,
         kind("extractor_audit_due", 2, { settle_op: "knowledge.links.audit", listing_role: "admin" }),
       ],
-      entries: [due("tickets/error_codes@2", "too_few_labels"), due("tickets", "below_floor")],
+      entries: [due("tickets/error_codes@2", "undecided"), due("tickets", "below_floor")],
     });
     const [first, odd] = rowsOf(card, "Extractor audits");
-    expect(first).toHaveTextContent("tickets: error_codes v2: 73 more correct labels to promote");
-    expect(first).toHaveTextContent("Too few labels · waiting since");
+    expect(first).toHaveTextContent("tickets: error_codes v2: undecided; label samples to decide it");
+    expect(first).toHaveTextContent("Undecided · waiting since");
     await userEvent.click(
       within(first).getByRole("button", { name: "Audit error_codes of tickets in the Review queue" }),
     );
@@ -2487,14 +2519,14 @@ describe("Assistant: the worklist card", () => {
     expect(within(withheldCard).queryByRole("heading", { name: "Reports" })).toBeNull();
   });
 
-  // Fails when the served count, the namespace's reads, the runs and the grades are not
-  // on one line, or the used and harm totals share it.
+  // Fails when the served count, the reads of the rows the reader can read, the runs and
+  // the grades are not on one line, or the used and harm totals share it.
   it("shows the window's numbers and the row's totals on two lines", async () => {
     const card = await openWorklist(evidence());
     const lines = linesOf(rowsOf(card, "Conflicts")[0]);
     const windowed = lines.filter((line) => line.startsWith("Served"));
     expect(windowed).toEqual([
-      "Served 12× to 3 agents, of the namespace's 240 reads in the last 30 days · " +
+      "Served 12× to 3 agents, of the 240 reads of rows you can read in the last 30 days · " +
         "7 runs: 3 passed, 2 failed, 2 ungraded of 7 readable here",
     ]);
     const own = lines.filter((line) => line.includes("used"));
@@ -2514,7 +2546,7 @@ describe("Assistant: the worklist card", () => {
       }),
     );
     expect(rowsOf(single, "Conflicts")[0]).toHaveTextContent(
-      "Served 12× to 1 agent, of the namespace's 240 reads in the last 30 days · 1 run: 1 passed, 0 failed, 0 ungraded of 1 readable here",
+      "Served 12× to 1 agent, of the 240 reads of rows you can read in the last 30 days · 1 run: 1 passed, 0 failed, 0 ungraded of 1 readable here",
     );
     cleanup();
     resetInsights();
@@ -2561,7 +2593,7 @@ describe("Assistant: the worklist card", () => {
     const card = await openWorklist(evidence(UNREAD, { runs_evidence: "not_recorded" }));
     const [row] = rowsOf(card, "Conflicts");
     expect(row).toHaveTextContent(
-      "Served 12× to 3 agents, of the namespace's 240 reads in the last 30 days · runs: not recorded",
+      "Served 12× to 3 agents, of the 240 reads of rows you can read in the last 30 days · runs: not recorded",
     );
     expect(row).not.toHaveTextContent(/no run|\b0 (runs|passed|failed|ungraded)|readable/);
     expect(within(row).queryByRole("button", { name: /^Runs / })).toBeNull();
@@ -2739,7 +2771,7 @@ describe("Assistant: the worklist card", () => {
       /^Served 12× to 3 agents in the last 30 days · used 4×, harm 1× \(this row, all time\) · last written /,
     );
     expect(stewardOf(first)).toBeNull();
-    expect(first).not.toHaveTextContent(/run|Steward|of the namespace's/);
+    expect(first).not.toHaveTextContent(/run|Steward|reads of rows you can read/);
     expect(within(card).queryByRole("button", { name: /^Runs / })).toBeNull();
     const legend = linesOf(card.querySelector("[data-legend]") as HTMLElement);
     expect(legend[1].trim()).toBe(

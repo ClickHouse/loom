@@ -7,9 +7,10 @@ pass, how many repeated questions that pass gave each code and what the curator 
 needs there; the opinions a pass in `assist` mode stored
 on the pending proposals; the namespace's daily cost cap with the curator's share of
 it; and the items under stewardship by state, with the inbox of the weekly reminder and
-the newest reminder posted there; and the curator's drafted answers that wait for review,
-each with the question it answers and the passage it quotes. The operation stores nothing
-and calls no model."""
+the newest reminder posted there; and the curator's drafted answers that wait for review:
+their count, and each one whose cited document the request's label condition keeps, with
+the question it answers and the passage it quotes. The operation stores nothing and calls
+no model."""
 
 from __future__ import annotations
 
@@ -31,7 +32,8 @@ class CuratorStatusInput(PerItemInput, AudienceInput):
     still needs, the opinions a pass in `assist` mode stored on whether each pending
     proposal fits the namespace's guide, the daily cost cap with the curator's share
     of it, the items under stewardship by state with the weekly reminder's inbox, and
-    the curator's drafted answers that wait for review, each with the question it
+    the curator's drafted answers that wait for review: their count, and each one
+    whose cited document the request's label condition keeps, with the question it
     answers and the passage it quotes.
     Read-only, for a namespace admin: nothing is changed, no model is called, and
     each finding names the write that applies it for a person to run."""
@@ -51,7 +53,9 @@ class CuratorStatusInput(PerItemInput, AudienceInput):
     # entries, `limit` of each.
     memory_ids: list[str] = Field(default_factory=list, max_length=100)
     # The review candidates the `drafts` section lists, at most 100: those of them that
-    # are drafted answers waiting for review. Empty (the default) lists every one.
+    # are drafted answers waiting for review whose cited document the request's label
+    # condition keeps. Empty (the default) lists every waiting draft whose document it
+    # keeps.
     candidate_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
@@ -196,7 +200,8 @@ class CuratorFinding(BaseModel):
     # candidate it carries the content hash memory.get serves for the fact, and leaves
     # the value to the person. Null for such a fact whose hash a report does not cite: a
     # high-sensitivity fact, or a value over `namespace_report_hash_max_bytes`. An unpin
-    # carries no hash and is complete.
+    # carries no hash and is complete; it is null when another copy a write could reach
+    # holds the pin's id, such as a person's kept version beside the shared row.
     apply: TuneApply | None = None
     # For `problem_reported`, the correction that changed last among those that name
     # the report in `ref`, whoever opened it. Null when no correction names the report,
@@ -218,8 +223,8 @@ class CuratorFindings(BaseModel):
     items: list[CuratorFinding] = Field(default_factory=list)
     # `too_large` when a read behind the section reached its scan cap: `items` is empty
     # because a cut list would read as complete. `no_usage_labels` for the `unpin`
-    # section of a namespace where no fact has a `used` label: a pin without one is not
-    # known to be unused there. "" when the section was computed.
+    # section when no live fact the caller reads has a `used` label: a pin without one is
+    # not known to be unused there. "" when the section was computed.
     unavailable: str = ""
     # What a listed section leaves out, on `pin` alone: `breadth_unread` when the read
     # record could not be counted, so `items` holds the facts served on 3 of the last 7
@@ -345,6 +350,10 @@ class CuratorRequest(BaseModel):
     model: str = ""
     # The words for `model`, the same on every surface. "" with "".
     model_title: str = ""
+    # True when your labels may hide a row of the namespace or of its shadow, or the org
+    # may hold a labelled row: the request counts the proposals its filer named, so
+    # `asked`, `answered` and `calls` are 0, `usd` null and `model` "", not counted.
+    counts_withheld: bool = False
 
 
 class CuratorOpinions(BaseModel):
@@ -399,10 +408,12 @@ class CuratorPassedOver(BaseModel):
     memory_id: str
     # The proposal's key; "" for `not_pending`.
     memory_key: str = ""
-    # The first that holds: `not_pending` (no pending proposal of this namespace has the
-    # id), `sensitive` (marked `high`, or its text reads as sensitive), `scoped` (filed
-    # under a user or a session), `no_text` (its value is empty), `has_opinion` (an
-    # opinion on this text at the guide's revision is stored).
+    # The first that holds: `not_pending` (no pending proposal of this namespace that the
+    # caller reads has the id), `labelled` (the proposal is stored under a label, in the
+    # derived shadow, which the curator's worker never reads), `sensitive` (marked `high`,
+    # or its text reads as sensitive), `scoped` (filed under a user or a session),
+    # `no_text` (its value is empty), `has_opinion` (an opinion on this text at the
+    # guide's revision is stored).
     code: str
     # The words for `code`, the same on every surface.
     title: str
@@ -586,8 +597,9 @@ class CuratorDrafts(BaseModel):
     open: int = 0
     # The most that may wait: a pass drafts no answer while this many do.
     cap: int = DRAFT_OPEN_MAX
-    # The drafts that wait, newest first, at most `cap`; those named by
-    # `candidate_ids` when the call names any.
+    # The drafts that wait whose cited document the request's label condition keeps,
+    # newest first, at most `cap`; those of them named by `candidate_ids` when the call
+    # names any. `open` counts every draft that waits, so it can pass their number.
     items: list[CuratorDraft] = Field(default_factory=list)
     # `unreadable` when a read of the section failed: no draft is listed and `open` is
     # 0, not computed, and the answer says so in `degraded`. "" when the section was
@@ -690,6 +702,13 @@ class CuratorLastPass(BaseModel):
     # reported facts: a count for each code that holds a fact. No fact, report or
     # correction is named. Empty for a pass that took up no reported fact.
     corrections: list[CuratorCorrectionCount] = Field(default_factory=list)
+    # True when your labels may hide a row of the namespace or of its shadow (the rule a
+    # hold's audit row applies to its documents count, so also when you miss only a set
+    # of the shadow, which the pass does not read): the pass reads every row of the
+    # namespace, so `outcome` and `model` are "", `duration_ms`, `llm_calls` and
+    # `spend_usd` 0, and `counts`, `maintenance`, `questions` and `corrections` empty,
+    # not counted.
+    counts_withheld: bool = False
 
 
 class CuratorStatusOutput(AudienceEcho):
@@ -756,7 +775,8 @@ class CuratorStatusOutput(AudienceEcho):
     # The items under stewardship by state, the inbox of the namespace's weekly reminder
     # and the newest reminder posted there.
     stewardship: CuratorStewardship | None = None
-    # The curator's drafted answers that wait for review, each with the question it
-    # answers and whether its quotes still stand in the document it cites, with the
+    # The curator's drafted answers that wait for review, in a count, and each one whose
+    # cited document the request's label condition keeps. A listed draft holds the
+    # question it answers and whether its quotes still stand in that document, with the
     # passage around them.
     drafts: CuratorDrafts | None = None

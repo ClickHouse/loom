@@ -63,8 +63,9 @@ the directory itself, `alias_holders` reads the persons a list of addresses, and
 addresses granted on some namespaces, name as verified aliases, as the grant folds read
 them, and `verified_ties` reads the spellings of a whole list of subjects, an alias's
 person's included, in at most three statements. `account_handles` reads the active accounts
-by their handle alone, as stored, whatever their email, and `account_handle` the first,
-raising `TooManySpellings` where that read ends at its bound with none.
+by their handle alone, as stored, whatever their email, a case read as `lowerUTF8` reads it,
+and `account_handle` the first whose `str.lower()` is the name's, raising `TooManySpellings`
+where that read ends at its bound with none.
 """
 
 from __future__ import annotations
@@ -81,6 +82,8 @@ from server.core.ascii_case import (
     DOTTED_I,
     KELVIN_SIGN,
     ascii_lower,
+    lower_utf8,
+    sigma_settled,
     translation,
     translation_ready,
 )
@@ -343,7 +346,8 @@ async def _rows(
     The read is private work inside a request (`ch.uncounted_in_request`), as the other
     reads of a subject's accounts and aliases are (`_tie_rows`, `account_handles`,
     `alias_rows.admitted`): under ClickHouse-only it takes in every account of the org,
-    `loom.namespaces` being sorted by `(org, namespace)`, and the aliases of every person,
+    `loom.namespaces` being sorted by `(org, namespace)`, the org's SSO links where it
+    checks a verified email (`VERIFIED_EMAIL_SQL`), and the aliases of every person,
     `loom.person_aliases` by `(org, person, address)`, and whether a cached read runs at
     all depends on other principals' changes. So the request counts none of it, whoever
     the subject is. A failure still raises."""
@@ -412,15 +416,17 @@ async def _rows_in_clickhouse(
     elif not with_aliases:
         sql = f"SELECT owner_email, contact_email {tie} LIMIT {TIE_ROWS}"
     else:
-        # The alias rows keep person and address lower-cased. After a bare UNION ALL the
-        # LIMIT binds the alias branch: each person read holds at most the setting's bound.
+        # The alias rows keep person and address lower-cased in Python, so a person is
+        # folded with lowerUTF8 to meet a handle folded so, and `_verified_rows` keeps the
+        # rows of a handle the tie found. After a bare UNION ALL the LIMIT binds the alias
+        # branch: each person read holds at most the setting's bound.
         sql = f"""
         SELECT owner_email, contact_email, 0 AS alias {tie} LIMIT {TIE_ROWS}
         UNION ALL
         SELECT person, address, 1 FROM loom.person_aliases FINAL
         WHERE org = {{org:String}} AND state = 'verified'
           AND (address = {{low:String}} OR person = {{low:String}}
-               OR person IN (SELECT lowerUTF8(owner_email) {tie}))
+               OR lowerUTF8(person) IN (SELECT lowerUTF8(owner_email) {tie}))
         LIMIT {{limit:UInt32}}
         """
         params |= {"low": subject.lower(), "limit": _alias_limit()}
@@ -690,20 +696,22 @@ async def verified_owner(org: str, subject: str, *, ch: object | None = None) ->
 
 
 async def _handles_in_postgres(org: str, low: str) -> list[dict[str, Any]]:
-    """The read of `account_handles` on the registry's head: each stored handle once, in
-    byte order, one past the bound, as the ClickHouse statement answers them. The head
-    folds ASCII letters alone (`pg_registry.folded`). Where no capital beyond ASCII but
-    the Kelvin sign lowers into `low`, a handle is matched with that sign read as `k`, on
-    its index key, then whole (`pg_registry.equals`): the fold of the
-    `namespaces_owner_address` index, which for a `low` with no `k` is the fold of every
-    handle `str.lower()` lowers to it. For any other `low` the statement lowers the fold
-    the rest of the way (`ascii_case.translation`, whose table the first read of a process
-    builds off the event loop): `İ` to the two characters it lowers to, each capital
-    beyond ASCII that lowers to a character of `low` to that character, and the sigma
-    that ends a word to the one within it, in `low` too. So a handle the statement reads
-    lowers to `low`, or to `low` with a sigma in its other form. The caller's fold leaves
-    out the second, the only kind of handle that takes a place of the bound and is not
-    answered."""
+    """The read of `account_handles` on the registry's head for `low`, a name as
+    `lower_utf8` lowers it: each stored handle once, in byte order, one past the bound, as
+    the ClickHouse statement answers them. The head folds ASCII letters alone
+    (`pg_registry.folded`). Where no capital beyond ASCII but the Kelvin sign lowers into
+    `low`, a handle is matched with that sign read as `k`, on its index key, then whole
+    (`pg_registry.equals`): the fold of the `namespaces_owner_address` index, which for a
+    `low` with no `k` is the fold of every handle `lower_utf8` lowers to it. For any other
+    `low` the statement lowers the fold the rest of the way (`ascii_case.translation`,
+    whose table the first read of a process builds off the event loop): `İ` to the two
+    characters it lowers to, each capital beyond ASCII that lowers to a character of `low`
+    to that character, a capital `str.lower()` keeps and `lowerUTF8` lowers (U+A7DC)
+    included, and the sigma that ends a word to the one within it, in `low` too. So a
+    handle the statement reads lowers to `low`, or to `low` with a sigma in its other
+    form. The caller's fold leaves out the second where `ascii_case.sigma_settled` holds
+    for the name and the handle: the only kind of handle that takes a place of the bound
+    and is not answered."""
     from server.core import pg
     from server.core.pg_registry import equals, folded
 
@@ -727,41 +735,67 @@ async def _handles_in_postgres(org: str, low: str) -> list[dict[str, Any]]:
 async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
     """The login handles (`owner_email`), as stored and sorted, of the active accounts
     whose handle is `name` in any case, verified or not, with or without a contact email:
-    what a subject revocation reaches by handle (`subject_revocation.revoke_in_org`). The
-    first `WHOLE_TIE_ROWS` of them in that order, and whether the directory holds more:
-    either store answers each handle once, in order, one past the bound. Read past another
-    replica's write, in one decision statement, or under Postgres from the registry's head
-    (`_handles_in_postgres`); raises when the directory cannot be read. Private work
-    inside a request, as `_rows` says."""
+    what a subject revocation reaches by handle (`subject_revocation.revoke_in_org`). A
+    case is read as ClickHouse's `lowerUTF8` reads it, on both sides: `str.lower()` keeps
+    a few capitals `lowerUTF8` lowers (U+A7DC), and a handle holding one, or the letter it
+    lowers to, is `name` in another case too. The ClickHouse statement also answers each
+    handle `lowerUTF8` lowers to `name.lower()`, and the Postgres read each handle in the
+    name's other sigma form, where `ascii_case.sigma_settled` does not hold for the name
+    or the handle: Python may pick the other sigma there, and reaching further fails
+    closed. The first `WHOLE_TIE_ROWS` of them in that order, and whether the directory
+    holds more: either store answers each handle once, in order, one past the bound. Read
+    past another replica's write, in one decision statement, or under Postgres from the
+    registry's head, folded as `lower_utf8` folds (`_handles_in_postgres`); raises when
+    the directory cannot be read. Private work inside a request, as `_rows` says."""
     from server.core import pg
     from server.core.ch import decision_reads, get_client, own_write_reads, uncounted_in_request
 
-    low = name.lower()
     if pg.enabled():
+        low = lower_utf8(name)
         with uncounted_in_request():
             rows = await _handles_in_postgres(org, low)
+        # The head's statement reads the name with a sigma in its other form as the name:
+        # such a handle is dropped here, and still took a place of the statement's bound.
+        # Where Python may pick another sigma than `lowerUTF8` for the name or the handle,
+        # it is kept: reaching further fails closed.
+        settled = sigma_settled(name)
+        found = {
+            h
+            for h in (str(r["owner_email"]) for r in rows)
+            if lower_utf8(h) == low or not (settled and sigma_settled(h))
+        }
     else:
+        # `name.lower()` too: where Python picks the other sigma for the name than
+        # `lowerUTF8` (`sigma_settled`), the handles `lowerUTF8` lowers to Python's fold are
+        # reached as well. For any other name it equals the first, or holds a capital
+        # `lowerUTF8` lowers and so meets no handle.
         with own_write_reads(), decision_reads(), uncounted_in_request():
             rows = await get_client().query_all(
                 "SELECT DISTINCT owner_email FROM loom.namespaces FINAL"
                 " WHERE org = {org:String} AND ifNull(active, true) = true"
-                " AND lowerUTF8(owner_email) = {low:String}"
+                " AND lowerUTF8(owner_email) IN (lowerUTF8({name:String}), {low:String})"
                 f" ORDER BY owner_email LIMIT {WHOLE_TIE_ROWS + 1}",
-                params={"org": org, "low": low},
+                params={"org": org, "name": name, "low": name.lower()},
             )
-    handles = sorted({h for h in (str(r["owner_email"]) for r in rows) if h.lower() == low})
-    # Counted before the fold: a handle it drops took a place of the statement's bound.
+        found = {str(r["owner_email"]) for r in rows}
+    handles = sorted(found)
     return handles[:WHOLE_TIE_ROWS], len(rows) > WHOLE_TIE_ROWS
 
 
 async def account_handle(org: str, name: str) -> str | None:
     """The login handle (`owner_email`), as stored, of the active account whose handle is
-    `name` in any case (`account_handles`, the first in sort order): the user id an
-    erasure under that handle matches exactly. None when no account's handle is `name`.
-    Raises `TooManySpellings` where that read ended at its bound with no handle that is
-    `name`: the store may hold one past the bound, so the read answers neither a handle
-    nor that there is none, and its caller stores under no spelling of its own."""
-    handles, more = await account_handles(org, name)
+    `name` in any case as `str.lower()` reads a case (the first in sort order of the
+    handles `account_handles` reads whose `str.lower()` is the name's): the user id an
+    erasure under that handle matches exactly. Its callers compare a person's handle with
+    a name and label by `str.lower()`, so a handle that is the name in another case only
+    as `lowerUTF8` reads a case (U+A7DC for U+019B) is not answered. None when no
+    account's handle is `name`. Raises `TooManySpellings` where that read ended at its
+    bound with no handle that is `name`: the store may hold one past the bound, so the
+    read answers neither a handle nor that there is none, and its caller stores under no
+    spelling of its own."""
+    found, more = await account_handles(org, name)
+    low = name.lower()
+    handles = [h for h in found if h.lower() == low]
     if not handles and more:
         log.warning(
             "aliases: the read of the handles that are %s in %s ended at its bound of %d"
@@ -827,19 +861,30 @@ async def _verified_rows(
 
     if not has_aliases(subject):
         return [], []
+    low = subject.lower()
     with own_write_reads(), decision_reads():
         rows = await _rows(
             org, subject, ch, with_aliases=with_aliases, active_only=not include_inactive
         )
+        accounts = [r for r in rows if not r.get("alias")]
+        # The statement folds a person with lowerUTF8 to meet a handle, so it also reaches
+        # another account's handle that only lowerUTF8 folds onto this one (U+A7DC and
+        # U+019B); an alias ties as `alias_rows._holders` matches, by `str.lower()`.
+        persons = {low, *(str(r["owner_email"]).lower() for r in accounts)}
         found = list(
             dict.fromkeys(
-                (str(r["owner_email"]), str(r["contact_email"])) for r in rows if r.get("alias")
+                (str(r["owner_email"]), str(r["contact_email"]))
+                for r in rows
+                if r.get("alias")
+                and (
+                    str(r["contact_email"]).lower() == low
+                    or str(r["owner_email"]).lower() in persons
+                )
             )
         )
         kept = await alias_rows.admitted(
             org, found, ch or get_client(), include_inactive=include_inactive
         )
-    accounts = [r for r in rows if not r.get("alias")]
     return accounts, [{"owner_email": kept[p], "contact_email": p[1]} for p in found if p in kept]
 
 
@@ -1098,13 +1143,13 @@ async def _ties_in_postgres(
 _CH_ACCOUNT_HELD = f"""
             SELECT 1 FROM loom.namespaces FINAL
             WHERE org = {{org:String}}
-              AND (lowerUTF8(owner_email) = {{e:String}}
-                   OR (contact_email != '' AND lowerUTF8(contact_email) = {{e:String}}
+              AND (lowerUTF8(owner_email) = lowerUTF8({{e:String}})
+                   OR (contact_email != '' AND lowerUTF8(contact_email) = lowerUTF8({{e:String}})
                        AND {VERIFIED_EMAIL_SQL}))"""
 # Its grant branch, `{within}` the namespaces asked of ('' for every one).
 _CH_GRANTS_HELD = """
             SELECT 1 FROM loom.namespace_grants FINAL
-            WHERE org = {{org:String}}{within} AND lowerUTF8(subject) = {{e:String}}"""
+            WHERE org = {{org:String}}{within} AND lowerUTF8(subject) = lowerUTF8({{e:String}})"""
 # The term that binds the grant and ledger branches to the namespaces an administrator
 # asks of.
 _WITHIN = " AND namespace IN {ns:Array(String)}"
@@ -1129,29 +1174,54 @@ async def held_by_loom_principal(
 
     A person erasure keeps every receipt and ledger row that names a Loom principal for a
     user erasure, so a doubt answers true: a departed user keeps a Loom user id. Each
-    column is folded with `lowerUTF8` and compared with `email.lower()`, the fold the
-    erasure predicates give the person's spellings. One statement, read uncached past
-    other replicas' writes; under the Postgres authority the grants and the accounts with
-    their links are read from their heads first (`pg_grants.subject_held`,
-    `_account_held`), and the statement reads the ledger alone. Raises when any of it
-    cannot be read, or before the grants' or the links' copy has passed.
+    column and `email.lower()` are both folded with `lowerUTF8`, as the erasure
+    predicates fold a stored name and the person's spellings (`ch_params.spelled`), so a
+    capital Python keeps and `lowerUTF8` lowers (U+A7DC) matches as they match it. One
+    statement, read uncached past other replicas' writes. Under the Postgres authority
+    the grants and the accounts with their links are read from their heads first
+    (`pg_grants.subject_candidates`, `_account_candidates`): a name read back that
+    `str.lower()` lowers to `email.lower()` answers true, and the statement reads the
+    ledger and folds the other names read back with `lowerUTF8`, as the person terms
+    fold them (`_folded_heads`). Raises when any of it cannot be read, or before the
+    grants' or the links' copy has passed.
 
     With `namespaces`, as an administrator of those namespaces alone can tell
-    (`_held_within`): a grant or a request row of another namespace holds nothing."""
+    (`_held_within`): a grant or a request row of another namespace holds nothing.
+    Without, the statement reads the org's whole ledger on a false answer, and under
+    ClickHouse-only every account of the org and the org's SSO links
+    (`VERIFIED_EMAIL_SQL`), so inside a request it is private work under either authority
+    and the request counts none of it, the person's own rows included, as with a grant
+    fold. Under the Postgres authority the head reads before it, by key, stay counted."""
     from server.core import pg, pg_grants
-    from server.core.ch import get_client
+    from server.core.ch import get_client, uncounted_in_request
 
     e = email.lower()
     client = ch or get_client()
     if namespaces is not None:
         return await _held_within(org, e, sorted(set(namespaces)), client)
     heads = [_CH_ACCOUNT_HELD, _CH_GRANTS_HELD.format(within="")]
+    params: dict[str, Any] = {"org": org, "e": e}
     if pg.enabled():
         # The ClickHouse grants and links stopped at their copies: a later one is the head's.
-        if await pg_grants.subject_held(org, e) or await _account_held(org, e):
+        names = await pg_grants.subject_candidates(org, e)
+        if not any(n.lower() == e for n in names):
+            names += await _account_candidates(org, e)
+        if any(n.lower() == e for n in names):
             return True
-        heads = []
-    return await _ledger_held(client, heads, "", {"org": org, "e": e})
+        held, more = _folded_heads(names)
+        heads, params = [f"\n            SELECT 1 WHERE {held}"], params | more
+    with uncounted_in_request():
+        return await _ledger_held(client, heads, "", params)
+
+
+def _folded_heads(names: list[str]) -> tuple[str, dict[str, Any]]:
+    """The condition that holds `{e:String}` when `lowerUTF8` folds it onto one of `names`,
+    the names a Postgres head read back, and its parameters: `str.lower()` keeps a capital
+    `lowerUTF8` lowers (U+A7DC), and the person terms fold with `lowerUTF8`, so a name read
+    back that folds so to the address holds it. Each name is bound once."""
+    from server.core import ch_params
+
+    return ch_params.spelled_in("{e:String}", sorted(set(names)), "heads")
 
 
 async def _held_within(org: str, e: str, namespaces: list[str], client: Any) -> bool:
@@ -1164,20 +1234,34 @@ async def _held_within(org: str, e: str, namespaces: list[str], client: Any) -> 
     answer does not depend on another namespace's rows or another principal's account,
     and the statements the request counts read those namespaces' rows. The granule at
     each end of their key range in each part can also hold rows of the namespace next to
-    it, and the read counts those rows; the Postgres grant head has no such edge."""
+    it, and the read counts those rows; the Postgres grant head has no such edge. Under
+    the Postgres authority the names each head reads back are folded with `lowerUTF8`
+    (`_folded_heads`): the grant names of `namespaces` in the counted statement bound to
+    them, beside the ledger, and the account names in a statement of their own, run as
+    private work, only when the head read some back."""
     from server.core import pg, pg_grants
     from server.core.ch import own_write_reads, uncounted_in_request
 
     heads = [_CH_GRANTS_HELD.format(within=_WITHIN)]
+    params: dict[str, Any] = {"org": org, "e": e, "ns": namespaces}
     if pg.enabled():
-        if await pg_grants.subject_held(org, e, namespaces=namespaces):
+        names = await pg_grants.subject_candidates(org, e, namespaces=namespaces)
+        if any(n.lower() == e for n in names):
             return True
-        heads = []
-    if await _ledger_held(client, heads, _WITHIN, {"org": org, "e": e, "ns": namespaces}):
+        held, more = _folded_heads(names)
+        heads, params = [f"\n            SELECT 1 WHERE {held}"], params | more
+    if await _ledger_held(client, heads, _WITHIN, params):
         return True
     with uncounted_in_request():
         if pg.enabled():
-            return await _account_held(org, e)
+            names = await _account_candidates(org, e)
+            if any(n.lower() == e for n in names):
+                return True
+            if not names:
+                return False
+            held, more = _folded_heads(names)
+            rows = await client.query_all(f"SELECT 1 AS held WHERE {held}", params={"e": e, **more})
+            return bool(rows)
         with own_write_reads():
             rows = await client.query_all(
                 f"{_CH_ACCOUNT_HELD}\n            LIMIT 1", params={"org": org, "e": e}
@@ -1194,7 +1278,7 @@ async def _ledger_held(client: Any, heads: list[str], within: str, params: dict[
     ledger = f"""
             SELECT 1 FROM {ALL_EVENTS}
             WHERE org = {{org:String}}{within} AND kind = 'request'
-              AND lowerUTF8(subject) = {{e:String}} AND impersonated_by = ''"""
+              AND lowerUTF8(subject) = lowerUTF8({{e:String}}) AND impersonated_by = ''"""
     branches = "\n            UNION ALL".join([*heads, ledger])
     # The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its last branch.
     sql = f"""
@@ -1210,29 +1294,31 @@ async def _ledger_held(client: Any, heads: list[str], within: str, params: dict[
     return bool(rows)
 
 
-async def _account_held(org: str, low: str) -> bool:
-    """`held_by_loom_principal`'s account branch on the registry's and the links' heads: an
-    account of `org` whose handle, or whose verified contact email, is `low` in any case,
-    folded as `str.lower()` folds it (`folded_or_wide`). Refuses until the links' copy has
-    passed: a command run beside a booting server would find no link."""
+async def _account_candidates(org: str, low: str) -> list[str]:
+    """`held_by_loom_principal`'s account branch on the registry's and the links' heads:
+    the handles and verified contact emails of `org`'s accounts that may be `low` in some
+    case, each whose ASCII letters lowered are `low` and each wider than ASCII
+    (`folded_or_wide`), for the caller to fold. Refuses until the links' copy has passed:
+    a command run beside a booting server would find no link."""
     from server.auth import pg_sso_links
     from server.core import mode_steps, pg, pg_grants
     from server.core.pg_registry import folded_or_wide
 
     await mode_steps.ready(pg_sso_links.STEP)
     rows = await pg.fetch_rows(
-        f"SELECT n.owner_email, n.contact_email, {pg_grants.VERIFIED_EMAIL} AS verified"
+        f"SELECT DISTINCT n.owner_email, n.contact_email, {pg_grants.VERIFIED_EMAIL} AS verified"
         " FROM loom.namespaces AS n WHERE n.org = $1"
         f" AND ({folded_or_wide('n.owner_email', '$2')}"
         f" OR (n.contact_email <> '' AND {folded_or_wide('n.contact_email', '$2')}))",
         org,
         low,
     )
-    return any(
-        str(r["owner_email"]).lower() == low
-        or (r["verified"] and str(r["contact_email"]).lower() == low)
+    return [
+        name
         for r in rows
-    )
+        for name in (str(r["owner_email"]), str(r["contact_email"]) if r["verified"] else "")
+        if name
+    ]
 
 
 __all__ = [

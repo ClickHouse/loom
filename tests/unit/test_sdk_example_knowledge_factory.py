@@ -442,13 +442,19 @@ async def test_every_call_stays_in_the_runs_org_and_its_two_namespaces(
         ("memory.get", CURATOR),
     ]
 
-    # A run labels its two reads in the team namespace and nothing else.
+    # Closing under the same label scopes the reflection to this run's team reads.
     runs = {run["run_id"] for run in result["runs"].values()}
     labelled = [call for call in server.calls if call["run"]]
     assert {call["run"] for call in labelled} == runs
-    read = sorted((c["op"], c["body"].get("memory_key", "")) for c in labelled)
-    assert read == sorted([("memory.get", kf.PROCEDURE_KEY), ("memory.search", "")] * 2)
     assert all(call["body"]["namespace"] == TEAM for call in labelled)
+    for run_id in runs:
+        calls = [call for call in labelled if call["run"] == run_id]
+        assert [(c["op"], c["body"].get("memory_key", "")) for c in calls] == [
+            ("memory.get", kf.PROCEDURE_KEY),
+            ("memory.search", ""),
+            ("run.complete", ""),
+        ]
+        assert calls[-1]["body"]["run_id"] == run_id
 
 
 async def test_the_problem_and_the_later_outcome_link_to_the_two_runs(
@@ -4168,6 +4174,23 @@ async def test_cleanup_timeout_or_residue_ends_failed_with_the_erasure_id(
     assert await cleanup(kf, path) == 0
     assert len(server.ops("erasure.request")) == 2
     assert read(path)["cleanup"] == "completed"
+
+
+async def test_a_withheld_residue_count_is_recorded_as_withheld_not_as_zero(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    """An answer that withholds a namespace erasure's counts from the token reads 0 for
+    the residue count; the entry records `counts_withheld` and no count instead, and a
+    completed erasure still ends the cleanup well."""
+    path = tmp_path / "result.json"
+    await run(kf, path)
+    server.erasure = {"status": "completed", "residue_count": 0, "counts_withheld": True}
+    assert await cleanup(kf, path) == 0
+    entries = read(path)["erasures"]
+    assert [(e["status"], e["counts_withheld"], e["residue_count"]) for e in entries] == [
+        ("completed", True, None),
+        ("completed", True, None),
+    ]
 
 
 async def test_a_refused_status_read_keeps_the_recorded_erasures(

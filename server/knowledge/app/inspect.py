@@ -39,14 +39,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from contextlib import nullcontext
 from datetime import date, datetime
 from typing import Any, cast
 
+from server.auth.fail_closed import private_answer
 from server.core import label_scope, naming, pg
 from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc_second
-from server.core.diagnostics import private_work
 from server.core.document_formats import serves_documents
 from server.core.errors import BACKEND_NOT_NOW, ValidationError
 from server.core.past_time import bound_time
@@ -1689,7 +1688,8 @@ async def _effects_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutp
 
 
 async def _cascade(org: str, namespace: str) -> CascadeCounts:
-    """The namespace's decisions the cascade retired, deleted or kept."""
+    """The namespace's decisions the cascade retired, deleted or kept, of those whose row
+    the caller is served (`decision_lineage.cascade_counts`)."""
     t = await decision_lineage.cascade_counts(org, namespace)
     return CascadeCounts(retired=t.retired, deleted=t.deleted, kept=t.kept)
 
@@ -1830,7 +1830,7 @@ async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeIns
     if input.source_uri:
         return await _document_inspect(input)
     plan = await source_access.prepare(input.org, [input.namespace])
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         output = await _ordinary_inspect(input, checks=not plan.marked)
         if not plan.marked:
             return output
@@ -1903,9 +1903,10 @@ async def _ordinary_inspect(
             ingest_findings.append(incomplete)
         hidden = await run.hidden_text()
         listed = await run.listed(model)
-        # The decision rows and the audit's findings are memory rows: under Postgres they are
-        # read once ClickHouse holds what the namespace committed, in one wait the audit
-        # does not repeat, and none at all once Postgres was found down (already said).
+        # The decision rows, the audit's findings and the rows the cascade's counts judge
+        # their edges by are memory rows: under Postgres they are read once ClickHouse
+        # holds what the namespace committed, in one wait the audit does not repeat, and
+        # none at all once Postgres was found down (already said).
         published = pg_validation.published_reads(
             input.org,
             [input.namespace],
@@ -1915,10 +1916,12 @@ async def _ordinary_inspect(
         async with published:
             decisions = await run.decisions(listed)
             memory_findings = await run.memory_findings()
+            cascade = await run.guarded(
+                "cascade", lambda: _cascade(input.org, input.namespace), None
+            )
         anchors, repositories = await run.living(listed, computed_at.date())
         for t in repositories:
             t.precision = run.precision.get(t.repo)
-        cascade = await run.guarded("cascade", lambda: _cascade(input.org, input.namespace), None)
         return KnowledgeInspectOutput(
             org=input.org,
             namespace=input.namespace,

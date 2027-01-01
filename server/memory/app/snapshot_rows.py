@@ -17,7 +17,11 @@ apart, each with its items, and counts the kept rows it leaves out. Every row ca
 deployment's seal. A restore reinstates a row with the entries of the stored version it
 matches in a namespace its caller administers, else with those its seal covers, and writes
 any other row as its caller's content, settled by the caller's per-item reads
-(`restore_plan`)."""
+(`restore_plan`). It leaves out a decision's or another kind's row whose label is stored
+apart, which no typed record would pair with in the shadow (`labels.kind_row_apart`), and
+one matched to a stored version its caller is not served, wherever that version lies. A
+restore that reads the stored versions holds its store figures back, as what it reads
+follows versions its caller may not read (`_by_version`)."""
 
 from __future__ import annotations
 
@@ -43,6 +47,7 @@ from server.core import (
     secrets_at_rest,
     usage_counters,
 )
+from server.core.ch import uncounted_in_request
 from server.core.datetimes import fits_datetime_column, to_naive_utc
 from server.core.errors import (
     ChecksRequiredError,
@@ -69,6 +74,7 @@ from server.memory.store import pg_memory, protection_gate, refusals
 from server.memory.store.history import HistoryTarget
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import (
+    IdentityKey,
     KeyInNamespace,
     identity_key,
     json_column,
@@ -258,26 +264,29 @@ class _Read(NamedTuple):
 
 
 async def _namespace_rows(ch: Any, *, org: str, namespace: str, kept: bool = False) -> _Read:
+    """The rows under the request's label condition. The request holds its store figures
+    back by the scope and the org, decided before any row is read
+    (`request_work.withhold_store_parts_under`): the ClickHouse scan reads the names whole
+    and judges the rows after the merge, and a Postgres page takes the next heads by key
+    and tests the condition on them alone (`pg_memory.served_heads_page`), so under either
+    authority the rows and bytes read, the time and the pages taken grow with a row the
+    condition leaves out. The kept count reads every row of the shadow, and runs apart
+    from the request (`_kept_rows`)."""
     label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
     shadow = naming.shadow_of(namespace)
-    counted = 0
+    counted = await _kept_rows(ch, org, shadow) if kept else 0
     if pg.enabled():
         heads: list[dict[str, Any]] = []
-        names = label_scope.read_names(label, table="loom.memory")
-        for name in names:
-            after = None
-            while page := await pg_memory.live_heads_in(org, name, after=after):
-                heads += [h for h in page if label_scope.admits(h, label, table="loom.memory")]
-                if kept and name == shadow:
-                    counted += sum(1 for h in page if _kept(h))
-                after = identity_key(page[-1])
-        if kept and shadow not in names:
-            # Counted alone where the request reads none of the shadow's rows.
-            counted = await pg_memory.kept_head_count(org, shadow)
+        for name in label_scope.read_names(label, table="loom.memory"):
+            after: IdentityKey | None = None
+            while True:
+                page, after = await pg_memory.served_heads_page(org, name, label, after=after)
+                heads += page
+                if after is None:
+                    break
         rows = sorted(heads, key=lambda r: r["created_at"])
     else:
-        if kept:
-            counted = await store.kept_row_count(org, shadow, ch=ch)
         # `ns` names the namespace of the usage totals joined to the rows.
         params: dict[str, Any] = {"org": org, "ns": namespace}
         where = label_scope.namespaces_sql(label, params, alias="memory", table="loom.memory")
@@ -305,6 +314,17 @@ async def _namespace_rows(ch: Any, *, org: str, namespace: str, kept: bool = Fal
             reason="labels_not_in_release",
         )
     return _Read(rows, label, counted)
+
+
+async def _kept_rows(ch: Any, org: str, shadow: str) -> int:
+    """How many live rows of the derived shadow `shadow` hold a person's kept entry, whoever
+    may read them, in one statement counted in none of the request's figures
+    (`ch.uncounted_in_request`), even where the request keeps them: the count reads every
+    row of the shadow, so its cost follows rows the caller is not served."""
+    with uncounted_in_request():
+        if pg.enabled():
+            return await pg_memory.kept_head_count(org, shadow)
+        return await store.kept_row_count(org, shadow, ch=ch)
 
 
 def seal_text(org: str, source_namespace: str, row: BaseModel) -> str:
@@ -396,12 +416,15 @@ class RestoreCounts:
     """What a restore's answer counts of the payload rows it could not verify: those it
     wrote as its caller's content, of them those kept in the caller's own scope or
     labelled by the caller's per-item reads, and those it did not write because an entry
-    names another person."""
+    names another person; and of every payload row, the kind's or decision's rows it did
+    not write because their label would store them apart (`labels.kind_row_apart`) or the
+    stored version they matched is not served to the caller."""
 
     written_as_content: int = 0
     kept: int = 0
     labelled: int = 0
     skipped_foreign_person: int = 0
+    skipped_kind_row_apart: int = 0
 
     def count(self, row: RestoredRow) -> None:
         """Count `row`, which the restore wrote."""
@@ -443,18 +466,23 @@ async def restore_plan(
     settled by its per-item reads (`labels.restore_reads`, `labels.restored_label`),
     keeping a person entry of the caller's own, filed under that person, and tagged
     (`restored_tag`) when kept or labelled. Such a row with a person entry, plain or kept,
-    that names anyone else is not written, and the counts it answers hold those alone: the
+    that names anyone else is not written. Nor is a decision's or another kind's row whose
+    label is stored apart (`labels.kind_row_apart`), which would lie in the target's
+    derived shadow beside no typed record, judged by the row and the label it was given
+    alone; nor one matched to a stored version the caller is not served, wherever that
+    version lies (`_unserved_kind_rows`). The counts it answers hold those alone: the
     caller counts each row once it is written (`RestoreCounts.count`). Raises 503 when a
-    grant, a seal or the caller's reads cannot be read, and refuses as a write's label
-    does (422 `label_too_wide` or `per_item_label_over_limit`)."""
+    grant, the sealing root, the caller's reads or the label state cannot be read, and
+    refuses as a write's label does (422 `label_too_wide` or `per_item_label_over_limit`)."""
     by_version = await _by_version(org, memories, ch=ch)
+    unserved = await _unserved_kind_rows(org, memories, by_version)
     out: list[RestoredRow | None] = []
     content: list[tuple[int, Any]] = []
     # The id of each item set the sealed rows carry, read once per set.
     set_ids: dict[tuple[ItemRef, ...], int] = {(): 0}
     for i, m in enumerate(memories):
-        if (label := by_version.get(i)) is not None:
-            out.append(RestoredRow(m, label))
+        if (hit := by_version.get(i)) is not None:
+            out.append(RestoredRow(m, hit.label))
         elif m.seal and secrets_at_rest.mac_ok(
             SEAL_PURPOSE, seal_text(payload_org, source_namespace, m), m.seal
         ):
@@ -473,7 +501,43 @@ async def restore_plan(
             read, found = await labels.restore_reads(ctx)
             for i, m in content:
                 out[i] = await _as_content(ctx, m, read, found, snapshot_id, counts)
-    return [r for r in out if r is not None], counts
+    planned = [
+        r
+        for i, r in enumerate(out)
+        if r is not None and i not in unserved and not _kind_row_apart(r)
+    ]
+    counts.skipped_kind_row_apart = sum(r is not None for r in out) - len(planned)
+    return planned, counts
+
+
+def _kind_row_apart(row: RestoredRow) -> bool:
+    """Whether `row` would be a kind's or a decision's row stored in the target's derived
+    shadow (`labels.kind_row_apart`), under the tags it is stored with."""
+    tags = row.memory.tags if row.tags is None else row.tags
+    return labels.kind_row_apart(row.label, row.memory.memory_type, tags)
+
+
+async def _unserved_kind_rows(
+    org: str, memories: Sequence[Any], matched: Mapping[int, _Matched]
+) -> frozenset[int]:
+    """The payload indexes of the decision's or other kind's rows (`labels.is_kind_row`, by
+    the payload row's type and tags) whose matched stored version the caller is not
+    served (`labels.served_by`, under its label scope of the version's namespace). A
+    restore leaves each out whatever that version's label, so whether such a row is
+    counted `skipped_kind_row_apart` says nothing of where a version the caller does not
+    read lies: only whether the caller is served it, which a read of it answers. No scope
+    is read when no kind's row matched."""
+    kinds: dict[str, dict[int, list[HistoryTarget]]] = {}
+    for i, hit in matched.items():
+        m = memories[i]
+        if labels.is_kind_row(m.memory_type, m.tags):
+            kinds.setdefault(naming.target_of(hit.version.namespace), {})[i] = [hit.version]
+    unserved: set[int] = set()
+    for target, versions in sorted(kinds.items()):
+        scope = await label_scope.scope(org, [target])
+        served = await labels.served_by(org, versions, scope)
+        unserved |= {i for i, version in served.items() if version is None}
+    return frozenset(unserved)
 
 
 async def _as_content(
@@ -532,16 +596,35 @@ def _version_span(m: Any) -> tuple[int, int, int]:
     return v, v - slack, v + slack
 
 
-async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int, LabelSet]:
-    """By payload index, the label of each row whose memory id and version name a stored
-    version of `org` whose content hash its text gives, in a namespace (or its derived
-    shadow) the caller administers: that version's entries and removals, and the items
-    its label set carries, as stored. A row with no exact version takes the stored version
-    of its text nearest the number it sends (`_version_span`). A stored version the caller
-    does not administer verifies nothing; a grant that cannot be read refuses the restore
-    (503), so no row is written as the caller's content for want of it."""
+class _Matched(NamedTuple):
+    """The stored version a payload row matched (`_by_version`), and the label it takes."""
+
+    label: LabelSet
+    version: HistoryTarget
+
+
+async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int, _Matched]:
+    """By payload index, the stored version each row's memory id and version name, of `org`
+    and whose content hash its text gives, in a namespace (or its derived shadow) the
+    caller administers, with the label it takes: that version's entries and removals, and
+    the items its label set carries, as stored. A row with no exact version takes the
+    stored version of its text nearest the number it sends (`_version_span`). A stored
+    version the caller does not administer verifies nothing; a grant that cannot be read
+    refuses the restore (503), so no row is written as the caller's content for want of
+    it.
+
+    The read finds the versions wherever they lie, in a namespace the caller cannot read
+    and under a label it is not served too, and the reads after it follow what it found:
+    the reach check of each namespace holding one, the item sets of a matched shadow
+    version's label, and the label scope of a matched kind's row's namespace
+    (`_unserved_kind_rows`). So a payload with a row holds the request's store figures
+    back (`request_work.withhold_store_parts`), decided before the read: `Server-Timing`
+    and the ledger row tell no version from one the caller may not read, wherever it
+    lies."""
     from server.operations.base import Role  # handlers import lazily: operations import us
 
+    if memories:
+        request_work.withhold_store_parts()
     spans = [_version_span(m) for m in memories]
     wanted = [(str(m.memory_id), lo, hi) for m, (_, lo, hi) in zip(memories, spans, strict=True)]
     of_id: dict[str, list[HistoryTarget]] = {}
@@ -564,11 +647,11 @@ async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int
         carried = await labels.items_of_sets(org, {p for p in sets if p[1]})
     except Exception as e:  # any failure refuses (503): no version is reinstated without its items
         raise DerivationPendingError(labels.DERIVATION_PENDING_TEXT) from e
-    out: dict[int, LabelSet] = {}
+    out: dict[int, _Matched] = {}
     for i, t in matched.items():
         item_set, items = carried.get((t.namespace, t.label_set_id), (0, ()))
         label = _label(t.input_namespaces, t.reach_removed)
-        out[i] = replace(label, items=items, item_set_id=item_set)
+        out[i] = _Matched(replace(label, items=items, item_set_id=item_set), t)
     return out
 
 
@@ -688,12 +771,14 @@ async def record_labels(
 ) -> None:
     """Store, before a restore's rows, each label set they carry (`stored`, a row's each)
     under the target's shadow and each removal entry in the target's summary
-    (`labels.record_write`), and before those the item set of a label whose `item_set_id`
-    is in `new_items`, the sets a seal brought: a row whose entry the summary lacks would
-    be served to the readers its removal leaves out. A labelled row waits for every live
-    build to store labelled rows, a removal for every build to apply removals, and a row
-    carrying items or a kept entry for every build to read them (`labels.per_item_ready`):
-    503 `rollout_incomplete` until then, with nothing written."""
+    (`labels.record_write`, as stored rows carry them: an entry of an earlier incarnation
+    is stored as it is, and its row is read by no one), and before those the item set of
+    a label whose `item_set_id` is in `new_items`, the sets a seal brought: a row whose
+    entry the summary lacks would be served to the readers its removal leaves out. A
+    labelled row waits for every live build to store labelled rows, a removal for every
+    build to apply removals, and a row carrying items or a kept entry for every build to
+    read them (`labels.per_item_ready`): 503 `rollout_incomplete` until then, with nothing
+    written."""
     found: dict[tuple[Any, ...], LabelSet] = {}
     for label in stored:
         found.setdefault((label.entries, label.reach_removed, label.item_set_id), label)
@@ -710,22 +795,27 @@ async def record_labels(
     for label in carried:
         if label.item_set_id in new_items:
             await labels.record_item_set(org, label.items)
-        await labels.record_write(org, target, label, actor=actor)
+        await labels.record_write(org, target, label, actor=actor, as_stored=True)
 
 
 def _kept_label(label: LabelSet) -> bool:
     return any(label_scope.is_kept_entry(e) for e in label.entries)
 
 
-async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> int:
+async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> None:
     """After a restore's `rows` are in: the live head of each restored key under the other
     name than its newest restored row's (the target's derived shadow for a row stored in
     the target, the target for one stored in the shadow), tombstoned with its vectors and
     chunks as a keyed write's is (`handlers.tombstone_unannounced`), so the key has one
-    current version across both names, the restored one. A head only a person may change
-    stays, as the restore leaves such a head's own name. A kept version, restored or
-    live, is neither: it sits beside the shared one (`label_rules.holds_kept`). Returns
-    how many were tombstoned."""
+    current version across both names, the restored one. The heads are read whatever the
+    caller may read and split by the request's label scope of their target, which is read
+    whatever they hold: those the caller is served are tombstoned on the request, and the
+    rest the same way as private work (`labels.supersede_unserved`), so the request sends
+    and counts what the same restore of keys with none of them does. A head only a person
+    may change stays, as the restore leaves such a head's own name. A kept version,
+    restored or live, is neither: it sits beside the shared one (`label_rules.holds_kept`).
+    A failure to tombstone a served head fails the restore; one of a head the caller is
+    not served is logged from no request and leaves that head for the key's next write."""
     from server.memory.app.handlers import tombstone_unannounced
     from server.memory.domain.labels import SUPERSEDED_TRACE
 
@@ -736,19 +826,157 @@ async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = 
         key = (str(r["org"]), naming.target_of(str(r["namespace"])), key_in_namespace(r))
         if key not in newest or int(r["version"]) > int(newest[key]["version"]):
             newest[key] = r
+    if not newest:
+        return
     others = [other_name(identity_key(r)) for r in newest.values()]
     heads = await store.memory_rows_by_identity_keys(others, ch=ch, sequential=True)
-    left = [
-        h
-        for h in heads.values()
-        if not protection.is_protected(h) and not label_rules.holds_kept(h)
-    ]
-    if not left:
-        return 0
-    done = await tombstone_unannounced(
-        left, trace=SUPERSEDED_TRACE, op="namespace.restore", superseded=True
-    )
-    return len(done)
+    scopes = {
+        (org, target): await label_scope.scope(org, [target])
+        for org, target in sorted({key[:2] for key in newest})
+    }
+    served: list[store.MemoryRow] = []
+    hidden: list[store.MemoryRow] = []
+    for (org, namespace, *_), h in heads.items():
+        if protection.is_protected(h) or label_rules.holds_kept(h):
+            continue
+        # As the key's own read judges a row: the caller's own version is served under the
+        # per-item mode `own` too.
+        current = scopes[(org, naming.target_of(namespace))]
+        (served if label_scope.admits(h, current, table="loom.memory") else hidden).append(h)
+    if served:
+        await tombstone_unannounced(
+            served, trace=SUPERSEDED_TRACE, op="namespace.restore", superseded=True
+        )
+    await labels.supersede_unserved(hidden, "namespace.restore")
+
+
+# The columns of a head a restore judges a row's links by (`ShadowHeads`).
+_HEAD_COLUMNS = (
+    "org",
+    "namespace",
+    "memory_key",
+    "memory_id",
+    "version",
+    "input_namespaces",
+    "reach_removed",
+    "label_set_id",
+    "tombstoned_at",
+)
+
+
+@dataclass
+class ShadowHeads:
+    """The heads of the ids a restore writes in derived shadows, at every identity and key,
+    deleted ones too, by (org, namespace, id) and identity key: read once, before its
+    first batch (`read`), read again for a batch's rows a judgement on them keeps that
+    hold no head at their own identity, and kept as each batch lands (`landed`), so a
+    batch is judged by what the batches before it wrote. Only the columns a judgement
+    reads are kept. The reads and judgements depend on versions the request may not be
+    served, so they run as private work (`labels.privately`)."""
+
+    held: dict[tuple[str, str, str], dict[IdentityKey, dict[str, Any]]]
+    # The id each identity key's head holds, so a row that gives a key another id takes
+    # that head from the id it held.
+    owner: dict[IdentityKey, tuple[str, str, str]]
+    # Whether the heads were read since the last batch was judged: `read` reads every id
+    # of the restore, so the batch right after it reads none again.
+    fresh: bool = False
+
+    @classmethod
+    async def read(cls, rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> ShadowHeads:
+        """The heads of the ids of `rows` stored in derived shadows, in one read per
+        shadow (`labels.heads_of_ids`), from the authority, on ClickHouse with sequential
+        consistency and the decision settings; none for a restore that stores no row in
+        a shadow."""
+        heads = cls({}, {})
+        shadowed = [r for r in rows if naming.is_shadow(str(r["namespace"]))]
+        await heads._read(shadowed, ch=ch)
+        heads.fresh = True
+        return heads
+
+    async def widened(
+        self, rows: Sequence[Mapping[str, Any]], *, ch: Any = None
+    ) -> list[Mapping[str, Any]]:
+        """Of a restore batch's `rows`, those stored in a derived shadow whose links to
+        turns stored there may reach readers the turns were not read for
+        (`labels.links_wider_than_heads`, where only a live head keeps them). A row over a
+        head of its id held at its own identity, a deleted one too, is judged by that head
+        alone: a version another writer stores at that identity after the heads were read is
+        drawn above the restore's, drawn before its first read (`namespace_snapshot`), and
+        outranks it. A row with none there is judged by every head of its id under its key
+        there, at the other identities: links name a key and an id, not an identity, so
+        every such head reads them. Where `labels.landings_wider` takes a head of another id
+        at a row's identity as reading them wider, this judges the row by its own id's
+        heads, since a restore holds every head of its ids. The rows are judged on the heads
+        held first; a row with no head at its identity that this keeps is judged again on
+        its id's heads read now, since a capture may have linked one of them since they were
+        read, before the row was there for its recheck to judge. One that this retires, on
+        heads however stale, needs no read: retiring takes evidence, not readers. A batch
+        judged right after `read` reads nothing again. Nothing else is read but the items of
+        label sets the entries and removals leave open."""
+        shadowed = [r for r in rows if naming.is_shadow(str(r["namespace"]))]
+        wider = await self._judged(shadowed)
+        kept = [
+            i
+            for i, (r, w) in enumerate(zip(shadowed, wider, strict=True))
+            if not (w or self.fresh) and self._own(r) is None
+        ]
+        self.fresh = False
+        if kept:
+            again = [shadowed[i] for i in kept]
+            await self._read(again, ch=ch)
+            for i, w in zip(kept, await self._judged(again), strict=True):
+                wider[i] = w
+        return [row for row, w in zip(shadowed, wider, strict=True) if w]
+
+    async def _judged(self, rows: Sequence[Mapping[str, Any]]) -> list[bool]:
+        with labels.privately(True):
+            return await labels.links_wider_than_heads([(r, self._judging(r)) for r in rows])
+
+    def landed(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Hold `rows`, a batch the restore wrote, as the heads of their keys."""
+        self._hold(
+            sorted(
+                (r for r in rows if naming.is_shadow(str(r["namespace"]))),
+                key=lambda r: int(r["version"]),
+            )
+        )
+
+    async def _read(self, rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
+        """Read the heads of the ids of `rows` again, in place of those held."""
+        if not rows:
+            return
+        with labels.privately(True):
+            found = await labels.heads_of_ids(rows, ch=ch)
+        for held in {_id_of(r) for r in rows}:
+            for at in self.held.pop(held, {}):
+                if self.owner.get(at) == held:
+                    del self.owner[at]
+        for heads in found.values():
+            self._hold(heads)
+
+    def _own(self, row: Mapping[str, Any]) -> dict[str, Any] | None:
+        return self.held.get(_id_of(row), {}).get(identity_key(row))
+
+    def _judging(self, row: Mapping[str, Any]) -> list[dict[str, Any]]:
+        if (own := self._own(row)) is not None:
+            return [own]
+        key = str(row["memory_key"])
+        return [h for h in self.held.get(_id_of(row), {}).values() if h["memory_key"] == key]
+
+    def _hold(self, heads: Iterable[Any]) -> None:
+        for head in heads:
+            kept = {c: label_rules.column(head, c) for c in _HEAD_COLUMNS}
+            kept |= {c: str(kept[c]) for c in ("org", "namespace", "memory_key", "memory_id")}
+            at, held = identity_key(head), _id_of(kept)
+            if (was := self.owner.get(at)) is not None and was != held:
+                self.held[was].pop(at, None)
+            self.owner[at] = held
+            self.held.setdefault(held, {})[at] = kept
+
+
+def _id_of(row: Mapping[str, Any]) -> tuple[str, str, str]:
+    return (str(row["org"]), str(row["namespace"]), str(row["memory_id"]))
 
 
 async def without_erased(
@@ -834,7 +1062,16 @@ async def insert_version_rows(
     writes no vector: each batch that reached ClickHouse is queued for the embedding
     worker, and the delivery worker queues a batch it publishes
     (`pg_delivery._rows_to_queue`). Once a batch is in, its experiment and hypothesis rows
-    set the status of the hypotheses they change (`hear_new_rows`)."""
+    set the status of the hypotheses they change (`hear_new_rows`). A batch's rows that
+    put an id back in a derived shadow over a deleted head at their identity there, or
+    wider than the live one, or, with none there, wider than every live head of the id
+    under their key, or where it has none (`ShadowHeads.widened`: the heads read once
+    before the first batch, kept as each lands, and read again for rows with no head at
+    their identity that the heads held keep), have their links to turns stored there
+    retired around the batch's insert or commit (`labels.links_retired`), each pass of
+    it: a retirement that fails before it refuses the restore with the batches before it
+    in, and one after it runs once the batch was sent, whatever a later batch does,
+    recording a failure for repair when it fails or the batch is not confirmed in."""
     from server.memory.app import blacklist_guard
     from server.memory.app.embed_queue import queue_written
 
@@ -842,20 +1079,31 @@ async def insert_version_rows(
     step = _batch_rows()
     publish_now = True
     left: list[Mapping[str, Any]] = []
+    heads = await ShadowHeads.read(rows, ch=ch)
 
     async def commit(batch: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         """One pass over a batch: the rows of it that went in."""
         nonlocal publish_now
         kept, _ = await without_protected(batch, ch=ch)
-        try:
-            await store.insert_memory_versions(kept, ch=ch, publish_now=publish_now, policy=policy)
-        except pg_lease.PublicationPending:
-            publish_now = False
-        except pg_memory.MemoryErased:
-            raise PreconditionFailedError(
-                "an erasure that removed some of the snapshot's memories from this namespace "
-                "landed while it was restored; restore it again to leave them out"
-            ) from None
+        wider = await heads.widened(kept, ch=ch)
+        async with labels.links_retired(wider, op="namespace.restore", ch=ch) as landing:
+            try:
+                await store.insert_memory_versions(
+                    kept,
+                    ch=ch,
+                    publish_now=publish_now,
+                    policy=policy,
+                    on_send=landing.send,
+                    on_inserted=landing.confirm,
+                )
+            except pg_lease.PublicationPending:
+                publish_now = False
+            except pg_memory.MemoryErased:
+                raise PreconditionFailedError(
+                    "an erasure that removed some of the snapshot's memories from this "
+                    "namespace landed while it was restored; restore it again to leave them out"
+                ) from None
+        heads.landed(kept)
         return kept
 
     for start in range(0, len(rows), step):

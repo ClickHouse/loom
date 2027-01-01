@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from server.code.app.index.dependents import DependentsResult
     from server.code.app.index.ingest_stats import FileIngestStats
     from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.app.index.round_reads import RoundReads
 
 logger = logging.getLogger("loom.code_index.reconcile")
 
@@ -419,6 +420,11 @@ class HealResult:
     attempted: int = 0
     partial: bool = False
     rounds: int = 0
+    # Rounds whose writes were dropped (`RoundReads.unwritten`), each one of `errors` too,
+    # and the first failed INSERT's `caller_text` (`RoundReads.dropped`; empty when only a
+    # cancelled flush lost rows).
+    lost_rounds: int = 0
+    lost_error: str = ""
     # Per-file resolution reads the rounds answered from memory / sent on.
     read_hits: int = 0
     read_misses: int = 0
@@ -674,12 +680,17 @@ async def _heal_rounds(
         _close_round(out, head, reads, batch)
 
 
-def _close_round(out: HealResult, head: str, reads: Any, batch: list[str]) -> None:
+def _close_round(out: HealResult, head: str, reads: RoundReads, batch: list[str]) -> None:
     if reads.unwritten:
         out.errors += 1
-        # a refused file's retire may be among the dropped writes, so none of the round's
-        # paths is recorded as refused (`backfill_missing`): the next measure sends each
-        # again
+        out.lost_rounds += 1
+        if reads.dropped is not None:
+            out.lost_error = out.lost_error or caller_text(reads.dropped)
+        # No file row of the round lands behind the lost write (`RoundReads.flush`), so a
+        # path whose rows were dropped keeps the file row it had: the next measure sends
+        # it again, or the re-chunk walk heals the batch again (`_rechunk_batch`). A
+        # refused file's retire may be among those rows, so none of the round's paths is
+        # recorded as refused (`backfill_missing`).
         cut = set(batch)
         out.skipped_paths = [p for p in out.skipped_paths if p not in cut]
         logger.warning(

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { LONG_CALL_MS, clearAgentMemories, listMemories } from "../api";
+import { LONG_CALL_MS, type MemoryClearResult, clearAgentMemories, listMemories } from "../api";
 import { useIdentity } from "../lib/state";
 import { DELETED_STAY_REFUSED } from "../lib/deletedMemories";
 import { humanizeError } from "../lib/errorWords";
@@ -11,6 +11,15 @@ import { useRestingOn } from "../lib/useRestingOn";
 import { toast } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert } from "../components/ui";
+
+/** What a finished clear says: its counts, or none where the server withheld them
+ *  (`rows_affected` `{}`, whose zeros count nothing). */
+function forgotText(r: MemoryClearResult, agent: string): string {
+  if (Object.keys(r.rows_affected).length === 0) return `Forgot the memories of ${agent}`;
+  const locked = r.locked_skipped > 0 ? `; ${r.locked_skipped} locked kept` : "";
+  const n = r.rows_affected["loom.memory"] ?? 0;
+  return `Forgot ${n} memor${n === 1 ? "y" : "ies"} of ${agent}${locked}`;
+}
 
 /** Tombstone every memory one agent holds in the current namespace (memory.clear). The
  *  agent's name is typed again to confirm, as the server asks. */
@@ -45,9 +54,7 @@ export function ForgetMemoriesDialog({ agent, onClose }: { agent: string; onClos
     setError(null);
     try {
       const r = await clearAgentMemories(identity, agent, AbortSignal.timeout(LONG_CALL_MS));
-      const locked = r.locked_skipped > 0 ? `; ${r.locked_skipped} locked kept` : "";
-      const n = r.rows_affected["loom.memory"] ?? 0;
-      toast(`Forgot ${n} memor${n === 1 ? "y" : "ies"} of ${agent}${locked}`, "ok");
+      toast(forgotText(r, agent), "ok");
       onClose();
     } catch (e) {
       setError(humanizeError(e));

@@ -87,7 +87,8 @@ def test_reverse_reads_find_the_page_keys_and_decide_on_the_newest_version(
 
 
 def test_a_per_target_read_takes_the_first_pages_of_each_target_alone(ch_client: Any) -> None:
-    """A target with many pages built from it leaves another target its own share."""
+    """A target with many pages built from it leaves another target its own share: the
+    first keys of each in the reverse table, then the edges at them."""
     org = unique_org("links-each")
     crowded = [_edge(org, f"kb/p{i:02}.md", "kb/t.md") for i in range(30)]
     quiet = [_edge(org, f"kb/q{i}.md", "kb/u.md") for i in range(2)]
@@ -95,9 +96,8 @@ def test_a_per_target_read_takes_the_first_pages_of_each_target_alone(ch_client:
     async def read() -> list[document_links.LinkRow]:
         await document_links.insert([*crowded, *quiet])
         targets = [(NS, "kb/t.md"), (NS, "kb/u.md")]
-        return await document_links.naming(
-            org, targets, kind="derived_from", limit=10, per_target=5
-        )
+        taken = await document_links.reverse_keys(org, targets, kind="derived_from", per_target=5)
+        return await document_links.edges_at(org, taken, kind="derived_from")
 
     rows = run(read)
     by_target = {

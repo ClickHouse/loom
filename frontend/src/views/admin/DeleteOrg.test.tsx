@@ -45,7 +45,7 @@ const ask = async () => {
 describe("DeleteOrg", () => {
   it("schedules the org's deletion once its name is typed, with no start at once, and shows the receipt once", async () => {
     api.deleteOrg.mockResolvedValue(answer());
-    const { container } = render(<DeleteOrg org="acme" />);
+    const { container } = render(<DeleteOrg org="acme" signInOff={false} />);
     expect(await axeViolations(container)).toEqual([]);
     const dialog = await ask();
     expect(within(dialog).queryByRole("checkbox")).toBeNull();
@@ -54,7 +54,8 @@ describe("DeleteOrg", () => {
     fireEvent.change(within(dialog).getByLabelText("Type acme to confirm"), { target: { value: "acme" } });
     fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: " moving off " } });
     fireEvent.click(remove);
-    await waitFor(() => expect(api.deleteOrg).toHaveBeenCalledWith("acme", false, "moving off"));
+    // An org admin's panel shows no row, so its delete names no version.
+    await waitFor(() => expect(api.deleteOrg).toHaveBeenCalledWith("acme", false, "moving off", undefined));
     const shown = await screen.findByRole("dialog", { name: "Deletion receipt for acme" });
     expect(within(shown).getByText(RECEIPT)).toBeInTheDocument();
     expect(within(shown).getByText(/mailed to your sign-in address too/)).toBeInTheDocument();
@@ -67,7 +68,7 @@ describe("DeleteOrg", () => {
 
   it("shows no receipt dialog for an answer that carries no receipt", async () => {
     api.deleteOrg.mockResolvedValue(answer({ receipt: "" }));
-    render(<DeleteOrg org="acme" />);
+    render(<DeleteOrg org="acme" signInOff={false} />);
     const dialog = await ask();
     fireEvent.change(within(dialog).getByLabelText("Type acme to confirm"), { target: { value: "acme" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete org" }));
@@ -79,11 +80,17 @@ describe("DeleteOrg", () => {
     api.deleteOrg.mockRejectedValue(
       new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "deleting org 'acme' needs a platform admin" }),
     );
-    render(<DeleteOrg org="acme" />);
+    render(<DeleteOrg org="acme" signInOff={false} />);
     const dialog = await ask();
     fireEvent.change(within(dialog).getByLabelText("Type acme to confirm"), { target: { value: "acme" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete org" }));
     expect(await within(dialog).findByRole("alert")).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Delete acme" })).toBeInTheDocument();
+  });
+
+  it("says with sign-in off, where the server refuses it, that the deletion needs sign-in on", () => {
+    render(<DeleteOrg org="acme" signInOff />);
+    expect(screen.getByText("Deleting the org needs a server with sign-in on.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete org…" })).toBeNull();
   });
 });

@@ -48,7 +48,6 @@ from typing import Any, Literal
 from server.core.ch_statement_text import statement_shape
 from server.core.leases import LOCK_TABLE
 from server.erasure.store import steps_pg
-from server.knowledge.store.source_rules import TABLE as SOURCE_RULES
 
 # The releases cut since the last one before N, oldest first: append each release's
 # version once it is cut. A build above k + 1 of them is at N+k.
@@ -253,6 +252,8 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq("memory.app.curation._kept_set_chunks", "memory_chunks"),
             *_seq("memory.app.curation._scrub_shared_copies", "shared", "shared_versions"),
             *_seq("memory.store.redaction.delete_code_answers_by_key", "code_answers"),
+            # The operands stated beside the redacted text, which it counts and deletes.
+            *_seq("memory.store.redaction.purge_derived_facts", "derived_facts"),
             # The suggestions bound to the redacted text, which it drops and then purges.
             *_seq("memory.app.link_suggestions.scrub_redacted", "memory_suggestions"),
             *_seq("memory.store.link_suggestions.purge_redacted_text", "memory_suggestions"),
@@ -466,21 +467,6 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.anchoring.read", "document_parses", "document_open_marks"),
         _CH_ROWS,
     ),
-    # The edges naming a deleted or restored document: the pages built from it.
-    *_kept(
-        ("knowledge.delete",),
-        _seq(
-            "knowledge.app.writes.handle_knowledge_delete",
-            "document_link_targets",
-            "document_links",
-        ),
-        _CH_ROWS,
-    ),
-    *_kept(
-        ("knowledge.restore",),
-        _seq("knowledge.app.restore._restore", "document_link_targets", "document_links"),
-        _CH_ROWS,
-    ),
     # A deleted or restored document's own edges: a delete ends its replaces edges.
     *_kept(
         ("knowledge.delete", "knowledge.restore"),
@@ -493,7 +479,7 @@ P_KEPT: tuple[Kept, ...] = (
         ("knowledge.restore",),
         [
             *_seq("knowledge.app.anchoring._held_record", "document_parses"),
-            *_seq("knowledge.app.anchoring.revive", "document_links", "document_marks"),
+            *_seq("knowledge.app.anchoring._revived", "document_links", "document_marks"),
         ],
         _CH_ROWS,
     ),
@@ -515,15 +501,6 @@ P_KEPT: tuple[Kept, ...] = (
         ("knowledge.search", "knowledge.get"),
         ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
-    ),
-    # The org's field class declarations, which a process keeps until a profile apply
-    # moves their mark (`field_masking.org_classes`): the request that finds the copy cold
-    # sends the read.
-    *_kept(
-        ("knowledge.search", "knowledge.get"),
-        _seq("knowledge.store.field_classes.declarations", SOURCE_RULES.removeprefix("loom.")),
-        _CH_ROWS,
-        sent_by="some_request",
     ),
     # The archive dates and grades of the source cards of a search's hits, read per request.
     *_kept(("knowledge.search",), ["final:knowledge_source_cards"], _CH_FINAL),
@@ -583,11 +560,12 @@ P_KEPT: tuple[Kept, ...] = (
         _seq(
             "memory.app.search.handler._admit",
             "entity_summaries",
+            "memory",
             "memory_belief_sources",
             "memory_chunks",
             "memory_code_links",
             "memory_embeddings",
-            "memory_reinforcement",
+            "memory_folds",
             "memory_user_corrections",
             "session_summaries",
         ),

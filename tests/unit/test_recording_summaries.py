@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,23 +21,38 @@ import pytest
 
 from server.clients import recording
 from server.core.datetimes import parse_iso_aware
-from server.core.errors import SecretRefusedError, ValidationError
+from server.core.errors import BackendUnavailableError, SecretRefusedError, ValidationError
+from server.core.pg_lease import PublicationPending
 from server.core.secrets_at_rest import seal
+from server.core.tombstone_purge import TOMBSTONE_DAYS
 from server.erasure.app import speaker_entries
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
-from server.knowledge.app import link_targets, recording_summaries, source_sync, writes
+from server.knowledge.api.models_anchors import DerivedFromIn
+from server.knowledge.app import (
+    document_effects,
+    link_targets,
+    recording_summaries,
+    source_sync,
+    writes,
+)
 from server.knowledge.domain import access_list, media, recording_copies, speaker_text
+from server.knowledge.domain.document_links import TargetHead
+from server.knowledge.domain.marks import WORKER_ACTOR as ANCHOR_WORKER_ACTOR
 from server.knowledge.domain.recording_copies import summary_address, transcript_address
 from server.knowledge.domain.recording_scope import walk_order
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.store import document_links, documents
 from server.knowledge.store import sources as source_store
+from server.knowledge.store.sources import summaries_unlinked as stored_listing
 from server.memory.app.provenance import acting_as
 from server.memory.domain.provenance import pipeline_actor_var
 from server.settings import settings
+from server.workers.pass_context import PassStopped
 from tests.fixtures.built_from_writes import BuiltFromWrites, plan
 from tests.fixtures.recording_store import SCOPES, RecordingStore
 from tests.unit import clickhouse_local
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_decision_mining_pass import mining_world
 from tests.unit.test_knowledge_source_recordings import (  # noqa: F401
     MEETING,
@@ -56,11 +72,14 @@ from tests.unit.test_knowledge_source_sync import (  # noqa: F401
     _World,
     world,
 )
+from tests.unit.test_link_effects import _no_anchoring as no_anchoring
+from tests.unit.test_link_effects import _Store as LinkStore
 
 SUMMARY_SCOPE = "meeting:read:summary:admin"
 MEETING_TRANSCRIPT_SCOPE = "cloud_recording:read:meeting_transcript:admin"
 TRANSCRIPT = "https://api.zoom.us/v2/meetings/rec1/recordings"
 SUMMARY = "https://api.zoom.us/v2/meetings/rec1/meeting_summary"
+OTHER = "kb/notes.md"
 MARKDOWN = (
     "## Decisions\n\nThe index rebuild goes before the migration.\n\n"
     "## Next steps\n\nThe team drafts the rollout plan."
@@ -431,6 +450,686 @@ def test_the_moved_listing_names_the_summaries_built_from_another_transcript_rev
     ]
     # A page past the last row of the one before goes on from it.
     assert (first, second) == ([whole[0]], [whole[1]])
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_unlinked_listing_names_the_summaries_with_no_edge_to_the_revision_they_were_built_from(
+    tmp_path: Path,
+) -> None:
+    """On clickhouse-local: a summary with no `derived_from` edge, with one the sync ended,
+    with one to an earlier revision or with one of another kind is listed. One linked at
+    the revision it was built from or, once a person confirmed it, at a later one is not,
+    nor one whose transcript is gone or behind it. Nor is one whose list someone else
+    chose: they ended the link, named an earlier revision, or another source is linked,
+    erased since or not. Nor is one with no live edge whose text is so old that the purge
+    of old tombstones may have taken the edge a person ended; one with a live edge to an
+    earlier revision is listed however old its text."""
+    meetings = "https://api.zoom.us/v2/meetings"
+
+    def copy(name: str, revision: int, *, built: int = 0) -> dict[str, Any]:
+        metadata = {"ingested_format": "transcript"}
+        if built:
+            metadata = {
+                "ingested_format": "meeting_summary",
+                "source_transcript_uri": f"{meetings}/{name}/recordings",
+                "source_transcript_revision": str(built),
+            }
+        return {
+            "org": ORG,
+            "namespace": NS,
+            "source_uri": f"{meetings}/{name}/{'meeting_summary' if built else 'recordings'}",
+            "content": "x",
+            "tags": ["source:calls"],
+            "metadata": json.dumps(metadata),
+            "version": revision,
+            "revision": revision,
+            "actor": SYNC_WORKER_ACTOR,
+        }
+
+    def edge(name: str, revision: int, **more: Any) -> dict[str, Any]:
+        return {
+            "org": ORG,
+            "namespace": NS,
+            "source_uri": f"{meetings}/{name}/meeting_summary",
+            "kind": "derived_from",
+            "edge_id": str(uuid.uuid4()),
+            "actor": SYNC_WORKER_ACTOR,
+            "declared_by": "field",
+            "target_namespace": NS,
+            "target_uri": f"{meetings}/{name}/recordings",
+            "target_revision": revision,
+            "state": "live",
+            "version": 1,
+            **more,
+        }
+
+    def ended(name: str, by: str) -> list[dict[str, Any]]:
+        live = edge(name, 2)
+        at = datetime(2026, 12, 1, 10, tzinfo=UTC)
+        return [live, {**live, "version": 2, "tombstoned_at": at, "actor": by}]
+
+    names = (
+        "confirmed",
+        "ended",
+        "ended-by-a-person",
+        "linked",
+        "moved",
+        "none",
+        "observed",
+        "old",
+        "old-stale",
+        "other-kind",
+        "other-source",
+        "scrubbed-source",
+        "stale",
+        "stale-by-a-person",
+    )
+    ahead = ("confirmed", "moved")
+    rows = [copy(n, 3 if n in ahead else 2) for n in names] + [copy(n, 1, built=2) for n in names]
+    for row in rows:
+        days = TOMBSTONE_DAYS if "/old" in row["source_uri"] else 0
+        row["ingested_at"] = f"{datetime.now(UTC) - timedelta(days=days):%Y-%m-%d %H:%M:%S}"
+    rows += [copy("gone", 1, built=1), copy("behind", 1), copy("behind", 1, built=2)]
+    edges = [
+        edge("confirmed", 3, actor="human:ada"),
+        edge("linked", 2),
+        edge("moved", 2, state="revised"),
+        edge("stale", 1, state="revised"),
+        edge("old-stale", 1, state="revised"),
+        edge("observed", 1, state="revised", actor=ANCHOR_WORKER_ACTOR),
+        edge("stale-by-a-person", 1, state="revised", actor="human:ada"),
+        *ended("ended", SYNC_WORKER_ACTOR),
+        *ended("ended-by-a-person", "human:ada"),
+        *ended("other-source", SYNC_WORKER_ACTOR),
+        # The anchor worker observed the source a person named: its actor says nothing.
+        edge("other-source", 1, target_uri="kb/notes.md", actor=ANCHOR_WORKER_ACTOR),
+        edge("scrubbed-source", 1, target_namespace="", target_uri="", state="gone"),
+        edge("other-kind", 2, kind="replaces"),
+    ]
+
+    async def scenario() -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+        ch = clickhouse_local.KeptCH(
+            tmp_path, clickhouse_local.ddl("documents"), clickhouse_local.ddl("document_links")
+        )
+        await ch.insert("loom.documents", rows)
+        await ch.insert("loom.document_links", edges)
+
+        async def page(after: str, limit: int) -> list[dict[str, str]]:
+            return await source_store.summaries_unlinked(
+                ORG,
+                NS,
+                "source:calls",
+                after=after,
+                limit=limit,
+                ch=ch,  # type: ignore[arg-type]
+            )
+
+        return await page("", 10), await page(f"{meetings}/ended/meeting_summary", 1)
+
+    whole, second = asyncio.run(scenario())
+    assert whole == [
+        {
+            "source_uri": f"{meetings}/{name}/meeting_summary",
+            "transcript_uri": f"{meetings}/{name}/recordings",
+            "transcript_revision": "2",
+        }
+        for name in ("ended", "none", "observed", "old-stale", "other-kind", "stale")
+    ]
+    assert second == [whole[1]]
+
+
+@pytest.mark.parametrize(
+    ("changed", "settled"),
+    [
+        ({}, True),
+        ({"target_revision": 3}, True),
+        ({"target_revision": 1}, False),
+        ({"target_revision": 1, "actor": ANCHOR_WORKER_ACTOR}, False),
+        ({"target_revision": 1, "actor": "human:ada"}, True),
+        ({"target_revision": 1, "target_uri": OTHER}, True),
+        ({"target_revision": 1, "target_namespace": "", "target_uri": ""}, True),
+        ({"tombstoned_at": datetime(2026, 12, 1, tzinfo=UTC)}, False),
+        ({"tombstoned_at": datetime(2026, 12, 1, tzinfo=UTC), "target_uri": OTHER}, False),
+        ({"tombstoned_at": datetime(2026, 12, 1, tzinfo=UTC), "actor": "process:bot"}, True),
+        ({"tombstoned_at": datetime(2026, 12, 1, tzinfo=UTC), "actor": ""}, True),
+    ],
+)
+def test_a_summary_keeps_the_edges_someone_chose(changed: dict[str, Any], settled: bool) -> None:
+    """What the claim decides, as the listing does, on a summary built from revision 2."""
+    edge = {
+        "actor": SYNC_WORKER_ACTOR,
+        "tombstoned_at": None,
+        "target_namespace": NS,
+        "target_uri": TRANSCRIPT,
+        "target_revision": 2,
+        **changed,
+    }
+    transcript = (NS, TRANSCRIPT)
+    assert recording_copies.link_settled([edge], transcript, 2, recent=True) is settled
+    # An old text with no live edge keeps what it has; a live edge decides as before.
+    old = settled or "tombstoned_at" in changed
+    assert recording_copies.link_settled([edge], transcript, 2, recent=False) is old
+    assert recording_copies.link_settled([], transcript, 2, recent=True) is False
+    assert recording_copies.link_settled([], transcript, 2, recent=False) is True
+
+
+class _Links:
+    """The link pass of the stored summaries over `world`: each document whose effects ran
+    with the source it was sent; while `down`, the pass fails."""
+
+    def __init__(self, world: _World, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+        self.world, self.down = world, False
+        self.resolved: list[str] = []
+        self.tried: list[str] = []
+        self.meanwhile: Callable[[], object] = lambda: None  # between the listing and the claim
+        FakeLeases.install(monkeypatch, heads=False)
+        monkeypatch.setattr(link_targets, "resolve", self.resolve)
+        monkeypatch.setattr(document_effects, "after_publish", self.apply)
+        monkeypatch.setattr(document_links, "of_documents", self.edges)
+
+    async def edges(self, org: str, docs: Any, **_: Any) -> list[dict[str, Any]]:
+        found = [(uri, self.world.links[uri]) for _, uri in docs if uri in self.world.links]
+        return [
+            {
+                "actor": SYNC_WORKER_ACTOR,
+                "tombstoned_at": None,
+                "target_namespace": NS,
+                "target_uri": target,
+                "target_revision": revision,
+            }
+            for _, (target, revision) in found
+        ]
+
+    async def resolve(self, org: str, ns: str, uri: str, *, derived_from: Any) -> Any:
+        self.resolved.append(uri)
+        self.meanwhile()
+        return derived_from
+
+    async def apply(self, ctx: Any) -> None:
+        self.tried.append(ctx.source_uri)
+        if self.down:
+            raise BackendUnavailableError("links down")
+        assert ctx.row is ctx.prior  # the live row: no text is stored
+        self.world.links[ctx.source_uri] = (ctx.links[0].source_uri, ctx.links[0].revision)
+
+
+def _summary_write_pending(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """A summary's write commits, is not yet published, and its link fails."""
+    stored = writes.handle_knowledge_upsert
+
+    async def upsert(inp: Any, *a: Any, **kw: Any) -> Any:
+        out = await stored(inp, *a, **kw)
+        if inp.source_uri == SUMMARY:
+            del world.links[SUMMARY]
+            pending = PublicationPending()
+            pending.unapplied = BackendUnavailableError("links down")
+            raise pending
+        return out
+
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_a_summary_stored_without_its_link_is_linked_by_a_later_turn(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    full: bool,
+) -> None:
+    """Fails when a later turn, which finds the summary at its revisions and does not write
+    it again, leaves it without the link its write lost."""
+    world.sources = [_summarised(stores)]
+    _one_meeting(stores, _ago(5))
+    links = _Links(world, monkeypatch)
+    _summary_write_pending(world, monkeypatch)
+    monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 0)
+    asyncio.run(source_sync.run_sync())
+    assert sorted(world.docs) == [SUMMARY, TRANSCRIPT]
+    assert SUMMARY not in world.links and links.tried == []  # its own turn leaves it
+    stores.requests.clear()
+    world.upserts.clear()
+    asyncio.run(source_sync.run_sync(full=full))
+    assert world.links == {SUMMARY: (TRANSCRIPT, 1)}
+    # No text is written, so none is embedded, and the meeting store is asked for none.
+    assert world.upserts == [] and _asked(stores, "meeting_summary") == []
+    asyncio.run(source_sync.run_sync(full=full))
+    assert links.tried == [SUMMARY]
+
+
+@pytest.mark.parametrize("confirmed", ["before the listing", "before the claim"])
+def test_a_link_confirmed_at_a_moved_transcript_is_left(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    confirmed: str,
+) -> None:
+    """A person's confirm moves the edge to the transcript's live revision. Fails when a
+    sweep then sends the revision the summary was built from again, which would set the
+    edge back to `revised`."""
+    world.sources = [_summarised(stores)]
+    _one_meeting(stores, _ago(5))
+    links = _Links(world, monkeypatch)
+    monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 0)
+    asyncio.run(source_sync.run_sync())
+    world.docs[TRANSCRIPT]["revision"] = 2
+    if confirmed == "before the listing":
+        world.links[SUMMARY] = (TRANSCRIPT, 2)
+    else:
+        del world.links[SUMMARY]
+        links.meanwhile = lambda: world.links.update({SUMMARY: (TRANSCRIPT, 2)})
+    asyncio.run(source_sync.run_sync())
+    assert links.tried == [] and world.links == {SUMMARY: (TRANSCRIPT, 2)}
+
+
+@pytest.mark.parametrize("change", ["retired", "another writer", "rebuilt"])
+def test_a_summary_changed_since_the_listing_is_not_linked(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """Fails when the link is applied to what the page listed and not to the row the claim
+    finds: a retired summary, a person's text, or one built from another revision."""
+    world.sources = [_summarised(stores)]
+    _one_meeting(stores, _ago(5))
+    links = _Links(world, monkeypatch)
+    monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 0)
+    asyncio.run(source_sync.run_sync())
+    world.links.clear()
+
+    def changed() -> None:
+        if change == "retired":
+            del world.docs[SUMMARY]
+        elif change == "another writer":
+            world.docs[SUMMARY]["actor"] = "human:ada"
+        else:
+            world.docs[SUMMARY]["metadata"]["source_transcript_revision"] = "2"
+
+    links.meanwhile = changed
+    asyncio.run(source_sync.run_sync())
+    assert links.resolved == [SUMMARY]
+    assert links.tried == [] and world.links == {}
+    assert _detail(world, "calls")[recording_summaries.LINK_FAILED_KEY] == {}
+
+
+def test_a_summary_whose_link_keeps_failing_is_given_up(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tries are kept in the sync state, so a restart does not begin them again, and a
+    link that fails ends no turn. A summary built from another revision is tried anew."""
+    world.sources = [_summarised(stores)]
+    _one_meeting(stores, _ago(5))
+    links = _Links(world, monkeypatch)
+    _summary_write_pending(world, monkeypatch)
+    monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 0)
+    monkeypatch.setattr(recording_summaries, "LINK_TRIES", 2)
+    asyncio.run(source_sync.run_sync())
+    links.down = True
+    for _ in range(4):
+        asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert links.tried == [SUMMARY] * 2 and detail["status"] == "ok"
+    (failure,) = detail[recording_summaries.LINK_FAILED_KEY].values()
+    assert failure == ["1", 2, failure[2]] and parse_iso_aware(failure[2]) is not None
+    links.down = False
+    world.docs[TRANSCRIPT]["revision"] = 2
+    world.docs[SUMMARY]["metadata"]["source_transcript_revision"] = "2"
+    asyncio.run(source_sync.run_sync())
+    assert world.links == {SUMMARY: (TRANSCRIPT, 2)}
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world, "calls")[recording_summaries.LINK_FAILED_KEY] == {}
+
+
+def test_a_page_of_unlinked_summaries_goes_on_past_one_that_fails(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a summary whose link keeps failing holds the page the others wait in."""
+    world.sources = [_summarised(stores)]
+    _two_meetings(stores)
+    stores.summaries = {u: _summary() for u in ("rec1", "rec2")}
+    links = _Links(world, monkeypatch)
+    monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 0)
+    monkeypatch.setattr(recording_summaries, "UNLINKED_PER_TURN", 1)
+    asyncio.run(source_sync.run_sync())
+    first, second = sorted(world.links)
+    world.links.clear()
+    apply = links.apply
+
+    async def first_fails(ctx: Any) -> None:
+        links.down = ctx.source_uri == first
+        await apply(ctx)
+
+    monkeypatch.setattr(document_effects, "after_publish", first_fails)
+    asyncio.run(source_sync.run_sync())
+    asyncio.run(source_sync.run_sync())
+    assert links.tried == [first, second] and list(world.links) == [second]
+
+
+def _unlinked_pair(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[_Links, str, str]:
+    """Two stored summaries whose links were lost, by address, with every turn sweeping."""
+    world.sources = [_summarised(stores)]
+    _two_meetings(stores)
+    stores.summaries = {u: _summary() for u in ("rec1", "rec2")}
+    links = _Links(world, monkeypatch)
+    monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 0)
+    asyncio.run(source_sync.run_sync())
+    first, second = sorted(world.links)
+    world.links.clear()
+    return links, first, second
+
+
+def test_a_sweep_links_within_the_pass_bound_and_a_later_one_goes_on(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a sweep links past the pass bound, or when a page the bound cut is passed
+    over: the turn is marked cut, the page is read again and the next turn links the rest."""
+    links, first, second = _unlinked_pair(world, stores, monkeypatch)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert links.tried == [first] and "pass bound reached" in detail["error"]
+    assert not detail.get(recording_summaries.UNLINKED_AFTER_KEY)  # read again from its start
+    asyncio.run(source_sync.run_sync())
+    assert links.tried == [first, second] and sorted(world.links) == [first, second]
+
+
+def test_a_failed_link_is_tried_once_an_interval_however_often_a_turn_sweeps(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Full turns sweep without waiting for SWEEP_EVERY_S. Fails when each spends one of
+    the link's tries, so that a short outage gives the link up."""
+    links, first, second = _unlinked_pair(world, stores, monkeypatch)
+    links.down = True
+    monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 3600)
+    for _ in range(3):
+        asyncio.run(source_sync.run_sync(full=True))
+    assert links.tried == [first, second]
+    state = world.states["calls"]
+    detail = json.loads(state["detail"])
+    for failure in detail[recording_summaries.LINK_FAILED_KEY].values():
+        failure[2] = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    state["detail"] = json.dumps(detail)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert links.tried == [first, second] * 2
+    failed = _detail(world, "calls")[recording_summaries.LINK_FAILED_KEY]
+    assert [f[1] for f in failed.values()] == [2, 2]
+
+
+def test_a_page_drops_the_failures_in_its_range_that_it_does_not_list(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the sync state keeps the tries of a summary linked or retired since, or
+    drops those of one the page did not reach."""
+    links, first, second = _unlinked_pair(world, stores, monkeypatch)
+    links.down = True
+    monkeypatch.setattr(recording_summaries, "UNLINKED_PER_TURN", 1)
+    kept = ["1", 1, "2026-12-01T00:00:00+00:00"]
+    gone = {"before": "https://api.zoom.us/a", "within": first[:-1], "past": second + "z"}
+    state = world.states["calls"]
+    detail = json.loads(state["detail"])
+    detail[recording_summaries.LINK_FAILED_KEY] = dict.fromkeys(gone.values(), kept)
+    detail[recording_summaries.UNLINKED_AFTER_KEY] = gone["before"]
+    state["detail"] = json.dumps(detail)
+
+    def failed() -> list[str]:
+        return sorted(_detail(world, "calls")[recording_summaries.LINK_FAILED_KEY])
+
+    asyncio.run(source_sync.run_sync())
+    assert failed() == [gone["before"], first, gone["past"]]
+    asyncio.run(source_sync.run_sync())
+    assert failed() == [gone["before"], first, second, gone["past"]]
+    asyncio.run(source_sync.run_sync())  # an empty page: the walk's end
+    assert failed() == [gone["before"], first, second]
+    asyncio.run(source_sync.run_sync())  # the walk starts again
+    assert failed() == [first, second]
+
+
+def test_the_failed_links_are_a_map_keyed_by_document() -> None:
+    """Fails when the map stays whole in the sync state's head, which every write of the
+    source rewrites."""
+    key = recording_summaries.LINK_FAILED_KEY
+    row = source_store.state_row("id", "", {key: {SUMMARY: ["1", 2, "t"]}})
+    assert list(row.members) == [key] and json.loads(row.detail) == {}
+
+
+def test_a_stop_ends_the_sweep_before_its_next_link(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    links, first, _ = _unlinked_pair(world, stores, monkeypatch)
+
+    def check_stop() -> None:
+        if links.tried:
+            raise PassStopped
+
+    monkeypatch.setattr(recording_summaries.pass_context, "check_stop", check_stop)
+    with pytest.raises(PassStopped):
+        asyncio.run(source_sync.run_sync())
+    assert links.tried == [first]
+
+
+def test_a_listing_that_fails_leaves_the_turn_whole(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the unlinked listing's error fails a turn, which then records no
+    progress."""
+    links, first, second = _unlinked_pair(world, stores, monkeypatch)
+    listing = source_store.summaries_unlinked
+
+    async def unread(*a: Any, **kw: Any) -> list[dict[str, str]]:
+        raise BackendUnavailableError("the listing was cut off")
+
+    monkeypatch.setattr(source_store, "summaries_unlinked", unread)
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert (detail["status"], detail["error"], links.tried) == ("ok", "", [])
+    monkeypatch.setattr(source_store, "summaries_unlinked", listing)
+    asyncio.run(source_sync.run_sync())
+    assert sorted(world.links) == [first, second]
+
+
+class _StoredLinks:
+    """The sweep over the effects a write runs, which resolve the sources, plan the edges
+    and write them, and over the listing on clickhouse-local: `pages` counts what each
+    listing named, `between` runs once between a listing and the claim."""
+
+    def __init__(
+        self,
+        world: _World,  # noqa: F811
+        monkeypatch: pytest.MonkeyPatch,
+        path: Path,
+    ) -> None:
+        self.ch = clickhouse_local.KeptCH(
+            path, clickhouse_local.ddl("documents"), clickhouse_local.ddl("document_links")
+        )
+        self.pages: list[int] = []
+        self.between: Callable[[], Awaitable[None]] | None = None
+        self.links = LinkStore()
+        self.links.install(monkeypatch)
+        no_anchoring(monkeypatch)
+        head = TargetHead(1, "h1", "-", False)
+        self.links.heads = {(NS, TRANSCRIPT): head, (NS, OTHER): head}
+        self._insert, self._resolve = document_links.insert, link_targets.resolve
+        monkeypatch.setattr(document_links, "insert", self.insert)
+        monkeypatch.setattr(link_targets, "resolve", self.resolve)
+        monkeypatch.setattr(source_store, "summaries_unlinked", self.listed)
+        self.store(world)
+
+    def store(self, world: _World, version: int = 1) -> None:  # noqa: F811
+        """The documents of `world` as `version` of the rows the listing reads."""
+        at = datetime.now(UTC).replace(tzinfo=None)
+        copies = [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "source_uri": uri,
+                "content": "x",
+                "tags": ["source:calls"],
+                "metadata": json.dumps(d["metadata"]),
+                "ingested_at": f"{d.get('ingested_at', at):%Y-%m-%d %H:%M:%S}",
+                "version": version,
+                "revision": d["revision"],
+                "actor": SYNC_WORKER_ACTOR,
+            }
+            for uri, d in world.docs.items()
+        ]
+        asyncio.run(self.ch.insert("loom.documents", copies))
+
+    async def insert(self, rows: Any, **kw: Any) -> None:
+        await self._insert(rows, **kw)
+        await self.ch.insert(document_links.TABLE, rows)
+
+    async def resolve(self, *a: Any, **kw: Any) -> Any:
+        resolved = await self._resolve(*a, **kw)
+        if self.between is not None:
+            between, self.between = self.between, None
+            await between()
+        return resolved
+
+    async def listed(self, *a: Any, **kw: Any) -> list[dict[str, str]]:
+        page = await stored_listing(*a, **kw, ch=self.ch)  # type: ignore[arg-type]
+        self.pages.append(len(page))
+        return page
+
+    async def sends(self, actor: str, *sources: str) -> None:
+        """`actor`'s write of the summary with its text as it is and `derived_from`
+        `sources`: the row stays the sync's, and the edges it writes name `actor`."""
+        sent = [DerivedFromIn(source_uri=uri, revision=1) for uri in sources]
+        plan = await self._resolve(ORG, NS, SUMMARY, derived_from=sent)
+        live = await documents.get_one(ORG, NS, SUMMARY)
+        route = "knowledge.upsert"
+        await document_effects.after_publish(
+            document_effects.WriteContext(
+                ORG, NS, SUMMARY, route, actor, prior=live, row=live, links=plan
+            )
+        )
+
+    def live(self) -> list[str]:
+        return [e["target_uri"] for e in self.links.edges if e["tombstoned_at"] is None]
+
+
+@pytest.fixture
+def stored_links(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> _StoredLinks:
+    """One meeting's stored summary with no edge, on turns that always sweep."""
+    world.sources = [_summarised(stores)]
+    _one_meeting(stores, _ago(5))
+    monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 0)
+    asyncio.run(source_sync.run_sync())
+    return _StoredLinks(world, monkeypatch, tmp_path)
+
+
+@pytest.mark.document_anchors
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_edge_a_sweep_writes_takes_the_summary_off_the_listing(
+    stored_links: _StoredLinks,
+) -> None:
+    """Fails when the edge a sweep writes is not one the listing counts, so that every
+    sweep links the summary again."""
+    asyncio.run(source_sync.run_sync())
+    asyncio.run(source_sync.run_sync())
+    (edge,) = stored_links.links.edges
+    assert (edge["source_uri"], edge["target_uri"]) == (SUMMARY, TRANSCRIPT)
+    written = (edge["target_revision"], edge["state"], edge["actor"])
+    assert written == (1, "live", SYNC_WORKER_ACTOR)
+    assert stored_links.pages == [1, 0]
+
+
+def _rebuilt_long_after(world: _World) -> None:  # noqa: F811
+    """The transcript has a second revision, and the summary is stored built from it with
+    the text it had, so with that text's time, days ago."""
+    world.docs[TRANSCRIPT]["revision"] = 2
+    summary = world.docs[SUMMARY]
+    summary["metadata"]["source_transcript_revision"] = "2"
+    summary["ingested_at"] = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=10)
+
+
+@pytest.mark.document_anchors
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_old_summary_rebuilt_with_the_same_text_is_linked(
+    world: _World,  # noqa: F811
+    stored_links: _StoredLinks,
+) -> None:
+    """The write at the transcript's second revision keeps the time of the text, and its
+    link fails. Fails when the summary's edge stays at the first revision because its text
+    is older than the purge of ended edges."""
+    asyncio.run(stored_links.sends(SYNC_WORKER_ACTOR, TRANSCRIPT))
+    _rebuilt_long_after(world)
+    stored_links.store(world, version=2)
+    stored_links.links.heads[(NS, TRANSCRIPT)] = TargetHead(2, "h2", "-", False)
+    asyncio.run(source_sync.run_sync())
+    (edge,) = stored_links.links.edges
+    assert (edge["target_revision"], edge["state"]) == (2, "live")
+    assert stored_links.pages == [1]
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_the_claim_leaves_an_old_summary_with_no_live_edge(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    linked: bool,
+) -> None:
+    """Fails when the claim links a summary whose ended edge the purge may have taken, or
+    leaves one a live edge links to an earlier revision."""
+    world.sources = [_summarised(stores)]
+    _one_meeting(stores, _ago(5))
+    links = _Links(world, monkeypatch)
+    monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 0)
+    asyncio.run(source_sync.run_sync())
+    _rebuilt_long_after(world)
+    if not linked:
+        world.links.clear()
+    asyncio.run(source_sync.run_sync())
+    assert links.resolved == [SUMMARY]
+    assert world.links == ({SUMMARY: (TRANSCRIPT, 2)} if linked else {})
+
+
+@pytest.mark.document_anchors
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("sent", [[OTHER], []])
+@pytest.mark.parametrize("when", ["before the listing", "before the claim"])
+def test_the_sources_a_person_sent_for_a_summary_stay(
+    stored_links: _StoredLinks, sent: list[str], when: str
+) -> None:
+    """A person's `derived_from` replaces the list and `[]` ends it, and the row stays the
+    sync's. Fails when a sweep then sends the transcript alone, which ends the person's
+    source or brings back the link they ended."""
+
+    async def person() -> None:
+        await stored_links.sends(SYNC_WORKER_ACTOR, TRANSCRIPT)  # the sync's own write
+        await stored_links.sends("human:ada", *sent)
+
+    if when == "before the listing":
+        asyncio.run(person())
+        asyncio.run(source_sync.run_sync())
+        assert stored_links.pages == [0]
+    else:
+        stored_links.between = person
+        asyncio.run(source_sync.run_sync())
+        assert stored_links.pages == [1]
+    assert stored_links.live() == sent
 
 
 def _orphan_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:

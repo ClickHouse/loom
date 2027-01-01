@@ -162,9 +162,10 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # what replaced it. Off (the default): retired rows leave the pool and the stale
     # sentences that restate them are masked.
     include_superseded: bool = False
-    # Precedent reuse: serve the earlier synthesized answer to
-    # this question+shape when the synthesis window is byte-identical (same
-    # keys, same content hashes) to the one it was written from; no LLM call.
+    # Precedent reuse: serve the earlier synthesized answer to this
+    # question+shape, with no LLM call, when the synthesis window is
+    # byte-identical to the one it was written from (same keys, same content
+    # hashes, and for a superseded row the same replacing row and day).
     # None = the server setting (LOOM_MEMORY_ASK_PRECEDENTS, default off);
     # False forces a fresh synthesis (benches), True opts in for this call.
     precedents: bool | None = None
@@ -213,11 +214,13 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # first, then tailored. None/True = on; False turns it off for this call,
     # so arms run on one server.
     personalize: bool | None = None
-    # LLM-free window cut: keep the rows whose cosine is >= this fraction of
-    # the best one's (e.g. 0.75), never fewer than
-    # LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP; a governed definition and a
-    # row of the bound code index are not measured and stay. None or 0 = no
-    # cut. Reported via gate_mode="knee".
+    # LLM-free window cut: of the rows a search of the ask scored by cosine, keep
+    # those at >= this fraction of the best one's (e.g. 0.75), never fewer than
+    # LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP; a governed definition and every
+    # other row stay. The other rows are a row of the bound code index, a
+    # computed figure, a typed record, a turn of a batch still waiting or read
+    # for a count, and a row the ask read by an identifier, a key, its words or
+    # the date of its session. None or 0 = no cut. Reported via gate_mode="knee".
     window_rel_floor: float | None = Field(default=None, ge=0.0, le=1.0)
     # Question decomposition: "" or "off" = none; "always" splits this
     # question into 2-4 sub-questions (the cheap tier) and retrieves each;

@@ -470,26 +470,20 @@ async def test_a_release_runs_more_waits_of_a_namespace_than_a_page_in_one_pass(
     writes.append(_write(entry, FREE, "ann's notes", user_id="ann"))
     assert await cw.submit(entry, writes) == [None] * len(writes)
     # The namespace has one writer bucket, so one shard holds its five waits, over a page.
-    on_shard = Counter(entry.shard_of(doc_address(uri)) for uri in held)
-    assert max(on_shard.values()) > page
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
     await _place(org, 1, Target("source", "drive"))
     saga = str(uuid.uuid4())
     assert await content_erasure.erase_user(org, "ann", ["ann"], saga=saga) == 1
 
-    async def done_rows() -> dict[int, list[int]]:
-        """Each shard's waits of the namespace: the `done` of each one's newest row."""
-        found: dict[int, list[int]] = {}
-        for shard_id in on_shard:
-            shard = await content_directory.writer_client(shard_id)
-            rows = await shard.query_all(
-                "SELECT done FROM hold_waits FINAL WHERE org_id = {o:UInt64} "
-                "AND ns_id = {n:UInt64}",
-                {"o": entry.org_id, "n": entry.ns_id},
-            )
-            found[shard_id] = [int(r["done"]) for r in rows]
-        return found
+    async def done_rows() -> list[int]:
+        """The namespace's waits: the `done` of each one's newest row."""
+        rows = await shard.query_all(
+            "SELECT done FROM hold_waits FINAL WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64}",
+            {"o": entry.org_id, "n": entry.ns_id},
+        )
+        return [int(r["done"]) for r in rows]
 
-    assert await done_rows() == {shard_id: [0] * n for shard_id, n in on_shard.items()}
+    assert await done_rows() == [0] * len(held)
     # While the hold is active the leg runs nothing.
     assert await _finish() == 0
 
@@ -497,7 +491,7 @@ async def test_a_release_runs_more_waits_of_a_namespace_than_a_page_in_one_pass(
     result = content_holds.Released()
     await content_erasure.finish_waits(result, FOREVER)
     assert (result.waits, result.left, result.failed, result.unreadable) == (5, False, [], 0)
-    assert await done_rows() == {shard_id: [1] * n for shard_id, n in on_shard.items()}
+    assert await done_rows() == [1] * len(held)
     for uri in held:
         assert [s for _, s in await _newest(entry, uri)] == ["erased"]
     assert await _finish() == 0

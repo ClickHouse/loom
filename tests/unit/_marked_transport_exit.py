@@ -7,8 +7,10 @@ import copy
 import json
 from contextlib import nullcontext
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import Request, Response
 from pydantic import BaseModel
 
@@ -40,7 +42,7 @@ class Stopped(BaseException):
     pass
 
 
-def prepare(monkeypatch, transport):
+def prepare(monkeypatch: pytest.MonkeyPatch, transport: str) -> SimpleNamespace:
     world = SimpleNamespace(
         rows=[],
         queued=[],
@@ -72,7 +74,13 @@ def prepare(monkeypatch, transport):
     )
     target = gates.Target("org-a", "team-a", None, "team-a")
 
-    async def insert(table, data, *, settings, required_columns):
+    async def insert(
+        table: str,
+        data: list[dict[str, Any]],
+        *,
+        settings: dict[str, Any],
+        required_columns: frozenset[str],
+    ) -> None:
         assert table == "loom.agent_events_private"
         assert settings["async_insert"] == settings["wait_for_async_insert"] == 1
         assert required_columns == frozenset({"mirror_marked"})
@@ -92,13 +100,13 @@ def prepare(monkeypatch, transport):
     monkeypatch.setattr(ledger, "get_emitter", lambda: emitter)
     monkeypatch.setattr(ledger, "_event_hold", lambda event: world.held.append(event) or False)
 
-    async def joined_provider():
+    async def joined_provider() -> None:
         try:
             await world.release.wait()
         finally:
             cost_accumulator.report_charge("fake-echo-1", 0.25)
 
-    async def handler(payload):
+    async def handler(payload: Input) -> Output:
         world.tail = request_tail._tail.get()
         world.accumulator = cost_accumulator.current()
         if world.marked:
@@ -131,27 +139,29 @@ def prepare(monkeypatch, transport):
         required_role=Role.VIEWER,
     )
 
-    async def none(*args, **kwargs):
+    async def none(*args: Any, **kwargs: Any) -> None:
         return None
 
-    async def admitted(*args, **kwargs):
+    async def admitted(*args: Any, **kwargs: Any) -> gates.Target:
         request_work._current.get().admitted = ("org-a", "team-a")
         return target
 
-    async def admitted_over_http(op, response, call, payload):
+    async def admitted_over_http(
+        op: Operation, response: Response, call: http._HttpCall, payload: Any
+    ) -> gates.Target:
         # As `http._authorize` fills them.
         call.identity.update(org=target.org, namespace=target.register_namespace)
         return await admitted()
 
-    async def traffic(*args, **kwargs):
+    async def traffic(*args: Any, **kwargs: Any) -> tuple[str, str]:
         return "interactive", "default"
 
-    async def post(*args, **kwargs):
+    async def post(*args: Any, **kwargs: Any) -> None:
         if world.stage == "post_rows":
             world.ready.set()
             await world.release.wait()
 
-    async def consent(*args, **kwargs):
+    async def consent(*args: Any, **kwargs: Any) -> str:
         return "off"
 
     monkeypatch.setattr(gates, "policy", none)
@@ -169,7 +179,7 @@ def prepare(monkeypatch, transport):
     monkeypatch.setattr(mcp_call, "_authorize_call", admitted)
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, op)
 
-    async def invoke():
+    async def invoke() -> Any:
         # The exception crosses this observer before any test-owned final settlement.
         try:
             if transport == "http":
@@ -189,14 +199,14 @@ def prepare(monkeypatch, transport):
                     "query_string": b"",
                 }
 
-                async def receive():
+                async def receive() -> dict[str, Any]:
                     return {"type": "http.request", "body": body, "more_body": False}
 
                 with private_work() if world.private else nullcontext():
                     return await http._make_endpoint(op)(Request(scope, receive), Response())
 
             # begin_call resets the ambient run; bind its ordinary admitted run leaf.
-            async def bind_run(*args, **kwargs):
+            async def bind_run(*args: Any, **kwargs: Any) -> None:
                 set_ledger_run("ambient-run")
 
             monkeypatch.setattr(mcp_call, "_bind_session_run", bind_run)
@@ -223,7 +233,7 @@ def prepare(monkeypatch, transport):
     return world
 
 
-def assert_row(world, transport, *, joined=False):
+def assert_row(world: SimpleNamespace, transport: str, *, joined: bool = False) -> None:
     assert len(world.rows) == 1 and world.client.insert.await_count == 1
     assert world.queued == world.held == []
     row = world.rows[0]

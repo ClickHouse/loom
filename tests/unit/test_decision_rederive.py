@@ -111,16 +111,24 @@ def _stopping(reason: str, *, tried: bool = True) -> Any:
 
 @pytest.fixture
 def written(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
-    """Every row the store is sent, every audit row and every outcome counted, at a fixed
-    now; the decision's stored rows are `_row()`, pending as read."""
-    out: dict[str, list[Any]] = {"rows": [], "audits": [], "counted": [], "stored": [_row()]}
+    """Every row the store is sent, every audit row, the decision's row each audit row was
+    given its label from, and every outcome counted, at a fixed now; the decision's stored
+    rows are `_row()`, pending as read."""
+    out: dict[str, list[Any]] = {
+        "rows": [],
+        "audits": [],
+        "heads": [],
+        "counted": [],
+        "stored": [_row()],
+    }
 
     async def write(org: str, rows: Any, **_k: Any) -> None:
         assert org == ORG
         out["rows"].extend(rows)
 
-    async def audit(org: str, namespace: str, args: dict[str, Any]) -> None:
+    async def audit(org: str, namespace: str, args: dict[str, Any], *, row: Any = None) -> None:
         out["audits"].append((namespace, args))
+        out["heads"].append(row)
 
     async def of_key(org: str, key: Any) -> list[Rederivation]:
         return out["stored"]
@@ -518,7 +526,8 @@ async def test_a_queued_row_waits_for_the_removal_s_purge_with_what_it_redacts(
     assert queued.released is False and queued.scrub == (2, 3)
     written["rows"].clear()
     written["stored"] = [queued]
-    await app.after_purge(ORG, KEY, q, "privacy_request", T0)
+    head = SimpleNamespace(memory_id=MID)
+    await app.after_purge(ORG, KEY, q, "privacy_request", T0, head=head)
     purged, released = written["rows"]
     assert (purged.record_id, purged.state, purged.reason) == ("v1", "purged", rd.NOTICE)
     assert (released.record_id, released.state, released.next_at) == ("v2", "pending", T0)
@@ -530,6 +539,8 @@ async def test_a_queued_row_waits_for_the_removal_s_purge_with_what_it_redacts(
     assert (audit["decision_versions_rederived"], audit["decision_versions_purged"]) == (1, 2)
     assert (audit["decision_versions_pending"], audit["decision_rederive_usd"]) == (3, 0.25)
     assert written["counted"] == [rd.PURGED]
+    # The receipt takes its label from the decision's row the removal's pass read.
+    assert written["heads"] == [head]
 
 
 async def test_a_narrowings_row_keeps_the_memory_versions_of_its_own_version(
@@ -567,7 +578,7 @@ async def test_a_replay_writes_no_row_over_a_queued_or_ended_version(
     await app.queue(ORG, KEY, plan, q, "privacy_request")  # type: ignore[arg-type]
     # The queued version keeps its tries, next try and spend.
     assert written["rows"] == []
-    await app.after_purge(ORG, KEY, q, "privacy_request", T0)
+    await app.after_purge(ORG, KEY, q, "privacy_request", T0, head=None)
     # The ended row stays; the pending one the replay purges turns purged; the queued one,
     # released before, keeps its next try.
     (row,) = written["rows"]
@@ -604,7 +615,8 @@ async def test_a_decision_deleted_whole_notes_each_restatable_version_purged(
         {"v1": rd.NOTICE, "v4": rd.REMOVAL_CAP},
         prior={"v2": queued},
     )
-    await app.purged_whole(ORG, KEY, q, "privacy_request")
+    head = SimpleNamespace(memory_id=MID)
+    await app.purged_whole(ORG, KEY, q, "privacy_request", head=head)
     assert [(r.record_id, r.state, r.reason) for r in written["rows"]] == [
         ("v1", "purged", rd.NOTICE),
         ("v2", "purged", app.GONE),
@@ -619,6 +631,8 @@ async def test_a_decision_deleted_whole_notes_each_restatable_version_purged(
     ]
     assert written["rows"][1].version > queued.version
     assert [a["record_id"] for _ns, a in written["audits"]] == ["v1", "v2", "v3", "v4"]
+    # Each receipt takes its label from the decision's row the pass read.
+    assert written["heads"] == [head] * 4
 
 
 # --- a try ------------------------------------------------------------------------------
@@ -694,11 +708,27 @@ async def test_a_version_is_stated_again_in_place_and_the_empty_row_moved_to_it(
     # Every field a scalar, as a record stores it: the alternatives one a line.
     assert restated["alternatives"] == "Monthly plan\nQuarterly plan"
     ((_ns, _key, retired, kw),) = tried["retires"]
-    assert retired == () and kw == {"move_row": True, "label": None}
+    # The settle's audit row carries the label of the head the worker read.
+    head = await app._head(ORG, _row().key)
+    assert retired == () and kw == {"move_row": True, "label": None, "row": head}
     (row,) = tried["rows"]
     assert (row.state, row.reason) == ("done", "")
     ((_ns, audit),) = tried["audits"]
     assert audit["action"] == "rederived" and audit["record_id"] == "v2"
+
+
+async def test_a_version_stated_again_under_a_row_that_states_text_keeps_the_row(
+    tried: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the settle after a restated version moves a row that still states text
+    (a person or a process stands behind it), or takes another row than the head the
+    worker read for its audit row's label."""
+    head = SimpleNamespace(memory_id=MID, value="Decided.", tags=[])
+    monkeypatch.setattr(app, "_head", _async(head))
+    monkeypatch.setattr(app, "_call", _async(_restated(SAID)))
+    assert await app.run_one(ORG, _row(), deadline=1e12) == rd.DONE
+    ((_ns, _key, retired, kw),) = tried["retires"]
+    assert retired == () and kw == {"move_row": False, "label": None, "row": head}
 
 
 async def test_a_reply_the_passages_do_not_back_is_tried_again_later(
@@ -1165,6 +1195,10 @@ async def test_an_expiry_redacts_the_memory_versions_its_rows_name(
         plans.append({"expired": set(expired), **kw})
         return SimpleNamespace(current="v1", moves=False, dropped=())
 
+    async def settle(org: str, key: Any, plan: Any, *, row: Any) -> None:
+        assert row is head  # the settle's audit row takes its label from the head read
+        purged.append(plan)
+
     async def purge(org: str, key: Any, plan: Any) -> None:
         purged.append(plan)
 
@@ -1173,7 +1207,7 @@ async def test_an_expiry_redacts_the_memory_versions_its_rows_name(
     monkeypatch.setattr(app, "expiry_plan", expiry_plan)
     monkeypatch.setattr(decision_versions_read, "versions", _async({}))
     monkeypatch.setattr(decision_current, "key_edges", _async([]))
-    monkeypatch.setattr(decision_purge, "settle_versions", purge)
+    monkeypatch.setattr(decision_purge, "settle_versions", settle)
     monkeypatch.setattr(decision_purge, "purge_versions", purge)
     late = [_row(scrub=(2, 3)), _row(record_id="v3", scrub=(5,))]
     written["stored"] = late
@@ -1243,7 +1277,8 @@ async def test_an_expiry_whose_row_cannot_move_to_the_version_left_purges_it_who
         written["stored"] = []
         return 1
 
-    async def settle(org: str, key: Any, plan: Any) -> None:
+    async def settle(org: str, key: Any, plan: Any, *, row: Any) -> None:
+        assert row is head  # the settle's audit row takes its label from the head read
         settled.append(plan)
         raise HTTPException(423, detail={"code": "LOCKED", "message": "locked"})
 

@@ -232,8 +232,8 @@ def readers() -> set[str]:
 READER_CALLS: dict[str, Call] = {
     "backport_prs_of": ((7,), {}),
     "backport_wanted_prs": ((), {"since": T0}),
-    "builds_after": ((T0,), {}),
-    "builds_naming": (("abc123",), {"pr_number": 7}),
+    "builds_after": ((T0,), {"repo": REPO}),
+    "builds_naming": (("abc123",), {"pr_number": 7, "repo": REPO}),
     "cause_statements": (([7],), {"since": "2026-09-01"}),
     "causes_named_by": ((7,), {}),
     "changelog_entries": ((), {"version": "26.1", "term": "crash"}),

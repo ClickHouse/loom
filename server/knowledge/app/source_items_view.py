@@ -26,7 +26,9 @@ private one it reads for them, in full to every reader, counted as its last turn
 it, and a private team it withholds or no longer sees (`linear.team_held`) by name to a
 namespace admin alone. A team item is
 projected as its team is, and on a mirrored source one whose team no turn listed as a
-team whose copies admit no one.
+team whose copies admit no one. An update narrowed to an audience answers a mirrored
+source's team items as to a reader no copy admits: none (`update_team_items`), and its
+probe, as the probe of a recording source in the mirror, empty (`update_probe`).
 
 A mirrored source's counts live in its namespace's mirror. They are read as the catalogue
 reads them (`catalog.read_mirrored`): once the request's mirror plan is prepared, which
@@ -45,7 +47,11 @@ from server.auth import reach
 from server.auth.context import current_auth
 from server.core.diagnostics import private_work
 from server.core.request_work import mark_mirrored
-from server.knowledge.api.models_sources import KnowledgeSourceChannel, KnowledgeSourceTeam
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceChannel,
+    KnowledgeSourceProbe,
+    KnowledgeSourceTeam,
+)
 from server.knowledge.app import source_access
 from server.knowledge.app.source_access import AccessSet, ReadPlan
 from server.knowledge.domain import listing_visibility, slack_follow
@@ -67,6 +73,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     channel_items,
     linear_mirrored,
+    mirror_synced,
     names_teams,
     private_access,
     private_slack,
@@ -321,6 +328,33 @@ def apply_team_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> lis
         if (shown := listing_visibility.project_item(item, visibility)) is not None:
             out.append(shown)
     return out
+
+
+def update_team_items(
+    src: KnowledgeSource, items: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """`items` of `src`, or the items an update of it added or removed, as that update
+    answers them. A request that is not narrowed is answered them whole. An update
+    narrowed to an audience answers them as a list shows them to a reader who is no admin
+    and whom no copy admits, over no team a turn has listed (`Seen.team_view`): no team
+    item of a mirrored source, and every other item whole. It reads nothing and marks no
+    request."""
+    if not reach.narrowed():
+        return [dict(item) for item in items]
+    view = Seen(frozenset(), "knowledge.source.update").team_view(src, [])
+    return apply_team_items(items, view)
+
+
+def update_probe(src: KnowledgeSource, probe: KnowledgeSourceProbe) -> KnowledgeSourceProbe:
+    """What the probe of an update of `src` found, as that update answers it: whole on a
+    request that is not narrowed and for a source its namespace reads. An update
+    narrowed to an audience answers the probe of a mirrored source the tail of
+    `sources._update` serves, a tracker or a recording one, as it answers its team items
+    (`update_team_items`), as to a reader no copy admits: empty. It reads nothing and
+    marks no request."""
+    if reach.narrowed() and mirror_synced(src):
+        return KnowledgeSourceProbe()
+    return probe
 
 
 def apply_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> list[dict[str, Any]]:
