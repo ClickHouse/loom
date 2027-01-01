@@ -1700,6 +1700,38 @@ first rows can add a row, and its bytes, to what the scan reads. In an org that 
 row it keeps its figures, unless its request is narrowed to a user or a session ([the request
 ledger](#the-request-ledger-of-labelled-rows)).
 
+The reads that list a namespace's documents by its names decide the same way, each before its
+statement, whatever it finds (`request_work.decided_scope`): a page of `knowledge.list` by time
+(`documents.list_with_chunk_counts`, whose `stale`, `rests_on`, draft, protection and hidden-text
+filters are terms of the same statement), a folder's entries (`documents.directory_entries`), a
+stale list's `stale_since` page (`document_marks.stale_page`), and the repositories a stale list,
+`knowledge.inspect` and the document checks read as a namespace's scope
+(`document_parses.repos_of_namespaces`). Each reads the rows of its names in the granules it takes
+and applies the condition after the merge, so a namespace whose only document is hidden from the
+caller reads more rows and bytes than one that holds no document, though both answer the same
+page, folder counts and cursor. A later read of the page's addresses (`documents.list_rows_at`,
+the chunk counts, parse records and marks) reads under the same targets, so the list's decision
+covers it. A `mine` list decides before it reads the stewardship items (`stewardship.attention`),
+so it answers with the figures of a namespace that holds no document. A list of deleted documents
+holds its figures back on every page, since it reads on past the documents removed for privacy.
+
+A `repo` list, and the repository totals of `knowledge.inspect`, find their namespaces in the
+org's open marks of every namespace, with no label condition and whatever namespace the caller
+reads (`marks_read.repo_namespaces`, `document_marks.repo_namespaces_page`, and the mark events
+`event_namespaces` reads), so each holds the request's figures back on every call, before its
+first page. A `repo` list counts a candidate the caller reads toward the cap of 200 only when it
+holds a mark in the repository that its label scope serves, under its name or a shadow of it the
+scope reads, as the stale page keeps one (`document_marks.served_mark_namespaces`): a namespace
+whose marks there are all on documents hidden from the caller is not listed, cuts no other and is
+not noted as `repo_namespaces_capped`. A candidate is a namespace's own name, so only one whose
+own rows the scope leaves out (`LabelScope.leaves_out`) is judged, at most 201 candidates a
+statement; a scope that leaves out no candidate's rows sends no judgement statement for it. Each
+slice's scope is built apart from the request (`namespace_labels.judged_apart`), in memos of its
+own: its label-state reads (the namespaces' incarnations, by key) are sent for each slice, twice
+for a slice judged only in part, and the candidates' scopes note nothing on the request or on the
+run's record. Inspect's repository totals take every candidate the caller reads, with no such
+judgement.
+
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by
 type, digests and profile, and the rule scans of `namespace.audit` and `namespace.validate`

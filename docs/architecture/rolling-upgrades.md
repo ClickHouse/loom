@@ -37095,6 +37095,74 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_reliance.py` and `tests/unit/test_run_reliance_keys.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1394. **`knowledge.list` decides its store figures before it reads a page of the
+      namespaces' documents by their names, a `repo` list and inspect's repository
+      totals hold them back on every call, and a `repo` list's cap counts no namespace
+      whose marks in the repository are all hidden** (no migration, no setting, no stored
+      form, no wire field; `documents.list_with_chunk_counts`,
+      `documents.directory_entries`, `document_marks.stale_page` and
+      `document_parses.repos_of_namespaces` load their scope through
+      `request_work.decided_scope` in place of `label_scope.scope`;
+      `marks_read.repo_namespaces` and `event_namespaces` call
+      `request_work.withhold_store_parts` before their first page; and a `repo` list
+      keeps a candidate whose own rows its label scope leaves out only where
+      `document_marks.served_mark_namespaces` finds a mark the scope serves). N holds
+      back the figures of a list by time, a folder and a stale list under a scope whose
+      condition reads a label column, and under the plain filter in an org that may hold
+      a labelled row, whatever the page holds, and those of every `repo` list and every
+      `knowledge.inspect` that reads repository totals, in any org: its `Server-Timing`
+      carries no `ch` or `pg` part, and its ledger row no `out_ch_statements`,
+      `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused` or
+      `out_pg_*` figures. `knowledge.inspect`, the document checks and the repository
+      documents a `code.context_pack` lists read through the same page functions and
+      decide the same way on N. N-1 holds the figures back only where a later read of
+      the page's addresses does: a page with no row reaches none, and a read of the
+      target's addresses decides by this replica's org check alone. So while both builds
+      serve, N-1 can report figures that tell a namespace whose only document is hidden
+      from one that holds no document, and the figures of a `repo` list or of inspect's
+      repository totals there count the org's open marks of namespaces the caller does
+      not read. A `repo` list on N builds the label scope of each slice of 201 readable
+      candidates of a page, or the page's rest, apart from the request, until it passes
+      its cap, and sends that build's label-state reads (the namespaces' incarnations, by
+      key) for each slice, twice for a slice it judges only in part; under a scope that
+      leaves out rows of a candidate's own name it also sends one judgement statement for
+      each slice that holds such a candidate. Where the caller reads more than 200
+      candidates N-1 can list, cut or note as
+      `repo_namespaces_capped` a namespace whose only marks in the repository are on
+      documents hidden from the caller, where N lists only namespaces with a mark the
+      caller is served. Inspect's answer is the same on both builds. Both builds write
+      the same rows. A rollback needs no step.
+      `tests/unit/test_knowledge_list_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1395. **A moved row copies code links only into the derived shadow, and only from the
+      version its move left** (no migration, no setting, no stored form, no wire field;
+      `code_links._copied_across`, `code_links._moved`). N's linking pass copies the links
+      of a row's id in the target to a row of its derived shadow only when every row of
+      the id in the target is the version a move left, a tombstone with source trace
+      `superseded:label` that carries no removal entry, and links every other row anew
+      from its own text at the indexed head, as a new row is, a row of the target among
+      them. This rule takes the place of rule 1379's statement that N copies the old
+      name's links to the new name when a read of the id's heads finds the old name's row
+      deleted; what rule 1379 says of the joins by name and id stands. N-1 copies in
+      either direction whenever it finds no live row of the id under the other name. So
+      on N-1 a row written or restored with the text of the other row of its id, in the
+      batch that deleted that row, takes the deleted row's code state: the shared row that
+      of a person's kept version, or a kept version that of the shared row. A row that
+      comes into the target from the shadow, by a declassification, by a restore of a key
+      whose move its caller was not served, or by `namespace.restore`, takes the shadow
+      row's code state on N-1, which every reader of the target is then served. A row
+      restored into the shadow by a caller who does not hold a removal entry of the target
+      row, whose restore tombstones that row unserved, takes that row's code state on
+      N-1. N links all three anew. While both builds run the link worker, such a row
+      holds copies or links of its own by the build whose pass read the batch, and reads
+      serve them until a write of the row links it again. N's read of the heads of ids
+      (`memory_heads`) selects `source_trace` and `reach_removed`, columns both builds
+      store. Both builds read and write rows of the same shapes, so a rollback needs no
+      step, and no operator step is needed. `tests/unit/test_code_links_own_row.py` and
+      `tests/unit/test_memory_code_links_pg.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1394. **A read of memory at a past time judges a key's history under each name by the
       versions its caller may read** (no migration, no setting, no wire field;
       `past_time.bounds_and_heads`, `past_time.heads_behind`, `past_time.keys_at`,

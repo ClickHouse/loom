@@ -997,12 +997,41 @@ def clickhouse_only(results: Results, model: Model) -> GateResult:
     return outcome("clickhouse_only", checks, ["fix the change that moved them"])
 
 
+# The leakage suite's cases the ladder's stack cannot serve, by test function within
+# tests/integration/test_cross_principal_leakage.py (a parametrized one with every
+# parameter), each with the reason. A run may leave these out; any other case left out fails
+# the gate. The ladder runs under the Postgres authority, where these skip
+# (`_skip_under_postgres` in test_label_lapse_reads.py, which the worlds of
+# test_label_lapse.py call). The ladder's server runs with delegation on (running.md), so
+# test_a_delegated_read_labels_an_item_as_its_person_reads_it runs and is not listed.
+LEAKAGE_LEFT_OUT: dict[str, str] = dict.fromkeys(
+    (
+        "test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone",
+        "test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary",
+        "test_finding_link_lapsed_removal_answers_as_missing",
+        "test_finding_confirm_hidden_record_answers_as_missing",
+        "test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source",
+    ),
+    "its seed writes the label columns to ClickHouse alone",
+)
+
+
 def leakage(results: Results, model: Model) -> GateResult:
+    """No case of the leakage suite read another tenant's rows, and every case ran but those
+    LEAKAGE_LEFT_OUT names."""
     found = results.get("leakage")
-    if found is None:
+    if not found or not {"cross_org_reads", "ran", "left_out"} <= found.keys() or not found["ran"]:
         return outcome("leakage", [_missing("cross-org reads")])
-    n = int(found.get("cross_org_reads", -1))
-    return outcome("leakage", [_check("cross-org reads", n == 0, str(n))], ["the rung fails"])
+    n = found["cross_org_reads"]
+    left_out = found["left_out"]
+    named = [f"{case} ({LEAKAGE_LEFT_OUT.get(case, 'not listed')})" for case in left_out]
+    checks = [
+        _check("cross-org reads", n == 0, f"{n} over {found['ran']} cases"),
+        _check(
+            "cases left out", set(left_out) <= set(LEAKAGE_LEFT_OUT), ", ".join(named) or "none"
+        ),
+    ]
+    return outcome("leakage", checks, ["the rung fails"])
 
 
 def faults(results: Results, model: Model) -> GateResult:
