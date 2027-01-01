@@ -563,6 +563,66 @@ def _group_lookup(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> boo
     return bool(_LOOKUP.search(prose))
 
 
+_BLOCK_INPUT = re.compile(
+    r"(?ms)^(?P<fence>```|~~~)[\w+#.-]*[ \t]*\r?\n(?P<code>.+?)\r?\n(?P=fence)[ \t]*\r?$"
+)
+_BOUND_VALUE = re.compile(
+    r"(?m)^[ \t]*(?:(?:const|let|var|val)\s+)?(\w+)[ \t]*(?::=|=(?![=>]))[ \t]*\S"
+)
+_EXAMPLE_INPUT = re.compile(r"(?m)\b\w+[ \t]*\(|^[ \t]*\w+[ \t]*[:=]")
+_FIELD_QUESTION = re.compile(r"(?i:\bwhat is) `(\w+)(?:\.\w+|\[\d+\])+`(?:, in order)?\?")
+
+
+def asks_for_coding_source(query: str) -> bool:
+    """A coding client can ask for the value of a field in a supplied example."""
+    if asks_for_behavior_source(query):
+        return True
+    from server.code.app.search.preview_delegation import MAX_BODY_CHARS
+
+    if (
+        ("`" not in query and "~~~" not in query)
+        or len(query) > MAX_BODY_CHARS
+        or not query.rstrip().endswith("?")
+    ):
+        return False
+    outside = query
+    block = _BLOCK_INPUT.search(query)
+    if block:
+        setup, request = query[: block.start()], query[block.end() :]
+        # A pasted issue or a question inside a block is not the user's request.
+        if (
+            "?" in setup
+            or not _EXAMPLE_INPUT.search(block["code"])
+            or not re.search(r"\b(?:I|we)\b", setup, re.I)
+            or not re.search(r"\b(?:run|call|use|try|load|execute|pass|send|read)\b", setup, re.I)
+            or not request.strip()
+        ):
+            return False
+        outside = setup + "\n" + request
+    if any(m in outside or (block and m in block["code"]) for m in ("```", "~~~")):
+        return False
+    prose = _QUOTED_INPUT.sub("it", outside)
+    if (
+        _LOOKUP.search(prose)
+        or _EVIDENCE.search(prose)
+        or _TEST_REQUEST.search(prose)
+        or any(_EXTRA_REQUEST.search(p) for p in re.split(r"(?<=[.?!;])\s+|\n+", prose))
+        or not _implementation_request(prose)
+    ):
+        return False
+
+    snippets = re.findall(r"`([^`\n]+)`", outside)
+    if block:
+        snippets.append(block["code"])
+    names = {n for code in snippets for n in _BOUND_VALUE.findall(_QUOTED_INPUT.sub("it", code))}
+    # Standalone field names can be definition lookups. Only supply this
+    # signal for a local that the example actually assigns.
+    request = _FIELD_QUESTION.sub(
+        lambda m: "What value results?" if m[1] in names else m[0], outside
+    )
+    return (block is not None or request != query) and asks_for_behavior_source(request)
+
+
 def group_subject(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> bool:
     """A caller question needs the wrapper even when its callees form a complete chain."""
     query = " ".join(query.split())
