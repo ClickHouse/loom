@@ -263,9 +263,18 @@ def select_rust(
     calls = list(dict.fromkeys(_ASSOCIATED.findall(prose)))
     if not calls and not _METHOD.search(prose):
         return None
+    # An example can supply the input to a different call. Do not trade
+    # its implementation for helpers of the example.
+    formatting = bool(re.search(r"\bto_string\(\)", prose))
+    rest = _ASSOCIATED.sub(" ", prose)
+    if formatting:
+        rest = re.sub(r"\bto_string\(\)", " ", rest)
+    elif not calls:
+        rest = _METHOD.sub(" ", rest)
+    if re.search(r"\b\w+\s*\(", rest):
+        return None
     hits = ranked + duplicates
     pool = _Pool(first, hits)
-    formatting = bool(re.search(r"\bto_string\(\)", prose))
     if formatting:
         if re.search(r"\b\w+\.to_string\(|\b(?:fmt|Debug)\b", prose):
             return None

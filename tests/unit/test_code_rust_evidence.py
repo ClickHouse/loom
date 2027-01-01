@@ -127,6 +127,10 @@ async def test_an_associated_call_keeps_the_shared_validator_under_the_cap() -> 
         "Who calls Label::read?",
         "Does Other::read accept 'x'?",
         "Does 'Label::read' appear in the output?",
+        "I start with Label::read. What does queue.send() return?",
+        "I start with Label::read. Does serialize() return an empty string?",
+        "I start with Label::read. What does it.matches(text) return?",
+        "What does Label::read(text).unwrap().format() return?",
     ],
 )
 async def test_another_subject_keeps_the_ranking(query: str) -> None:
@@ -291,6 +295,8 @@ async def test_a_pinned_definition_cannot_change_its_trait_on_the_second_hit() -
     [
         "What does shop::Ticket::issue do before separate.to_string()?",
         "What does shop::Ticket::issue do when Debug::fmt and to_string() differ?",
+        "I used shop::Ticket::issue followed by to_string(). What does cache.read() return?",
+        "Does shop::Ticket::issue followed by to_string() return the same value as format_text()?",
     ],
 )
 async def test_another_receiver_or_trait_keeps_its_formatter(query: str) -> None:
