@@ -37706,8 +37706,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       from it, gives the key up before the job ends, keeps a job whose batch waits for the lease or
       its fence running, its namespace's later batches of every tier behind it, until a later
       pass, and runs a failing job the key still names again up to the job's cap, whose last
-      run records it failed, which the next claim reads as expired; no N-1 process serves
-      beside N there. A pass that finds its tier current restamps under its claim. While N-1
+      run records it failed, which the next claim reads as expired. A pass that finds its
+      tier current restamps under its claim. While N-1
       runs beside N, an N-1 apply worker can take a batch N named and record it failed with
       no marks, which N's next claim reads as expired, and an N-1 native pass ignores the
       key, so either can leave such a batch's rows read current until then, as N-1's passes
@@ -37717,10 +37717,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       a native pass that applies between a batch's apply and its move leaves its older rows,
       which read current under the batch's watermark until an apply of the file. Once no N-1
       process applies batches or runs native passes, no pass and batch of one tier overlap.
-      A rollback leaves the lease keys, which expire, and the `_applying` rows, which N-1
-      ignores. `tests/integration/test_code_scip_tier_watermark.py` checks the lease
-      and the key, and `tests/unit/test_scip_entry_lock.py` the claim. The mixed-version
-      gate does not check this rule.
+      A rollback leaves the marks, as rule 1403 says, the lease keys, which expire, and the
+      `_applying` rows, which N-1 ignores.
+      `tests/integration/test_code_scip_tier_watermark.py` checks the key, and
+      `tests/unit/test_scip_entry_lock.py` the lease and the claim. The mixed-version gate
+      does not check this rule.
 
 1405. **A late batch, or one built from another base, marks stale what it does not answer
       for** (no migration): an N batch whose commit the entry's mirror reads an ancestor of
@@ -37815,6 +37816,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       An N first part writes its batch's record before the part, under a claim on the ID,
       which N-1 neither takes nor reads, so a first upload to an N-1 pod can still store its
       part under the record of another tier's first upload to an N pod.
+      Under the Postgres authority a failing N run leaves the batch's job running where an
+      upload recorded a part since the run's claim, and an N part that replaces one, or the
+      last of those a failed run found no longer stored, makes an ended job ready again. An
+      N-1 pod counts no part it records and makes no ended job ready: a failing N run sees
+      such a part by its hash alone, so a lost one sent again through N-1 with the bytes it
+      had leaves the batch failed until it is sent through N. A part that N-1 records after
+      the job ended leaves it ended until an operator runs `loom code scip-retry`. An N-1
+      worker ends the job whatever an upload replaced meanwhile, as before.
       N's apply of a compiler delta writes, retires and
       marks only the files of the tier that owns them (`path_tier`), where N-1's takes every
       path the delta names, so an N-1 upload whose producer names no tier, applied for the

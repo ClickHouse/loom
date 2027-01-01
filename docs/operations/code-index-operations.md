@@ -1237,12 +1237,13 @@ memory the workers process has. The full index of such a tree takes about an hou
   with the file it names),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
   not change.
-- **So does a file that moves what an import of a workspace package resolves to.** A
-  window whose added or deleted files move the source the
-  workspace `paths` rewrite maps an export to, or that changes a link (a
-  retarget, a link added or deleted, a file turned into one or back) that a read of those
-  sources passes (of every member, under an umbrella root): it takes the first file it finds of the forms the export's target can
-  have, `src/index.ts` before `src/index/index.ts` for `./dist/index.js`, and expands a
+- **A file that moves what an import of a workspace package resolves to converts whole
+  projects too.** A window whose added or deleted files move the source the workspace
+  `paths` rewrite maps an export to, or that changes a link (a retarget, a link added or
+  deleted, a file turned into one or back) that a read of those sources passes, converts
+  the whole index of the project (of every member, under an umbrella root). The rewrite
+  takes the first file it finds of the forms the export's target can have, `src/index.ts`
+  before `src/index/index.ts` for `./dist/index.js`, and expands a
   pattern export over the entries of its target's source root (`dist/`, else `src/`, else
   the package's own directory, for `./dist/*.js`), so moving `src/index.ts`
   to `src/index/index.ts` moves each other package's imports of that package. Only a
@@ -1360,8 +1361,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   package's own path does. A `package.json` the window changes in a dot-directory counts,
   by any field, where a `node_modules/<name>` a member reads leads into it, and one no
   entry leads to, as in `.github/actions/`, counts for nothing.
-- **What moves such an import is read from each package's entries and each config's
-  options.** The check does not read a
+- **What moves an import of a workspace package is read from the package's entries and
+  each config's options.** The check does not read a
   subpath import no entry of `exports` names, which the compiler resolves by path: under
   Node10, which reads no `exports`, under `bundler` with
   `resolvePackageJsonExports: false`, and for a package with no `exports` under any
@@ -1464,8 +1465,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   member a rebuild selects brings each member whose config shares its directory
   (`app/build.json` and `app/test.json`): a file there may be either's, so a file one
   config stopped naming is retired only once both ran.
-- **A TypeScript window with none of these changes** that runs the indexer indexes each
-  project it runs whole too, and lists so each file it changed that the index lacks. It counts each tracked file of an added or a deleted file's name
+- **Any other TypeScript window lists as deleted each file it changed that the index
+  lacks.** A window that changes no config, manifest or lockfile, and no file or link an
+  import of a workspace package resolves through, and runs the indexer indexes each
+  project it runs whole too. It counts each tracked file of an added or a deleted file's
+  name
   beside it as changed: a `.ts` file added beside a `.tsx` one of its name takes that one
   out of an `include`, edited or not, whose old rows would read as current, and deleting
   that `.ts` file gives the `.tsx` one back, so a window of such a deletion alone runs the
@@ -1496,7 +1500,7 @@ memory the workers process has. The full index of such a tree takes about an hou
   `imports` target that names a package rather than a `./`
   path can resolve to any file, and the harness does not follow it: while a config
   extends an entry that can reach one, every window that changes a path other than a
-  TypeScript source converts those whole indexes. A window that deletes a config a
+  TypeScript source converts each such project whole. A window that deletes a config a
   tsconfig still extends runs the
   indexer too, which cannot load that tsconfig: one project's pass fails instead of moving
   the watermark past the change, and under an umbrella root the member that extends it
