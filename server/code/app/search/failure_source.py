@@ -186,17 +186,9 @@ def _aliases(bindings: list[ast.AST], names: set[str]) -> set[str]:
     return found - names
 
 
-def _caught_in(
-    ranked: list[CodeUnit], path: str, fn: ast.FunctionDef, caught: set[str]
+def _visible_names(
+    ranked: list[CodeUnit], path: str, bindings: list[ast.AST], caught: set[str]
 ) -> set[str]:
-    """Check visible aliases in handlers and competing raises on the path."""
-    nodes = list(ast.walk(fn))
-    # Calling a generator does not establish that any of its statements ran.
-    if any(isinstance(n, ast.Yield | ast.YieldFrom) for n in nodes):
-        return set()
-    if not any(isinstance(n, ast.ExceptHandler | ast.withitem | ast.Raise) for n in nodes):
-        return caught
-    bindings = list(nodes)
     remaining = _MAX_CANDIDATES
     pending = [
         u
@@ -229,6 +221,20 @@ def _caught_in(
         pending = skipped
     else:
         return set()
+    return names
+
+
+def _caught_in(
+    ranked: list[CodeUnit], path: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, caught: set[str]
+) -> set[str]:
+    """Check visible aliases in handlers and competing raises on the path."""
+    nodes = list(ast.walk(fn))
+    # Calling a generator does not establish that any of its statements ran.
+    if any(isinstance(n, ast.Yield | ast.YieldFrom) for n in nodes):
+        return set()
+    if not any(isinstance(n, ast.ExceptHandler | ast.withitem | ast.Raise) for n in nodes):
+        return caught
+    names = _visible_names(ranked, path, list(nodes), caught)
     if any(_raises(n, alias, competing=True) for alias in names - caught for n in nodes):
         return set()
     return names
@@ -664,6 +670,42 @@ class FailureSource(NamedTuple):
     helpers: tuple[int, ...]
 
 
+def _possible_raisers(
+    ranked: list[CodeUnit], duplicates: list[CodeUnit], package: str, error: str
+) -> set[tuple[str, str]]:
+    """Consider competing calls in the package before selecting any one path."""
+    paths = {
+        u.path
+        for u in ranked
+        if u.kind in {"file_header", "other"}
+        and u.path.rpartition("/")[0] == package
+        and error in u.body
+        and ("=" in u.body or re.search(r"\bas\b", u.body))
+    }
+    if len(paths) > _MAX_CANDIDATES:
+        return set()
+    aliases = {}
+    for path in paths:
+        names = _visible_names(ranked, path, [], {error})
+        if not names:
+            return set()
+        if other := names - {error}:
+            aliases[path] = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(other)))})\b")
+    # The name and the raise can be in separate pieces of a function.
+    mentions = set()
+    raises = set()
+    for u in [*ranked, *duplicates]:
+        if u.kind != "function" or u.path.rpartition("/")[0] != package:
+            continue
+        key = (u.path, u.symbol)
+        if "raise" in u.body:
+            raises.add(key)
+        if error in u.body or (u.path in aliases and aliases[u.path].search(u.body)):
+            if _production(u, methods=True):
+                mentions.add(key)
+    return raises & mentions
+
+
 def select_failure(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> FailureSource | None:
@@ -726,16 +768,7 @@ def select_failure(
         return None
     if not _exported(ranked, entry, owner, api):
         return None
-    # A competing raise can be in a continuation omitted from the page.
-    candidates = {
-        (u.path, u.symbol)
-        for u in [*ranked, *duplicates]
-        if u.kind == "function"
-        and u.path.rpartition("/")[0] == package
-        and error in u.body
-        and "raise" in u.body
-        and _production(u, methods=True)
-    }
+    candidates = _possible_raisers(ranked, duplicates, package, error)
     if not candidates or len(candidates) > _MAX_CANDIDATES:
         return None
     found = []
@@ -748,13 +781,14 @@ def select_failure(
             method = python_function("".join(_lines(unit)))
             if (
                 not method
+                or not _caught_in(ranked, path, method, {error})
                 or any(_raises(node, error, competing=True) for node in ast.walk(method))
                 or any(u.path == path and u.symbol == symbol for u in duplicates)
             ):
                 return None
             continue
         fn = _function(unit, duplicates)
-        if not fn:
+        if not fn or not _caught_in(ranked, path, fn, {error}):
             return None
         if any(_raises(node, error, competing=True) for node in ast.walk(fn)):
             found.append((i, unit, fn))

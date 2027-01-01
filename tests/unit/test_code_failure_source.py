@@ -347,6 +347,41 @@ def test_a_caller_can_raise_or_suppress_a_failure_under_another_name(
     assert _helpers(rows, _QUESTION, []) == ()
 
 
+@pytest.mark.parametrize("alias", ["import", "assignment", "local", "split"])
+async def test_a_sibling_can_reject_the_input_using_an_alias_before_validation(alias: str) -> None:
+    public, error, convert, writer, rule = _pool()
+    path = "parcel/api.py"
+    public = _unit(
+        "route",
+        10,
+        "def route(address):\n    check(address)\n    return validate(address)\n",
+        path=path,
+    )
+    source = "from .rules import PostalCodeError as BadCode\n"
+    header = "from .rules import validate\n"
+    body = "def check(item):\n"
+    if alias == "local":
+        body += f"    {source}"
+    elif alias == "assignment":
+        header += "from .rules import PostalCodeError\nBadCode = PostalCodeError\n"
+    else:
+        header += source
+    body += "    if len(item.code) < 3:\n        raise BadCode('short postal code')\n"
+    imports = _unit("", 1, header, path=path, kind="file_header")
+    check = _unit("check", 20, body, path=path)
+    hidden = []
+    if alias == "split":
+        check = _unit("check", 20, body.split("        raise")[0], path=path)
+        tail = _unit("check", 22, "        raise BadCode('short postal code')\n", path=path)
+        tail.body = continuation_prefix("#") + "def check(item):\n" + tail.body
+        hidden.append(tail)
+    rows = [public, error, check, writer, convert, rule, imports]
+    assert await place_related(_state(), rows, _QUESTION, hidden) is rows
+    imports.body = imports.body.replace("PostalCodeError", "LookupError")
+    check.body = check.body.replace("PostalCodeError", "LookupError")
+    assert _helpers(rows, _QUESTION, hidden) == (5, 3, 4)
+
+
 @pytest.mark.parametrize("reverse", [True, False])
 def test_a_handler_can_use_a_tuple_from_a_separately_ranked_import(reverse: bool) -> None:
     rows = _pool()
