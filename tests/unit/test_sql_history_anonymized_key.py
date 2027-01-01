@@ -154,6 +154,7 @@ HIGH = {"sensitivity": "high"}
 # the name holds no such version. `lapsed`: two expiries, the newer with a reason after the
 # marker. `rewritten`: written again after the expiry. `secret`: labelled `high`, with an
 # expiry between its versions. `scrubbed`: its newest version is a redaction of its own.
+# `rejected`: the expiry ran over a rejected head, so its version is rejected too.
 ROWS = [
     _text("plain", 1),
     _text("plain", 2),
@@ -174,6 +175,8 @@ ROWS = [
     _text("secret", 3, **HIGH),
     _text("scrubbed", 1),
     _redaction("scrubbed", 2),
+    _text("rejected", 1),
+    _shell("rejected", 2, status="rejected"),
 ]
 
 Row = tuple[str, str, int, str | None, str, str | None]
@@ -270,6 +273,14 @@ def test_a_redaction_of_one_version_withholds_that_version_alone() -> None:
     """Fails when a redaction that is no expiry's withholds the versions below it: a
     redaction scrubs the versions it names, and the others are served."""
     assert _read("memory_key = 'scrubbed'") == [_served("scrubbed", 1), _withheld("scrubbed", 2)]
+
+
+@needs_clickhouse
+def test_an_expiry_the_view_lists_no_row_for_withholds_the_versions_below_it() -> None:
+    """Fails when the view reads a key's expiry after its own row filter: an expiry over a
+    rejected head writes a rejected version, which the view lists no row for, and
+    `memory.history` reads its bound over every status."""
+    assert _read("memory_key = 'rejected'") == [_withheld("rejected", 1)]
 
 
 @needs_clickhouse

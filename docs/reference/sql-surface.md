@@ -40,7 +40,7 @@ listed with its value until the expiry sweep acts on it, as `memory.list` lists 
 | `org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`     | who the memory belongs to and the run that wrote it (`-` for none)                                                                                                     |
 | `memory_key`, `memory_id`, `memory_type`                           | the key, the memory's id (one version with `version`), its type (`fact`, `decision`, ...)                                                                              |
 | `value`                                                            | the value as `memory.get` serves it, or NULL when withheld                                                                                                             |
-| `value_withheld`                                                   | `''` when `value` is served, `sensitive` for a `high` row, `redacted` for a redacted version and, in the history, for each version at or below an `anonymize` expiry's |
+| `value_withheld`                                                   | `''` when `value` is served, `sensitive` for a `high` row, `redacted` for a redacted version and, in the history, for each version of a key at or below an `anonymize` expiry's |
 | `content_sha256`                                                   | the SHA-256 of the value, NULL whenever `value` is: a short secret's hash can be guessed                                                                               |
 | `version`, `status`, `confidence`, `pinned`                        | as on `memory.get`                                                                                                                                                     |
 | `tags`                                                             | as on `memory.get`; of a `high` row, without the tags that name its owner and decision maker                                                                           |
@@ -238,10 +238,10 @@ user, so the surface shows nothing of such a row:
   holds as the projections of the committed revisions. It also leaves out the earlier
   versions of a key whose current version went to the shadow for a label of namespaces
   alone.
-- The history judges a key's versions in the namespace by the versions stored in the
-  namespace. An `anonymize` expiry's version stored in the shadow is outside the view, as
-  every row of the shadow is; `memory.history` counts it only for a caller who may read
-  the key's current version in the shadow.
+- The history reads a key's newest `anonymize` expiry from the versions stored in the
+  namespace alone. An expiry's version stored in the shadow is outside the view, as every
+  row of the shadow is; `memory.history` counts it only for a caller who may read the
+  key's current version in the shadow.
 - `sql_v1_agent_events` shows the request that wrote or was served such a row with an
   empty `memory_key`, as it shows every request that touched a labelled row
   ([the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)).
