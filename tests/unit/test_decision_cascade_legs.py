@@ -1196,34 +1196,56 @@ async def test_a_row_waits_until_its_moves_tombstone_reads_clean(terms: _Terms, 
 
 
 @pytest.mark.asyncio
-async def test_the_budget_leaves_a_row_out_with_its_moves_tombstone(
-    terms: _Terms, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("case", ["moved-back", "moved-into-shadow", "both-served"])
+async def test_the_budget_takes_or_leaves_a_memorys_rows_under_both_names_together(
+    terms: _Terms, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    """A row moved back into the namespace's name since the decision, whose move left a
-    tombstone in the shadow, where the budget's groups are counted last: with room for
-    five groups, the namespace's five would leave that tombstone out and the row would
-    wait for it on every pass, out of reads and charged a group. The row is left out
-    with it: it stays served and kept, the tombstone takes its group, and the next pass
-    purges the row. Fails when the budget takes a row without the tombstone it waits
-    for."""
+    """One memory holds a row at a derived key under each name, and the budget's five
+    groups end between the namespace's groups, counted first, and the shadow's: a row
+    moved back into the namespace's name since the decision, whose move left a tombstone
+    in the shadow (`moved-back`); a row a labelled write moved into the shadow since, whose
+    move left a tombstone under the namespace's name (`moved-into-shadow`); or two served
+    rows, both written since (`both-served`, a supersede that failed). The pass leaves
+    both out: they stay served and kept, and the four other groups go. The next pass takes
+    both: a tombstone first, its row after it once that history reads clean, or two served
+    rows on one pass; the memory gets one audit subject, by its served row. Fails when
+    the budget takes one of the two without the other: a tombstone's history would go
+    while its row is served, a row would wait out of reads for a tombstone the budget
+    left, or two served rows would be audited on two passes."""
     monkeypatch.setattr(acts, "DERIVED_GROUPS_PER_PASS", 5)
     shadow = shadow_of(NS)
     here = ("acme", NS, "agent-y", "u2", "-", "note:y")
     there = ("acme", shadow, "agent-y", "u2", "-", "note:y")
+    moved = {"moved-back": there, "moved-into-shadow": here}.get(case)
     terms.rows |= {here, there}
     terms.history |= {here, there}
-    terms.moved = {there}
-    terms.written = {there: CREATED - timedelta(days=1)}
+    terms.moved = {moved} if moved else set()
+    if moved:
+        terms.written = {moved: CREATED - timedelta(days=1)}
     terms.edges.append(_into("note:y"))
-    terms.heads[here] = SimpleNamespace(memory_id="m-note:y", version=2, tombstoned_at=None)
-    terms.heads[there] = SimpleNamespace(memory_id="m-note:y", version=1, tombstoned_at=T0)
+    for ident in (here, there):
+        tombstoned = T0 if ident == moved else None
+        terms.heads[ident] = SimpleNamespace(
+            memory_id="m-note:y", version=2, tombstoned_at=tombstoned
+        )
     batch = await _terms_pass(terms, [KEY])
-    assert terms.purged_under == [(NS, sorted(DERIVED), {here}), (shadow, [there], {here})]
-    assert terms.order().count("tombstone") == 2 and here in terms.rows
-    assert batch.counts == Counter(derived_deleted=4, derived_groups=5)
-    batch = await _terms_pass(terms, [KEY])
-    assert terms.purged_under == [(NS, [here], set())] and here not in terms.rows
-    assert _audited(batch, "m-note:y") == 1
+    served = {here, there} - {moved}
+    assert terms.purged_under == [(NS, sorted(DERIVED), served)]
+    assert terms.order().count("tombstone") == 2 and {here, there} <= terms.rows
+    assert batch.counts == Counter(derived_deleted=4, derived_groups=4)
+    after = {
+        "moved-back": [[(shadow, [there], set())], [(NS, [here], set())]],
+        "moved-into-shadow": [[(NS, [here], set())], [(shadow, [there], set())]],
+        "both-served": [[(NS, [here], set()), (shadow, [there], set())]],
+    }[case]
+    subjects = 0
+    for calls in after:
+        batch = await _terms_pass(terms, [KEY])
+        assert terms.purged_under == calls
+        subjects += _audited(batch, "m-note:y")
+    assert subjects == 1 and not {here, there} & terms.rows
+    batch = await _terms_pass(terms, [])
+    assert [keys for keys, _ in terms.fake.named("purge_decisions")] == [[batch.key(KEY)]]
 
 
 @pytest.mark.asyncio

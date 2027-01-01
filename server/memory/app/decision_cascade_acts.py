@@ -1347,8 +1347,9 @@ async def purge_derived_of(
     nothing, and is purged before the row, which waits, out of reads, until that history
     reads clean (its mutation runs after the call, and may be held back), so that no later
     pass finds that history with no derived row to find it by; the budget takes or leaves
-    the two together. A memory is audited by its served row, once for both names, on the
-    pass whose purge deleted that row's head; a later pass that finds it again by its
+    the two together, as it does two served rows of one writer and key under both names.
+    A memory is audited by its served row, once for both names where both go on one pass,
+    on the pass whose purge deleted that row's head; a later pass that finds it again by its
     history while that history's mutation runs purges it again, unaudited. One hop: an edge
     into a derived row is not followed, nor a `depends_on` edge or a run reflection's. The
     extractor's row at a key of `purging` is its own decision's, and one whose own edges
@@ -1387,7 +1388,7 @@ async def purge_derived_of(
     marked = await _terms_marked(batch, [key_of(i) for i in derived if writer_of(i) == EXTRACTOR])
     waiting = marked - await _waiting_on(batch, marked, memory_keys)
     derived = [i for i in derived if not (writer_of(i) == EXTRACTOR and key_of(i) in marked)]
-    taken = _within_budget(batch, derived, halves)
+    taken = _within_budget(batch, derived)
     promoted = await shared_repo.promotion_heads(
         batch.org, batch.namespace, [key_of(i) for i in taken if writer_of(i) == SHARED]
     )
@@ -1497,16 +1498,16 @@ async def _waiting_on(batch: Batch, marked: set[str], memory_keys: Collection[st
     return cyclic
 
 
-def _within_budget(
-    batch: Batch, identities: Sequence[IdentityKey], halves: Collection[IdentityKey]
-) -> list[IdentityKey]:
+def _within_budget(batch: Batch, identities: Sequence[IdentityKey]) -> list[IdentityKey]:
     """The rows of the purge groups (`decision_purge.groups_of`, those of the namespace's
     name, then of its derived shadow's) the pass's budget still holds, in identity order:
     a writer with many keys runs several groups, so the last writer taken may give only
-    its first keys. A row whose move's tombstone under the other name (of `halves`) is
-    past the budget is left out with it: it waits for that tombstone, so it would spend
-    a group on no purge. The pass's counts keep what it spent."""
+    its first keys. Two rows of one writer and key under both names, a derived row and
+    its move's tombstone or two served rows of one memory, are taken or left together:
+    a tombstone's history never goes while its row is served, and a memory is audited
+    once by the pass that takes both. The pass's counts keep what it spent."""
     room = max(0, DERIVED_GROUPS_PER_PASS - batch.counts["derived_groups"])
+    pairs = set(identities)
     rows = list(identities)
     while True:
         chosen = [
@@ -1516,7 +1517,7 @@ def _within_budget(
         ][:room]
         taken = [(batch.org, name, *writer, k) for name, writer, keys in chosen for k in keys]
         held = set(taken)
-        out = {i for i in taken if (half := other_name(i)) in halves and half not in held}
+        out = {i for i in taken if (pair := other_name(i)) in pairs and pair not in held}
         if not out:
             break
         rows = [i for i in rows if i not in out]
