@@ -37,7 +37,7 @@ from server.memory.api.models_temporal import MemoryChangesInput
 from server.memory.app import changes, past_time, upstream
 from server.memory.store import past_time as store
 from server.memory.store import upstream_reads
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH
 from tests.unit.test_past_time_kept_heads import (
     CHANGE_WINDOWS,
     KEPT_OVER,
@@ -106,10 +106,12 @@ def _revision(version: int, label: int, *, deleted: bool = False) -> dict[str, A
     }
 
 
-async def _stored(ch: _Local, order: str = "ASC") -> list[dict[str, Any]]:
+async def _stored(ch: LocalCH | KeptCH, order: str = "ASC") -> list[dict[str, Any]]:
     """The rows of `ch`'s `loom.memory`, each name's newest, by namespace in `order`, read
     past the statements `ch` keeps, with their times as the server's client answers them."""
     sql = f"SELECT * FROM loom.memory FINAL ORDER BY namespace {order}"
+    if isinstance(ch, KeptCH):
+        return await KeptCH.query_all(ch, sql)
     return [{k: _timed(v) for k, v in r.items()} for r in await LocalCH.query_all(ch, sql)]
 
 
@@ -118,7 +120,9 @@ def _key_of(row: dict[str, Any]) -> tuple[str, str, str, str]:
 
 
 def _authority(
-    ch: _Local, monkeypatch: pytest.MonkeyPatch, undelivered: Sequence[dict[str, Any]] = ()
+    ch: LocalCH | KeptCH,
+    monkeypatch: pytest.MonkeyPatch,
+    undelivered: Sequence[dict[str, Any]] = (),
 ) -> list[str]:
     """Installs the authority's two head reads over `ch`'s `loom.memory`, the shadow's row
     key of `KEY_ID` with the `undelivered` revisions, for the past-time store alone, so the
@@ -374,7 +378,7 @@ async def _change_read(
 ) -> tuple[Any, ...]:
     """What a reader of the shared set is told under the authority over `ch` for `window`:
     the page `memory.changes` lists, each key a read by key would serve (`changes._served`),
-    the counts, and the answer of a read by key at the window's end."""
+    the counts, and the answers of a read by key at the window's start and at its end."""
     (since, until), _ = CHANGE_WINDOWS[window]
     _authority(ch, monkeypatch)
     served_by(ch, READER)
@@ -388,8 +392,13 @@ async def _change_read(
     )
     now = datetime.fromtimestamp(query.now_s, UTC)
     served = await changes._served(asked, page, query, None, now)
-    read = await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(until), admitted=True)
-    return [(k.key, k.kind, k.version_after) for k in served], counts, read.answers[KEY]
+    answers = [
+        (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(bound), admitted=True)).answers[
+            KEY
+        ]
+        for bound in (since, until)
+    ]
+    return [(k.key, k.kind, k.version_after) for k in served], counts, answers
 
 
 @pytest.mark.parametrize("window", list(CHANGE_WINDOWS))
@@ -399,21 +408,24 @@ async def test_a_change_read_and_a_read_by_key_agree_under_an_authority_kept_hea
     """Under the authority, `memory.changes` lists the key's write and its delete under a
     kept head for a reader of the shared set, its counts count it, and a read by key at the
     window's end answers as the change says: the shared value after the write, the delete
-    after the delete. Each answers as in a namespace that never held the kept version. The
-    change statement takes the head from ClickHouse's history, and the page's keys are
-    judged against the authority's heads, whose kept head is taken from the history too,
-    checked against the authority head's version. Fails when either reads the kept head
-    under the whole label condition alone: the statement then names no key and counts
-    none, or the page drops the key the counts hold, while a read by key serves it."""
+    after the delete, and at its start the shared value before the delete. Each answers as
+    in a namespace that never held the kept version. The change statement takes the head
+    from ClickHouse's history, and the page's keys are judged against the authority's
+    heads, whose kept head is taken from the history too, checked against the authority
+    head's version. Fails when either reads the kept head under the whole label condition
+    alone: the statement then names no key and counts none, or the page drops the key the
+    counts hold, or a read by key drops the key the page lists."""
     (_, until), kind = CHANGE_WINDOWS[window]
-    served, counts, answer = await _change_read(_kept(), window, served_by, monkeypatch)
+    served, counts, answers = await _change_read(_kept(), window, served_by, monkeypatch)
     assert served == [(KEY_ID, kind, until)] and counts == {kind: 1}
-    assert not answer.dropped
+    start, end = answers
+    assert not start.dropped and not end.dropped
     if kind == "added":
-        assert answer.serves_value and answer.row is not None and answer.row.version == V1
+        assert end.serves_value and end.row is not None and end.row.version == V1
     else:
-        assert answer.verdict == "no_recorded_assertion" and not answer.serves_value
-    assert (served, counts, answer) == await _change_read(_never(), window, served_by, monkeypatch)
+        assert start.serves_value and start.row is not None and start.row.version == V1
+        assert end.verdict == "no_recorded_assertion" and not end.serves_value
+    assert (served, counts, answers) == await _change_read(_never(), window, served_by, monkeypatch)
 
 
 # -- the upstream ladder ----------------------------------------------------------------

@@ -3,26 +3,29 @@
 `read_keys` answers a set of keys of one namespace from their version history
 (`server.memory.store.past_time`) with the rule every read of the past applies
 (`server.memory.domain.past_time.decide`), and states what the answer covers. Four checks
-keep content that is gone from coming back: the head check (`head_verdict`: a key with
-no head, an erasure stamped on the head in place, a retention window that has passed,
-a `high` key past its expiry) with the window's test of each version (`aged_out`),
-the erasure fence (an erasure still running, or just finished), the refusal probe (a
-text its writer deleted) and the label check (a key that is `high` in any version is
-`high` in every one). `memory.history` applies the same checks to the versions it
-lists (`history_guard`). The versions are read with their label columns, those the
-request may not read too, and the request's label scope judges the version that
-decides: one it leaves out hides the key, and no version below it answers instead. Each
-name a key is held under, the target and each readable shadow, is judged apart over its
-own versions, bounds and head, and a read by key picks across the names as the live read
-picks a head (`judge_names`), so a row the request cannot read under one name changes no
-answer under another. The statements leave out another person's kept version
-(`label_scope.unkept_and`), so it decides nothing among a name's versions, while one
-that is the newest version under its name is still that name's head, which the request
-may not read, so that name contributes nothing. `read_scope` answers one page of a
-namespace's keys the same way: one statement names the page's keys in key order, and
-the keys are then read as `read_keys` reads them, under the caller-shaped row limit, so
-a scope too large to read is refused before it is read. A key those checks drop takes
-no place on a page: the page is the one a scope that never held the key answers with.
+keep content that is gone from coming back: the head check (`head_verdict`: a key with no
+head, an erasure stamped on the head in place, a retention window that has passed, a
+`high` key past its expiry) with the window's test of each version (`aged_out`), the
+erasure fence (an erasure still running, or just finished), the refusal probe (a text its
+writer deleted) and the label check (a key that is `high` in any version is `high` in
+every one). `memory.history` applies the same checks to the versions it lists
+(`history_guard`). The versions are read with their label columns, those the request may
+not read too, and the request's label scope judges the version that decides: one it
+leaves out hides the key, and no version below it answers instead. Each name a key is
+held under, the target and each readable shadow, is judged apart over its own versions,
+bounds and head, and a read by key picks across the names as the live read picks a head
+(`judge_names`), so a row the request cannot read under one name changes no answer under
+another. The statements leave out another person's kept version
+(`label_scope.unkept_and`), so it decides nothing among a name's versions. One that is
+the newest version under its name is that name's stored head, and the name's head is
+taken from its history instead (`store.bounds_and_heads`), the version it would hold had
+the kept version never been written; under the Postgres authority a newer revision of its
+row key that the history lacks stands in its place where there is one. `read_scope`
+answers one page of a namespace's keys the same way: one statement names the page's keys
+in key order, and the keys are then read as `read_keys` reads them, under the
+caller-shaped row limit, so a scope too large to read is refused before it is read. A key
+those checks drop takes no place on a page: the page is the one a scope that never held
+the key answers with.
 
 With ClickHouse alone, a read that serves a key under the identity asked sends three
 statements: the versions, the bounds with the heads and the namespace's directory row,

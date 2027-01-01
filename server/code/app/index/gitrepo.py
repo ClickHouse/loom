@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
+from server.code.app.index.mirror_locks import fetch_fds
 from server.code.domain.index.git_history import git_lines, unix_time
 from server.code.domain.index.remote import is_path_repo
 from server.core.errors import EgressRefused
@@ -537,9 +538,10 @@ async def _git(
     runs as a repository job (sandbox.run_job): the network only through the egress
     proxy, the clone the one writable path, `token` for the remote's owner
     (`auth_env`), `proxy_identity` for an operator's git proxy and `by_path` for an
-    entry added by path (`job_access`). A local command reads and writes
-    `index_file` as its index when given. `timeout_s` defaults to
-    `code_git_timeout_s`."""
+    entry added by path (`job_access`). A fetch inherits the fetch lock its caller holds
+    on the clone (`mirror_locks.fetch_fds`), so one that outlives its worker keeps the
+    clone until it exits. A local command reads and writes `index_file` as its index
+    when given. `timeout_s` defaults to `code_git_timeout_s`."""
     if timeout_s is None:
         timeout_s = settings.code_git_timeout_s
     if remote:
@@ -557,8 +559,19 @@ async def _git(
     label = " ".join(args[:2])
     returncode: int | None
     if remote:
+        # A fetch writes the mirror's refs: it holds its caller's fetch lock while it runs.
+        hold = fetch_fds(git_dir) if args[0] == "fetch" else ()
         returncode, out, err = await _network_git(
-            argv, label, git_dir, remote, token, stdin, timeout_s, proxy_identity, by_path
+            argv,
+            label,
+            git_dir,
+            remote,
+            token,
+            stdin,
+            timeout_s,
+            proxy_identity,
+            by_path,
+            hold=hold,
         )
     else:
         env = auth_env()
@@ -592,6 +605,8 @@ async def _network_git(
     timeout_s: float,
     proxy_identity: str,
     by_path: bool,
+    *,
+    hold: tuple[int, ...],
 ) -> tuple[int, bytes, bytes]:
     from server.code.app.index.sandbox import run_job
 
@@ -608,6 +623,7 @@ async def _network_git(
             writable=[Path(git_dir)],
             stdin=stdin,
             keep_stdout=True,
+            hold_fds=hold,
             **access,
         )
     except TimeoutError:

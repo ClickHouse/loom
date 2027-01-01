@@ -466,21 +466,28 @@ async def ingest(
     await load.bounded(batches(), job.in_flight)
 
 
+@contextlib.contextmanager
+def timing() -> Iterator[None]:
+    """The content writer batches this task runs in the block timed (`timed_chain`)."""
+    token = _TIMED.set(True)
+    try:
+        yield
+    finally:
+        _TIMED.reset(token)
+
+
 async def timed_pair(entry: content_directory.Entry, job: Ingest, j: int) -> None:
     """The timed writes of pair `j` (`timed_chain`), in the group `ingest` writes: document
     `job.start + TIMED_PAST + 2j` added alone, then written alone again as a new version,
     with the content of the document after it. A refused add is not written again."""
     hidden = job.layout.groups
     added, again = await draw(job.spec, job.start + TIMED_PAST + 2 * j, 2)
-    token = _TIMED.set(True)
-    try:
+    with timing():
         landed = await load.write_batch(entry, [added], job.layout, group_index=hidden)
         if landed.refused:
             return  # the upsert reads the add's head: none landed
         again = replace(again, index=added.index)
         await load.write_batch(entry, [again], job.layout, group_index=hidden, upserts=True)
-    finally:
-        _TIMED.reset(token)
 
 
 async def timed_writes(entry: content_directory.Entry, job: Ingest) -> None:
@@ -853,8 +860,13 @@ async def _on_stack(
         with load.generator_embeds(queries):
             if "statements" not in results:
                 written = total + secrets.randbelow(1 << 40)
+                gets = get_documents(layout, range(layout.groups), STATEMENT_CALLS, args.seed)
+
+                async def counted(tag: str) -> int:
+                    return (await load.reads(servers, tag)).statements
+
                 results["statements"] = await statement_counts(
-                    entries[INGEST], spec, layout, written, queries, servers, args.seed
+                    entries[INGEST], spec, layout, written, queries, gets, counted
                 )
                 save(results)
             results["erasure_lookup"] = await erasure_section(
@@ -954,23 +966,25 @@ async def statement_counts(
     layout: corpus.Layout,
     start: int,
     queries: Sequence[corpus.Query],
-    servers: Sequence[Any],
-    seed: int,
+    gets: Sequence[int],
+    counted: Callable[[str], Awaitable[int]],
 ) -> dict[str, int]:
     """The statements section: the most initial statements a call of each op of
-    `STATEMENT_OPS` sent over every server it reached, each call under a tag that names the
-    op first, as a request's `log_comment` does (`bench/ch_cost_by_op.py`). content.search:
-    `STATEMENT_CALLS` complete searches of each class; content.get: `STATEMENT_CALLS` gets
-    by address in the one-namespace class; content.write: `STATEMENT_CALLS` new documents
-    from `start` on, with their vectors' batch, in the INGEST namespace in a group no
-    reader is granted."""
-    most = dict.fromkeys(STATEMENT_OPS, 0)
+    `STATEMENT_OPS` sent over every server it reached (`counted`, from a call's tag), each
+    call under a tag that names the op first, as a request's `log_comment` does
+    (`bench/ch_cost_by_op.py`). content.search: `STATEMENT_CALLS` complete searches of each
+    class by a reader of every group of `layout`; content.get: a get by address of each of
+    `gets`, documents of the one-namespace class that reader reads; content.write:
+    `STATEMENT_CALLS` new documents from `start` on, with their vectors' batch, in the
+    INGEST namespace in a group no reader is granted. An op with no call is left out of
+    the section, and its gate reports it as not measured."""
+    most: dict[str, int] = {}
 
     async def call(op: str, run: Callable[[], Awaitable[Any]]) -> None:
         tag = f"{op} content-ladder:{secrets.token_hex(8)}"
         with ch.query_tag(tag):
             await run()
-        most[op] = max(most[op], (await load.reads(servers, tag)).statements)
+        most[op] = max(most.get(op, 0), await counted(tag))
 
     everyone = range(layout.groups)
     for cls, namespaces in SCOPES.items():
@@ -980,7 +994,7 @@ async def statement_counts(
             )
             await call("content.search", search)
     caller = load.reader(everyone)
-    for d in get_documents(layout, everyone, STATEMENT_CALLS, seed):
+    for d in gets:
         await call("content.get", functools.partial(_get, SCOPES["one"][0], d, caller))
     # A write to each bucket first, untagged: the first one starts the bucket's writer (its
     # lease, placement and batch-log replay), which a write to a running writer does not.

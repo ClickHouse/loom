@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import governance_journal
 from server.core.ch import sequential_reads_active
@@ -683,6 +684,37 @@ async def test_a_graph_of_the_class_default_no_one_asks_for_is_left_to_the_build
         await chunk_writes.reset_after_erasure("o", "docs")
         assert ch.writes() == [], state
         assert not any("_partition_id" in c[1] for c in ch.calls), state
+
+
+async def test_an_inactive_replica_keeps_no_drop_or_state_read_from_a_refused_write(
+    install: Any,
+) -> None:
+    """An inactive replica leaves each drop unfinished (UNFINISHED: the drop waits for no
+    inactive replica), while the active replicas drop the partition. Fails when the write
+    stops at the first such drop and leaves the other partitions on the active replicas,
+    or when it takes that for a failed drop and skips the state read after it: a method
+    turned on while the drop ran would not be asked to build again."""
+
+    class _Inactive(_CH):
+        async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> None:
+            await super().execute(sql, params, settings=settings)
+            if "DROP PARTITION" in sql:
+                raise DatabaseError(
+                    "Code: 341. DB::Exception: Timeout exceeded while waiting for replicas "
+                    "['r2'] to process entry log-0000000042. Probably some replicas are "
+                    "inactive. (UNFINISHED)"
+                )
+
+    ch = install(_Inactive([]))
+    ch.partitions, ch.state_after_partitions = ["0af3", "1b2c"], [_method("docs")]
+
+    await chunk_writes.reset_after_erasure("o", "docs")
+
+    assert ch.writes() == ["ALTER", "ALTER", "loom.chunk_vector_state"]
+    dropped = [c[2] for c in ch.executed() if "DROP PARTITION" in c[1]]
+    assert dropped == [{"partition_id": "0af3"}, {"partition_id": "1b2c"}]
+    kind, sql, params, _ = ch.calls[-1]
+    assert sql == S.write_reset and params["ns"] == ["docs"]
 
 
 async def test_an_overtaken_writes_rows_are_dropped_inside_the_erasure_fence_path(

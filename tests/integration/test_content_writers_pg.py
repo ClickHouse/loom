@@ -500,8 +500,8 @@ async def test_a_retried_write_seals_a_version_of_its_own_past_the_one_it_withdr
     }
     # Each version's chunk holds one seal, and the live version reads whole.
     assert [await _rows(entry, "segments", v) for v in (failed, failed + 1)] == [1, 1]
-    read = await shard_segments.segments_at(entry.org, entry.namespace, {URI: (failed + 1, False)})
-    assert segments.join(read[URI]) == "second"
+    read = await shard_segments.versions_at(entry.org, entry.namespace, {URI: (failed + 1, False)})
+    assert segments.join(read[URI].segments) == "second"
 
 
 async def test_a_take_after_its_holders_died_closes_the_batch_they_left(

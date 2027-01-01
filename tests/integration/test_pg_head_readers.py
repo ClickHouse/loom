@@ -214,6 +214,9 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
     "active_heads_by_ids": lambda c: pg_memory.active_heads_by_ids(
         "o", ["n"], [str(MEMORY_ID)], scope=WHOLE_NAMESPACE
     ),
+    "source_heads_by_ids": lambda c: pg_memory.source_heads_by_ids(
+        "o", "n", [str(MEMORY_ID), str(OTHER_ID)], scope=WHOLE_NAMESPACE
+    ),
     "live_heads_in": lambda c: pg_memory.live_heads_in("o", "n"),
     "served_heads_page": lambda c: pg_memory.served_heads_page("o", "n", _EVERY_TERM),
     "live_key_heads": lambda c: pg_memory.live_key_heads(

@@ -6,9 +6,9 @@ stored outdated by the write's counted work; and its stored dry run plans the pu
 over no parse record and no open mark, reading neither. The answer and the statements the
 request counts are those of the same write at an empty address. A bulk entry judged a
 draft over such a head has it removed with the batch's other such heads, as private
-work, and holds the same draft. The draft differs from an empty address's in one
-field: it records the version of the deleted row it left over the row its author was
-not served (`unserved_version`), which its publish decides over as none
+work, and holds the same draft. The draft differs from an empty address's in one field:
+it records the version of the deleted row it left over the row its author was not served
+(`unserved_version`), which its publish decides over as none
 (`test_hidden_head_draft_publish`).
 
 The seam, the documents in memory and the counting are `test_hidden_head_write_work`'s.
@@ -29,14 +29,22 @@ stays; and a draft refused by an unfinished erasure only where a hidden document
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now_ms
-from server.core.errors import LegalHoldError, LoomServerError
+from server.core.errors import (
+    DocumentLockedError,
+    LegalHoldError,
+    LoomServerError,
+    ValidationError,
+)
 from server.erasure.domain import stored_hold
 from server.knowledge.api.models_knowledge import (
     KnowledgeBulkAddInput,
@@ -44,10 +52,11 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeUpsertInput,
     KnowledgeUpsertOutput,
 )
-from server.knowledge.app import document_rules, mark_writes, writes
+from server.knowledge.app import code_drafts, document_rules, mark_writes, writes
 from server.knowledge.app.drafts import live_of
 from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.domain import document_review, drafts, marks
+from server.knowledge.domain.drafts import Live
 from server.knowledge.domain.marks import Mark, PartChange
 from server.knowledge.store import document_drafts, erasure_hold
 from server.knowledge.store import documents as documents_repo
@@ -61,15 +70,20 @@ from tests.unit.test_hidden_head_write_work import (
     PLAIN,
     REMOVAL,
     THEIRS,
+    UNJUDGED,
     Sent,
     _counted,
+    _counted_as,
     _draft,
     _emptied,
+    _held_by_a_hold,
     _op_world,
+    _refused,
     _Seam,
     _sent,
+    _unjudged,
 )
-from tests.unit.test_link_effects import HIDDEN, NS, ORG, _doc
+from tests.unit.test_link_effects import AT, HIDDEN, NS, ORG, _doc
 
 URI = HIDDEN[1]  # the address, under the target
 # The fields of a stored draft that differ between two writes of one text.
@@ -647,3 +661,294 @@ async def test_a_bulk_draft_over_a_hidden_head_deleted_before_holds_as_at_an_emp
     assert said == first
     assert not any(private for _, private in over_hidden)
     assert _counted(over_hidden) == _counted(at_empty)
+
+
+async def _code_draft(uri: str = URI) -> code_drafts.CodeDraftResult:
+    """The code drafter's own write of its text at `uri` in the target
+    (`code_drafts.write_code_draft`)."""
+    return await code_drafts.write_code_draft(
+        ORG,
+        NS,
+        uri,
+        title="Mine",
+        content=MINE,
+        tags=[],
+        metadata={},
+        change_note="",
+        source_class="derived",
+        expected_draft_sha256=None,
+    )
+
+
+def _unnamed(out: code_drafts.CodeDraftResult) -> code_drafts.CodeDraftResult:
+    """`out` without what names its draft."""
+    return replace(out, draft_id="", review_url="")
+
+
+async def _hidden_own_text(
+    seam: _Seam, names: dict[str, dict[str, DocumentRow]], switch: dict[str, bool]
+) -> DocumentRow:
+    """The code drafter's own text published at the address (a write the review lets
+    through answers no code draft, so the drafter refuses to report it), then under the
+    removal its caller does not hold: a live document holding what the drafter sends."""
+    switch["on"] = False
+    with pytest.raises(AssertionError, match="answered published"):
+        await _sent(seam, _code_draft)
+    switch["on"] = True
+    names[NS][URI] = names[NS][URI].model_copy(update={"reach_removed": [REMOVAL]})
+    return names[NS][URI]
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the removal's delete effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("text", ["theirs", "own"])
+async def test_the_code_drafters_write_over_a_hidden_head_removes_it_as_at_an_empty_address(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """`code_drafts.write_code_draft` runs under its caller's label scope. Fails when it
+    holds its draft over a live document the caller is not served as over that document:
+    the draft is built on that document's revision, so it reads outdated where the code
+    drafter's state reads the address as holding nothing and every rerun writes again;
+    the document stays live under a draft no publish can land; and the text that
+    document holds (`own`) answers `unchanged`, which tells the caller what a document it
+    is not served holds. The document goes first, as private work, and the draft, its
+    answer and the counted statements are those at an empty address, the target's holds
+    read once before the claim and once under it in both. No hold covers the document, so
+    `refuse_held` passes."""
+    docs, seam, names, switch = await _world(monkeypatch, _code_draft)
+    _holds_counted(monkeypatch, seam)
+    if text == "own":
+        await _hidden_own_text(seam, names, switch)
+    else:
+        names[NS][URI] = _theirs(removed=True)
+    await _sent(seam, lambda: code_drafts.refuse_held(ORG, NS, URI))
+    out, over_hidden = await _sent(seam, _code_draft)
+    head = names[NS][URI]
+    assert (out.outcome, out.base_revision) == ("draft", 0)
+    assert head.superseded_at is not None
+    mine = _mine(seam)
+    _emptied(docs, seam, names)
+    first, at_empty = await _sent(seam, _code_draft)
+    fresh = _mine(seam)
+    decoded = document_drafts.decoded(mine | {"bytes": len(mine["content"].encode())})
+    assert drafts.effective_state(decoded, Live(False, 0)) == "open"  # as the state reads it
+    assert _stored(mine) == _stored(fresh) | _recorded(head)
+    assert _unnamed(out) == _unnamed(first)
+    assert _counted(over_hidden) == _counted(at_empty)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+async def test_the_code_drafters_write_over_a_held_hidden_head_is_refused_as_refuse_held_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the code drafter's write over a live document its caller is not served,
+    which a hold of the target covers, holds a draft or changes that document, or when
+    `refuse_held`, which runs before any text is made, answers otherwise than the write:
+    both refuse 422 `row_key_held`, the document stays live and no draft is stored."""
+    docs, seam, names, _ = await _world(monkeypatch, _code_draft)
+    theirs = names[NS][URI] = _theirs(removed=True)
+    _held_by_a_hold(monkeypatch)
+    for call in (_code_draft, lambda: code_drafts.refuse_held(ORG, NS, URI)):
+        with pytest.raises(ValidationError) as refused:
+            await _sent(seam, call)
+        assert refused.value.extra["reason"] == "row_key_held"
+    assert names[NS][URI] == theirs
+    assert not seam.tables["document_drafts"]
+
+
+def _holds_counted(monkeypatch: pytest.MonkeyPatch, seam: _Seam) -> None:
+    """Each read of the target's holds counts at the seam as the statement it sends."""
+    held_set = writes.legal_holds.held_set
+    counted = _counted_as(seam, "legal_holds.held_set", lambda _a, _k: True, held_set)
+    monkeypatch.setattr(writes.legal_holds, "held_set", counted)
+
+
+def _protection_judged(monkeypatch: pytest.MonkeyPatch) -> list[DocumentRow | None]:
+    """The review as it judges an agent's code draft, over the row each judgement is
+    given: 423 over a live protected document, else a draft. Returns those rows."""
+    judged: list[DocumentRow | None] = []
+
+    async def judge(_route: str, **k: Any) -> document_review.Verdict:
+        prior = k["prior"]
+        judged.append(prior)
+        if prior is not None and prior.superseded_at is None and prior.protected_by:
+            raise DocumentLockedError("protected", reason="document_protected")
+        return document_review.Verdict("draft")
+
+    monkeypatch.setattr(document_rules, "judge", judge)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "agent:claude")
+    return judged
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the removal's delete effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("plan", ["model", "no-model"])
+@pytest.mark.parametrize("served", [False, True], ids=["hidden", "served"])
+async def test_the_code_drafters_write_judges_a_protected_head_as_its_caller_is_served_it(
+    monkeypatch: pytest.MonkeyPatch, plan: str, served: bool
+) -> None:
+    """An agent's code draft over a live document a person protected, with a model (the
+    checks before the text, then the write) or with none (the write alone). Fails when
+    that document's protection refuses an agent it is not served, or when one plan
+    refuses where the other holds the draft: the write judges that document as none, so
+    the draft is held as at an address that holds nothing and the document goes, under
+    either plan. A protected document the agent is served refuses both plans 423 and
+    stays."""
+    docs, seam, names, _ = await _world(monkeypatch, _code_draft)
+    judged = _protection_judged(monkeypatch)
+    label = {"reach_removed": []} if served else {}
+    theirs = _theirs(removed=True, protected_by="human:bob", protected_at=AT, **label)
+    names[NS][URI] = theirs
+
+    async def drafted() -> code_drafts.CodeDraftResult:
+        if plan == "model":
+            await code_drafts.refuse_protected(ORG, NS, URI)
+            await code_drafts.refuse_held(ORG, NS, URI)
+        return await _code_draft()
+
+    if served:
+        with pytest.raises(DocumentLockedError):
+            await _sent(seam, drafted)
+        assert names[NS][URI] == theirs
+        assert not seam.tables["document_drafts"]
+        return
+    out, _ = await _sent(seam, drafted)
+    assert (out.outcome, out.base_revision) == ("draft", 0)
+    assert names[NS][URI].superseded_at is not None
+    assert judged and all(prior is None for prior in judged)
+
+
+_JUDGE = document_rules.judge  # the review itself, which `_world` replaces
+
+
+def _code_route_judged(monkeypatch: pytest.MonkeyPatch) -> list[DocumentRow | None]:
+    """The review as it judges an agent's code draft (`document_rules.judge` on the code
+    drafter's route, which refuses an agent over any row that carries a protection, live
+    or deleted), in a namespace with no protected prefix. Returns the row each judgement
+    is given."""
+    judged: list[DocumentRow | None] = []
+
+    async def judge(route: str, **k: Any) -> document_review.Verdict:
+        judged.append(k["prior"])
+        return await _JUDGE(route, **(k | {"rules": document_review.NO_RULES}))
+
+    monkeypatch.setattr(document_rules, "judge", judge)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "agent:claude")
+    return judged
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("plan", ["model", "no-model"])
+async def test_the_code_drafter_judges_a_moved_protected_documents_tombstone_as_none(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, plan: str
+) -> None:
+    """A person's labelled write moved a document they protected into the derived shadow,
+    under a set the agent does not read; the tombstone it left under the target carries the
+    protection and no label. An agent's code draft there, with a model (the checks before
+    the text, then the write) or with none (the write alone). Fails when the check before
+    the model judges that tombstone as the address's document: the code drafter's route
+    refuses an agent over any row that carries a protection, so the check refuses 423
+    `document_protected`, naming the person who protected a document the agent is not
+    served, where the write reads the tombstone as none and holds the draft as at an
+    address that never held a document (`writes.decided_head`). Both plans hold the draft,
+    judged over no row, and answer, count their statements and log as at such an address;
+    no answer, log line or row they store names the protector. The tombstone and the moved
+    document stay as they are: the draft records the moved document's version for its
+    publish to remove (`beside_version`), where at an empty address it records none."""
+    from tests.unit.test_hidden_removals_private import _org_labelled
+    from tests.unit.test_moved_address_writes import _label_rows, _moved_rows
+
+    docs, seam, names, _ = await _world(monkeypatch, _code_draft)
+    _org_labelled(monkeypatch, True)
+    _label_rows(seam, names)
+    judged = _code_route_judged(monkeypatch)
+    tombstone, moved = _moved_rows(names)
+    protection = {"protected_by": "human:bob", "protected_at": AT}
+    tombstone = names[NS][URI] = tombstone.model_copy(update=protection)
+    moved = names[HIDDEN[0]][URI] = moved.model_copy(update=protection)
+
+    async def drafted() -> code_drafts.CodeDraftResult:
+        if plan == "model":
+            await code_drafts.refuse_protected(ORG, NS, URI)
+            await code_drafts.refuse_held(ORG, NS, URI)
+        return await _code_draft()
+
+    caplog.set_level(logging.DEBUG)
+    out, over_moved = await _sent(seam, drafted)
+    assert out.outcome == "draft"
+    assert judged and all(prior is None for prior in judged)
+    assert (names[NS][URI], names[HIDDEN[0]][URI]) == (tombstone, moved)
+    assert _mine(seam)["beside_version"] == moved.version
+    logged, stored = (
+        caplog.text,
+        [row for table, rows in seam.tables.items() if table != "documents" for row in rows],
+    )
+    assert "bob" not in f"{out} {logged} {stored}"
+    _emptied(docs, seam, names)
+    judged.clear()
+    caplog.clear()
+    first, at_empty = await _sent(seam, drafted)
+    assert judged and all(prior is None for prior in judged)
+    assert _mine(seam)["beside_version"] == 0
+    assert _unnamed(out) == _unnamed(first)
+    assert _counted(over_moved) == _counted(at_empty)
+    # The code drafter's route refuses an agent over the tombstone itself.
+    with pytest.raises(DocumentLockedError) as refused:
+        await _JUDGE(
+            code_drafts.ROUTE,
+            org=ORG,
+            namespace=NS,
+            uri=URI,
+            actor="agent:claude",
+            prior=tombstone,
+            rules=document_review.NO_RULES,
+        )
+    assert refused.value.extra["protected_by"] == "human:bob"
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the removal's delete effects would run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("plan", ["model", "no-model"])
+@UNJUDGED
+async def test_a_scope_that_cannot_judge_a_protected_document_refuses_the_code_drafter(
+    monkeypatch: pytest.MonkeyPatch,
+    plan: str,
+    unjudged: dict[str, Any],
+    refusal: type[namespace_labels.LabelStateUnavailable],
+) -> None:
+    """An agent's code draft over a live document a person protected that carries a
+    removal entry, under a label scope that cannot tell whether its caller holds that
+    entry, with a model (every check before the text, then the write) or with none (the
+    write alone). Fails when the drafter decides over that document as one its caller is
+    not served, so that its protection refuses nothing and the draft removes it, or when
+    the refusal judges or reads anything first, names the document or its protector, or
+    differs from the one at an address that holds nothing: it is decided on the scope
+    alone, the document left live and no draft stored."""
+    docs, seam, names, _ = await _world(monkeypatch, _code_draft)
+    judged = _protection_judged(monkeypatch)
+    _unjudged(monkeypatch, unjudged)
+    theirs = _theirs(removed=True, protected_by="human:bob", protected_at=AT)
+    names[NS][URI] = theirs
+
+    async def drafted() -> code_drafts.CodeDraftResult:
+        if plan == "model":
+            await code_drafts.refuse_unjudged(ORG, NS)
+            await code_drafts.refuse_protected(ORG, NS, URI)
+            await code_drafts.refuse_held(ORG, NS, URI)
+        return await _code_draft()
+
+    refused, over_document = await _refused(seam, drafted, refusal)
+    assert names[NS][URI] == theirs
+    assert not seam.tables["document_drafts"]
+    assert (judged, over_document) == ([], [])
+    assert "bob" not in str(refused) and URI not in str(refused)
+    _emptied(docs, seam, names)
+    at_empty, sent = await _refused(seam, drafted, refusal)
+    assert (str(at_empty), at_empty.extra, sent) == (str(refused), refused.extra, [])

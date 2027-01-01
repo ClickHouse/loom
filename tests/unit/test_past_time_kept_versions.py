@@ -110,16 +110,17 @@ def _row(
     tags: tuple[str, ...] = (),
     entries: tuple[str, ...] = (),
     actor: str = "",
+    kind: str = "semantic",
 ) -> str:
     """A version of `key` under `IDENTITY`, or under `agent` and `user` with no session,
     in `namespace` under the label set `label` of `entries`, expiring at the version stamp
-    `expires`, written by `actor`."""
+    `expires`, written by `actor`, of the memory type `kind`."""
     deleted_at = f"toDateTime({version // 1_000_000_000}, 'UTC')" if deleted else "NULL"
     expires_at = "NULL" if expires is None else f"toDateTime({expires // 1_000_000_000}, 'UTC')"
     tagged = ", ".join(f"'{t}'" for t in tags)
     named = ", ".join(f"'{e}'" for e in entries)
     return (
-        f"('{ORG}', '{namespace}', '{agent}', '{user}', '-', '{key}', '{MEMORY_ID}', 'semantic',"
+        f"('{ORG}', '{namespace}', '{agent}', '{user}', '-', '{key}', '{MEMORY_ID}', '{kind}',"
         f" '{value}', '{value.lower() * 64}', {version}, {_WRITTEN}, {_WRITTEN}, {_WRITTEN},"
         f" {deleted_at}, {label}, '{'high' if high else ''}', {expires_at}, [{tagged}], [{named}],"
         f" '{actor}')"
@@ -403,7 +404,7 @@ def _search_set() -> past_time_search.SearchSet:
 
 async def _as_of(ch: _Local, label: LabelScope) -> list[tuple[Any, ...]]:
     as_of = past_time_search.as_of_set(
-        _search_set(), V4 + 1, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
+        _search_set(), V4 + 1, world=None, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
     )
     rows = await ch.query_all(as_of.sql, as_of.params)
     return [

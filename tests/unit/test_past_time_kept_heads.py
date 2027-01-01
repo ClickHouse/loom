@@ -9,20 +9,24 @@ version the request does not leave out (`label_scope.unkept_and`), judged under 
 label condition. The reader then gets the answer a namespace that never held the kept
 version gives, by the same statements: by key (`memory.get`) at every bound, before the
 delete and after it, in a list (`memory.list`), in a search (`memory.search`), in the guards
-of a history (`memory.history`) and in the changes and their counts (`memory.changes`). The
-holder of the kept version is served it. Where the history does not hold the stored head's
-own version, the history is behind it, and the row key gives no head: nothing the history
-may lack is served. A head taken from the history beside the namespace's own head is
-judged under its own name, as any name's head is. The upstream rule's ladder leaves the
-kept version out too, before it judges the identity's list under the shadow.
+of a history (`memory.history`) and in the changes and their counts (`memory.changes`), and
+in a capped shadow whose sets are stored in ClickHouse. The holder of the kept version is
+served it. Where the history does not hold the stored head's own version, the history is
+behind it, and the row key gives no head: nothing the history may lack is served. A head
+taken from the history beside the namespace's own head is judged under its own name, as any
+name's head is. The upstream rule's ladder leaves the kept version out too, over the
+shadow's line or in its middle, before it judges the identity's list under the shadow, and
+so does the read of its kind states. The Postgres authority's heads are in
+`test_past_time_kept_heads_pg`.
 
 A defect these fail on: a heads statement that reads the stored head under the whole label
 condition alone, so another person's kept version leaves the row key with no head and the
 head check drops the key at every bound; one that takes the head from the history for a
 head the request reads, or past a hidden version that is not kept; one that serves the
 history's newest readable version while the history is behind the stored head; or a
-ladder that answers the identity's list under the shadow as missing on another person's
-kept version.
+ladder that answers the identity's list under the shadow as missing, or cuts it, on another
+person's kept version, or whose kind states count that version among an identity's
+newest.
 """
 
 from __future__ import annotations
@@ -37,13 +41,19 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import past_time, upstream
 from server.memory.app.past_time import ReadRule
 from server.memory.store import past_time as store
+from server.memory.store import upstream_reads
 from server.memory.store.history import HistoryVersion
 from server.memory.store.past_time import HeadFilters, ScopeQuery
 from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.test_past_time_kept_versions import (
+    CAPPED_HOLDER,
+    CAPPED_KEPT,
+    CAPPED_LABELLED,
+    CAPPED_READER,
     HOLDER,
     IDENTITY,
     KEPT,
+    KEPT_ENTRIES,
     KEY,
     KEY_ID,
     LABELLED,
@@ -54,12 +64,14 @@ from tests.unit.test_past_time_kept_versions import (
     READER,
     SERVED,
     SHADOW,
+    SHARED_ENTRIES,
     START,
     V1,
     V2,
     V3,
     V4,
     _at,
+    _capped_store,
     _changes,
     _changes_query,
     _Local,
@@ -220,18 +232,20 @@ def _listed(version: int, *, deleted: bool = False) -> HistoryVersion:
 
 async def test_a_history_lists_the_shared_line_under_a_kept_head(served_by: Any) -> None:
     """`memory.history` lists the shared line's versions for a reader of the shared set, as
-    for a namespace that never held the kept version, and its current life began where that
-    namespace's did. Fails when the kept version's hidden head hides the key."""
+    for a namespace that never held the kept version, by the same statements, and its
+    current life began where that namespace's did. Fails when the kept version's hidden
+    head hides the key."""
     listed = [_listed(V1), _listed(V2, deleted=True)]
 
-    async def guard(ch: _Local, label: LabelScope) -> past_time.HistoryGuard:
+    async def guard(ch: _Local, label: LabelScope) -> tuple[past_time.HistoryGuard, list[Any]]:
         served_by(ch, label)
-        return await past_time.history_guard(ORG, NS, KEY, listed, int(START.timestamp()))
+        guarded = await past_time.history_guard(ORG, NS, KEY, listed, int(START.timestamp()))
+        return guarded, ch.sent
 
-    reader = await guard(_kept(), READER)
+    reader, sent = await guard(_kept(), READER)
     assert reader.hidden == frozenset() and not reader.hides(listed[0])
-    assert reader == await guard(_never(), READER)
-    assert (await guard(_kept(), HOLDER)).hidden == frozenset()
+    assert (reader, sent) == await guard(_never(), READER)
+    assert (await guard(_kept(), HOLDER))[0].hidden == frozenset()
 
 
 # Change windows over the shared line and the kind the reader is told of the key.
@@ -330,17 +344,60 @@ async def test_a_namespace_head_beside_a_head_from_the_history(served_by: Any) -
     assert (read, sent) == (absent, sent_absent)
 
 
+# The shared line under a capped shadow's labelled set, and a person's kept version over it
+# under a kept set past the cap, where the shadow's sets are stored in ClickHouse.
+CAPPED_LINE = (
+    _row(SHADOW, V1, "A", label=CAPPED_LABELLED, entries=SHARED_ENTRIES),
+    _row(SHADOW, V2, "A", label=CAPPED_LABELLED, entries=SHARED_ENTRIES, deleted=True),
+)
+CAPPED_KEPT_OVER = _row(SHADOW, V3, "B", label=CAPPED_KEPT, entries=KEPT_ENTRIES)
+
+
+@pytest.mark.parametrize("bound", [V1, V4], ids=["v1", "v4"])
+async def test_a_capped_shadows_kept_set_past_its_cut_over_the_line_is_no_head(
+    bound: int, served_by: Any
+) -> None:
+    """A capped shadow whose sets are stored in ClickHouse holds a person's kept version
+    past the cut, stored over the shared line: the term reads the kept sets the reader does
+    not hold from `loom.label_sets`, in the heads' subquery too, so the reader gets the
+    answer of a namespace that never held the kept version, by the same statements, the
+    shared value before the delete and the delete after it; the person reads the kept
+    version. Fails when the heads read the kept version as the row key's hidden head: the
+    key then answers as one that never existed."""
+    kept = _capped_store((*CAPPED_LINE, CAPPED_KEPT_OVER), (CAPPED_KEPT_OVER,))
+    read, sent = await _read(kept, CAPPED_READER, bound, served_by)
+    never = _capped_store(CAPPED_LINE, (CAPPED_LINE[-1],))
+    answer = read.answers[KEY]
+    assert not answer.dropped and answer.serves_value == (bound == V1)
+    assert (read, sent) == await _read(never, CAPPED_READER, bound, served_by)
+    holder = _capped_store((*CAPPED_LINE, CAPPED_KEPT_OVER), (CAPPED_KEPT_OVER,))
+    held = (await _read(holder, CAPPED_HOLDER, bound, served_by))[0].answers[KEY]
+    assert held.row is not None and held.row.value == ("A" if bound == V1 else "B")
+
+
 # -- the upstream ladder ----------------------------------------------------------------
 # The shared version in the namespace and a person's kept version beside it in the shadow,
 # under the same identity.
 LADDER = (_row(NS, V1, "A"), _row(SHADOW, V2, "B", label=KEPT))
+# The shadow's line with a person's kept version between its two shared versions.
+MID_LINE = (
+    _row(SHADOW, V1, "A", label=LABELLED),
+    _row(SHADOW, V2, "B", label=KEPT),
+    _row(SHADOW, V3, "C", label=LABELLED),
+)
 # The history with the kept version, the same without it, the versions a reader of the
-# shared set lists, and the kept version's: the kept version beside the shared version in
-# the namespace, and over the shared line in the shadow, as the newest version of the
-# identity's list under the shadow.
-LADDER_SHAPES: dict[str, tuple[tuple[str, ...], tuple[str, ...], list[int], int]] = {
-    "beside the namespace's version": (LADDER, LADDER[:1], [V1], V2),
-    "over the shadow's line": ((*SHARED_LINE, KEPT_OVER), SHARED_LINE, [V2, V1], V3),
+# shared set lists, and those the holder lists: the kept version beside the shared version
+# in the namespace, over the shared line in the shadow, as the newest version of the
+# identity's list under the shadow, and in the middle of that line.
+LADDER_SHAPES: dict[str, tuple[tuple[str, ...], tuple[str, ...], list[int], list[int]]] = {
+    "beside the namespace's version": (LADDER, LADDER[:1], [V1], [V2, V1]),
+    "over the shadow's line": ((*SHARED_LINE, KEPT_OVER), SHARED_LINE, [V2, V1], [V3, V2, V1]),
+    "in the middle of the shadow's line": (
+        MID_LINE,
+        (MID_LINE[0], MID_LINE[2]),
+        [V3, V1],
+        [V3, V2, V1],
+    ),
 }
 
 
@@ -356,11 +413,39 @@ async def test_the_ladder_leaves_out_another_persons_kept_version(
     """The upstream rule's ladder, for a reader of the shared set, leaves the kept version
     out and lists the shared versions, as for a namespace that never held the kept version,
     by the same statements. The holder's ladder lists the kept version too. Fails when the
-    kept version is judged as the newest version of the identity's list under the shadow,
-    where, hidden, it answers that list as missing, the shared line below it with it."""
-    kept, never, listed, own = LADDER_SHAPES[shape]
+    kept version is judged among the identity's list under the shadow: as its newest
+    version, hidden, it answers that list as missing, the shared line below it with it, and
+    in the middle of the line it cuts the identity below it."""
+    kept, never, listed, held_listed = LADDER_SHAPES[shape]
     read, sent = await _ladder(_store(kept, ()), READER, served_by)
     assert [v.version for v in read.versions[KEY]] == listed and read.cut == set()
     assert (read, sent) == await _ladder(_store(never, ()), READER, served_by)
     held, _ = await _ladder(_store(kept, ()), HOLDER, served_by)
-    assert [v.version for v in held.versions[KEY]] == [own, *listed]
+    assert [v.version for v in held.versions[KEY]] == held_listed
+
+
+# The shadow's line of refuted hypotheses, and a person's kept one over it.
+KIND_LINE = tuple(
+    _row(SHADOW, version, "H", label=LABELLED, kind="hypothesis", tags=("kind-status:refuted",))
+    for version in (V1, V2)
+)
+KIND_KEPT = _row(SHADOW, V3, "K", label=KEPT, kind="hypothesis", tags=("kind-status:refuted",))
+
+
+async def test_the_ladders_kind_states_leave_out_another_persons_kept_version(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the ladder one version long, a reader of the shared set lists the newest shared
+    hypothesis under the shadow, with its state, as a namespace that never held the
+    person's kept hypothesis over it lists it, by the same statements: the states read
+    takes each identity's newest kind versions less the kept ones, as the ladder does, so
+    it holds the state of every kind version the ladder lists. The holder lists the kept
+    hypothesis with its state. Fails when the states read counts the kept version among
+    its newest: the one state it reads is the kept version's, and the listed version
+    carries none."""
+    monkeypatch.setattr(upstream_reads, "LADDER_VERSIONS", 1)
+    read, sent = await _ladder(_store((*KIND_LINE, KIND_KEPT), ()), READER, served_by)
+    assert [(v.version, v.state) for v in read.versions[KEY]] == [(V2, "refuted")]
+    assert (read, sent) == await _ladder(_store(KIND_LINE, ()), READER, served_by)
+    held, _ = await _ladder(_store((*KIND_LINE, KIND_KEPT), ()), HOLDER, served_by)
+    assert [(v.version, v.state) for v in held.versions[KEY]] == [(V3, "refuted")]

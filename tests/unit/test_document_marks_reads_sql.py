@@ -281,6 +281,39 @@ async def test_counts_summary_and_states_leave_closed_marks_out(ch: KeptCH) -> N
     ]
 
 
+async def test_the_reminder_summary_counts_no_mark_of_a_document_the_scope_leaves_out(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The weekly reminder reads in the scope of no principal, which leaves out a document
+    that carries a removal entry whose rule lapsed. Fails when the open marks are counted
+    under the namespace's name alone: that document's mark then moves the count and the
+    oldest alarm, which posts a reminder by itself, so the reminder's readers would learn of
+    a document some of them cannot read. Under the plain filter both marks count."""
+    removal = "elsewhere#1:exclude"
+    await ch.execute(
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version,"
+        " reach_removed) VALUES ('acme', 'docs', 'doc://a.md', 'a', 1, []),"
+        f" ('acme', 'docs', 'doc://d.md', 'd', 1, ['{removal}'])"
+    )
+    await _mark(ch, 1, "doc://a.md", alarm=timedelta(days=9))
+    await _mark(ch, 2, "doc://d.md", alarm=timedelta(days=2))
+    # A mark of the shadow: the summary counts the namespace's own name alone.
+    await _mark(ch, 3, "doc://a.md", namespace=SHADOW, alarm=timedelta(days=1))
+    assert await document_marks.open_summary("acme", "docs", ch=ch) == (
+        2,
+        T0 + timedelta(days=2),
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={t: (removal,) for t in targets or ()})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    assert await document_marks.open_summary("acme", "docs", ch=ch) == (
+        1,
+        T0 + timedelta(days=9),
+    )
+
+
 async def test_the_worklist_reads_leave_withheld_copies_out_before_the_limit(
     ch: KeptCH,
 ) -> None:

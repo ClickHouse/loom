@@ -75,7 +75,17 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, cast, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Final,
+    Literal,
+    NamedTuple,
+    NoReturn,
+    Protocol,
+    cast,
+    overload,
+)
 from urllib.parse import urlencode
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
@@ -121,6 +131,7 @@ from server.core.label_scope import (
     Removal,
     RemovalRule,
     entry_namespace,
+    label_identity,
 )
 from server.core.logging_config import log_value
 from server.core.per_item_scope import Rows
@@ -3307,6 +3318,101 @@ def held_block_pair[R](rows: Sequence[R], scope: LabelScope) -> Pair[R]:
     return rules.pair_of(rows, current, person=person, per_item=per_item)
 
 
+class Judged(NamedTuple):
+    """What a write or delete judged of its target's documents by the ids of their label
+    sets (`writes.judge_addresses`): the addresses, the label columns of the live heads
+    there in the target's derived shadow, read whatever their label, and those of their
+    sets the judgement reads."""
+
+    uris: frozenset[str]
+    heads: tuple[Mapping[str, Any], ...]
+    served: frozenset[int] = frozenset()
+
+    def sets(self) -> frozenset[int]:
+        """The label sets the heads carry."""
+        return frozenset(u64(int(h.get("label_set_id") or 0)) for h in self.heads)
+
+
+def judgement(
+    uris: Collection[str], heads: Sequence[Mapping[str, Any]], scope: LabelScope
+) -> Judged:
+    """`Judged` of `heads`, the heads at `uris`, by `scope`, the scope that judged their
+    sets (`namespace_labels.judged_at`)."""
+    read = {u64(i) for ids in scope.shadows.values() for i in ids}
+    sets = {u64(int(h.get("label_set_id") or 0)) for h in heads}
+    return Judged(frozenset(uris), tuple(heads), frozenset(sets & read))
+
+
+# By target, what the running write or delete judged of its documents (`deciding`), bound
+# to the principal it runs as, as the request's label scopes are (`scope_memo`).
+_deciding: contextvars.ContextVar[tuple[object, Mapping[str, Judged]] | None] = (
+    contextvars.ContextVar("loom_label_deciding", default=None)
+)
+UNJUDGED_DOCUMENT_TEXT: Final = (
+    "A document at the address carries a label set the write did not judge; nothing was changed."
+)
+
+
+def _judged_by_caller() -> Mapping[str, Judged]:
+    """By target, what the running write or delete judged as its caller (`deciding`)."""
+    from server.auth.context import current_auth
+
+    held = _deciding.get()
+    return held[1] if held is not None and held[0] is current_auth() else {}
+
+
+def judged(target: str) -> Judged | None:
+    """What the running write or delete judged of `target`'s documents, or None."""
+    return _judged_by_caller().get(target)
+
+
+def deciding(target: str, held: Judged) -> None:
+    """Note that the running write or delete judged `held` of `target`'s documents
+    (`writes.judge_addresses`): from here on, a split of a document at one of those
+    addresses under a scope that may hide it from a caller who reads it refuses
+    (`unjudged`)."""
+    from server.auth.context import current_auth
+
+    _deciding.set((current_auth(), {**_judged_by_caller(), target: held}))
+
+
+@contextmanager
+def deciding_in_block() -> Iterator[None]:
+    """Inside the block, what a write or delete judges (`deciding`) holds there alone."""
+    token = _deciding.set(_deciding.get())
+    try:
+        yield
+    finally:
+        _deciding.reset(token)
+
+
+def unjudged(row: Any, scope: LabelScope) -> bool:
+    """Whether `scope` may take `row`, a document at an address the running write or
+    delete judged (`deciding`), for one its request is not served though the request
+    reads it: a row of the target's derived shadow that `scope` does not read, under a set
+    the judgement read, or under one no head there carried then (stored since) that
+    `scope` does not judge by its entries alone, as it judges a loaded set that carries no
+    items. A set the judgement hid is decided as `scope` decides it."""
+    namespace = str(rules.column(row, "namespace") or "")
+    held = judged(naming.target_of(namespace))
+    label = u64(int(rules.column(row, "label_set_id", 0) or 0))
+    if held is None or str(rules.column(row, "source_uri") or "") not in held.uris:
+        return False
+    if not label or not naming.is_shadow(namespace) or label in scope.shadows.get(namespace, ()):
+        return False
+    if label in held.served or label in held.sets():
+        return label in held.served
+    entries = [str(e) for e in rules.column(row, "input_namespaces", ()) or ()]
+    return label not in scope.loaded.get(namespace, ()) or label != label_identity(entries, 0)
+
+
+def _refuse_unjudged(scope: LabelScope, rows: Sequence[Any]) -> None:
+    """Raise `LabelStateUnavailable` (`retryable`, nothing was written) when one of `rows`,
+    documents a write or delete decides over, is one `scope` cannot judge (`unjudged`)."""
+    if _deciding.get() is not None and any(unjudged(row, scope) for row in rows):
+        raise LabelStateUnavailable(UNJUDGED_DOCUMENT_TEXT, retryable=True)
+
+
 async def _split_all[K, R](
     org: str,
     groups: Mapping[K, Sequence[R]],
@@ -3314,13 +3420,19 @@ async def _split_all[K, R](
     *,
     own_actor: str = "",
     table: str = "",
+    documents: bool = False,
 ) -> dict[K, Pair[R]]:
     """Each of `groups`, one key's or address's live versions in `org`, split by `scope`
     for the request's person and per-item rows (`rules.pair_of`), once the kept sets among
     all of them are known (`with_capped_kept`): a capped shadow's unknown sets take one
-    read for every group."""
+    read for every group. `documents`: the groups are documents, which a write or delete
+    of their target refuses to split under a scope that cannot judge one
+    (`_refuse_unjudged`)."""
     person, per_item = _reader()
-    current = await with_capped_kept(org, scope, [r for rows in groups.values() for r in rows])
+    rows = [r for group in groups.values() for r in group]
+    current = await with_capped_kept(org, scope, rows)
+    if documents:
+        _refuse_unjudged(current, rows)
     return {
         k: rules.pair_of(
             rows, current, own_actor=own_actor, table=table, person=person, per_item=per_item
@@ -3330,15 +3442,29 @@ async def _split_all[K, R](
 
 
 async def pair_versions[R](
-    org: str, rows: Sequence[R], scope: LabelScope, *, own_actor: str = "", table: str = ""
+    org: str,
+    rows: Sequence[R],
+    scope: LabelScope,
+    *,
+    own_actor: str = "",
+    table: str = "",
+    documents: bool = False,
 ) -> Pair[R]:
     """`_split_all` of one key's, address's or working-memory block's live versions
     `rows`."""
-    return (await _split_all(org, {0: rows}, scope, own_actor=own_actor, table=table))[0]
+    split = await _split_all(
+        org, {0: rows}, scope, own_actor=own_actor, table=table, documents=documents
+    )
+    return split[0]
 
 
 async def served_by[K, R](
-    org: str, groups: Mapping[K, Sequence[R]], scope: LabelScope, *, table: str = ""
+    org: str,
+    groups: Mapping[K, Sequence[R]],
+    scope: LabelScope,
+    *,
+    table: str = "",
+    documents: bool = False,
 ) -> dict[K, R | None]:
     """The version of each of `groups`, one key's or address's live versions, that the
     request is served, as `key_pair` serves one (a person's kept version to that person
@@ -3346,8 +3472,9 @@ async def served_by[K, R](
     against it and removes nothing. Versions of `table`, a table that names its writer
     (`label_scope.OWN_ACTOR_COLUMNS`), carry it, and the request is served its own of a set
     it reads on its own rows alone (`LabelScope.own_only`), as `key_pairs` serves them. A
-    capped shadow's unknown sets take one read for every group (`_split_all`)."""
-    split = await _split_all(org, groups, scope, table=table)
+    capped shadow's unknown sets take one read for every group (`_split_all`), which
+    `documents` says are documents."""
+    split = await _split_all(org, groups, scope, table=table, documents=documents)
     return {k: pair.served for k, pair in split.items()}
 
 
@@ -3451,7 +3578,7 @@ async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[
     a memory key's versions, a person's kept version on the kept side. The served one is
     noted for the request's audit rows that name it (`audit_label.note`)."""
     current = await label_scope.scope(org, [naming.target_of(namespace)])
-    pair = await pair_versions(org, rows, current)
+    pair = await pair_versions(org, rows, current, documents=True)
     if pair.served is not None:
         audit_label.note(pair.served)
     return pair
@@ -3465,7 +3592,7 @@ async def document_pairs[K, D](
     that target, from one read of the kept sets among them all (`_split_all`): a capped
     shadow's unknown sets are read by their ids once. Each served one is noted for the
     request's audit rows that name it."""
-    pairs = await _split_all(org, groups, scope)
+    pairs = await _split_all(org, groups, scope, documents=True)
     for pair in pairs.values():
         if pair.served is not None:
             audit_label.note(pair.served)

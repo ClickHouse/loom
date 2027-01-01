@@ -369,15 +369,17 @@ def _outer_columns(replaced: Mapping[str, str]) -> str:
     return ", ".join(replaced.get(c, c) for c in _TABLE_COLUMNS)
 
 
-def _rewrite_sql(replaced: Mapping[str, str], *, row: str = "") -> str:
+def _rewrite_sql(replaced: Mapping[str, str], *, row: str = "", unless: str = "") -> str:
     """The rewrite of each head in {keys} still at its version in {vers}; `row` adds
-    columns to the inner read, which `replaced` may name."""
+    columns to the inner read, which `replaced` may name, and `unless` a condition on the
+    stored head under which it is not rewritten."""
+    held = f" AND NOT ({unless})" if unless else ""
     return f"""INSERT INTO loom.decision_sources ({", ".join(_TABLE_COLUMNS)})
     SELECT {_outer_columns(replaced)}
     FROM (SELECT *, indexOf({_KEYS}, {_KEY}) AS i{row}
           FROM loom.decision_sources FINAL
           WHERE org = {{org:String}} AND {_KEY} IN {_KEYS})
-    WHERE version = arrayElement({{vers:Array(UInt64)}}, i)"""
+    WHERE version = arrayElement({{vers:Array(UInt64)}}, i){held}"""
 
 
 _STATE_COLUMNS: Final = {
@@ -401,6 +403,16 @@ _NO_ADDRESS: Final = {**_NO_TEXT, "section": "''", "source_uri": "''", "doc_user
 # The label each edge in {keys} writes to `purged_label`, bound beside it in {labels}. The
 # column's default is `lineage.UNKNOWN_LABEL`, which names no namespace.
 _LABEL: Final = "arrayElement({labels:Array(Tuple(String, Array(String)))}, i)"
+# The heads in {keys} whose key and document namespace hold, in their address-less row
+# ({blank}), a deletion the cascade's counts take (`_COUNTED`: any cause but a move's): a
+# decision purged for good here, which a move's clean-up (cause `moved`) does not write
+# over, as that decision's deletion counts only by its row.
+_COUNTED_DELETION_HELD: Final = f"""(namespace, agent, user_id, session_id, memory_key,
+        doc_namespace)
+      IN (SELECT namespace, agent, user_id, session_id, memory_key, doc_namespace
+          FROM loom.decision_sources FINAL
+          WHERE org = {{org:String}} AND {_KEY} IN {{blank:Array({_KEY_TYPE})}}
+            AND state = 'deleted' AND cause != {{moved:String}})"""
 # The label each edge of the decisions in {keys} records but a deleted one, with its id and
 # version.
 _DECISION_LABELS: Final = f"""SELECT {_KEY_COLUMNS}, toString(memory_id) AS memory_id, version,
@@ -473,8 +485,11 @@ async def set_edge_state(
     key's address-less row and deletes each edge's read version and older; with cause
     `erasure` (a purge the residue check confirmed) every edge of the keys goes. The
     address-less row records no label, or with `recorded_label`, a purge's, the one its
-    key's edges record (`_kept_labels`). Answers the edges written, read back: an edge
-    rewritten since its read is not, and the caller leaves it to its next read."""
+    key's edges record (`_kept_labels`). A move's clean-up (cause `moved`) writes no
+    address-less row where that row holds a deletion the counts take, an earlier
+    decision's purge for good, which stays (`_COUNTED_DELETION_HELD`). Answers the edges
+    written, read back: an edge rewritten since its read is not, and the caller leaves it
+    to its next read."""
     if not edges:
         return 0
     _read_copies(edges)
@@ -502,6 +517,9 @@ async def set_edge_state(
             labels = await _kept_labels(client, org, edges)
     if scrub_text:
         replaced |= _NO_TEXT
+    # A move's clean-up leaves a deletion the counts take in the row it would write.
+    moved = state == "deleted" and cause == MOVED_CAUSE
+    rewrite = _rewrite_sql(replaced, unless=_COUNTED_DELETION_HELD if moved else "")
     written = 0
     items = list(zip(edges, jvs, labels, strict=True))
     widths = functools.partial(_state_widths, labelled=state == "deleted")
@@ -514,7 +532,12 @@ async def set_edge_state(
         with own_write_reads():
             if state == "deleted":
                 bound["labels"] = [_bound(label) for _, _, label in part]
-                await client.execute(_rewrite_sql(replaced), bound)
+                if moved:
+                    bound |= {
+                        "blank": sorted({_blank_key(e) for e, _, _ in part}),
+                        "moved": MOVED_CAUSE,
+                    }
+                await client.execute(rewrite, bound)
                 # a purge's own path (`decision.purge`) does not hold the lineage
                 with governance_journal.not_journalled("store.derived"):
                     await client.execute(
@@ -522,7 +545,7 @@ async def set_edge_state(
                     )
                 written += await _deleted_back(client, bound, [e for e, _, _ in part])
             else:
-                await client.execute(_rewrite_sql(replaced), bound)
+                await client.execute(rewrite, bound)
                 pairs = [(e, jv) for e, jv, _ in part]
                 written += await _plain_back(client, bound, pairs, scrub_text)
     return written
@@ -603,16 +626,19 @@ async def _deleted_back(
     ch: _CHClient, bound: Mapping[str, Any], part: Sequence[LineageEdge]
 ) -> int:
     """The edges of a slice whose own key holds no row since the delete (nothing written
-    there since the read) while their address-less row carries this call's write."""
+    there since the read) while their address-less row carries this call's write, or for
+    a move's clean-up the deletion the counts take that it leaves there."""
     blank = sorted({_blank_key(e) for e in part})
     read = await ch.query_all(_DELETED_READ_BACK, {**bound, "blank": blank})
     rows = {_key_of(r): r for r in read}
     wanted = ("deleted", bound["cause"], bound["pass_id"])
+    moved = bound["cause"] == MOVED_CAUSE
     n = 0
     for edge in part:
         r = rows.get(_blank_key(edge))
         if edge_key(edge) not in rows and r is not None:
-            n += (str(r["state"]), str(r["cause"]), str(r["pass_id"])) == wanted
+            got = (str(r["state"]), str(r["cause"]), str(r["pass_id"]))
+            n += got == wanted or (moved and got[0] == "deleted" and got[1] != MOVED_CAUSE)
     return n
 
 
