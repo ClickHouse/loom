@@ -403,3 +403,24 @@ def test_a_page_with_no_unit_after_the_reranked_ones_skips_saturation(monkeypatc
     assert ids == ["a1", "b1", "b2", "c1", "b3", "a2"]
     assert st.saturation_explain == "saturation=skipped(reranked)"
     assert "saturation_moved" not in st.work
+    _, short = _window(monkeypatch, page, "a1 a2 b1 b2 c1", top_k=5)
+    assert short.result.pool == st.result.pool[:5]
+    assert short.saturation_explain == "saturation=skipped(reranked)"
+
+
+def test_a_reranked_repeat_keeps_the_same_hits_fixed_across_a_refill(monkeypatch: Any) -> None:
+    page = [
+        _n("a1", 0.9, symbol="A::f"),
+        _n("a2", 0.85, symbol="A::f"),
+        _n("a3", 0.8),
+        _n("b1", 0.7, symbol="B::x"),
+        _n("a4", 0.6, symbol="A::f"),
+        _n("b2", 0.5, symbol="B::x"),
+    ]
+    first, short = _window(monkeypatch, page, "a1 a2", top_k=2)
+    retry, full = _window(monkeypatch, page, "a1 a2", top_k=6)
+    assert first[:2] + retry[2:] == ["a1", "a3", "b1", "a2", "b2", "a4"]
+    assert short.result.pool == full.result.pool[:3]
+    assert [u.score for u in full.result.pool] == [0.9, 0.8, 0.7, 0.85, 0.25, 0.075]
+    first_only, _ = _window(monkeypatch, page, "a1", top_k=2)
+    assert first_only == ["a1", "b1", "a3"]

@@ -3273,6 +3273,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("working_for", ""),
         ],
     ),
+    (
+        "conflicts.list",
+        &[
+            ("row_cursor", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
+        ],
+    ),
     ("conversation.append", &[("per_item_outcome", "")]),
     ("conversation.import", &[("per_item_outcome", "")]),
     ("conversation.save_message", &[("per_item_outcome", "")]),
@@ -4371,10 +4379,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "conflicts.allowlist_list",
-        &[("reply_offset", ""), ("audience", "audience")],
-    ),
-    (
-        "conflicts.list",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     (
@@ -42689,6 +42693,8 @@ pub struct ConflictsListOutput {
     pub next_before_version: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_next_version_cursor")]
     pub next_version_cursor: Option<String>,
+    #[serde(default = "default_conflicts_list_output_next_row_cursor")]
+    pub next_row_cursor: Option<String>,
     #[serde(default = "default_conflicts_list_output_total")]
     pub total: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_open_conflicts")]
@@ -42761,6 +42767,12 @@ pub struct ConflictsListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub row_cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub count_only: Option<bool>,
@@ -42806,6 +42818,7 @@ impl ConflictsListInput {
             namespace: None,
             limit: None,
             before_version: None,
+            row_cursor: None,
             count_only: None,
             fresh: None,
             keys_only: None,
@@ -42871,6 +42884,14 @@ impl ConflictsListInput {
     }
     pub fn before_version_null(mut self) -> Self {
         self.before_version = Some(None);
+        self
+    }
+    pub fn row_cursor(mut self, row_cursor: impl Into<String>) -> Self {
+        self.row_cursor = Some(Some(row_cursor.into()));
+        self
+    }
+    pub fn row_cursor_null(mut self) -> Self {
+        self.row_cursor = Some(None);
         self
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
