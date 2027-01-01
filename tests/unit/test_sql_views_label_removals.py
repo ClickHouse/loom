@@ -27,6 +27,7 @@ from server.core.label_scope import Removal
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema import mode_views
 from server.core.schema.journal import sorted_migrations, split_statements
+from server.memory.app import curation
 from server.memory.domain.decision_schema import OWNER_TAG, TAGS_WITHOUT_VALUE_SQL
 from server.memory.domain.expire_reasons import (
     ANONYMIZED_REASON,
@@ -66,8 +67,9 @@ SERVED = {
 }
 HIGH_TEST = {MEMORIES: "sensitivity = 'high'", HISTORY: "ever_high"}
 # The prefixes of the tags about a row's text, which a memory view serves only with the
-# row's value: its set-aside note, and the two labels a write sets from the text.
-ABOUT_THE_TEXT = (SET_ASIDE_NOTE, SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
+# row's value: its set-aside note, and the two labels a write sets from the text. The
+# tuple is the one `memory.history` drops them by from a version it lists without its text.
+ABOUT_THE_TEXT = curation._ABOUT_THE_TEXT
 # The places of the statements the removal terms join: the end of the history's row
 # filter before its test of a deleted head, the last aggregate over a key with the window
 # the aggregates share, and the end of the conversation view's row filter.
