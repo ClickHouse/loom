@@ -135,6 +135,17 @@ def _reads_setting(fn: _Function, key: str) -> bool:
     )
 
 
+def _outline_source(outline: CodeUnit) -> str:
+    text = _python_class_without_doc_prefix(outline).body
+    if text.startswith("class "):
+        return text
+    # A prefixed string keeps its opening quotes in the copy ahead of the class.
+    head = re.search(r"(?m)^class [^\n]*\n", text)
+    if head and text[head.end() :].lstrip().startswith(text[: head.start()].strip()):
+        return text[head.start() :]
+    return ""
+
+
 def _base(ranked: list[CodeUnit], scope: str) -> tuple[str, CodeUnit | None] | None:
     """A visible but unresolved base list makes the receiver uncertain."""
     root = ranked[0]
@@ -153,7 +164,7 @@ def _base(ranked: list[CodeUnit], scope: str) -> tuple[str, CodeUnit | None] | N
     ):
         return None
     module, _, owner = scope.rpartition("::")
-    header = _python_class_without_doc_prefix(outline).body.partition("\n")[0]
+    header = _outline_source(outline).partition("\n")[0]
     if re.fullmatch(rf"class\s+{re.escape(owner)}\s*(?:\(\s*\))?:\s*", header):
         return "", outline
     match = re.fullmatch(rf"class\s+{re.escape(owner)}\s*\(\s*(\w+)\s*\)\s*:\s*", header)
@@ -162,9 +173,20 @@ def _base(ranked: list[CodeUnit], scope: str) -> tuple[str, CodeUnit | None] | N
     return f"{module}::{match[1]}", outline
 
 
+def _overload(stmt: ast.stmt) -> bool:
+    return isinstance(stmt, ast.FunctionDef) and any(
+        (isinstance(d, ast.Name) and d.id == "overload")
+        or (
+            isinstance(d, ast.Attribute)
+            and d.attr == "overload"
+            and isinstance(d.value, ast.Name)
+            and d.value.id == "typing"
+        )
+        for d in stmt.decorator_list
+    )
+
+
 def _conflicting_outline(outline: CodeUnit, members: list[CodeUnit]) -> bool:
-    # The index keeps class bindings but can truncate signatures. Require every
-    # mention of a target outside the class docstring to be a method header.
     if (
         outline.elided
         or len(outline.body) > _BODY_CHARS
@@ -175,32 +197,32 @@ def _conflicting_outline(outline: CodeUnit, members: list[CodeUnit]) -> bool:
         )
     ):
         return True
-    text = _python_class_without_doc_prefix(outline).body
-    header, _, suite = text.partition("\n")
-    owner = outline.symbol.rpartition("::")[2]
-    if not re.match(rf"class\s+{re.escape(owner)}\b", header):
+    # Each method in a skeleton retains its first line, sometimes only
+    # a partial signature. Replace it with a stub to parse class bindings
+    # without treating parameters, calls, docstrings or comments as writes.
+    text = re.sub(
+        r"(?m)^([ \t]+)(?:async[ \t]+)?def[ \t]+(\w+)[ \t]*[(\[].*",
+        r"\1def \2(): pass",
+        _outline_source(outline),
+    )
+    try:
+        body = ast.parse(text).body
+    except (SyntaxError, ValueError, RecursionError):
         return True
-    suite = suite.lstrip()
-    if suite.startswith(('"""', "'" * 3)):
-        _, closed, suite = suite[3:].partition(suite[:3])
-        if not closed:
-            return True
-
+    owner = outline.symbol.rpartition("::")[2]
+    if len(body) != 1 or not isinstance(cls := body[0], ast.ClassDef) or cls.name != owner:
+        return True
+    statements = [stmt for stmt in cls.body if not _overload(stmt)]
+    nodes = py_member_reads._binding_nodes(ast.Module(body=statements, type_ignores=[]))
+    counts = binding_counts(nodes)
     names = {u.symbol.rpartition("::")[2] for u in members}
-    found: set[str] = set()
-    previous = ""
-    for line in suite.splitlines():
-        mentions = (names | _HOOKS).intersection(re.findall(r"\w+", line))
-        if mentions:
-            match = re.match(r"\s*(?:async\s+)?def\s+(\w+)\s*[(\[]", line)
-            if not match or match[1] not in names or mentions != {match[1]}:
-                return True
-            if previous not in {"@overload", "@typing.overload"}:
-                if match[1] in found:
-                    return True
-                found.add(match[1])
-        previous = line.strip()
-    return found != names
+    headers = {stmt.name for stmt in statements if isinstance(stmt, ast.FunctionDef)}
+    return bool(
+        not names <= headers
+        or any(counts[name] != 1 for name in names)
+        or (_HOOKS - names) & counts.keys()
+        or writes_attribute(nodes, names)
+    )
 
 
 def _unchanged(
@@ -231,13 +253,16 @@ def _unchanged(
     return not any(writes_attribute(ast.walk(fn), names) for fn in chain)
 
 
-def _replaced(unit: CodeUnit, declarations: dict[str, set[int]], targets: set[str]) -> bool:
+def _replaced(unit: CodeUnit, declarations: dict[str, dict[int, str]], targets: set[str]) -> bool:
     """A module import or assignment can replace a class or one of its methods."""
     if unit.kind not in {"other", "file_header"} or not any(n in unit.body for n in declarations):
         return False
     if unit.elided or len(unit.body) > _BODY_CHARS:
         return True
     if not declarations.keys() & set(re.findall(r"\w+", unit.body)):
+        return False
+    # A header on its own has no suite to parse. Require the exact source line.
+    if any(headers.get(unit.start_line) == unit.body.strip() for headers in declarations.values()):
         return False
     try:
         nodes = py_member_reads._binding_nodes(ast.parse(unit.body))
@@ -249,7 +274,7 @@ def _replaced(unit: CodeUnit, declarations: dict[str, set[int]], targets: set[st
         for node in nodes
         if not (
             isinstance(node, ast.ClassDef)
-            and unit.start_line + node.lineno - 1 in declarations.get(node.name, set())
+            and unit.start_line + node.lineno - 1 in declarations.get(node.name, {})
         )
     ]
     return bool(
@@ -266,7 +291,9 @@ def _consistent_outlines(
     scopes = {ranked[i].symbol.rpartition("::")[0] for i in indices}
     declarations = {
         scope.rpartition("::")[2]: {
-            u.start_line for u in ranked if u.path == root.path and u.symbol == scope
+            u.start_line: _outline_source(u).partition("\n")[0].strip()
+            for u in ranked
+            if u.path == root.path and u.symbol == scope and len(u.body) <= _BODY_CHARS
         }
         for scope in scopes
     }
@@ -319,6 +346,7 @@ def select_receiver(
     if key is None or (context := _base(ranked, scope)) is None:
         return ()
     base, outline = context
+    owners = {scope, base} - {""}
     methods: dict[str, list[int]] = {}
     words = set(re.findall(r"\w+", query)) - {name}
     for i, unit in enumerate(ranked[1:], 1):
@@ -333,8 +361,8 @@ def select_receiver(
             return ()
         if unit.path != root.path:
             continue
-        inherited = base and parent == base and (key or leaf in _HOOKS)
-        if parent == scope or inherited:
+        # A base method can mutate the instance even when it cannot be promoted.
+        if parent in owners:
             if leaf in words:
                 return ()
             methods.setdefault(leaf, []).append(i)
@@ -350,6 +378,8 @@ def select_receiver(
         candidates = [i for call in calls for i in methods.get(call, ())]
         if key:
             candidates = [i for i in candidates if key in ranked[i].body]
+        else:
+            candidates = [i for i in candidates if ranked[i].symbol.rpartition("::")[0] == scope]
         if len(candidates) != 1:
             break
         index = candidates[0]
@@ -379,6 +409,6 @@ def select_receiver(
     if len(selected) == 1 or not _unchanged(ranked, methods, chain):
         return ()
     indices = selected + methods.get("__init__", [])
-    if not _consistent_outlines(ranked, hidden, {scope, base} - {""}, indices):
+    if not _consistent_outlines(ranked, hidden, owners, indices):
         return ()
     return tuple(selected)

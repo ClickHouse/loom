@@ -434,6 +434,69 @@ def test_a_discarded_call_can_still_replace_the_next_method() -> None:
     assert select_receiver(rows, "What does Packet.render_text() return?") == ()
 
 
+@pytest.mark.parametrize("inherited", [False, True])
+def test_the_header_is_not_a_replacement_but_an_inherited_write_is(inherited: bool) -> None:
+    preface = (
+        "class Base:\n    def reset(self): self.collect = self.current\n\n" if inherited else ""
+    )
+    source = (
+        preface
+        + f"""class Packet{"(Base)" if inherited else ""}:
+    def render_text(self):
+        {"self.reset()" if inherited else "pass"}
+        return self.collect()
+
+    def collect(self):
+        return "old"
+
+    def current(self):
+        return "current"
+"""
+    )
+    parsed = parse_python("src/message.py", source.encode())
+    rows = [unit_from_chunk(asdict(c)) for c in python_chunks(parsed, max_chars=4096)]
+    rows.sort(key=lambda u: not u.symbol.endswith("::render_text"))
+    index = next(i for i, u in enumerate(rows) if u.symbol.endswith("::collect"))
+    assert any(u.kind == "other" and "class Packet" in u.body for u in rows)
+    query = "What does Packet.render_text() return?"
+    if inherited:
+        assert select_receiver([u for u in rows if u.kind != "other"], query) == ()
+    assert select_receiver(rows, query) == (() if inherited else (0, index))
+
+
+@pytest.mark.parametrize(
+    "doc, method, first, second",
+    [
+        ("", "body", "return self.body()", "return 7"),
+        (
+            'r"""The collect method returns a number."""',
+            "collect",
+            "return self.collect()",
+            "return 7",
+        ),
+        ('u"""Use collect."""', "collect", "return self.collect()", "\n        return 7"),
+        ("", "body", "\n        return self.body()", "\n        return 7"),
+    ],
+)
+def test_a_reference_in_a_header_doc_or_elision_marker_is_not_a_binding(
+    doc: str, method: str, first: str, second: str
+) -> None:
+    source = f"""class Packet:
+    {doc}
+    def other(self, {method}): return {method}
+    def render_text(self): {first}
+    def {method}(self): {second}
+"""
+    parsed = parse_python("src/message.py", source.encode())
+    units = {
+        c.scope.rpartition("::")[2]: unit_from_chunk(asdict(c))
+        for c in python_chunks(parsed, max_chars=4096)
+        if c.kind in {"class_skeleton", "function"}
+    }
+    rows = [units["render_text"], units["Packet"], units[method]]
+    assert select_receiver(rows, "What does Packet.render_text() return?") == (0, 2)
+
+
 def test_a_second_class_with_the_same_name_makes_the_owner_uncertain() -> None:
     rows = _parts()
     rows.append(
