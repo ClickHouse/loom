@@ -158,10 +158,6 @@ class RequestWork:
     # of the row the call acts on (`note_row_namespace`); None again once the call
     # answers that the row is not there (`drop_row_namespace`).
     row_namespace: tuple[str, str] | None = None
-    # The subject fields the access rows a call leaves under `row_namespace` carry, where
-    # the row is read through another store (`note_row_item`); None for a row that
-    # namespace holds, and again once another namespace is noted or the pair is dropped.
-    row_item: dict[str, Any] | None = None
     # The (org, namespace) the rows the call leaves are filed in, whatever namespace it
     # names (`file_in`); None for every call that names no private note.
     filed_in: tuple[str, str] | None = None
@@ -169,6 +165,10 @@ class RequestWork:
     # (`note_platform_access`), until the transport writes their audit rows
     # (`take_platform_access`).
     platform_access: set[tuple[str, str]] = field(default_factory=set)
+    # By (org, namespace) the call reached through a row another store holds, the subject
+    # fields the `namespace.restricted_access` and `namespace.platform_access` rows it
+    # leaves there carry (`note_access_item`).
+    access_items: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     # The checks that admitted the calling principal on a namespace while the call's
     # handler ran (`note_handler_check`): (org, namespace) to the name and rank of the
     # highest role admitted. None until a handler starts; `noting_handler_checks` only
@@ -599,31 +599,11 @@ def note_row_namespace(org: str, namespace: str) -> None:
     (`authz.row_in_scope`, the lookups of `id_namespace`, the writer check of
     `code.draft_doc` and the admin check of an update in `namespace.register`); a later
     note replaces an earlier one. The namespace also counts as one the reply serves from
-    (`note_served`). A note of another pair drops the fields `note_row_item` kept."""
+    (`note_served`)."""
     note_served(namespace)
     bag = _current.get()
     if bag is not None:
-        if bag.row_namespace != (org, namespace):
-            bag.row_item = None
         bag.row_namespace = (org, namespace)
-
-
-def note_row_item(fields: Mapping[str, Any]) -> None:
-    """Keep `fields` for the `namespace.restricted_access` and `namespace.platform_access`
-    rows the call leaves under the pair `note_row_namespace` kept, whose row is a per-item
-    decision read through that namespace (`decision_mirror.collection_of_id`): the label
-    entry those rows are judged by, so they are listed only to a reader the decision is
-    served to. A later note replaces an earlier one. Nothing without a kept pair, or
-    outside a request."""
-    bag = _current.get()
-    if bag is not None and bag.row_namespace is not None:
-        bag.row_item = dict(fields)
-
-
-def row_item() -> dict[str, Any] | None:
-    """What `note_row_item` kept for the pair `row_namespace` answers; None for none."""
-    bag = _current.get()
-    return dict(bag.row_item) if bag is not None and bag.row_item is not None else None
 
 
 def note_lookup_by_id() -> None:
@@ -840,10 +820,9 @@ def served_items() -> list[ItemRef]:
 
 
 def drop_row_namespace() -> None:
-    """Drop the pair `note_row_namespace` kept, and the fields `note_row_item` kept for it.
-    Called where a call addressed by a row's id answers that the row is not there, whether
-    or not a check noted a namespace that holds the id: its ledger row is filed as the row
-    of an id no namespace holds. An
+    """Drop the pair `note_row_namespace` kept. Called where a call addressed by a row's
+    id answers that the row is not there, whether or not a check noted a namespace that
+    holds the id: its ledger row is filed as the row of an id no namespace holds. An
     answer that serves no row carries no `mirrored` mark, so the call's mark returns to
     what it was before its lookup by the id (`note_lookup_by_id`), and its HTTP request's
     too unless another call of the request marked it since. A call that ran no lookup by
@@ -855,7 +834,6 @@ def drop_row_namespace() -> None:
         return
     withhold_store_parts()
     bag.row_namespace = None
-    bag.row_item = None
     found, bag.marks_at_lookup = bag.marks_at_lookup, None
     if found is None:
         return
@@ -985,6 +963,25 @@ def note_platform_access(org: str, namespace: str) -> None:
     bag = _current.get()
     if bag is not None:
         bag.platform_access.add((org, namespace))
+
+
+def note_access_item(org: str, namespace: str, fields: Mapping[str, Any]) -> None:
+    """Keep `fields` for the `namespace.restricted_access` and `namespace.platform_access`
+    rows the call leaves under (org, namespace), a namespace it reached through a per-item
+    decision its mirror holds (`decision_mirror.collection_of_id`) or whose stored answer
+    served a mirrored item (`gates._stored_answer_admitted`): the label entry those rows are
+    judged by, so they are listed only to a reader the decision is served to. Kept with the
+    pair, whatever the call answers, so no row a check left there is filed without them. A
+    later note for the pair replaces an earlier one. Nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.access_items[(org, namespace)] = dict(fields)
+
+
+def access_item(org: str, namespace: str) -> dict[str, Any]:
+    """What `note_access_item` kept for (org, namespace); empty for none."""
+    bag = _current.get()
+    return dict(bag.access_items.get((org, namespace), {})) if bag is not None else {}
 
 
 def take_platform_access() -> list[tuple[str, str]]:
@@ -1970,6 +1967,7 @@ def summary_int(v: Any) -> int | None:
 
 __all__ = [
     "RequestWork",
+    "access_item",
     "admitted_scope",
     "argument_clamps",
     "begin",
@@ -1986,6 +1984,7 @@ __all__ = [
     "mark_stage",
     "memo",
     "next_query_seq",
+    "note_access_item",
     "note_argument_clamp",
     "note_ch_refused",
     "note_ch_summary",
@@ -1997,7 +1996,6 @@ __all__ = [
     "note_pg_statement",
     "note_pg_wait",
     "note_platform_access",
-    "note_row_item",
     "note_row_namespace",
     "note_schema_skipped",
     "note_screen",
@@ -2006,7 +2004,6 @@ __all__ = [
     "note_share_wait",
     "note_vector_leg",
     "policy_call",
-    "row_item",
     "row_namespace",
     "summary_int",
     "take_platform_access",

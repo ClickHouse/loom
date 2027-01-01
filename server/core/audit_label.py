@@ -326,19 +326,20 @@ def with_labels(
 
 
 def held_fields(org: str, namespace: str) -> dict[str, Any] | None:
-    """The fields the rows a call leaves under (`org`, `namespace`) carry when that is the
-    namespace of the row the call acts on (`request_work.row_namespace`), which the call
-    reached through that row: what `request_work.note_row_item` kept for it (a per-item
-    decision's key and the entry of its item, or an entry no label scope admits until the
-    item's list admits the caller), else, under `FIELD`, the labels the request noted of
-    labelled rows of that namespace's target (`note`). So the call's access rows
+    """The fields the rows a call leaves under (`org`, `namespace`) carry when it reached
+    that namespace through a row its readers may not all read: what
+    `request_work.note_access_item` kept for the pair (a per-item decision's key and the
+    entry of its item, or an entry no label scope admits until the item's list admits the
+    caller), else, where the pair is the namespace of the row the call acts on
+    (`request_work.row_namespace`), under `FIELD` the labels the request noted of labelled
+    rows of that namespace's target (`note`). So the call's access rows
     (`namespace.restricted_access`, `namespace.platform_access`) and its ledger row there
-    are served only to a reader the row is served to (`served`). None for a call that acts
-    on no row there, and for one whose row is read by every reader of the namespace."""
+    are served only to a reader the row is served to (`served`). None for a call that
+    reached the pair through no such row."""
+    if kept := request_work.access_item(org, namespace):
+        return kept
     if request_work.row_namespace() != (org, namespace):
         return None
-    if (kept := request_work.row_item()) is not None:
-        return kept
     noted = request_work.row_labels() or {}
     target = naming.target_of(namespace)
     labels: list[dict[str, Any]] = []

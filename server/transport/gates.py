@@ -1011,11 +1011,7 @@ async def _row_admitted(
     admitted the caller on as the one that holds the row the call acts on
     (`request_work.row_namespace`), when it is restricted and `admitted` wrote no row for
     it. A call answered as for an id no namespace holds kept no namespace and leaves
-    none. The row of a call whose row is a per-item decision read through that namespace
-    carries the decision's key and the entry of its item, and that of a call whose row is
-    held in the namespace's derived shadow carries the row's label
-    (`audit_label.held_fields`), so it is listed only to a reader the row is served to.
-    Nothing with auth off. A wait the op's budget does not price."""
+    none. Nothing with auth off. A wait the op's budget does not price."""
     held = request_work.row_namespace()
     if auth is None or held is None:
         return
@@ -1025,12 +1021,7 @@ async def _row_admitted(
 
     with request_work.gate_wait():
         await note_restricted_access(
-            auth,
-            op=op.name,
-            org=held[0],
-            namespace=held[1],
-            transport=transport,
-            row_item=audit_label.held_fields(*held),
+            auth, op=op.name, org=held[0], namespace=held[1], transport=transport
         )
 
 
@@ -1063,9 +1054,13 @@ async def _stored_answer_admitted(
     (`_row_admitted`) and files the call's ledger row there. The row is not looked up
     again: where it is now, or that it is gone, changes nothing. An answer that served a
     mirrored item (`CacheHit.served_items`) may be of a per-item decision read through
-    that namespace, whose key it does not keep, so its access rows there carry an entry
-    no reader's scope admits (`audit_label.unread_entry`). The check is a wait the op's
-    budget does not price."""
+    that namespace, whose key it does not keep, so the access rows the call leaves there,
+    its checks asked again included, carry an entry no reader's scope admits
+    (`audit_label.unread_entry`). The check is a wait the op's budget does not price."""
+    unread = op.row_scoped and hit.served_items and hit.row_namespace not in ("", SENTINEL)
+    if unread and target.org is not None:
+        entry = audit_label.unread_entry(hit.row_namespace)
+        request_work.note_access_item(target.org, hit.row_namespace, {audit_label.FIELD: [entry]})
     if not await _handler_checks_held(target, hit):
         return False
     if not op.row_scoped or hit.row_namespace == SENTINEL:
@@ -1079,9 +1074,6 @@ async def _stored_answer_admitted(
             target.org, hit.row_namespace, op.required_role, files_row=True
         )
     if held:
-        if hit.served_items:
-            entry = audit_label.unread_entry(hit.row_namespace)
-            request_work.note_row_item({audit_label.FIELD: [entry]})
         await _row_admitted(op, auth, target, transport=transport)
     return held
 

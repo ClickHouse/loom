@@ -3,17 +3,19 @@
 Such a call reaches the collection only through the decision (`decision_mirror.
 collection_of_id`), which only a reader the current list of the item it governs from admits
 may read. So its `namespace.restricted_access` row there, and the `namespace.platform_access`
-row of a platform grant that admitted it, carry the decision's key and the entry of that
-item, as its `memory.sensitive_read` row does: `audit.list` serves them only to a reader the
-decision's own check admits. A call that fails before the list admits its caller leaves them
-to no reader, as does a repeat answered from a stored answer that served a mirrored item.
-The row of any other call by a row's id is as it was.
+row of each platform grant that admitted one of its checks there, carry the decision's key
+and the entry of that item once the list admits the caller, as its `memory.sensitive_read`
+row does: `audit.list` serves them only to a reader the decision's own check admits. A call
+refused or failed before then leaves them under an entry no reader is served, as does a
+repeat answered from a stored answer that served a mirrored item. The rows of any other call
+by a row's id are as they were.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -22,10 +24,12 @@ import server.identity.app.namespace_classification as nc
 from server.auth.jwt import AuthInfo
 from server.core import audit_label, per_item_scope, request_work
 from server.core.errors import BackendUnavailableError, NotFoundError
-from server.core.per_item_scope import RequestFacts
+from server.core.past_time import Instants
+from server.core.per_item_scope import Items, PerItemScope, RequestFacts, Rows
+from server.memory.api.models_crud import MemoryGetByIdInput
 from server.memory.app import decision_mirror, decision_review
 from server.observability.audit import audit_row
-from server.operations.base import Role
+from server.operations.base import Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.test_audit_label import (
     COLLECTION,
@@ -50,6 +54,7 @@ AUTH = AuthInfo(
     token_id="jti-1",
 )
 REVIEW = OPERATIONS_BY_NAME["decision.review"]
+READ = OPERATIONS_BY_NAME["memory.get_by_id"]
 # The decision's head in the mirror.
 HEAD = _row().model_copy(
     update={
@@ -65,6 +70,10 @@ HEAD = _row().model_copy(
 UNREAD = json.loads(json.dumps(audit_label.unread_entry(COLLECTION)))
 # The subject every restricted-access row of the caller's token holds.
 ACCESS = {"op": "decision.review", "transport": "http", "token_id": "jti-1", "roles": ["viewer"]}
+# The subject of every platform-access row of the caller's token.
+PLATFORM = {"op": "decision.review", "transport": "http", "token_id": "jti-1"}
+# The caller's own read, which serves the per-item copies the lists of their items admit it to.
+ADMITS_ITEMS = PerItemScope(Items.ADMITTED, Rows.ADMITTED)
 
 
 @pytest.fixture(autouse=True)
@@ -96,14 +105,29 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[str, str]]]:
     return rows
 
 
+class _Judged(Exception):
+    """Raised by a stand-in for a step a handler takes once it has admitted its caller."""
+
+
+@contextmanager
+def _call() -> Iterator[None]:
+    """One call's request: its own bag, under the caller's own read."""
+    with request_work.bind(request_work.RequestWork()), per_item_scope.bound(ADMITS_ITEMS):
+        yield
+
+
 def _reached(
     monkeypatch: pytest.MonkeyPatch, *, admitted: bool, platform: bool = False, fails: bool = False
 ) -> None:
     """The id is held in the collection's live mirror alone, the caller reads the collection
     (through a platform grant with `platform`), and the list of the item the decision
-    governs from admits the caller when `admitted`; with `fails` the read of its head
-    fails."""
+    governs from admits the caller when `admitted`; with `fails` a review's read of the
+    head fails. The item's check runs as `decision_mirror.admitted_item` runs it, its read
+    plan's viewer check of the collection (`source_access.prepare`) noting the platform
+    grant's admission as `authz.check_authorized` does."""
     import server.auth.authz as authz
+    from server.knowledge.app import source_access
+    from server.knowledge.app.source_access import ReadPlan
     from server.memory.app import id_namespace
 
     async def read_holders(org: str, memory_id: str) -> list[str]:
@@ -131,34 +155,87 @@ def _reached(
             raise BackendUnavailableError("the head did not read")
         return HEAD if namespace == MIRROR else None
 
-    async def admitted_item(org: str, collection: str, mirror: str, key: str) -> str:
-        assert (collection, mirror, key) == (COLLECTION, MIRROR, DECISION_KEY)
-        return ITEM if admitted else ""
+    async def records(org: str, mirror: str, keys: Any) -> dict[str, dict[str, Any]]:
+        assert (mirror, list(keys)) == (MIRROR, [DECISION_KEY])
+        return {DECISION_KEY: {"scope": "item", "origin_item": ITEM}}
+
+    async def prepare(org: str, namespaces: Any, *args: Any, **kw: Any) -> ReadPlan:
+        for namespace in namespaces:
+            if platform:
+                request_work.note_platform_access(org, namespace)
+        return ReadPlan(org=org, sources={(MIRROR, "source"): COLLECTION})
+
+    async def checked(plan: Any, collection: str, mirror: str, items: Any, **kw: Any) -> set[str]:
+        assert (collection, mirror, dict(items)) == (COLLECTION, MIRROR, {DECISION_KEY: ITEM})
+        return set(items) if admitted else set()
 
     monkeypatch.setattr(id_namespace, "read_holders", read_holders)
     monkeypatch.setattr(id_namespace, "soft_deleted", soft_deleted)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(decision_mirror, "collection_of", collection_of)
     monkeypatch.setattr(decision_mirror, "item_mirror", item_mirror)
-    monkeypatch.setattr(decision_mirror, "admitted_item", admitted_item)
+    monkeypatch.setattr(decision_mirror, "_records", records)
+    monkeypatch.setattr(decision_mirror, "_admitted", checked)
+    monkeypatch.setattr(source_access, "serves_copies", lambda names: True)
+    monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(decision_review, "namespace_for_id", namespace_for_id)
     monkeypatch.setattr(decision_review, "live_head_by_id", live_head_by_id)
 
 
-async def _review_rows(expect: type[Exception] | None = None) -> None:
-    """A review's lookup of the decision by its id, then the access rows the transport
-    writes once its handler answered or failed (`gates._row_admitted`,
-    `gates._platform_admitted`)."""
+async def _written(op: Operation) -> None:
+    """The access rows the transport writes once the handler answered or failed
+    (`gates._row_admitted`, `gates._platform_admitted`)."""
     from server.transport import gates
 
-    with request_work.bind(request_work.RequestWork()):
+    await gates._row_admitted(op, AUTH, None, transport="http")
+    await gates._platform_admitted(op, AUTH, transport="http")
+
+
+async def _review_rows(expect: type[Exception] | None = None) -> None:
+    """A review's lookup of the decision by its id, then the access rows it leaves."""
+    with _call():
         if expect is None:
             await decision_review._reviewed_row(ORG, DECISION_ID)
         else:
             with pytest.raises(expect):
                 await decision_review._reviewed_row(ORG, DECISION_ID)
-        await gates._row_admitted(REVIEW, AUTH, None, transport="http")
-        await gates._platform_admitted(REVIEW, AUTH, transport="http")
+        await _written(REVIEW)
+
+
+async def _read_rows(monkeypatch: pytest.MonkeyPatch, *, marks_serve: bool = True) -> bool:
+    """`memory.get_by_id` of the decision, then the access rows it leaves: whether the
+    handler went on to judge the read against the history rules, where a stand-in stops
+    it. `marks_serve`: the request's marks let the row be served (`per_item_marks`)."""
+    import server.memory.store as memory_repo
+    from server.memory.app import handlers, id_namespace, per_item_marks
+
+    async def namespace_for_id(org: str, memory_id: str, **kw: Any) -> None:
+        return None
+
+    async def get_by_id(memory_id: str, *, namespace: str, **kw: Any) -> Any:
+        return HEAD if namespace == MIRROR else None
+
+    async def served(org: str, namespace: str, rows: Any) -> bool:
+        return marks_serve
+
+    async def gate_row(op_name: str) -> None:
+        raise _Judged
+
+    monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(per_item_marks, "served", served)
+    monkeypatch.setattr(handlers, "gate_row", gate_row)
+    judged = False
+    with _call():
+        try:
+            out = await handlers.handle_memory_get_by_id(
+                MemoryGetByIdInput(org=ORG, memory_id=DECISION_ID), to_reader=True
+            )
+            assert not out.found
+        except _Judged:
+            judged = True
+        await _written(READ)
+    return judged
 
 
 async def _served(monkeypatch: pytest.MonkeyPatch, subject: str, governs: dict[str, str]) -> bool:
@@ -175,6 +252,23 @@ async def _served(monkeypatch: pytest.MonkeyPatch, subject: str, governs: dict[s
     return shown
 
 
+async def _judged_by_item(monkeypatch: pytest.MonkeyPatch, subject: str) -> None:
+    """The row of `subject` names the decision and its item: a viewer the item's list
+    leaves out is not served it, one the decision's own check admits is."""
+    assert json.loads(subject)["memory_key"] == DECISION_KEY
+    assert json.loads(subject)[audit_label.FIELD] == [_entry(ITEM)]
+    assert ITEM not in subject
+    assert not await _served(monkeypatch, subject, {})
+    assert await _served(monkeypatch, subject, {DECISION_KEY: ITEM})
+
+
+async def _unread(monkeypatch: pytest.MonkeyPatch, subject: str) -> None:
+    """The row of `subject` is served to no reader, one the item's list admits included."""
+    assert json.loads(subject)[audit_label.FIELD] == [UNREAD]
+    assert "memory_key" not in json.loads(subject)
+    assert not await _served(monkeypatch, subject, {DECISION_KEY: ITEM})
+
+
 async def test_the_access_row_of_a_per_item_review_is_listed_only_to_readers_its_item_admits(
     monkeypatch: pytest.MonkeyPatch, stored: dict[str, list[tuple[str, str]]]
 ) -> None:
@@ -182,7 +276,7 @@ async def test_the_access_row_of_a_per_item_review_is_listed_only_to_readers_its
     `namespace.restricted_access` row without the decision's key and the entry of its item:
     every viewer of the collection, one the item's list leaves out among them, would list
     that someone reviewed a decision there, who and when. A viewer the decision's own check
-    admits is served the row, with no entry. A review the list refuses leaves no row."""
+    admits is served the row, with no entry."""
     _reached(monkeypatch, admitted=True)
     await _review_rows()
     ((namespace, subject),) = stored["namespace.restricted_access"]
@@ -192,62 +286,114 @@ async def test_the_access_row_of_a_per_item_review_is_listed_only_to_readers_its
         "memory_key": DECISION_KEY,
         audit_label.FIELD: [_entry(ITEM)],
     }
-    assert ITEM not in subject
-    assert not await _served(monkeypatch, subject, {})
-    assert await _served(monkeypatch, subject, {DECISION_KEY: ITEM})
+    await _judged_by_item(monkeypatch, subject)
     assert json.loads(audit_label.without_labels(subject)) == {**ACCESS, "memory_key": DECISION_KEY}
-    stored.clear()
-    _reached(monkeypatch, admitted=False)
-    await _review_rows(NotFoundError)
-    assert stored == {}
 
 
-class _Judged(Exception):
-    """Raised by a stand-in for the history rules once a handler has admitted its caller."""
-
-
-async def test_the_access_row_of_a_per_item_read_by_id_names_its_item(
+async def test_the_access_rows_of_a_per_item_read_by_id_name_its_item(
     monkeypatch: pytest.MonkeyPatch, stored: dict[str, list[tuple[str, str]]]
 ) -> None:
     """Fails when `memory.get_by_id` of a per-item decision the item's list admits leaves
-    the collection's restricted-access row without the decision's key and the entry of its
-    item, whether the call is then served or fails."""
-    import server.memory.store as memory_repo
-    from server.memory.api.models_crud import MemoryGetByIdInput
-    from server.memory.app import handlers, id_namespace, per_item_marks
-    from server.transport import gates
-
-    _reached(monkeypatch, admitted=True)
-
-    async def namespace_for_id(org: str, memory_id: str, **kw: Any) -> None:
-        return None
-
-    async def get_by_id(memory_id: str, *, namespace: str, **kw: Any) -> Any:
-        return HEAD if namespace == MIRROR else None
-
-    async def served(org: str, namespace: str, rows: Any) -> bool:
-        return True
-
-    async def gate_row(op_name: str) -> None:
-        raise _Judged
-
-    monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
-    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
-    monkeypatch.setattr(per_item_marks, "served", served)
-    monkeypatch.setattr(handlers, "gate_row", gate_row)
-    read = OPERATIONS_BY_NAME["memory.get_by_id"]
-    with request_work.bind(request_work.RequestWork()):
-        with pytest.raises(_Judged):
-            await handlers.handle_memory_get_by_id(
-                MemoryGetByIdInput(org=ORG, memory_id=DECISION_ID), to_reader=True
-            )
-        await gates._row_admitted(read, AUTH, None, transport="http")
+    the collection's restricted-access row, or the platform grant's row there, without the
+    decision's key and the entry of its item."""
+    _reached(monkeypatch, admitted=True, platform=True)
+    assert await _read_rows(monkeypatch)
     ((namespace, subject),) = stored["namespace.restricted_access"]
     assert namespace == COLLECTION
-    assert json.loads(subject)["memory_key"] == DECISION_KEY
-    assert json.loads(subject)[audit_label.FIELD] == [_entry(ITEM)]
-    assert not await _served(monkeypatch, subject, {})
-    assert await _served(monkeypatch, subject, {DECISION_KEY: ITEM})
+    await _judged_by_item(monkeypatch, subject)
+    ((namespace, subject),) = stored["namespace.platform_access"]
+    assert namespace == COLLECTION
+    await _judged_by_item(monkeypatch, subject)
+
+
+async def test_the_platform_access_row_of_a_per_item_review_is_judged_by_its_item(
+    monkeypatch: pytest.MonkeyPatch, stored: dict[str, list[tuple[str, str]]]
+) -> None:
+    """Fails when the `namespace.platform_access` row a platform grant's admissions to the
+    collection leave, the collection's viewer check and the item check's read plan alike,
+    carries no entry of the item of the decision reviewed."""
+    _reached(monkeypatch, admitted=True, platform=True)
+    await _review_rows()
+    ((namespace, subject),) = stored["namespace.platform_access"]
+    assert namespace == COLLECTION
+    assert json.loads(subject) == {
+        **PLATFORM,
+        "memory_key": DECISION_KEY,
+        audit_label.FIELD: [_entry(ITEM)],
+    }
+    await _judged_by_item(monkeypatch, subject)
+
+
+@pytest.mark.parametrize("op", ["decision.review", "memory.get_by_id"])
+async def test_a_call_the_item_list_refuses_leaves_its_platform_row_to_no_reader(
+    monkeypatch: pytest.MonkeyPatch, stored: dict[str, list[tuple[str, str]]], op: str
+) -> None:
+    """Fails when a call by the id of a per-item decision the item's list refuses, made
+    through a platform grant, leaves the collection's platform-access row to any reader:
+    its checks found the collection only through a decision its readers may not read, and
+    the call answers as for an id no namespace holds, so it leaves no restricted-access
+    row there."""
+    _reached(monkeypatch, admitted=False, platform=True)
+    if op == "decision.review":
+        await _review_rows(NotFoundError)
+    else:
+        assert not await _read_rows(monkeypatch)
+    assert "namespace.restricted_access" not in stored
+    ((namespace, subject),) = stored["namespace.platform_access"]
+    assert namespace == COLLECTION
+    assert json.loads(subject)["op"] == op
+    await _unread(monkeypatch, subject)
+
+
+async def test_a_read_by_id_the_marks_refuse_after_its_list_admits_keeps_the_item_entry(
+    monkeypatch: pytest.MonkeyPatch, stored: dict[str, list[tuple[str, str]]]
+) -> None:
+    """Fails when `memory.get_by_id` of a per-item decision the item's list admits, then
+    answered as for an id no namespace holds since the request's marks refuse the row,
+    leaves the platform grant's row under the collection without the item's entry."""
+    _reached(monkeypatch, admitted=True, platform=True)
+    assert not await _read_rows(monkeypatch, marks_serve=False)
+    assert "namespace.restricted_access" not in stored
+    ((namespace, subject),) = stored["namespace.platform_access"]
+    assert namespace == COLLECTION
+    await _judged_by_item(monkeypatch, subject)
+
+
+async def test_the_access_rows_of_a_per_item_read_by_id_at_another_time_name_its_item(
+    monkeypatch: pytest.MonkeyPatch, stored: dict[str, list[tuple[str, str]]]
+) -> None:
+    """Fails when `memory.get_by_id` with a time field, of a per-item decision the item's
+    list admits, leaves the collection's access rows under the entry of a call its list
+    has not admitted: then no reader, one the item's list admits included, is served the
+    access."""
+    from server.memory.app import handlers, id_namespace, past_time
+
+    _reached(monkeypatch, admitted=True, platform=True)
+
+    async def none_of(org: str, memory_id: str, **kw: Any) -> None:
+        return None
+
+    async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> Any:
+        assert (namespace, live) == (MIRROR, True)
+        return ("agent", "-", "-", DECISION_KEY)
+
+    async def read_keys(*args: Any, **kw: Any) -> Any:
+        raise _Judged
+
+    monkeypatch.setattr(id_namespace, "namespace_for_id", none_of)
+    monkeypatch.setattr(handlers, "_history_namespace_of_id", none_of)
+    monkeypatch.setattr(past_time, "key_of_id", key_of_id)
+    monkeypatch.setattr(past_time, "read_keys", read_keys)
+    with _call():
+        with pytest.raises(_Judged):
+            await handlers._memory_get_by_id_at(
+                MemoryGetByIdInput(org=ORG, memory_id=DECISION_ID), Instants("record", 1)
+            )
+        await _written(READ)
+    for event in ("namespace.restricted_access", "namespace.platform_access"):
+        ((namespace, subject),) = stored[event]
+        assert namespace == COLLECTION
+        await _judged_by_item(monkeypatch, subject)
 
 
 async def test_a_per_item_review_that_fails_before_its_list_admits_the_caller_lists_no_access(
@@ -255,34 +401,16 @@ async def test_a_per_item_review_that_fails_before_its_list_admits_the_caller_li
 ) -> None:
     """Fails when a review by the id of a per-item decision that fails once the collection
     was found, before the item's list admits the caller, leaves the collection's
-    restricted-access row to any reader: the collection was reached only through a
-    decision its readers may not read, and no item is known to judge them by."""
-    _reached(monkeypatch, admitted=True, fails=True)
+    restricted-access row, or the platform grant's row there, to any reader, or leaves no
+    platform row: the collection was reached only through a decision its readers may not
+    read, no item is known to judge them by, and the log still holds that the grant was
+    used."""
+    _reached(monkeypatch, admitted=True, platform=True, fails=True)
     await _review_rows(BackendUnavailableError)
-    ((namespace, subject),) = stored["namespace.restricted_access"]
-    assert namespace == COLLECTION
-    assert json.loads(subject)[audit_label.FIELD] == [UNREAD]
-    assert not await _served(monkeypatch, subject, {DECISION_KEY: ITEM})
-
-
-async def test_the_platform_access_row_of_a_per_item_review_is_judged_by_its_item(
-    monkeypatch: pytest.MonkeyPatch, stored: dict[str, list[tuple[str, str]]]
-) -> None:
-    """Fails when the `namespace.platform_access` row a platform grant's admission to the
-    collection leaves carries no entry of the item of the decision reviewed, or is left for
-    a review the item's list refuses: either lists to every viewer of the collection that
-    an operator's call found a per-item decision there."""
-    _reached(monkeypatch, admitted=True, platform=True)
-    await _review_rows()
-    ((namespace, subject),) = stored["namespace.platform_access"]
-    assert namespace == COLLECTION
-    assert json.loads(subject)[audit_label.FIELD] == [_entry(ITEM)]
-    assert not await _served(monkeypatch, subject, {})
-    assert await _served(monkeypatch, subject, {DECISION_KEY: ITEM})
-    stored.clear()
-    _reached(monkeypatch, admitted=False, platform=True)
-    await _review_rows(NotFoundError)
-    assert stored == {}
+    for event in ("namespace.restricted_access", "namespace.platform_access"):
+        ((namespace, subject),) = stored[event]
+        assert namespace == COLLECTION
+        await _unread(monkeypatch, subject)
 
 
 async def test_a_repeat_of_a_stored_answer_that_served_an_item_lists_its_access_to_no_reader(
@@ -290,16 +418,18 @@ async def test_a_repeat_of_a_stored_answer_that_served_an_item_lists_its_access_
 ) -> None:
     """Fails when a review repeated under its idempotency key, answered from the stored
     answer of a call that served a mirrored item, leaves the collection's restricted-access
-    row to its readers: the stored answer keeps no decision key to judge an item entry by.
-    A stored answer that served none leaves the row as before."""
+    row, or the platform grant's row there, to its readers: the stored answer keeps no
+    decision key to judge an item entry by. A stored answer that served none leaves the
+    rows as before."""
     import server.auth.authz as authz
     from server.core.idempotency import CacheHit
-    from server.core.request_work import ItemRef
+    from server.core.label_scope import ItemRef
     from server.transport import gates
     from server.transport.gates import Target
 
     async def row_in_scope(org: str, namespace: str, role: Any, *, files_row: bool) -> bool:
         assert files_row
+        request_work.note_platform_access(org, namespace)
         request_work.note_row_namespace(org, namespace)
         return True
 
@@ -309,44 +439,46 @@ async def test_a_repeat_of_a_stored_answer_that_served_an_item_lists_its_access_
         hit = CacheHit(200, {}, {}, row_namespace=COLLECTION, served_items=items)
         with request_work.bind(request_work.RequestWork()):
             assert await gates._stored_answer_admitted(REVIEW, AUTH, target, hit, transport="op")
-    (_, first), (_, second) = stored["namespace.restricted_access"]
-    assert json.loads(first)[audit_label.FIELD] == [UNREAD]
-    assert not await _served(monkeypatch, first, {DECISION_KEY: ITEM})
-    assert json.loads(second) == {**ACCESS, "transport": "op"}
+            await gates._platform_admitted(REVIEW, AUTH, transport="op")
+    rows: dict[str, dict[str, Any]] = {
+        "namespace.restricted_access": ACCESS,
+        "namespace.platform_access": PLATFORM,
+    }
+    for event, subject in rows.items():
+        (_, first), (_, second) = stored[event]
+        await _unread(monkeypatch, first)
+        assert json.loads(second) == {**subject, "transport": "op"}
 
 
-async def test_the_access_row_of_another_call_by_id_is_unchanged(
+async def test_the_access_rows_of_another_call_by_id_are_unchanged(
     stored: dict[str, list[tuple[str, str]]],
 ) -> None:
-    """Fails when the restricted-access row of a call by the id of a row the collection
-    holds itself carries anything new: it names the op, the transport and the token, and
-    every viewer of the collection is served it."""
-    from server.transport import gates
-
+    """Fails when the restricted-access or platform-access row of a call by the id of a row
+    the collection holds itself carries anything new: it names the op, the transport and
+    the token, and every viewer of the collection is served it."""
     with request_work.bind(request_work.RequestWork()):
+        request_work.note_platform_access(ORG, COLLECTION)
         request_work.note_row_namespace(ORG, COLLECTION)
-        await gates._row_admitted(REVIEW, AUTH, None, transport="http")
+        await _written(REVIEW)
     ((namespace, subject),) = stored["namespace.restricted_access"]
     assert namespace == COLLECTION
     assert json.loads(subject) == ACCESS
-    assert audit_label.FIELD not in subject
+    ((namespace, subject),) = stored["namespace.platform_access"]
+    assert namespace == COLLECTION
+    assert json.loads(subject) == PLATFORM
 
 
-def test_a_note_of_another_namespace_drops_the_item_of_the_one_before() -> None:
+def test_the_entry_of_a_namespace_stays_with_it() -> None:
     """Fails when the entry kept for the collection a per-item decision was reached through
-    rides the access row of another namespace a later check noted, or outlives the answer
-    that the row is not there."""
+    rides the rows of another namespace, or is lost once the call answers that the row is
+    not there, when the rows a check left there are still written."""
     fields = {"memory_key": DECISION_KEY, audit_label.FIELD: [_entry(ITEM)]}
+    request_work.note_access_item(ORG, COLLECTION, fields)
+    assert request_work.access_item(ORG, COLLECTION) == {}
     with request_work.bind(request_work.RequestWork()):
-        request_work.note_row_item(fields)
-        assert request_work.row_item() is None
-        request_work.note_row_namespace(ORG, COLLECTION)
-        request_work.note_row_item(fields)
-        request_work.note_row_namespace(ORG, COLLECTION)
-        assert request_work.row_item() == fields
+        request_work.note_access_item(ORG, COLLECTION, fields)
         request_work.note_row_namespace(ORG, "other")
-        assert request_work.row_item() is None
-        request_work.note_row_namespace(ORG, COLLECTION)
-        request_work.note_row_item(fields)
+        assert request_work.access_item(ORG, "other") == {}
+        assert request_work.access_item("other-org", COLLECTION) == {}
         request_work.drop_row_namespace()
-        assert request_work.row_item() is None
+        assert request_work.access_item(ORG, COLLECTION) == fields

@@ -30,7 +30,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Final
 
 from server.core.background import bounded_gather, register_deferred_task
@@ -98,15 +98,10 @@ async def note_restricted_access(
     namespace: str | None,
     transport: str,
     granted_to: str = "",
-    row_item: Mapping[str, Any] | None = None,
 ) -> bool:
     """One audit row for a request admitted to a restricted namespace (by the
     op gate, or by a raw route's own check). Returns True when the row was
     written (or, with `restricted_audit_inline` off, scheduled). Never raises.
-    `row_item`: the fields of the row the call acts on, through which it reached the
-    namespace (`audit_label.held_fields`): a per-item decision's key and the label entry of
-    its item, or a labelled row's label, so the row is listed only to a reader the row is
-    served to (`audit_label.served`).
 
     By default the row is written and waited for before the answer, so a
     process killed after answering never loses it; the read pays that insert's
@@ -117,7 +112,10 @@ async def note_restricted_access(
 
     The row of a call about a private note is filed with the call's other rows
     (`request_work.filed_in`), since the team reads its own audit log, and names the
-    restricted namespace in its subject."""
+    restricted namespace in its subject. The row of a namespace the call reached through a
+    row its readers may not all read carries that row's entry (`audit_label.held_fields`):
+    a per-item decision's key and the label entry of its item, or a labelled row's label,
+    so it is listed only to a reader the row is served to (`audit_label.served`)."""
     if auth is None or not org or not namespace:
         return False
     try:
@@ -126,7 +124,7 @@ async def note_restricted_access(
 
         if not is_restricted_cached(str(org), str(namespace)):
             return False
-        from server.core import request_work
+        from server.core import audit_label, request_work
         from server.core.principals import actor_in
         from server.observability import audit
 
@@ -154,7 +152,7 @@ async def note_restricted_access(
                 # a mint: the token subject the namespace was granted to
                 **({"granted_to": granted_to} if granted_to else {}),
                 **({"restricted": str(namespace)} if row_namespace != str(namespace) else {}),
-                **(row_item or {}),
+                **(audit_label.held_fields(str(org), str(namespace)) or {}),
             },
         )
         if settings.restricted_audit_inline:
@@ -173,11 +171,11 @@ async def note_platform_access(auth: AuthorizationClaims | None, *, op: str, tra
     so the org sees each namespace its operator access was used on, by which op: the
     actor is the operator's spelling there (`platform:<subject>`). Written as
     `note_restricted_access` writes its row: waited for unless `restricted_audit_inline`
-    is off. Returns how many rows it wrote or scheduled. Never raises. The row of the
-    namespace of the row the call acts on carries the fields the rows the call leaves there
-    carry (`audit_label.held_fields`), as the call's `namespace.restricted_access` row
-    there does."""
-    from server.core import request_work
+    is off. Returns how many rows it wrote or scheduled. Never raises. The row of a
+    namespace the call reached through a row its readers may not all read carries that
+    row's entry (`audit_label.held_fields`), as the call's `namespace.restricted_access`
+    row there does."""
+    from server.core import audit_label, request_work
 
     pairs = request_work.take_platform_access()
     if auth is None or not pairs:
@@ -186,8 +184,6 @@ async def note_platform_access(auth: AuthorizationClaims | None, *, op: str, tra
         from server.core.principals import actor_in
         from server.observability import audit
         from server.settings import settings
-
-        from server.core import audit_label
 
         writes = [
             audit.emit(

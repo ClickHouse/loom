@@ -2598,17 +2598,23 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   op, the caller and the time, not the decision. A read or review by id reaches the
   collection only through the decision (`collection_of_id`), so the access rows it leaves
   there, the `namespace.restricted_access` row of a restricted collection and the
-  `namespace.platform_access` row of a platform grant that admitted the caller's viewer
-  check, name the decision's key and carry the entry of its item, beside the decision's own
-  label where the call read its head (`decision_mirror.note_admitted_item`). The audit
-  readers serve them as they serve the sensitive read's row above, only to a caller the
-  decision's own check admits now, and a viewer the item's list leaves out lists neither
-  the access nor who made it or when. Until the list admits the caller the rows carry an
-  entry no label scope admits (`audit_label.unread_entry`), so a call that fails in
-  between leaves them to no reader, and the platform grant's row waits for the admission:
-  a call the list refuses answers as for an id no namespace holds and leaves none. A
-  repeat answered from a stored answer that served a mirrored item leaves its
-  restricted-access row under that entry too, since the stored answer keeps no decision
+  `namespace.platform_access` row of each platform grant that admitted one of its checks
+  there (the collection's viewer check, or the read plan of the item's check), carry the
+  entry the call keeps for the collection (`request_work.note_access_item`), whatever it
+  answers. Before the viewer check that is an entry no label scope admits
+  (`audit_label.unread_entry`). Once the list of the item admits the caller it is the
+  decision's key and the entry of its item, beside the decision's own label where the call
+  read its head (`decision_mirror.note_admitted_item`), and the audit readers serve the
+  rows as they serve the sensitive read's row above: only to a caller the decision's own
+  check admits now, so a viewer the item's list leaves out lists neither the access nor
+  who made it or when. A call the list refuses, and one that fails before the list admits
+  its caller, leave their rows to no reader. A refused call answers as for an id no
+  namespace holds, so it leaves no restricted-access row, but it keeps its platform
+  grant's row, so the log still holds that the grant was used. A call the list admitted
+  and then answers as for such an id (a lapsed row, or one the request's marks refuse)
+  leaves no restricted-access row either, and its platform grant's row keeps the item's
+  entry. A repeat answered from a stored answer that served a mirrored item leaves its
+  rows under the entry no label scope admits, since the stored answer keeps no decision
   key to judge an item entry by.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
