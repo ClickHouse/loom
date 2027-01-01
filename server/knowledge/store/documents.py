@@ -2530,18 +2530,20 @@ async def prefixes_owed(org: str, namespace: str, prefixes: list[str], actor: st
     return await pg_documents.owed_prefixes(org, namespace, prefixes, actor)
 
 
-async def heads_owed_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
+async def heads_owed_in(
+    org: str, namespace: str, *, limit: int, after: str = ""
+) -> list[tuple[str, int, bool]]:
     """(address, revision, deleted) of the namespace's heads, any writer, whose newest
-    commit still waits on its publication to ClickHouse under the Postgres authority
-    (`pg_documents.owed_heads_in`); none under the ClickHouse authority, where a write
-    lands before it answers."""
+    commit still waits on its publication to ClickHouse under the Postgres authority, in
+    address order past `after` and at most `limit` (`pg_documents.owed_heads_in`); none
+    under the ClickHouse authority, where a write lands before it answers."""
     from server.core import pg
 
     if not pg.enabled():
         return []
     from server.knowledge.store import pg_documents
 
-    return await pg_documents.owed_heads_in(org, namespace, limit=limit)
+    return await pg_documents.owed_heads_in(org, namespace, limit=limit, after=after)
 
 
 async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
@@ -3090,6 +3092,7 @@ def _judged_sql(
     label: label_scope.LabelScope,
     *,
     deleted_term: str = "",
+    moved: Sequence[str] = (),
 ) -> str:
     """' AND …' keeping every live row, and a deleted row of one of `namespaces`' targets or
     of a target's derived shadow only when it is the row its address is judged by
@@ -3111,7 +3114,10 @@ def _judged_sql(
     the target's newest row is deleted and the shadow's newest row outranks it, live, or
     deleted at its version or past it, and the condition leaves that row out. A labelled
     write that stored the document in the shadow left such a tombstone under the target,
-    which carries no label."""
+    which carries no label. It leaves the row out too at each of `moved`, the addresses
+    of the one target whose head there the request reads as none by the committed heads,
+    which ClickHouse may not hold yet (`moved_and`), where the target's newest row is
+    deleted."""
     targets = sorted({target_of(n) for n in namespaces})
     params["jd_names"] = every_key_name(targets)
     params["jd_shadows"] = [shadow_of(t) for t in targets]
@@ -3126,15 +3132,19 @@ def _judged_sql(
                OR source_uri NOT IN ({in_shadow})
                OR ({target_sql()}, source_uri, (version, namespace)) IN"""
     having = "countIf(superseded_at IS NULL) = 0"
+    judged_at = f"source_uri IN ({in_shadow})"
     if deleted_term:
+        params["jd_moved"] = sorted(moved)
+        judged_at = f"({judged_at} OR has({{jd_moved:Array(String)}}, source_uri))"
         admitted = label_scope.namespaces_sql(label, params, prefix="jdl")
         columns, judged = f"{columns}, {admitted} AS admitted", "jd_target, source_uri"
         keep = f"NOT ({deleted_term}) OR (namespace, source_uri) NOT IN"
         having = """countIf(namespace = jd_target AND superseded_at IS NOT NULL) = 1
-                     AND countIf(namespace != jd_target AND NOT admitted) = 1
-                     AND (countIf(namespace != jd_target AND superseded_at IS NULL) = 1
-                          OR maxIf(version, namespace != jd_target)
-                             >= maxIf(version, namespace = jd_target))"""
+                     AND (has({jd_moved:Array(String)}, source_uri)
+                          OR (countIf(namespace != jd_target AND NOT admitted) = 1
+                              AND (countIf(namespace != jd_target AND superseded_at IS NULL) = 1
+                                   OR maxIf(version, namespace != jd_target)
+                                      >= maxIf(version, namespace = jd_target))))"""
     return f"""
           AND ({keep} (
                    SELECT {judged}
@@ -3143,7 +3153,7 @@ def _judged_sql(
                               {columns}
                        FROM loom.documents
                        WHERE org = {{org:String}} AND namespace IN {{jd_names:Array(String)}}
-                         AND source_uri IN ({in_shadow})
+                         AND {judged_at}
                        ORDER BY namespace, source_uri, version DESC
                        LIMIT 1 BY namespace, source_uri)
                    WHERE 1{unkept}
@@ -3175,12 +3185,63 @@ async def moved_and(
     label they carry, so the request's store figures are held back first
     (`request_work.withhold_store_parts`). '' where a read judges no deleted head under both
     names (`judges_deleted_heads`): under a reserved name, and in an org that holds no
-    labelled row, where no shadow row can outrank a tombstone and the figures are kept."""
+    labelled row, where no shadow row can outrank a tombstone and the figures are kept.
+
+    Under the Postgres authority the moved row can still wait on its publication to
+    ClickHouse once the tombstone landed there (a write's own publication failed, and the
+    delivery worker publishes the two rows apart): the term leaves the row out too where
+    the writes' judgement of the committed heads finds the address empty
+    (`_moved_unpublished`)."""
     if not await judges_deleted_heads(org, namespace):
         return ""
     request_work.withhold_store_parts()
     label = await label_scope.scope(org, [target_of(namespace)])
-    return _judged_sql(params, [namespace], where, label, deleted_term=deleted)
+    moved = await _moved_unpublished(org, namespace, label)
+    return _judged_sql(params, [namespace], where, label, deleted_term=deleted, moved=moved)
+
+
+# The most owed heads of a derived shadow one read of them lists; the next read lists those
+# past the last.
+_OWED_PAGE = 1000  # not a setting: a bound on one statement's rows
+
+
+async def _moved_unpublished(org: str, namespace: str, label: label_scope.LabelScope) -> list[str]:
+    """Under the Postgres authority, of the addresses where the head under `namespace`'s
+    derived shadow waits on its publication to ClickHouse (`heads_owed_in`, every page),
+    those where the request, under `label`, reads the target's head as none
+    (`moved_away`, which reads the committed heads beside ClickHouse's rows); [] under the
+    ClickHouse authority. Read once a request (`request_work.memo`), as private work
+    (`uncounted_in_request`): which addresses it judges follows the shadow's heads,
+    whatever label they carry, so its statements and what they read count nowhere in the
+    request. An authority that did not answer fails every read of the request that takes
+    the term, and is not asked again in it."""
+    from server.core import pg
+
+    key = (org, target_of(namespace))
+    memo = request_work.memo("documents.moved_unpublished")
+    if key not in memo:
+        try:
+            memo[key] = await _moved_owed(org, key[1], label)
+        except (pg.PostgresUnavailableError, pg.PgPoolBusyError):
+            memo[key] = None
+            raise
+    if memo[key] is None:
+        raise pg.PostgresUnavailableError("Postgres did not answer")
+    return list(memo[key])
+
+
+async def _moved_owed(org: str, target: str, label: label_scope.LabelScope) -> list[str]:
+    """`_moved_unpublished`'s reads, a page of owed heads at a time."""
+    moved: set[str] = set()
+    with uncounted_in_request():
+        after = ""
+        while page := await heads_owed_in(org, shadow_of(target), limit=_OWED_PAGE, after=after):
+            uris = [uri for uri, _, _ in page]
+            moved |= await moved_away(org, target, uris, label)
+            if len(page) < _OWED_PAGE:
+                break
+            after = uris[-1]
+    return sorted(moved)
 
 
 def _unkept_sql(

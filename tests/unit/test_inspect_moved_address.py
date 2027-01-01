@@ -18,13 +18,13 @@ from typing import Any
 
 import pytest
 
-from server.core import request_work
+from server.core import naming, request_work
 from server.knowledge.app import inspect as ki
 from server.knowledge.store import inspect as store
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
 from tests.unit.test_knowledge_inspect import Stubs, _inp
-from tests.unit.test_knowledge_inspect_sql import _MOVED, _moved_world, _reads
+from tests.unit.test_knowledge_inspect_sql import _MOVED, _moved_row_owed, _moved_world, _reads
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -69,10 +69,12 @@ def stubs(monkeypatch: pytest.MonkeyPatch) -> Stubs:
     return Stubs(monkeypatch)
 
 
-def _on_local(monkeypatch: pytest.MonkeyPatch, stubs: Stubs, moved: bool) -> None:
-    """The `_LOCAL` reads on clickhouse-local over the world `moved`
-    picks, each call recorded as the harness records its stubs'."""
-    ch = _Scanned(*_moved_world(moved))
+def _on_local(
+    monkeypatch: pytest.MonkeyPatch, stubs: Stubs, moved: bool, *, published: bool = True
+) -> None:
+    """The `_LOCAL` reads on clickhouse-local over the world `moved` and `published`
+    pick, each call recorded as the harness records its stubs'."""
+    ch = _Scanned(*_moved_world(moved, published=published))
     for name, real in _LOCAL.items():
 
         async def call(*a: Any, _name: str = name, _real: Any = real, **kw: Any) -> Any:
@@ -91,8 +93,9 @@ async def _report(**fields: Any) -> tuple[dict[str, Any], str]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("one", [True, False], ids=["one document", "namespace"])
+@pytest.mark.parametrize("published", [True, False], ids=["published", "moved row owed"])
 async def test_a_report_at_a_moved_address_is_the_report_of_an_empty_one(
-    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, one: bool
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, one: bool, published: bool
 ) -> None:
     """Fails when knowledge.inspect, under a label scope that does not read the set a
     labelled write moved a document into the derived shadow under, reports the tombstone
@@ -101,22 +104,29 @@ async def test_a_report_at_a_moved_address_is_the_report_of_an_empty_one(
     retired among the retired versions, the live chunks count those left below it, or the
     ingestion figures take it for a write that replaced the address's failed job. Fails
     too when the report reads other statements, or carries other `Server-Timing` figures,
-    than the same report where the address never held a document. A reader of the set is
-    reported the moved document, its chunks and the write that replaced the job."""
+    than the same report where the address never held a document. So it does under the
+    Postgres authority while the moved row waits on its publication to ClickHouse after
+    the tombstone landed (`_moved_row_owed`), where the shadow's owed heads are read and
+    judged once, as private work. A reader of the set is reported the moved document, its
+    chunks and the write that replaced the job."""
     _reads(monkeypatch, 8)
     fields = {"source_uri": URI} if one else {}
     reports = []
-    for moved in (True, False):
+    for moved in (False, True):
         stubs.calls.clear()
-        _on_local(monkeypatch, stubs, moved)
+        owed = None if published or not moved else _moved_row_owed(monkeypatch)
+        _on_local(monkeypatch, stubs, moved, published=published)
         out, timing = await _report(**fields)
         # Each read the report sent, by how many times: its arguments hold the run's objects.
         reports.append((out, timing, {name: len(sent) for name, sent in stubs.calls.items()}))
+        assert owed is None or owed == [naming.shadow_of("ns")]
     assert reports[0] == reports[1]
     _, timing, calls = reports[0]
     assert timing == "app;dur=0"
     assert ("one_document" in calls) is one
     assert one or set(_LOCAL) - {"one_document"} <= set(calls)
+    if not published:
+        return
     _reads(monkeypatch, 7)
     stubs.calls.clear()
     _on_local(monkeypatch, stubs, True)

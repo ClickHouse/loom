@@ -12505,7 +12505,9 @@ default 20) bounds the listed documents and every finding's samples.
   write no job row, so that job no longer says what search serves. A metadata edit,
   with or without `reindex`, and a write of the text the document holds with no new
   original keep the row's `ingested_at` and replace nothing. A draft's publish stores
-  the time of the publish, whatever its text, and counts as a text write.
+  the time of the publish, whatever its text, and counts as a text write. The document
+  row is the one the caller is served at the address, so a source counts once in these
+  figures where the caller reads a person's kept version beside the shared document.
 - **`ingest_findings`**: one per check, in the same shape, each sample a `source_uri`
   with its job's id in `ingestion_ids`, and `without_document` counting the sources with
   no live document. A source is judged by its current job, and a `replaced` one by none
