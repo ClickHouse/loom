@@ -296,7 +296,7 @@ async def test_a_passage_a_query_pair_found_is_not_found_by_the_names_alone(
     sql, params, _ = store.candidate_sql(
         ORG, [NS], [], {}, _scope(ANA), reads, idfs, 10.0, keep=10, lexical=10, coarse=8,
         synonyms=leg, room=5, pair_reads=[PairRead(NS, pair, 10)], rarer_idfs={pair: 1.0},
-        n=5, shard_n=5,
+        n=5, pair_chunks={pair: 5},
     )  # fmt: skip
     assert params["x_plain"] == [*leg.plain, pair]
     client: Any = shard

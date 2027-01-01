@@ -636,7 +636,7 @@ def _send(
         pair_reads=plan.pair_reads,
         rarer_idfs=plan.rarer_idfs,
         n=plan.summed.n,
-        shard_n=plan.shard_chunks.get(s.shard, 0),
+        pair_chunks=plan.pair_chunks.get(s.shard, {}),
     )
 
     def run(client: ch.ContentShardClient, query_id: str) -> Awaitable[ShardAnswer]:

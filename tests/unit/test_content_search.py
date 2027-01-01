@@ -235,7 +235,7 @@ async def test_one_statement_returns_both_legs_each_namespaces_placement_and_its
         pair_reads=[PairRead(NS, PAIR, 1)],
         rarer_idfs={PAIR: 1.0},
         n=30,
-        shard_n=30,
+        pair_chunks={PAIR: 30},
     )
     settings_ = store.candidate_settings(threads=32, min_rows=1000, query_id="q2")
     found = await store.candidates(client, 1, ORG, sql, params, settings_)
@@ -354,8 +354,9 @@ def test_each_pair_read_is_a_scan_of_its_own_and_none_leaves_the_statement() -> 
     alone = store.lexical_sql(words, [NS, NS + 1], reads, idfs, 10.0, 20)
     weighed = {"org_id": ORG}
     same = store.lexical_sql(
-        weighed, [NS, NS + 1], reads, idfs, 10.0, 20, rarer_idfs={PAIR: 2.0}, n=1000, shard_n=100
-    )
+        weighed, [NS, NS + 1], reads, idfs, 10.0, 20, rarer_idfs={PAIR: 2.0}, n=1000,
+        pair_chunks={PAIR: 100},
+    )  # fmt: skip
     assert same == alone and weighed == words and "pair_postings" not in alone
     other = postings.term_id("beta gamma")
     paired = [
@@ -368,7 +369,7 @@ def test_each_pair_read_is_a_scan_of_its_own_and_none_leaves_the_statement() -> 
     params: dict[str, Any] = {"org_id": ORG}
     sql = store.lexical_sql(
         params, [NS, NS + 1], reads, idfs, 10.0, 20, pair_reads=paired,
-        rarer_idfs={PAIR: 2.0, other: 1.0}, n=1000, shard_n=100,
+        rarer_idfs={PAIR: 2.0, other: 1.0}, n=1000, pair_chunks={PAIR: 100, other: 40},
     )  # fmt: skip
     # A scan of pair_postings a (namespace, pair) read in order to its own limit, under its
     # namespace's bitmaps alone, beside the words' reads as they were.
@@ -386,7 +387,9 @@ def test_each_pair_read_is_a_scan_of_its_own_and_none_leaves_the_statement() -> 
         [30, 50, 50],
     )
     assert (params["x_rarer_terms"], params["x_rarer_idfs"]) == ([PAIR, other], [2.0, 1.0])
-    assert (params["x_n"], params["x_shard_n"]) == (1000, 100)
+    # Each pair's chunks beside its id, which the statement looks it up by.
+    assert params["x_n"] == 1000 and "_pc[indexOf(_pt, term)]" in sql
+    assert params["x_pair_chunks"] == [{PAIR: 100, other: 40}[t] for t in params["x_pair_terms"]]
     assert {k: v for k, v in params.items() if k in words} == words
 
 
@@ -400,15 +403,16 @@ async def _pair_scores(
     *,
     rarer: float,
     n: int = 1000,
-    shard_n: int = 100,
+    chunks: Mapping[int, int] | None = None,
 ) -> dict[int, float]:
     """Each chunk's lexical score on `shard` from alpha read whole in namespace NS and the
-    pair `reads`, the pair's rarer word's IDF `rarer`."""
+    pair `reads`, the pair's rarer word's IDF `rarer` and each pair's counted chunks on the
+    shard `chunks`, 100 of the pair's by default."""
     ns_ids = sorted({NS, *(r.ns_id for r in reads)})
     sql, params, _ = store.candidate_sql(
         ORG, ns_ids, [], {}, _pair_scope(*ns_ids), [TermRead(NS, ALPHA)], {ALPHA: 1.5}, 10.0,
         keep=20, lexical=100, coarse=8, pair_reads=reads, rarer_idfs={PAIR: rarer}, n=n,
-        shard_n=shard_n,
+        pair_chunks=chunks or {PAIR: 100},
     )  # fmt: skip
     client: Any = shard
     found = await store.candidates(client, 1, ORG, sql, params, {})
@@ -457,6 +461,13 @@ async def test_a_pair_row_weighs_with_the_rows_read_or_its_rarer_words_idf(
     # Read whole in both: the shard's rows against its chunks.
     both = await _pair_scores(shard, each(5, NS, other), rarer=0.7)
     assert both[4] == pytest.approx(_weight(1, bm25.idf(4, 100)))
+    # Two pairs read whole, each against the chunks of the namespaces that read it.
+    second = postings.term_id("beta gamma")
+    _insert(shard, "pair_postings", [_posting(second, 5)])
+    reads = [*each(5), PairRead(NS, second, 5)]
+    two = await _pair_scores(shard, reads, rarer=0.7, chunks={PAIR: 100, second: 40})
+    assert two[2] == pytest.approx(_weight(1, bm25.idf(3, 100)))
+    assert two[5] == pytest.approx(_weight(1, 1.5) + _weight(1, bm25.idf(1, 40)))
 
 
 @needs_ch
@@ -474,14 +485,14 @@ async def test_a_pair_counts_the_rows_n_counts_and_trails_no_stale_shard_count(
     _insert(shard, "postings", [_posting(ALPHA, 1)])
     reads = [PairRead(NS, PAIR, 100)]
     # Read whole: 2 counted rows of the 53 read, against the shard's 10, and ana finds all.
-    found = await _pair_scores(shard, reads, rarer=0.7, shard_n=10)
+    found = await _pair_scores(shard, reads, rarer=0.7, chunks={PAIR: 10})
     assert len(found) == 53 and found[20] == pytest.approx(_weight(1, bm25.idf(2, 10)))
     # A shard whose statistics count no chunk yet, or fewer than the pair's counted rows:
     # the rarer word's bound, never below the rows counted.
     for trailing in (0, 1):
-        found = await _pair_scores(shard, reads, rarer=0.7, shard_n=trailing)
+        found = await _pair_scores(shard, reads, rarer=0.7, chunks={PAIR: trailing})
         assert found[20] == pytest.approx(_weight(1, 0.7))
-        found = await _pair_scores(shard, reads, rarer=9.0, shard_n=trailing)
+        found = await _pair_scores(shard, reads, rarer=9.0, chunks={PAIR: trailing})
         assert found[20] == pytest.approx(_weight(1, bm25.idf(2, 1000)))
 
 
@@ -500,7 +511,7 @@ async def test_a_pair_read_reads_about_its_limit_of_a_long_list(shard: SearchSha
     sql, params, run_with = store.candidate_sql(
         ORG, ns_ids, [], {}, _pair_scope(NS), [TermRead(NS, ALPHA)], {ALPHA: 1.5}, 10.0,
         keep=20, lexical=20, coarse=8, pair_reads=[PairRead(NS, PAIR, 1000)],
-        rarer_idfs={PAIR: 0.7}, n=1000, shard_n=100,
+        rarer_idfs={PAIR: 0.7}, n=1000, pair_chunks={PAIR: 100},
     )  # fmt: skip
     rows, read = clickhouse_local.rows_read(
         sql, params, path=shard.path, settings=run_with, setup=["USE loom"]
@@ -706,11 +717,12 @@ def widest_reads(
 
 
 def widest_pairs(ns_ids: Sequence[int]) -> dict[str, Any]:
-    """The pair reads of the widest query's four pairs the plan sends a statement of
-    `ns_ids`, all on one shard, each cutting every word, at the pair-reads setting's cap:
-    as many as the cap, each namespace all four pairs while they fit."""
+    """The pair reads of the widest query's four pairs the plan sends shard 1's statement of
+    `ns_ids`, each namespace spread over shards 1 and 2 and cutting every word, at the
+    pair-reads setting's cap: as many as the cap, each namespace all four pairs while they
+    fit, and each scan bounded to the keys shard 1 owns of its namespace (`owned`)."""
     terms = [postings.term_id(w) for w in WIDEST_WORDS]
-    slices = {(ns, 1): 1000 for ns in ns_ids}
+    slices = {(ns, shard): 500 for ns in ns_ids for shard in (1, 2)}
     deep = TermStats(1000, ((0, 0, 1 << 40),))
     held = {t: dict.fromkeys(ns_ids, deep) for t in terms}
     scope = ScopeStats(1000 * len(ns_ids), 10_000 * len(ns_ids), held, tuple(ns_ids), slices)
@@ -723,7 +735,8 @@ def widest_pairs(ns_ids: Sequence[int]) -> dict[str, Any]:
         "pair_reads": plan.pair_reads,
         "rarer_idfs": plan.rarer_idfs,
         "n": plan.summed.n,
-        "shard_n": plan.shard_chunks[1],
+        "pair_chunks": plan.pair_chunks[1],
+        "owned": dict.fromkeys(ns_ids, (0, (1 << 63) - 1)),
     }
 
 
@@ -743,10 +756,12 @@ async def test_a_statement_of_both_legs_over_hundreds_of_namespaces_runs_under_t
     )  # fmt: skip
     # Five cut reads a namespace in the setting's ranges, at the default and at its cap, a
     # limited one in a branch, the vector leg, a withheld source in every bitmap, and the
-    # most pair reads the plan sends the statement: the setting's cap. The server's default
-    # parse limits: 256 KiB of text and 50,000 elements of syntax tree.
+    # most pair reads the plan sends the statement, the setting's cap, each bounded to the
+    # keys the shard owns. The server's default parse limits: 256 KiB of text and 50,000
+    # elements of syntax tree.
     assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST
     assert len(pairs["pair_reads"]) == pair_reads_cap()
+    assert all(f"x_own_lo{r.ns_id - NS}" in params for r in pairs["pair_reads"])
     assert all(f"rw{i}" in params for i in range(WIDEST))
     assert run_with == {}
     client: Any = shard

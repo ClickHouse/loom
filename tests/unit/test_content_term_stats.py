@@ -638,6 +638,9 @@ def test_a_deep_namespace_beside_a_hundred_small_ones_keeps_all_its_pairs() -> N
         range(1000, 1100)
     )
     assert plan.cut == {1}
+    # The pairs' rows on the shard come from the deep namespace alone, so a pair read whole
+    # weighs against its 101 counted chunks, not the shard's 115,051.
+    assert plan.pair_chunks == {1: dict.fromkeys((p.term for p in THREE), 101)}
 
 
 def test_the_pair_reads_go_to_the_most_cut_namespaces_first_within_the_setting() -> None:
@@ -647,7 +650,12 @@ def test_the_pair_reads_go_to_the_most_cut_namespaces_first_within_the_setting()
     taken = Counter(r.ns_id for r in plan.pair_reads)
     # Namespace 1 takes its three pairs, 3 the one left, and 2 none: the words there keep
     # their whole target.
-    assert taken == {1: 3, 3: 1} and sum(taken.values()) == 4
+    assert taken == {1: 3, 3: 1}
+    # Each pair weighs against the chunks of the namespaces that read it: of three equally
+    # rare pairs, the query's first those of 1 and 3, the other two those of 1 alone.
+    assert plan.pair_chunks == {
+        1: {THREE[0].term: 101 + 103, THREE[1].term: 101, THREE[2].term: 101}
+    }
     cut = {r.ns_id: round(_target(r)) for r in plan.reads if r.term == ALPHA}
     assert cut == {1: 2000 * 3 // 6, 2: 2000, 3: 2000 * 3 // 4}
     # However many namespaces are cut, the shard's statement holds no more than the setting.
@@ -680,6 +688,16 @@ def test_a_namespace_short_of_room_for_every_pair_reads_the_rarest_first() -> No
     # The words share their target with the pairs read alone: 2 words, 1 pair.
     assert {r.limit for r in one.pair_reads} == {math.ceil(2000 * 2 / 3)}
     assert set(one.rarer_idfs) == {_pair("capital", "france").term}
+    # Capital in fewer chunks than France is the rarer word of both "the capital" and
+    # "capital france": the commoner word ranks them, so "the" comes last.
+    held[capital], held[france] = {1: _held(10, 1 << 40)}, {1: _held(20, 1 << 40)}
+    tied = ScopeStats(1000, 100_000, held, (1,), {(1, 1): 1000})
+    one = _pair_plan(tied, terms, pairs, max_pair_reads=1)
+    assert [r.term for r in one.pair_reads] == [_pair("capital", "france").term]
+    two = _pair_plan(tied, terms, pairs, max_pair_reads=2)
+    assert [r.term for r in two.pair_reads] == [
+        _pair("capital", "france").term, _pair("the", "capital").term
+    ]  # fmt: skip
 
 
 def test_a_namespace_over_two_shards_takes_the_room_both_have() -> None:
@@ -694,7 +712,7 @@ def test_a_namespace_over_two_shards_takes_the_room_both_have() -> None:
     assert Counter(r.ns_id for r in none.pair_reads) == {2: 3}
 
 
-def test_the_plan_binds_each_pairs_rarer_word_idf_and_each_shards_chunks() -> None:
+def test_the_plan_binds_each_pairs_rarer_word_idf_and_its_chunks_on_each_shard() -> None:
     scope = _pairs_scope()
     plan = _pair_plan(
         scope, [ALPHA, BETA, GAMMA], [_pair("alpha", "gamma"), _pair("beta", "alpha")]
@@ -704,7 +722,10 @@ def test_the_plan_binds_each_pairs_rarer_word_idf_and_each_shards_chunks() -> No
         _pair("alpha", "gamma").term: bm25.idf(5, 1000),
         _pair("beta", "alpha").term: bm25.idf(0, 1000),
     }
-    assert plan.shard_chunks == {1: 300, 2: 700}
+    # Namespace 1 alone cuts a word and reads the pairs: each pair's chunks on each shard
+    # are its own, not namespace 2's 400 on shard 2.
+    paired = {_pair("alpha", "gamma").term: 300, _pair("beta", "alpha").term: 300}
+    assert plan.pair_chunks == {1: paired, 2: paired}
     assert not set(plan.rarer_idfs) & set(plan.summed.idfs)
 
 

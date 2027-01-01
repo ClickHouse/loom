@@ -312,8 +312,9 @@ async def test_a_candidate_statement_of_both_legs_over_hundreds_of_namespaces_ru
     shard = entry.shard_of_bucket(0)
     # 240 namespaces on the shard, each a slice, a withheld copy source and five terms, four
     # cut at a key and one limited, beside as many pair reads as the pair-reads setting's
-    # cap. The cut reads take the setting's ranges, at its default and at its cap, and the
-    # statement holds the server's default parse limits.
+    # cap, each bounded to the keys the shard owns. The cut reads take the setting's ranges,
+    # at its default and at its cap, and the statement holds the server's default parse
+    # limits.
     ns_ids = list(range(entry.ns_id, entry.ns_id + WIDEST))
     scope = widest_scope(principals(), ns_ids)
     slices, queries, reads, idfs = widest_reads(ns_ids, _query(entry, 0, 1))
@@ -324,6 +325,7 @@ async def test_a_candidate_statement_of_both_legs_over_hundreds_of_namespaces_ru
     )  # fmt: skip
     assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST
     assert len(params["x_pair_limits"]) == pair_reads_cap()
+    assert all(f"x_own_lo{r.ns_id - entry.ns_id}" in params for r in pairs["pair_reads"])
     assert run_with == {}
     client = await content_directory.search_client(shard)
     candidate = store.candidate_settings(threads=4, min_rows=0, query_id="")

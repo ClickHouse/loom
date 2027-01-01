@@ -468,14 +468,15 @@ class PairRead(NamedTuple):
 class LexicalPlan:
     """What the planner sends the shards of a scope: the scope's BM25 statistics of the
     query's words, the read of each word and each pair the leg draws candidates from in
-    each namespace, the IDF of each pair's rarer word, and each shard's counted chunks of
-    the scope, which weigh a pair's rows on the shard (`content_search.lexical_sql`)."""
+    each namespace, the IDF of each pair's rarer word, and on each shard each pair's counted
+    chunks of the namespaces there that read it, against which the pair read whole on the
+    shard is weighed (`content_search.lexical_sql`)."""
 
     summed: Summed
     reads: tuple[TermRead, ...]
     pair_reads: tuple[PairRead, ...]
     rarer_idfs: Mapping[int, float]
-    shard_chunks: Mapping[int, int]
+    pair_chunks: Mapping[int, Mapping[int, int]]
 
     @property
     def cut(self) -> frozenset[int]:
@@ -516,12 +517,13 @@ def plan(
     }
     word_reads = [_word_read(scope, ns, t, targets[ns]) for t in drawn for ns in targets]
     words = summed(scope, terms)
-    rarer = {
-        p.term: bm25.idf(min(chunks_of(scope, p.first), chunks_of(scope, p.second)), words.n)
-        for p in query_pairs
+    # Each pair's words' document frequencies, the rarer first.
+    dfs = {
+        p.term: sorted((chunks_of(scope, p.first), chunks_of(scope, p.second))) for p in query_pairs
     }
-    # The rarest pairs first, in query order between equals.
-    ranked = sorted({p.term: p for p in query_pairs}.values(), key=lambda p: -rarer[p.term])
+    # The pairs whose rarer word is rarest first, then whose commoner word is, in query
+    # order between equals.
+    ranked = sorted({p.term: p for p in query_pairs}.values(), key=lambda p: dfs[p.term])
     taken = _paired(scope, word_reads, len(ranked), max_pair_reads)
     for ns, k in taken.items():
         targets[ns] *= len(drawn) / (len(drawn) + k)
@@ -537,13 +539,15 @@ def plan(
         for p in ranked[:k]
     )
     # Each namespace reads a prefix of the ranked pairs: the longest holds every pair read.
-    read = ranked[: max(taken.values(), default=0)]
-    chunks: Counter[int] = Counter()
-    for (_, shard), counted in scope.slices.items():
-        chunks[shard] += counted
-    return LexicalPlan(
-        words, tuple(reads), pair_reads, {p.term: rarer[p.term] for p in read}, dict(chunks)
-    )
+    read_pairs = ranked[: max(taken.values(), default=0)]
+    rarer = {p.term: bm25.idf(dfs[p.term][0], words.n) for p in read_pairs}
+    # A pair's rows on a shard come from the namespaces there that read it, so a pair read
+    # whole weighs against their chunks alone.
+    chunks: dict[int, Counter[int]] = {}
+    for (ns, shard), counted in scope.slices.items():
+        for p in ranked[: taken.get(ns, 0)]:
+            chunks.setdefault(shard, Counter())[p.term] += counted
+    return LexicalPlan(words, tuple(reads), pair_reads, rarer, chunks)
 
 
 def _word_read(scope: ScopeStats, ns_id: int, term: int, target: float) -> TermRead:
@@ -556,23 +560,23 @@ def _word_read(scope: ScopeStats, ns_id: int, term: int, target: float) -> TermR
     return term_read(ns_id, term, stats, target)
 
 
-def _paired(scope: ScopeStats, reads: Sequence[TermRead], pairs: int, most: int) -> dict[int, int]:
-    """How many of the query's `pairs` each namespace reads, at most `most` reads in the
-    statement of each shard that holds it. Pairs recover the chunks a cut read of a word
-    misses, so they go to the namespaces whose `reads` of the words are cut: the most cut
-    reads first, then the most counted chunks, each all its pairs or as many as the fullest
-    of its shards has room for. A namespace whose words are read whole reads none."""
+def _paired(scope: ScopeStats, reads: Sequence[TermRead], count: int, cap: int) -> dict[int, int]:
+    """How many of the query's `count` pairs each namespace reads, at most `cap` reads in
+    the statement of each shard that holds it. Pairs recover the chunks a cut read of a
+    word misses, so they go to the namespaces whose `reads` of the words are cut: the most
+    cut reads first, then the most counted chunks, each all its pairs or as many as the
+    fullest of its shards has room for. A namespace whose words are read whole reads none."""
     cut = Counter(r.ns_id for r in reads if r.level is not None)
     shards: dict[int, list[int]] = {}
     rows: Counter[int] = Counter()
     for (ns, shard), counted in scope.slices.items():
         shards.setdefault(ns, []).append(shard)
         rows[ns] += counted
-    room = dict.fromkeys(itertools.chain.from_iterable(shards.values()), most)
+    room = dict.fromkeys((s for _, s in scope.slices), cap)
     taken: dict[int, int] = {}
     for ns in sorted(cut, key=lambda ns: (-cut[ns], -rows[ns], ns)):
         held = shards.get(ns, [])
-        k = min([pairs, *(room[s] for s in held)]) if held else 0
+        k = min([count, *(room[s] for s in held)]) if held else 0
         if k > 0:
             taken[ns] = k
             for s in held:

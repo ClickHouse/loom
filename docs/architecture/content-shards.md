@@ -626,10 +626,11 @@ no postings of counts as read whole): the namespace with the most cut reads firs
 one with the most counted chunks, each all the query's pairs before the next takes any, and
 a namespace whose terms are all read whole reads none. A shard's statement holds at most
 `knowledge_content_lexical_pair_reads` such scans, so a namespace takes as many pairs as the
-fullest of its shards has room for, those whose rarer term is rarest first; at 0 the plan
-reads none. A statement of both legs and five query terms over 240 namespaces at 128 cut
-ranges holds the server's default parse limits with 31 pair reads, where the setting allows
-24 and reads 16 by default.
+fullest of its shards has room for, those whose rarer term is rarest first, then those whose
+commoner term is; at 0 the plan reads none. A statement of both legs and five query terms
+over 240 namespaces at 128 cut ranges, each pair read bounded to the keys its shard owns of
+a namespace spread over shards, holds the server's default parse limits with 21 pair reads,
+where the setting allows 16 and reads 10 by default.
 
 The pairs read within the words' budget. With u terms under the cap and p pairs read in a
 namespace, every target there, a term's or a pair's, is u / (u + p) of the words' target,
@@ -641,13 +642,14 @@ chunks: the visible rows of namespace-wide groups. A labelled document's rows co
 a chunk's under an old group index until the masking pass deletes them, since the statement
 reads no head. A pair whose scans on the shard all stopped short of their limits was read
 whole: its document frequency is that count, against the shard's counted chunks of the
-scope, which the plan takes from the corpus rows the statistics read. A pair whose scan
-reached its limit in a namespace takes its rarer term's document frequency in the scope, an
-upper bound on the pair's, against the scope's N, and never less than the rows counted, as
-the statistics count nothing written since their refresh; so does a pair whose count is not
-below the shard's counted chunks, which then trail the rows (none yet, or fewer than written
-since). Completion and the final order are the words' alone: no pair id reaches completion's
-IDFs, so a pair changes which chunks are candidates, not how a candidate scores.
+namespaces that read the pair, which the plan takes from the corpus rows the statistics
+read. A pair whose scan reached its limit in a namespace takes its rarer term's document
+frequency in the scope, an upper bound on the pair's, against the scope's N, and never less
+than the rows counted, as the statistics count nothing written since their refresh; so does
+a pair whose count is not below those chunks, which then trail the rows (none yet, or fewer
+than written since). Completion and the final order are the words' alone: no pair id reaches
+completion's IDFs, so a pair changes which chunks are candidates, not how a candidate
+scores.
 
 A caller who can read a share of a namespace below
 `knowledge_content_lexical_widen_below_share` reads that setting over its share times as

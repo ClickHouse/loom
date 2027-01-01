@@ -4577,10 +4577,11 @@ class KnowledgeSettings(BaseModel):
     # go to the namespaces where the lexical leg over content shards cuts a word's read, the
     # most cut first, each all its pairs, the rarest first when they do not all fit; 0 reads
     # none, and the words their whole budget. A statement of both legs and five query terms
-    # over 240 namespaces at 128 cut ranges holds the server's default parse limits with 31
-    # of them: at most 24 keeps a margin, and the default about half
+    # over 240 namespaces at 128 cut ranges, each pair read bounded to the keys its shard
+    # owns of a namespace spread over shards, holds the server's default parse limits with
+    # 21 of them: at most 16 keeps a margin, and the default about half
     # (docs/architecture/content-shards.md#the-lexical-leg).
-    knowledge_content_lexical_pair_reads: Annotated[int, LIVE] = Field(default=16, ge=0, le=24)
+    knowledge_content_lexical_pair_reads: Annotated[int, LIVE] = Field(default=10, ge=0, le=16)
     # Key ranges of reads cut at a level one shard's candidate statement holds, whose
     # planning time grows with them: past them, cut reads of one term on the shard share a
     # range, read to their deepest cut-off, with the same candidates and more rows read; a

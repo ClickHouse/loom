@@ -191,7 +191,7 @@ def lexical_sql(
     pair_reads: Sequence[PairRead] = (),
     rarer_idfs: Mapping[int, float] | None = None,
     n: int = 0,
-    shard_n: int = 0,
+    pair_chunks: Mapping[int, int] | None = None,
 ) -> str:
     """The lexical leg over `ns_ids` of one shard: its best `keep` chunk versions a group
     index by BM25, over the postings of the planner's `reads` of the namespaces there and
@@ -275,7 +275,7 @@ def lexical_sql(
             paired,
             rarer_idfs=rarer_idfs or {},
             n=n,
-            shard_n=shard_n,
+            pair_chunks=pair_chunks or {},
             owned=owned or {},
         )
         union = f"(SELECT *, {idf} AS idf, 0 AS pair FROM ({union})) UNION ALL ({rows})"
@@ -308,15 +308,15 @@ def _pair_rows(
     *,
     rarer_idfs: Mapping[int, float],
     n: int,
-    shard_n: int,
+    pair_chunks: Mapping[int, int],
     owned: Mapping[int, tuple[int, int]],
 ) -> str:
     """The rows the pair `reads` of one shard find that the caller reads, each with its
     pair's IDF and marked as a pair's: each read its own scan of one (namespace, pair) to
     its limit, of the keys the shard owns of a namespace of `owned`, and the IDF from the
-    rows the shard read of the pair, with `rarer_idfs`, the scope's `n` and the shard's
-    counted chunks `shard_n` (docs/architecture/content-shards.md#the-lexical-leg). Values
-    bound in `params`."""
+    rows the shard read of the pair, with `rarer_idfs`, the scope's `n` and each pair's
+    `pair_chunks`, the shard's counted chunks of the namespaces that read it
+    (docs/architecture/content-shards.md#the-lexical-leg). Values bound in `params`."""
     at = {ns: i for i, ns in enumerate(ns_ids)}
     terms = sorted({r.term for r in reads})
     params.update(
@@ -326,7 +326,7 @@ def _pair_rows(
         x_rarer_terms=list(rarer_idfs),
         x_rarer_idfs=[float(v) for v in rarer_idfs.values()],
         x_n=n,
-        x_shard_n=shard_n,
+        x_pair_chunks=[pair_chunks.get(t, 0) for t in terms],
         r_wide=PRINCIPAL_NAMESPACE,
     )
     scans = []
@@ -357,21 +357,24 @@ def _pair_rows(
     )
     tallied = (
         "SELECT *, countIf(counted) OVER (PARTITION BY term) AS found, "
-        f"max(reached) OVER (PARTITION BY term) AS cut FROM ({marked})"
+        "max(reached) OVER (PARTITION BY term) AS cut, "
+        f"_pc[indexOf(_pt, term)] AS shard_chunks FROM ({marked})"
     )
-    # Read whole, the count against the shard's chunks; cut, or counting no fewer rows than
-    # the shard's statistics count chunks, the rarer word's bound, never below the count.
+    # Read whole, the count against the shard's chunks of the namespaces that read the pair;
+    # cut, or counting no fewer rows than the statistics count those chunks, the rarer
+    # word's bound, never below the count.
     bound = (
         "transform(term, {x_rarer_terms:Array(UInt64)}, {x_rarer_idfs:Array(Float64)}, "
         "toFloat64(0))"
     )
     idf = (
-        f"if(cut OR found >= {{x_shard_n:UInt64}}, "
+        "if(cut OR found >= shard_chunks, "
         f"least({bound}, {bm25.idf_sql('found', '{x_n:UInt64}')}), "
-        f"{bm25.idf_sql('found', '{x_shard_n:UInt64}')})"
+        f"{bm25.idf_sql('found', 'shard_chunks')})"
     )
     return (
-        "WITH {x_pair_terms:Array(UInt64)} AS _pt, {x_pair_limits:Array(UInt32)} AS _pl "
+        "WITH {x_pair_terms:Array(UInt64)} AS _pt, {x_pair_limits:Array(UInt32)} AS _pl, "
+        "{x_pair_chunks:Array(UInt64)} AS _pc "
         f"SELECT {_READ_COLUMNS}, {idf} AS idf, 1 AS pair FROM ({tallied}) "
         f"WHERE readable SETTINGS {_PAIR_READ}"
     )
@@ -468,7 +471,7 @@ def candidate_sql(
     pair_reads: Sequence[PairRead] = (),
     rarer_idfs: Mapping[int, float] | None = None,
     n: int = 0,
-    shard_n: int = 0,
+    pair_chunks: Mapping[int, int] | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """The candidate statement of one shard over the scope's namespaces `ns_ids` there: the
     caller's readable bitmap of each, computed once; the vector leg over `slices` (none: the
@@ -476,7 +479,7 @@ def candidate_sql(
     `org_lists` when given (`vector_codes.leg_parts`); the lexical leg's `reads`, its best
     `lexical` chunk versions and, with the glossary leg's `synonyms`, its best `room` the
     names alone found (no reads, or `after` given: none), and its `pair_reads` weighed with
-    `rarer_idfs`, `n` and `shard_n` (`lexical_sql`); each namespace's `placement` row;
+    `rarer_idfs`, `n` and `pair_chunks` (`lexical_sql`); each namespace's `placement` row;
     and the bitmaps' counts of each namespace's rows and of the caller's readable ones. Both
     legs keep only the documents the shard owns of a namespace of `owned`, one spread over
     shards. A follow-up below a shard's bound (`after`) reads the vector leg alone. Its text, its
@@ -529,7 +532,7 @@ def candidate_sql(
             pair_reads=pair_reads,
             rarer_idfs=rarer_idfs,
             n=n,
-            shard_n=shard_n,
+            pair_chunks=pair_chunks,
         )
         values = {
             "kind": str(_LEXICAL),
