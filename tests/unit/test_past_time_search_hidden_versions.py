@@ -1212,6 +1212,79 @@ async def test_a_name_deleted_by_the_time_asked_leaves_the_key_to_the_other_name
     assert counted == counted_without
 
 
+# The reader's own versions of `m` in the shadow, of a life first written before the
+# window: one an anonymizing expiry stamped, after the namespace's version, and the
+# shadow's head today above it.
+_ANONYMIZED = replace(_MINE, at=_SHADOW_DELETED, first_write=_LONG_AGO, redaction=ANONYMIZED_REASON)
+_SHADOW_HEAD = replace(_MINE, at=_BETWEEN, first_write=_LONG_AGO)
+
+
+@pytest.mark.parametrize("window", [True, False], ids=["window", "no-window"])
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("way", HIDDEN)
+async def test_a_key_the_other_names_anonymizing_expiry_passes_counts_as_a_read_by_key(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, world_time: bool, window: bool
+) -> None:
+    """A key whose namespace version is below an anonymizing expiry the shadow's life
+    carries, and whose shadow head is above it, is judged by the shadow's head, the newer,
+    as a read of it by key judges it: under a retention window that has passed the
+    shadow's life the read answers `not_retained`, and the search serves no hit and
+    counts the key once in `retention_window`; with no window both serve the shadow's
+    head. The answer and the statements the request counts, with their parameters, are
+    those of the namespace without a hidden version below both. Fails when the set tests
+    the anonymizing expiry against the version the pick puts first, the namespace's
+    under the window, whose name a read by key finds: the key then leaves the set and
+    counts in no gap."""
+    if window:
+        monkeypatch.setattr(reads.settings, "retention_memory_days", _WINDOW_DAYS)
+    namespace = _readable()
+    history = (namespace, _ANONYMIZED, _SHADOW_HEAD)
+    heads = (namespace, _SHADOW_HEAD)
+    key = await _read_by_key(clickhouse, history, heads, READER, world_time=world_time)
+    aged = ("not_retained", ["retention_window"], None)
+    assert key == (aged if window else ("value", [], _SHADOW_HEAD.text))
+    hidden = _hidden_in(way, at=_EARLIER, first_write=_EARLIER)
+    answer, counted = await _search(
+        clickhouse, (hidden, *history), world_time=world_time, reader=READER, heads=heads
+    )
+    answer_without, counted_without = await _search(
+        clickhouse, history, world_time=world_time, reader=READER, heads=heads
+    )
+    if window:
+        assert _hits(answer_without) == _WITHOUT_M
+        assert _gap(answer_without, "retention_window") == 1
+    else:
+        served = ("m", f"{_SHADOW_HEAD.text} (#m)")
+        assert _hits(answer_without) == [_SERVED[0], served, _SERVED[2]]
+    assert answer == answer_without
+    assert counted == counted_without
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_name_whose_head_today_another_person_keeps_leaves_the_hit_to_the_other_name(
+    clickhouse: Any, world_time: bool
+) -> None:
+    """A key whose shadow head today is another person's kept version, above the
+    reader's own version there, and whose namespace version at the time asked is older
+    than the reader's own, is a hit for a reader of the shadow with the namespace's
+    version, as a read of it by key serves it: the read leaves out a name whose head today
+    it may not read, and so does the set's check of the heads today, so the set ranks the
+    namespace's version. Fails when the set ranks the key by the reader's own shadow
+    version, the newer, which the guards do not serve."""
+    namespace = _readable()
+    theirs = _Version(SHADOW, "m", THEIRS, "harbor crane mike, theirs", 0.05, at=_BETWEEN)
+    history = (namespace, replace(_MINE, at=_SHADOW_DELETED), theirs)
+    heads = (namespace, theirs)
+    # The loader reads the other person's kept set, which the reader's statements leave out.
+    reader = replace(READER, kept={SHADOW: frozenset({THEIRS[0]})})
+    key = await _read_by_key(clickhouse, history, heads, reader, world_time=world_time)
+    assert key == ("value", [], namespace.text)
+    answer, _ = await _search(
+        clickhouse, history, world_time=world_time, reader=reader, heads=heads
+    )
+    assert _hits(answer) == _SERVED
+
+
 # The readers of a key under one name: one with nothing to leave out, whose set tests no
 # label, and those of `_LAYOUTS`.
 _ONE_NAME_READERS = ("nothing-to-leave-out", *_LAYOUTS)

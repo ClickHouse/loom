@@ -482,7 +482,9 @@ def _by_name(
     version though the namespace's is newer, and where the shadow's head at the bound is a
     delete it judges the namespace's. The check is judged at `today.now_s`, at or after
     the guards' instant, so a head that falls due between the two counts as removed here
-    and served there.
+    and served there. The anonymizing expiry is tested against the highest of the heads
+    of the names that count, which that order does not move, as the one-name statement
+    tests it against the key's head.
 
     Each name's head at the bound, its rows, whether they differ and their count are
     those of the versions the request may read, and a name gives the key a head only
@@ -498,8 +500,9 @@ def _by_name(
     counts, and a key with no other name is left out. The test is of the newest version
     the statement reads: another person's kept version is none of them
     (`label_scope.unkept_and`), so where it is a name's newest, that name is judged by its
-    newest version below, and the read of the ranked keys leaves the key's hit out when it
-    serves the other name's version, as the one-name statement leaves it out.
+    newest version below. The heads today leave it out too, so the check serves that name
+    nothing, and the pick puts first the other name's version where a read by key finds
+    one: the key is a hit with that version, as a read by key serves it.
 
     The key is left out where a delete above the bound ended it, which a read by key reads
     as `since: deleted` (`app.past_time._ended`): a delete under one name ended the key
@@ -556,7 +559,12 @@ def _by_name(
     # version it finds first, which is that of a name whose head today the head check
     # serves and whose head at the bound passes the tests (or may, where its rows differ),
     # then `n_rank`. Every head `n_rank` orders is one the request may read, so its
-    # `flag(3)` term, that the request may read it, is the same for each.
+    # `flag(3)` term, that the request may read it, is the same for each. The found bit
+    # is bit 67, the next above `n_rank`'s flags at bits 64 to 66, above the version.
+    # An anonymizing expiry is tested against the highest head of the names that count,
+    # which the pick does not move, as the one-name statement tests it against the key's
+    # head: the name the pick puts first may hold an older version than the head a read by
+    # key judges the key by.
     found = f"{_SERVES} AND (n_head_passes OR n_head_differs)"
     pick = f"bitOr(bitShiftLeft(toUInt128({found}), 67), n_rank)"
     sql = f"""
@@ -583,13 +591,13 @@ def _by_name(
                maxIf(n_ever_consolidated, n_today) AS ever_consolidated,
                maxIf(n_anonymized_through, n_today) AS anonymized_through,
                counted_rows > 0 AND key_delete = 0
-                   AND anonymized_through < named_version
+                   AND anonymized_through < maxIf(n_head_version, {counts})
                    AND NOT ever_high AND NOT ever_consolidated
                    AND (head_differs OR head_passes) AS named,
                argMaxIf(n_head_version, {pick}, {read_counts}) AS read_version,
                argMaxIf(n_head_sha, {pick}, {read_counts}) AS read_sha,
                sumIf(n_counted_rows, {read_counts}) > 0
-                   AND max(n_anonymized_read) < read_version
+                   AND max(n_anonymized_read) < maxIf(n_head_version, {read_counts})
                    AND NOT max(n_high_read) AND NOT max(n_consolidated_read)
                    AND (maxIf(n_head_differs, {read_counts})
                         OR argMaxIf(n_head_passes, {pick}, {read_counts})) AS readable,
