@@ -360,13 +360,16 @@ def _apply_caller_ceilings(out: dict[str, Any], cls: str) -> None:
 # runs every read statement under these ceilings, whatever code issues it. As with
 # the caller-shaped ceilings, each only lowers the statement's own value, and a cap
 # fails the read rather than truncating it.
-_ceilings_var: ContextVar[dict[str, int] | None] = ContextVar("ch_statement_ceilings", default=None)
+_ceilings_var: ContextVar[dict[str, float] | None] = ContextVar(
+    "ch_statement_ceilings", default=None
+)
 
 
 @contextmanager
-def statement_ceilings(**ceilings: int) -> Iterator[None]:
+def statement_ceilings(**ceilings: float) -> Iterator[None]:
     """Every read statement in this block runs at or under `ceilings`, ClickHouse
-    settings such as `max_memory_usage` or `max_result_bytes`."""
+    settings such as `max_memory_usage`, `max_result_bytes` or `max_execution_time` in
+    seconds, a fraction included."""
     token = _ceilings_var.set({**(_ceilings_var.get() or {}), **ceilings})
     try:
         yield
