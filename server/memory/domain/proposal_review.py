@@ -9,7 +9,7 @@ from typing import Any
 
 from server.core.errors import AuthInsufficientError
 from server.core.hashing import served_row_value, sha256_value
-from server.core.naming import key_names, target_of
+from server.core.naming import other_key_name, target_of
 
 _permits: ContextVar[frozenset[tuple[Any, ...]]] = ContextVar(
     "proposal_review_permits", default=frozenset()
@@ -60,8 +60,7 @@ def other_name(key: tuple[str, ...]) -> _Key:
     """The identity key `key` has under the other of its two names: a target's under the
     derived shadow, and a shadow's under the target."""
     org, namespace, agent, user_id, session_id, memory_key = key
-    [other] = (name for name in key_names(namespace) if name != namespace)
-    return org, other, agent, user_id, session_id, memory_key
+    return org, other_key_name(namespace), agent, user_id, session_id, memory_key
 
 
 def served_sha256(row: Any) -> str:

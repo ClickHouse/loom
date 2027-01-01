@@ -1332,7 +1332,7 @@ async def live_heads(org: str, target: HistoryTarget) -> KeyHeads:
         _key_identity(org, target), target.memory_key, scope=WHOLE_NAMESPACE, strong=True
     )
     by_name = {head.namespace: head for head in heads}
-    (other,) = (n for n in naming.key_names(target.namespace) if n != target.namespace)
+    other = naming.other_key_name(target.namespace)
     return KeyHeads(by_name.get(target.namespace), by_name.get(other))
 
 

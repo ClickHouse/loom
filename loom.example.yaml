@@ -5179,6 +5179,11 @@ settings:
   # [live]
   # knowledge_content_lexical_df_share_cap: 0.1
 
+  # Reads of the query's adjacent-term pairs one shard's candidate statement holds,
+  # fewer when its words leave less room under the parse limits; 0 reads none
+  # (docs/architecture/content-shards.md#the-lexical-leg). [live]
+  # knowledge_content_lexical_pair_reads: 6
+
   # Key ranges of reads cut at a level one shard's candidate statement holds, whose
   # planning time grows with them: past them, cut reads of one term on the shard share a
   # range, read to their deepest cut-off, with the same candidates and more rows read; a

@@ -1168,8 +1168,7 @@ def by_stored[R: Mapping[str, Any]](rows: Iterable[R]) -> dict[StoredAt, list[R]
 def other_name(at: StoredAt) -> StoredAt:
     """The same writer and id under the other name of its namespace: a target's derived
     shadow, or a shadow's target."""
-    [other] = (n for n in naming.key_names(at.namespace) if n != at.namespace)
-    return at._replace(namespace=other)
+    return at._replace(namespace=naming.other_key_name(at.namespace))
 
 
 async def heads_by_identity(

@@ -2452,8 +2452,8 @@ The source list says what follows from the last verification. For each assigned 
 - `copies_withheld_at`: when its copies stop being served unless the worker verifies the
   connection first.
 - `copies_delete_at`: when they are deleted unless it does.
-- `copies_withheld`: how many of its copies are withheld now, present only between those
-  two times, and 0 when the source holds no copy.
+- `copies_withheld`: how many of its copies you may read are withheld now, present only
+  between those two times, and 0 when there is none.
 - `verified_gap_seconds` and `outside_bound`: the seconds between its last two verified
   turns, and `withhold` or `delete` when that is longer than the bound past which its
   copies are withheld or deleted, so the source loses them between every two turns.
@@ -12404,7 +12404,13 @@ default 20) bounds the listed documents and every finding's samples.
   where a search keeps the state for 30 s and the two counts for as long as its corpus
   statistics (`LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S`), so a search can follow the block by
   that long. The block is null, and the check skipped, when its read failed or the
-  server has no embedding model.
+  server has no embedding model. It is null too, with the check skipped and a `skipped`
+  line that names no count, for a caller whose labels may hide a row of the namespace (a
+  removal it does not hold, removals that could not be read, or a set of the derived
+  shadow it does not read, such as the one a document was moved into): its counts are of
+  every chunk of the namespace, those below the moved document's tombstone included,
+  where `chunks` counts only those the caller reads. A label state the server cannot
+  read fails the report with a 503.
 - **`listed`**: the newest live documents, each with its version, its `revision`, the
   `ingestion_id` of the `knowledge.ingest` job that published it (empty for a text
   write), its retired versions, its live chunks (searchable, unembedded, under another
