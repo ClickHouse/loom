@@ -536,7 +536,7 @@ async def test_a_label_too_wide_copy_is_refused_by_its_reason(
         raise LabelTooWideError("too wide", namespaces=["r1", "r2"], limit=1, cause="width")
 
     monkeypatch.setattr(copy_rules, "copy_one", too_wide)
-    out = await copy_rules._propose(_row(), Outcome("would_apply", "", "id-1"))
+    out = await copy_rules._propose(_row(), Outcome("would_apply", "", "id-1"), waits=False)
     assert out == (Outcome("refused", "label_too_wide", "id-1"), None, False)
 
 

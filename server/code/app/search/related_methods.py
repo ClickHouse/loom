@@ -10,9 +10,12 @@ from server.code.app.search.factory_member import VerifyFactory, select_decorato
 from server.code.app.search.failure_source import select_failure
 from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_evidence import select_go
+from server.code.app.search.go_method_path import select_go_path
 from server.code.app.search.java_members import select_java_members
 from server.code.app.search.priors import query_names_file
+from server.code.app.search.python_branches import select_python_branch
 from server.code.app.search.receiver_methods import select_receiver
+from server.code.app.search.rust_evidence import select_rust
 from server.code.app.search.script_evidence import select_script
 from server.code.app.search.script_factories import select_factory
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
@@ -85,7 +88,7 @@ def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed:
         if bare_name(unnumbered(unit.symbol)) in mentioned
     }
     pinned = set(range(fixed))
-    if ranked[0].kind == "function" or ranked[0].path.endswith(".java"):
+    if ranked[0].kind == "function" or ranked[0].path.endswith((".java", ".rs")):
         pinned.update(named.difference(selected))
     moved = [i for i in selected if i not in pinned]
     free = iter(moved + [i for i in range(len(ranked)) if i not in pinned and i not in selected])
@@ -130,6 +133,30 @@ def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> t
     return select_receiver(ranked, query, duplicates)
 
 
+def _place_path(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    if (
+        not _eligible(st, ranked, query, fixed=3)
+        or not (path := select_go_path(ranked, query, duplicates))
+        or not _eligible(st, ranked, query, fixed=path.fixed)
+    ):
+        return ranked
+    direct = select_go(ranked, query, duplicates) if _eligible(st, ranked, query) else ()
+    if direct:
+        # Leave a complete path or a possible callback to the direct selector.
+        # A method in another file can follow its guards when a slot remains.
+        root, helper = path.selected
+        if direct[0] != root or helper in direct or ")(" in ranked[root].body:
+            return ranked
+        order = _place(st, ranked, query, duplicates, (*direct, helper), priority=direct)
+    else:
+        order = _place(st, ranked, path.query, duplicates, path.selected, fixed=path.fixed)
+    if order is not ranked:
+        st.group_question = path.subject
+    return order
+
+
 async def place_related(
     st: _SearchState,
     ranked: list[CodeUnit],
@@ -140,22 +167,47 @@ async def place_related(
     verify_factory: VerifyFactory | None = None,
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
-    if not ranked or not ranked[0].path.endswith((".go", ".py", ".java", *_SCRIPT)):
+    if not ranked or not ranked[0].path.endswith((".go", ".py", ".java", ".rs", *_SCRIPT)):
         return ranked
-    # The outline and its constructor can have separate definition hits.
-    # Keep the leading slots and use at most two for the Java methods.
+    query = " ".join(query.split())
+    if ranked[0].path.endswith(".go"):
+        order = _place_path(st, ranked, query, duplicates)
+        if order is not ranked:
+            return order
+    # Some selectors reserve enough leading slots for two resolved
+    # definitions, such as an outline and its constructor.
     java = ranked[0].path.endswith(".java")
-    if not _eligible(st, ranked, query, fixed=3 if java else None):
+    python_pair = ranked[0].path.endswith(".py") and len(st.definition_rows) == 2
+    if not _eligible(st, ranked, query, fixed=3 if java or python_pair else None):
         return ranked
     # Resolve the shared question parser here because it imports search.
     from server.code.app.search.function_question import _OTHER_SUBJECT
 
-    query = " ".join(query.split())
     if _OTHER_SUBJECT.search(query):
         return ranked
     if java:
         selected = select_java_members(ranked, query, duplicates)
         return _place(st, ranked, query, duplicates, selected, fixed=3) if selected else ranked
+    if ranked[0].path.endswith(".rs"):
+        if not (rust := select_rust(ranked, query, duplicates)):
+            return ranked
+        placed = _place(st, rust.ranked, query, rust.duplicates, rust.selected)
+        return ranked if placed is rust.ranked else placed
+    if ranked[0].path.endswith(".py") and st.definition_rows:
+        defined = {str(row["chunk_id"]) for row in st.definition_rows}
+        if branch := select_python_branch(ranked, query, duplicates, defined):
+            return _place(
+                st,
+                ranked,
+                query,
+                duplicates,
+                branch.members,
+                fixed=branch.fixed,
+                entry=branch.entry,
+            )
+        # Other selectors only protect one resolved definition.
+        if python_pair:
+            return ranked
     if ranked[0].path.endswith(".py") and (hook := select_emitted_hook(ranked, query, duplicates)):
         generator, documentation = hook
         return _place(st, ranked, query, duplicates, (generator,), entry=documentation)

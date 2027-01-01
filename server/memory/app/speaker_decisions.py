@@ -28,6 +28,7 @@ from typing import Final
 
 from server.core import pg
 from server.core.ch import decision_reads
+from server.core.naming import key_names
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import names_person, quoted_runs
 from server.knowledge.domain.discussion import normalize_name
@@ -460,8 +461,10 @@ async def residue(org: str, keys: Sequence[MemoryKey]) -> dict[str, int]:
     (every version), `loom.memory_versions` and `loom.decision_reviews`
     (`decisions:<table>`), edges not yet written deleted (`decisions:loom.decision_sources`)
     and, under the Postgres authority, its heads and revisions
-    (`decisions:pg:memory_current`, `decisions:pg:memory_journal`). A key with nothing left
-    counts nothing."""
+    (`decisions:pg:memory_current`, `decisions:pg:memory_journal`). The rows and heads
+    count under both names of each key's namespace (`naming.key_names`): a labelled write
+    stored a decision in the derived shadow, where its purge takes them too. A key with
+    nothing left counts nothing."""
     wanted = sorted(set(keys))
     by_ns: dict[str, list[str]] = defaultdict(list)
     for k in wanted:
@@ -469,17 +472,22 @@ async def residue(org: str, keys: Sequence[MemoryKey]) -> dict[str, int]:
     out: dict[str, int] = defaultdict(int)
     for ns, names in sorted(by_ns.items()):
         for start in range(0, len(names), PURGE_BATCH):
-            for table, n in (
-                await purge_store.rows_left(org, ns, names[start : start + PURGE_BATCH])
-            ).items():
-                out[f"decisions:{table}"] += n
+            for name in key_names(ns):
+                for table, n in (
+                    await purge_store.rows_left(org, name, names[start : start + PURGE_BATCH])
+                ).items():
+                    out[f"decisions:{table}"] += n
     edges = await store.edges_of_decisions(org, wanted)
     out["decisions:loom.decision_sources"] += sum(
         1 for found in edges.values() for e in found if e.state in _SERVED_EDGES
     )
     if pg.enabled():
         for start in range(0, len(wanted), PURGE_BATCH):
-            identities = [(org, *k) for k in wanted[start : start + PURGE_BATCH]]
+            identities = [
+                (org, name, *k[1:])
+                for k in wanted[start : start + PURGE_BATCH]
+                for name in key_names(k[0])
+            ]
             for table, n in (await pg_memory.key_rows_left(identities)).items():
                 out[f"decisions:pg:{table}"] += n
     return {t: n for t, n in out.items() if n}
