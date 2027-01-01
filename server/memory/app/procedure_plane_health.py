@@ -93,11 +93,21 @@ def fold(row: dict[str, Any] | None, *, window_days: int) -> ProcedurePlane:
     return p
 
 
-# The procedural rows at the names `/*names*/` binds, hidden ones too, each with whether the
-# caller's label scope admits it (`/*served*/`): per key of a target, whether the caller is
-# served every row, and the live rows and quarantines it is served. Then the runs of the
-# window, one group a key of a target, and the two joined, so a run counts only where the
-# caller is served every procedural row of its key, as no run row carries a label.
+# Each key of a target with a live procedural row the caller's label condition admits
+# (`/*served*/`, after `FINAL`), with the active rows and the quarantined ones among them.
+_PROCEDURES = """
+procedures AS (
+    SELECT {target} AS target, memory_key,
+           countIf(status = 'active') AS active,
+           countIf(status = 'active' AND JSONHas(value, 'quarantined')) AS quarantined_rows
+    FROM loom.memory FINAL
+    WHERE org = {org:String} AND memory_type = 'procedural' AND tombstoned_at IS NULL
+      AND /*served*/
+    GROUP BY target, memory_key
+)"""
+
+# The packs of the window from the ledger; its runs, one group a key of a target, joined to
+# the keys the caller is served (`/*procedures*/`), since no run row carries a label.
 _PLANE = """
 WITH pk AS (
     SELECT
@@ -109,18 +119,7 @@ WITH pk AS (
       AND ts > now() - INTERVAL {days:UInt16} DAY
       AND operation = 'context.pack' AND success
 ),
-procedures AS (
-    SELECT target, memory_key, min(served) AS every_served,
-           countIf(served AND live) AS active, countIf(served AND live AND held) AS held
-    FROM (
-        SELECT {target} AS target, memory_key, /*served*/ AS served,
-               status = 'active' AND tombstoned_at IS NULL AS live,
-               JSONHas(value, 'quarantined') AS held
-        FROM loom.memory FINAL
-        WHERE org = {org:String} AND memory_type = 'procedural'/*names*/
-    )
-    GROUP BY target, memory_key
-),
+/*procedures*/,
 runs AS (
     SELECT namespace AS target, memory_key,
            count() AS ledger_rows, countIf(run_ok) AS ledger_ok,
@@ -137,12 +136,11 @@ runs AS (
     GROUP BY namespace, memory_key
 ),
 judged AS (
-    SELECT sum(p.active) AS active_procedures, sum(p.held) AS quarantined,
-           sumIf(r.ledger_rows, p.every_served) AS ledger_rows,
-           sumIf(r.ledger_ok, p.every_served) AS ledger_ok,
-           countIf(p.every_served AND r.ledger_rows > 0) AS procedures_run,
-           sumIf(r.retention_pairs, p.every_served) AS retention_pairs,
-           sumIf(r.retention_ok_after_ok, p.every_served) AS retention_ok_after_ok
+    SELECT sum(p.active) AS active_procedures, sum(p.quarantined_rows) AS quarantined,
+           sum(r.ledger_rows) AS ledger_rows, sum(r.ledger_ok) AS ledger_ok,
+           countIf(r.ledger_rows > 0) AS procedures_run,
+           sum(r.retention_pairs) AS retention_pairs,
+           sum(r.retention_ok_after_ok) AS retention_ok_after_ok
     FROM procedures AS p
     LEFT JOIN runs AS r ON r.target = p.target AND r.memory_key = p.memory_key
 )
@@ -154,6 +152,12 @@ FROM pk, judged
 """
 
 
+def _served_procedures(scope: label_scope.LabelScope, params: dict[str, Any]) -> str:
+    """`_PROCEDURES` under `scope`'s condition, its values bound in `params`."""
+    served = label_scope.namespaces_sql(scope, params, table="loom.memory")
+    return _PROCEDURES.replace("{target}", naming.target_sql()).replace("/*served*/", served)
+
+
 async def procedure_plane(
     ch: Any,
     *,
@@ -163,25 +167,15 @@ async def procedure_plane(
     window_days: int = 7,
 ) -> ProcedurePlane:
     """One read over agent_events, procedure_runs and the procedural rows, of `namespace`
-    or with None of the whole org, judged by `scope`, the caller's label scope over the
-    same: a procedural row counts only where the scope admits it, and a run, whose row
-    carries no label, only where the scope admits every procedural row of its key, under
-    the target's name and its derived shadow's, since a run of a kept version or of a
-    labelled copy is recorded under the target's name and key. So the read takes the
-    procedural rows the scope leaves out too, of both names of the namespace or of every
-    name of the org, and tests the scope on each. The packs are calls, counted from their
-    ledger rows."""
+    or with None of the whole org, under `scope`, the caller's label scope over the same:
+    a procedural row counts only where the scope admits it. A run row carries no label and
+    names only its key, under the target's name whichever version ran, so a run counts
+    where the caller is served a live procedural row of its key, as a receipt of a key
+    counts (`receipt_reads._SERVED_KEYS`), and a run of a key with no such row counts for
+    no caller. The packs are calls, counted from their ledger rows."""
     params: dict[str, Any] = {"org": org, "days": int(window_days), "ns": namespace or "*"}
-    served = label_scope.namespaces_sql(scope, params, table="loom.memory")
-    names = ""
-    if namespace:
-        params["names"] = naming.key_names(namespace)
-        names = " AND namespace IN {names:Array(String)}"
-    sql = (
-        _PLANE.replace("{masked_events}", MASKED_EVENTS)
-        .replace("{target}", naming.target_sql())
-        .replace("/*served*/", served)
-        .replace("/*names*/", names)
+    sql = _PLANE.replace("{masked_events}", MASKED_EVENTS).replace(
+        "/*procedures*/", _served_procedures(scope, params)
     )
     row = await ch.query_one(sql, params)
     return fold(row, window_days=window_days)

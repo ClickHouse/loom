@@ -1511,13 +1511,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _TRACE_NAMES,
     ),
-    "server.memory.app.procedure_plane_health:procedure_plane": (
-        "`ops.health`'s procedure counts: it reads the procedural rows of both names of the "
-        "namespace, or of every name of the org, those the caller's label condition leaves "
-        "out too, and tests the condition on each, since a run, whose row carries no label, "
-        "counts only where the caller is served every procedural row of its key; a row the "
-        "condition leaves out counts for no procedure, and no row is served"
-    ),
     "server.memory.store.reads:shadow_holds_other_sets": (
         "whether a derived shadow holds a row of a label set outside the live sets given, "
         "past the label condition: it reads label set ids alone and serves no row, and its "
@@ -1592,7 +1585,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
 # exemption.
 LABEL_ORDERED: frozenset[str] = frozenset(
     {
-        "server.memory.app.procedure_plane_health:procedure_plane",
         "server.knowledge.store.documents:_judged_sql",
         "server.knowledge.store.documents:deleted_heads_and",
         "server.knowledge.store.documents:outranked_and",

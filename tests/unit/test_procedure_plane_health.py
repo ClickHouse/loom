@@ -108,26 +108,26 @@ class _CH:
 
 @pytest.mark.asyncio
 async def test_query_scopes_org_window_and_namespace() -> None:
-    """A namespace's read takes the procedural rows of both its names, judged by the scope;
-    the org's reads every name and the org-wide condition."""
+    """A namespace's read takes the procedural rows its scope admits, and the runs and packs
+    of its name; the org's takes them under the org-wide condition."""
     ch = _CH()
     scope = LabelScope(targets=("n",))
     p = await pp.procedure_plane(ch, org="o", scope=scope, namespace="n", window_days=3)
     sql, params = ch.calls[0]
-    assert {k: params[k] for k in ("org", "days", "ns", "names")} == {
+    assert {k: params[k] for k in ("org", "days", "ns", "ls_t0")} == {
         "org": "o",
         "days": 3,
         "ns": "n",
-        "names": ["n", "n~derived"],
+        "ls_t0": "n",
     }
     assert (
         "loom.agent_events" in sql and "loom.procedure_runs" in sql and "loom.memory FINAL" in sql
     )
     assert "out_procedure_keys_withheld" in sql and "JSONHas(value, 'quarantined')" in sql
-    assert "/*" not in sql and "namespace IN {names:Array(String)}" in sql
+    assert "/*" not in sql and "AND (namespace = {ls_t0:String})" in sql
     assert p.packs == 3 and p.retention == 1.0
     ch2 = _CH()
     await pp.procedure_plane(ch2, org="o", scope=LabelScope(targets=None))
     sql2, params2 = ch2.calls[0]
-    assert params2["ns"] == "*" and "names" not in params2
+    assert params2["ns"] == "*" and "ls_t0" not in params2
     assert "NOT match(namespace, {ls_r:String})" in sql2

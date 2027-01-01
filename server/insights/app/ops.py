@@ -857,14 +857,12 @@ async def _label_scope(org: str, namespace: str | None) -> label_scope.LabelScop
     version an open publication request lets in (`without_requested`), as a read that
     reports on a namespace's rows takes it: what the embedding stubs and the procedures are
     counted under. The org-wide scope reads no derived shadow, so those counts take none of
-    a shadow's rows. The request's store figures are held back where the scope, or the
-    org's label state, may hide a row (`request_work.withhold_store_parts_under`): the
-    procedures are read whatever the scope hides, and the rows both reads take grow with
-    rows the caller is not served. None where the scope cannot be read, and then nothing
-    is counted."""
+    a shadow's rows. The request's store figures are decided by the scope first
+    (`request_work.decided_scope`): both reads apply the condition after the merge, so the
+    rows they read grow with rows the caller is not served. None where the scope cannot be
+    read, and then nothing is counted."""
     try:
-        scope = await label_scope.scope(org, [namespace] if namespace else None)
-        await request_work.withhold_store_parts_under(org, scope)
+        scope = await request_work.decided_scope(org, [namespace] if namespace else None)
     except Exception as e:  # noqa: BLE001 — an unread label scope withholds the counts, not the answer
         log.warning("ops.health: the label scope could not be read: %s", type(e).__name__)
         return None
