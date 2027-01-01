@@ -100,7 +100,8 @@ Every op decides the request's store figures before its first read of
 are read under, before it reads the namespace's items, and so do the `stewardship` section
 of [`curator.status`](curator.md#store-figures), the review kind of `namespace.worklist`
 and the steward columns of a stale or `mine` `knowledge.list`, which derive the items as
-the list does. The reminder pass has no caller and holds nothing back. `stewardship.get`,
+the list does. The reminder pass has no caller, and its status row counts its statements
+whatever the reads hold back. `stewardship.get`,
 `stewardship.assign` and `stewardship.review` decide by the request's scope of the
 namespace, before they read their target's rows: its condition reads a label column
 wherever that of a memory's or a document's head read does. Only an assigned target's head

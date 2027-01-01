@@ -16,11 +16,11 @@ rule's ladder and change reads (`upstream_reads._ladder`, `pg_head_versions`,
 `proposals_filed`, the opinions' `chosen_rows`, `opinion_rows` and `opinion_texts`, and
 the pass's `publication_keys`) and of the served-read log and the usage labels by id
 (`curator.served_days_of`, `used_since`), each before an empty list too, and the
-stewardship derivation (`stewardship.attention`), before its read of every item. The rows
-and bytes such a read takes grow with a row under the names it reads (at its keys, for a
-keyed read) that its caller is not served, so a request whose label scope reads a label
-column holds its store figures back (`request_work.withhold_store_parts_under`). Under the
-plain filter the request holds them back in an org that may hold a labelled row
+stewardship derivation (`stewardship.attention`). The rows and bytes such a read takes
+grow with a row under the names it reads (at its keys, for a keyed read) that its caller
+is not served, so a request whose label scope reads a label column holds its store
+figures back (`request_work.withhold_store_parts_under`). Under the plain filter the
+request holds them back in an org that may hold a labelled row
 (`request_work.withhold_store_parts_in`): a table sorts by namespace name, so once the parts
 merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow sorted
 beside it, which a read at any key there reads too. A read or a write that takes the rows
@@ -55,7 +55,6 @@ from typing import Any
 import pytest
 
 from server.core import label_scope, pg, request_work
-from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
@@ -288,7 +287,6 @@ SERVED: dict[str, Read] = {
     "curator publication_keys": lambda ch: curator_store.publication_keys(
         ORG, NS, prefix="", tags=[], limit=5, offset=0, ch=ch
     ),
-    "stewardship attention": lambda ch: stewardship.attention(ORG, NS, naive_utc_now()),
 }
 
 # Each read under the request's label scope that only the Postgres authority sends.
@@ -385,7 +383,6 @@ def clickhouse(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(upstream_reads, "_default_client", client)
     monkeypatch.setattr(decision, "get_client", client)
     monkeypatch.setattr(receipt_store, "_default_client", client)
-    monkeypatch.setattr(stewardship_store, "_default_client", client)
     yield
 
 
