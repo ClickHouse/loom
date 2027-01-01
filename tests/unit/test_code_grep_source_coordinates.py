@@ -501,6 +501,7 @@ async def test_split_unit_lookup_keeps_other_results_at_the_deadline(
 
     async def spans(org, ns, ids):
         looked_up.extend(ids)
+        clock.advance(1)  # The read spends the budget before split-line recovery.
         await asyncio.sleep(1)
         raise AssertionError("lookup outlived the budget")
 
