@@ -36585,6 +36585,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_unlinked.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1380. **`memory.for_file` reads the code links of the derived shadows its caller reads**
+      (no migration, no setting, no stored form, no wire field; `label_scope.read_names`).
+      N reads a file's links under the namespaces the request addresses and each derived
+      shadow of them where the caller reads a label set, so a shadow row the caller is
+      served, a row moved there with its text among them, is answered with its code state
+      and brought into the answer by its links when its files do not name the path. N-1
+      reads links under the namespaces alone, so it answers such a row with no code state,
+      marks its line `unlinked` when its text names a file by its path, and leaves it out
+      when only its links name the file. A caller who reads no set of a shadow gets the
+      same answer from both. While both builds serve, a file read answers by the replica
+      that served it. A rollback needs no step. `tests/unit/test_for_file_shadow_links.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
