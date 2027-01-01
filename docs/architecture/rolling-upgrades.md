@@ -36689,67 +36689,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_hints_store_figures.py` and `tests/unit/test_pg_records.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1383. **A read that scans a namespace and can take a row its caller is not served holds
-      the request's store figures back** (no migration, no setting, no stored form, no
-      wire field; `request_work.withhold_store_parts_under`,
-      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
-      bytes read of a request whose `reads.list_by_namespace`, `count_by_namespace`,
-      `readable_shadow_version`, `live_tally`, `identity_tally`, `live_row_count`,
-      `live_row_counts_by_writer` or `set_row_counts`, list watermark, counts, shadow
-      version or list by score, read of the ended scoped lines
-      (`scope_ended.scoped_lines`), read of the caller's own session and branch rows for a
-      startup pack's ended count (`scope_ended.own_scoped_rows`), profile render
-      (`profile.render`, which a pack's `profile` section, `memory.stack` and the MCP
-      primer's profile call), stack's pinned or recent section (`stack._stack_pinned`,
-      `_stack_recent`), runs manifest (`runs_manifest.fetch_manifest_rows`), search vector
-      leg (`retrieval.label.labelled`), spelling read of a search's names
-      (`entities.held_entity_spellings`), audience read of user rows
-      (`audience_count._reads`) or search leg that loads its own scope (the anchor pool,
-      the key match, the digest descent, the spelling lookup, the summaries, the derived
-      legs, the recent graph seeds and the past-time legs) reads under a scope whose
-      condition reads a label column; and, in an org that may hold a labelled row, of a
-      request where one of them reads under any other scope (the plain filter of its
-      target, whose merged granule can hold the derived shadow's first rows beside the
-      target's last, or a shadow's own name), or where a search sends the overlay's gap
-      read under the Postgres memory authority (`overlay.admit`), the read of an entity
-      type's sets (`type_check.settle` and `widen`), which take namespaces by name with no
-      label condition, or a profile render reads the label sets of the shadow's profile
-      rows before its scope loads (`profile._section_sets`): `memory.list`,
-      `memory.search`, `memory.search_trace`, `namespace.inventory`, `context.pack`,
-      `profile.render`, `memory.stack` and `memory.ask` among them, under either memory
-      authority. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
-      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts
-      them, so while both builds serve, the figures N-1 reports for such a request still
-      grow with a row of the namespace that the caller is not served. Both builds answer
-      the same body and write the same rows. A rollback needs no step.
-      `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
-      gate does not check this rule.
-
-1384. **The scans by namespace name of documents, conversations and records, and the scans
-      of `loom.memory` `labels.md` names beside them, hold the request's store figures
-      back** (no migration, no setting, no stored form, no wire field;
+1383. **The scans by namespace name of documents, conversation and evidence turns and
+      records, and the `loom.memory` scans of a namespace's tuning, taxonomy and summary
+      and of a run's derivations, hold the request's store figures back as rule 1169's
+      reads do** (no migration, no setting, no stored form, no wire field;
       `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`).
-      N holds back the statement count, rows and bytes read of a request whose scan by
-      namespace name of the documents, chunks, document copies, parses, marks or links,
-      conversation turns, evidence turns, records, record fields or record conflicts, or
-      whose namespace tuning read, run derivation, curator citing-row read, precedents'
-      evidence read or `namespace.summary` type count over `loom.memory`, reads under a
-      scope whose condition reads a label column, or under any scope in an org that may
-      hold a labelled row (the merged granule that holds a target's last rows can hold a
-      shadow's first rows): `knowledge.list`, `knowledge.search`, `knowledge.inspect`,
-      `knowledge.grep`, `knowledge.dedup_list`, `knowledge.source.inspect`, the duplicate
-      checks of `knowledge.add`, `conversation.search`, `conversation.threads`,
-      `conversation.list_saved_messages`, `conversation.undo_import`,
-      `memory.record.query`, `memory.record.history`, `memory.record.conflicts`,
-      `memory.ask`, `curator.status`, `curator.opinions_request`, `namespace.taxonomy`,
-      `namespace.summary`, `namespace.tune`, `run.complete` and `run.get` among them,
-      under either memory authority. Its `Server-Timing` carries no `ch` or `pg` part and
-      its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
-      `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1
-      reports for such a request still grow with a row the caller is not served. Both
-      builds answer the same body and write the same rows. A rollback needs no step.
-      `tests/unit/test_shadow_granule_scans.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      From N, these reads also hold back the statement count, rows and bytes read of their
+      request, under either memory authority: a scan by namespace name of the documents,
+      chunks, document copies, parses, marks or links, a conversation import's turns, the
+      evidence turns, the records or the record fields, and the namespace tuning reads,
+      the taxonomy's and `namespace.summary`'s counts, the run derivations and the
+      precedents' evidence read over `loom.memory`, each under a scope whose condition
+      reads a label column, or under any scope in an org that may hold a labelled row (the
+      merged granule that holds a target's last rows can hold a shadow's first rows):
+      `knowledge.list`, `knowledge.search`, `knowledge.inspect`, `knowledge.grep`,
+      `knowledge.dedup_list`, `knowledge.source.inspect`, the duplicate checks of
+      `knowledge.add`, `conversation.undo_import`, `memory.recall`, `memory.ask`,
+      `namespace.taxonomy`, `namespace.summary`, `namespace.tune`, `run.complete` and
+      `run.get` among them. Such a request's `Server-Timing` carries no `ch` or `pg` part
+      and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. N-1 holds nothing back for these reads, so while both builds
+      serve, a request N-1 serves whose only such scans are these keeps those figures,
+      which grow with a row the caller is not served, and the same request served by N
+      reports none. Both builds answer the same body and write the same rows. A rollback
+      needs no step. `tests/unit/test_shadow_granule_scans.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

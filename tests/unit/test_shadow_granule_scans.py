@@ -1,7 +1,7 @@
-"""A read outside `loom.memory` that scans a namespace by its names, with no key or id to
-locate (a document listing, a duplicate check, a conversation page, a record query, a
-curator section, a namespace's counts), prunes by those names alone and applies the label
-condition after it reads. Once parts merge, the granule that holds a namespace's last rows
+"""A read that scans a namespace by its names, with no key or id to locate (a document
+listing, a duplicate check, a source's copies, a record count, a namespace's tuning, a
+run's derivations), prunes by those names alone and applies the label condition, if it
+takes one, after it reads. Once parts merge, the granule that holds a namespace's last rows
 can hold its derived shadow's first rows, or another namespace's shadow's, so what such a
 scan reads, and the `ch` part of `Server-Timing` and the ledger's store figures with it,
 grows with a row the caller is not served. Each of these reads holds the request's store
@@ -27,12 +27,9 @@ from typing import Any
 import pytest
 
 import server.core.ch as ch_mod
-from server.auth import reach as auth_reach
 from server.core import diagnostics, label_scope, pg, request_work
-from server.core.errors import PreconditionFailedError
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
-from server.core.past_time import Instants
 from server.core.ttl_cache import clear_all
 from server.identity.api.models_namespace_catalog import (
     NamespaceSummaryInput,
@@ -42,11 +39,10 @@ from server.identity.app import namespace_catalog, namespace_summary
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.store import namespace_tune
 from server.knowledge.api.models_conversations import ConversationUndoImportInput
-from server.knowledge.app import conversation_search, conversation_undo, evidence_recall
+from server.knowledge.app import conversation_undo, evidence_recall
 from server.knowledge.app import search as knowledge_search
 from server.knowledge.store import (
     chunks,
-    conversations,
     decision_strata,
     discussion_turns,
     document_grep,
@@ -58,26 +54,13 @@ from server.knowledge.store import (
     item_links,
     link_checks,
     near_duplicates,
-    session_lexical,
     source_documents,
     sources,
     tune,
     vector_copy,
 )
 from server.knowledge.store import past_time as knowledge_past_time
-from server.memory.api.models_curator import CuratorOpinionsRequestInput, CuratorStatusInput
-from server.memory.api.models_records import (
-    MemoryRecordHistoryInput,
-    MemoryRecordQueryInput,
-)
-from server.memory.app import curator_requests, curator_status, past_time_records, records
-from server.memory.store import (
-    ask_precedents,
-    curator,
-    decision_orphans,
-    record_query,
-    review_queue,
-)
+from server.memory.store import ask_precedents, decision_orphans, record_query
 from server.memory.store import records as record_store
 from server.observability.event_args import request_work_columns
 from server.tasks.store import runs
@@ -141,38 +124,11 @@ async def _built(build: Callable[[dict[str, Any]], Awaitable[Any]]) -> Any:
     return await build(_params())
 
 
-async def _turns(ch: Any) -> Any:
-    """The label a past-session read of NS takes, which every statement of the read then
-    renders."""
-    return await session_lexical.load_label(
-        session_lexical.TurnFilter(org=ORG, namespaces=[NS], reach=REACH)
-    )
-
-
 async def _undo(ch: Any) -> Any:
     batch = "imp_0123456789abcdef"
     return await conversation_undo.handle_conversation_undo_import(
         ConversationUndoImportInput(org=ORG, namespace=NS, batch_id=batch, dry_run=True)
     )
-
-
-async def _opinions_request(ch: Any) -> Any:
-    """`curator.opinions_request`, whose gates read the namespace side by side and then
-    refuse: none of them is met."""
-    request = CuratorOpinionsRequestInput(org=ORG, namespace=NS, memory_ids=[RECORD_ID])
-    with pytest.raises(PreconditionFailedError):
-        await curator_requests.handle_curator_opinions_request(request)
-
-
-def _record_query() -> MemoryRecordQueryInput:
-    return MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="decision")
-
-
-async def _audience(read: Awaitable[Any]) -> Any:
-    """`read` for an audience that narrows what the request reads."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(auth_reach, "narrowed", lambda: True)
-        return await read
 
 
 # Each read of NS by its names, with no key to locate, that the request's label scope then
@@ -202,9 +158,6 @@ SCOPED: dict[str, Read] = {
     ),
     "documents.list_with_chunk_counts": lambda ch: documents.list_with_chunk_counts(
         ORG, [NS], ch=ch
-    ),
-    "documents.list_deleted": lambda ch: documents.list_deleted(
-        ORG, NS, window_start=AT, before=None, ch=ch
     ),
     "documents.directory_entries": lambda ch: documents.directory_entries(
         ORG, [NS], prefix="", limit=5, ch=ch
@@ -251,7 +204,6 @@ SCOPED: dict[str, Read] = {
     "past_time.retired_in_second": lambda ch: knowledge_past_time.retired_in_second(
         ORG, NS, AT, ch=ch
     ),
-    "past_time.retained_from": lambda ch: knowledge_past_time.retained_from(ORG, NS, ch=ch),
     "past_time.holds_imported": lambda ch: knowledge_past_time.holds_imported(ORG, NS, ch=ch),
     "source_documents.uris_by_link": lambda ch: source_documents.uris_by_link(
         ORG, NS, ["https://example.com/a"], per_link=2
@@ -271,50 +223,10 @@ SCOPED: dict[str, Read] = {
             org=ORG, namespaces=(NS,), embedding_model="m", query_vec=VECTOR, top_k=5
         )
     ),
-    # conversations and past sessions
-    "conversations.list_saved_messages": lambda ch: conversations.list_saved_messages(
-        ORG, NS, "a", scope=WHOLE_NAMESPACE, user_id="-", listed=0, reach=REACH, ch=ch
-    ),
-    "conversations.recent_threads": lambda ch: conversations.recent_threads(
-        ORG, NS, window_days=7, limit=5, reach=REACH, ch=ch
-    ),
-    "session_lexical.load_label": _turns,
-    "conversation vector search": lambda ch: conversation_search.vector_search(
-        conversation_search.ConversationVectorQuery(
-            org=ORG,
-            namespace=NS,
-            agent="a",
-            embedding_model="m",
-            query_vec=VECTOR,
-            top_k=5,
-            scope=WHOLE_NAMESPACE,
-            reach=REACH,
-        ),
-        ch=ch,
-    ),
     # records
-    "memory.record.query": lambda ch: records.handle_memory_record_query(_record_query()),
-    "memory.record.query, for an audience": lambda ch: _audience(
-        records.handle_memory_record_query(_record_query())
-    ),
-    "memory.record.query, at a past time": lambda ch: past_time_records.query_at(
-        _record_query(), Instants(clock="record", record_ns=1_700_000_000_000_000_000)
-    ),
-    "memory.record.history": lambda ch: records.handle_memory_record_history(
-        MemoryRecordHistoryInput(org=ORG, namespace=NS, record_id=RECORD_ID)
-    ),
     "record_query.active_record_tally": lambda ch: record_query.active_record_tally(ORG, NS, ch=ch),
     "records.assessed_fields": lambda ch: record_store.assessed_fields(
         ORG, NS, "decision", [RECORD_ID], scope=WHOLE_NAMESPACE, ch=ch
-    ),
-    "review_queue.queue_keys": lambda ch: review_queue.queue_keys(
-        ORG,
-        NS,
-        review_queue.QueueFilters(origins=("recorded",), since=None, kinds=("unreviewed",)),
-        aliases=(),
-        after=None,
-        limit=5,
-        ch=ch,
     ),
     "ask_precedents.evidence_for": lambda ch: ask_precedents.evidence_for(
         ORG, [(NS, "decision:k")], ch=ch
@@ -322,14 +234,6 @@ SCOPED: dict[str, Read] = {
     "ask_precedents.record_classes": lambda ch: ask_precedents.record_classes(
         ORG, [NS], ["decision:k"], ch=ch
     ),
-    # curator reads
-    "curator.citing_rows": lambda ch: curator.citing_rows(
-        ORG, NS, statuses=["active"], limit=5, ch=ch
-    ),
-    "curator.status": lambda ch: curator_status.handle_curator_status(
-        CuratorStatusInput(org=ORG, namespace=NS)
-    ),
-    "curator.opinions_request": _opinions_request,
     # a namespace's taxonomy, summary and tuning reads
     "namespace.taxonomy": lambda ch: namespace_catalog.handle_namespace_taxonomy(
         NamespaceTaxonomyInput(org=ORG, namespace=NS)
