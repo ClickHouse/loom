@@ -297,7 +297,7 @@ async def active(
 async def outright_among(lowered: Sequence[str]) -> list[dict[str, Any]]:
     """The subjects among `lowered` (lower-cased by Python) revoked outright, on their own
     key or SCIM's and under any case, each with its reason (`loom instance export`'s
-    `REVOKED`)."""
+    `revoked_among`)."""
     rows = await pg.fetch(
         "SELECT folded AS subject, reason FROM loom.revoked_tokens "
         "WHERE folded = ANY($1::text[]) AND issued_before IS NULL "

@@ -31,6 +31,22 @@ def _version() -> str:
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 
 
+def _bounded_int(low: int, high: int) -> Callable[[str], int]:
+    """An argparse type: an integer from `low` to `high`; outside them argparse exits 2
+    with the range."""
+
+    def parse(text: str) -> int:
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from None
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError(f"must be between {low} and {high}")
+        return value
+
+    return parse
+
+
 def _grade(ok: bool) -> str:
     return PASS if ok else FAIL
 
@@ -131,9 +147,11 @@ def _doctor_ch_endpoint(settings: Any) -> tuple[str, tuple[str, str] | None]:
     return base, auth
 
 
-def _doctor_ch_query(settings: Any, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """One read-only statement over the HTTP interface, JSONEachRow rows; the
-    doctor runs before boot and holds no client. It carries the same
+def _doctor_ch_query(
+    settings: Any, sql: str, params: dict[str, Any], *, timeout_s: float = 10.0
+) -> list[dict[str, Any]]:
+    """One read-only statement over the HTTP interface, JSONEachRow rows, waited for
+    `timeout_s`; the doctor runs before boot and holds no client. It carries the same
     `log_comment` a CHClient query would (`cli.doctor`), as a URL setting."""
     import json as _json
 
@@ -144,7 +162,7 @@ def _doctor_ch_query(settings: Any, sql: str, params: dict[str, Any]) -> list[di
     base, auth = _doctor_ch_endpoint(settings)
     query = {k: str(v) for k, v in query_settings().items()}
     query.update({f"param_{k}": _ch_http_param(v) for k, v in params.items()})
-    with httpx.Client(timeout=10.0) as c:
+    with httpx.Client(timeout=timeout_s) as c:
         r = c.post(
             f"{base}/", params=query, content=qualify(sql), auth=auth or httpx.USE_CLIENT_DEFAULT
         )
@@ -213,7 +231,7 @@ def _doctor_ch_reachable(settings: Any, ch_host: str) -> tuple[bool, str]:
 def _doctor_preflight_check() -> tuple[str, str, str]:
     """The `clickhouse_preflight` line: FAIL with the fix where boot would
     refuse this ClickHouse; WARN, with every reason, when boot will create the
-    database (the doctor never does), a telemetry table is unreadable or the
+    database (the doctor never does), a fail-soft system table is unreadable or the
     next migration would refuse; PASS otherwise. A missing Keeper has its own line."""
     from server.core.schema import preflight
     from server.settings import settings
@@ -547,10 +565,16 @@ def _doctor_ch_trusted_proxies_check(settings: Any) -> tuple[str, str, str]:
 
 
 _DOCTOR_PG_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+# not a setting: the share of that bound a statement may take; the rest opens the session
+_DOCTOR_PG_STATEMENT_S = 5.0
 
 
-def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
-    """`read(conn)` on a session of this deployment's Postgres, each statement bounded."""
+def _doctor_pg_read[T](
+    read: Callable[[Any], Awaitable[T]], *, statement_s: float = _DOCTOR_PG_STATEMENT_S
+) -> T:
+    """`read(conn)` on a session of this deployment's Postgres, each statement bounded by
+    `statement_s` seconds and the whole read by that and the time left to open the session
+    (`_DOCTOR_PG_READ_S` in all for the default)."""
     import asyncio
 
     from server.core import pg
@@ -562,12 +586,13 @@ def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
             await connect_declared(
                 ch, org_free=reads("loom doctor reads Postgres"), check_authority=True
             )
-            async with pg.dedicated(statement_timeout_ms=5000) as conn:
+            async with pg.dedicated(statement_timeout_ms=max(1, int(statement_s * 1000))) as conn:
                 return await read(conn)
         finally:
             await disconnect(ch)
 
-    return asyncio.run(asyncio.wait_for(go(), timeout=_DOCTOR_PG_READ_S))
+    opening_s = _DOCTOR_PG_READ_S - _DOCTOR_PG_STATEMENT_S
+    return asyncio.run(asyncio.wait_for(go(), timeout=statement_s + opening_s))
 
 
 def _doctor_pg_trusted_proxies_check() -> tuple[str, str, str]:
@@ -638,13 +663,69 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
     return ("keeper", PASS, "Keeper present; leases and claims are KeeperMap keys")
 
 
+# not a setting: the memory docs/operations/deployment.md says a ClickHouse server needs
+_CH_MEMORY_MIN_GIB = 4
+# not a setting: ClickHouse's default `max_server_memory_usage_to_ram_ratio`, the share
+# of the memory it sees that a server limits itself to by default
+_CH_MEMORY_SHARE = 0.9
+# `system.server_settings` answers the limit in force, not the configuration's 0, and no
+# row from a server that holds no such setting. The value is read as the server sends it,
+# so one that is no number fails the read and is never taken for a limit of 0.
+_CH_MEMORY_SQL = (
+    "SELECT value AS bytes FROM system.server_settings WHERE name = 'max_server_memory_usage'"
+)
+
+
+def _doctor_clickhouse_memory_check(settings: Any) -> tuple[str, str, str]:
+    """The `clickhouse_memory` doctor line: WARN while the memory limit of the ClickHouse
+    server that answers is below the one a server that sees the documented minimum sets
+    itself. A lower limit refuses statements for memory sooner, whether the server sees
+    less memory, its configuration sets the limit or other processes hold the memory.
+    Skipped on Loom Lite: its engine runs in the Loom process, so this read would reach
+    another server or none."""
+    name = "clickhouse_memory"
+    if settings.storage == "chdb":
+        return (name, PASS, "skipped (Loom Lite's engine runs in the Loom process)")
+    unread = "could not read system.server_settings"
+    try:
+        rows = _doctor_ch_query(settings, f"{_CH_MEMORY_SQL} FORMAT JSONEachRow", {})
+        limit = int(rows[0]["bytes"]) if rows else None
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return (
+            name,
+            WARN,
+            f"{unread} (if the server refused the read, an admin can run GRANT SELECT ON "
+            f"system.server_settings TO `{settings.ch_user}`): {' '.join(str(e).split())}",
+        )
+    if limit is None:
+        return (name, WARN, f"{unread}: it holds no max_server_memory_usage")
+    if not limit:
+        return (name, PASS, "the server sets no memory limit (max_server_memory_usage is 0)")
+    # Whole MiB, the unit both values print in, so a warning never prints two equal ones.
+    floor = int(_CH_MEMORY_MIN_GIB * 1024 * _CH_MEMORY_SHARE)
+    read = f"max_server_memory_usage is {limit >> 20} MiB"
+    least = (
+        f"the {floor} MiB a server that sees the minimum of {_CH_MEMORY_MIN_GIB} GiB of "
+        "memory sets itself"
+    )
+    if limit >> 20 >= floor:
+        return (name, PASS, f"{read}, not below {least}")
+    return (
+        name,
+        WARN,
+        f"{read}, below {least}. Give the server at least {_CH_MEMORY_MIN_GIB} GiB of "
+        "memory of its own, or raise the limit its configuration sets: see "
+        "docs/operations/deployment.md#clickhouse-requirements",
+    )
+
+
 # Tables whose guarantees rest on a sequentially consistent read seeing every acknowledged
 # insert: the sign-in/sign-up limits and the single signing-key retire (under
 # ClickHouse-only; the Postgres authority holds both tables in Postgres), task.create's
 # idempotency key (ClickHouse-only: under the Postgres authority a task is a Postgres row),
 # the single coverage ready event, the bucket walk and user erasure of document originals,
 # and a knowledge delete's read after a restore (under the Postgres authority also the read
-# that drops a head ClickHouse no longer holds, an erasure's read of the document ids it
+# that confirms a head ClickHouse does not hold, an erasure's read of the document ids it
 # refuses afterwards and the originals sweep's ClickHouse read after its read of the
 # unpublished commits), a skill save's compare-and-set and per-namespace bounds, the archive
 # gate of a skill fetch (an archive another replica acknowledged stops the fetch serving),
@@ -661,6 +742,7 @@ _SEQUENTIAL_TABLES = (
     "blob_uploads",
     "documents",
     "skills",
+    "skill_reviews",
     "chunk_vector_state",
     "audit_log",
 )
@@ -789,6 +871,69 @@ def _doctor_restore_backlog_check(settings: Any) -> tuple[str, str, str]:
         "not finish, and holds the memory rows it copied: run the reconcile again, which "
         "drops it when it ends (a server's boot drops it too)",
     )
+
+
+def _doctor_org_layer_name_check(settings: Any) -> tuple[str, str, str]:
+    """The `org_layer_name` doctor line. `_org` is the reserved namespace whose vocabulary
+    rows every namespace of their org inherits (`ontology_layers.ORG_LAYER`). WARN for a
+    directory row of that name, a namespace no token reaches since the name is reserved;
+    and, while this build's org migration is not applied, for vocabulary rows under it: a
+    build before the org layer stored them for a namespace of that name, and once the
+    migration applies every namespace of their org reads them as org terms
+    (docs/architecture/rolling-upgrades.md)."""
+    from server.core import pg, pg_registry
+    from server.identity.domain.ontology_layers import ONTOLOGY_ORG_MIGRATION, ORG_LAYER
+
+    try:
+        if pg.enabled():
+            # under the Postgres authority the directory's head; the column store holds
+            # its mirror
+            held_by = _doctor_pg_read(
+                functools.partial(pg_registry.orgs_holding, namespace=ORG_LAYER, limit=20)
+            )
+            named = [{"org": org} for org in held_by]
+        else:
+            named = _doctor_ch_query(
+                settings,
+                "SELECT DISTINCT org FROM loom.namespaces FINAL WHERE namespace = {ns:String} "
+                "ORDER BY org LIMIT 20 FORMAT JSONEachRow",
+                {"ns": ORG_LAYER},
+            )
+        applied = _doctor_ch_query(
+            settings,
+            "SELECT filename FROM loom._migrations FINAL WHERE startsWith(filename, {n:String}) "
+            "FORMAT JSONEachRow",
+            {"n": f"{ONTOLOGY_ORG_MIGRATION}_"},
+        )
+        # once the migration applied, rows under the name are the org layer's: no scan
+        held: list[dict[str, Any]] = []
+        if not applied:
+            held = _doctor_ch_query(
+                settings,
+                "SELECT org, count() AS terms FROM loom.namespace_ontology FINAL WHERE "
+                "namespace = {ns:String} GROUP BY org ORDER BY org LIMIT 20 FORMAT JSONEachRow",
+                {"ns": ORG_LAYER},
+            )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("org_layer_name", WARN, f"could not read the namespaces named {ORG_LAYER}: {e}")
+    problems = []
+    if named:
+        orgs = ", ".join(str(r["org"]) for r in named)
+        problems.append(
+            f"a namespace named {ORG_LAYER} is registered in org {orgs}; the name is reserved "
+            "for the org's vocabulary and no request reaches it: export what it holds and "
+            "delete it"
+        )
+    if held:
+        orgs = ", ".join(f"{r['org']} ({r['terms']} terms)" for r in held)
+        problems.append(
+            f"vocabulary rows under {ORG_LAYER} in org {orgs} become org terms, which every "
+            "namespace of the org inherits, once this build's migrations apply: move them to "
+            "an ordinary namespace and retire them first"
+        )
+    if problems:
+        return ("org_layer_name", WARN, "; ".join(problems))
+    return ("org_layer_name", PASS, f"no namespace named {ORG_LAYER} holds rows of its own")
 
 
 def _doctor_repo_audience_check(settings: Any) -> tuple[str, str, str]:
@@ -1084,30 +1229,64 @@ def _doctor_settings_notices_check() -> tuple[str, str, str]:
     return ("settings_notices", WARN, " ".join(n["text"] for n in notices))
 
 
+_MIRROR_READINESS_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+def _doctor_mirror_readiness_check() -> tuple[str, str, str]:
+    """The `mirror_readiness` doctor line: green, red or unknown, each prerequisite that is
+    not green, the rolling window while the switch is on and the fleet mark is red, and,
+    while the switch is off, the restart step of its settings refusal, in the words
+    Deployment settings shows (`mirror_readiness.describe`). A WARN while the switch is on
+    and readiness is not green, since per-item paths then stay off; never a FAIL."""
+    import asyncio
+
+    from server.knowledge.app import mirror_readiness
+
+    async def read(_client: Any) -> mirror_readiness.Readiness:
+        return await mirror_readiness.state()
+
+    try:
+        readiness = asyncio.run(
+            asyncio.wait_for(
+                _doctor_client_read("loom doctor reads mirror readiness", read),
+                timeout=_MIRROR_READINESS_READ_S,
+            )
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return _not_checked("mirror_readiness", e, _MIRROR_READINESS_READ_S)
+    level = PASS if mirror_readiness.settled(readiness) else WARN
+    return ("mirror_readiness", level, mirror_readiness.describe(readiness))
+
+
 _VECTOR_COPY_READ_S = 30.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
 def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
-    """The `vector_copy` doctor line: how many document namespaces' coded copies are
-    complete, so their searches rescore from the copy, and how many are backfilling,
-    queued for a build slot or waiting for every replica to run the upgrade. A WARN
-    while any is not ready, never a FAIL: the build worker fills them, and their
-    searches read the chunks meanwhile. The copies counted are those of the embedder
-    that serves (`_doctor_models_served`): the environment's, or the saved
-    configuration's where that serves. A WARN marked not checked where the doctor
-    cannot read which serves, or where the saved configuration serves and does not
-    open: the copies of no model it can name are the ones searches read."""
+    """The `vector_copy` doctor line: PASS once the ledger records the migration past which,
+    once every live server process of every deployment runs it, a chunk write stores the
+    vector of every document chunk but an access mirror's and a derived shadow's in its
+    coded copy alone; every copy is then complete
+    (`server/knowledge/domain/vector_copy.py`). Before it, how many document namespaces'
+    copies the previous build has completed, a PASS either way: the migration's runner
+    completes the others before it applies the migration. The copies
+    counted are those of the embedder that serves (`_doctor_models_served`): the
+    environment's, or the saved configuration's where that serves. A WARN marked not
+    checked where the doctor cannot read which serves, or where the saved configuration
+    serves and does not open: the copies of no model it can name are the ones searches
+    read."""
     import asyncio
 
     from server.core.ch import stops_when_cut
     from server.core.secrets_at_rest import root_names
     from server.embedding.embedder import served_model_label
-    from server.knowledge.app import vector_copy_backfill
+    from server.knowledge.app import vector_copy_state
 
-    async def read(client: Any, model: str) -> dict[str, int]:
+    async def read(client: Any, model: str) -> tuple[int, int] | None:
         # A read the bound below cuts stops in ClickHouse too, not at its own limit.
         with stops_when_cut():
-            return await vector_copy_backfill.census(model, ch=client)
+            if await vector_copy_state.copies_whole(ch=client):
+                return None
+            return await vector_copy_state.census(model, ch=client)
 
     try:
         served = _doctor_models_served()  # outside the read: it runs its own event loop
@@ -1129,7 +1308,7 @@ def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
         # A saved configuration's model is its stored label: it names no fake, prefix or
         # alias model, and a local one as `local` or `local:<alias>`.
         model = saved.model if saved else served_model_label(str(settings.embedding_model))
-        counts = asyncio.run(
+        counted = asyncio.run(
             asyncio.wait_for(
                 _doctor_client_read(
                     "loom doctor counts vector copies",
@@ -1141,17 +1320,15 @@ def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
         )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return _not_checked("vector_copy", e, _VECTOR_COPY_READ_S)
-    if not sum(counts.values()):
+    if counted is None:
+        return ("vector_copy", PASS, "complete: every chunk write stores its vector there")
+    ready, total = counted
+    if not total:
         return ("vector_copy", PASS, "no namespace holds document vectors")
-    done, line = vector_copy_backfill.summary(counts)
-    if done:
+    line = f"{ready:,} of {total:,} namespaces ready"
+    if ready == total:
         return ("vector_copy", PASS, line)
-    return (
-        "vector_copy",
-        WARN,
-        f"{line}. Searches of a namespace whose copy is not ready rescore from loom.chunks; "
-        "the vector index worker fills each copy, the most searched first.",
-    )
+    return ("vector_copy", PASS, f"{line}: the upgrade's migration copies the others first")
 
 
 def _doctor_run_reads_durability_check(settings: Any) -> tuple[str, str, str]:
@@ -1199,14 +1376,17 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "signing_keyring",
                     "trusted_proxies",
                     "keeper",
+                    "clickhouse_memory",
                     "replica_consistency",
                     "run_reads_durability",
                     "block_number_columns",
                     "restore_backlog",
+                    "org_layer_name",
                     "repo_audience_config",
                     "session_search",
                     "sources_capped",
                     "settings_notices",
+                    "mirror_readiness",
                     "governance_journal",
                     "backups",
                     "restore_drill",
@@ -1223,14 +1403,17 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_keyring_check(settings),
         _doctor_trusted_proxies_check(settings),
         _doctor_keeper_check(settings),
+        _doctor_clickhouse_memory_check(settings),
         _doctor_replica_consistency_check(settings),
         _doctor_run_reads_durability_check(settings),
         _doctor_block_columns_check(settings),
         _doctor_restore_backlog_check(settings),
+        _doctor_org_layer_name_check(settings),
         _doctor_repo_audience_check(settings),
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
         _doctor_settings_notices_check(),
+        _doctor_mirror_readiness_check(),
         _doctor_governance_journal_check(),
         _doctor_backups_check(settings),
         _doctor_restore_drill_check(settings),
@@ -1673,21 +1856,19 @@ def _doctor_saved_configurations() -> list[dict[str, Any]] | str:
 def _read_failure(e: Exception, bound_s: float) -> str:
     """Why a diagnostic read failed, on one line: `<ExceptionType>: <message>` for an error
     whose text ClickHouse, Loom's Postgres or chDB checks or the operating system writes,
-    with any password a quoted statement holds cut out (`cut_passwords`: the SQL surface's
-    probe sets one); the type and the code `error_summary` gives (a ClickHouse code, an HTTP
-    status or a SQLSTATE) alone for any other, whose text may quote a setting's value (a
-    malformed LOOM_PG_DSN quotes part of its password); the bound for a read that did not
-    answer."""
+    with SQL passwords and hashes redacted. Other errors may quote a setting's value,
+    so only their type and code from `error_summary` are shown. A read that did not
+    answer gives its time limit."""
     from clickhouse_connect.driver.exceptions import DatabaseError
 
-    from server.core.ch_errors import cut_passwords
+    from server.core.ch_errors import redact_sql_error
     from server.core.chdb import ChdbUnavailable
     from server.core.error_summary import error_summary
     from server.core.pg import AuthorityMismatch, PostgresUnavailableError
 
     if isinstance(e, TimeoutError) and not str(e):
         return f"TimeoutError: no answer within {bound_s:g} s"
-    text = cut_passwords(" ".join(str(e).split()))
+    text = redact_sql_error(" ".join(str(e).split()))
     if text and isinstance(
         e, (DatabaseError, AuthorityMismatch, PostgresUnavailableError, ChdbUnavailable, OSError)
     ):
@@ -2020,11 +2201,27 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     if getattr(_args, "capacity", False):
         from server.cli.doctor_capacity import capacity_checks
 
-        checks += capacity_checks(_args.capacity_org, _args.capacity_namespace)
+        checks += capacity_checks(
+            _args.capacity_org, _args.capacity_namespace, check=getattr(_args, "check", False)
+        )
     elif getattr(_args, "capacity_org", None) or getattr(_args, "capacity_namespace", None):
         checks.append(("capacity_scope", FAIL, "scope selection requires --capacity"))
+    if getattr(_args, "check", False) and not getattr(_args, "capacity", False):
+        checks.append(("capacity_check", FAIL, "--check requires --capacity"))
     if getattr(_args, "stray_orgs", False):
         checks += _stray_org_checks(_args.stray_orgs_budget)
+    if getattr(_args, "rollback_to", None) is not None:
+        from server.cli.doctor_rollback import QUIET_S, WINDOW_S, rollback_checks
+
+        checks += rollback_checks(
+            _args.rollback_to,
+            quiet_s=_args.quiet_s or QUIET_S,
+            window_s=_args.writers_window_s or WINDOW_S,
+        )
+    elif any(getattr(_args, f, None) is not None for f in ("quiet_s", "writers_window_s")):
+        checks.append(
+            ("rollback_flags", FAIL, "--quiet-s and --writers-window-s require --rollback-to")
+        )
     # The client's side of the same picture, when asked.
     client = _client_checks(_args) if getattr(_args, "client", False) else []
     client = _without_repeated_problems(checks, client)
@@ -2032,11 +2229,15 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     failed = [name for name, grade, _ in checks if grade == FAIL]
     warned = [name for name, grade, _ in checks if grade == WARN]
     if getattr(_args, "json", False):
+        from server.core import instances
+
         # The same problem list `/v1/health` carries, for scripts.
         print(
             json.dumps(
                 {
                     "ok": not failed,
+                    # This build's last migration: the number `--rollback-to` takes.
+                    "schema_version": instances.schema_version(),
                     "checks": [{"name": n, "grade": g, "detail": d} for n, g, d in checks],
                     "problems": [p.as_dict() for p in _doctor_problems()],
                     "client_checks": [{"name": n, "grade": g, "detail": d} for n, g, d in client],
@@ -2174,6 +2375,37 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         "--capacity",
         action="store_true",
         help="Read bounded capacity observations from the configured deployment.",
+    )
+    p_doc.add_argument(
+        "--rollback-to",
+        type=int,
+        default=None,
+        metavar="SCHEMA_VERSION",
+        help="Check a rollback to the build at this schema version (the number of its last "
+        "migration, the highest-numbered file in its schemas/migrations/): refused while "
+        "labelled state or bot writers exist.",
+    )
+    p_doc.add_argument(
+        "--quiet-s",
+        type=_bounded_int(60, 86_400),
+        default=None,
+        help="Only with --rollback-to: seconds no bot may have written for (60-86400, "
+        "default 600); at least the longest write a bot runs.",
+    )
+    p_doc.add_argument(
+        "--writers-window-s",
+        type=_bounded_int(600, 2_592_000),
+        default=None,
+        help="Only with --rollback-to: seconds of bot writers to list (600-2592000, default "
+        "86400).",
+    )
+    p_doc.add_argument(
+        "--check",
+        action="store_true",
+        help="With --capacity: fail when a vector scope of --capacity-org (of every org "
+        "without it) is past its method's threshold in its knowledge.vector_search_report "
+        "row, read from the stores, or the vector method watch has not completed a pass in "
+        "15 minutes; warn when one is past its report share.",
     )
     p_doc.add_argument("--capacity-org", default=None, help="The single org to observe.")
     p_doc.add_argument(

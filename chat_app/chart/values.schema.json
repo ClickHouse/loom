@@ -42,6 +42,10 @@
     "config": {
       "type": "object"
     },
+    "homeMarkdown": {
+      "type": "string",
+      "maxLength": 3001
+    },
     "secrets": {
       "type": "object",
       "additionalProperties": false,

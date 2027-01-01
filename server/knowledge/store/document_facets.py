@@ -10,17 +10,23 @@ count its rows twice. The reads by item (a derive's owned-set diff, a fetch's fa
 search page's hit facets) go to `document_facet_items`, one keyed read for many items; a
 fetch that explains its facets, or whose answer leaves part of the text out, also reads
 the item's derivation record.
+
+A facet row copies its item head's label set and removals, so a facet count read through
+`label_scope.where` leaves out the items a reader may not read.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
+from contextlib import aclosing
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params
-from server.core.ch import decision_settings, sequential_reads
+from server.core.ch import STOPS_WHEN_CUT, decision_settings, sequential_reads
+from server.core.ch_stream import stream_rows
 from server.core.datetimes import to_naive_utc
+from server.core.field_classes import MASKED
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.facet_counts import MIRROR_SID_SQL, item_key_sql
 from server.knowledge.domain.facets import FacetKey, FacetValue, LiveFacet, explain_text
@@ -56,12 +62,14 @@ COLUMNS: Final = (
     "actor",
     "source_class",
     "version",
+    "label_set_id",
+    "reach_removed",
 )
 
 
 def facet_row(item: ItemRef, writer: Writer, v: FacetValue, *, version: int) -> dict[str, Any]:
     """One version of the value `v` of `item`, at its revision, with `writer`'s identity
-    tuple, `actor` and `source_class`."""
+    tuple, `actor` and `source_class`, and the item head's label columns."""
     return {
         "org": item.org,
         "namespace": item.namespace,
@@ -84,6 +92,7 @@ def facet_row(item: ItemRef, writer: Writer, v: FacetValue, *, version: int) -> 
         "actor": writer.actor,
         "source_class": writer.source_class,
         "version": version,
+        **item.label_columns(),
     }
 
 
@@ -203,28 +212,38 @@ _ITEMS: Final = (
     f"FROM {FACET_ITEMS_TABLE} FINAL "
     "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
     "AND (namespace, source_uri) IN {items:Array(Tuple(String, String))} AND removed = 0 "
+)
+_ITEMS_ORDER: Final = (
     "ORDER BY namespace, source_uri, field, value LIMIT {n:UInt32} BY namespace, source_uri"
 )
 
 
 async def items_facets(
-    org: str, items: Sequence[tuple[str, str]], *, limit: int, ch: _CHClient | None = None
+    org: str,
+    items: Sequence[tuple[str, str]],
+    *,
+    limit: int,
+    field: str | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], dict[str, list[str]]]:
     """The live facet values of each of `items` (namespace, source_uri), by field, each
-    field's values sorted, at most `limit` an item: one keyed read of the item-keyed table
-    per parameter's worth of items. An item with none is absent."""
+    field's values sorted, at most `limit` an item, of `field` alone when it is set: one
+    keyed read of the item-keyed table per parameter's worth of items. An item with none
+    is absent."""
     client = ch or _default_client()
+    one = "" if field is None else "AND field = {field:String} "
+    sql = f"{_ITEMS}{one}{_ITEMS_ORDER}"
     out: dict[tuple[str, str], dict[str, list[str]]] = {}
     for part in ch_params.chunks(sorted(set(items))):
-        rows = await client.query_all(
-            _ITEMS,
-            params={
-                "org": org,
-                "nss": sorted({ns for ns, _ in part}),
-                "items": part,
-                "n": limit,
-            },
-        )
+        params: dict[str, Any] = {
+            "org": org,
+            "nss": sorted({ns for ns, _ in part}),
+            "items": part,
+            "n": limit,
+        }
+        if field is not None:
+            params["field"] = field
+        rows = await client.query_all(sql, params=params)
         for r in rows:  # read by item, field, then value
             by_field = out.setdefault((str(r["namespace"]), str(r["source_uri"])), {})
             by_field.setdefault(str(r["field"]), []).append(str(r["value"]))
@@ -323,27 +342,31 @@ async def mirror_groups(
     mirrors: Sequence[str],
     source_tags: Sequence[str],
     coarse: Sequence[str] | None,
-    groups: int,
+    timeout_s: float,
     ch: _CHClient | None = None,
-) -> list[MirrorGroup]:
+) -> AsyncGenerator[MirrorGroup, None]:
     """The access-list groups of the copies in `mirrors` that the chunk terms `where`
-    (bound by `params`, `{nss}` the mirrors) keep, the largest first, at most `groups`:
-    one statement over `loom.documents`, a decision read, since the list each group
-    carries is the one its admission judges. A group is one stored list, its `checked_at`
-    included: a worker's list admits only while read within its source's bound, so lists
-    of the same readers read at other times are judged apart. `coarse`, outside the
-    Postgres authority, keeps the copies whose stored keys may admit the reader."""
+    (bound by `params`, `{nss}` the mirrors) keep, every group, the largest first: one
+    statement over `loom.documents`, a decision read, since the list each group carries
+    is the one its admission judges. Its rows are read off one stream, which holds one of
+    the process's stream slots until this generator is closed, and ClickHouse ends the
+    statement after `timeout_s` seconds (0 is no limit) or once the stream is closed. A
+    group is one stored list, its `checked_at` included: a worker's list admits only
+    while read within its source's bound, so lists of the same readers read at other
+    times are judged apart. `coarse`, outside the Postgres authority, keeps the copies
+    whose stored keys may admit the reader."""
     terms = [
         "org = {org:String}",
         "namespace IN {mirrors:Array(String)}",
         "superseded_at IS NULL",
         "hasAny(tags, {source_tags:Array(String)})",
     ]
-    bound = {**params, "mirrors": list(mirrors), "source_tags": list(source_tags), "groups": groups}
+    bound = {**params, "mirrors": list(mirrors), "source_tags": list(source_tags)}
     if coarse is not None:
         terms.append("hasAny(access_keys, {acl_keys:Array(String)})")
         bound["acl_keys"] = list(coarse)
-    rows = await (ch or _default_client()).query_all(
+    rows = stream_rows(
+        ch or _default_client(),
         f"SELECT namespace, {MIRROR_SID_SQL} AS sid, cityHash64(access_json) AS list_hash, "
         "min(source_uri) AS representative, count() AS items, "
         "uniqExact(access_json) AS lists, any(access_json) AS list_json "
@@ -351,22 +374,26 @@ async def mirror_groups(
         f"WHERE {' AND '.join(terms)} AND (namespace, source_uri) IN "
         f"(SELECT DISTINCT namespace, source_uri FROM loom.chunks WHERE {' AND '.join(where)}) "
         "GROUP BY namespace, sid, list_hash HAVING sid != '' "
-        "ORDER BY items DESC, namespace, sid, list_hash LIMIT {groups:UInt32}",
-        params=bound,
-        settings=decision_settings(),
+        "ORDER BY items DESC, namespace, sid, list_hash",
+        bound,
+        settings={
+            **decision_settings(),
+            **STOPS_WHEN_CUT,
+            # Whole seconds as an int, as the client sends a class's timeout.
+            "max_execution_time": int(timeout_s) if timeout_s.is_integer() else timeout_s,
+        },
     )
-    return [
-        MirrorGroup(
-            str(r["namespace"]),
-            str(r["sid"]),
-            int(r["list_hash"]),
-            str(r["representative"]),
-            int(r["items"]),
-            int(r["lists"]),
-            str(r["list_json"]),
-        )
-        for r in rows
-    ]
+    async with aclosing(rows) as groups:
+        async for r in groups:
+            yield MirrorGroup(
+                str(r["namespace"]),
+                str(r["sid"]),
+                int(r["list_hash"]),
+                str(r["representative"]),
+                int(r["items"]),
+                int(r["lists"]),
+                str(r["list_json"]),
+            )
 
 
 def admission_sql() -> str:
@@ -389,6 +416,7 @@ async def counts(
     fields: Sequence[str],
     values: int,
     mirrors: bool,
+    masked: Sequence[tuple[str, str]] = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The counts of `fields` over the count set the chunk terms `where` keep (bound by
@@ -396,10 +424,19 @@ async def counts(
     `values` most frequent values, each with the field's value-count total, distinct
     values and items holding one, read from one scan of the facet table, and a `t` row
     of the count set's items. An item counts once whatever its stored revisions, a mirror
-    copy under its home's address (`item_key_sql`). With `mirrors`, the admission term of
-    `where` decides which mirrored copies count, so the statement is a decision read."""
+    copy under its home's address (`item_key_sql`). Every value of a field stored in a
+    namespace that `masked` pairs it with, (storage namespace, field), counts under the
+    one value MASKED. With `mirrors`, the admission term of `where` decides which
+    mirrored copies count, so the statement is a decision read."""
     key = item_key_sql(mirrors=mirrors)
     csw = " AND ".join(where)
+    # Bound only when some field is masked, so the parameter is never an empty array.
+    value = (
+        "if((namespace, field) IN {masked:Array(Tuple(String, String))}, "
+        f"'{MASKED}', value) AS value"
+        if masked
+        else "value"
+    )
     sql = (
         "SELECT part, field, value, n, pairs, distinct_values, f FROM ("
         "SELECT 'v' AS part, field, value, n, pairs, distinct_values, f FROM ("
@@ -407,7 +444,7 @@ async def counts(
         "sum(n) OVER (PARTITION BY field) AS pairs, "
         "count() OVER (PARTITION BY field) AS distinct_values, "
         "uniqExactMerge(st) OVER (PARTITION BY field) AS f "
-        f"FROM (SELECT field, value, uniqExactState({key}) AS st "
+        f"FROM (SELECT field, {value}, uniqExactState({key}) AS st "
         f"FROM {FACET_TABLE} FINAL "
         "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
         "AND field IN {fields:Array(String)} AND removed = 0 "
@@ -420,6 +457,8 @@ async def counts(
         f"FROM loom.chunks WHERE {csw}"
     )
     bound = {**params, "fields": list(fields), "values": values}
+    if masked:
+        bound["masked"] = list(masked)
     rows = await (ch or _default_client()).query_all(
         sql, params=bound, settings=decision_settings() if mirrors else None
     )

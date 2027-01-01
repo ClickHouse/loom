@@ -126,7 +126,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     try:
         return asyncio.run(_run(args, base_url, top))
     except cli_output.FAILURES as e:
-        cli_output.report("rename-plan", e)
+        cli_output.report("rename-plan", e, args)
         return 2 if isinstance(e, ValidationError) else 5
 
 
@@ -143,7 +143,7 @@ async def _run(args: argparse.Namespace, base_url: str | None, top: str | None) 
             agent = await stack.enter_async_context(code_agent(args, base_url))
         except ValueError as e:
             # Options that contradict each other, such as --profile and another --server.
-            cli_output.report("rename-plan", e)
+            cli_output.report("rename-plan", e, args)
             return 2
         try:
             if top is not None:

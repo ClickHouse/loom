@@ -127,9 +127,14 @@ _ANNOTATE = {
     "memory.instructions_sync",
     # Pins a correction the user gave in two sessions, writing its row when none states it
     "memory.user_corrections.accept",
+    # A person's request to publish a kept memory, and a holder's refusal; the memory stays
+    "memory.publish_request",
+    "memory.publish_decline",
 }
 _DELETE = {
     "memory.delete",
+    # By its id, a memory that reads for nobody
+    "memory.delete_unreadable",
     "memory.delete_version",
     "memory.clear",
     "memory.demote",

@@ -187,6 +187,27 @@ def test_a_purge_with_no_active_hold_reads_the_holds_once_and_no_document_for_th
     assert _stored(ch, "blob_uploads", "team") == [W]
 
 
+def test_a_purge_keeps_the_artifact_an_open_ingestion_job_names(ch: _Seen) -> None:
+    """With no hold, V stays with its upload record for the open job of team that names it
+    as the artifact it stored. Z, which an ended job of team and an open job of another org
+    name as their artifact, goes."""
+    asyncio.run(
+        ch.execute(
+            "INSERT INTO loom.knowledge_ingestions (org, namespace, ingestion_id, source_uri,"
+            " upload_id, sha256, state, artifact_sha256, version) VALUES"
+            " ('acme', 'team', '00000000-0000-0000-0000-000000000001', 'docs://g',"
+            f" '00000000-0000-0000-0001-000000000001', '{M3}', 'processing', '{V}', 2),"
+            " ('acme', 'team', '00000000-0000-0000-0000-000000000002', 'docs://h',"
+            f" '00000000-0000-0000-0001-000000000002', '{M4}', 'ready', '{Z}', 2),"
+            " ('org-b', 'team', '00000000-0000-0000-0000-000000000003', 'docs://g',"
+            f" '00000000-0000-0000-0001-000000000003', '{M3}', 'processing', '{Z}', 2)"
+        )
+    )
+    _purge_originals(ch, "team", _PURGED)
+    assert _stored(ch, "document_blobs", "team") == sorted([V, W, Y, Y2])
+    assert _stored(ch, "blob_uploads", "team") == sorted([V, W])
+
+
 def test_a_mirror_s_purge_keeps_what_a_source_hold_of_its_namespace_names(ch: _Seen) -> None:
     """A mirror holds no hold of its own: the source target of its namespace's hold keeps
     the original an older version of the mirror's document of that source names."""
@@ -235,7 +256,10 @@ class _Postgres:
     async def none(self, *_: Any, **__: Any) -> set[str]:
         return set()
 
-    async def owners_of(self, keys: list[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    async def owners_of(
+        self, keys: list[tuple[str, str]], *, live_only: bool = False
+    ) -> dict[tuple[str, str], str]:
+        # the mirror is not written `deleted`, so `live_only` answers the same
         self.registry.append(list(keys))
         return {k: "team" for k in keys if k == (ORG, MIRROR)}
 

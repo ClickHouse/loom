@@ -31,7 +31,7 @@ import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import retention_stamps, write_deadline
 from server.core.ch_errors import error_code
@@ -120,8 +120,18 @@ _carried: contextvars.ContextVar[_Write | None] = contextvars.ContextVar(
 _lease_ends: contextvars.ContextVar[tuple[Callable[[], float], ...]] = contextvars.ContextVar(
     "rmt_carry_lease_ends", default=()
 )
+
+
+class _Claim(NamedTuple):
+    """The unanswered sends of a claim (`claim_writes`), and whether an answer to a batch
+    that may have been sent twice leaves it among them."""
+
+    pending: set[str]
+    keep_resent: bool
+
+
 # All enclosing claims retain unanswered sends, including sends in nested claims.
-_claim_writes: contextvars.ContextVar[tuple[set[str], ...]] = contextvars.ContextVar(
+_claim_writes: contextvars.ContextVar[tuple[_Claim, ...]] = contextvars.ContextVar(
     "rmt_claim_writes", default=()
 )
 _pinned: list[_Pin] = []
@@ -243,13 +253,16 @@ async def _publish(ch: Any, *, force: bool = False) -> bool:
     """This process's acknowledgement, when it changed or is due again; False
     when the write failed (the writes then stop once the last one ages)."""
     global _published
+    from server.core.ch import uncounted_attempts
+
     value = json.dumps(acknowledged(), sort_keys=True)
     now = time.monotonic()  # taken before the send: freshness never overstated
     if not force and _published and _published[0] == value and not _renewal_due():
         return True
     try:
-        # The process's row, not the call's that found it stale: no write deadline.
-        with write_deadline.lifted():
+        # The process's row, not the call's that found it stale: no write deadline, and no
+        # send of that call's write (`ch.write_attempts`).
+        with write_deadline.lifted(), uncounted_attempts():
             await ch.insert(
                 ACK_TABLE,
                 [{"process": process_id(), "fingerprints": value}],
@@ -347,11 +360,14 @@ async def writing() -> AsyncIterator[None]:
         _carried.reset(token)
 
 
-def note_ended(query_id: str) -> None:
+def note_ended(query_id: str, *, resent: bool = False) -> None:
     """The server answered this send (its rows, or an error of its own): the query
-    is over and holds nothing back."""
-    for pending in _claim_writes.get():
-        pending.discard(query_id)
+    is over and holds nothing back. With `resent`, the driver may have sent the batch again
+    by itself under the same id: the send before it may still run on another replica, so a
+    claim that asked for it keeps the id (`claim_writes`)."""
+    for claim in _claim_writes.get():
+        if not (resent and claim.keep_resent):
+            claim.pending.discard(query_id)
     write = _carried.get()
     if write is not None:
         write.ended.add(query_id)
@@ -360,8 +376,8 @@ def note_ended(query_id: str) -> None:
 def note_send(query_id: str, deadline: float = 0.0, max_s: float = 0.0) -> None:
     """The client sent one batch of this carried write as `query_id`, to start by
     `deadline` (server clock) and run for at most `max_s`."""
-    for pending in _claim_writes.get():
-        pending.add(query_id)
+    for claim in _claim_writes.get():
+        claim.pending.add(query_id)
     write = _carried.get()
     if write is not None:
         write.query_ids.append(query_id)
@@ -414,10 +430,15 @@ def under_lease(ends_at: float | Callable[[], float]) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def claim_writes(ends_at: float) -> Iterator[set[str]]:
-    """Track sends without server completion in every enclosing claim."""
+def claim_writes(
+    ends_at: float | Callable[[], float], *, keep_resent: bool = False
+) -> Iterator[set[str]]:
+    """Track sends without server completion in every enclosing claim; `ends_at` as
+    `under_lease` takes it. With `keep_resent`, a batch the driver may have sent again by
+    itself counts as unanswered whatever its answer, for a claim whose end says that no send
+    of it can still land."""
     pending: set[str] = set()
-    token = _claim_writes.set((*_claim_writes.get(), pending))
+    token = _claim_writes.set((*_claim_writes.get(), _Claim(pending, keep_resent)))
     try:
         with under_lease(ends_at):
             yield pending
@@ -428,7 +449,18 @@ def claim_writes(ends_at: float) -> Iterator[set[str]]:
 def unanswered_claim_writes() -> bool:
     """Whether an enclosing claim (`claim_writes`) has a send the server has not
     answered: the claim then keeps its key until that send can no longer run."""
-    return any(_claim_writes.get())
+    return any(claim.pending for claim in _claim_writes.get())
+
+
+async def unanswered_over(ch: Any, ids: list[str], noticed: float) -> bool:
+    """Whether the sends `ids`, found unanswered at `noticed` (monotonic), can no longer
+    run: past their release time (`send_bound_s` on), or past their start deadline, which
+    their start guard refuses them after, with none of them running on the server. A
+    content writer runs nothing else in their bucket until then."""
+    now = time.monotonic()
+    if now >= noticed + send_bound_s():
+        return True
+    return now >= noticed + _TRANSIT_S and await _still_running(ch, ids) == 0
 
 
 def sent_under_lease() -> bool:
@@ -526,11 +558,14 @@ async def _still_running(ch: Any, ids: list[str]) -> int | None:
     return None
 
 
-# A carried insert of another schema on the service never acknowledges in this one.
-_WRITERS_SQL = (
-    "SELECT DISTINCT splitByChar('/', {id})[2] AS process FROM {source} "
-    "WHERE startsWith({id}, {{prefix:String}}) AND current_database = {{db:String}}"
-)
+def _writers_sql(source: str) -> str:
+    """The processes with a carried insert running in `source`. A carried insert of another
+    schema on the service never acknowledges in this one."""
+    column = _id_column()
+    return (
+        f"SELECT DISTINCT splitByChar('/', {column})[2] AS process FROM {source} "
+        f"WHERE startsWith({column}, {{prefix:String}}) AND current_database = {{db:String}}"
+    )
 
 
 async def _running_writers(ch: Any) -> set[str] | None:
@@ -543,7 +578,7 @@ async def _running_writers(ch: Any) -> set[str] | None:
     for source in [*sources, "system.processes"]:
         try:
             rows = await ch.query_all(
-                _WRITERS_SQL.format(source=source, id=_id_column()),
+                _writers_sql(source),
                 {"prefix": CARRY_QUERY_PREFIX, "db": database()},
             )
         except Exception as e:  # noqa: BLE001 — only a missing cluster asks the local server

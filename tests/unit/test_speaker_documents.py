@@ -19,7 +19,12 @@ from server.knowledge.app import mirrors as app_mirrors
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.discussion import TurnMap
-from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    NAMESPACE_ACCESS,
+    OBSERVED_ACCESS,
+    KnowledgeSource,
+)
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store import speaker_matches
@@ -211,8 +216,11 @@ def _mirrors(monkeypatch: pytest.MonkeyPatch, *found: tuple[str, str]) -> Record
 async def test_only_a_source_shared_per_item_is_on_its_namespaces_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a source whose copies live in the mirror, an observed one among them,
+    is left off the mirror's line, or a namespace source is put on it."""
     found = [
         _source("Team Drive", "gdrive", MIRRORED_ACCESS),
+        _source("Wiki", "notion", OBSERVED_ACCESS),
         _source("Shared Drive", "gdrive"),
         _source("Weekly", "recording"),
     ]
@@ -230,7 +238,7 @@ async def test_only_a_source_shared_per_item_is_on_its_namespaces_mirror(
     monkeypatch.setattr(sources_store, "read_states_of", read_states_of)
     _mirrors(monkeypatch, ("acl-mirror", "eng"))
     srcs = await docs.sources_of("acme", ["eng"])
-    assert srcs.mirrors == {"eng": {"acl-mirror": ("Team Drive",)}}
+    assert srcs.mirrors == {"eng": {"acl-mirror": ("Team Drive", "Wiki")}}
     assert srcs.kinds[("eng", "Shared Drive")] == "gdrive"
     assert srcs.participants_unavailable == frozenset({("eng", "Weekly")})
     assert asked == [{("eng", "Weekly"): "id-Weekly"}]  # sync states of recording sources only
@@ -452,13 +460,33 @@ async def test_the_uploads_are_asked_for_by_their_empty_tag(
     """An upload carries no `source:` tag, so S4t reads its tag as '' and is asked for ''."""
     asked: list[list[str]] = []
 
-    async def top_labels(org: str, ns: str, **kw: Any) -> set[str]:
+    async def top_labels(org: str, ns: str, **kw: Any) -> list[tuple[str, str]]:
         asked.append(list(kw["source_tags"]))
-        return set()
+        return [("", "name:ana r.")]
 
     monkeypatch.setattr(speaker_matches, "top_labels", top_labels)
-    await docs.top_labels("acme", "eng", source_names=["", "Weekly"], per_source=5)
+    top = await docs.top_labels("acme", "eng", source_names=["", "Weekly"], per_source=5)
     assert asked == [["", "source:Weekly"]]
+    assert top == {"name:ana r.": {""}}
+
+
+async def test_a_label_read_from_several_sources_is_answered_with_each_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a label read from several sources in the one S4t is not answered with
+    each of their names: the suggestions tell a fully keyed source's label from another's
+    by them."""
+
+    async def top_labels(org: str, ns: str, **kw: Any) -> list[tuple[str, str]]:
+        return [
+            ("", "name:ana r."),
+            ("source:Weekly", "name:ana r."),
+            ("source:Weekly", "name:ben"),
+        ]
+
+    monkeypatch.setattr(speaker_matches, "top_labels", top_labels)
+    top = await docs.top_labels("acme", "eng", source_names=["", "Weekly"], per_source=5)
+    assert top == {"name:ana r.": {"", "Weekly"}, "name:ben": {"Weekly"}}
 
 
 async def test_s8_past_its_bound_in_one_namespace_leaves_only_that_one_unread(
@@ -486,3 +514,33 @@ async def test_s8_past_its_bound_in_one_namespace_leaves_only_that_one_unread(
         counted[r.namespace] = counted.get(r.namespace, 0) + 1
     assert counted == {"a": docs.MAX_STORED_IDS, "c": 1}
     assert (cut, asked) == ({"b"}, [docs.MAX_STORED_IDS + 1])
+
+
+async def test_s10_answers_each_id_by_the_emails_whose_keys_it_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when S10 is bound by anything but the person keys, a member id is answered by
+    the wrong email or only one of two, a user id is answered as a member id or twice, or
+    a namespace past the bound (a shared address) is answered in part."""
+    asked: list[tuple[list[str], int]] = []
+    held_b = docs.MAX_IDENTIFIED_IDS + 1  # namespace b: a shared address
+    tracker = speaker_matches.IdentifiedId("a", "linear", "u-ana", ("k-ana", "k-ana2"))
+
+    async def identified_ids(org: str, namespaces: Any, keys: Any, **kw: Any) -> list[Any]:
+        asked.append((list(keys), kw["limit_by"]))
+        rows = [speaker_matches.IdentifiedId("a", "slack", "U07", ("k-ana", "k-ana2")), tracker]
+        rows += [
+            speaker_matches.IdentifiedId("b", "slack", f"U{i:04d}", ("k-ana",))
+            for i in range(min(held_b, kw["limit_by"]))
+        ]
+        return [r for r in rows if r.namespace in namespaces]
+
+    monkeypatch.setattr(speaker_matches, "identified_ids", identified_ids)
+    keyed = {"k-ana2": "ana@example.com", "k-ana": "ana@acme.com"}
+    found = await docs.identified_ids("acme", ["a", "b"], keyed)
+    assert sorted(found.member_ids, key=lambda r: r.email) == [
+        docs.StoredId("a", "U07", "ana@acme.com"),
+        docs.StoredId("a", "U07", "ana@example.com"),
+    ]
+    assert found.upstream_ids == (tracker,)
+    assert (found.capped, asked) == ({"b"}, [(["k-ana", "k-ana2"], docs.MAX_IDENTIFIED_IDS + 1)])

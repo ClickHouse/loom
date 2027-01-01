@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection, Iterable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Literal
 
@@ -178,6 +179,9 @@ class IdentityDirectory:
     def code_entry(self, org: str, namespace: str) -> RepoConfig | None:
         return repos.config_entry(org, namespace)
 
+    def code_entries_once(self) -> AbstractContextManager[None]:
+        return repos.derived_once()
+
     async def is_repository(
         self, org: str, namespace: str, *, self_service_off_too: bool = False
     ) -> bool:
@@ -272,6 +276,12 @@ class IdentityDirectory:
             return live
         return namespace_kinds.keep_kinds(live, await namespace_kinds.kind_map(org), keep)
 
+    async def is_deleted(self, org: str, namespace: str) -> bool:
+        try:
+            return namespace in await namespace_kinds.deleted(org, fail_closed=True)
+        except BackendUnavailableError as e:
+            raise ClassificationUnavailable("the namespace directory could not be read") from e
+
     async def public_namespaces(self, org: str, namespaces: list[str]) -> set[str]:
         visibility = await namespace_visibility.visibility_map(org, namespaces)
         return {ns for ns, vis in visibility.items() if vis == "public"}
@@ -308,9 +318,13 @@ class IdentityDirectory:
 
     async def org_in_use(self, org: str) -> bool:
         """Whether `org` holds any row of a table with an `org` column but the log tables,
-        read sequentially (`namespace_census.org_in_use`), or Postgres holds one not yet
-        delivered (`ledger_reads.pg_holds_org`)."""
+        read sequentially (`namespace_census.org_in_use`), or Postgres holds one
+        (`ledger_reads.pg_holds_org`): one not yet delivered, or one of a table a boot step
+        copied there, whose ClickHouse table the probe leaves out
+        (`ledger_reads.pg_answered_org_tables`)."""
         if await ledger_reads.pg_holds_org(org):
             return True
         with sequential_reads():
-            return await namespace_census.org_in_use(org)
+            return await namespace_census.org_in_use(
+                org, pg_answered=ledger_reads.pg_answered_org_tables()
+            )

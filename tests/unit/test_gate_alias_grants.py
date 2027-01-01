@@ -8,14 +8,16 @@ tests/integration/test_grant_cache_spellings.py.
 Only an alias `alias_rows.admitted` would admit counts: a pending or removed one, one whose
 person is deactivated or holds no verified email, one at an address another account holds,
 and one at an address beyond ASCII admit nobody, and the address itself holds none of the
-person's rows. Every alias write moves the org's grants watermark (`alias_rows.write`), so a
-removal or a proof reaches this process at once and every other at its next poll, as a
-deactivation does; a grant read that cannot reach the aliases refuses."""
+person's rows. Every alias write moves the org's grants watermark (`alias_rows.write`, and a
+directory retirement's `alias_rows.remove_unchanged`), so a removal or a proof reaches this
+process at once and every other at its next poll, as a deactivation does; a grant read that
+cannot reach the aliases refuses."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from dataclasses import replace
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -24,7 +26,7 @@ import pytest
 
 from server.auth import alias_rows, aliases, authz
 from server.auth.alias_rows import AliasRow
-from server.core import grant_cache, pg
+from server.core import grant_cache, leases, pg
 from server.core.errors import BackendUnavailableError
 from server.operations.base import Role, rank_role
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
@@ -333,6 +335,31 @@ async def test_a_removal_whose_reply_is_lost_still_moves_the_watermark(
     assert await _marks(client) == 1
 
 
+@asynccontextmanager
+async def _lease(name: str, **_: Any) -> AsyncIterator[None]:
+    """The org's alias lease, held at once."""
+    yield
+
+
+@pytest.mark.asyncio
+async def test_a_retirement_s_removal_here_moves_the_watermark_and_applies_at_once(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory retirement's removal (`alias_rows.remove_unchanged`) moves the org's
+    watermark as `alias_rows.write` does, so this process drops the org's grant maps at
+    once and every other one at its next poll."""
+    monkeypatch.setattr(leases, "cluster_lease", _lease)
+    # ann's alias, the directory's since another process rewrote it.
+    directory = _alias("ann", "a.smith@old.example").replace("'admin'", "'directory'")
+    await kept.execute(directory.replace(", 1)", ", 2)"))
+    assert (await grant_cache.grant_map(ORG, "ann")).rank("team-a") == 2
+    picked = await alias_rows.directory_aliases(ORG, after=("", ""), limit=10)
+    assert [(a.person, a.address) for a in picked] == [("ann", "a.smith@old.example")]
+    assert await alias_rows.remove_unchanged(ORG, picked) == 1
+    assert (await grant_cache.grant_map(ORG, "ann")).rank("team-a") is None
+    assert await _marks(kept) == 1
+
+
 async def _another_process_writes(kept: KeptCH, statement: str) -> None:
     """A change another process made, with the watermark row its write adds."""
     await kept.execute(statement)
@@ -401,3 +428,68 @@ async def test_an_alias_write_under_postgres_moves_the_watermark_in_its_transact
         ("acme", None, grant_cache.GRANTS),
         ("globex", None, grant_cache.GRANTS),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_retirement_s_removal_under_postgres_moves_the_watermark_in_its_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A directory retirement's removal reads its pick again locked (`FOR UPDATE`), writes
+    `removed` over it and moves the org's grants generation in one `grant_cache.writing`
+    transaction, all under the org's alias lease. A pick an admin rewrote since stays, and
+    then nothing moves."""
+    from server.auth import pg_alias_rows
+
+    changes: list[Any] = []
+    upserted: list[tuple[Any, list[dict[str, Any]]]] = []
+    reads: list[tuple[Any, bool]] = []
+    held_at: list[tuple[str, int]] = []
+    conn = object()
+
+    def sent() -> int:
+        return len(reads) + len(upserted) + len(changes)
+
+    @asynccontextmanager
+    async def lease(name: str, **_: Any) -> AsyncIterator[None]:
+        held_at.append((name, sent()))
+        yield
+        held_at.append((name, sent()))
+
+    picked = replace(
+        _row("a.smith@old.example", alias_rows.VERIFIED, 1), origin=alias_rows.DIRECTORY
+    )
+    head = [asdict(picked)]
+
+    @asynccontextmanager
+    async def writing() -> Any:
+        yield grant_cache.Writing(conn, changes)
+
+    async def held(c: Any, org: str, *_: Any, lock: bool = False) -> list[dict[str, Any]]:
+        reads.append((c, lock))
+        return head
+
+    async def upsert(c: Any, rows: list[dict[str, Any]]) -> None:
+        upserted.append((c, rows))
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    monkeypatch.setattr(grant_cache, "writing", writing)
+    monkeypatch.setattr(pg_alias_rows, "held", held)
+    monkeypatch.setattr(pg_alias_rows, "upsert", upsert)
+    name = alias_rows._lease_name(ORG)
+    assert await alias_rows.remove_unchanged(ORG, [picked]) == 1
+    # The re-read, the write and the grants change all land while the lease is held.
+    assert held_at == [(name, 0), (name, 3)]
+    assert reads == [(conn, True)]
+    ((on, (row,)),) = upserted
+    assert on is conn and row == {**asdict(picked), "state": "removed", "version": row["version"]}
+    assert row["version"] > picked.version
+    assert [(c.org, c.subjects, c.kind) for c in changes] == [(ORG, None, grant_cache.GRANTS)]
+
+    # An admin entered the address again between the pick and the removal.
+    head[:] = [asdict(replace(picked, origin=alias_rows.ADMIN, state="pending", version=2))]
+    for seen in (reads, upserted, changes, held_at):
+        seen.clear()
+    assert await alias_rows.remove_unchanged(ORG, [picked]) == 0
+    assert held_at == [(name, 0), (name, 1)]
+    assert reads == [(conn, True)] and upserted == [] and changes == []

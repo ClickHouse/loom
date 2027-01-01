@@ -1,0 +1,10 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- stores a document chunk's full-precision vector once, in loom.chunk_ivf
+-- (VECTORS_IN_COPY_MIGRATION in server/knowledge/domain/vector_copy.py). Once every live
+-- process of every deployment runs this version (machines.fleet_at), a chunk write stores
+-- an empty loom.chunks.embedding beside its embedding_dim, but for an access mirror and a
+-- derived shadow, and the chunk_vector_clear worker empties the older rows of a plain
+-- column: an older build reads loom.chunks.embedding. The runner refuses this file while
+-- the copy of a document namespace that holds live chunk vectors is not complete
+-- (copy_backfill_complete in server/core/schema/prechecks.py), since every read of those
+-- vectors reads the copy from this version on.

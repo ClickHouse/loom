@@ -79,8 +79,22 @@ def test_encode_page_and_handles_round_trip() -> None:
     assert sp.parse_handle("") is None
 
 
+@pytest.mark.parametrize("offset", ["\u00b2", "\u0663"])
+def test_a_handle_whose_offset_is_not_ascii_digits_names_no_page(offset: str) -> None:
+    """Fails when the offset is read with `str.isdigit` alone, which passes digits `int`
+    refuses and digits `make_handle` never writes: the handle would raise out of the read,
+    or name a page, where any other malformed handle names none."""
+    assert sp.parse_handle(f"page/abc@{offset}") is None
+
+
 @pytest.mark.asyncio
-async def test_store_page_writes_a_namespace_scoped_json_blob_with_a_ttl() -> None:
+async def test_store_page_writes_a_namespace_scoped_json_blob_with_a_ttl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.ch_writes import unawaited_insert_settings
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_batched_insert_wait_max_ms", 750)
     ch = BlobClient()
     content = _encode(2, 3, [search_hit("b", 0.8)])
     key = await sp.store_page(
@@ -101,8 +115,10 @@ async def test_store_page_writes_a_namespace_scoped_json_blob_with_a_ttl() -> No
         row["content_type"] == "application/json" and row["org"] == "o" and row["namespace"] == "n"
     )
     assert (row["expires_at"] - row["created_at"]).total_seconds() == 60
-    # The park is fire-and-forget; the key is known before the row lands.
-    assert ch.settings == sp.PARK_INSERT_SETTINGS == {"async_insert": 1, "wait_for_async_insert": 0}
+    # The next read may arrive before the buffer flushes.
+    assert ch.settings == unawaited_insert_settings()
+    assert ch.settings["async_insert"] == 1 and ch.settings["wait_for_async_insert"] == 0
+    assert ch.settings["async_insert_busy_timeout_max_ms"] == 750
     # Content-addressed: the same tail parks under the same key.
     assert (
         await sp.store_page(
@@ -170,6 +186,46 @@ async def test_a_page_is_kept_for_the_page_ttl_by_default(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("appears_after", [0.2, 1.2, None])
+async def test_an_immediate_continuation_waits_briefly_for_its_insert(
+    monkeypatch: pytest.MonkeyPatch, appears_after: float | None
+) -> None:
+    content = _encode(1, 2, [search_hit("b", 0.8)])
+    key = sp.page_blob_key(content)
+    ch = BlobClient()
+    delays: list[float] = []
+
+    async def flush(seconds: float) -> None:
+        delays.append(seconds)
+        if appears_after is not None and sum(delays) >= appears_after:
+            ch.blob = content
+
+    monkeypatch.setattr("asyncio.sleep", flush)
+    handle = sp.make_handle(key, 0)
+    page = await sp.read_parked(ch, "o", "n", handle)
+    assert (page is not None) is (appears_after is not None)
+    assert len(delays) >= 2 and 0 < sum(delays) <= 1.5
+    assert len(ch.queries) == len(delays) + 1
+    assert all(params == {"org": "o", "ns": "n", "key": key} for _, params in ch.queries)
+
+
+@pytest.mark.asyncio
+async def test_a_page_already_present_or_invalid_does_not_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unexpected(seconds: float) -> None:
+        pytest.fail("only a missing row can still be in the insert buffer")
+
+    monkeypatch.setattr("asyncio.sleep", unexpected)
+    for content in (_encode(1, 2, [search_hit("b", 0.8)]), "bad", '{"v":99}'):
+        key = sp.page_blob_key(content)
+        ch = BlobClient(content)
+        assert await sp.read_parked(ch, "o", "n", "invalid") is None
+        await sp.read_parked(ch, "o", "n", sp.make_handle(key, 0))
+        assert len(ch.queries) == 1
+
+
+@pytest.mark.asyncio
 async def test_load_page_reads_by_namespace_and_rejects_foreign_shapes() -> None:
     good = _encode(1, 2, [search_hit("b", 0.8)])
     ch = BlobClient(good)
@@ -212,6 +268,161 @@ async def test_load_page_reads_by_namespace_and_rejects_foreign_shapes() -> None
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [False, True])
+@pytest.mark.parametrize(
+    "lost",
+    ["none", "gone", "wrong_operation", "other_reference", "old_scope", "wrong_position", "later"],
+)
+async def test_a_history_reference_requires_the_original_ranking(
+    monkeypatch: pytest.MonkeyPatch, lost: str, reply: bool
+) -> None:
+    ch = PageStore()
+    monkeypatch.setattr(sp, "_PAGE_RETRY_DELAYS", ())
+    root = json.loads(_encode(1, 2, [search_hit("old", 0.1)], first_page=[search_hit("now", 0.9)]))
+    if reply:
+        root = {
+            "v": sp.PAGE_VERSION_REFS,
+            "op": "search.query",
+            "history": [],
+            "refs": [{"section": "memory"}, {"section": "memory"}],
+        }
+    else:
+        root["answer_positions"] = [0]
+    if lost == "wrong_operation":
+        root["op"] = "memory.ask"
+    elif lost == "other_reference":
+        root["history_base"] = sp.page_blob_key("another page")
+    elif lost == "old_scope":
+        del root["history" if reply else "first_page_scope"]
+    base = sp.page_blob_key(json.dumps(root))
+    if lost != "gone":
+        ch.by_key[base] = json.dumps(root)
+    ref = json.dumps(
+        {
+            "v": root["v"],
+            **({"op": "search.query"} if reply else {}),
+            "history_base": base,
+            "history_omitted": [False] if lost == "wrong_position" else [int(lost == "later")],
+        }
+    )
+    key = sp.page_blob_key(ref)
+    ch.by_key[key] = ref
+    found = await sp.read_page(
+        ch, "o", "n", sp.make_handle(key, int(reply)), version=None, op="search.query"
+    )
+    if lost == "none":
+        assert found and found[2]["history_omitted"] == [0]
+        field = "refs" if reply else "hits"
+        assert found[2][field] == root[field]
+        assert [p for _, p in ch.queries] == [
+            {"org": "o", "ns": "n", "key": ref_key} for ref_key in (key, base)
+        ]
+    else:
+        assert found is None
+
+
+def test_only_an_earlier_answer_or_link_keeps_its_revision_without_its_text() -> None:
+    first = cut_answer("other", "current", "middle", "old").results
+    first[1].content_excerpt = "A private explanation."
+    first[1]._guidance_content_sha256 = "a" * 64
+    first[2].superseded_by = "current"
+    first[3].superseded_by = "middle"
+    raw = _encode(3, 4, first[3:], first_page=first[:3], extra={"answer_positions": [1]})
+    other, current, middle = json.loads(raw)["first_page_scope"]
+    assert "row_version" not in other
+    assert current["row_version"] == middle["row_version"] == 7
+    assert current["guidance_content_sha256"] == "a" * 64
+    assert middle["superseded_by"] == "current"
+    assert "A private explanation." not in raw
+    assert all("content_excerpt" not in row for row in (other, current, middle))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["shown", "skipped", "future", "unlinked", "strong", "invalid"])
+@pytest.mark.parametrize("reply", [True, False])
+async def test_only_a_shown_weak_link_can_become_an_answer(case: str, reply: bool) -> None:
+    ch = PageStore()
+    rows = cut_answer("latest", "middle", "old").results
+    if case != "unlinked":
+        rows[1].superseded_by = "latest"
+    rows[1].below_threshold = case != "strong"
+    rows[2].superseded_by = "middle"
+    raw = _encode(1, 3, rows[1:], first_page=rows[:1], extra={"answer_positions": [0]})
+    offset = 0 if case == "future" else 1
+    if reply:
+        raw = json.dumps(
+            {
+                "v": sp.PAGE_VERSION_REFS,
+                "op": "search.query",
+                "history": [],
+                "refs": [{"section": "memory", "row": sp.parked_row(h)} for h in rows],
+            }
+        )
+        offset += 1
+    base = sp.page_blob_key(raw)
+    ch.by_key[base] = raw
+    ref = json.dumps(
+        {
+            "v": sp.PAGE_VERSION_REFS if reply else sp.PAGE_VERSION,
+            **({"op": "search.query"} if reply else {}),
+            "history_base": base,
+            "history_omitted": [1] if case == "skipped" else [],
+            "history_warned": [True] if case == "invalid" else [1],
+        }
+    )
+    key = sp.page_blob_key(ref)
+    ch.by_key[key] = ref
+    found = await sp.read_page(
+        ch, "o", "n", sp.make_handle(key, offset), version=None, op="search.query"
+    )
+    if case == "shown":
+        assert found
+        assert found[2]["history_warned"] == [1]
+        if not reply:
+            assert found[2]["answer_positions"] == [0, 1]
+            assert found[2]["hits"][0]["kept_warning"] is True
+        assert ch.by_key[base] == raw
+    else:
+        assert found is None
+
+
+@pytest.mark.asyncio
+async def test_two_skipped_answers_still_refer_directly_to_the_original_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_search import MemorySearchInput
+
+    ch = PageStore()
+    monkeypatch.setattr(sp, "get_client", lambda: ch)
+    request = MemorySearchInput(org="o", namespace="n", agent="*", query="current")
+    out = cut_answer("latest", "middle", "old")
+    original = _encode(
+        1, 3, out.results[1:], first_page=out.results[:1], extra={"answer_positions": [0]}
+    )
+    base = sp.page_blob_key(original)
+    ch.by_key[base] = original
+    out._history_base = base
+    key = base
+    for position in (0, 1):
+        args = {"page": sp.make_handle(key, position)}
+        section = {"cut": {"next": {"arguments": args}}}
+        out._page_positions = {position: out.results[position]}
+        await sp.keep_visible_history(request, "n", out, section, [])
+        found = await sp.read_parked(ch, "o", "n", args["page"])
+        assert found
+        key, offset, payload = found
+        assert offset == position
+        assert json.loads(ch.by_key[key]) == {
+            "v": sp.PAGE_VERSION,
+            "history_base": base,
+            "history_omitted": list(range(position + 1)),
+        }
+        out._history_base = payload["history_base"]
+        out._history_omitted = frozenset(payload["history_omitted"])
+    assert len(ch.queries) == 4
 
 
 @pytest.mark.asyncio
@@ -395,8 +606,11 @@ async def test_a_row_parked_without_its_tags_keeps_its_stored_excerpt(monkeypatc
     assert [r.content_excerpt for r in blank.results] == ["", "", "", ""]
 
 
+@pytest.mark.parametrize("chars", [None, 40])
 @pytest.mark.asyncio
-async def test_a_decision_or_constraint_parked_with_its_tags_is_served_whole(monkeypatch) -> None:
+async def test_a_decision_or_constraint_parked_with_its_tags_is_served_whole(
+    monkeypatch, chars
+) -> None:
     """Under `excerpt` a page serves a decision and a constraint parked with their tags as
     stored, as the first page does, and clips a plain row parked with its tags."""
     decision, constraint = search_hit("d", 0.8, ns="n"), search_hit("c", 0.7, ns="n")
@@ -405,7 +619,9 @@ async def test_a_decision_or_constraint_parked_with_its_tags_is_served_whole(mon
     for row in rows:
         row.content_excerpt = "never " * 100
     decision._row_tags, constraint._row_tags, plain._row_tags = ("decision",), ("constraint",), ()
-    out = await _serve_page(monkeypatch, _encode(3, 3, rows), top_k=3, bodies="excerpt")
+    out = await _serve_page(
+        monkeypatch, _encode(3, 3, rows), top_k=3, bodies="excerpt", snippet_chars=chars
+    )
     assert [r.memory_key for r in out.results] == ["d", "c", "x"]
     assert [r.content_excerpt == "never " * 100 for r in out.results] == [True, True, False]
 
@@ -471,6 +687,130 @@ async def test_a_page_reads_on_past_withheld_hits(monkeypatch) -> None:
     assert out.next_page == sp.make_handle(key, 3)
     last = await h.handle_memory_search(page.model_copy(update={"page": out.next_page}))
     assert [r.memory_key for r in last.results] == ["d"] and last.next_page == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("held", "served", "total"), [((), ["c"], 2), ((7,), ["b", "c"], 5)])
+async def test_a_row_the_readers_label_leaves_out_is_withheld_not_stale(
+    monkeypatch, held, served, total
+) -> None:
+    """A parked page is served to whoever sends its handle: a row of a derived shadow whose
+    label set its reader does not hold, on the first page or in the tail, is left out of
+    `candidates_total` as a row of a namespace it lost is, and the page reads on past it
+    without counting it in `stale_dropped`."""
+    from server.core import label_scope
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search as h
+
+    def labelled(key: str, rank: float) -> _MemorySearchHit:
+        hit = search_hit(key, rank, ns="n")
+        hit._row_namespace = "n~derived"
+        return hit
+
+    async def heads(keys: list[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+        label = {"label_set_id": 7}
+        return {k: {"version": 7, "status": "active", **label} for k in keys}
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), shadows={"n~derived": held})
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    tail = [labelled("b", 0.8), search_hit("c", 0.7, ns="n"), labelled("d", 0.6)]
+    first = [labelled("first", 1), search_hit("plain", 1, ns="n")]
+    content = _encode(2, 5, tail, first_page=first)
+    key = sp.page_blob_key(content)
+    patch_handler_name(monkeypatch, "get_client", lambda: BlobClient(content))
+    callers_namespaces(monkeypatch, ["n"])
+    page = MemorySearchInput(
+        org="o", namespace="n", agent="*", query="q", top_k=2, page=sp.make_handle(key, 0)
+    )
+    out = await h.handle_memory_search(page)
+    assert [r.memory_key for r in out.results] == served
+    assert (out.candidates_total, out.stale_dropped) == (total, 0)
+
+
+@pytest.mark.asyncio
+async def test_the_label_test_reads_the_stored_rows_and_builds_only_the_served_hits(
+    monkeypatch,
+) -> None:
+    """A page tests every row it stores against its reader's label condition, so it reads
+    the label columns off the stored rows (`search_pages.label_row`) and builds a hit only
+    for the rows its window reads: one here, of a tail of five and a first page of one."""
+    from server.core import label_scope
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search as h
+
+    def labelled(key: str, rank: float) -> _MemorySearchHit:
+        hit = search_hit(key, rank, ns="n")
+        hit._row_namespace = "n~derived"
+        hit._row_label = (7, (), ())
+        hit.source = "observation"
+        return hit
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), shadows={"n~derived": ()})
+
+    built: list[str] = []
+    real = sp.unparked
+
+    def counted(row: dict[str, Any]) -> _MemorySearchHit | None:
+        built.append(str(row["memory_key"]))
+        return real(row)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(sp, "unparked", counted)
+    tail = [search_hit("c", 0.7, ns="n"), labelled("d", 0.6), labelled("e", 0.5)]
+    tail += [search_hit("f", 0.4, ns="n"), search_hit("g", 0.3, ns="n")]
+    content = _encode(1, 6, tail, first_page=[labelled("first", 1)])
+    key = sp.page_blob_key(content)
+    patch_handler_name(monkeypatch, "get_client", lambda: BlobClient(content))
+    callers_namespaces(monkeypatch, ["n"])
+    page = MemorySearchInput(
+        org="o", namespace="n", agent="*", query="q", top_k=1, page=sp.make_handle(key, 0)
+    )
+    out = await h.handle_memory_search(page)
+    assert [r.memory_key for r in out.results] == ["c"]
+    assert out.candidates_total == 3  # the three labelled rows are withheld
+    assert built == ["c"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["observation", "record"])
+async def test_a_parked_row_with_no_receipt_item_goes_to_the_runs_record(
+    monkeypatch, source
+) -> None:
+    """A parked page runs no leg, and its receipt names no row of an observation or a
+    record hit: the page notes the label set of such a row of a derived shadow it serves,
+    beside a target fact the receipt names, so the run's next write takes the label."""
+    from server.core import label_scope, request_work
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search as h
+
+    quoted = search_hit("quoted", 0.8, ns="n")
+    quoted.source = source
+    quoted._row_namespace = "n~derived"
+    quoted._row_label = (7, ("finance#0:default_label",), ())
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), shadows={"n~derived": (7,)})
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    content = _encode(2, 3, [search_hit("fact", 0.9, ns="n"), quoted])
+    key = sp.page_blob_key(content)
+    patch_handler_name(monkeypatch, "get_client", lambda: BlobClient(content))
+    callers_namespaces(monkeypatch, ["n"])
+    page = MemorySearchInput(
+        org="o", namespace="n", agent="*", query="q", top_k=2, page=sp.make_handle(key, 0)
+    )
+    with request_work.collect_served() as served:
+        out = await h.handle_memory_search(page)
+    assert [(r.memory_key, r.source) for r in out.results] == [
+        ("fact", "fact"),
+        ("quoted", source),
+    ]
+    assert served.label_sets == {("n~derived", 7)}
+    assert served.removals == {"finance#0"}
 
 
 @pytest.mark.asyncio
@@ -647,7 +987,12 @@ async def test_a_budget_cut_parks_the_dropped_hits_with_what_a_page_checks(monke
         (("writer", "user", "-"), 7)
     }
     assert page["first_page_scope"] == [
-        {"namespace": "n", "row_identity": ["writer", "user", "-"], "source": out.results[0].source}
+        {
+            "namespace": "n",
+            "row_identity": ["writer", "user", "-"],
+            "source": out.results[0].source,
+            "memory_key": "a",
+        }
     ]
     assert "reviewed_only" not in page and page["tag_filter"] is None
     assert page["reply_cut"] is True
@@ -671,7 +1016,7 @@ async def test_the_parked_hits_are_served_through_the_cut_next(monkeypatch) -> N
     call, store = await _park(monkeypatch, cut_answer("a", "b", "c", "d"), 2, top_k=4)
     out = await h.handle_memory_search(MemorySearchInput(**call.arguments))
     assert [hit.memory_key for hit in out.results] == ["c", "d"]
-    assert out.next_page == "" and out._page_filters == (False, None, None)
+    assert out.next_page == "" and out._page_filters == PageFilters(False, None, None, None, ())
     assert out._reply_cut is True, "the first call recorded these hits as served"
     assert len(store.inserts) == 1, "a page runs no search and parks nothing of its own"
 
@@ -717,7 +1062,7 @@ async def test_every_page_of_a_reviewed_only_chain_checks_the_reviews_now(monkey
     stale."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app import search as h
-    from server.memory.app.search import output
+    from server.memory.app.search import review_filter
     from server.transport.reply_budget import PARKERS
 
     reviewed = {"a", "b", "c", "d"}
@@ -727,7 +1072,7 @@ async def test_every_page_of_a_reviewed_only_chain_checks_the_reviews_now(monkey
             hit._reviewed = hit.memory_key in reviewed
         return [hit for hit in hits if hit._reviewed]
 
-    monkeypatch.setattr(output, "enforce_reviewed_only", review)
+    monkeypatch.setattr(review_filter, "enforce_reviewed_only", review)
     callers_namespaces(monkeypatch, ["n"])
     first, store = await _park(
         monkeypatch, cut_answer("a", "b", "c", "d"), 1, top_k=4, reviewed_only=True
@@ -763,11 +1108,15 @@ async def test_a_page_cut_again_parks_under_the_page_filters(monkeypatch) -> Non
     page of a reviewed-only search checks its rows' reviews again."""
     out = cut_answer("a", "b", "c")
     window = ["2026-01-01T00:00:00", None]
-    out._page_filters = PageFilters(True, window, [["kind:adr"], "exact_any", []])
+    out._page_filters = PageFilters(
+        True, window, [["kind:adr"], "exact_any", []], "account", ("noise",)
+    )
     _, store = await _park(monkeypatch, out, 1, top_k=3, page="page/0123456789abcdef0123@0")
     page = json.loads(store.inserts[0][1][0]["content"])
     assert page["reviewed_only"] is True and page["date_window"] == window
     assert page["tag_filter"] == [["kind:adr"], "exact_any", []]
+    assert page["entity_type"] == "account"
+    assert page["demote_tags"] == ["noise"]
 
 
 @pytest.mark.asyncio

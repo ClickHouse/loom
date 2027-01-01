@@ -13,7 +13,8 @@ from typing import Any
 import pytest
 
 from server.code.domain import units
-from server.core.read_envelope import ReplyBudget, bind_budget
+from server.core.errors import ReplyBudgetTooSmallError
+from server.core.read_envelope import PAGE_MARGIN_CHARS, ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import (
     DocumentAnswer,
     KnowledgeGetInput,
@@ -251,6 +252,38 @@ async def test_the_items_are_fitted_beside_the_least_graph_and_both_cuts_are_ser
     assert dumped["graph"]["cut"]["reason"] == "reply_budget"
 
 
+async def test_the_least_budget_named_beside_the_least_graph_serves_the_call_sent_back(
+    world: LinkWorld,
+) -> None:
+    """Fails when the least graph held beside the items is measured with its continuations
+    as the call names them: a call under its connection's budget sends no `reply_chars`,
+    so the retry that sends the least budget its refusal names, which each continuation
+    of the graph then names too, is refused again. The retry serves the items and the
+    least graph within that budget."""
+    uris = [f"d/{i:02d}.md" for i in range(8)]
+    for uri in uris:
+        world.doc(uri)
+        for j in range(2):
+            world.doc(f"{uri}-{j}.md")
+            world.link(uri, uri, f"{uri}-{j}.md")
+    inp = KnowledgeGetInput(
+        org=ORG, namespace="pub", items=[{"source_uri": u} for u in uris], links={"limit": 1}
+    )
+    with bind_budget(ReplyBudget(500, "connection")):
+        with pytest.raises(ReplyBudgetTooSmallError) as refused:
+            await fetch_items.handle_items(inp, reader([]), None)
+    least = refused.value.extra["min_reply_chars"]
+
+    with bind_budget(ReplyBudget(least, "call")):
+        retry = inp.model_copy(update={"reply_chars": least})
+        out = await fetch_items.handle_items(retry, reader([]), None)
+
+    dumped = out.model_dump(mode="json")
+    assert dumped["items"][0]["deferred"] is False and units.reply_chars(dumped) <= least
+    cuts = [n["cut"] for n in dumped["graph"]["nodes"] if "cut" in n]
+    assert len(cuts) == 8 and cuts[0]["next"]["arguments"]["reply_chars"] == least
+
+
 @pytest.mark.parametrize(
     ("fields", "alone"),
     [(["source_uri"], True), (["found"], False), (["source_uri", "range"], False)],
@@ -273,3 +306,75 @@ async def test_only_fields_naming_the_address_alone_read_the_graph_alone(
 
     assert read == ([] if alone else ["a.md"]) and ("items" in out) is not alone
     assert {n["address"] for n in out["graph"]["nodes"]} == {"a.md", "b.md"}
+
+
+async def test_over_mcp_the_least_graph_is_held_beside_the_items_as_loom_op_names_it(
+    world: LinkWorld,
+) -> None:
+    """Fails when the room held for the least graph measures its continuations as dumped:
+    through `loom_op` the reply writes each one 34 characters longer, and the graph is
+    fitted as sent (`_graph_room`), so once the first item's page fills its share the
+    least graph of 8 items whose links each cut at `limit` does not fit and the read is
+    refused. The items and the least graph are served, and the answer as sent fits the
+    budget with the room a page keeps."""
+    from types import SimpleNamespace
+
+    from server.knowledge.domain import hidden_text
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_outcome
+    from server.transport.lean_results import sent_form
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+    from server.transport.next_render import Listing
+    from server.transport.reply_budget import reply_budget
+
+    uris = [f"d/{i:02d}.md" for i in range(8)]
+    for uri in uris:
+        world.doc(uri)
+        for j in range(2):
+            world.doc(f"{uri}-{j}.md")
+            world.link(uri, uri, f"{uri}-{j}.md")
+    texts = {uri: "A short note.\n" for uri in uris}
+    texts[uris[0]] = "".join(f"Line {n} of the release notes.\n" for n in range(2000))
+
+    async def read_one(inp: KnowledgeGetInput) -> KnowledgeGetOutput:
+        text = texts[inp.source_uri]
+        out = KnowledgeGetOutput(
+            found=True,
+            source_uri=inp.source_uri,
+            doc_id="d-1",
+            body_total=len(text),
+            line_count=text.count("\n"),
+        )
+        out._served = hidden_text.Served(text, 0, (), False)
+        document_reads._fit_page(out, inp)
+        return out
+
+    # The call sends its `reply_chars`, so the widest-`reply_chars` padding is 2 characters
+    # per continuation. With none sent it is 24, which covers most of the 34 `loom_op`
+    # adds, so this test would pass with the least graph measured as dumped.
+    chars = 20_000
+    arguments = {"items": [{"source_uri": u} for u in uris], "links": {"limit": 1}}
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", reply_chars=chars, **arguments)
+    listing = Listing("mcp", frozenset({LOOM_OP_TOOL_NAME}), writes=False)
+    call = SimpleNamespace(
+        op=OPERATIONS_BY_NAME["knowledge.get"],
+        arguments={**arguments, "reply_chars": chars},
+        listing=lambda: listing,
+        source=None,
+    )
+    budget = reply_budget(
+        chars,
+        None,
+        mcp=True,
+        sent_form=sent_form(KnowledgeGetOutput, {}),
+        sent_adds=mcp_outcome.reply_adds(call),
+    )
+
+    with bind_budget(budget):
+        out = await fetch_items.handle_items(inp, read_one, None)
+
+    sent = budget.as_sent(out.model_dump(mode="json"))
+    cuts = [n["cut"] for n in sent["graph"]["nodes"] if "cut" in n]
+    assert len(cuts) == 8 and cuts[0]["next"]["tool"] == LOOM_OP_TOOL_NAME
+    assert sent["items"][0]["cut"]["next"]["arguments"]["arguments"]["reply_offset"] > 0
+    assert units.reply_chars(sent) + PAGE_MARGIN_CHARS <= chars

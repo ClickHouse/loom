@@ -35,9 +35,11 @@ _IMPORT = "an instance import, under `ungoverned`"
 # module.function -> why it writes without calling governed_write itself.
 JOURNALLED_ELSEWHERE = {
     "server.auth.machines._save": _INNER,
+    "server.auth.namespace_labels.put_settings": _INNER,
     "server.code.app.index.maintainers._write_grants": _INNER,
     "server.code.store.index.code_repos._deactivate": _INNER,
     "server.code.store.index.code_repos._decide_inheritance": _INNER,
+    "server.code.store.index.code_repos._change_fields": _INNER,
     "server.core.org_admins._insert_admin": _INNER,
     "server.core.runtime_overrides._store": _INNER,
     "server.identity.store.invites._put": _INNER,
@@ -62,6 +64,10 @@ JOURNALLED_ELSEWHERE = {
     ),
     "server.core.org_admins:<module>": (
         "the Postgres statements `grant` and `revoke` run inside governed_write"
+    ),
+    "server.cli.absorb_revocations_pg:<module>": (
+        "an absorb's copy of the source's revocations: `carry` runs `_CARRY` on the "
+        "absorb's own connection (`move_pg.connect`), outside the pool the guard watches"
     ),
 }
 

@@ -54,6 +54,7 @@ from server.knowledge.store import sources as source_store
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
 from server.memory.domain import lineage
+from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
@@ -266,7 +267,7 @@ def _entry(
         namespace=r["namespace"],
         source_uri=uri,
         title=r["title"] or "",
-        source_class=r["source_class"],
+        source_class=fenced_class(r["source_class"]),
         description=r["description"] or "",
         tags=list(r["tags"]),
         ingested_at=r["ingested_at"],

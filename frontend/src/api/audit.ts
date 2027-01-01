@@ -57,6 +57,8 @@ export interface AutoResolvedRow {
   /** The retired row's state now (`memory.statuses`); absent when that read failed or did
    *  not return the id. */
   current?: MemoryState;
+  /** The state of the memory in the Replaced by column, when the row names its key. */
+  replacement?: MemoryState;
 }
 
 /** memory_id -> its state now, for ids in the namespace. */
@@ -106,11 +108,13 @@ export async function autoResolvedNow(
   rows: AutoResolvedRow[],
   opts: RequestOpts = {},
 ): Promise<AutoResolvedRow[]> {
-  const now = await memoryStatuses(id, [...new Set(rows.map((r) => r.memory_id))], opts);
+  const ids = new Set(rows.map((r) => r.memory_id));
+  for (const r of rows) if (r.superseded_by && r.superseded_by_key) ids.add(r.superseded_by);
+  const now = await memoryStatuses(id, [...ids], opts);
   return inTurn(rows, HISTORIES_AT_ONCE, async (r) => {
     const current = now.get(r.memory_id);
     const gone = current?.expired || current?.status === "deleted";
-    if (!gone || !CLEAN_UP_REASONS.includes(r.reason)) return { ...r, current };
+    if (!gone || !CLEAN_UP_REASONS.includes(r.reason)) return { ...r, current, replacement: now.get(r.superseded_by) };
     const as_cleaned_up = await asCleanedUp(id, r, opts).catch(() => undefined);
     return { ...r, current: { ...current, as_cleaned_up } };
   });

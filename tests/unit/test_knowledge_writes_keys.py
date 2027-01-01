@@ -4,12 +4,14 @@ is not the sync's keys nothing unless the stored row keeps the sync as its autho
 head that moves before the claim and gives or takes that author refuses the write, a
 failed profile read fails the write, the bulk path keys each entry, keys stay out of the
 embedding input, the write hands its `keys` digest to the derive, a hidden passage gives
-no key, a stored row's `document_keys` are the key outputs' keys its write stored (none
-for an ingested file), and a recheck that cuts a synced text again keys its chunks
-again. A defect these fail on: keys on a pushed write, a sync write that stores unkeyed
-chunks when the profile is unreadable, a rewrite of a synced item's unchanged text by
-another writer that drops its keys, chunks keyed for an author the row no longer keeps,
-a key in a hidden passage, a value hidden first that keys no chunk where it shows, a
+no key and a match across a cut one keys as the text a read serves reads it, a stored
+row's `document_keys` are the key outputs' keys its write stored (none for an ingested
+file), and a recheck that cuts a synced text again keys its chunks again. A defect these
+fail on: keys on a pushed write, a sync write that stores unkeyed chunks when the
+profile is unreadable, a rewrite of a synced item's unchanged text by another writer
+that drops its keys, chunks keyed for an author the row no longer keeps, a key in a
+hidden passage, a key the stored text gives before a cut passage, a value hidden first
+that keys no chunk where it shows, a
 vector embedded again for a change of keys alone, a long text matched on the event loop,
 and a key range check that does not read the stored highest number the derive's reads,
 or reads one only a link output checks."""
@@ -19,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
@@ -31,6 +34,7 @@ from server.knowledge.api.models_knowledge import KnowledgeAddInput, KnowledgeBu
 from server.knowledge.app import (
     document_effects,
     ingest_run,
+    item_links_write,
     key_outputs,
     screening,
     source_profile,
@@ -135,7 +139,7 @@ async def _keyed(
         content=content,
         metadata={},
         chunks=[Chunk(idx=0, text=content)],
-        hidden=(),
+        spans=(),
     )
 
 
@@ -199,6 +203,78 @@ def test_bulk_path_keys_its_entries(monkeypatch: pytest.MonkeyPatch) -> None:
         "doc-a": ["error_code:62"],
         "doc-b": ["error_code:7"],
     }
+
+
+def test_bulk_path_reads_a_sources_profile_once_for_its_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a bulk add reads the profile of one source again for each of its
+    entries outside a sync pass."""
+    reads: list[list[str]] = []
+
+    async def item_source(org: str, ns: str, uri: str, tags: Sequence[str]) -> Any:
+        return item_links_write.NamedItem(ItemRef(org, ns, uri, 0, "decks", ns), (ns, "decks"), "")
+
+    async def profile_rows(org: str, ns: str, names: Sequence[str]) -> dict[str, list[Any]]:
+        reads.append(list(names))
+        return {n: [] for n in names}
+
+    monkeypatch.setattr(item_links_write, "item_source", item_source)
+    monkeypatch.setattr(source_profile, "read_profile_rows", profile_rows)
+    _Store(monkeypatch)
+    entries = [
+        {"source_uri": "doc-a", "content": "error 62", "tags": ["source:decks"]},
+        {"source_uri": "doc-b", "content": "error 7", "tags": ["source:decks"]},
+    ]
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        asyncio.run(
+            kh.handle_knowledge_bulk_add(
+                KnowledgeBulkAddInput(org="o", namespace="n", entries=entries)
+            )
+        )
+    assert reads == [["decks"]]
+
+
+def test_bulk_path_reads_a_mirrored_sources_registration_once_for_its_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a bulk add reads the registration of one mirrored source (its mirror's
+    owner and the active registrations there) again for each of its entries outside a
+    sync pass, beside its profile."""
+    sid = str(uuid.UUID(int=7))
+    owners: list[list[str]] = []
+    registrations: list[list[str]] = []
+    reads: list[tuple[str, list[str]]] = []
+
+    async def mirror_owners(org: str, namespaces: Sequence[str]) -> dict[str, str]:
+        owners.append(list(namespaces))
+        return {ns: "home" for ns in namespaces}
+
+    async def active_sources(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
+        registrations.append(list(namespaces))
+        return [{"source_id": sid, "namespace": "home", "name": "decks"}]
+
+    async def profile_rows(org: str, ns: str, names: Sequence[str]) -> dict[str, list[Any]]:
+        reads.append((ns, list(names)))
+        return {n: [] for n in names}
+
+    monkeypatch.setattr(item_links_write.legal_holds, "mirror_owners", mirror_owners)
+    monkeypatch.setattr(item_links_write.source_access, "active_sources", active_sources)
+    monkeypatch.setattr(source_profile, "read_profile_rows", profile_rows)
+    _Store(monkeypatch)
+    tags = ["source:decks", f"source-id:{sid}"]
+    entries = [
+        {"source_uri": f"doc-{name}#{sid}", "content": "error 62", "tags": tags}
+        for name in ("a", "b")
+    ]
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        asyncio.run(
+            kh.handle_knowledge_bulk_add(
+                KnowledgeBulkAddInput(org="o", namespace="n", entries=entries)
+            )
+        )
+    assert owners == [["n"]] and registrations == [["home"]]
+    assert reads == [("home", ["decks"])]
 
 
 def test_keys_leave_the_embed_input_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -360,6 +436,29 @@ def test_document_keys_matches_the_write(monkeypatch: pytest.MonkeyPatch) -> Non
     assert _document_keys(store, KEYED) == written
 
 
+def test_a_key_across_a_cut_passage_keys_as_the_served_text_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key outputs read the text a read serves, which joins the text either side of
+    a passage it leaves out: the match across that place keys the chunk it starts in,
+    and `document_keys` lists it, as the dry run does. A defect: the stored text before
+    the passage gives `error_code:6`."""
+    _governed(monkeypatch)
+    content = f"Failed with error 6[x]2 today.\n\n{FILLER}"
+    start = content.index("[x]")
+    passage = hidden_text.HiddenSpan(
+        hidden_text.passage_sha256("[x]"), "vanish", "", start, start + len("[x]")
+    )
+    store = _sync_write(
+        monkeypatch, content, hidden=hidden_text.HiddenMarks((passage,), checked=True)
+    )
+    keyed = [(c["content"], c["keys"]) for c in store.chunks if c["keys"]]
+    assert [(text.startswith("Failed with error 6"), keys) for text, keys in keyed] == [
+        (True, ["error_code:62"])
+    ]
+    assert _document_keys(store, KEYED) == {"error_code:62"}
+
+
 def test_a_value_hidden_first_keys_the_chunk_where_it_shows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -503,11 +602,11 @@ async def test_a_write_compiles_and_matches_only_its_key_rules_in_one_worker_thr
     thread hop to compile and another to match, or a compile of a rule no write runs."""
     _governed(monkeypatch, SourceProfile.model_validate({"extractors": [TICKETS, ERROR_KEYS]}))
     real_thread, real_compile = asyncio.to_thread, reference_rules.compiled_json
-    hops: list[str] = []
+    hops: list[Callable[..., Any]] = []
     compiled: list[str] = []
 
     async def to_thread(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
-        hops.append(fn.__name__)
+        hops.append(fn)
         return await real_thread(fn, *args, **kwargs)
 
     def compiled_json(rule_json: str, fields: frozenset[str]) -> Any:
@@ -518,7 +617,7 @@ async def test_a_write_compiles_and_matches_only_its_key_rules_in_one_worker_thr
     monkeypatch.setattr(reference_rules, "compiled_json", compiled_json)
     got = await _keyed("error 62 in OPS-7")
     assert got.chunks[0].keys == ("error_code:62",)
-    assert hops == ["_compiled_spans"] and compiled == ["error_codes"]
+    assert hops == [key_outputs._compiled_spans] and compiled == ["error_codes"]
 
 
 async def test_a_sync_write_keyed_by_no_profile_names_an_empty_digest(

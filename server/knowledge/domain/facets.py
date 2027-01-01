@@ -23,7 +23,7 @@ from __future__ import annotations
 import math
 import re
 import string
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, NamedTuple, ge
 
 from pydantic import Field, model_validator
 
+from server.core.field_classes import CLASS_PATTERN
 from server.core.hashing import canonical_json, sha256_text
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.addresses import (
@@ -54,6 +55,8 @@ FacetType = Literal[
 ]
 # The value types, in the order of the stored Enum8.
 VALUE_TYPES: Final[tuple[str, ...]] = get_args(FacetType)
+# A person's address: a namespace may deny counting and grouping by a field of this type.
+PERSON_TYPE: Final[FacetType] = "person"
 FIELD_PATTERN: Final = r"^[a-z][a-z0-9_]{0,63}$"
 RULE_ID_PATTERN: Final = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 # A block or strip rule's id, at most 58 characters so a trust entry's `rule` names a
@@ -97,12 +100,17 @@ DROP_REASONS: Final = (
     "dictionary_unavailable",
 )
 # Counted per item beside the drops: a template rule whose item matched no generation,
-# and a stored rule of a kind this build does not read.
+# a stored rule of a kind this build does not read, and a value a worker's row declares
+# under a field no rule's id names.
 TEMPLATE_UNMATCHED: Final = "template_unmatched"
 RULE_UNKNOWN: Final = "rule_unknown"
+UNDECLARED: Final = "undeclared"
 # The prefix of an item's facet counts on its derivation record (`facet:<reason>`) and
 # of its facet drops in a profile preview (`facet:<rule id>:<reason>`).
 COUNT_PREFIX: Final = "facet:"
+# The derivation record's count of the values a worker's row declares under a field no
+# rule's id names.
+UNDECLARED_COUNT: Final = f"{COUNT_PREFIX}{UNDECLARED}"
 STACK_LINES_MAX: Final = 400  # not a setting: the lines of a stack section read
 FRAME_CHARS_MAX: Final = 1_000  # not a setting: a frame's characters kept before normalising
 _SIGNATURE_CHARS: Final = 16
@@ -336,6 +344,10 @@ class FacetRule(ClosedModel):
     # False: the first value only; the rest are dropped (`multi`).
     multi: bool = True
     rule: Rule
+    # The field class whose values read `masked` to a reader of the source's namespace
+    # whose access does not include it (docs/architecture/sharing.md, Field classes).
+    # Left out of the rule's JSON when unset, so a rule without one digests as before.
+    field_class: str | None = Field(None, pattern=CLASS_PATTERN, exclude_if=lambda v: v is None)
 
 
 def parse_rule(value: Mapping[str, Any]) -> FacetRule | None:
@@ -350,7 +362,7 @@ def parse_rule(value: Mapping[str, Any]) -> FacetRule | None:
 
 def patterned(rule: FacetRule) -> str | None:
     """The RE2 pattern a rule runs, which `compiled_facets` compiles once per profile
-    beside each path map's `path_lookup`."""
+    beside each map rule's lookup (`lookup`)."""
     r = rule.rule
     if isinstance(r, CaptureRule | SectionRule):
         return r.pattern
@@ -399,10 +411,9 @@ class FacetInput:
     # (`hidden_text.blank_ranges`), read once per item: hidden text opens no section.
     # Empty when no rule reads them (`reads_sections`).
     sections: Sequence[Section]
-    # The passages the stored text hides, which a served answer leaves out: no value is
-    # read of them. Sorted and apart, as stored. A machine block written as an HTML
-    # comment, which the text hides by its form, is the one exception
-    # (`machine_blocks.evaluate`).
+    # The hidden passages `text` keeps (a hidden slide or sheet, one a person shows to
+    # agents; a derive's text leaves the others out): no value is read of them. Sorted
+    # and apart. A machine block's values (`blocks`) are read apart from the text.
     hidden: Sequence[tuple[int, int]] = ()
     # The text's fenced blocks and inline code spans, sorted and apart
     # (`reference_rules.code_spans`), scanned once per item: a capture rule over the
@@ -411,6 +422,10 @@ class FacetInput:
     # Where that scan stopped at its bound (`reference_rules.code_end`): no code is known
     # past it, so a capture rule over the text reads no match that starts there or later.
     code_end: int | None = None
+    # Where the text joins what was either side of a passage a read leaves out
+    # (`hidden_text.cut_points`), sorted: no value spans one, since a read that leaves
+    # the passage out serves no value its span covers.
+    joins: Sequence[int] = ()
     # Each block rule's last valid block by a listed author, by block rule id
     # (`machine_blocks.Evaluated.facet_blocks`).
     blocks: Mapping[str, BlockOutcome] = dataclass_field(default_factory=dict)
@@ -617,8 +632,17 @@ def _overlaps(spans: Sequence[tuple[int, int]], start: int, end: int) -> bool:
 
 
 def _hidden(item: FacetInput, start: int, end: int) -> bool:
-    """Whether the span of the item's text overlaps a passage the text hides."""
-    return _overlaps(item.hidden, start, end)
+    """Whether the span of the item's text overlaps a passage the text hides, or spans a
+    place where a passage was cut out of it (`_spans_cut`)."""
+    return _overlaps(item.hidden, start, end) or _spans_cut(item, start, end)
+
+
+def _spans_cut(item: FacetInput, start: int, end: int) -> bool:
+    """Whether the span of the item's text spans a place where a passage was cut out of
+    it (`joins`): stored, it would cover the passage, which no read that leaves it out
+    serves."""
+    i = bisect_right(item.joins, start)
+    return i < len(item.joins) and item.joins[i] < end
 
 
 def _lines(item: FacetInput, s: Section) -> Iterable[tuple[str, int, int]]:
@@ -640,24 +664,52 @@ def _under(item: FacetInput, headings: Iterable[str]) -> list[Section]:
     return [s for s in item.sections if norm_heading(_title(s)) in wanted]
 
 
-def _matches(entry: MapEntry, text: str) -> int:
-    """The length of the entry's longest match of `text` (exactly, or as a prefix with
-    `prefix`); 0 for none."""
-    best = 0
-    for m in entry.match:
-        if text == m or (entry.prefix and text.startswith(m)):
-            best = max(best, len(m))
-    return best
-
-
 type PathLookup = Callable[[str], int | None]
+type MapLookup = Callable[[str], list[int]]
+
+
+def lookup(rule: FacetRule) -> PathLookup | MapLookup | None:
+    """The lookup a map rule reads, which `compiled_facets` builds once per profile
+    beside the patterns (`patterned`): a path map's `path_lookup`, a label or title tag
+    map's `map_lookup`; None for a rule of another kind."""
+    r = rule.rule
+    if isinstance(r, PathMapRule):
+        return path_lookup(r)
+    if isinstance(r, LabelMapRule | TitleTagRule):
+        return map_lookup(r.entries or ())
+    return None
+
+
+def map_lookup(entries: Sequence[MapEntry]) -> MapLookup:
+    """The label or title tag map's lookup of every entry that matches a text, exactly
+    or, for an entry with `prefix`, as a prefix of it, in entry order. A text costs one
+    dictionary probe, and one more per distinct prefix length, rather than one test per
+    match of the map."""
+    exact: dict[str, set[int]] = {}
+    prefixed: dict[str, set[int]] = {}
+    for i, e in enumerate(entries):
+        for m in e.match:
+            exact.setdefault(m, set()).add(i)
+            if e.prefix:
+                prefixed.setdefault(m, set()).add(i)
+    lengths = sorted({len(m) for m in prefixed})
+
+    def find(text: str) -> list[int]:
+        found = set(exact.get(text, ()))
+        for n in lengths:
+            if n > len(text):
+                break
+            found.update(prefixed.get(text[:n], ()))
+        return sorted(found)
+
+    return find
 
 
 def path_lookup(rule: PathMapRule) -> PathLookup:
     """The path map's lookup of the entry with the longest match that prefixes a text,
     the first entry that lists it on a tie; None for none. A text costs one dictionary
     probe per distinct match length, at most 128, rather than one test per match of the
-    map. Built once per profile (`compiled_facets`), not once per item."""
+    map."""
     first: dict[str, int] = {}
     for i, e in enumerate(rule.entries):
         for m in e.match:
@@ -686,12 +738,11 @@ def _field(item: FacetInput, rule: FieldRule) -> Iterator[_Raw]:
         yield t, {"input": where}
 
 
-def _label_map(item: FacetInput, rule: LabelMapRule) -> Iterator[_Raw]:
+def _label_map(item: FacetInput, rule: LabelMapRule, find: MapLookup) -> Iterator[_Raw]:
     where = f"{METADATA_INPUT}{rule.path}"
     for label in _texts(item.metadata, rule.path):
-        for i, e in enumerate(rule.entries):
-            if _matches(e, label):
-                yield e.value, {"input": where, "entry": i}
+        for i in find(label):
+            yield rule.entries[i].value, {"input": where, "entry": i}
 
 
 def _path_map(item: FacetInput, rule: PathMapRule, longest: PathLookup) -> Iterator[_Raw]:
@@ -719,17 +770,18 @@ def _template(item: FacetInput, rule: TemplateRule) -> list[_Raw] | None:
     return None
 
 
-def _title_tag(item: FacetInput, rule: TitleTagRule) -> Iterator[_Raw]:
+def _title_tag(item: FacetInput, rule: TitleTagRule, find: MapLookup) -> Iterator[_Raw]:
+    entries = rule.entries or ()
     for m in _TAG.finditer(item.title):
         tag = m.group(1).strip()
         if not tag:
             continue
         s = m.start(1) + m.group(1).index(tag)
         ex: dict[str, Any] = {"input": INPUT_TITLE, "span": [s, s + len(tag)]}
-        mapped = [(i, e) for i, e in enumerate(rule.entries or ()) if _matches(e, tag)]
-        for i, e in mapped:
-            yield e.value, {**ex, "entry": i}
-        if not mapped and (not rule.entries or rule.keep_unmapped):
+        mapped = find(tag)
+        for i in mapped:
+            yield entries[i].value, {**ex, "entry": i}
+        if not mapped and (not entries or rule.keep_unmapped):
             yield tag, ex
 
 
@@ -819,9 +871,9 @@ def _block(item: FacetInput, rule: BlockFacet) -> list[_Raw]:
     return [(raw, ex) for raw in o.values.get(rule.key.casefold(), ())]
 
 
-def _fenced(text: str, info: str) -> tuple[int, int, list[str]] | None:
+def _fenced(text: str, info: str) -> tuple[int, list[str]] | None:
     """The body of the first fenced block whose info string's first word is `info`
-    (case-folded): its span in `text` and its lines; None for none."""
+    (case-folded): where it starts in `text` and its lines; None for none."""
     wanted = info.casefold()
     offset = 0
     opener, start, taken = "", 0, False
@@ -831,7 +883,7 @@ def _fenced(text: str, info: str) -> tuple[int, int, list[str]] | None:
         if opener:
             if closes_fence(line, opener):
                 if taken:
-                    return start, offset, body
+                    return start, body
                 opener = ""
             elif taken:
                 body.append(line)
@@ -840,18 +892,19 @@ def _fenced(text: str, info: str) -> tuple[int, int, list[str]] | None:
             words = line.strip()[len(fence) :].split(maxsplit=1)
             taken, start, body = bool(words) and words[0].casefold() == wanted, end, []
         offset = end
-    return (start, len(text), body) if opener and taken else None
+    return (start, body) if opener and taken else None
 
 
-def _frame_lines(item: FacetInput, start: int, lines: Iterable[str]) -> list[str]:
+def _frame_lines(item: FacetInput, start: int, lines: Iterable[str]) -> list[tuple[str, int, int]]:
     """The first STACK_LINES_MAX lines of a section whose body starts at `start` that may
-    be frames: neither blank, a fence line nor in a passage the text hides."""
-    out: list[str] = []
+    be frames, each with its span in the item's text: neither blank, a fence line, in a
+    passage the text hides nor a line a cut falls inside (`_hidden`)."""
+    out: list[tuple[str, int, int]] = []
     offset = start
     for line in lines:
         end = offset + len(line)
         if line.strip() and not fence_marker(line) and not _hidden(item, offset, end):
-            out.append(line)
+            out.append((line, offset, end))
             if len(out) == STACK_LINES_MAX:
                 break
         offset = end + 1
@@ -861,32 +914,39 @@ def _frame_lines(item: FacetInput, start: int, lines: Iterable[str]) -> list[str
 def _stack_signature(
     item: FacetInput, rule: StackSignatureFacet, pattern: Any
 ) -> list[_Raw] | None:
-    """The signature of the rule's section's top frames; None when the section is not
-    found or holds no frame."""
+    """The signature of the rule's section's top frames, its span from the first frame
+    line read to the last; None when the section is not found, holds no frame, or a
+    passage was cut out between those lines (`_spans_cut`), which the span would cover.
+    A line a cut falls inside is no frame (`_frame_lines`), and a cut elsewhere in the
+    section leaves the value as it is: no hidden text gives it."""
     if rule.heading is not None:
         wanted = norm_heading(rule.heading)
         sec = next((s for s in item.sections if norm_heading(_title(s)) == wanted), None)
-        found = (sec.start, sec.end, sec.lines) if sec is not None else None
+        found = (sec.start, sec.lines) if sec is not None else None
     else:
         found = _fenced(item.text, rule.fence or "")
     if found is None:
         return None
-    start, end, lines = found
-    candidates = _frame_lines(item, start, lines)
+    candidates = _frame_lines(item, *found)
     if pattern is not None:
-        candidates = [ln for ln in candidates if pattern.search(ln)]
-    frames = stack_frames(candidates, rule.frames)
-    if not frames:
+        candidates = [c for c in candidates if pattern.search(c[0])]
+    read = _read_frames(candidates, rule.frames)
+    if not read:
         return None
+    start, end = read[0][1], read[-1][2]
+    if _spans_cut(item, start, end):
+        return None
+    frames = [frame for frame, _, _ in read]
     return [(stack_signature(frames), {"input": INPUT_TEXT, "span": [start, end]})]
 
 
-def stack_frames(lines: Iterable[str], n: int) -> list[str]:
-    """The first `n` non-empty frames of `lines`, each normalised (`normal_frame`)."""
-    out: list[str] = []
-    for line in lines:
+def _read_frames(lines: Iterable[tuple[str, int, int]], n: int) -> list[tuple[str, int, int]]:
+    """The first `n` non-empty frames of `lines` (`_frame_lines`), each normalised
+    (`normal_frame`), with the span of the line it was read from."""
+    out: list[tuple[str, int, int]] = []
+    for line, start, end in lines:
         if frame := normal_frame(line):
-            out.append(frame)
+            out.append((frame, start, end))
             if len(out) == n:
                 break
     return out
@@ -991,8 +1051,8 @@ def extract(
     distinct values or its first when not `multi`: a further one is counted (`cap` or
     `multi`) each time its reader yields it and never held, and a repeat of a held value
     is no drop. `compiled` holds each capture and section rule's compiled pattern and
-    each path map's `path_lookup` by rule id (`compiled_facets`): no pattern is compiled
-    here, so a wave may run it in a worker thread."""
+    each map rule's lookup (`lookup`) by rule id (`compiled_facets`): no pattern is
+    compiled and no lookup built here, so a wave may run it in a worker thread."""
     found = compiled or {}
     order = {r.id: i for i, r in enumerate(rules)}
     by_field: dict[str, list[FacetValue]] = {}
@@ -1046,21 +1106,20 @@ def _raw(
     dropped: Counter[str],
 ) -> Iterable[_Raw] | None:
     """The raw values of one rule, as its reader yields them through `compiled`, the
-    rule's compiled pattern or path lookup (a path map's built here when the caller
-    passed none); None for a template no generation of which matched. A capture's
-    matches past the point the text's code is known are counted in `dropped`
-    (`code_unknown`) as they are read."""
+    rule's compiled pattern or map lookup; None for a template no generation of which
+    matched. A capture's matches past the point the text's code is known are counted in
+    `dropped` (`code_unknown`) as they are read."""
     match r.rule:
         case FieldRule() as rule:
             return _field(item, rule)
         case LabelMapRule() as rule:
-            return _label_map(item, rule)
+            return _label_map(item, rule, compiled)
         case PathMapRule() as rule:
-            return _path_map(item, rule, compiled or path_lookup(rule))
+            return _path_map(item, rule, compiled)
         case TemplateRule() as rule:
             return _template(item, rule)
         case TitleTagRule() as rule:
-            return _title_tag(item, rule)
+            return _title_tag(item, rule, compiled)
         case SectionRule() as rule:
             return _section(item, rule, compiled)
         case CaptureRule() as rule:

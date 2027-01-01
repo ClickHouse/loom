@@ -56,6 +56,8 @@ export interface XNode {
   hub?: boolean;
   /** A closure only: the facts from the seed to this node, in order, as the closure serves them. */
   chain?: PathEdge[];
+  /** Under a Type pick only: the node's accepted entity type, which its label shows. */
+  entity_type?: string;
 }
 
 export interface WalkModel {
@@ -174,6 +176,7 @@ export function fromTraverse(res: TraverseResponse): WalkModel {
       origin: "walk",
       hub: Boolean(n.hub),
       ...(n.chain?.length ? { chain: n.chain } : {}),
+      ...(n.entity_type ? { entity_type: n.entity_type } : {}),
     });
   }
   return { seed: res.seed, seedCommunityId: res.seed_community_id ?? null, nodes, truncated: Boolean(res.truncated) };
@@ -287,6 +290,7 @@ export function expandModel(m: WalkModel, parent: string, related: RelatedEntity
       path: [...path, r.entity],
       parent,
       origin: "expand",
+      ...(r.entity_type ? { entity_type: r.entity_type } : {}),
     });
   }
   return { model: { ...m, nodes, truncated: m.truncated || capped }, added: kept.map((r) => r.entity), known, capped };
@@ -419,6 +423,11 @@ export function relationLabel(relation: string): string {
  *  the other way, under that name. */
 export function readFromText(name: string): string {
   return `read from ${relationLabel(name)}`;
+}
+
+/** A node's canvas label: "checkout (microservice)" under a Type pick, else the name alone. */
+export function nodeLabel(n: Pick<XNode, "entity" | "entity_type">): string {
+  return n.entity_type ? `${n.entity} (${n.entity_type})` : n.entity;
 }
 
 export function shorten(s: string, n: number): string {

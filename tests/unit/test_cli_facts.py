@@ -11,6 +11,10 @@ import httpx
 import pytest
 from loom import cli
 
+from server.core.errors import ValidationError as ServerValidationError
+from server.identity.domain import type_tree
+from server.identity.domain.type_tree import TypeEntry
+from server.memory.app import type_filter
 from tests.unit.test_cli_curator import _wired
 
 
@@ -214,6 +218,41 @@ def test_what_the_server_did_not_apply_is_printed_after_the_text(
     ]
 
 
+def test_a_list_cut_by_its_type_labels_says_so_and_names_what_narrows_it(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Fails when a list the label budget cut reads as whole, or as cut by its limit.
+    capped = "facts.list: entity_types_capped (code 158)"
+    wire = wired({"rows": [OWNED], "truncated": True, "degraded": [capped]})
+    code, _, err = _run(capsys, "list", "--namespace", "team", "subject_type=service")
+    assert code == 0 and wire.calls[0][1]["subject_type"] == "service"
+    assert err.splitlines() == [
+        f"degraded: {capped}",
+        "Type labels ran out, so some facts were left out: add subject, object or entity",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("command", "field", "line"),
+    [
+        ("list", "subject=bob", "More facts may exist: raise limit"),
+        ("related", "entity=acme", "More neighbours may exist: raise top_k"),
+        ("traverse", "seed_entity=acme", "More entities may be reachable: raise max_nodes"),
+    ],
+)
+def test_a_cut_answer_names_the_field_to_raise(
+    wired: Any, capsys: pytest.CaptureFixture[str], command: str, field: str, line: str
+) -> None:
+    wired({"rows": [], "related": [], "nodes": [], "truncated": True})
+    code, _, err = _run(capsys, command, "--namespace", "team", field)
+    assert code == 0 and err.splitlines() == [line]
+
+
+def test_a_whole_answer_prints_no_cut_line(wired: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    wired({"rows": [OWNED], "truncated": False})
+    assert _run(capsys, "list", "--namespace", "team")[2] == ""
+
+
 def test_a_field_unknown_or_set_twice_is_refused_before_a_request(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -235,3 +274,58 @@ def test_a_refused_call_exits_1_with_the_refusal_on_standard_error(
     code, out, err = _run(capsys, "list", "--namespace", "team")
     assert (code, out) == (1, [])
     assert err == "loom facts: [AUTH_INSUFFICIENT] role viewer required\n"
+
+
+# The commands the refusals below name, as `loom facts` prints them.
+_ON = "--namespace team"
+_TYPES = type_tree.build(
+    [
+        TypeEntry("account", "accepted"),
+        TypeEntry("invoice", "accepted"),
+        TypeEntry("vendor", "pending"),
+    ]
+)
+
+
+@pytest.mark.parametrize(
+    ("types", "spelling", "line"),
+    [
+        (
+            _TYPES,
+            "acount",
+            "No entity type acount in 'team'. Accepted types: account, invoice; `loom ontology "
+            f"list --kind entity_type {_ON}` lists them all.",
+        ),
+        (
+            type_tree.EMPTY,
+            "acount",
+            "'team' has no accepted entity types; an admin adds them with `loom ontology set "
+            f"NAME --kind entity_type {_ON} --apply`.",
+        ),
+        (
+            _TYPES,
+            "vendor",
+            "vendor is pending in 'team'; an admin accepts it with `loom ontology accept vendor "
+            f"--kind entity_type {_ON} --apply` before it can filter. Accepted types: account, "
+            f"invoice; `loom ontology list --kind entity_type {_ON}` lists them all.",
+        ),
+    ],
+)
+def test_a_type_refusal_names_the_loom_ontology_commands(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    types: type_tree.TypeTree,
+    spelling: str,
+    line: str,
+) -> None:
+    """Fails when a type field that names no accepted entity type prints the ops the
+    server's text names in place of the CLI's commands, or drops the rest of that text:
+    the accepted types that fix a typo, and who accepts or adds a type."""
+    with pytest.raises(ServerValidationError) as refused:
+        type_filter.resolve(types, "team", spelling)
+    detail = refused.value.to_detail()
+    _wired(monkeypatch, tmp_path, lambda _: httpx.Response(422, json={"detail": detail}))
+    code, out, err = _run(capsys, "list", "--namespace", "team", f"subject_type={spelling}")
+    assert (code, out) == (1, [])
+    assert err == f"loom facts list: {line}\n"

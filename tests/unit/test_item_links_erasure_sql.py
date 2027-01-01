@@ -19,10 +19,25 @@ from server.erasure.store import steps_item_links as steps
 from server.erasure.store.mutations import doc_filter_scope
 from server.erasure.store.predicates import NS_EQ, person_ends
 from server.knowledge.domain import link_checks
-from server.knowledge.domain.addresses import ENTITY_KEY_CHARS_MAX, key, person_address
+from server.knowledge.domain.addresses import (
+    ENTITY_KEY_CHARS_MAX,
+    decision_address,
+    key,
+    person_address,
+)
+from server.knowledge.domain.item_links import (
+    LINEAGE_ASSERTER,
+    Authority,
+    Basis,
+    ItemRef,
+    LinkAssertion,
+    person_asserter,
+)
+from server.knowledge.store.item_links import link_row
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import ddl
 from tests.unit.item_link_rows import (
+    AT,
     ORG,
     TABLES,
     alias,
@@ -34,6 +49,7 @@ from tests.unit.item_link_rows import (
     insert,
     kept,
     link,
+    writer,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -243,6 +259,50 @@ async def test_a_namespace_erasure_leaves_other_namespaces(tmp_path: Path) -> No
             assert int(row["n"]) == 0, s.table
 
 
+async def test_a_decisions_lineage_rows_leave_no_residue(tmp_path: Path) -> None:
+    """A decision owns its lineage rows in its collection or in the collection's mirror:
+    the namespace step of each and bo's user step leave none, by the census too."""
+    mirror = "acl-0123456789abcdef01234567"
+    rows = [
+        link(
+            decision_address(ns, "db-choice"),
+            "kb://a.md",
+            ns=ns,
+            user="bo",
+            asserter=LINEAGE_ASSERTER,
+            relation="decided_in",
+        )
+        for ns in ("pub", mirror)
+    ]
+    subs = [s for s in census._CENSUS if s.table in ("loom.item_links", "loom.item_link_ends")]
+    user = {"spellings": SPELLINGS, **person_ends(ORG, SPELLINGS)}
+
+    async def residue(ch: Any, step: str) -> list[int]:
+        out = []
+        for s in subs:
+            for ns in ("pub", mirror) if step == "namespace" else ("",):
+                pred = s.user_pred if step == "user" else s.ns_pred or NS_EQ
+                [row] = await ch.query_all(
+                    f"SELECT count() AS n FROM {s.table} WHERE org = {{org:String}} AND {pred}",
+                    {"org": ORG, "ns": ns, **user},
+                )
+                out.append(int(row["n"]))
+        return out
+
+    for step in ("namespace", "user"):
+        (tmp_path / step).mkdir()
+        ch = kept(tmp_path / step, ddl("code_index_state"))  # the namespace step's cursor delete
+        await insert(ch, "loom.item_links", rows)
+        assert all(await residue(ch, step))
+        if step == "user":
+            await _erase_user(ch)
+        else:
+            for ns in ("pub", mirror):
+                await steps.delete_links_by_namespace(ORG, ns, ch=ch)
+        assert set(await residue(ch, step)) == {0}
+        assert await count(ch, "loom.item_links") + await count(ch, "loom.item_link_ends") == 0
+
+
 async def test_a_run_stopped_between_two_deletes_finds_the_rest(tmp_path: Path) -> None:
     """The source table's rows are gone and the view target's stay (or the other way
     round), and a link's check outlived its link: the next run reads its keys from every
@@ -373,6 +433,49 @@ async def test_the_check_workers_state_goes_with_its_namespace_and_its_org(
     assert await left() == state(*scopes[1:])
     await steps.delete_check_cursors_by_org(ORG, ch=ch)
     assert await left() == state(scopes[2])
+
+
+async def test_a_confirmers_erasure_takes_their_confirmation_and_keeps_the_finding(
+    tmp_path: Path,
+) -> None:
+    """A finding's links carry its record's user (cy) and name who asserted them: erasing
+    bo, who confirmed it, deletes bo's confirmation and keeps the agent's lead and ana's
+    confirmation; the census counts bo's row before the steps and none after."""
+    owner, item = "record:pub/finding/k1", "issue://example/app/2"
+
+    def finding_row(asserter: str, basis: Basis, authority: Authority) -> dict[str, Any]:
+        a = LinkAssertion("suspected_cause", item, owner, basis, authority, asserter)
+        return link_row(ItemRef(ORG, "pub", owner, 0), a, writer("cy"), asserted_at=AT, version=1)
+
+    ch = kept(tmp_path)
+    await insert(
+        ch,
+        "loom.item_links",
+        [
+            finding_row("agent:process:bot", Basis.INFERRED, Authority.LEAD),
+            finding_row(person_asserter("human:bo"), Basis.DECIDED, Authority.STRONG),
+            finding_row(person_asserter("human:ana"), Basis.DECIDED, Authority.STRONG),
+        ],
+    )
+    params = {"org": ORG, "spellings": SPELLINGS, **person_ends(ORG, SPELLINGS)}
+    (links,) = [s for s in census._CENSUS if s.table == "loom.item_links"]
+
+    async def residue() -> int:
+        [row] = await ch.query_all(
+            "SELECT count() AS n FROM loom.item_links "
+            f"WHERE org = {{org:String}} AND {links.user_pred}",
+            params,
+        )
+        return int(row["n"])
+
+    assert await residue() == 1
+    await _erase_user(ch)
+    assert await residue() == 0
+    rows = await ch.query_all("SELECT asserter, user_id FROM loom.item_links ORDER BY ALL")
+    assert [(r["asserter"], r["user_id"]) for r in rows] == [
+        ("agent:process:bot", "cy"),
+        (person_asserter("human:ana"), "cy"),
+    ]
 
 
 def test_person_ends_binds_each_spelling() -> None:

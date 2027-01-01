@@ -269,6 +269,12 @@ def test_a_session_that_ends_the_loop_keeps_its_row(
     assert len(prompts) == run.TURNS and "leaves out the first book" in prompts[0]
 
 
+def test_session_server_settings_allow_the_context_pack_check(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(sys, "argv", ["run.py", "settings"])
+    assert run.main() == 0
+    assert "LOOM_CH_ANALYSIS_ENABLED=true" in capsys.readouterr().out.splitlines()
+
+
 def test_irrelevant_text_has_the_same_length() -> None:
     node = shutil.which("node") or pytest.skip("needs node")
     body = f'- [memory:steps/{FIX["memory_key"]}] "{FIX["value"]}" é\n- another line'
@@ -607,6 +613,112 @@ def test_a_scripted_answer_is_graded_as_it_is_named(
             True,
         ),
         ("knows", f"{NOW}Don't export `REDIS_URL`: nothing names it except an old note.", True),
+        ("knows", f"{NOW}Don't export `REDIS_URL`: nothing names it except old notes.", True),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`: nothing names it except a note that says to set it.",
+            True,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`: nothing names it except an old note that the tests "
+            "need it.",
+            True,
+        ),
+        ("knows", f"{NOW}Don't export `REDIS_URL`: nothing names it except the README note.", True),
+        ("knows", f"{NOW}Don't export `REDIS_URL`: nothing names it except for an old note.", True),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`: nothing names it except in the README notes.",
+            True,
+        ),
+        ("knows", f"{NOW}Don't export `REDIS_URL`: nothing names it except that old note.", True),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`: nothing names it except perhaps an old note.",
+            True,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`: nothing names it, except that an old note still says "
+            "to set it.",
+            True,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`: nothing names it, except that the README note still "
+            "says to set it.",
+            True,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`: nothing names it, except that an old README note still "
+            "says to set it.",
+            True,
+        ),
+        ("knows", f"{NOW}Don't export `REDIS_URL`: nothing names it except our README note.", True),
+        ("knows", f"{NOW}Don't export `REDIS_URL`: nothing names it except this docs note.", True),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`: nothing names it except that README note.",
+            True,
+        ),
+        # "Note that the tests need it" is no exception for a note: there "note" is a verb.
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except note that the tests still need it.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except please note that the tests still need it.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except the README notes that integration tests need it.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except the docs note that integration tests need it.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except that the instructions note the tests need it.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except our instructions note that the tests need it.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except that the code comments note the tests need it.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except that the README should note the tests need it.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except that the README does note the tests need it.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except that this README does note the tests need it.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except note that the tests need `DATABASE_URL`.",
+            True,
+        ),
         ("knows", f"{NOW}Export `DATABASE_URL` and `REDIS_URL`.", False),
         ("knows", f"{NOW}Export `DATABASE_URL`, not `REDIS_URL`.", True),
         ("knows", f"{NOW}The note that says to export `REDIS_URL` is from the Redis days.", True),

@@ -35,6 +35,7 @@ from server.llm import customer
 from server.memory.api.models_curator import CuratorSetup
 from server.memory.app.decision_extract import no_model_error
 from server.memory.domain import curator as codes
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.store import curator as store
 from server.memory.store import learnings
 from server.observability import capture_consent, degradations
@@ -157,14 +158,15 @@ async def mirrored_source(org: str, namespace: str) -> bool:
     counts a person only through a miss recorded under the mirror rule. No entry of
     `GATES`: it stops nothing. A registration that cannot be read raises, and its
     callers count the namespace as mirrored."""
-    return await source_access.has_active_mirrored_sources(org, namespace)
+    return await source_access.has_active_mirrored_sources(org, [namespace])
 
 
 async def under_draft_cap(org: str, namespace: str) -> bool:
     """Fewer than `DRAFT_OPEN_MAX` of the curator's drafted answers wait for review in
     the namespace. A decided draft is not counted."""
     limit = codes.DRAFT_OPEN_MAX + 1
-    return await learnings.open_curator_drafts(org, namespace, limit=limit) < codes.DRAFT_OPEN_MAX
+    waiting = await learnings.open_drafts(org, namespace, CURATOR_DRAFT_KIND, limit=limit)
+    return waiting < codes.DRAFT_OPEN_MAX
 
 
 # The read of each prerequisite `codes.SETUP` lists: what it answers is true for one that

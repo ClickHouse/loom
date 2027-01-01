@@ -157,6 +157,8 @@ class DraftOut(BaseModel):
     # document (`creates`).
     base_revision: int
     # Send as approved_sha256 to publish it, or as expected_draft_sha256 to build on it.
+    # Empty when its item holds a value of a field class the caller does not read: such a
+    # draft cannot be sent back.
     content_sha256: str
     change_note: Annotated[str, CONTENT] = ""
     # open: waiting for review; outdated: a newer revision was published (or the document

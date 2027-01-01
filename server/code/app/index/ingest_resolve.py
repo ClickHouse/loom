@@ -12,7 +12,7 @@ import sys
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.code.app.index.ingest_headers import forget_headers, include_candidates
 from server.code.app.index.ingest_parse import (
@@ -29,6 +29,7 @@ from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.code.domain.extract.lang_java import StaticOwner
     from server.code.domain.extract.lang_typescript_imports import Manifest
     from server.code.domain.extract.py_layouts import Layout
 
@@ -147,6 +148,7 @@ def forget_index_reads() -> None:
         _PY_LAYOUT_CACHE,
         _GO_LISTING_CACHE,
         _GO_MODULE_INDEX_CACHE,
+        _JAVA_METHODS_CACHE,
         _PACKAGE_JSON_CACHE,
         _TSCONFIG_CACHE,
         _WORKSPACE_CACHE,
@@ -406,19 +408,26 @@ async def _go_module_index(repo: CodeRepo, org: str, ns: str) -> list[tuple[str,
     return index
 
 
+class _Sibling(NamedTuple):
+    """Chunks may omit an import that replaces a declaration."""
+
+    text: str
+    exact: bool
+
+
 # The manifest texts a pass reads, by path; a repository chooses their sizes, so the
 # cache is bounded by the bytes each str holds (its widest character sets every one's
 # width) and by count.
 # not a setting: a memory bound on texts the TTL keeps; a miss only re-reads the mirror
 PACKAGE_JSON_CACHE_BYTES = 64 * 1024 * 1024
-_PACKAGE_JSON_CACHE: TtlCache[tuple[tuple[str, ...], str, int], str] = TtlCache(
+_PACKAGE_JSON_CACHE: TtlCache[tuple[tuple[str, ...], str, int], _Sibling] = TtlCache(
     lambda: settings.code_ingest_sibling_text_ttl_s,
     name="code.package_json",
     maxsize=50_000,
-    weigh=sys.getsizeof,
+    weigh=lambda entry: sys.getsizeof(entry) + sys.getsizeof(entry.text),
     maxweight=PACKAGE_JSON_CACHE_BYTES,
 )
-_PACKAGE_JSON_READS: SingleFlight[tuple[tuple[str, ...], str, int], str] = SingleFlight()
+_PACKAGE_JSON_READS: SingleFlight[tuple[tuple[str, ...], str, int], _Sibling] = SingleFlight()
 
 # Parsed package.json views, by text: every importer of a package asks again. A view
 # holds up to about 7 times its text's size, so the cache is bounded by the bytes its
@@ -530,23 +539,70 @@ async def _git_text(org: str, ns: str, path: str, max_bytes: int) -> str | None:
     return blob.decode("utf-8", "replace") if blob is not None else None
 
 
+_JAVA_METHODS_CACHE: TtlCache[tuple[str, ...], dict[tuple[str, int], str]] = TtlCache(
+    lambda: settings.code_ingest_sibling_text_ttl_s,
+    name="code.java_methods",
+    maxsize=256,
+    weigh=len,
+    maxweight=16_384,
+)
+_JAVA_METHODS_READS: SingleFlight[tuple[str, ...], dict[tuple[str, int], str]] = SingleFlight()
+
+
+async def _java_methods(org: str, ns: str, owner: StaticOwner) -> dict[tuple[str, int], str]:
+    """Read each imported class once at a revision. Only method ids survive the parse."""
+    from server.code.app.index.cpu_gate import off_loop
+    from server.code.domain.extract.lang_java import static_methods
+
+    if _GIT_TEXT_SOURCE.get() is None:
+        return {}
+    path, package, candidates = owner
+    cap = min(64 * 1024, settings.code_ingest_max_file_bytes or 64 * 1024)
+    key = (*_source_key(org, ns), path, package, str(cap), *candidates)
+    if (cached := _JAVA_METHODS_CACHE.get(key)) is not None:
+        return cached
+
+    async def read() -> dict[tuple[str, int], str]:
+        # The live path cache can predate a sibling's addition or removal. Check
+        # the exact candidate names in one Git batch before reading the indexed owner.
+        present = await _git_blob_paths(set(candidates))
+        if path not in present:
+            return {}
+        if len(present) > 1:
+            _JAVA_METHODS_CACHE.put(key, {})
+            return {}
+        # A reconstructed chunk can omit an overload, so only the exact Git blob counts.
+        text = await _git_text(org, ns, path, cap)
+        if not text:
+            return {}
+        methods = await off_loop(static_methods, path, package, text.encode())
+        _JAVA_METHODS_CACHE.put(key, methods)
+        return methods
+
+    return await _JAVA_METHODS_READS.run(key, read)
+
+
 async def _live_text(repo: CodeRepo, org: str, ns: str, path: str, max_bytes: int) -> str:
     """One file's text from the pinned mirror or its indexed chunks.
 
     A file over `max_bytes` reads as empty. The mirror's verdict is kept for its
     commit and the chunks', which may hold an older version, for the namespace.
     """
+    return (await _read_sibling(repo, org, ns, path, max_bytes)).text
+
+
+async def _read_sibling(repo: CodeRepo, org: str, ns: str, path: str, max_bytes: int) -> _Sibling:
     git_text = await _git_text(org, ns, path, max_bytes)
     if git_text is not None:
-        return git_text
+        return _Sibling(git_text, True)
     in_chunks = (org, ns, path, max_bytes)
     if _EMPTY_VERDICTS.get(in_chunks) is not None:
-        return ""
+        return _Sibling("", False)
     text = await repo.live_text_for_path(org, ns, path)
     # the chunks hold files up to the ingest cap: the caller's cap holds on this path too
     if max_bytes and (size := len(text.encode())) > max_bytes:
-        return _over_cap(in_chunks, org, ns, f"{path} is {size} bytes; max {max_bytes}")
-    return text
+        text = _over_cap(in_chunks, org, ns, f"{path} is {size} bytes; max {max_bytes}")
+    return _Sibling(text, False)
 
 
 _TSCONFIG_CACHE: TtlCache[tuple[str, ...], Any] = TtlCache(
@@ -717,19 +773,27 @@ async def _package_json_text(
     """The live text of one manifest (a package.json, a go.mod), at most `max_bytes`
     from the mirror, cached ten minutes per namespace: a backfill reads it once per
     package, a worker pass a few times."""
+    return (await _cached_sibling(repo, org, ns, path, max_bytes)).text
+
+
+async def _cached_sibling(
+    repo: CodeRepo, org: str, ns: str, path: str, max_bytes: int = PACKAGE_JSON_MAX_BYTES
+) -> _Sibling:
     source = _source_key(org, ns)
     key = (source, path, max_bytes)
     hit = _PACKAGE_JSON_CACHE.get(key)
     if hit is not None:
         return hit
     # The dependents of one commit miss the cache at once: one read serves them all.
-    text = await _PACKAGE_JSON_READS.run(key, lambda: _live_text(repo, org, ns, path, max_bytes))
-    if text:
+    entry = await _PACKAGE_JSON_READS.run(
+        key, lambda: _read_sibling(repo, org, ns, path, max_bytes)
+    )
+    if entry.text:
         # An empty read (the file not yet indexed in a first backfill) is not a fact to
         # keep — it would poison every dependent of a manifest or component file for
         # ten minutes, the second pass included
-        _PACKAGE_JSON_CACHE.put(key, text)
-    return text
+        _PACKAGE_JSON_CACHE.put(key, entry)
+    return entry
 
 
 async def _resolve_package_exports(

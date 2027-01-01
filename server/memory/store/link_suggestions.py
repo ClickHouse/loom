@@ -89,6 +89,7 @@ COLS: Final = (
     "target_user_id",
     "reason",
     "quote",
+    "source_class",
     "said_by",
     "owners",
     "capture_id",
@@ -267,11 +268,13 @@ def pending_row(
     fingerprint: str,
     previous: Mapping[str, Any] | None,
     model: str,
+    source_class: str,
     now: datetime,
 ) -> dict[str, Any]:
-    """A suggestion `job`'s call made, pending: every column set. A refresh of a stored
-    one (`previous`) keeps its partition key `first_seen_at` and its owners, the job's
-    moved to the end, and never brings its removal forward."""
+    """A suggestion `job`'s call made, pending: every column set, `source_class` the class
+    of the prompt it was made from (`prompt_class`). A refresh of a stored one
+    (`previous`) keeps its partition key `first_seen_at` and its owners, the job's moved
+    to the end, and never brings its removal forward."""
     memory, target = proposed.memory, proposed.target
     expires_at = now + EXPIRY
     # Newest last, so the cut at MAX_OWNERS drops whoever asked for it least recently.
@@ -302,6 +305,7 @@ def pending_row(
         "target_user_id": target.user_id if target else "-",
         "reason": proposed.reason,
         "quote": proposed.quote,
+        "source_class": source_class,
         "said_by": proposed.said_by,
         "owners": owners[-MAX_OWNERS:],
         "capture_id": job.capture_id,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,12 +20,14 @@ from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.clients import _vendor, connected_oauth
 from server.clients._checked_access import CheckedAccess
+from server.clients._vendor import CredentialRefused
 from server.core import ch, grant_cache, secrets_at_rest
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.secrets_at_rest import seal, unseal
 from server.erasure.app import ledger_reads
 from server.erasure.store import census
 from server.knowledge.app import connected_accounts as accounts
+from server.knowledge.app import media_sources, mirror_readiness
 from server.knowledge.domain.connected_accounts import CREDENTIAL_PURPOSE, ConnectedAccount, stopped
 from server.knowledge.domain.sources import KnowledgeSource
 from server.operations.base import Role, grant_rank
@@ -168,7 +171,7 @@ class _World:
             assert params["sub"] in ("person", "person@example.com")
             rank = grant_rank(self.grant.name.lower()) if self.grant else 0
             return {
-                "grants": [("shared-space", rank)],
+                "grants": [("shared-space", rank, [])],
                 "spellings": ["person", "person@example.com"],
                 "held": ["person", "person@example.com"],
             }
@@ -209,8 +212,8 @@ class _World:
     def code_entry(self, _org: str, _namespace: str) -> None:
         return None
 
-    async def active(self, org: str, spellings: list[str]) -> bool:
-        assert org == "team" and "person" in spellings
+    async def active(self, org: str, owners: list[str], holders: list[str]) -> bool:
+        assert org == "team" and "person" in owners and "person" in holders
         return self.account_active
 
     async def deactivated(self, email: str, *, org: str = "") -> bool:
@@ -322,7 +325,7 @@ async def world(monkeypatch: pytest.MonkeyPatch):
 
 async def _resolve() -> accounts.SourceAuthority:
     return await accounts.resolve(
-        "team", "shared-space", "documents", deadline=time.monotonic() + 60
+        "team", "shared-space", "documents", deadline=time.monotonic() + 60, live_read=True
     )
 
 
@@ -349,6 +352,47 @@ async def test_canonical_owner_reads_through_a_checked_native_checkout(world) ->
     assert _ACCESS not in repr(authority) and _ROTATED not in repr(authority)
 
 
+async def test_an_indexed_read_stops_while_mirrored_sources_are_off(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The switch is part of the owner's standing, which every read of the copies checks
+    (`validate_indexed`) and every turn: turned off once the source exists, its copies
+    answer no read, and turned on again they do, with nothing refreshed."""
+    state, _http = world
+    assert state.source is not None
+    auth = _auth()
+    with acting_as(auth):
+        await accounts.validate_indexed(state.source, auth)
+        monkeypatch.setattr(accounts.settings, "knowledge_mirrored_sources_enabled", False)
+        with pytest.raises(ValidationError, match="^the connected account is unavailable$"):
+            await accounts.validate_indexed(state.source, auth)
+        monkeypatch.setattr(accounts.settings, "knowledge_mirrored_sources_enabled", True)
+        await accounts.validate_indexed(state.source, auth)
+    assert state.refresh_requests == [] and state.writes == []
+
+
+async def test_a_media_job_waits_while_mirror_readiness_is_not_green(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the switch on and readiness not green the owner still stands behind the source,
+    so its media job's checkout waits (SourceBusy, which keeps the paid transcript) and
+    nothing is refreshed; with the switch off the source is unavailable, the credential's
+    refusal, as the operator set it."""
+    state, _http = world
+    assert state.source is not None
+    monkeypatch.setattr(mirror_readiness, "_kept", (math.inf, False))
+    auth = _auth()
+    with acting_as(auth), pytest.raises(accounts.NotServing) as waited:
+        await accounts.validate_indexed(state.source, auth)
+    assert not isinstance(waited.value, accounts.OwnerUnavailable)
+    with pytest.raises(media_sources.SourceBusy):
+        await media_sources._drive_token(state.source)
+    monkeypatch.setattr(accounts.settings, "knowledge_mirrored_sources_enabled", False)
+    with pytest.raises(CredentialRefused):
+        await media_sources._drive_token(state.source)
+    assert state.refresh_requests == [] and state.writes == []
+
+
 @pytest.mark.parametrize("refusal", ("source-id", "owner", "org"))
 async def test_resolution_refuses_a_different_source_owner_or_tenant_before_refresh(
     world, refusal: str
@@ -364,6 +408,7 @@ async def test_resolution_refuses_a_different_source_owner_or_tenant_before_refr
                 "shared-space",
                 "documents",
                 deadline=time.monotonic() + 60,
+                live_read=True,
                 expected_source_id="replacement-id" if refusal == "source-id" else "",
             )
     assert state.refresh_requests == [] and state.writes == []
@@ -381,6 +426,27 @@ async def test_service_or_creator_attribution_cannot_select_the_persons_account(
     )
     with acting_as(auth), pytest.raises(AuthInsufficientError):
         await _resolve()
+    assert state.refresh_requests == [] and state.writes == []
+
+
+async def test_the_owners_personal_agent_token_cannot_probe_their_connected_source(world) -> None:
+    """A probe drives the account, so it takes the owner's own sign-in session: their
+    personal agent token with `live_accounts`, which reads the account live, is refused
+    before any refresh."""
+    state, _http = world
+    assert state.source is not None
+    auth = _auth(
+        subject="sa:laptop-ab12cd",
+        is_service_account=True,
+        session_id=None,
+        first_party=False,
+        parents=("primary-token",),
+        creator="person@example.com",
+        reads_as_creator=True,
+        live_accounts=True,
+    )
+    with acting_as(auth), pytest.raises(AuthInsufficientError):
+        await accounts.resolve_probe(state.source, deadline=time.monotonic() + 60)
     assert state.refresh_requests == [] and state.writes == []
 
 

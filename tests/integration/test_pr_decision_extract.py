@@ -388,6 +388,7 @@ async def test_a_read_back_row_serves_origin_document(env) -> None:
     from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput, MemorySetInput
     from server.memory.api.models_for_file import MemoryForFileInput, MemoryForFileOutput
     from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app import after_write
     from server.memory.app.for_file import handle_memory_for_file
     from server.memory.app.handlers import handle_memory_get, handle_memory_pin
     from server.memory.app.search.handler import handle_memory_search
@@ -396,6 +397,7 @@ async def test_a_read_back_row_serves_origin_document(env) -> None:
     trunk, _repo_id, _model = env
     key = _key(_candidate())
     await _read(env)
+    await after_write.drain()  # the decision's search document follows the answer
     got = await handle_memory_get(
         MemoryGetInput(org=ORG, namespace=trunk, agent="loom-decisions", memory_key=key)
     )
@@ -453,11 +455,11 @@ async def test_an_edge_write_failing_once_is_repaired_and_a_later_edit_retires_t
     real = decision_lineage.record_mined
     calls: list[int] = []
 
-    async def fail_once(org: str, mined: Any) -> Any:
+    async def fail_once(org: str, mined: Any, **kw: Any) -> Any:
         calls.append(len(mined))
         if len(calls) == 1:
             raise TimeoutError("edge write timed out")
-        return await real(org, mined)
+        return await real(org, mined, **kw)
 
     monkeypatch.setattr(decision_lineage, "record_mined", fail_once)
     report = await _read(env)

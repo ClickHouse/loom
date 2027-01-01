@@ -14,6 +14,7 @@ revoked by name, and an unreachable server is named in the error.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import os
@@ -248,6 +249,28 @@ def test_revoke_by_jti_goes_through_the_module_and_flips_is_revoked(
     out, err = capsys.readouterr()
     assert "revoked jti 'abc-123'" in out and "replicas pick it up within" in out
     assert err == ""
+
+
+@pytest.mark.parametrize(
+    ("key", "scope"),
+    [
+        ("ann@acme.example", True),
+        ("acme/user:u-1", False),
+        ("sa:deploy-bot", False),
+        (revocation.in_org_key("acme", "ann@acme.example"), False),
+    ],
+)
+def test_revoke_by_jti_names_every_org_only_for_a_key_of_no_org(
+    key: str, scope: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--jti` says a key that names an org or a bot holds in every org: the
+    token gates read such a key as that org's or that bot's alone."""
+    args = argparse.Namespace(json=False, scim=False)
+    access._print_revoked(args, {"jti": key}, "jti", key, "", None, {})
+    out = capsys.readouterr().out
+    assert out.startswith(f"revoked jti {key!r}")
+    assert ("a key of no org" in out) is scope
+    assert ("in every org)" in out) is scope
 
 
 def test_revoke_by_subject_records_the_exp_and_names_its_org(

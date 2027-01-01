@@ -20,8 +20,8 @@ from typing import Any
 from tests.integration.test_skill_fork import _files, _Pair
 from tests.integration.test_skill_fork import pair as pair
 
-CHANGED = "The skill this one was forked from now serves another revision."
-GONE = "The skill this one was forked from is no longer published."
+CHANGED = "The original skill now serves another revision."
+GONE = "The original skill is no longer published."
 NOT_COMPARED = (
     "Forks whose original is in a namespace this token cannot read are not compared with it: 1."
 )

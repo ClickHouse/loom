@@ -25,7 +25,9 @@ from server.code.app.common import (
 )
 from server.code.app.index.pr_overlay import has_working, parse_symbols, reads_post_image
 from server.code.app.index.symbol_forms import resolved_by_of
+from server.code.app.registrations import REGISTERED_NOTE, spanned_registrations
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
+from server.code.app.symbol.boundaries import dispatch_boundaries
 from server.code.app.symbol.coverage import (
     _coverage_marks_and_stale,
     _declined_safe,
@@ -83,6 +85,7 @@ from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.domain.index.state import shipped_stage_converged
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.index.verdicts import (
+    VERDICT_NO_STATIC_CALLERS,
     impact_reason,
     impact_verdict,
     is_abstain,
@@ -687,7 +690,8 @@ async def handle_code_impact(
     input: CodeImpactInput, *, check_unsearched: bool = True
 ) -> CodeImpactOutput:
     """code.impact. `check_unsearched=False` (the review brief's in-process read, whose reader
-    cannot call again with `repo_group`) runs no check for the groups not searched."""
+    cannot call again with `repo_group`) runs no check for the groups not searched and reads
+    no registrations."""
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
@@ -695,13 +699,13 @@ async def handle_code_impact(
         input.repo_group, org, ns, op="code.impact", check_unsearched=check_unsearched
     )
     try:
-        return await _impact(input, org, ns, side, started)
+        return await _impact(input, org, ns, side, started, brief=not check_unsearched)
     finally:
         side.cancel()
 
 
 async def _impact(
-    input: CodeImpactInput, org: str, ns: str, side: cross_repo.Side, started: float
+    input: CodeImpactInput, org: str, ns: str, side: cross_repo.Side, started: float, brief: bool
 ) -> CodeImpactOutput:
     repo = CodeRepo()
 
@@ -740,13 +744,12 @@ async def _impact(
     else:
         known_paths, bare_paths = list(seed_paths), []
     with code_span("impact.hop_walk", seeds=len(seed_ids), depth=input.depth) as sp:
-        # The envelope's disclosure reads (declined sites named like the seeds; compiler
-        # coverage of the seed files) and the test links are independent of the walk:
-        # gathered with it, they add no round trip. Both shapes size their floor.
+        # Declined calls, compiler coverage, pending repairs and test links can all
+        # be read alongside the walk for either request shape.
         (
             (impacted, capped, edited),
             (unresolved_n, ambiguous_n),
-            (scip_paths, marked, stale),
+            (scip_paths, stale, gap),
             unindexed,
             dispatch_missing,
             (linked_rows, links),
@@ -803,7 +806,8 @@ async def _impact(
         scip_paths=scip_paths - _replaced(overlay),
         unindexed_paths=unindexed,
         dispatch_missing=dispatch_missing,
-        scip_stale=bool(marked or stale),
+        scip_stale=bool(stale),
+        repair_gap=gap,
         truncated=truncated,
     )
     if placement_causes:
@@ -832,6 +836,8 @@ async def _impact(
     if verdict_is_exact(verdict, seen_paths):
         env.epistemic, env.causes = "exact", []
     walk_causes = list(env.causes)  # the trace's reason: the walk's, not the leg's
+    # before the merge, which waits for a leg that runs meanwhile
+    sites = {} if brief else await _answer_sites(repo, org, ns, seeds, overlay, verdict, input)
     cross = await side.merge(env)  # after the reset, which would drop its causes
     abstain = is_abstain(verdict)
     risk = _impact_risk(impacted_rows, seeds, abstain=abstain)
@@ -889,6 +895,7 @@ async def _impact(
         truncated=truncated,
         verdict=verdict,
         paths_seen=seen_paths,
+        **sites,
         resolved_by=resolved_by_of(seeds) if not diff_shaped else "",
         **_env_fields(env),
         **(overlay.disclosure(edited) if overlay is not None else {}),
@@ -897,6 +904,31 @@ async def _impact(
     )
     out._paths = list(seed_paths)
     return out
+
+
+async def _answer_sites(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    seeds: list[dict[str, Any]],
+    overlay: Any,
+    verdict: str,
+    input: CodeImpactInput,
+) -> dict[str, Any]:
+    """Sites are hints beside the verdict and never contribute to the radius."""
+    sites: dict[str, Any] = {}
+    if verdict == VERDICT_NO_STATIC_CALLERS:
+        found = await spanned_registrations(
+            repo, org, ns, seeds, span="impact.registrations", overlay=overlay
+        )
+        sites.update(
+            registrations=list(found.facts),
+            registrations_more=found.more,
+            note=REGISTERED_NOTE if found.sure else "",
+        )
+    if overlay is None and not (input.summary_only or input.new_side_sha):
+        sites.update(await dispatch_boundaries(repo, org, ns, seeds, op="code.impact"))
+    return sites
 
 
 def _co_change_gaps(

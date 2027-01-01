@@ -8,6 +8,13 @@ import { PROFILE_RULE_KINDS } from "./profileRuleKinds";
 import { ProfileRuleList } from "./ProfileRuleList";
 
 const [LINKS, TRUST] = PROFILE_RULE_KINDS;
+const FACETS = PROFILE_RULE_KINDS.find((k) => k.key === "facets")!;
+const CUSTOMER: ProfileRule = {
+  id: "customer",
+  field: "customer",
+  type: "keyword",
+  rule: { kind: "field", path: "customer" },
+};
 const FIXED: ProfileRule = { id: "fixed_by", field: "fixed_by", relation: "fixed_by", to: "address" };
 const PARENT: ProfileRule = { id: "parent", field: "parent", relation: "child_of", to: "address", reverse: true };
 
@@ -18,11 +25,13 @@ function Held({
   kind = LINKS,
   initial,
   refusals,
+  fieldClasses,
   onChange = () => {},
 }: {
   kind?: (typeof PROFILE_RULE_KINDS)[number];
   initial: ProfileRule[];
   refusals?: ReadonlyMap<number, string>;
+  fieldClasses?: readonly string[];
   onChange?: (rules: ProfileRule[]) => void;
 }) {
   const [rules, setRules] = useState(initial);
@@ -31,6 +40,7 @@ function Held({
       kind={kind}
       rules={rules}
       refusals={refusals}
+      fieldClasses={fieldClasses}
       onChange={(next) => {
         setRules(next);
         onChange(next);
@@ -97,6 +107,29 @@ describe("ProfileRuleList", () => {
     const rows = within(screen.getByRole("list")).getAllByRole("listitem");
     expect(rows[1]).toHaveTextContent(text);
     expect(rows[0]).not.toHaveTextContent(text);
+  });
+
+  it("sets a facet rule's field class from the dialog and names it in the row", async () => {
+    const changed = vi.fn();
+    render(<Held kind={FACETS} initial={[CUSTOMER]} fieldClasses={["contact", "customer_id"]} onChange={changed} />);
+    expect(screen.getByText("customer (keyword) from field")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for customer" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
+    await userEvent.click(screen.getByLabelText("Field class"));
+    // Click UI's Select items carry no option role; the item is its label.
+    await userEvent.click(await screen.findByText("customer_id"));
+    const field = screen.getByRole("textbox", { name: "Rule JSON" });
+    expect(JSON.parse((field as HTMLTextAreaElement).value)).toEqual({ ...CUSTOMER, field_class: "customer_id" });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(changed).toHaveBeenLastCalledWith([{ ...CUSTOMER, field_class: "customer_id" }]);
+    expect(screen.getByText("customer (keyword) from field, class customer_id")).toBeInTheDocument();
+  });
+
+  it("offers no field class where the list is given none", async () => {
+    render(<Held initial={[FIXED]} />);
+    await userEvent.click(screen.getByRole("button", { name: "Actions for fixed_by" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
+    expect(screen.queryByLabelText("Field class")).not.toBeInTheDocument();
   });
 
   it("words a trust entry by the parts it sets and adds one from its template", async () => {

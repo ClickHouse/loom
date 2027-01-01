@@ -26,6 +26,7 @@ from server.memory.store.rows import build_first_version_row, next_version
 from server.settings import settings
 from tests.integration._eventually import eventually
 from tests.integration._pg_database import own_database
+from tests.integration._review_rule import rules_off
 
 pytestmark = pytest.mark.asyncio
 
@@ -85,7 +86,7 @@ async def _commit(
         rows,
         audits,
         writer="human:test",
-        rules={},
+        rules=rules_off(rows),
         protection=frozenset(),
         admission=admission,
         request_id=request or keys[0],
@@ -140,11 +141,14 @@ async def _seqs() -> dict[str, int]:
 
 
 async def _waiting_on(table: str) -> bool:
-    """Whether a statement on `table` waits for a lock."""
+    """Whether a statement waits for the lock of a row of `table`. Read from the locks:
+    `pg_stat_activity` keeps the first kilobyte of a statement's text, and the judgement
+    names its table after that."""
     return bool(
         await pg.fetchval(
-            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
-            "AND wait_event_type = 'Lock' AND position($1 IN query) > 0",
+            "SELECT count(*) FROM pg_locks t JOIN pg_locks w USING (pid) "
+            "WHERE t.locktype = 'tuple' AND t.relation = to_regclass($1) AND NOT w.granted "
+            "AND t.database = (SELECT oid FROM pg_database WHERE datname = current_database())",
             f"loom.{table}",
         )
     )

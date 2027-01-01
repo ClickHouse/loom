@@ -4,17 +4,20 @@ memory of the namespace as misleading, and a write is what the next head read an
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import anyio
 import pytest
 
 from server.core.hashing import sha256_value
 from server.insights.api.models_audit import AuditListRow
 from server.memory.app import clean_up, clean_up_pass
+from server.memory.app.apply import mirror as search_mirror
 from server.memory.app.auto_resolution import EVENT_TYPE
 from server.memory.domain.clean_up import Group, ReportRow
 from server.memory.domain.record_kinds import CLEAN_UP_TAKEN
@@ -226,6 +229,140 @@ async def test_an_expired_memory_says_why_and_is_recorded(world: _World) -> None
             "session_id": "-",
             "detail": "Misled 3 times, never used",
         }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_search_mirror_is_recorded_and_the_repair_expires_the_vectors(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Search reads the vector row's own `expires_at`, so an expiry whose mirror failed
+    stays findable. The failure is recorded, and the repair copies the expired head onto
+    the vectors, through the embeddings store's own copy code."""
+    from server.memory.app import projection_failures as pf
+    from server.memory.store import embeddings
+    from tests.unit.claims_fake import no_erasure
+
+    world.memory("deploy", tags=["ops"])
+    head = world.heads["deploy"]
+    vector = {
+        **{c: getattr(head, c) for c in ("org", "namespace", "agent", "user_id", "session_id")},
+        "memory_key": "deploy",
+        "scope": "agent",
+        "embedding_model": "m",
+        "content_sha256": head.content_sha256,
+        "content_excerpt": "what deploy says",
+        "embedding": [0.1],
+        "tags": ["ops"],
+        "confidence": 0.8,
+        "expires_at": None,
+        "version": head.version,
+        "created_at": datetime(2026, 1, 1),
+    }
+    down = True
+    inserted: list[dict[str, Any]] = []
+
+    async def live_rows(ch: Any, keys: Any, **_: Any) -> list[dict[str, Any]]:
+        return [vector]
+
+    async def insert(rows: Any, *, ch: Any = None, **_: Any) -> list[dict[str, Any]]:
+        if down:
+            raise ConnectionError("insert refused")
+        inserted.extend(rows)
+        return list(rows)
+
+    recorded: list[dict[str, Any]] = []
+
+    async def record(rows: Any, **_: Any) -> None:
+        recorded.extend(rows)
+
+    monkeypatch.setattr(clean_up_pass.apply, "mirror", search_mirror)
+    monkeypatch.setattr(embeddings, "_live_rows_for_keys", live_rows)
+    monkeypatch.setattr(embeddings, "insert_embedding_rows", insert)
+    monkeypatch.setattr(embeddings, "retire_copies_under_unembedded_heads", _answers(0))
+    monkeypatch.setattr(embeddings, "_default_client", lambda: object())
+    monkeypatch.setattr(pf, "insert_projection_failures", record)
+
+    assert (await clean_up_pass.run())["expired"] == 1
+    expired = world.heads["deploy"]
+    [failure] = recorded
+    assert (failure["projection"], failure["source_operation"], failure["memory_keys"]) == (
+        pf.EXPIRY_MIRROR,
+        "worker.memory_clean_up",
+        ["deploy"],
+    )
+    key = ["o", "n", "bot", "-", "-", "deploy"]
+    assert json.loads(failure["payload"]) == {
+        "items": [[key, expired.version, "demote"]],
+        "user_id": "-",
+    }
+
+    down = False
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, MemoryRow]:
+        return await world.heads_of(keys)
+
+    marked: list[Any] = []
+
+    class Repair:
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            marked.append(params["failure_ids"])
+
+    monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", heads)
+    no_erasure(monkeypatch)
+    [result] = await pf.retry_failures([pf._row_from_ch(failure)], ch=Repair())
+    assert result.resolved and marked == [[failure["failure_id"]]]
+    [copy] = inserted
+    assert copy["version"] == expired.version + 1  # below a later write's vectors
+    # The vector expires with its memory, so search stops serving it.
+    assert copy["expires_at"] == expired.expires_at is not None
+    assert copy["tags"] == ["ops", CLEAN_UP_TAKEN]
+    assert (copy["content_excerpt"], copy["embedding"]) == ("what deploy says", [0.1])
+
+
+@pytest.mark.asyncio
+async def test_a_turn_cancelled_mid_mirror_still_records_the_failed_mirrors(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn cancelled while it mirrors an expiry still records the failed mirrors of the
+    expiries before: anyio cancels again at each await, so the record runs to its end
+    outside the cancelled turn rather than at an insert the cancel stops."""
+    from server.memory.app import projection_failures as pf
+    from server.memory.store.rows import identity_key
+
+    world.memory("deploy")
+    world.memory("rollback")
+    scope = anyio.CancelScope()
+    calls: list[str] = []  # each mirror's key, in the order the report took them
+
+    async def reemit(items: Any, **_: Any) -> int:
+        calls.append(items[0][0][-1])
+        if len(calls) == 1:
+            raise ConnectionError("insert refused")
+        scope.cancel()  # the pass goes away while the second expiry's mirror is in flight
+        await asyncio.sleep(1)
+        return len(items)
+
+    recorded: list[list[dict[str, Any]]] = []
+
+    async def record(rows: Any, **_: Any) -> None:
+        await asyncio.sleep(0.01)  # the insert waits on the server
+        recorded.append(rows)
+
+    monkeypatch.setattr(clean_up_pass.apply, "mirror", search_mirror)
+    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_keys", reemit)
+    monkeypatch.setattr(pf, "insert_projection_failures", record)
+    with scope:
+        await clean_up_pass.run()
+    assert scope.cancelled_caught
+    first = calls[0]
+    [[failure]] = recorded
+    assert (failure["source_operation"], failure["memory_keys"]) == (
+        "worker.memory_clean_up",
+        [first],
+    )
+    assert json.loads(failure["payload"])["items"] == [
+        [list(identity_key(world.heads[first])), world.heads[first].version, "demote"]
     ]
 
 

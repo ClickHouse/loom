@@ -131,6 +131,10 @@ class MemoryMoveOutput(AudienceEcho):
     value_preview: Annotated[str, CONTENT] = ""
     # Dry run only: the source's sensitivity tier ('' | low | medium | high).
     sensitivity: str = ""
+    # Dry run only: `imported` or `external` when the source row's text was copied from
+    # outside Loom, `imported` for a row that names no class (`provenance.fenced_class`);
+    # "" for Loom's own text. The fence reads the preview by it.
+    source_class: str = ""
     # The `depends_on` and `derived_from` edges out of the old key, each copied to the new
     # key with its write time and declaring author, or found there already. An edge into the
     # new key itself is neither copied nor listed: a key never links to itself. Empty when

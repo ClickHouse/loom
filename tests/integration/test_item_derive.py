@@ -340,7 +340,7 @@ async def test_a_key_apply_rewrites_with_stored_vectors_and_stamps_the_rest(
         held = await chunks_store.live_keys_by_uri(org, NS, [keyed, plain], embedding_model=model)
         records = await links_store.derivation_records(org, NS, [keyed, plain])
         after = await documents_store.get_many_by_uris(org, NS, [keyed, plain])
-        wanted = class_digests(sent, item_links_write.applied_classes())[KEYS_CLASS]
+        wanted = class_digests(sent, item_links_write.WRITE_PATH_CLASSES)[KEYS_CLASS]
     assert embedded == []
     assert held.get(keyed) == {"error_code:62"} and not held.get(plain)
     assert {u: digest_parts(r.profile_digest).get(KEYS_CLASS) for u, r in records.items()} == {
@@ -396,7 +396,6 @@ async def test_a_pass_over_a_settled_source_reads_no_text(
         await _passes(lambda: _settled(src))
         # Every repair check is due, the source's and the alias catch-up's.
         monkeypatch.setattr(derive_domain, "REPAIR_EVERY_S", 0)
-        monkeypatch.setattr(item_derive, "REPAIR_EVERY_S", 0)
         start = (await ch.query_one("SELECT toString(now64(6)) AS t"))["t"]
         # A quota key of the test's own marks every statement of the pass, whatever its
         # query tag: a step under a tag of its own replaces the worker's.

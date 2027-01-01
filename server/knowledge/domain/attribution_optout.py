@@ -20,7 +20,7 @@ from typing import Any
 
 from server.core.hashing import sha256_value
 from server.erasure.domain.person_hash import name_tokens, person_hash, strong_tokens
-from server.erasure.domain.speaker_match import HashedPerson, match_turn_map
+from server.erasure.domain.speaker_match import DocMatch, HashedPerson, match_turn_map
 from server.knowledge.domain import speaker_text
 from server.knowledge.domain.discussion import DiscussionItem
 
@@ -35,6 +35,7 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 _NAMED = re.compile(r"(?P<name>[^<>]*)<(?P<email>[^<>]*)>")  # `Name <email>`
 _ADDRESS = re.compile(r"[^\s@<>\"]+@[^\s@<>\"]+")
 _MASK = "•••"
+_NO_MATCH = DocMatch(turn_ids=(), labels=(), basis="", participants=(), turn_hashes=())
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,17 +220,33 @@ def forget_adder(
     return encode(kept), sum(1 for e in entries if e.added_by and named(e))
 
 
+def match_listed(item: DiscussionItem, optout: OptOut) -> DocMatch:
+    """The turns and participant indexes of `item`'s meeting map that name a listed
+    person, the ones `relabel` reads as `Participant`: none for a chat or an empty list."""
+    if optout.empty() or item.turn_map.kind != "meeting":
+        return _NO_MATCH
+    return match_turn_map(optout.person(), item.turn_map, item.text, selected=None)
+
+
 def relabel(item: DiscussionItem, optout: OptOut) -> tuple[DiscussionItem, int]:
     """`item` with the listed people's turns read as `Participant` and their
-    participant entries removed, and how many turns now read it. A chat, an empty list
-    and a map that names none of them come back as the same object."""
-    if optout.empty() or item.turn_map.kind != "meeting":
-        return item, 0
-    m = match_turn_map(optout.person(), item.turn_map, item.text, selected=None)
+    participant entries removed (`match_listed`), and how many turns now read it. A chat,
+    an empty list and a map that names none of them come back as the same object."""
+    return relabel_matched(item, match_listed(item, optout))
+
+
+def relabel_matched(item: DiscussionItem, m: DocMatch) -> tuple[DiscussionItem, int]:
+    """`relabel` with the match `match_listed` gave for `item`, for a caller that also
+    reads the match."""
     if not m.turn_ids and not m.participants:
         return item, 0
     r = speaker_text.relabel_turns(
-        item.text, item.turn_map, item.title, turn_ids=m.turn_ids, participants=m.participants
+        item.text,
+        item.turn_map,
+        item.title,
+        turn_ids=m.turn_ids,
+        participants=m.participants,
+        unfurled=None,  # an item is relabelled before any page is quoted after it
     )
     if (r.text, r.turn_map) == (item.text, item.turn_map):
         return item, 0
@@ -251,6 +268,8 @@ __all__ = [
     "entry_of",
     "forget_adder",
     "hint_of",
+    "match_listed",
     "parse_person",
     "relabel",
+    "relabel_matched",
 ]

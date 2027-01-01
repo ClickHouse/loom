@@ -740,7 +740,9 @@ def test_identical_preexisting_entry_stays_user_owned(home: Path) -> None:
             {
                 "mcpServers": {
                     "loom": cli._install_entry(
-                        "cursor", "https://loom.test/mcp?toolset=coding", TOKEN
+                        "cursor",
+                        "https://loom.test/mcp?toolset=coding&schema_profile=compact",
+                        TOKEN,
                     )
                 }
             },
@@ -1137,7 +1139,9 @@ def test_identical_preexisting_jsonc_entry_remains_user_owned(home: Path, client
 
     path = cli.resolve_install_path(client)
     path.parent.mkdir(parents=True)
-    url = "https://loom.test/mcp" + ("?toolset=coding" if client == "opencode" else "")
+    url = "https://loom.test/mcp" + (
+        "?toolset=coding&schema_profile=compact" if client == "opencode" else ""
+    )
     document = {"loom": cli._install_entry(client, url, TOKEN)}
     for section in reversed(config_path_keys(client)):
         document = {section: document}
@@ -3255,3 +3259,42 @@ def test_receipt_save_failure_preserves_prior_receipt_and_newer_edits(
     if concurrent_edit:
         before[str(path.relative_to(home))] = mine.encode()
     assert _snapshot(home) == before
+
+
+def test_hook_limits_follow_config_override_and_receipt(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli.install_receipt import load_receipt
+
+    config = home / "profile" / "config.json"
+    monkeypatch.setenv("LOOM_CONFIG_FILE", str(config))
+    flags = [
+        "--client",
+        "vscode",
+        "--no-hook",
+        "--shunt-max-lines",
+        "123",
+        "--shunt-read-cap",
+        "456",
+    ]
+    args = _parsed([*flags, "--diff"])
+    assert cli._cmd_install(args) == 0
+    assert not config.exists()
+    assert _install(*flags) == 0
+    assert json.loads(config.read_text()) == {"shunt_max_lines": 123, "shunt_read_cap": 456}
+    changes = load_receipt()["installs"]["vscode"]["changes"]
+    assert {c["key"] for c in changes if c["kind"] == "config_key"} == {
+        "shunt_max_lines",
+        "shunt_read_cap",
+    }
+    assert _uninstall("--client", "vscode") == 0
+    assert not config.exists()
+
+
+def test_unreadable_hook_limits_config_prevents_unrecorded_client_writes(home: Path) -> None:
+    config = cli.loom_config_path()
+    config.parent.mkdir(parents=True)
+    config.write_text("{invalid")
+    before = _complete_snapshot(home)
+    assert _install("--client", "vscode", "--no-hook", "--shunt-max-lines", "123") == 1
+    assert _complete_snapshot(home) == before

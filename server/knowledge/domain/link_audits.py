@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final, Literal
@@ -62,24 +61,6 @@ def _weak(origin: Origin, v: Verdict) -> bool:
     return v is not Verdict.PASSING if origin == "deployment" else v is Verdict.BELOW_FLOOR
 
 
-def _labels_until(correct: int, incorrect: int, reached: Callable[[int, int], bool]) -> int | None:
-    """The least k >= 0 such that `reached(correct + k, n + k)`, k more correct labels;
-    None when it holds already, or at no k up to LABELS_TO_PROMOTE_MAX. Once it holds it
-    holds for every larger k, so a binary search finds k."""
-    n = correct + incorrect
-    hi = LABELS_TO_PROMOTE_MAX
-    if reached(correct, n) or not reached(correct + hi, n + hi):
-        return None
-    lo = 0
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if reached(correct + mid, n + mid):
-            hi = mid
-        else:
-            lo = mid + 1
-    return lo
-
-
 # Kept by its arguments: a serving index computes it for every extractor version of an
 # org, and most versions share their counts (a fresh one has none).
 @functools.lru_cache(maxsize=4_096)
@@ -90,12 +71,23 @@ def labels_to_promote(
     links (`serving_of`): those that pass a deployment extractor, those that lift a
     default one's share of correct labels to the floor. None when it serves strong links
     already, or when no k up to LABELS_TO_PROMOTE_MAX does. Each correct label raises both
-    the lower bound and the share, so once a k promotes it every larger one does."""
+    the lower bound and the share, so once a k promotes it every larger one does, and a
+    binary search finds the least."""
 
-    def strong(c: int, n: int) -> bool:
-        return not _weak(origin, verdict(c, n - c, floor=floor, min_labels=min_labels))
+    def strong(k: int) -> bool:
+        v = verdict(correct + k, incorrect, floor=floor, min_labels=min_labels)
+        return not _weak(origin, v)
 
-    return _labels_until(correct, incorrect, strong)
+    lo, hi = 0, LABELS_TO_PROMOTE_MAX
+    if strong(lo) or not strong(hi):
+        return None
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if strong(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
 
 
 @dataclass(frozen=True, slots=True)

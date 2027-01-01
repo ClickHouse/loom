@@ -54,6 +54,9 @@ ALERT_THRESHOLD = 3
 # The document sync worker (`source_sync.WORKER`), whose passes publish the sources'
 # freshness: a process that stops running it stops exporting that too.
 SOURCE_SYNC_WORKER = "knowledge_source_sync"
+# The decision mining worker (`decision_mining.WORKER`), whose passes publish the chat
+# documents held back for their channel's notice.
+DECISION_MINING_WORKER = "decision_mining"
 # The governance journal drainer (`governance_journal_drainer.WORKER`), whose drain state
 # holds only while its workers run: another process may drain once they stop.
 JOURNAL_DRAINER = "governance_journal_drainer"
@@ -291,6 +294,9 @@ class WorkerSupervisor:
                     # The snapshot holds absolute deadlines: left in place, every source
                     # would read behind within one bound.
                     metrics_gauges.clear_source_freshness()
+                    # Its held sources would count beside the new holder's.
+                    metrics.set_tier_held(0)
+                elif spec.name == DECISION_MINING_WORKER:
                     # Its held documents would count beside the new holder's.
                     metrics.clear_mining_held()
                 elif spec.name == JOURNAL_DRAINER:
@@ -299,7 +305,7 @@ class WorkerSupervisor:
                     from server.workers import governance_journal_drainer
 
                     governance_journal_drainer.forget()
-        metrics.clear_live_registrations_unsafe()
+        metrics.clear_live_registration_gauges()
         if not kept:
             metrics_gauges.clear_code_tier_sweeps()
             metrics_gauges.clear_code_paths_apply_backlog()

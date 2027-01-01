@@ -27,6 +27,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(command, "get_model_work_gate", lambda: gate)
     monkeypatch.setattr(command, "register_process", AsyncMock())
     monkeypatch.setattr(command, "_retire_until", AsyncMock(return_value=True))
+    monkeypatch.setattr(command, "retire_dead_on_host", AsyncMock(return_value=0))
     monkeypatch.setattr(command, "load_active_configuration", AsyncMock())
     monkeypatch.setattr(command, "drain_task_sets", AsyncMock(return_value=True))
     monkeypatch.setattr(command, "flush_registered_buffers", AsyncMock(return_value=True))

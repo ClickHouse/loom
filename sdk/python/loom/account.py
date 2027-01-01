@@ -45,10 +45,12 @@ class AccountClient:
         saves_to: str | None = None,
         toolset: str | None = None,
         personal: bool = False,
+        live_accounts: bool | None = None,
     ) -> dict[str, Any]:
         """A token for your tools, agents, scripts or CI, never wider than your
         own grants. `namespaces`: "*" reads every namespace you belong to, now
-        and later, at your role in each (name one before "*", as in
+        and later, at your sign-in's role ("writer" unless you are an org or
+        platform admin), capped by your grant in each (name one before "*", as in
         `["notes", "*"]`, to save there when it may, and restricted ones beside
         it to read them too). A list without "*" reads exactly those, in read
         order; an entry `{"namespace", "role"}` sets its own role and `role` the
@@ -64,7 +66,13 @@ class AccountClient:
         agent, the server's default for any other client); a setup, never a grant.
         An answer that does not echo it raises `NotAppliedError` whose `answer` holds
         the token. `personal`: a "My coding agent" token that acts as you, made from
-        the sign-in `loom.login()` stores (a token from elsewhere is refused)."""
+        the sign-in `loom.login()` stores (a token from elsewhere is refused).
+        `live_accounts`: whether that token searches your connected accounts live as
+        you (None: on); only a `personal` token takes it, and `ValueError` refuses it on
+        any other before anything is sent. A personal token's answer that does not echo
+        it on when it was on raises `NotAppliedError` as for `toolset`."""
+        if live_accounts is not None and not personal:
+            raise ValueError("live_accounts applies to a personal token only")
         body: dict[str, Any] = {"namespaces": namespaces, "ttl_days": ttl_days}
         if name is not None:
             body["name"] = name
@@ -74,12 +82,20 @@ class AccountClient:
             body["saves_to"] = saves_to
         if toolset is not None:
             body["toolset"] = toolset
+        if personal:
+            # Sent either way, so an answer that drops it says the token reads none.
+            body["live_accounts"] = live_accounts is not False
         route = "/v1/me/personal_tokens.create" if personal else "/v1/me/service_accounts.create"
         answer = await self._post(route, body)
-        # A server a release behind mints the token and leaves `toolset` out: the token
-        # stands, and the error hands it back.
+        # A server a release behind mints the token and leaves `toolset` and
+        # `live_accounts` out: the token stands, and the error hands it back.
+        missing = []
         if toolset is not None and answer.get("toolset") is None:
-            raise not_applied_error("token create", ("toolset",), stored=True, answer=answer)
+            missing.append("toolset")
+        if body.get("live_accounts") and answer.get("live_accounts") is not True:
+            missing.append("live_accounts")
+        if missing:
+            raise not_applied_error("token create", tuple(missing), stored=True, answer=answer)
         return answer
 
     async def revoke_token(self, name: str) -> dict[str, Any]:

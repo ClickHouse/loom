@@ -22,7 +22,7 @@ from server.memory.store.rows import read_memory_value
 
 log = logging.getLogger(__name__)
 
-# not a setting: rows come oldest first and the home is the first own one
+# not a setting: rows come oldest first and the home is the first row `person_owns` passes
 # (`server.memory.app.private_notes.home_of`), so the bound drops only namespaces newer
 # than the home, unless this many older names have one of the prefixes but not the
 # person's own form
@@ -72,8 +72,11 @@ WHERE org = {org:String} AND /*label*/ AND memory_key IN {keys:Array(String)}
 LIMIT 1 BY memory_key
 """
 
-# Every text of every note, deleted ones too, each with the newest version that holds it.
+# not a setting: the texts one read of a person's notes indexes inside the private echo's
+# one-second wait (`private_echo._READ_S`) and its cache of 200 people; past it the oldest
+# go unread, and the read logs it
 _TEXTS_MAX = 20_000
+# Every text of every note, deleted ones too, each with the newest version that holds it.
 _TEXTS_SQL = f"""
 SELECT memory_key, value, toStringCutToZero(content_sha256) AS content_sha256, version,
        expire_reason

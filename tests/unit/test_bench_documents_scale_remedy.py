@@ -411,7 +411,7 @@ def test_the_index_row_misses_when_a_statement_searched_no_graph(
     paths.clear()
     documents["scopes"] = []
     assert rm.index_row(run, {rm.INDEX_WORKER}) == {
-        "not_built": "the status lists no documents scope of a"
+        "not_built": "the status lists no documents scope of namespace 'a'"
     }
     assert paths == ["/v1/knowledge.vector_search_status"]
     documents["scopes"] = [graph]
@@ -748,3 +748,12 @@ def test_a_listed_parquet_file_is_staged_and_numbered(tmp_path: Path) -> None:
     ]
     assert cf.stage(ch, spec, tmp_path) == 2  # a staged corpus is left as it is
     assert int(ch.query(f"SELECT count() FROM {spec.table}").result_rows[0][0]) == 2
+
+
+def test_recall_is_the_mean_and_worst_over_the_queries_with_ties() -> None:
+    truth = [{1: 0.1, 2: 0.2}, {3: 0.1, 4: 0.3}]
+    # 5 ties the first query's farthest neighbour and takes its place; the second query
+    # has no answer and found none.
+    assert rm.probe_recalls([{1: 0.1, 5: 0.2}, {}], truth) == [1.0, 0.0]
+    assert rm.recall({0: {1: 0.1, 5: 0.2}}, truth) == (0.5, 0.0)
+    assert rm.recall({}, []) == (0.0, 0.0)

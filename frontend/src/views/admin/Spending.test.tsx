@@ -7,10 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import type { BudgetStatus, CostRow, NamespaceInfo } from "../../api";
 import { ApiError } from "../../lib/errors";
+import { readBackLabel } from "../../lib/place";
 import { useStore } from "../../lib/state";
 import { invalidateShared } from "../../lib/sharedReads";
 import { Spending } from "./Spending";
 import { COST_CAP_EFFECT } from "../../lib/costCap";
+import { axeViolations } from "../../test/axe";
 
 vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
@@ -313,7 +315,14 @@ describe("Spending cap editor on a restricted namespace", () => {
     ];
     vi.mocked(api.listMine).mockResolvedValue(grants as never);
     useStore.setState({
-      whoami: { authenticated: true, subject: "a@example.com", org: "dev", namespaces: ["*"], roles: ["ADMIN"] },
+      whoami: {
+        authenticated: true,
+        subject: "a@example.com",
+        org: "dev",
+        namespaces: ["*"],
+        roles: ["ADMIN"],
+        reads_org: true,
+      },
       myNamespaces: [
         { ...viewerGrant, role: "admin" as never },
         { ...viewerGrant, namespace: "team-b", role: "admin" as never },
@@ -345,7 +354,9 @@ describe("Spending cap editor on a restricted namespace", () => {
     vi.mocked(api.getNamespace).mockResolvedValue(null);
     useStore.setState({
       whoami: { authenticated: true, subject: "a@example.com", org: "dev", roles: ["ADMIN"], namespaces: ["team-a"] },
-      myNamespaces: [],
+      // The token names team-a and its subject holds no grant there: list_mine answers the
+      // claim-only row, with the role the gate gives the token.
+      myNamespaces: [{ ...viewerGrant, role: "jwt", token_role: "admin" }],
     });
     render(<Spending />);
     await waitFor(() => expect(screen.getByRole("button", { name: /Edit cap/ })).not.toHaveAttribute("aria-disabled"));
@@ -427,6 +438,110 @@ describe("Spending cap editor on a restricted namespace", () => {
     vi.mocked(api.getNamespace).mockResolvedValue({ ...nsRow("team-a"), classification: "standard" });
     render(<Spending />);
     expect(await screen.findByRole("button", { name: /Edit cap/ })).toBeInTheDocument();
+  });
+
+  // An org admin's own token, which names no namespace: its reach covers no repository.
+  const ownOrgAdmin = {
+    authenticated: true,
+    subject: "o@example.com",
+    org: "dev",
+    namespaces: [],
+    roles: ["ORG_ADMIN"],
+    reads_org: true,
+  };
+  const repositoryRow = (): NamespaceInfo => ({ ...nsRow("team-a"), classification: "standard", kind: "code" });
+  const repositoryGrant = (role: "viewer" | "admin") =>
+    Object.assign([{ ...viewerGrant, role, kind: "code" as const }], { token_roles_read: true });
+
+  // Fails if the cap edit reads the claim as a role on a repository: namespace.register
+  // refuses a caller who is not its maintainer.
+  it("shows Edit cap unavailable on a repository to an org admin who is a reader by grant", async () => {
+    useStore.setState({ whoami: ownOrgAdmin, myNamespaces: repositoryGrant("viewer") });
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.1, 1, "namespace"));
+    vi.mocked(api.getNamespace).mockResolvedValue(repositoryRow());
+    render(<Spending />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Edit cap/ })).toHaveAccessibleDescription(
+        "Needs maintainer on team-a. A maintainer of it can grant that.",
+      ),
+    );
+    expect(screen.getByRole("button", { name: /Edit cap/ })).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(screen.getByRole("button", { name: /Edit cap/ }));
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+  });
+
+  // Pins the other side: the same caller as a maintainer by grant edits the cap.
+  it("keeps Edit cap on a repository for an org admin who is a maintainer by grant", async () => {
+    useStore.setState({ whoami: ownOrgAdmin, myNamespaces: repositoryGrant("admin") });
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.1, 1, "namespace"));
+    vi.mocked(api.getNamespace).mockResolvedValue(repositoryRow());
+    render(<Spending />);
+    await waitFor(() => expect(api.getNamespace).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Edit cap/ })).not.toHaveAttribute("aria-disabled"));
+  });
+
+  // Fails if a repository's role is taken from the admin claim, which reads no grant rows:
+  // the cap edit then names a role its maintainer holds, or offers one the server refuses.
+  it.each([
+    ["loading", () => new Promise<never>(() => {}), "Your role on this namespace is still loading."],
+    ["failed", () => Promise.reject(new Error("down")), "Couldn't check your access to team-a."],
+  ] as const)(
+    "says a repository's role is unread while list_mine is %s for an org admin's own token, and opens nothing",
+    async (_label, read, line) => {
+      vi.mocked(api.listMine).mockImplementation(read as never);
+      useStore.setState({ whoami: ownOrgAdmin, myNamespaces: null });
+      vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.1, 1, "namespace"));
+      vi.mocked(api.getNamespace).mockResolvedValue(repositoryRow());
+      render(<Spending />);
+      await waitFor(() => expect(screen.getByRole("button", { name: /Edit cap/ })).toHaveAccessibleDescription(line));
+      await userEvent.click(screen.getByRole("button", { name: /Edit cap/ }));
+      expect(screen.queryByRole("spinbutton")).toBeNull();
+      vi.mocked(api.listMine).mockImplementation(async () => []);
+    },
+  );
+
+  // Pins the other side: the page's own list_mine answers a maintainer grant, and the cap
+  // edit is available.
+  it("reads a repository's role from the page's own list_mine when the store holds none", async () => {
+    vi.mocked(api.listMine).mockResolvedValue(repositoryGrant("admin") as never);
+    useStore.setState({ whoami: ownOrgAdmin, myNamespaces: null });
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.1, 1, "namespace"));
+    vi.mocked(api.getNamespace).mockResolvedValue(repositoryRow());
+    render(<Spending />);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Edit cap/ })).not.toHaveAttribute("aria-disabled"));
+    vi.mocked(api.listMine).mockImplementation(async () => []);
+  });
+
+  // Fails if a list that did not read a scoped token's roles counts as maintainer on a
+  // repository, as it counts as admin on any other namespace: the server decides there.
+  it("shows Edit cap unavailable on a repository to a scoped token whose roles the list did not read", async () => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "a@example.com",
+        org: "dev",
+        roles: [],
+        namespaces: ["team-a"],
+        ns_roles: { "team-a": "admin" },
+      },
+      myNamespaces: Object.assign([{ ...viewerGrant, role: "admin" as const, kind: "code" as const }], {
+        token_roles_read: false,
+      }),
+    });
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.1, 1, "namespace"));
+    const row = deferred<NamespaceInfo>();
+    vi.mocked(api.getNamespace).mockImplementation(() => row.promise);
+    render(<Spending />);
+    expect(await screen.findByText("$0.1000 / $1.00 (namespace)")).toBeInTheDocument();
+    // The namespace's row has answered: the line is the one a repository gives.
+    await act(async () => row.resolve(repositoryRow()));
+    const edit = screen.getByRole("button", { name: /Edit cap/ });
+    expect(edit).toHaveAccessibleDescription(
+      "The server decides this token's access to team-a; it does not show here.",
+    );
+    expect(edit).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(edit);
+    expect(screen.queryByRole("spinbutton")).toBeNull();
   });
 });
 
@@ -908,6 +1023,8 @@ describe("Spending by turn, run and session", () => {
     expect(row("t-alpha")).toHaveTextContent("450");
     expect(row("t-alpha")).toHaveTextContent("memory.search ×3, memory.get ×1");
     expect(row("t-alpha")).toHaveTextContent("$0.0200");
+    expect(within(table).getByRole("columnheader", { name: "$" })).toBeInTheDocument();
+    expect(within(table).queryByRole("link")).toBeNull();
     // The prompt tokens read from the provider's cache; a dash from a server that sums none.
     expect(["t-alpha", "t-beta", "undeclared"].map((id) => cacheRead(table, id))).toEqual(["4.2k", "0", "—"]);
     // No zero-cost switch: a turn with free calls is still a turn.
@@ -937,6 +1054,38 @@ describe("Spending by turn, run and session", () => {
     ]);
     // Any other run keeps its calls' sum.
     expect(["assistant-a1", "agent-r1"].map((id) => cacheRead(table, id))).toEqual(["4.2k", "3.0k"]);
+  });
+
+  // Fails when a session's cost is a dead end, or reads as the whole cost of the session.
+  it("links a session's id to its timeline and says the cost is Loom's part", async () => {
+    const session = (session_id: string) => turn("", { prompt_id: null, session_id, cost_usd: 0.04 });
+    vi.mocked(api.listCostRollup)
+      .mockResolvedValueOnce({ ...read([cost("memory.ask", 0.25)]), group_by_values: SERVED })
+      .mockResolvedValueOnce({ ...read(["s-1", "no session", "-", ""].map(session)), group_by_values: SERVED });
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    await pick("session");
+    const table = await screen.findByRole("table", { name: "Usage by session" });
+    // An id the timeline refuses and the row of no session are text.
+    for (const text of ["no session", "-", "undeclared"]) expect(within(table).getByText(text)).toBeInTheDocument();
+    expect(within(table).getAllByRole("link")).toHaveLength(1);
+    const link = within(table).getByRole("link", { name: "Open session s-1" });
+    const to = new URL(link.getAttribute("href") ?? "", window.location.origin);
+    expect(to.searchParams.get("session")).toBe("s-1");
+    // The seven days the table reads.
+    expect(to.searchParams.get("hours")).toBe("168");
+    const heading = within(within(table).getByRole("columnheader", { name: "Loom $" })).getByText("Loom $");
+    expect(await axeViolations(table)).toEqual([]);
+    act(() => heading.focus());
+    expect(
+      await screen.findByRole("tooltip", {
+        name: "What Loom's own model calls for this session cost. The agent's own model cost is on its timeline.",
+      }),
+    ).toBeInTheDocument();
+    await userEvent.click(link);
+    expect(useStore.getState().view).toBe("code");
+    expect(readBackLabel()).toBe("Usage");
+    window.history.replaceState(null, "", "/");
   });
 
   it("finds a turn by part of its id, and the undeclared group by its name", async () => {

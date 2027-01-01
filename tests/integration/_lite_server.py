@@ -17,12 +17,10 @@ only: it is an endpoint with the engine's full rights, behind one password.
 
 `python -m tests.integration._lite_server [pytest args]` starts the reference
 extractor and the Lite process on a fresh directory, runs pytest against them with
-`LOOM_IT_LITE=1` (tests marked `lite_differs` skip with their reason), and with
-`LOOM_IT_LITE_ZERO_SERVER_UUID=1` while the engine reports a zero `serverUUID()`
-(tests marked `lite_zero_server_uuid` skip), then stops both and removes the
-directory. With `--auth` the server requires a bearer, as the tenant-isolation job's
-servers do; the test end-user issuer's two variables pass through from the caller's
-environment. Test code only: nothing here ships.
+`LOOM_IT_LITE=1` (tests marked `lite_differs` skip with their reason), then stops
+both and removes the directory. With `--auth` the server requires a bearer, as the
+tenant-isolation job's servers do; the test end-user issuer's two variables pass through
+from the caller's environment. Test code only: nothing here ships.
 """
 
 from __future__ import annotations
@@ -70,12 +68,14 @@ _SUITE_ENV = {
     "LOOM_MEMORY_WEBHOOK_ALLOW_HTTP": "true",
     "LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS": _LOOPBACK,
     "LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS": "1",
+    "LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS": _LOOPBACK,
     "LOOM_BACKGROUND_WORKERS": "off",
     "LOOM_INSTANCE_LABEL": "ci:integration-lite",
     "LOOM_CODE_ORG": "ci",
     "LOOM_CODE_NAMESPACE": "code-ci",
     "LOOM_CODE_REPO": "example/ci",
     "LOOM_CH_DATABASE": "loom",
+    "LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "true",
     # Lite's defaults that the suite's server does not run with: the assistant (off on
     # CI's auth-off server) and open sign-up (off there).
     "LOOM_ASSISTANT_ENABLED": "false",
@@ -323,20 +323,17 @@ class ChdbHttpShim:
     def _insert(self, conn: Any, match: re.Match[bytes], data: bytes) -> Any:
         head, clause, fmt = (g.decode() if g else "" for g in match.groups())
         result = self._from_file(conn, head, clause, fmt, data)
-        summary = self._summary(result)
-        summary["written_rows"], summary["written_bytes"] = (
-            summary["read_rows"],
-            summary["read_bytes"],
-        )
-        return b"", None, summary
+        return b"", None, self._summary(result)
 
     @staticmethod
     def _summary(result: Any) -> dict[str, str]:
+        """What a server's summary header says of a statement, an `INSERT ... SELECT` sent
+        as a query included."""
         return {
             "read_rows": str(result.rows_read()),
             "read_bytes": str(result.bytes_read()),
-            "written_rows": "0",
-            "written_bytes": "0",
+            "written_rows": str(result.rows_written()),
+            "written_bytes": str(result.bytes_written()),
             "elapsed_ns": str(int(result.elapsed() * 1e9)),
         }
 
@@ -438,52 +435,17 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def _relax_zero_server_uuid(path: Path) -> bool:
-    """chdb-core 26.11.2rc4 reports a zero serverUUID() (chdb #366), which the
-    preflight and the session-protection proof refuse. Here, and only while the
-    engine reports one, the preflight passes it and the proof reads no latch;
-    every other capability check stays. True while the engine reports one: a
-    second Loom process on the store, which this does not relax, refuses."""
-    import chdb
-
-    from server.core import chdb as core_chdb
-    from server.knowledge.store import mirror_latch
-
-    real = core_chdb.require_capabilities
-
-    def require_capabilities(client: Any) -> None:
-        try:
-            real(client)
-        except core_chdb.ChdbUnavailable as e:
-            if "server UUID" not in str(e):
-                raise
-
-    core_chdb.require_capabilities = require_capabilities  # type: ignore[assignment]
-    from clickhouse_connect.driver._chdbclient import build_connection_string
-
-    conn = chdb.connect(build_connection_string(str(path), core_chdb.prepare(path)))
-    try:
-        zero = conn.query("SELECT empty(serverUUID())", "TabSeparated").bytes().strip()
-    finally:
-        conn.close()
-    if zero == b"1":
-
-        async def enabled(*, ch: Any = None) -> bool:
-            return False
-
-        mirror_latch.enabled = enabled  # type: ignore[assignment]
-    return zero == b"1"
-
-
-def serve(data: Path, ready: Path, password: str) -> int:
-    """The Lite app and the shim in this process; `ready` gets their addresses once
-    the app answers its health check. Stops on SIGTERM or SIGINT."""
+def serve(data: Path, ready: Path, password: str, port: int = 0) -> int:
+    """The Lite app and the shim in this process; `ready` gets their addresses once the app
+    answers its health check. The app listens on `port` (0: a free one), so a caller that
+    kills this process can start it again at the same address. Stops on SIGTERM or
+    SIGINT."""
     import httpx
     import uvicorn
 
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind((_LOOPBACK, 0))
+    listener.bind((_LOOPBACK, port))
     port = int(listener.getsockname()[1])
     os.environ.update(
         LOOM_STORAGE="chdb",
@@ -494,7 +456,6 @@ def serve(data: Path, ready: Path, password: str) -> int:
     # Every connection after the engine's first repeats its options, as Lite's own pool
     # does; chDB says once per connection that a running engine keeps its own.
     warnings.filterwarnings("ignore", "Ignoring startup options", RuntimeWarning)
-    zero_server_uuid = _relax_zero_server_uuid(data)
     server = uvicorn.Server(
         uvicorn.Config("server.main:app", loop="asyncio", log_level="warning", lifespan="on")
     )
@@ -512,11 +473,7 @@ def serve(data: Path, ready: Path, password: str) -> int:
         else:
             return
         shim.append(ChdbHttpShim(data, user=_CH_USER, password=password).start())
-        ready.write_text(
-            json.dumps(
-                {"base_url": base, "ch_port": shim[0].port, "zero_server_uuid": zero_server_uuid}
-            )
-        )
+        ready.write_text(json.dumps({"base_url": base, "ch_port": shim[0].port}))
 
     threading.Thread(target=announce, daemon=True).start()
     try:
@@ -621,8 +578,6 @@ def run(pytest_args: list[str], *, keep: bool = False, auth: bool = False) -> in
             "LOOM_CH_PASSWORD": password,
             "LOOM_IT_LITE": "1",
         }
-        if target["zero_server_uuid"]:
-            env["LOOM_IT_LITE_ZERO_SERVER_UUID"] = "1"
         print(f"Loom Lite at {target['base_url']}, its engine at :{target['ch_port']}", flush=True)
         return subprocess.call(
             [sys.executable, "-m", "pytest", *(pytest_args or ["tests/integration", "-q"])],
@@ -649,6 +604,7 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.serve),
             Path(os.environ["LOOM_IT_READY"]),
             os.environ["LOOM_IT_SHIM_PASSWORD"],
+            int(os.environ.get("LOOM_IT_PORT") or 0),
         )
     return run([a for a in rest if a != "--"], keep=args.keep, auth=args.auth)
 

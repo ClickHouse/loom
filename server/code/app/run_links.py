@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.auth.authz import row_reach
-from server.code.api.models_common import CodeDecisionRef
+from server.code.api.models_common import DECISION_LINE_CHARS, CodeDecisionRef
 from server.code.app.repo_scope import (
     namespace_repo_tag,
     readable_repo_namespace,
@@ -54,7 +54,9 @@ from server.code.store.run_links import RunLinkRow
 from server.core.ch import get_client, own_write_reads, query_tag
 from server.core.datetimes import iso_utc_ms, naive_utc_now_ms, parse_iso_dt, to_naive_utc
 from server.core.errors import caller_text
+from server.core.ifc import UNTRUSTED_CLASSES
 from server.identity.app.request_scope import request_narrowed
+from server.memory.domain import prompt_fence
 from server.memory.domain.provenance import source_class_for
 from server.observability import degradations, metrics
 from server.operations.base import Role
@@ -609,7 +611,10 @@ def run_decision_refs(
             ref = CodeDecisionRef(
                 memory_key=d.memory_key,
                 namespace=run.namespace,
-                line=line[:300],
+                # The line of a decision copied from outside Loom is all its writer's text.
+                line=prompt_fence.fenced_line("content", line, DECISION_LINE_CHARS)
+                if d.source_class in UNTRUSTED_CLASSES
+                else line[:DECISION_LINE_CHARS],
                 via="run",
                 run_id=run.run_id,
             )
@@ -716,7 +721,7 @@ async def mirror_trailers(git_dir: str, tip: str, since: datetime) -> dict[str, 
     the PR's body and its commits' messages. A commit that names a PR without landing it
     counts for none."""
     from server.code.app.index import gitrepo
-    from server.code.app.index.review_brief_sources import parse_log_records
+    from server.code.app.index.review_brief_sources import LOG_RECORD_FORMAT, parse_log_records
 
     text = await gitrepo.run(
         git_dir,
@@ -724,7 +729,7 @@ async def mirror_trailers(git_dir: str, tip: str, since: datetime) -> dict[str, 
         "--first-parent",
         f"--since={since.replace(tzinfo=UTC).isoformat()}",
         "--grep=^Loom-Run:",
-        "--format=%H%x00%s%x00%b%x1e",
+        f"--format={LOG_RECORD_FORMAT}",
         tip,
         "--",
         timeout_s=MIRROR_TIMEOUT_S,

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import datetime, timedelta
 from typing import Any
@@ -124,7 +125,7 @@ class _World:
             ns: (ns in self.restricted, False, self.policies.get(ns))
             for ns in {*self.policies, *self.restricted}
         }
-        return nc._kept(org, rules, None)
+        return nc._kept(org, rules, None, time.monotonic())
 
     async def _directory_row(self, org: str, namespace: str, **_: Any) -> dict[str, Any] | None:
         if namespace in self.now:

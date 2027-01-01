@@ -10,6 +10,7 @@ import dataclasses
 import functools
 import json
 import logging
+import math
 import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -1078,7 +1079,7 @@ def test_a_hold_set_after_a_turn_wide_status_is_stored_but_never_read(
     turn.set_dependency_hold(hold.record())
     assert (turn.status, turn.error) == ("rate_limited", "rate_limited")
     detail: dict[str, Any] = {}
-    source_sync._record_turn(detail, turn, datetime.now(UTC).isoformat())
+    source_sync._record_turn(detail, turn, datetime.now(UTC).isoformat(), transcribing=False)
     if (kept := source_sync._upstream_kept(turn, "")) is not None:
         detail["dependency_hold"] = kept
     assert detail["status"] == "rate_limited"
@@ -1942,6 +1943,103 @@ def test_jobs_an_earlier_build_queued_on_a_held_route_keep_no_namespace_waiting(
         assert {**row, "version": 0} == {**read, "route_format": "docx", "version": 0}
     assert _ingest_pass()["passed_over"] == 0, "the read leaves them all out"
     assert len(queue.written) == 9
+
+
+def test_a_deleted_org_s_job_on_a_held_route_is_neither_passed_over_nor_written(
+    word_queue: Any,
+) -> None:
+    """A deleted org left an open Word file an earlier build queued with no route format,
+    on the held service, beside an active org's. The queue read leaves out only the
+    refused orgs, never a deleted one, so it offers both. The pass writes the route format
+    of the active org's job alone: the deleted org's job gets nothing from it, no new
+    version that would outlive the org's delete, and no count among the passed over."""
+    from server.core import org_registry
+
+    gone = {**_queued("gone", "f.docx"), "org": "gone", "route_format": ""}
+    queue = word_queue(
+        {"gone": [gone], "live": [{**_queued("live", "f.docx"), "route_format": ""}]}
+    )
+    org_registry._local._reset_for_tests({"gone": "deleted"}, read_age_s=0.0, due_in_s=math.inf)
+    dependency_holds.hold_service("http://word:9000")
+
+    outcome = _ingest_pass()
+    assert [r["namespace"] for r in queue.written] == ["live"]
+    assert queue.taken == [] and gone["route_format"] == ""
+    assert outcome == {"ran": 0, "state": "", "passed_over": 1, "held_route": "word:9000"}
+
+
+def test_a_deleted_org_s_job_takes_no_probe_of_a_route_whose_hold_ran_out(
+    word_queue: Any, clock: _Clock
+) -> None:
+    """The Word service's hold ran out with no answer since, and the queue offers a deleted
+    org's Word job ahead of an active org's. The active org's job asks the service whether
+    it is back: the deleted org's takes no probe the pass would then skip."""
+    from server.core import org_registry
+
+    gone = {**_queued("gone", "f.docx"), "org": "gone"}
+    queue = word_queue({"gone": [gone], "live": [_queued("live", "f.docx")]})
+    org_registry._local._reset_for_tests({"gone": "deleted"}, read_age_s=0.0, due_in_s=math.inf)
+    dependency_holds.hold_service("http://word:9000")
+    held = dependency_holds.service_held("http://word:9000")
+    assert held is not None
+    clock.t = (held.until - _EPOCH).total_seconds()
+
+    assert _ingest_pass()["ran"] == 1
+    assert queue.taken == ["live/f.docx"]
+
+
+def test_a_cell_writes_no_route_format_for_an_org_without_a_live_row(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """On a cell whose registry is required, the Postgres queue read leaves out the refused
+    orgs and the deleted ones, not an org with no row at all, which `takes_work` refuses.
+    Its open Word job on the held service, queued with no route format, is not filled;
+    the active org's beside it is."""
+    from server.core import cell, org_registry, pg
+    from server.knowledge.app import ingest_run
+    from server.knowledge.store import pg_jobs
+
+    settings_override(
+        cell="eu-1",
+        document_extractor_url="http://word:9000",
+        document_extractors_json='{"pdf": "http://pdf"}',
+    )
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(org_registry, "_holds", True)
+    monkeypatch.setattr(org_registry, "_loaded", True)
+    monkeypatch.setattr(org_registry, "_required", True)
+    monkeypatch.setattr(org_registry, "_orgs", {"o": "active"})
+    monkeypatch.setattr(cell, "gate_reason", lambda: "")
+    monkeypatch.setattr(ingest_jobs, "_last_org", {})
+    jobs = [
+        {**_queued("gone", "f.docx"), "org": "gone", "route_format": ""},
+        {**_queued("live", "f.docx"), "route_format": ""},
+    ]
+    filled: list[tuple[str, ...]] = []
+
+    async def due(limit: int, **_: Any) -> list[dict[str, Any]]:
+        return jobs[:limit]
+
+    async def fill(*key_and_format: str) -> None:
+        filled.append(key_and_format)
+
+    monkeypatch.setattr(pg_jobs, "due", due)
+    monkeypatch.setattr(pg_jobs, "fill_route_format", fill)
+    dependency_holds.hold_service("http://word:9000")
+
+    offer = asyncio.run(
+        ingest_jobs.offered(
+            8,
+            stale_after_s=60,
+            refused=[],
+            lane=ingestions.Lane.INGEST,
+            route_of=ingest_run.route_of,
+            probing=set(),
+        )
+    )
+
+    assert filled == [("o", "live", "live/f.docx", "docx")]
+    assert offer.jobs == [] and offer.passed == {"http://word:9000": 1}
 
 
 def test_a_namespace_s_pdf_behind_its_held_word_files_runs_while_the_hold_renews(

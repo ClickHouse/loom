@@ -13,7 +13,12 @@ import re
 
 from clickhouse_connect.driver.exceptions import DatabaseError, DataError, OperationalError
 
-from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError, OverloadedError
+from server.core.errors import (
+    BACKEND_NOT_NOW,
+    BackendTimeoutError,
+    BackendUnavailableError,
+    OverloadedError,
+)
 from server.settings import settings
 
 # Transient connection failures worth a reconnect-retry. NOT ClickHouseError:
@@ -31,6 +36,8 @@ _NETWORK_ERROR_MARK = "Network Error"
 # A coded vector column refuses a vector of another width with this code
 # (SIZES_OF_ARRAYS_DONT_MATCH); running the same INSERT again cannot pass.
 WIDTH_MISMATCH_CODE = 190
+# A CHECK constraint refused an insert: on a cell, a move's fence (`ch.insert`).
+VIOLATED_CONSTRAINT_CODE = 469
 # A statement names a table or a database that does not exist.
 UNKNOWN_TABLE_CODE = 60
 UNKNOWN_DATABASE_CODE = 81
@@ -43,6 +50,8 @@ MEMORY_LIMIT_EXCEEDED_CODE = 241  # not a setting: ClickHouse's error code
 # UNFINISHED, which a mutation awaited with `mutations_sync` (or `lightweight_deletes_sync`)
 # raises when it failed on a part or some replicas have not applied it.
 UNFINISHED_CODE = 341  # not a setting: ClickHouse's error code
+# A function given a type it cannot read (ILLEGAL_TYPE_OF_ARGUMENT).
+ILLEGAL_TYPE_OF_ARGUMENT_CODE = 43
 
 
 def is_transient_network_error(e: BaseException) -> bool:
@@ -102,12 +111,6 @@ def is_shared_memory_limit(e: BaseException) -> bool:
         return False
     lowered = text.lower()
     return any(scope in lowered for scope in _SHARED_MEMORY)
-
-
-def is_too_many_queries(e: BaseException) -> bool:
-    """ClickHouse already runs as many queries as it allows at once (202
-    TOO_MANY_SIMULTANEOUS_QUERIES): a state that passes, not a refusal of this statement."""
-    return isinstance(e, DatabaseError) and error_code(e) == 202
 
 
 def is_passing_state(e: BaseException) -> bool:
@@ -216,12 +219,75 @@ def refused_a_row(e: BaseException) -> bool:
     return isinstance(e, DatabaseError) and error_code(e) in _ROW_REFUSAL_CODES
 
 
+def refused_before_it_ran(e: BaseException, *, insert_into: str) -> bool:
+    """ClickHouse refused an insert into `insert_into` (the table as the statement names
+    it) before the statement ran, so it wrote nothing and none of it runs on: a read-only
+    user, a sign-in it does not accept, or the missing `INSERT` grant on that table. Each
+    is read on the sentence a server gives before the statement (`_BEFORE_THE_STATEMENT`),
+    never on its code alone: a server raises 164 and 516 while a statement runs too, and a
+    497 for another grant or another table, as the read a view makes once the row is in
+    the table does. An answer in any other wording is not one. Only the driver's relay of
+    the connected server's own answer is read (`_OWN_ANSWER_START`): an error that quotes
+    such an answer, a status with no exception code, and an answer the server relays
+    from another server are not refusals. It is the answer to one attempt, and says
+    nothing of an attempt sent before it."""
+    # The driver relays an answer as this class itself. A subclass is an error of its own
+    # or, as `OperationalError`, an answer under a status that a proxy gives too.
+    if type(e) is not DatabaseError:
+        return False
+    text = str(e)
+    start = _OWN_ANSWER_START.match(text)
+    if start is None or e.code != (code := int(start.group(1))):
+        return False
+    sentence = _BEFORE_THE_STATEMENT.get(code)
+    said = sentence.match(text, start.end()) if sentence is not None else None
+    if said is None:
+        return False
+    # The one sentence that names a table names the insert's own.
+    return code != 497 or said.group(1).replace("`", "") == insert_into.replace("`", "")
+
+
 _SERVER_CODE = re.compile(r"Code: (\d+)\.")
 _ERROR_NAME = re.compile(r"\(([A-Z][A-Z0-9_]*)\) \(version ")
 
 
-_DRIVER_PREFIX_TEXT = r"Received ClickHouse exception, code: \d+, server response: "
+_DRIVER_PREFIX_TEXT = r"Received ClickHouse exception, code: (\d+), server response: "
 _DRIVER_PREFIX = re.compile("^" + _DRIVER_PREFIX_TEXT)
+# A server's own answer as the HTTP driver relays it with the exception-code header, whose
+# code the text repeats; `Received from` starts one the server relays from another server.
+# Lite's chDB raises no such text: it has no user, grant or read-only mode to refuse with.
+_OWN_ANSWER_START = re.compile(
+    _DRIVER_PREFIX_TEXT + r"Code: \1\. DB::Exception: (?!Received from )"
+)
+# What follows that start in a 497 whose one missing grant is `INSERT`, on all or some
+# columns of the table it captures, after the user's name: one word with no colon.
+_MISSING_INSERT_GRANT = re.compile(
+    r"[^\s:]+: Not enough privileges\. To execute this query, it's necessary to have the "
+    r"grant INSERT(?:\([^)]*\))? ON (\S+?)\.(?:\s|$)"
+)
+# What follows it in the 164 of a user that is read-only for the statement, or of a request
+# whose settings a read-only user may not send. The code's name follows the sentence at
+# once: a 164 raised while the statement runs carries words between them.
+_READ_ONLY_USER = re.compile(
+    r"(?:[^\s:]+: Cannot execute query in readonly mode"
+    r"|Cannot modify '[^']+' setting in readonly mode)\. \(READONLY\)"
+)
+# What follows it in the 516 of a sign-in the server does not accept, with the code's
+# name at once after the sentence, as in the 164.
+_SIGN_IN_REFUSED = re.compile(
+    r"[^\s:]+: Authentication failed: password is incorrect, or there is no user with such "
+    r"name\. \(AUTHENTICATION_FAILED\)"
+)
+# The sentence a server was measured to give, by code, when it refuses an insert before
+# the statement runs: it checks the `INSERT` grant on the insert's own target before it
+# builds the statement's pipeline. The same codes in another sentence can follow rows the
+# statement wrote: a view of that table reads the inserted block under the caller's
+# grants once the row is in the table, and answers 497 too.
+_BEFORE_THE_STATEMENT = {
+    164: _READ_ONLY_USER,  # READONLY
+    497: _MISSING_INSERT_GRANT,  # ACCESS_DENIED
+    516: _SIGN_IN_REFUSED,  # AUTHENTICATION_FAILED
+}
 # The server's own throwIf refusal (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO), as the HTTP
 # driver relays it with or without the exception-code header.
 _THROW_IF_START = re.compile(
@@ -235,10 +301,9 @@ _CHDB_THROW_IF_START = re.compile(r"Code: 395\. DB::Exception: ")
 _THROW_IF_END = re.compile(r"[.:](?:\s|$)")
 
 
-# A string literal a message quotes, escaped quotes and all. The closing quote is
-# optional: a syntax error quotes the statement from where parsing failed, cut to 160
-# characters, which can end inside the literal.
-_LITERAL = r"'(?:[^'\\]|\\.)*'?"
+# A quote can be doubled or escaped with a backslash. A syntax error can
+# truncate the statement inside a literal, so the closing quote is optional.
+_LITERAL = r"'(?:[^'\\]|\\.|'')*'?"
 # The passwords such a quote can carry. In a CREATE or ALTER USER: each `BY '<password>'`
 # after its IDENTIFIED, and after each authentication type that takes a password or its
 # hash, for a quote that starts past the IDENTIFIED. In a named collection: its `password`
@@ -262,11 +327,10 @@ _AUTH_TYPE_BY_LITERAL = re.compile(
 _PASSWORD_KEY = re.compile(rf"\b(password\s*=\s*){_LITERAL}", re.IGNORECASE)
 
 
-def cut_passwords(line: str) -> str:
-    """`line` with each password literal a quoted statement holds replaced by `'…'`:
-    each `BY` literal past the first IDENTIFIED or after a password authentication type,
-    and each `password = ` literal. Any other literal stays, but one that follows a
-    password literal the quote cut short goes with the rest of the line."""
+def redact_sql_error(line: str) -> str:
+    """Replace password and hash literals in a quoted statement with `'…'`.
+    Redact each `BY` literal after IDENTIFIED or a password authentication type
+    and each `password =` literal. Keep other literals intact."""
     if found := _IDENTIFIED.search(line):
         line = line[: found.end()] + _BY_LITERAL.sub(r"\1'…'", line[found.end() :])
     line = _AUTH_TYPE_BY_LITERAL.sub(r"\1'…'", line)
@@ -276,13 +340,13 @@ def cut_passwords(line: str) -> str:
 def error_line(e: BaseException, limit: int | None = 200) -> str:
     """The first line of an error a person can read, at most `limit` characters
     (None: all of it): without the driver's prefix and the URL it appends, and
-    with each password a quoted statement holds cut out (`cut_passwords`) before
-    the line is shortened, or the exception's type when it has no text."""
+    with SQL passwords and hashes redacted before the line is shortened.
+    An exception with no text gives its type."""
     lines = str(e).splitlines()
     if not lines:
         return type(e).__name__
     line = _DRIVER_PREFIX.sub("", lines[0]).split(" (for url")[0]
-    return cut_passwords(line)[:limit]
+    return redact_sql_error(line)[:limit]
 
 
 def error_code(e: BaseException | str) -> int | None:
@@ -290,6 +354,12 @@ def error_code(e: BaseException | str) -> int | None:
     `Code: <n>.`, or None."""
     m = _SERVER_CODE.search(str(e))
     return int(m.group(1)) if m else None
+
+
+def timed_out(e: BaseException) -> bool:
+    """Whether a statement ended at its time limit: ClickHouse's (`max_execution_time`,
+    TIMEOUT_EXCEEDED), or this process's (`BackendTimeoutError`)."""
+    return isinstance(e, BackendTimeoutError) or error_code(e) == TIMEOUT_EXCEEDED_CODE
 
 
 def error_name(e: BaseException | str) -> str | None:
@@ -329,9 +399,9 @@ __all__ = [
     "is_shared_memory_limit",
     "is_replica_bound_error",
     "is_throw_if_refusal",
-    "is_too_many_queries",
     "is_transient_network_error",
     "no_answer",
     "refused_a_row",
+    "refused_before_it_ran",
     "store_wide",
 ]

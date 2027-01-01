@@ -287,7 +287,10 @@ async def _fix_releases(mp: pytest.MonkeyPatch) -> Any:
 async def _fix_links(mp: pytest.MonkeyPatch) -> Any:
     from server.tracker.app import dupcheck
 
-    src = _src("fix_prs_of_issues", known=True, repos=lambda: ["r"])
+    async def repos() -> list[str]:
+        return ["r"]
+
+    src = _src("fix_prs_of_issues", known=True, repos=repos)
     mp.setattr(dupcheck.tsource, "tracker_source", lambda _o, _n: src)
     return await dupcheck._attach_links([{"number": 1}], "o", "n")
 
@@ -349,7 +352,7 @@ async def _rerank_pool(mp: pytest.MonkeyPatch) -> Any:
         return None
 
     out = _dupcheck_output(verdict="none")
-    mp.setattr(dupcheck.tsource, "tracker_source", lambda *_a: None)
+    mp.setattr(dupcheck.tsource, "tracker_source", lambda *_a: SimpleNamespace(reads_loom=_none))
     mp.setattr(dupcheck, "candidates", _none)
     mp.setattr(dupcheck, "_rerank_pool", _boom)
     mp.setattr(dupcheck, "_draft_text", lambda *_a: ("t", "b"))

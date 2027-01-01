@@ -211,7 +211,45 @@ inside 60 seconds.
   card left under the name would be retired, and it exits 1 when none would be, or, with
   `--confirm`, when none was.
 
-At most `live_sources_max_per_namespace` sources (50 by default) live in one namespace.
+At most `live_sources_max_per_namespace` sources (50 by default, 1,000 at most) live in one
+namespace.
+
+### Environment tier
+
+A source may name the environment it belongs to: `tier` is `production`, `staging` or
+`development`, and a source without one takes the deployment's (`LOOM_ENVIRONMENT_TIER`).
+An add whose tier differs from the deployment's is refused with 422 `tier_mismatch`, which
+names both tiers, before the checklist contacts the target, unless it carries
+`tier_override_reason`: the namespace admin's reason is stored with who gave it and when,
+and binds to that pair of tiers. A re-add without `tier` keeps the stored tier and its
+override; `tier: ""` takes the deployment's.
+
+```bash
+loom live source add --namespace analytics --name events host=ch.example.com \
+    login=loom_reader 'objects:=["logs.events"]' --credential-file - \
+    --tier production --tier-override-reason "read-only replica for load tests"
+```
+
+A source whose tier differs from the deployment's with no override for the pair, after a
+change of `LOOM_ENVIRONMENT_TIER` for instance, serves no call: each reads
+`unavailable: tier_mismatch` and Loom sends the target nothing, no check included, and a
+check, a rotate or an approval is refused until the tier is set. `live.source.list` shows each
+source's `tier` and `tier_check` (`unchecked` while the deployment names no tier,
+`inherited`, `match`, `override` or `mismatch`), the override's reason to namespace admins
+only. `loom live source list` prints each source's tier followed by its check's state
+unless that is `match`, so `tier staging (inherited)`, a source that takes the deployment's
+tier and that a tier change does not hold, reads apart from `tier staging`. A source that
+does not match reads `not serving`, and a `TIER` line after the list gives the command that
+sets its tier. That command is a re-add with
+`--tier` and no credential option: it sends only the tier, so every other field keeps its
+stored value, and a source another change reached first is refused with nothing stored.
+
+```bash
+loom live source add --namespace analytics --name events --tier inherit
+```
+
+An override binds to the deployment's tier as well: two deployments of different tiers
+that share one store read the same row, so register one source per deployment.
 
 ## Named operations
 
@@ -429,8 +467,13 @@ and does there what the commands above do:
   columns and **Ad hoc SQL**. A failing checklist lists each failing item with its sentence
   and the statement that fixes it, and nothing is registered. The password field empties
   as soon as the request is sent.
-- **Edit** is a re-add that sends only the fields you changed. **Rotate credential**
-  replaces the password; a failing checklist keeps the old one.
+- **Edit** is a re-add that sends only the fields you changed, its environment tier
+  among them; a tier that differs from the deployment's asks for an override reason. The
+  State cell of a source held for its tier names both tiers and, to a namespace admin, how
+  to set it: "Not serving: tier production does not match this staging deployment. Set
+  the tier, or have a namespace admin record an override reason." Anyone else reads that
+  a namespace admin sets its tier.
+  **Rotate credential** replaces the password; a failing checklist keeps the old one.
 - **Check** under a source's checklist runs items 1 to 11 again. The call may run for a
   minute; when it ends without an answer, the tab reads the list again before it says
   anything, since the run may have finished.
@@ -535,7 +578,10 @@ lists.
 
 - `live.source.add` ([reference](../reference/operations/live.md#livesourceadd)): register
   or change a source with `loom live source add`, or in the dashboard, Library → Sources →
-  Live. Not served over MCP: the call carries a credential.
+  Live. Not served over MCP: the call carries a credential. `tier` and
+  `tier_override_reason` set its [environment tier](#environment-tier):
+  `loom live source add --name <name> --tier <tier>` with no credential option changes the
+  tier alone.
 - `live.source.rotate` ([reference](../reference/operations/live.md#livesourcerotate)):
   replace the password with `loom live source rotate`, or in the dashboard, Library →
   Sources → Live. Not served over MCP: the call carries a credential.
@@ -545,8 +591,9 @@ lists.
 - `live.source.list` ([reference](../reference/operations/live.md#livesourcelist)): list
   the namespace's sources with `loom live source list`, or over MCP through `loom_op`; in
   the dashboard, Library → Sources → Live, and Health → Sources reads it for each namespace
-  a namespace admin administers. A namespace admin also sees each source's connection
-  details, checks, breaker and pending spec.
+  a namespace admin administers. Each source shows its `tier` and `tier_check`. A
+  namespace admin also sees each source's connection details, checks, breaker and
+  pending spec, and a tier override's reason.
 - `live.source.check` ([reference](../reference/operations/live.md#livesourcecheck)): run a
   source's checklist again now with `loom live source check`, over MCP through `loom_op`,
   or in the dashboard, Library → Sources → Live.

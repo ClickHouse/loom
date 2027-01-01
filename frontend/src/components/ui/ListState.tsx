@@ -12,7 +12,8 @@ export interface ListEmptyProps {
   icon: IconName;
   title: string;
   description?: string;
-  action?: { label: string; onClick: () => void };
+  /** `secondary` where the surface already has a primary (`EmptyState`). */
+  action?: { label: string; onClick: () => void; type?: "primary" | "secondary" };
   /** Controls that own their own state, after `action` (`EmptyState`). */
   actions?: ReactNode;
   /** Only an agent fills the list: "Connect an agent" after `action`, which opens the

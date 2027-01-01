@@ -35,7 +35,7 @@ LiteralPass = Literal["auto", "off"]
 LiteralOutcome = Literal["filter", "ran", "dropped"]
 # A registered source's name, as `sources` names it.
 SourceName = Annotated[str, Field(min_length=1, max_length=256)]
-# A registered source's kind, as `kinds` names it.
+# A registered source's kind, or a key kind a source profile declares, as `kinds` names it.
 SourceKind = Annotated[str, Field(min_length=1, max_length=256)]
 # The most `sources` or `kinds` entries a request may name: the maximum of
 # `search_sources_max`, which bounds each call at run time.
@@ -62,8 +62,9 @@ SnippetChars = Annotated[int | None, Field(ge=SNIPPET_MIN, le=SNIPPET_MAX)]
 RecheckPermissions = Annotated[int, Field(ge=0, le=RECHECK_CEILING)]
 # A field a projection keeps (`fields`), by its name in the answer.
 FieldName = Annotated[str, Field(min_length=1, max_length=64)]
-# The most names `fields` takes.
-FIELDS_MAX = 64  # not a setting: an answer names fewer fields
+# The most names `fields` takes: more than any one item of an answer has, so a call can
+# name all of them (tests/unit/test_reply_shaping.py).
+FIELDS_MAX = 128  # not a setting: a bound on the names a projection can list
 # How a search renders each list of hits (`format`): one object per hit, or a table.
 ReplyFormat = Literal["objects", "table"]
 # The keys a hit list sent as a table puts in its place: absent from an answer of objects.

@@ -92,6 +92,7 @@ Render every section in (org, namespace) into one prompt fragment.
 | `section_count` | `int` | How many sections were rendered. |
 | `total_chars` | `int` | Length of `rendered` in characters, markup included. |
 | `labels` | `list[str]` | The rendered sections' labels, in render order. |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked: the `include_per_item` entry, with how many per-item documents the sections the render left out carry and the caller's own sections with per-item entries it served. |
 
 ## `profile.replace`
 

@@ -1,6 +1,38 @@
 [
   {
     "cli": "sdk",
+    "words": ["compliance", "declassify"],
+    "ops": ["governance.declassify"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "compliance",
+      "declassify",
+      "--namespace",
+      "eng",
+      "--run",
+      "run-1",
+      "--drop",
+      "legal",
+      "--dry-run",
+      "--json"
+    ],
+    "answers": {
+      "governance.declassify": {
+        "dry_run": true,
+        "count": 0,
+        "titles": [],
+        "titles_truncated": false,
+        "unreadable": [],
+        "dropped_namespaces": ["legal"],
+        "preview_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "declassified": 0,
+        "moved_to_target": 0
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["compliance", "export"],
     "ops": ["compliance.export"],
     "json": true,
@@ -64,6 +96,73 @@
   },
   {
     "cli": "sdk",
+    "words": ["erasure", "export"],
+    "ops": ["erasure.export"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "erasure",
+      "export",
+      "--user-id",
+      "u1",
+      "--requester",
+      "ops@acme.com",
+      "--out",
+      "{tmp}/u1.json",
+      "--json"
+    ],
+    "answers": {
+      "erasure.export": {
+        "exported_at": "2026-11-02T10:00:00",
+        "as_of": "2026-11-02T10:00:00",
+        "org": "acme",
+        "scope_type": "user_id",
+        "scope_value": "u1",
+        "requester": "ops@acme.com",
+        "counts": {"memory": 1, "read_receipts": 0},
+        "memory": {"rows": [{"namespace": "eng", "memory_key": "k", "value": "v"}], "count": 1},
+        "read_receipts": {"rows": [], "count": 0}
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["erasure", "speaker", "export"],
+    "ops": ["erasure.export"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "erasure",
+      "speaker",
+      "export",
+      "--preview-file",
+      "tests/unit/fixtures/erasure/preview_saved.json",
+      "--requester",
+      "ops@acme.com",
+      "--out",
+      "{tmp}/p.json",
+      "--json"
+    ],
+    "answers": {
+      "erasure.export": {
+        "exported_at": "2026-11-02T10:00:00",
+        "as_of": "2026-11-02T10:00:00",
+        "org": "acme",
+        "scope_type": "speaker",
+        "scope_value": "{}",
+        "requester": "ops@acme.com",
+        "counts": {"items": 0, "added_rows": 0, "read_receipts": 0},
+        "items": {"rows": [], "count": 0},
+        "added_rows": {"rows": [], "count": 0},
+        "read_receipts": {"rows": [], "count": 0},
+        "matched_ids": [],
+        "unchecked": [],
+        "scope": {"namespaces": ["eng"], "user_ids": []}
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["erasure", "speaker", "preview"],
     "ops": ["erasure.speaker_preview"],
     "json": true,
@@ -88,6 +187,151 @@
         "leads_with_unchecked": false,
         "as_of": "2026-11-02T10:00:00Z",
         "search_forms": ["ana@acme.com", "octo"]
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["guardrails", "screen-terms", "add"],
+    "ops": ["content.screen_terms.set"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "guardrails",
+      "screen-terms",
+      "add",
+      "Project Falcon",
+      "--action",
+      "block",
+      "--json"
+    ],
+    "answers": {
+      "content.screen_terms.set": {
+        "added": 1,
+        "removed": 0,
+        "count": 1,
+        "revision": "0f1e2d3c4b5a"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["guardrails", "screen-terms", "detectors"],
+    "ops": ["content.screen_terms.list", "content.screen_terms.set"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["guardrails", "screen-terms", "detectors", "--phone", "block", "--json"],
+    "more_examples": [["guardrails", "screen-terms", "detectors", "--json"]],
+    "answers": {
+      "content.screen_terms.list": {
+        "terms": [],
+        "detectors": { "email": "redact", "phone": "block", "card": "redact" },
+        "count": 0,
+        "revision": "0f1e2d3c4b5a",
+        "next_after": ""
+      },
+      "content.screen_terms.set": {
+        "added": 0,
+        "removed": 0,
+        "count": 2,
+        "revision": "0f1e2d3c4b5a"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["guardrails", "screen-terms", "list"],
+    "ops": ["content.screen_terms.list"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["guardrails", "screen-terms", "list", "--json"],
+    "answers": {
+      "content.screen_terms.list": {
+        "terms": [],
+        "detectors": { "email": "redact", "phone": "redact", "card": "redact" },
+        "count": 0,
+        "revision": "a1b2c3d4e5f6",
+        "next_after": ""
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["guardrails", "screen-terms", "remove"],
+    "ops": ["content.screen_terms.set"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["guardrails", "screen-terms", "remove", "Project Falcon", "--json"],
+    "answers": {
+      "content.screen_terms.set": {
+        "added": 0,
+        "removed": 1,
+        "count": 0,
+        "revision": "a1b2c3d4e5f6"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["guardrails", "screen-terms", "set"],
+    "ops": ["content.screen_terms.list", "content.screen_terms.set"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "guardrails",
+      "screen-terms",
+      "set",
+      "--file",
+      "tests/unit/fixtures/guardrails/screen_terms.txt",
+      "--json"
+    ],
+    "answers": {
+      "content.screen_terms.list": {
+        "terms": [],
+        "detectors": { "email": "redact", "phone": "redact", "card": "redact" },
+        "count": 0,
+        "revision": "a1b2c3d4e5f6",
+        "next_after": ""
+      },
+      "content.screen_terms.set": {
+        "added": 2,
+        "removed": 0,
+        "count": 2,
+        "revision": "0f1e2d3c4b5a"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["live", "catalogue", "confirm"],
+    "ops": ["live.catalogue.confirm"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "live",
+      "catalogue",
+      "confirm",
+      "--namespace",
+      "team",
+      "--name",
+      "directory",
+      "--operation",
+      "accounts",
+      "--partition",
+      "eu",
+      "--json"
+    ],
+    "answers": {
+      "live.catalogue.confirm": {
+        "source_name": "directory",
+        "operation": "accounts",
+        "partition": "eu",
+        "accepted_rows": 100,
+        "proposed_rows": 30,
+        "would_retire": 70,
+        "preview_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "confirmed": false,
+        "refresh_requested": false
       }
     }
   },
@@ -342,6 +586,57 @@
   },
   {
     "cli": "sdk",
+    "words": ["memory", "import"],
+    "ops": ["memory.import"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "memory",
+      "import",
+      "--namespace",
+      "team",
+      "--agent",
+      "a",
+      "--file",
+      "tests/unit/fixtures/memory_import/two_rows.jsonl",
+      "--dry-run",
+      "--json"
+    ],
+    "answers": {
+      "memory.import": {
+        "totals": { "written": 2, "held": 0, "skipped": 0, "refused": 0 },
+        "results": [
+          { "index": 0, "key": "k1", "outcome": "written" },
+          { "index": 1, "key": "k2", "outcome": "written" }
+        ],
+        "dry_run": true
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["namespace", "set"],
+    "ops": ["namespace.get", "namespace.register"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["namespace", "set", "support", "retention_days=30", "--apply", "--json"],
+    "answers": {
+      "namespace.get": {
+        "found": true,
+        "namespace": "support",
+        "owner_email": "alice@example.com",
+        "tags": [],
+        "retention_days": 0
+      },
+      "namespace.register": {
+        "registered": true,
+        "namespace": "support",
+        "updated_at": "2026-11-02T10:00:00Z"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["parity", "run"],
     "ops": [
       "/v1/whoami",
@@ -477,6 +772,39 @@
   },
   {
     "cli": "sdk",
+    "words": ["suites", "decisions", "label"],
+    "ops": ["knowledge.suites.decision_label"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["suites", "decisions", "label", "--namespace", "eng", "--list", "--json"],
+    "answers": {
+      "knowledge.suites.decision_label": { "task_id": "", "task_state": "none" }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["suites", "decisions", "report"],
+    "ops": ["knowledge.suites.decision_sample"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["suites", "decisions", "report", "--namespace", "eng", "--json"],
+    "answers": {
+      "knowledge.suites.decision_sample": { "task_id": "", "state": "none" }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["suites", "decisions", "sample"],
+    "ops": ["knowledge.suites.decision_sample"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["suites", "decisions", "sample", "--namespace", "eng", "--status", "--json"],
+    "answers": {
+      "knowledge.suites.decision_sample": { "task_id": "", "state": "none" }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["worklist"],
     "ops": ["namespace.worklist"],
     "json": true,
@@ -493,6 +821,214 @@
         "served_recorded": true,
         "served_covers": ""
       }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["doctor"],
+    "ops": ["knowledge.vector_search_report"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["doctor", "--capacity", "--capacity-org", "acme", "--check", "--json"],
+    "answers": {
+      "knowledge.vector_search_report": {
+        "entries": [],
+        "next_cursor": null,
+        "last_pass_at": "2026-11-02T10:05:00Z",
+        "report_share": 0.8
+      }
+    },
+    "checks": "server.cli.doctor_capacity.vector_method_checks",
+    "other_checks": ["server.cli.doctor._run_doctor_checks", "server.cli.doctor_capacity._capacity"]
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "import-archive"],
+    "ops": ["knowledge.source.import_archive"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "import-archive",
+      "--org",
+      "acme",
+      "--namespace",
+      "docs",
+      "--name",
+      "chat",
+      "--cancel",
+      "ai_000000000000000000000000",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.import_archive": {
+        "name": "chat",
+        "job": { "job_id": "ai_000000000000000000000000", "state": "cancelling" },
+        "starts_after": ""
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "list"],
+    "ops": ["knowledge.source.list"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["knowledge", "source", "list", "--org", "acme", "--namespace", "docs", "--json"],
+    "more_examples": [
+      ["knowledge", "source", "list", "--org", "acme", "--namespace", "docs", "--unresolved", "--json"]
+    ],
+    "answers": {
+      "knowledge.source.list": {
+        "sources": [
+          {
+            "name": "handbook",
+            "kind": "notion",
+            "sync": {
+              "first_full_at": "2026-02-01T08:00:00+00:00",
+              "last_full_at": "2026-02-27T08:00:00+00:00"
+            },
+            "progress": {
+              "engine": "native",
+              "scope": "all",
+              "documents_done": 40,
+              "documents_total_estimate": 120,
+              "rate_per_hour": 12,
+              "listing_ended_at": ""
+            },
+            "last_good_pass": [
+              {
+                "engine": "native",
+                "pass_id": "p_0001",
+                "trigger": "schedule",
+                "full": true,
+                "started_at": "2026-02-27T07:00:00+00:00",
+                "ended_at": "2026-02-27T08:00:00+00:00",
+                "listed": 120,
+                "written": 3,
+                "unchanged": 117
+              }
+            ]
+          },
+          {
+            "name": "tracker",
+            "kind": "linear",
+            "unresolved": {
+              "links": 6,
+              "unresolved": 1,
+              "unresolvable": 0,
+              "groups": [
+                {
+                  "relation": "references",
+                  "scheme": "issue",
+                  "container": "issue://example/app",
+                  "links": 6,
+                  "unresolved": 1,
+                  "unresolvable": 0,
+                  "samples": ["issue://example/app/9"]
+                }
+              ],
+              "truncated": false,
+              "checked_at": "2026-12-17T10:04:00Z",
+              "complete": true
+            }
+          }
+        ],
+        "applied": []
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "locate"],
+    "ops": ["knowledge.source.locate"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "locate",
+      "https://docs.example.com/d/1",
+      "--org",
+      "acme",
+      "--namespace",
+      "team",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.locate": {
+        "entries": [
+          {
+            "entry": "https://docs.example.com/d/1",
+            "matches": [
+              {
+                "source": "handbook",
+                "kind": "notion",
+                "state": "indexed",
+                "address": "notion:page:1"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "sync-now"],
+    "ops": ["knowledge.source.inspect", "knowledge.source.sync_now"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "sync-now",
+      "--org",
+      "acme",
+      "--namespace",
+      "docs",
+      "--name",
+      "decks",
+      "--qualify",
+      "--wait",
+      "0",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.inspect": {
+        "name": "decks",
+        "kind": "gdrive",
+        "contract": {
+          "version": 2,
+          "engine": "worker",
+          "spec_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": "2026-11-02T10:00:00Z",
+              "reason": ""
+            }
+          },
+          "lag_bounds": {
+            "content_s": 3600,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 86400
+          },
+          "terms": { "storage": "allowed" },
+          "credential_mode": "service",
+          "data_sets": [],
+          "qualification": {
+            "stage": "live",
+            "api_version": "",
+            "ran_at": "2026-11-02T10:00:00Z",
+            "requalify": false
+          }
+        }
+      },
+      "knowledge.source.sync_now": { "name": "decks", "enabled": true, "starts_after": "" }
     }
   },
   {
@@ -546,6 +1082,140 @@
             "trust": { "added": ["own_fields"] }
           }
         }
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "vector-search", "report"],
+    "ops": ["knowledge.vector_search_report"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["knowledge", "vector-search", "report", "--org", "acme", "--json"],
+    "answers": {
+      "knowledge.vector_search_report": {
+        "entries": [
+          {
+            "org": "acme",
+            "namespace": "support",
+            "vector_class": "memory",
+            "scope": "shared",
+            "scope_kind": "memory",
+            "configured": "codes_first",
+            "serving": "codes_first",
+            "threshold_state": "report",
+            "not_helping": false,
+            "share": 0.92,
+            "binding": "vector_rows",
+            "scan_cpu_share": 0.31,
+            "scope_vectors": 984400,
+            "projected_p95_ms": 230.0,
+            "cpu_ms_per_search": 460.0,
+            "filtered_share": 0.04,
+            "rate_source": "ledger",
+            "recommended": ["hnsw"],
+            "cost": { "storage_bytes": 1, "memory_bytes": 1288490189, "build_seconds": 2400 },
+            "flags": ["method_threshold_passed"],
+            "evaluated_at": "2026-01-01T00:00:00Z"
+          }
+        ],
+        "next_cursor": null,
+        "last_pass_at": "2026-01-01T00:05:00Z",
+        "report_share": 0.8
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "vector-search", "set"],
+    "ops": ["knowledge.vector_search_set"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "vector-search",
+      "set",
+      "exact",
+      "--org",
+      "acme",
+      "--namespace",
+      "eng",
+      "--class",
+      "memory",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.vector_search_set": {
+        "classes": [
+          {
+            "vector_class": "memory",
+            "default": "codes_first",
+            "embedding_model": "m",
+            "embedding_dim": 3072,
+            "scopes": [
+              {
+                "scope": "",
+                "configured": "codes_first",
+                "serving": "codes_first",
+                "phase": "ready",
+                "source": "default"
+              }
+            ]
+          }
+        ],
+        "changed": false,
+        "dry_run": {
+          "method": "exact",
+          "partitions": 0,
+          "parts": 0,
+          "table_parts": 0,
+          "part_budget": 1000,
+          "memory_bytes": 0,
+          "storage_bytes": 0,
+          "build_seconds": 0,
+          "rebuild_seconds": 0,
+          "cold_load_seconds": 0
+        }
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "vector-search", "status"],
+    "ops": ["knowledge.vector_search_status"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "vector-search",
+      "status",
+      "--org",
+      "acme",
+      "--namespace",
+      "eng",
+      "--class",
+      "memory",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.vector_search_status": {
+        "classes": [
+          {
+            "vector_class": "memory",
+            "default": "codes_first",
+            "embedding_model": "m",
+            "embedding_dim": 3072,
+            "scopes": [
+              {
+                "scope": "",
+                "configured": "codes_first",
+                "serving": "codes_first",
+                "phase": "ready",
+                "source": "default"
+              }
+            ]
+          }
+        ]
       }
     }
   }

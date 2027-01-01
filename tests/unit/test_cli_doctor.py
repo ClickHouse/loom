@@ -1677,6 +1677,86 @@ def test_unread_notices_are_a_warning_naming_why(
     )
 
 
+def _readiness(*states: str) -> Any:
+    from server.knowledge.app import mirror_readiness as mr
+
+    results = tuple(
+        mr.Result(name, mr.State(state), f"{name} holds")
+        for name, state in zip(mr.REQUIRED, states, strict=False)
+    )
+    overall = next(
+        (s for s in (mr.State.UNKNOWN, mr.State.RED) if any(r.state is s for r in results)),
+        mr.State.GREEN,
+    )
+    return mr.Readiness(overall, results)
+
+
+@pytest.mark.parametrize(
+    ("switch", "states", "grade", "starts", "rolling"),
+    [
+        (True, ("green",) * 5, "PASS", "green: every prerequisite holds; ", False),
+        (False, ("green",) * 5, "PASS", "green: every prerequisite holds; ", False),
+        (False, ("green",) * 4 + ("red",), "PASS", "red: fleet_mark not green", False),
+        (True, ("green",) * 4 + ("red",), "WARN", "red: fleet_mark not green", True),
+        (
+            True,
+            ("green", "red", "green", "green", "unknown"),
+            "WARN",
+            "unknown: sinks_checked",
+            False,
+        ),
+    ],
+)
+def test_mirror_readiness_names_what_is_not_green_and_the_switch(
+    capped_count: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    switch: bool,
+    states: tuple[str, ...],
+    grade: str,
+    starts: str,
+    rolling: bool,
+) -> None:
+    """A WARN only while the switch is on and readiness is not green; the detail is the
+    line Deployment settings shows, naming the rolling window while the switch is on and the
+    fleet mark is red, and ending in the switch's restart step while it is off."""
+    from server.cli import doctor
+    from server.knowledge.app import mirror_readiness
+    from server.settings import settings
+
+    async def state() -> Any:
+        return _readiness(*states)
+
+    monkeypatch.setattr(mirror_readiness, "state", state)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", switch)
+    name, got, detail = doctor._doctor_mirror_readiness_check()
+    assert (name, got) == ("mirror_readiness", getattr(doctor, grade))
+    assert detail.startswith(starts)
+    assert (mirror_readiness.ROLLING_WINDOW in detail) is rolling
+    if not switch:
+        assert detail.endswith(
+            mirror_readiness.TURN_ON
+            if starts.startswith("green")
+            else mirror_readiness.RESTART_LINE
+        )
+
+
+def test_unread_mirror_readiness_is_a_warning_naming_why(
+    capped_count: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli import doctor
+    from server.knowledge.app import mirror_readiness
+
+    async def state() -> Any:
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(mirror_readiness, "state", state)
+    assert doctor._doctor_mirror_readiness_check() == (
+        "mirror_readiness",
+        doctor.WARN,
+        "not checked: ConnectionRefusedError: refused",
+    )
+
+
 # ----------------------------------------------------------------------
 # httpx stubs
 # ----------------------------------------------------------------------
@@ -1849,16 +1929,18 @@ def test_a_configuration_sealed_under_the_key_managers_root_is_graded_once_it_un
 
 @pytest.fixture
 def copy_census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The read `vector_copy` makes, stubbed: the counts the census answers (`counts`,
-    or an exception to raise), the model and connect keywords it was asked with, and
-    whether a cut read would stop in ClickHouse (`cut`). The environment's settings
-    serve until a test sets `served` (`_doctor_models_served`)."""
+    """The reads `vector_copy_state` makes, stubbed: whether the ledger records the migration
+    from which every copy is complete as `vector_copy` defines it (`whole`), the (ready,
+    total) the census answers (`counts`, or an exception to raise), the model and connect
+    keywords it was asked with, and whether a cut read would stop in ClickHouse (`cut`). The
+    environment's settings serve until a test sets `served` (`_doctor_models_served`)."""
     from server.cli import doctor
     from server.core import ch as ch_module
-    from server.knowledge.app import vector_copy_backfill
+    from server.knowledge.app import vector_copy_state
 
     world: dict[str, Any] = {
-        "counts": {},
+        "whole": False,
+        "counts": (0, 0),
         "models": [],
         "connected": [],
         "cut": [],
@@ -1871,47 +1953,60 @@ def copy_census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def disconnect(*_a: Any) -> None:
         return None
 
-    async def census(model: str, **_k: Any) -> dict[str, int]:
+    async def copies_whole(**_k: Any) -> bool:
+        return bool(world["whole"])
+
+    async def census(model: str, **_k: Any) -> tuple[int, int]:
         world["models"].append(model)
         world["cut"].append(ch_module._stops_when_cut_var.get())
         if isinstance(world["counts"], BaseException):
             raise world["counts"]
-        return dict(world["counts"])
+        return world["counts"]
 
     monkeypatch.setattr(doctor, "connect_declared", connect)
     monkeypatch.setattr(doctor, "disconnect", disconnect)
     monkeypatch.setattr(ch_module, "get_client", lambda: object())
-    monkeypatch.setattr(vector_copy_backfill, "census", census)
+    monkeypatch.setattr(vector_copy_state, "copies_whole", copies_whole)
+    monkeypatch.setattr(vector_copy_state, "census", census)
     monkeypatch.setattr(doctor, "_doctor_models_served", lambda: world["served"])
     return world
 
 
-def test_the_vector_copy_line_warns_until_every_namespaces_copy_is_ready(
+def test_the_vector_copy_line_counts_the_ready_copies_before_the_upgrade(
     copy_census: dict[str, Any],
 ) -> None:
-    """Fails when a back-fill still running grades as a pass or a failure, when the line
-    is another count than the census's, when the read skips the deployment check, or
-    when a read the doctor's bound cuts runs on in ClickHouse."""
+    """Fails when a copy not yet complete before the upgrade's migration grades as other
+    than a pass that says the migration copies it, when the line is another count than the
+    census's, when the read skips the deployment check, when a read the doctor's bound
+    cuts runs on in ClickHouse, or when the line counts once the ledger records the
+    migration, from which every copy is complete as `vector_copy` defines it."""
     from server.cli import doctor
     from server.settings import settings
 
-    copy_census["counts"] = {"waiting": 0, "queued": 0, "backfilling": 1, "ready": 2}
+    copy_census["counts"] = (2, 3)
     name, grade, detail = doctor._doctor_vector_copy_check(settings)
-    assert (name, grade) == ("vector_copy", doctor.WARN)
-    assert detail.startswith("2 of 3 namespaces ready (backfilling 1). ")
+    assert (name, grade, detail) == (
+        "vector_copy",
+        doctor.PASS,
+        "2 of 3 namespaces ready: the upgrade's migration copies the others first",
+    )
     assert copy_census["connected"][0]["check_authority"] is True
     assert copy_census["cut"] == [True]
-    copy_census["counts"] = {"waiting": 0, "queued": 0, "backfilling": 0, "ready": 3}
+    copy_census["counts"] = (3, 3)
     assert doctor._doctor_vector_copy_check(settings) == (
         "vector_copy",
         doctor.PASS,
         "3 of 3 namespaces ready",
     )
-    copy_census["counts"] = {}
+    copy_census["counts"] = (0, 0)
     assert doctor._doctor_vector_copy_check(settings)[:2] == ("vector_copy", doctor.PASS)
     copy_census["counts"] = RuntimeError("no answer")
     name, grade, detail = doctor._doctor_vector_copy_check(settings)
     assert (grade, detail) == (doctor.WARN, "not checked: RuntimeError")
+    copy_census["whole"], copy_census["models"] = True, []
+    name, grade, detail = doctor._doctor_vector_copy_check(settings)
+    assert (name, grade) == ("vector_copy", doctor.PASS) and detail.startswith("complete")
+    assert copy_census["models"] == []
 
 
 @_SERVED_KINDS
@@ -1929,7 +2024,7 @@ def test_the_vector_copy_line_counts_the_copies_of_the_embedder_that_serves(
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
     monkeypatch.setattr(settings, "embedding_provider", "")
     copy_census["served"] = _served_as(kind, "text-embedding-3-small", None)
-    copy_census["counts"] = {"waiting": 0, "queued": 0, "backfilling": 0, "ready": 3}
+    copy_census["counts"] = (3, 3)
 
     name, grade, detail = doctor._doctor_vector_copy_check(settings)
 
@@ -1948,3 +2043,218 @@ def test_the_vector_copy_line_counts_the_copies_of_the_embedder_that_serves(
         assert detail.endswith(f"could not be read: {_UNREAD}")
     else:
         assert "does not open with LOOM_SEALING_SECRET" in detail
+
+
+def _entry(state: str, namespace: str = "support", share: float = 1.05) -> Any:
+    from server.knowledge.api.models_vector_search import VectorSearchReportEntry
+
+    return VectorSearchReportEntry(
+        org="acme",
+        namespace=namespace,
+        vector_class="memory",
+        scope="shared",
+        scope_kind="memory",
+        configured="codes_first",
+        serving="codes_first",
+        threshold_state=state,
+        not_helping=False,
+        share=share,
+        binding="vector_rows",
+        scan_cpu_share=0.5,
+        scope_vectors=1_123_500,
+        projected_p95_ms=262.5,
+        cpu_ms_per_search=525.0,
+        rate_source="default",
+        evaluated_at="2026-01-01T00:00:00Z",
+    )
+
+
+@pytest.fixture
+def vector_report(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """What `vector_method_checks` reads through the declared stores."""
+    from datetime import UTC, datetime
+
+    from server.cli import doctor_capacity
+    from server.knowledge.app import vector_search_report
+
+    world: dict[str, Any] = {"entries": [], "at": datetime.now(UTC), "read": True, "orgs": []}
+
+    async def report(org: str | None) -> Any:
+        world["orgs"].append(org)
+        if isinstance(world["entries"], Exception):
+            raise world["entries"]
+        return list(world["entries"]), world["at"], world["read"]
+
+    monkeypatch.setattr(doctor_capacity, "_vector_report", report)
+    assert vector_search_report.STALE_AFTER.total_seconds() == 900
+    return world
+
+
+def test_check_fails_a_scope_past_its_method_threshold(vector_report: dict[str, Any]) -> None:
+    from server.cli.doctor import FAIL, PASS, WARN
+    from server.cli.doctor_capacity import vector_method_checks
+
+    vector_report["entries"] = [_entry("over"), _entry("report", "billing", 0.85)]
+    ((name, grade, detail),) = vector_method_checks("acme")
+    assert (name, grade) == ("vector_method_thresholds", FAIL)
+    assert detail == "past the method threshold: support/memory/shared 105%"
+    vector_report["entries"] = [_entry("report", "billing", 0.85)]
+    assert vector_method_checks("acme")[0][1] == WARN
+    vector_report["entries"] = []
+    assert vector_method_checks(None)[0][1] == PASS
+    assert vector_report["orgs"] == ["acme", "acme", None]
+
+
+def test_check_fails_closed_on_unread_stores_and_a_watch_with_no_pass(
+    vector_report: dict[str, Any],
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from server.cli.doctor import FAIL
+    from server.cli.doctor_capacity import vector_method_checks
+
+    vector_report["at"] = None
+    assert vector_method_checks("acme") == [
+        (
+            "vector_method_thresholds",
+            FAIL,
+            "the vector method watch has not completed a pass in 15 minutes",
+        )
+    ]
+    vector_report["at"] = datetime.now(UTC) - timedelta(minutes=20)
+    assert vector_method_checks("acme")[0][1] == FAIL
+    vector_report["at"], vector_report["read"] = datetime.now(UTC), False
+    assert vector_method_checks("acme")[0][2] == "the vector method watch could not be read"
+    vector_report["entries"] = RuntimeError("store down")
+    assert vector_method_checks("acme")[0][2] == "the stores or deployment could not be verified"
+
+
+def test_check_reads_the_watch_only_from_the_deployments_own_stores(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check opens the declared stores as the capacity read does: it refuses another
+    deployment's, then compares them with the deployment and its cell before Postgres is
+    read. A CLI whose ClickHouse and Postgres belong to different deployments, that runs
+    before the first boot, or whose stores are not its cell's fails closed and reads no
+    slot."""
+    from datetime import UTC, datetime
+
+    from server.cli import doctor_capacity
+    from server.cli.doctor import FAIL, PASS
+    from server.core.pg import AuthorityMismatch
+    from server.knowledge.app import vector_search_report
+    from server.settings import settings
+
+    connected: list[dict[str, Any]] = []
+    read: list[str | None] = []
+    world: dict[str, Any] = {"refused": None, "booted": "", "gate": ""}
+
+    async def connect(ch: Any, **kw: Any) -> None:
+        connected.append(kw)
+        if world["refused"] is not None:
+            raise world["refused"]
+
+    async def deployment(ch: Any) -> str:
+        return world["booted"]
+
+    async def rows(org: str | None, cls: Any, *, ch: Any = None) -> list[Any]:
+        read.append(org)
+        return []
+
+    async def last_pass() -> tuple[datetime, bool]:
+        return datetime.now(UTC), True
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def deployment_id() -> str:
+        return "d-1"
+
+    monkeypatch.setattr(doctor_capacity, "get_client", lambda: object())
+    monkeypatch.setattr(doctor_capacity, "connect_declared", connect)
+    monkeypatch.setattr(doctor_capacity, "disconnect", nothing)
+    monkeypatch.setattr(doctor_capacity.doctor_cell, "_deployment_check", deployment)
+    monkeypatch.setattr(doctor_capacity.pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor_capacity.pg_profile, "deployment_id", deployment_id)
+    monkeypatch.setattr(doctor_capacity.cell, "set_deployment_id", lambda _id: None)
+    monkeypatch.setattr(doctor_capacity.cell, "refresh", nothing)
+    monkeypatch.setattr(doctor_capacity.cell, "cli_gate_reason", lambda: world["gate"])
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(vector_search_report, "rows", rows)
+    monkeypatch.setattr(vector_search_report, "last_pass", last_pass)
+
+    assert doctor_capacity.vector_method_checks("acme")[0][1] == PASS
+    assert connected[-1]["check_authority"] is True and read == ["acme"]
+    unverified = [
+        ("vector_method_thresholds", FAIL, "the stores or deployment could not be verified")
+    ]
+    world["refused"] = AuthorityMismatch("this Postgres belongs to another deployment")
+    assert doctor_capacity.vector_method_checks("acme") == unverified
+    world["refused"], world["booted"] = None, "before the first boot"
+    assert doctor_capacity.vector_method_checks("acme") == unverified
+    world["booted"], world["gate"] = "", "this CLI's stores match neither value of its cell's row"
+    monkeypatch.setattr(settings, "cell", "cell-a")
+    assert doctor_capacity.vector_method_checks("acme") == unverified
+    assert read == ["acme"]
+
+
+def test_check_needs_capacity_and_runs_with_it(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    vector_report: dict[str, Any],
+) -> None:
+    from server.cli import doctor, doctor_capacity
+
+    monkeypatch.setattr(doctor, "_run_doctor_checks", lambda roles: [])
+    args = argparse.Namespace(check=True, capacity=False)
+    assert doctor._cmd_doctor(args) == 1
+    assert "--check requires --capacity" in capsys.readouterr().out
+    monkeypatch.setattr(doctor_capacity, "_capacity", lambda org, ns: [])
+    vector_report["entries"] = [_entry("over")]
+    args = argparse.Namespace(check=True, capacity=True, capacity_org=None, capacity_namespace=None)
+    assert doctor._cmd_doctor(args) == 1
+    vector_report["entries"] = []
+    assert doctor._cmd_doctor(args) == 0
+
+
+def test_check_with_an_org_alone_checks_that_orgs_scopes(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    vector_report: dict[str, Any],
+) -> None:
+    """`--capacity-org O --check` without a namespace checks O's vector scopes beside the
+    deployment's capacity; a malformed org is refused before any read, and without
+    `--check` an org alone is still no capacity scope."""
+    from server.cli import doctor, doctor_capacity
+    from server.cli.doctor import FAIL
+
+    observed: list[tuple[str | None, str | None]] = []
+
+    def capacity(org: str | None, namespace: str | None) -> list[tuple[str, str, str]]:
+        observed.append((org, namespace))
+        return []
+
+    monkeypatch.setattr(doctor_capacity, "_capacity", capacity)
+    monkeypatch.setattr(doctor, "_run_doctor_checks", lambda roles: [])
+    vector_report["entries"] = [_entry("over")]
+    args = argparse.Namespace(
+        check=True, capacity=True, capacity_org="acme", capacity_namespace=None
+    )
+    assert doctor._cmd_doctor(args) == 1
+    assert "past the method threshold: support/memory/shared 105%" in capsys.readouterr().out
+    assert observed == [(None, None)] and vector_report["orgs"] == ["acme"]
+    assert doctor_capacity.capacity_checks(" acme", None, check=True) == [
+        ("capacity_scope", FAIL, "select one named org")
+    ]
+    assert doctor_capacity.capacity_checks("acme", None) == [
+        ("capacity_scope", FAIL, "select exactly one named org and namespace")
+    ]
+    assert observed == [(None, None)] and vector_report["orgs"] == ["acme"]
+
+
+def test_check_is_an_option_of_doctor() -> None:
+    from server.cli import doctor
+
+    parser = argparse.ArgumentParser()
+    doctor._add_doctor_flags(parser)
+    assert parser.parse_args(["--capacity", "--check"]).check

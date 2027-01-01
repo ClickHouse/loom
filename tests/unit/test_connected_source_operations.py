@@ -14,12 +14,17 @@ from typing import Any
 import httpx
 import pytest
 
-from server.auth import machines
+from server.auth import delegation, machines
 from server.auth.context import current_auth
 from server.clients import gdrive
 from server.clients._checked_access import CheckedAccess
 from server.core import request_work
-from server.core.errors import BadConfigError, OverloadedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BadConfigError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.secrets_at_rest import unseal
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
@@ -142,7 +147,7 @@ class _World(_AuthorityWorld):
             role = self.roles[subject]
             spellings = [subject, subject + "@example.com"]
             return {
-                "grants": [("shared-space", grant_rank(role.name.lower()))],
+                "grants": [("shared-space", grant_rank(role.name.lower()), [])],
                 "spellings": spellings,
                 "held": spellings,
             }
@@ -152,8 +157,9 @@ class _World(_AuthorityWorld):
             return {"role": role.name.lower()}
         return await super().query_one(query, params, **kw)
 
-    async def active(self, org: str, spellings: list[str]) -> bool:
-        assert org == "team" and all(self.row_owner(s) in self.roles for s in spellings)
+    async def active(self, org: str, owners: list[str], holders: list[str]) -> bool:
+        assert org == "team" and owners == holders
+        assert all(self.row_owner(s) in self.roles for s in owners)
         return self.account_active
 
     async def deactivated(self, email: str, *, org: str = "") -> bool:
@@ -278,6 +284,51 @@ async def test_owner_update_probes_and_commits_only_the_selected_connected_sourc
     assert len(state.refresh_requests) == len(state.native_requests) == 1
     assert state.native_callers == ["person@example.com"]
     assert answer["probe"]["documents"] == 0
+
+
+def _personal_agent_token(*, live_accounts: bool = True):
+    """The owner's personal agent token: a service account's, made from their sign-in
+    session, reading as its creator, with the signed `live_accounts` claim."""
+    return _auth(
+        subject="sa:laptop-ab12cd",
+        namespaces=("*",),
+        is_service_account=True,
+        session_id=None,
+        token_id="personal-token",
+        first_party=False,
+        parents=("primary-token",),
+        parent_iats=(int(time.time()) - 20,),
+        creator="person@example.com",
+        reads_as_creator=True,
+        live_accounts=live_accounts,
+    )
+
+
+async def test_the_owners_personal_agent_token_reads_the_account_but_cannot_update_its_items(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a connected source's item update, which drives the owner's account
+    (it probes new items with it and replaces the stored source), takes the requester a
+    live read takes: the owner's personal agent token with `live_accounts` could then
+    change what is mirrored from the person's account. The same token's live checkout of
+    the source holds, so the refusal is the update's own."""
+    state, bag = world
+
+    async def active(org: str, creator: str) -> bool:
+        return True
+
+    monkeypatch.setattr(delegation, "creator_account_active", active)
+    with request_work.bind(bag), acting_as(_personal_agent_token()):
+        with pytest.raises(AuthInsufficientError):
+            await sources.handle_knowledge_source_update(
+                KnowledgeSourceUpdateInput(**_SCOPE, add_items=[{"type": "file", "id": _ADDED}])
+            )
+        assert state.source_writes == [] and state.state_writes == []
+        assert state.refresh_requests == [] and state.native_requests == []
+        authority = await accounts.resolve(
+            **_SCOPE, deadline=time.monotonic() + 60, expected_source_id=_SOURCE_ID, live_read=True
+        )
+    assert authority.requester == "person"
 
 
 async def test_a_pause_stored_while_a_connected_update_probes_is_kept(world) -> None:
@@ -408,8 +459,9 @@ async def test_a_connected_add_naming_a_new_drive_kind_waits_for_the_fleet(
     assert saved.config["include"] == ["pdf", "sheets"]
 
 
-async def _admin_add(world: Any, monkeypatch: pytest.MonkeyPatch, **fields: Any) -> None:
-    """An administrator's connected add of a free name, with `fields` on its input."""
+async def _admin_add(world: Any, monkeypatch: pytest.MonkeyPatch, **fields: Any) -> Any:
+    """An administrator's connected add of a free name, with `fields` on its input; its
+    answer."""
     state, bag = world
 
     async def free(*_a: Any, **_kw: Any) -> None:
@@ -432,7 +484,24 @@ async def _admin_add(world: Any, monkeypatch: pytest.MonkeyPatch, **fields: Any)
         **fields,
     )
     with request_work.bind(bag), acting_as(_auth(roles=(Role.ADMIN,))):
-        await sources.handle_knowledge_source_add(add)
+        return await sources.handle_knowledge_source_add(add)
+
+
+async def test_a_connected_add_stores_mining_off_and_takes_no_default(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a connected source, mirrored and so never mined, stores its switch on,
+    its answer names a mining default it took or the origin one follows, or an add that
+    sends the switch on stores it off instead of refusing it."""
+    state, _ = world
+    added = await _admin_add(world, monkeypatch)
+    [saved] = state.source_writes
+    stored = source_store._source(source_store._row(saved, source_store._raw_columns(saved)))
+    assert stored.mine_decisions is False
+    assert (added.applied, added.mining_origin) == ([], "")
+    with pytest.raises(BadConfigError, match="shown to every reader"):
+        await _admin_add(world, monkeypatch, mine_decisions=True)
+    assert len(state.source_writes) == 1
 
 
 @pytest.mark.parametrize("on", [True, False])

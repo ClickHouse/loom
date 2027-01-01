@@ -52,7 +52,7 @@ _SOURCES = {
         "verified_email",
         "family",
         "generation",
-        "record_type = 'session_refresh' AND expires_at > toUInt32(now())",
+        f"record_type IN ({pg_oauth_store.REFRESH_TYPES_SQL}) AND expires_at > toUInt32(now())",
     ),
     "services": (
         "loom.service_accounts",
@@ -281,8 +281,7 @@ async def _cutoff(
             return False
         if principals.revocation_refusal(subject):
             raise _refuse("an unprovisioned account has no revocable subject")
-        if subject.lower().startswith("sa:"):
-            name = subject.lower().removeprefix("sa:").partition(":")[0]
+        if name := principals.bot_of(subject.lower()):
             if pg.enabled():
                 registered = await pg_machines.active(name) is not None
             else:

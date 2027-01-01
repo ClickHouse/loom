@@ -30,7 +30,7 @@ vi.mock("../../lib/navigation", async (orig) => ({
 
 import { confirmAction } from "../../components/ConfirmDialog";
 import { replacePage } from "../../lib/navigation";
-import { toast, toastErrorLine } from "../../components/Toast";
+import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
 import { Orgs } from "./Orgs";
@@ -77,8 +77,9 @@ const menuOf = async (name: string) => {
   return (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
 };
 
-// A server that does not serve the limits read (an older build) shows no limits.
-const NOT_SERVED = new ApiError({ status: 404, code: "NOT_FOUND", message: "Not Found" });
+// A server that does not serve the limits read (an older build) answers its router's 404,
+// which carries no code, and the page shows no limits.
+const NOT_SERVED = new ApiError({ status: 404, message: "Not Found" });
 
 beforeEach(() => {
   api.listOrgs.mockResolvedValue({ orgs: ROWS, next_cursor: "" });
@@ -633,5 +634,19 @@ describe("Orgs limits", () => {
     await waitFor(() => expect(api.listQuotas).toHaveBeenCalled());
     expect(within(table).queryByRole("columnheader", { name: "Limits" })).toBeNull();
     expect(await menuOf("acme")).not.toContain("Set limit…");
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  // Fails if a 404 that carries a code, which a server that serves the read answers, hides
+  // the limits without a word.
+  it("says a limits read answered with a 404 that carries a code failed", async () => {
+    const refusal = new ApiError({ status: 404, code: "ORG_NOT_FOUND", message: "no row for org 'acme'" });
+    api.listQuotas.mockRejectedValue(refusal);
+    render(<Orgs />);
+    const table = await screen.findByRole("table", { name: "Orgs" });
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Reading the org limits failed", refusal, { read: true }),
+    );
+    expect(within(table).queryByRole("columnheader", { name: "Limits" })).toBeNull();
   });
 });

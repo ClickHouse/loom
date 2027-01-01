@@ -1,5 +1,5 @@
 """The `ivf` build's reads of the coded copy and the centroid table
-(`server/knowledge/store/vector_copy.py`, `server/knowledge/store/vector_centroids.py`):
+(`server/knowledge/store/vector_copy.py`, `server/core/vectors/index/vector_centroids.py`):
 vectors read off a RowBinary response (`server/core/ch_stream.py`), the rewrite's walk
 in key order, and the delete of the rows a rewrite moved. Most run their statements on
 clickhouse-local against the tables of schemas/schema.sql, and skip without it.
@@ -30,9 +30,8 @@ import numpy as np
 import pytest
 
 from server.core import ch_params, ch_stream
-from server.core.vectors.index import ivf
+from server.core.vectors.index import ivf, vector_centroids
 from server.knowledge.domain import vector_copy
-from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_copy as copy_repo
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -151,7 +150,7 @@ async def test_a_sample_is_read_into_float16_rows_and_their_clusters(tmp_path: P
     )
 
     vectors, cids = await copy_repo.sample_vectors(
-        ORG, NS, model=MODEL, dim=DIM, rows=10, of=4, seed=1, from_copy=True, ch=kept
+        ORG, NS, model=MODEL, dim=DIM, rows=10, of=4, seed=1, ch=kept
     )
 
     assert vectors.dtype == np.float16 and vectors.shape == (4, DIM)
@@ -170,7 +169,7 @@ async def test_a_sample_is_read_into_float16_rows_and_their_clusters(tmp_path: P
     assert vectors.shape == (2, DIM) and sorted(cids.tolist()) == [3, 4]
     # a width the rows do not hold samples none
     vectors, cids = await copy_repo.sample_vectors(
-        ORG, NS, model=MODEL, dim=8, rows=10, of=4, seed=1, from_copy=True, ch=kept
+        ORG, NS, model=MODEL, dim=8, rows=10, of=4, seed=1, ch=kept
     )
     assert vectors.shape == (0, 8) and cids.tolist() == []
 

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ContractView, RungView } from "../api/catalog";
+import { wordLines } from "./catalogCard";
 import { listTimeTitle } from "./format";
 import type { KnowledgeSource, KnowledgeSourceRate } from "./knowledgeSources";
-import { progressText, sourceColumns } from "./sourceColumns";
+import { contractColumns, progressText, progressWords, sourceColumns } from "./sourceColumns";
+import { linkPatternLine } from "./sourceContract";
 
 const SOURCE: KnowledgeSource = {
   name: "design-docs",
@@ -79,7 +81,7 @@ describe("a source's list columns", () => {
     const columns = text({
       ...SOURCE,
       contract: contract("index"),
-      progress: { summary: "1,200 of 3,000 files read" },
+      progress: { engine: "native", documents_done: 1200, documents_total_estimate: 3000, listing_ended_at: "" },
       access_rule: {
         reader_policy: "source_permission_checked",
         reason: "",
@@ -89,7 +91,7 @@ describe("a source's list columns", () => {
       },
     });
     expect(columns.mode).toBe("index");
-    expect(columns.progress).toBe("1,200 of 3,000 files read");
+    expect(columns.progress).toBe("1,200 of ~3,000 documents so far");
     expect(columns.who_reads).toBe("Per provider permissions");
   });
 
@@ -105,6 +107,48 @@ describe("a source's list columns", () => {
     expect(text({ ...SOURCE, contract: null }).mode).toBe("—");
   });
 
+  // Fails when the row's words or link pattern read otherwise than the catalogue card and
+  // the Contract section print them, a contract that claims no word adds Words, or one
+  // that declares a pattern but claims no word drops Link pattern.
+  it("add the contract's words and link pattern after Mode, as the card words them", () => {
+    const at = "2026-12-01T09:30:00Z";
+    const words = {
+      listing: { declared: true, proven: true, proven_at: at, reason: "" },
+      list_changes: { declared: true, proven: false, proven_at: null, reason: "cursor_gap" },
+      search: { declared: false, proven: false, proven_at: null, reason: "" },
+    };
+    const link_pattern = {
+      pattern: "https://wiki.example.com/p/{id}",
+      proven: false,
+      proven_at: null,
+      reason: "link_pattern:no_match (fixture e0/page-2.json)",
+    };
+    const columns = sourceColumns({ ...SOURCE, contract: { ...contract("index"), words, link_pattern } });
+    expect(columns.map((c) => c.key)).toEqual([
+      "name",
+      "kind",
+      "state",
+      "mode",
+      "words",
+      "link_pattern",
+      "progress",
+      "who_reads",
+      "last_success",
+    ]);
+    expect(columns.find((c) => c.key === "words")).toMatchObject({
+      label: "Words",
+      text: "1 of 2 proven",
+      tip: wordLines(words).join("; "),
+    });
+    expect(columns.find((c) => c.key === "link_pattern")).toMatchObject({
+      label: "Link pattern",
+      text: linkPatternLine(link_pattern),
+    });
+    expect(sourceColumns({ ...SOURCE, contract: contract("index") }).map((c) => c.key)).not.toContain("words");
+    const patternOnly = contractColumns({ ...contract("index"), link_pattern });
+    expect(patternOnly.map((c) => c.key)).toEqual(["link_pattern"]);
+  });
+
   // Fails when a running backfill of a source's profile shows no progress while the server
   // sends none of the sync's, or hides the sync's own progress.
   it("read a running backfill's counts while the server sends no progress", () => {
@@ -113,9 +157,13 @@ describe("a source's list columns", () => {
     expect(text({ ...SOURCE, derivation: { ...derivation, state: "catch_up" } }).progress).toBe(
       "Re-deriving 1,200 / 5,000",
     );
-    expect(text({ ...SOURCE, derivation, progress: { summary: "1,200 of 3,000 files read" } }).progress).toBe(
-      "1,200 of 3,000 files read",
-    );
+    expect(
+      text({
+        ...SOURCE,
+        derivation,
+        progress: { engine: "native", documents_done: 1200, documents_total_estimate: 3000, listing_ended_at: "" },
+      }).progress,
+    ).toBe("1,200 of ~3,000 documents so far");
     expect(text({ ...SOURCE, derivation: { ...derivation, state: "current" } }).progress).toBe("—");
     expect(text({ ...SOURCE, derivation: { ...derivation, state: "cancelled" } }).progress).toBe("—");
     // A reader not shown the counts gets none.
@@ -131,6 +179,52 @@ describe("a source's list columns", () => {
       "who_reads",
       "last_success",
     ]);
+  });
+
+  // Fails when a source's progress words count what the caller may not see, say a
+  // listing runs once it ended, or leave out the rate the server sends.
+  it("word a source's progress as the server shows it", () => {
+    expect(progressWords({ engine: "native", items_done: 3, items_total: 12, documents_done: 40 })).toBe(
+      "3 of 12 items, 40 documents so far",
+    );
+    expect(
+      progressWords({ engine: "table", documents_done: 5000, listing_ended_at: "2026-03-01T12:30:00+00:00" }),
+    ).toBe("5,000 documents");
+    // The documents its passes wrote in the last hour follow, once the server sends them.
+    expect(
+      progressWords({ engine: "table", documents_done: 1200, documents_total_estimate: 3000, rate_per_hour: 1210 }),
+    ).toBe("1,200 of ~3,000 documents so far · 1,210/h");
+    // A worker's listing counts the pages it committed, in the words the CLI prints.
+    expect(progressWords({ engine: "table", documents_done: 40, pages_listed: 2, rate_per_hour: 1210 })).toBe(
+      "40 documents, 2 pages so far · 1,210/h",
+    );
+    expect(progressWords({ engine: "table", documents_done: 1200, rate_per_hour: null })).toBe(
+      "1,200 documents so far",
+    );
+    // A source whose counts the reader is not shown: no figure, whatever the answer holds.
+    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7, rate_per_hour: 12 })).toBe("—");
+    expect(progressWords({ engine: "native", scope: "admitted", documents_done: null })).toBe("—");
+    // Nothing listed yet.
+    expect(progressWords({ engine: "worker" })).toBe("—");
+  });
+
+  // Fails when the passes after a finished listing, which list only what changed, read as
+  // the source's documents, or their writes leave the words.
+  it("word a finished listing by its own documents while later passes write", () => {
+    const finished = { engine: "table", documents_done: 5000, documents_total_estimate: 5000 };
+    expect(progressWords({ ...finished, listing_ended_at: "2026-03-01T12:30:00+00:00", rate_per_hour: 12 })).toBe(
+      "5,000 of ~5,000 documents · 12/h",
+    );
+  });
+
+  // Fails when a count of one reads as plural, which the CLI's words do not.
+  it("word a count of one in the singular", () => {
+    expect(progressWords({ engine: "table", items_done: 1, items_total: 1, documents_done: 1, pages_listed: 1 })).toBe(
+      "1 of 1 item, 1 document, 1 page so far",
+    );
+    expect(progressWords({ engine: "table", documents_done: 0, documents_total_estimate: 1 })).toBe(
+      "0 of ~1 document so far",
+    );
   });
 
   // Fails when a source worker's registration, whose row has no other place for it, does
@@ -156,6 +250,7 @@ describe("a source's list columns", () => {
     ["collection_wide", "Everyone here"],
     ["owner_only", "Its owner"],
     ["current_team_access", "Its owner and linked members"],
+    ["presenters_listed", "Presenters who can open it"],
     ["unavailable", "Nobody for now"],
     ["toString", "—"],
   ])("word who reads a %s source in a few words", (reader_policy, words) => {

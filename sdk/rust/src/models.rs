@@ -17,6 +17,13 @@ pub struct SetRequest {
     pub confidence: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub if_match_sha256: Option<String>,
+    /// Some(true): answer once a search finds the memory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_for_verdict: Option<bool>,
+    /// The namespaces the value came from beyond what the run read; empty declares content
+    /// from outside Loom.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
 }
 
 impl SetRequest {
@@ -29,6 +36,8 @@ impl SetRequest {
             ttl_seconds: None,
             confidence: None,
             if_match_sha256: None,
+            wait_for_verdict: None,
+            labels: None,
         }
     }
 }
@@ -202,6 +211,18 @@ pub struct SearchHit {
     /// A meeting decision's words to check against the recording.
     #[serde(default)]
     pub check_flags: Vec<crate::wire_models::CheckFlagOut>,
+    /// Who decided; None when no one is known and on any other row.
+    pub decision_maker: Option<String>,
+    /// How the decision maker is known: stated, field, asserted, reviewed or self.
+    pub decision_maker_basis: Option<String>,
+    /// Who carries the decision out; None when no one is named.
+    pub owner: Option<String>,
+    /// How the owner is known.
+    pub owner_basis: Option<String>,
+    /// The date the owner committed to (YYYY-MM-DD); None when none is.
+    pub due: Option<String>,
+    /// How the due date is known.
+    pub due_basis: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -289,6 +310,14 @@ impl SetRequest {
     option_setter!(ttl_seconds, i64);
     option_setter!(confidence, f64);
     string_setter!(if_match_sha256);
+    option_setter!(wait_for_verdict, bool);
+
+    /// The namespaces the value came from beyond what the run read; none declares content
+    /// from outside Loom. A bot's write whose run read nothing must set it.
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(labels.into_iter().map(Into::into).collect());
+        self
+    }
 
     pub async fn send(
         self,

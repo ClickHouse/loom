@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axeViolations } from "../../test/axe";
+import { decisionLines, servedHistoryCitations } from "../../test/decisionLines";
 import { useStore } from "../../lib/state";
 import { AssistantChat } from "./Chat";
 import { conversation, resetChat, useChat } from "./chatStore";
@@ -39,7 +40,11 @@ function sse() {
 type Call = {
   url: string;
   init: RequestInit;
-  body: { stream: boolean; messages: { role: string; content: string; speaker?: string }[] };
+  body: {
+    stream: boolean;
+    messages: { role: string; content: string; speaker?: string }[];
+    loom?: { clarify?: boolean };
+  };
 };
 let calls: Call[] = [];
 let answers: Array<() => Response | ReturnType<typeof sse>> = [];
@@ -84,6 +89,9 @@ async function ask(question: string) {
   return user;
 }
 
+/** The decision lines every client shows (null in a frontend-only checkout). */
+const lines = await decisionLines();
+
 /** The stream's citations event, with the answer's support. */
 const citationsEvent = (citations: object[], support: string) =>
   `data: ${JSON.stringify({ object: "loom.citations", id: "msg-1", choices: [], citations, support })}\n\n`;
@@ -111,9 +119,12 @@ describe("AssistantChat", () => {
     const headers = calls[0].init.headers as Record<string, string>;
     expect(headers.Authorization).toBe("Bearer session-token");
     expect(headers["X-Loom-Namespace"]).toBe("team");
+    // A question typed in the panel lets the answer ask which reading is meant.
     expect(calls[0].body).toEqual({
       stream: true,
       messages: [{ role: "user", content: `${ON_PAGE}What do we bill?` }],
+      // The panel clears the streamed text on `loom.text_retry`, so it asks for the turn.
+      loom: { citation_retry: true, clarify: true },
     });
     expect(screen.getByText("Answering…")).toBeInTheDocument();
 
@@ -158,7 +169,7 @@ describe("AssistantChat", () => {
     answers.push(
       refusal(429, {
         code: "RATE_LIMITED",
-        message: "the assistant's share of 'team''s daily model cost cap is spent",
+        message: "the assistant's share of the daily model cost cap of 'team' is spent",
         retry_after_s: 3600,
       }),
     );
@@ -166,7 +177,7 @@ describe("AssistantChat", () => {
     await ask("Who owns billing?");
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
-      "Over a limit for now: the assistant's share of 'team''s daily model cost cap is spent. Try again in 3600 s.",
+      "Over a limit for now: the assistant's share of the daily model cost cap of 'team' is spent. Try again in 3600 s.",
     );
     expect(screen.getByLabelText("Question")).toHaveValue("Who owns billing?");
 
@@ -638,6 +649,32 @@ describe("AssistantChat", () => {
     expect(docsLink).toHaveFocus();
   });
 
+  it.skipIf(lines === null)(
+    "lists the change history of a decision the answer cites two or more versions of",
+    async () => {
+      if (lines === null) return;
+      const s = sse();
+      answers.push(() => s);
+      render(<AssistantChat namespace="team" blocked={null} />);
+      await ask("When did the launch date move?");
+      const cited = servedHistoryCitations(lines);
+      await act(async () => {
+        s.text(`It moved twice: ${cited.map((c) => c.text).join(", ")}.`);
+        s.raw(
+          `data: ${JSON.stringify({ object: "loom.citations", id: "msg-1", choices: [], citations: cited, support: "supported", decision_history: [lines.history] })}\n\n`,
+        );
+        s.done();
+      });
+      // Read in the order they are cited, each citation's row is numbered by its place.
+      const history = await within(lastAnswer()).findByRole("list", { name: "Change history" });
+      expect(
+        within(history)
+          .getAllByRole("listitem")
+          .map((r) => r.textContent),
+      ).toEqual(lines.history.versions.map((v) => `${v.citation}. ${v.line}`));
+    },
+  );
+
   it("names the op an answer may have invented in its label", async () => {
     const s = sse();
     answers.push(() => s);
@@ -893,6 +930,22 @@ describe("AssistantChat", () => {
     expect(sentText).toHaveLength(MAX_MESSAGE_CHARS);
   });
 
+  it("leads the composer's chip row with the Reads chip, alone or before the page chip", async () => {
+    useDock.setState({ pageOff: true });
+    const view = render(<AssistantChat namespace="team" blocked={null} />);
+    const row = screen.getByTestId("assistant-chip-row");
+    expect(within(row).getByRole("button", { name: /^Reads:/ })).toHaveTextContent("Reads: default set");
+    expect(screen.queryByTestId("assistant-page-chip")).not.toBeInTheDocument();
+    view.unmount();
+
+    useDock.setState({ pageOff: false });
+    render(<AssistantChat namespace="team" blocked={null} />);
+    const [reads, page] = Array.from(screen.getByTestId("assistant-chip-row").children);
+    expect(reads).toHaveTextContent(/^Reads:/);
+    expect(page).toBe(screen.getByTestId("assistant-page-chip"));
+    expect(page).toHaveTextContent(/^Includes: Memories$/);
+  });
+
   it("Enter asks and Shift+Enter adds a line", async () => {
     const s = sse();
     answers.push(() => s);
@@ -1113,6 +1166,157 @@ describe("an answer's steps", () => {
     });
     await waitFor(() => expect(useChat.getState().answering).toBe(false));
     expect(screen.queryByRole("button", { name: /^What it read/ })).toBeNull();
+  });
+});
+
+describe("a correction turn", () => {
+  it("replaces the text streamed so far with the corrected answer", async () => {
+    const s = sse();
+    answers.push(() => s);
+    render(<AssistantChat namespace="team" blocked={null} />);
+    await ask("When?");
+    await act(async () => s.text("Every day [memory:billing/invoices@v1]."));
+    await waitFor(() => expect(lastAnswer()).toHaveTextContent("Every day"));
+    await act(async () => {
+      s.raw(`data: ${JSON.stringify({ object: "loom.text_retry", id: "msg-1", choices: [] })}\n\n`);
+      s.text("On Fridays.");
+      s.raw(citationsEvent([], "none"));
+      s.done();
+    });
+    await waitFor(() => expect(useChat.getState().answering).toBe(false));
+    expect(useChat.getState().turns.map((t) => t.answer)).toEqual(["On Fridays."]);
+    expect(lastAnswer()).not.toHaveTextContent("Every day");
+  });
+});
+
+describe("a clarification", () => {
+  const CHOICES = {
+    question: "Which environment do you mean?",
+    choices: [
+      { label: "Production", value: "How many deploys failed in production last week?" },
+      { label: "Staging", value: "How many deploys failed in staging last week?" },
+      { label: "Both", value: "How many deploys failed in production and staging last week?" },
+    ],
+    recommended: 1,
+  };
+  const TEXT = "Which environment do you mean?\n\n1. Production\n2. Staging (recommended)\n3. Both";
+
+  /** The panel with one question asked and answered by a clarification whose support is
+   *  none after its searches, one leg of them skipped, that ended at the wrap-up. */
+  async function clarified() {
+    const s = sse();
+    answers.push(() => s);
+    const view = render(<AssistantChat namespace="team" blocked={null} />);
+    const user = await ask("How many deploys failed last week?");
+    await act(async () => {
+      s.text(TEXT);
+      s.raw(
+        `data: ${JSON.stringify({
+          object: "loom.citations",
+          id: "msg-1",
+          choices: [],
+          citations: [],
+          support: "none",
+          searched: ["Wiki"],
+          coverage: {
+            complete: false,
+            legs: [{ leg: "conversations", state: "skipped" }],
+            summary: "Conversations were not searched.",
+          },
+          wrapped_up: true,
+          not_checked: [{ op: "search.query", label: "Searching Wiki" }],
+          clarification: CHOICES,
+        })}\n\n`,
+      );
+      s.done();
+    });
+    await waitFor(() => expect(useChat.getState().answering).toBe(false));
+    return { ...view, user };
+  }
+
+  it("shows the question once and each choice once, as a button in a group named by the question", async () => {
+    const { container } = await clarified();
+    const turn = lastAnswer();
+    const group = within(turn).getByRole("group", { name: "Which environment do you mean?" });
+    expect(within(turn).getAllByText("Which environment do you mean?")).toHaveLength(1);
+    expect(turn).not.toHaveTextContent("1.");
+    expect(turn).not.toHaveTextContent("(recommended)");
+    expect(
+      within(group)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Production", "Staging · Recommended", "Both"]);
+    for (const label of ["Production", "Both"]) expect(within(turn).getAllByText(label)).toHaveLength(1);
+    // Each button shows, and is described by, the whole question a click sends.
+    for (const c of CHOICES.choices) {
+      const name = c.label === "Staging" ? "Staging · Recommended" : c.label;
+      expect(within(group).getByRole("button", { name })).toHaveAccessibleDescription(c.value);
+      expect(within(group).getByText(c.value)).toBeVisible();
+    }
+    // A question, not an abstention or an answer cut short: what it searched, missed or
+    // stopped before is not listed.
+    expect(turn).not.toHaveTextContent("Searched:");
+    expect(turn).not.toHaveTextContent("Not searched:");
+    expect(turn).not.toHaveTextContent("I stopped early");
+    expect(turn).not.toHaveTextContent("Conversations were not searched.");
+    expect(screen.queryByTestId("assistant-abstention")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("assistant-wrapped-up")).not.toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("gives the recommended choice the focus when the turn ends in the open panel", async () => {
+    await clarified();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Staging · Recommended" })).toHaveFocus());
+    expect(useChat.getState().choosing).toBeNull();
+  });
+
+  it("moves no focus for a clarification turn read back", () => {
+    useChat.setState({
+      id: "c1",
+      namespace: "team",
+      turns: [
+        {
+          id: "t1",
+          question: "How many deploys failed last week?",
+          answer: TEXT,
+          state: "done",
+          support: "none",
+          citations: [],
+          clarification: CHOICES,
+          at: 1,
+        },
+      ],
+    });
+    render(<AssistantChat namespace="team" blocked={null} />);
+    const recommended = screen.getByRole("button", { name: "Staging · Recommended" });
+    expect(recommended).toBeEnabled();
+    expect(recommended).not.toHaveFocus();
+  });
+
+  it("asks a choice's question with clarify false and spends the old buttons; a typed question sends clarify true", async () => {
+    const { user } = await clarified();
+    const next = sse();
+    answers.push(() => next);
+    await user.click(screen.getByRole("button", { name: "Production" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body.loom).toEqual({ citation_retry: true, clarify: false });
+    expect(calls[1].body.messages.at(-1)?.content).toBe(`${ON_PAGE}How many deploys failed in production last week?`);
+    // The history holds the choices the answer offered.
+    expect(calls[1].body.messages.at(-2)).toEqual({ role: "assistant", content: TEXT, speaker: "assistant" });
+    for (const name of ["Production", "Staging · Recommended", "Both"])
+      expect(screen.getByRole("button", { name })).toBeDisabled();
+    await act(async () => {
+      next.text("Two failed.");
+      next.raw(citationsEvent([], "none"));
+      next.done();
+    });
+    await waitFor(() => expect(useChat.getState().answering).toBe(false));
+    // Answered: the old buttons stay spent.
+    expect(screen.getByRole("button", { name: "Production" })).toBeDisabled();
+    const typed = sse();
+    answers.push(() => typed);
+    await ask("And the week before?");
+    expect(calls[2].body.loom).toEqual({ citation_retry: true, clarify: true });
   });
 });
 
@@ -1590,5 +1794,85 @@ describe("asking again", () => {
     expect(useChat.getState().turns[0].state).toBe("done");
     expect(screen.getByTestId("assistant-support")).toHaveTextContent("Check didn't finish");
     expect(screen.getByRole("button", { name: "Copy answer 1" })).toBeInTheDocument();
+  });
+});
+
+describe("an answer's charts", () => {
+  const SPEC = {
+    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    title: "Escalations by month",
+    data: {
+      values: [
+        { x: "2026-01", y: 12 },
+        { x: "2026-02", y: 7 },
+      ],
+    },
+    mark: { type: "bar" },
+    encoding: {
+      x: { field: "x", type: "ordinal", sort: null, title: "month" },
+      y: { field: "y", type: "quantitative", title: "escalations" },
+    },
+  };
+  const event = (body: object) => `data: ${JSON.stringify({ id: "msg-1", choices: [], ...body })}\n\n`;
+  const chart = {
+    title: "Escalations by month",
+    mark: "bar",
+    x: "month",
+    y: "escalations",
+    color: null,
+    receipt: "sha256:ab12/40",
+    points: 2,
+    lower_bound: false,
+    spec: SPEC,
+  };
+  const cited = [{ kind: "memory", text: "[memory:escalations]", verified: true, reason: "", ref: "escalations" }];
+
+  it("draws a done answer's chart after its text and before its sources, then says why one was left out", async () => {
+    const s = sse();
+    answers.push(() => s);
+    const { container } = render(<AssistantChat namespace="team" blocked={null} />);
+    await ask("How many escalations a month?");
+    await act(async () => {
+      s.text("Twelve in January [memory:escalations].");
+      s.raw(event({ object: "loom.text_done" }));
+      s.raw(event({ object: "loom.chart", chart }));
+      s.raw(
+        event({
+          object: "loom.citations",
+          citations: cited,
+          support: "supported",
+          charts_dropped: [{ title: "By region", reason: "too_many_series" }],
+        }),
+      );
+      s.done();
+    });
+    const figure = await within(lastAnswer()).findByRole("figure");
+    expect(figure.querySelector("figcaption")).toHaveTextContent("Escalations by month");
+    expect(
+      within(figure).getByRole("img", { name: "Bar chart of escalations by month, 2 points." }),
+    ).toBeInTheDocument();
+    const text = within(lastAnswer()).getByText(/Twelve in January/);
+    const sources = within(lastAnswer()).getByTestId("assistant-sources");
+    expect(text.compareDocumentPosition(figure) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(figure.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      await within(lastAnswer()).findByText("A chart was left out: it had more series than one chart may draw."),
+    ).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("says how many of a stored answer's charts this browser did not keep", () => {
+    const stored = (id: string, chartsNotKept: number) => ({
+      id,
+      question: "How many?",
+      answer: "Twelve.",
+      state: "done" as const,
+      chartsNotKept,
+      at: 0,
+    });
+    useChat.setState({ turns: [stored("t1", 1), stored("t2", 3)] });
+    render(<AssistantChat namespace="team" blocked={null} />);
+    expect(screen.getByText("1 chart was not kept in this browser.")).toBeInTheDocument();
+    expect(screen.getByText("3 charts were not kept in this browser.")).toBeInTheDocument();
   });
 });

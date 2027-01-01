@@ -1,0 +1,14 @@
+{
+  "op": "entity.suggestions",
+  "request": {
+    "org": "acme",
+    "namespace": "team",
+    "kind": "person",
+    "limit": 10
+  },
+  "refusal": {
+    "status": 403,
+    "code": "AUTH_INSUFFICIENT",
+    "why": "Listing entity suggestions needs a namespace admin, and every leg of the test reads with a viewer token of the namespace."
+  }
+}

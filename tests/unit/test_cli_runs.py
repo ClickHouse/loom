@@ -419,7 +419,7 @@ BLOCK = [
     f"  grade ref       {REF}",
     f"  used            22: {', '.join(f'k{n}' for n in range(20))} and 2 more",
     "  wrote           2: w1, w2",
-    "  recalled        not recorded",
+    "  recall history  not recorded",
     "  observations    4",
     "  turns           7 (2 unpriced)",
     "  cost            $2.2500",
@@ -466,7 +466,7 @@ def test_show_prints_the_run_with_its_figures_grade_and_metadata(
         "  grade           not graded",
         "  used            0",
         "  wrote           0",
-        "  recalled        3",
+        "  recall history  3 keys",
         "  observations    0",
         "  turns           no session",
         "  elapsed         12 s",
@@ -475,6 +475,59 @@ def test_show_prints_the_run_with_its_figures_grade_and_metadata(
     code, out, err = _run(capsys, "show", "r2", "--json")
     assert (code, err) == (0, "") and json.loads(out) == server.answers[-1]
     assert server.ops() == [GET, GET, GET]
+
+
+def test_show_names_what_misled_the_run_and_what_it_likely_used(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a memory that misled the run is not named, when the caller's private notes
+    are left out of the line of their signal, not marked or hidden by a long list of other
+    keys, or when a run without either signal prints an empty line for it."""
+
+    def signal(key: str, said: str) -> dict[str, str]:
+        return {"memory_key": key, "signal": said, "at": AT}
+
+    marked = _row(
+        memories_used=["ch-port"],
+        misled=["ci/test-database"],
+        likely_used=["deploy/checklist"],
+        private_signals=[signal("my/port", "used"), signal("my/db", "misled")],
+        memories_written=["w1"],
+    )
+    # A run whose only signal is on a private note.
+    noted = _row("r2", private_signals=[signal("my/plan", "likely_used")])
+    # A run that used more keys than a line lists.
+    many = _row(
+        "r3",
+        memories_used=[f"k{n}" for n in range(22)],
+        private_signals=[signal("my/port", "used")],
+    )
+    _wired(monkeypatch, tmp_path, _Server([marked, noted, many]))
+
+    def between(run_id: str) -> list[str]:
+        code, out, err = _run(capsys, "show", run_id)
+        assert (code, err) == (0, "")
+        lines = out.split("\n")
+        first = next(i for i, line in enumerate(lines) if line.startswith("  used "))
+        last = next(i for i, line in enumerate(lines) if line.startswith("  wrote "))
+        return lines[first : last + 1]
+
+    assert between("r1") == [
+        "  used            2: ch-port, my/port (private)",
+        "  misled          2: ci/test-database, my/db (private)",
+        "  likely used     1: deploy/checklist",
+        "  wrote           1: w1",
+    ]
+    assert between("r2") == [
+        "  used            0",
+        "  likely used     1: my/plan (private)",
+        "  wrote           0",
+    ]
+    listed = ", ".join(f"k{n}" for n in range(20))
+    assert between("r3") == [
+        f"  used            23: {listed}, my/port (private) and 2 more",
+        "  wrote           0",
+    ]
 
 
 def test_show_of_an_id_that_is_not_found_exits_1(

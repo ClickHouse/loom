@@ -2,13 +2,13 @@
  * SessionTimelinePage — one coding-agent session in order, at the Repositories address
  * `?session=<id>[&compare=<id>][&hours=<n>][&show=code|memory]`: each code call the session
  * made, each local read or search its code hook checked and each answer that served it a
- * memory, with what the session cost. The Agent use tab's session list and a run's replay open
- * it, with a way back. The code steps come a page at a time and the receipt (the memory steps
- * and the cost) whole; they are two reads, and one that fails or is late leaves the other on
- * screen. The person's calls that named no session are a lane of their own, never merged into
- * the steps, counted or compared. Compare marks what only one of two sessions touched. The
- * server decides which steps the caller sees and whose query text it reads; the page draws
- * what it answers.
+ * memory, with what the session cost. The Agent use tab's session list, a run's replay and a
+ * session's id in Usage open it, with a way back. The code steps come a page at a time and the
+ * receipt (the memory steps and the cost) whole; they are two reads, and one that fails or is
+ * late leaves the other on screen. The person's calls that named no session are a lane of their
+ * own, never merged into the steps, counted or compared. Compare marks what only one of two
+ * sessions touched. The server decides which steps the caller sees and whose query text it
+ * reads; the page draws what it answers.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";

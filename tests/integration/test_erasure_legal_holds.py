@@ -8,7 +8,9 @@ else wrote stays until the release, as the document does, and the document moves
 another namespace only once the release leg ran for it. A hold this build cannot read
 refuses the erasure with nothing recorded, and a held namespace refuses its removal.
 Under the Postgres authority an upload record the user writes while their catalog step
-runs stays, and the census counts it unless a held document names its original.
+runs stays, and the census counts it unless a held document names its original. A
+namespace's hold keeps its labelled document, stored in its derived shadow, from another
+namespace's erasure until the hold is released.
 Who reads the hold fields is the cross-principal leakage suite's case: these parts run
 with auth off.
 
@@ -33,9 +35,11 @@ from typing import Any
 import httpx
 import pytest
 
-from server.core import pg
+from server.core import pg, set_ids
+from server.core.naming import shadow_of
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
+from tests.integration.test_label_lapse_reads import _skip_under_postgres
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -208,7 +212,9 @@ async def _census(org: str, scope_type: str, scope: str | list[str]) -> dict[str
         spellings = (
             await saga_steps.folded_spellings(org, str(scope)) if scope_type == "user_id" else None
         )
-        out = await census.residue_census(org, scope_type, scope, spellings=spellings)
+        out = await census.residue_census(
+            org, scope_type, scope, contact_keys=[], spellings=spellings
+        )
     out.pop("loom.read_receipts", None)
     return out
 
@@ -319,6 +325,63 @@ async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_relea
     assert status["held_skipped"] == 1 and "waiting_on_holds" not in status
     assert _left(await _census(org, "namespace", ns)) == {}
     assert await _leg(org, ns) == 0
+
+
+def _shadow_document(ch_client: Any, org: str, ns: str, uri: str, entry: str) -> None:
+    """The document at `uri` stored again in `ns`'s derived shadow labelled `entry`, with
+    the label set it needs."""
+    set_id = set_ids.set_id((entry,))
+    ch_client.command(
+        "INSERT INTO loom.documents SELECT * REPLACE ({shadow:String} AS namespace,"
+        " [{entry:String}] AS input_namespaces, {sid:UInt64} AS label_set_id)"
+        " FROM (SELECT * FROM loom.documents FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND source_uri = {uri:String})",
+        parameters={
+            "org": org,
+            "ns": ns,
+            "uri": uri,
+            "shadow": shadow_of(ns),
+            "entry": entry,
+            "sid": set_id,
+        },
+    )
+    ch_client.insert(
+        "loom.label_sets",
+        [[org, shadow_of(ns), set_id, [entry], "test-suite", 0]],
+        column_names=["org", "namespace", "label_set_id", "input_namespaces", "actor", "removed"],
+    )
+
+
+@pytest.mark.slow
+async def test_a_label_namespaces_erasure_keeps_a_held_shadow_document_until_the_release(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A document of a namespace stored in its derived shadow, labelled with another
+    namespace, is kept by the namespace's hold from that namespace's erasure, through
+    release-leg passes while the hold is active, and taken once it is released; the
+    namespace's own plain copy stays."""
+    _skip_under_postgres(control_plane_url)
+    org, tag = unique_org("eraseheldl"), uuid.uuid4().hex[:6]
+    ns, label = f"ehs-{tag}", f"ehl-{tag}"
+    uri = f"doc://labelled-{tag}.md"
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    api.add(uri)
+    _shadow_document(ch_client, org, ns, uri, f"{label}#0")
+    erasing = _admin(control_plane_url, mint_test_token, org, label)
+    erasing.ok("memory.set", agent="a", memory_key="seed", value="a note of the label")
+    assert _place(api, uri) == "H-1"
+
+    out = erasing.ok(
+        "erasure.request", scope_type="namespace", scope_value=label, requester="ops@acme.com"
+    )
+    assert out["status"] == "completed", out
+    assert _rows(ch_client, "loom.documents", org, shadow_of(ns), uri) > 0
+    assert await _leg(org, shadow_of(ns)) == 0
+
+    _release(api, "H-1")
+    assert await _leg(org, shadow_of(ns)) == 1
+    assert _rows(ch_client, "loom.documents", org, shadow_of(ns), uri) == 0
+    assert api.live(uri)
 
 
 @pytest.mark.slow
@@ -756,7 +819,9 @@ async def test_a_users_name_rewrite_in_pages_blanks_the_name_on_unheld_documents
             lambda: saga_steps._step_scrub_document_people_by_user(api.org, user),
             user_id=user,
         )
-        residue = await census.table_residue(api.org, "user", user, spellings=[user])
+        residue = await census.table_residue(
+            api.org, "user", user, contact_keys=[], spellings=[user]
+        )
     assert _protector(api, held) == f"human:{user}"
     assert _protector(api, free) == "<erased>"
     assert residue["loom.documents"] == 0
@@ -1141,6 +1206,77 @@ def _sha(original: bytes) -> str:
     return hashlib.sha256(original).hexdigest()
 
 
+def _upload(api: _Api, original: bytes) -> None:
+    """An upload of `original` for a later ingestion, as `api`'s principal."""
+    r = httpx.post(
+        f"{api.url}/v1/knowledge.upload",
+        params={
+            "org": api.org,
+            "namespace": api.ns,
+            "filename": "notes.md",
+            "sha256": _sha(original),
+        },
+        content=original,
+        headers=api.headers,
+        timeout=60.0,
+    )
+    assert r.status_code == 201, r.text[:300]
+
+
+async def _keeps_the_original_of_the_users_unexpired_upload(
+    url: str, mint: Any, records: _Records, originals: _Originals
+) -> None:
+    """A user adds a document with an original and a hold keeps it. The user's erasure
+    completes and waits at the document, and the user uploads the same bytes for a later
+    ingestion. Once the hold is released and the leg finished the row, the document is
+    gone, and the user's upload record of the bytes and the stored original stay: the
+    unexpired upload names them."""
+    org, tag = unique_org("eraseheldupl"), uuid.uuid4().hex[:6]
+    ns, user = f"ehn-{tag}", f"u-{tag}"
+    held = f"doc://held-{tag}.md"
+    same = _bytes_of(held)
+    author = _uploader(url, mint, org, ns, user)
+    author.add(held, original=same)
+    assert await records(org) == [(user, ns, _sha(same))]
+    api = _admin(url, mint, org, ns)
+    assert _place(api, held) == "H-1"
+
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="ops")
+    assert out["status"] == "completed", out
+    status = api.ok("erasure.status", erasure_id=out["erasure_id"])
+    assert status["waiting_on_holds"] == [
+        {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
+    ]
+    _upload(author, same)
+
+    _release(api, "H-1")
+    assert await _leg(org, ns) == 1
+    assert not api.live(held)
+    assert await records(org) == [(user, ns, _sha(same))]
+    assert await originals(org) == [_sha(same)]
+
+
+@pytest.mark.slow
+async def test_under_postgres_a_users_release_keeps_the_original_of_the_users_unexpired_upload(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
+    await _keeps_the_original_of_the_users_unexpired_upload(
+        control_plane_url, mint_test_token, _pg_upload_records, _pg_originals(ch_client)
+    )
+
+
+@pytest.mark.slow
+async def test_under_clickhouse_a_users_release_keeps_the_original_of_the_users_unexpired_upload(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    if pg.enabled():
+        pytest.skip("the upload records are ClickHouse rows under that authority")
+    await _keeps_the_original_of_the_users_unexpired_upload(
+        control_plane_url, mint_test_token, _ch_upload_records(ch_client), _ch_originals(ch_client)
+    )
+
+
 def _write_again(api: _Api, uri: str, original: bytes) -> None:
     """A second version of the document at `uri`, with other text and other bytes."""
     api.ok(
@@ -1479,7 +1615,7 @@ async def test_under_postgres_an_upload_record_written_while_the_users_step_runs
     counts none. The step runs once more, and the user uploads bytes no held document
     names: that record stays too, the census counts it, and the step run again erases
     the original and deletes the record. Every page is given the erasable originals its
-    step read, with the held namespace, and no held original."""
+    step read, with the held namespace and its derived shadow, and no held original."""
     pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
     from server.erasure.store import steps_pg
     from server.knowledge.store import blobs
@@ -1546,7 +1682,7 @@ async def test_under_postgres_an_upload_record_written_while_the_users_step_runs
 
     # The document of the user's that no hold keeps still names its original, erased by
     # the first run, so each read finds it erasable again.
-    assert [args[:2] + args[4:] for args in deleted] == [[org, user, [ns]]] * 3
+    assert [args[:2] + args[4:] for args in deleted] == [[org, user, [ns, shadow_of(ns)]]] * 3
     assert [sorted(args[3]) for args in deleted] == [
         [erased[2]],
         [erased[2]],

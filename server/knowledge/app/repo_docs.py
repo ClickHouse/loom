@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+from collections.abc import Sequence
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, TypedDict
 
@@ -30,7 +31,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import hit_copies, lexical_leg, source_publication
+from server.knowledge.app import field_masking, hit_copies, lexical_leg, source_publication
 from server.knowledge.app.facet_reads import FacetAsk
 from server.knowledge.domain.search_order import relevance_key
 from server.observability import degradations
@@ -307,14 +308,13 @@ async def resolve_repo_search(
     a source filter, since they belong to no source, nor one with a link filter, which is
     compiled over the base scope alone, nor one ordered by date: ranked by relevance and
     past its cursor, they would break its order and come back on every page."""
-    from server.knowledge.app.knowledge_search import resolve_search
+    from server.knowledge.app.knowledge_search import link_filtered, resolve_search
 
     input = input.model_copy(deep=True)
     base = await resolve_search(input, scope=scope)
     extra, dropped = None, False
     deadline = asyncio.get_running_loop().time() + settings.knowledge_repo_docs_timeout_s
-    linked = input.linked_to is not None or input.not_linked is not None
-    joins = not (input.sources or input.kinds or linked) and input.order != "recent"
+    joins = not (input.sources or input.kinds or link_filtered(input)) and input.order != "recent"
     if repo_namespace and input.query.strip() and joins:
         try:
             async with asyncio.timeout_at(deadline):
@@ -550,27 +550,43 @@ async def list_repo_docs(
             if shared:
                 hit = _LIST_CACHE.get((org, ns, limit))
                 if hit is not None:
-                    return RepoListing(ns, list(hit))
+                    return RepoListing(ns, await _masked(org, ns, hit))
             checked = await run_checked_list(request, plan, living=False)
             await settle([checked])
         # Check retained deadlines after the timeout context has finished its cleanup.
         if checked.proofs is not None and not checked.proofs.fresh():
             await checked.ordinary()
+        if plan.marked:  # kept by no one: masked as a list's rows, a copy by its mirror
+            await field_masking.mask_list_rows(org, checked.output.rows)
+        docs = [
+            RepoDoc(source_uri=r.source_uri, title=r.title, description=r.description)
+            for r in checked.output.rows
+        ]
+        if shared:  # kept unmasked, as every caller shares it; masked per serve
+            _LIST_CACHE.put((org, ns, limit), docs)
+        if not plan.marked:
+            docs = await _masked(org, ns, docs)
     except Exception as e:  # noqa: BLE001 — a failed additive listing cannot expose private details
         _note_dropped("repo_docs_unlisted", e, marked=marked)
         log.info("repo docs listing did not answer")
         return RepoListing(ns, [])
-    docs = [
-        RepoDoc(source_uri=r.source_uri, title=r.title, description=r.description)
-        for r in checked.output.rows
-    ]
-    if shared:
-        _LIST_CACHE.put((org, ns, limit), docs)
     proof = checked.proofs
     if proof is not None:
         # The docs section uses page rows/counts, never knowledge.list's cursor.
         proof = proof.selected({(ns, row.source_uri) for row in checked.output.rows})
     return RepoListing(ns, list(docs), proof)
+
+
+async def _masked(org: str, ns: str, docs: Sequence[RepoDoc]) -> list[RepoDoc]:
+    """`docs`, the namespace's own documents, with the values of each one's classed fields
+    the caller may not read masked in its title and description (`field_masking`)."""
+    texts = await field_masking.mask_texts(
+        org, [((ns, d["source_uri"]), (d["title"], d["description"])) for d in docs], "list"
+    )
+    return [
+        RepoDoc(source_uri=d["source_uri"], title=title, description=description)
+        for d, (title, description) in zip(docs, texts, strict=True)
+    ]
 
 
 def reset_cache_for_tests() -> None:

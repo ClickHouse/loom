@@ -55,6 +55,8 @@ def test_the_entity_extractor_leaves_a_held_row_without_a_failure(monkeypatch, e
         "memory_key": "k1",
         "memory_type": "semantic",
         "value": "User works with Alice at ClickHouse on the staging cluster.",
+        "label_set_id": 0,
+        "reach_removed": [],
     }
     applied: list[Any] = []
 
@@ -227,7 +229,7 @@ def test_tracker_embedding_records_no_error_for_a_held_namespace(monkeypatch, er
         async def upstream_embeddings_populated(self, org: str, ns: str) -> bool:
             return False
 
-    namespaces = [SimpleNamespace(org="acme", namespace="t-a")]
+    namespaces = [SimpleNamespace(org="acme", namespace="t-a", store="external")]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
     )
@@ -249,7 +251,7 @@ def test_tracker_embedding_records_no_error_for_a_held_namespace(monkeypatch, er
 def test_tracker_links_record_no_error_for_a_held_namespace(monkeypatch, error) -> None:
     from server.tracker.workers import links as w
 
-    namespaces = [SimpleNamespace(org="acme", namespace="t-a", restricted=False)]
+    namespaces = [SimpleNamespace(org="acme", namespace="t-a", restricted=False, store="external")]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
     )
@@ -660,6 +662,9 @@ def test_a_bootstrap_slice_held_at_a_file_leaves_its_cursor(monkeypatch, error) 
         async def get_state(self, org: str, ns: str, key: str) -> str:
             return ""
 
+        async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+            return dict.fromkeys(keys, "")
+
         async def set_state(self, org: str, ns: str, key: str, value: str, **k: Any) -> None:
             self.state[key] = value
 
@@ -723,6 +728,15 @@ class _IngestRepo:
     async def name_candidates(self, *a: Any, **k: Any) -> dict[str, Any]:
         return {}
 
+    async def ingest_refusals(self, org: str, ns: str) -> dict[str, str]:
+        return {}
+
+    async def retire_ingest_refusals(self, org: str, ns: str, retired: dict[str, str]) -> None:
+        assert not retired
+
+    async def record_ingest_refusals(self, org: str, ns: str, refused: dict[str, str]) -> None:
+        assert not refused
+
     def __getattr__(self, name: str) -> Any:
         if not name.startswith("live_") and name != "chunks_full_by_ids":
             raise AttributeError(name)
@@ -736,6 +750,7 @@ class _IngestRepo:
 def _heal_through_the_real_ingest(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     """The heals run the real `heal` and `ingest_file` over two files; only the
     embedder refuses."""
+    from server.code.app.index.denylist import Denylist
     from server.settings import settings
 
     class _Refusing:
@@ -747,8 +762,8 @@ def _heal_through_the_real_ingest(monkeypatch: pytest.MonkeyPatch, error: Except
     async def show(*a: Any, **k: Any) -> bytes:
         return b"def f():\n    return 1\n"
 
-    async def no_denylist(*a: Any, **k: Any) -> None:
-        return None
+    async def no_denylist(*a: Any, **k: Any) -> Denylist:
+        return Denylist()  # refuses nothing
 
     monkeypatch.setattr("server.code.app.index.gitrepo.show_file", show)
     monkeypatch.setattr("server.code.app.index.denylist.load_denylist", no_denylist)
@@ -778,7 +793,16 @@ def test_a_held_rechunk_heal_leaves_the_rechunk_cursor(monkeypatch, error) -> No
 
 
 @held
-def test_a_held_reconcile_heal_records_no_reconcile(monkeypatch, error) -> None:
+@pytest.mark.parametrize(
+    ("missing", "stale_paths"),
+    [({"a.py": "new", "b.py": "new"}, []), ({}, ["a.py", "b.py"])],
+    ids=["backfill", "stale heal"],
+)
+def test_a_held_reconcile_heal_records_no_reconcile(
+    monkeypatch, error, missing, stale_paths
+) -> None:
+    """A hold in the missing paths' backfill (the reconcile's first write) or in the stale
+    heal after it raises out of the reconcile and records no reconcile row."""
     from server.code.app.index import ingest_pass as ip
     from server.code.app.index import reconcile
     from server.settings import settings
@@ -786,7 +810,9 @@ def test_a_held_reconcile_heal_records_no_reconcile(monkeypatch, error) -> None:
     _heal_through_the_real_ingest(monkeypatch, error)
 
     async def stale(*a: Any, **k: Any) -> Any:
-        return SimpleNamespace(stale=["a.py", "b.py"], stale_count=2)
+        return SimpleNamespace(
+            stale=stale_paths, stale_count=len(stale_paths), retired={}, missing=missing, gone=[]
+        )
 
     async def scope(*a: Any, **k: Any) -> None:
         return None

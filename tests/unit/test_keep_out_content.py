@@ -174,6 +174,32 @@ async def test_a_long_text_is_hashed_off_the_event_loop(monkeypatch: pytest.Monk
     assert len(threads) == 1 and threads[0] != threading.main_thread().name
 
 
+async def test_every_entry_whose_form_a_version_writes_holds_it_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a document two entries keep out names only the first, an entry whose form
+    the text does not write is named, or the text is hashed on the event loop."""
+    ben = dataclasses.replace(
+        _entry(forms=frozenset({person_hash(ORG, "form", "ben@acme.com")})), entry_id="sx_2"
+    )
+    cy = dataclasses.replace(
+        _entry(forms=frozenset({person_hash(ORG, "form", "cy@acme.com")})), entry_id="sx_3"
+    )
+    threads: list[str] = []
+    real = keep_out.holders
+
+    def recorded(*args: Any) -> Any:
+        threads.append(threading.current_thread().name)
+        return real(*args)
+
+    monkeypatch.setattr(keep_out, "holders", recorded)
+    s = suppression.Suppressor.of(ORG, [_entry(), ben, cy])
+    held = await s.holders(URI, "Onboarding", "Ask ben@acme.com or ana@acme.com")
+    assert [e.entry_id for e in held] == ["sx_1", "sx_2"]
+    assert await s.holders("gdrive://acme/f/other", "Onboarding", "ana@acme.com") == ()
+    assert len(threads) == 1 and threads[0] != threading.main_thread().name
+
+
 def test_a_texts_forms_are_hashed_as_they_are_read() -> None:
     hashes = keep_out.form_hashes(ORG, "Questions go to Ana@Acme.com, and more words")
     assert next(hashes) == person_hash(ORG, "form", "ana@acme.com")
@@ -305,6 +331,25 @@ async def test_a_held_version_under_a_legal_hold_defers_the_retirement(sync: Syn
     assert _decided(deferred) == (URI, "restorable", "store_retired", "erasure")
     assert (deferred["state"], deferred["hold_ids"]) == ("deferred", [7])
     assert deferred["removal_id"] == deferral_id("store_retired")
+
+
+@pytest.mark.retirement_records
+async def test_a_held_version_names_the_erasure_on_a_deferral_already_waiting(
+    sync: Synced, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a deferral that waits on the hold already, which a listing naming the
+    address again would cancel, is left as it is rather than written again as the
+    erasure's, which no listing cancels."""
+
+    async def waiting(org: str, ns: str, uris: Any, *, source_name: str) -> set[str]:
+        return set(uris)
+
+    monkeypatch.setattr(document_removals, "waiting_on_hold", waiting)
+    sync.held = HeldSet({}, {URI: (7,)})
+    assert await _write(URI, "Questions go to ana@acme.com") is False
+    [deferred] = sync.records
+    assert _decided(deferred) == (URI, "restorable", "store_retired", "erasure")
+    assert deferred["state"] == "deferred"
 
 
 @pytest.mark.retirement_records

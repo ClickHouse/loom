@@ -440,9 +440,12 @@ async def test_server_enrolls_after_pair_verification_before_first_cell_read(mon
     monkeypatch.setattr(main, "get_client", lambda: SimpleNamespace(connect=AsyncMock()))
     monkeypatch.setattr(boot, "require_clickhouse_ready", AsyncMock())
     monkeypatch.setattr(boot, "register_readiness_checks", lambda ch: None)
+    monkeypatch.setattr(boot, "refuse_moved_away", AsyncMock())
     monkeypatch.setattr(boot, "run_fenced_boot_migrations", migrations)
     monkeypatch.setattr(boot, "require_keeper", AsyncMock())
     monkeypatch.setattr(boot, "require_storage_authority", paired)
+    # The latch's own boot read is not under test (test_session_protection_admission.py).
+    monkeypatch.setattr(boot, "require_session_protection", AsyncMock())
     monkeypatch.setattr(boot, "start_cell_gate", first_read)
     monkeypatch.setattr(barrier, "register_process", enrolled)
     monkeypatch.setattr(settings, "boot_migrate", migrate)
@@ -797,6 +800,7 @@ def test_nonmodel_principal_command_enrolls_before_acceptance(monkeypatch):
     monkeypatch.setattr(provider_command, "drain_task_sets", AsyncMock(return_value=True))
     monkeypatch.setattr(provider_command, "flush_registered_buffers", AsyncMock(return_value=True))
     monkeypatch.setattr(provider_command, "_retire_until", AsyncMock(return_value=True))
+    monkeypatch.setattr(provider_command, "retire_dead_on_host", AsyncMock(return_value=0))
     monkeypatch.setattr(_ch, "check_orgs", acceptance)
     assert sql_access._connected(work, orgs=("example",)) == 7
     assert retirement.get_gate().closed and retirement.get_gate().active == 0

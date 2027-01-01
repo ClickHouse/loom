@@ -219,6 +219,9 @@ def test_trace_conventions_imply_a_class() -> None:
     assert prov.class_from_trace("consolidate.dense") == "derived"
     assert prov.class_from_trace("okf:root/path.md") == "imported"
     assert prov.class_from_trace("memory:team-a/deploy-window") == "imported"
+    # The source an evidence import stores on a chunk sent with none names the import.
+    assert prov.class_from_trace("okf-import") == "imported"
+    assert prov.class_from_trace("okf-imported-notes") == ""
     # An app's address is no memory source, and keeps the class of its op.
     for app in ("memory://x/y", "memory:/x", "memory:"):
         assert prov.class_from_trace(app) == ""
@@ -278,6 +281,62 @@ def test_every_class_is_known_and_downgrades_are_a_subset() -> None:
         "imported",
         "external",
     } == prov.SOURCE_CLASSES
+
+
+@pytest.mark.parametrize(
+    ("stored", "served"),
+    [
+        ((), ""),
+        (("asserted", "derived"), ""),
+        (("asserted", "external"), "external"),
+        (("external", "imported"), "imported"),
+        (("external", ""), "imported"),
+        (("derived", "unknown"), "imported"),
+    ],
+)
+def test_text_from_several_records_is_served_under_their_strictest_copied_class(
+    stored: tuple[str, ...], served: str
+) -> None:
+    """Fails when text built from records of the `stored` classes is not served under
+    `imported` while one of them names it or no known class, else `external` while one
+    names it, else '' (`copied_of`)."""
+    assert prov.copied_of(*stored) == served
+
+
+@pytest.mark.parametrize(
+    ("own", "others", "stored"),
+    [
+        ("asserted", (), "asserted"),
+        ("asserted", ("asserted",), "asserted"),
+        ("asserted", ("derived",), "derived"),
+        ("derived", ("asserted",), "derived"),
+        ("asserted", ("external",), "external"),
+        ("derived", ("external",), "external"),
+        ("external", ("imported",), "imported"),
+        ("derived", ("",), "imported"),
+        ("asserted", ("unknown",), "imported"),
+        ("derived", ("extracted",), "derived"),
+        ("asserted", ("extracted",), "extracted"),
+        ("asserted", ("observed",), "observed"),
+        ("extracted", ("observed",), "extracted"),
+    ],
+)
+def test_text_a_write_keeps_takes_the_strictest_class_of_its_sources(
+    own: str, others: tuple[str, ...], stored: str
+) -> None:
+    """Fails when text a write of class `own` builds with text of the `others` classes is
+    stored under a class above one it came from: a copied class (`imported` over
+    `external`, and `imported` for no known class) over `derived` over `extracted` over
+    `observed` over `asserted` (`strictest_of`)."""
+    assert prov.strictest_of(own, *others) == stored
+
+
+def test_every_class_alone_is_stored_as_itself() -> None:
+    """Fails when `strictest_of` ranks no place for a source class (it would raise) or
+    names text of one class alone by another."""
+    assert {c: prov.strictest_of(c) for c in prov.SOURCE_CLASSES} == {
+        c: c for c in prov.SOURCE_CLASSES
+    }
 
 
 _CANDIDATE = "0b7e4a52-6a39-4d0c-9c1e-3f1f5a8d2e11"
@@ -367,3 +426,35 @@ def test_a_trace_that_names_nothing_has_no_reference(trace: str, kind: str) -> N
     assert source == prov.TraceSource(kind, ())
     assert prov.settled_state(source) == "none"
     assert prov.classify_trace("conversation:" + "t" * 512).refs == ("t" * 512,)
+
+
+@pytest.mark.parametrize(
+    ("chunks", "served"),
+    [
+        # A parent written in Loom, with a plain trace or none: the chunk names no class.
+        ([(["asserted"], "")], ""),
+        ([(["extracted"], "memory.set_from_messages:s1")], ""),
+        ([(["asserted"], "memory.set:refund_policy")], ""),
+        ([(["asserted"], "https://example.com/refunds")], ""),
+        # An OKF import's trace is copied text, whatever the parent, and so is the source
+        # an evidence import stores on a chunk sent with none.
+        ([(["asserted"], "okf:sessions/s1.md")], "imported"),
+        ([(["asserted"], "okf-import")], "imported"),
+        # A copied parent, whatever the trace.
+        ([(["imported"], "")], "imported"),
+        ([(["external"], "memory.set_from_messages:s1")], "external"),
+        ([(["asserted", "external"], "okf:sessions/s1.md")], "imported"),
+        # A parent row that names no class is read as copied.
+        ([([""], "")], "imported"),
+        # A chunk whose parent the read finds no row of.
+        ([([], "")], "imported"),
+        # Several chunks: the strictest, and a passage with one parentless chunk is copied.
+        ([(["asserted"], ""), (["external"], "")], "external"),
+        ([(["asserted"], ""), ([], "")], "imported"),
+    ],
+)
+def test_a_chunk_is_served_under_the_strictest_of_its_parent_classes_and_its_trace(
+    chunks: list[tuple[list[str], str]], served: str
+) -> None:
+    rows = [{"parent_classes": classes, "source_url": trace} for classes, trace in chunks]
+    assert prov.chunk_class(*rows) == served

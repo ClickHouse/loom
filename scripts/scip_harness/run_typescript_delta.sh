@@ -203,14 +203,19 @@ JSONEOF
       paths_rewrite "${configs[@]}"
     fi
   fi
-  local ws=() yarn_env=() modern_yarn lock
+  local ws=() ws_env=() modern_yarn lock
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
+  # scip-typescript lists a pnpm workspace by running `pnpm ls` with no flag;
+  # keep the shipped pnpm from fetching whatever version packageManager pins.
+  if [[ "$WORKSPACES" == --pnpm-workspaces ]]; then
+    ws_env+=(pnpm_config_pm_on_fail=ignore)
+  fi
   # scip-typescript lists a yarn workspace by running `yarn`, and neither Yarn may run the
   # repository's own Yarn binary. Yarn classic refuses a tree pinning a modern Yarn, so a
   # modern lockfile is listed with the shipped `yarn-modern`, under an rc name taken from
   # WORK's random suffix, which the repository cannot commit.
   if [[ "$WORKSPACES" == --yarn-workspaces ]]; then
-    yarn_env+=(YARN_IGNORE_PATH=1)
+    ws_env+=(YARN_IGNORE_PATH=1)
     # A regular yarn.lock that holds `__metadata:`; a link is listed as classic.
     lock="$CHECKOUT/yarn.lock"
     if [[ -f "$lock" && ! -L "$lock" ]] && grep -qF '__metadata:' "$lock"; then
@@ -224,8 +229,8 @@ JSONEOF
       fi
       mkdir -p "$WORK/modern-yarn"
       ln -sf "$modern_yarn" "$WORK/modern-yarn/yarn"
-      yarn_env+=(PATH="$WORK/modern-yarn:$PATH" YARN_RC_FILENAME=".loom-indexer-${WORK##*/}.yml")
-      yarn_env+=(YARN_ENABLE_TELEMETRY=0)
+      ws_env+=(PATH="$WORK/modern-yarn:$PATH" YARN_RC_FILENAME=".loom-indexer-${WORK##*/}.yml")
+      ws_env+=(YARN_ENABLE_TELEMETRY=0)
     fi
   fi
   if [[ ${#targets[@]} -eq 0 ]]; then
@@ -237,7 +242,7 @@ JSONEOF
     if [[ ${#ALL_PROJECTS[@]} -eq 0 ]]; then
       (
         # A subshell, not `env`: env would read a binary path holding `=` as a variable.
-        [[ ${#yarn_env[@]} -eq 0 ]] || export "${yarn_env[@]}"
+        [[ ${#ws_env[@]} -eq 0 ]] || export "${ws_env[@]}"
         NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
           "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
       )
@@ -273,8 +278,10 @@ JSONEOF
   # directory is a path, and a tab in it is a byte of the name. A tab-separated plan cut
   # `packages/li<TAB>b` at the tab, the indexer ran `packages/li`, and the delta left
   # without a skip record for the member whose rows the worker then retired.
-  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" --tree "$WORK/tree.json" \
-    "${known_args[@]}" -- "${targets[@]}" >"$WORK/plan" || exit $?
+  # The options come first: argparse in some Python 3.12 releases reads the targets as
+  # empty at the checkout when an option stands between the two, and then refuses them.
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan --tree "$WORK/tree.json" \
+    "${known_args[@]}" -- "$CHECKOUT" "${targets[@]}" >"$WORK/plan" || exit $?
   while IFS= read -r -d '' kind; do
     case "$kind" in
       config)

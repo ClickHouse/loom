@@ -5,7 +5,9 @@ import {
   chooseAudience,
   MAX_MEMBERSHIP_CACHE_S,
   MembershipCheck,
+  postable,
   WITHHELD_FOR_AUDIENCE,
+  within,
 } from "./audience.js";
 import { AuthError, NotAppliedError } from "./errors.js";
 
@@ -208,5 +210,125 @@ describe("checkMembers", () => {
     await a.audience.checkMembers(GROUP, ["ada@example.com"]);
     await a.withAudience(GROUP, (scoped) => scoped.audience.checkMembers(GROUP, ["ada@example.com"]));
     expect(sent).toHaveLength(1);
+  });
+});
+
+const WITHIN: [string | undefined | null, string, boolean][] = [
+  ["public", "public", true],
+  ["public", "group:eng", true],
+  ["internal", "everyone", true],
+  ["internal", "group:eng", true],
+  ["internal", "user:p@example.com", true],
+  ["internal", "public", false],
+  ["group:eng", "group:eng", true],
+  [" Group:Eng ", "group:eng", true],
+  ["group:eng", " GROUP:ENG ", true],
+  ["group:eng", "group:ops", false],
+  ["group:eng", "everyone", false],
+  ["user:p@example.com", "User:P@Example.com", true],
+  ["user:p@example.com", "user:p", false],
+  ["members", "group:eng", false],
+  ["personal", "user:p", false],
+  ["restricted:vault", "group:eng", false],
+  ["item_access", "everyone", false],
+  ["labelled", "group:eng", false],
+  ["unknown", "public", false],
+  ["", "everyone", false],
+  [undefined, "everyone", false],
+  [null, "everyone", false],
+];
+
+describe("within", () => {
+  it.each(WITHIN)("%j within %j is %s", (label, audience, expected) => {
+    expect(within(label, audience)).toBe(expected);
+  });
+
+  it.each(["", "  ", "group:", "user:", "team", "self"])("refuses the audience %j", (audience) => {
+    expect(() => within("public", audience)).toThrow(RangeError);
+    expect(() => postable([], audience)).toThrow(RangeError);
+  });
+});
+
+describe("postable", () => {
+  it("splits every hit of every section of a search answer", () => {
+    const memory = [{ memory_key: "a", audience_label: "group:eng" }, { memory_key: "b" }];
+    const notes = [{ memory_key: "n", audience_label: "personal" }];
+    const knowledge = [{ ref: "d1" }, { ref: "d2" }];
+    const turns = [{ ref: "s#1", audience_label: "public" }];
+    const profile = [{ label: "role", audience_label: "personal" }];
+    const issue = { number: 1, audience_label: "group:eng" };
+    const near = { number: 2, audience_label: "group:ops" };
+    const card = { ref: "card:wiki", audience_label: "group:eng" };
+    const operation = { ref: "card:wiki/search", type: "operation", audience_label: "item_access" };
+    const live = [{ id: "x", audience_label: "personal" }];
+    const rows = [{ op: "team/wiki/search", id: "r1" }];
+    const answer = {
+      memory: { results: memory, private_results: notes },
+      knowledge: { audience_label: "internal", results: knowledge },
+      conversations: { results: turns },
+      profile: { results: profile },
+      tracker: { results: [issue], nearest: [near] },
+      catalog: { results: [card, operation] },
+      live: { results: live, op_results: rows },
+      coverage: { complete: true, legs: [] },
+    };
+    const split = postable(answer, "Group:Eng");
+    expect(split.kept).toEqual([memory[0], ...knowledge, ...turns, issue, card]);
+    expect(split.refused).toEqual([memory[1], ...notes, ...profile, near, operation, ...live, ...rows]);
+    expect(postable(answer, "everyone").kept).toEqual([...knowledge, ...turns]);
+  });
+
+  it("never reads a section's label for a row of a live source's operation", () => {
+    const row = { op: "team/wiki/search", id: "r1" };
+    const hits = [{ id: "x" }];
+    const split = postable({ live: { audience_label: "public", results: hits, op_results: [row] } }, "public");
+    expect(split.kept).toEqual(hits);
+    expect(split.refused).toEqual([row]);
+  });
+
+  it("splits a knowledge.search answer's documents and its live hits", () => {
+    const live = [{ id: "x", audience_label: "personal" }, { id: "y" }];
+    const docs = [{ ref: "d1" }, { ref: "d2" }];
+    const split = postable({ audience_label: "internal", results: docs, live: { results: live } }, "everyone");
+    expect(split.kept).toEqual(docs);
+    expect(split.refused).toEqual(live);
+  });
+
+  it("refuses an answer in table form whole", () => {
+    const table = { columns: ["ref"], rows: [["d1"]], constants: {} };
+    expect(() => postable({ knowledge: table, memory: { results: [] } }, "everyone")).toThrow(TypeError);
+    expect(() => postable(table, "everyone")).toThrow(TypeError);
+  });
+
+  it("splits a list of hits or `_meta.ifc.items` by each label", () => {
+    const items = [
+      { ref: "d1", audience_label: "user:p@example.com" },
+      { ref: "d2", audience_label: "internal" },
+      { ref: "d3", audience_label: "public" },
+      { ref: "d4", audience_label: "members" },
+      { ref: "d5" },
+    ];
+    const split = postable(items, "User:P@Example.com");
+    expect(split.kept).toEqual(items.slice(0, 3));
+    expect(split.refused).toEqual(items.slice(3));
+    expect(postable(items, "user:p").kept).toEqual(items.slice(1, 3));
+  });
+
+  it("keeps a memory answer read under a person audience whole", () => {
+    const answer = {
+      results: [
+        { memory_key: "a", audience_label: "user:p@example.com" },
+        { memory_key: "b", audience_label: "internal" },
+      ],
+      taken_up_results: [{ memory_key: "c", audience_label: "public" }],
+    };
+    expect(postable(answer, "User:P@Example.com").refused).toEqual([]);
+  });
+
+  it("refuses every memory hit of a server that labels none", () => {
+    const hits = [{ memory_key: "a" }, { memory_key: "b" }];
+    const split = postable({ memory: { results: hits }, knowledge: { results: [] } }, "everyone");
+    expect(split.kept).toEqual([]);
+    expect(split.refused).toEqual(hits);
   });
 });

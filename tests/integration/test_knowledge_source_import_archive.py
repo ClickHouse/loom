@@ -1,7 +1,11 @@
 """knowledge.source.import_archive against a server: an admin's dry run records a previewing
 job that inspect lists to the namespace's admins alone, a second waits for it, and a
-cancel stops it; a writer is refused, another writer's upload is not found, and an export
-past knowledge_source_archive_max_bytes is refused with nothing written."""
+cancel stops it; a writer is refused, another writer's upload is not found, an export
+past knowledge_source_archive_max_bytes is refused with nothing written, a confirm
+without the source's name or a preview starts nothing, and an admin of another namespace
+reads the job's id as one that names no job. Through the real HTTP router in this
+process, a copy an import wrote reads as imported with its job, inspect names who
+confirmed the import, and a search finds the thread once."""
 
 from __future__ import annotations
 
@@ -10,6 +14,7 @@ import re
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -17,11 +22,19 @@ import pytest
 
 from server.knowledge.domain.slack_archive import MAX_ARCHIVE_PARTS, TOO_LARGE_REMEDY
 from server.transport import gates
-from tests.integration._archive import seed_chat_source, upload_part
+from tests.integration._archive import (
+    SOURCE_ID,
+    seed_chat_source,
+    seed_decision,
+    seed_job,
+    upload_part,
+)
 from tests.integration._eventually import overrides_adopted_sync
 from tests.integration._in_process import run
+from tests.integration._mirrored_copy import document
 from tests.integration._payloads import _post
 from tests.integration._resources import unique_org
+from tests.integration.test_catalog import served as served  # the fixture
 
 OP = "knowledge.source.import_archive"
 NAME = "eng-chat"
@@ -118,6 +131,53 @@ def test_a_writer_is_refused_and_another_writer_s_upload_is_not_found(chat: Chat
     assert chat.jobs(chat.admin) == []
 
 
+def test_a_confirm_without_the_name_or_a_preview_starts_nothing(chat: Chat) -> None:
+    """Fails when a confirm that names another source, or sends a hash no preview of the
+    source holds, writes a decision or answers otherwise than its refusal."""
+    unnamed = chat.call(chat.admin, confirm="ops-chat", preview_sha256="ab" * 32)
+    assert unnamed.status_code == 422, unnamed.text[:300]
+    assert _detail(unnamed)["code"] == "CONFIRM_REQUIRED"
+
+    stale = chat.call(chat.admin, confirm=NAME, preview_sha256="ab" * 32)
+    assert stale.status_code == 409, stale.text[:300]
+    assert _detail(stale)["reason"] == "preview_stale" and "job" not in _detail(stale)
+
+    refused = chat.call(chat.writer, confirm=NAME, preview_sha256="ab" * 32)
+    assert refused.status_code == 403, refused.text[:300]
+    assert chat.jobs(chat.admin) == []
+
+
+def test_an_admin_of_another_namespace_reads_a_job_id_as_unknown(
+    chat: Chat, mint_test_token: Any
+) -> None:
+    """Fails when an undo or a cancel sent in another namespace, to a source of the same
+    name, reads the job, or answers its id apart from one that names no job."""
+    r = chat.call(chat.admin, dry_run=True, upload_ids=[chat.upload(chat.admin)])
+    assert r.status_code == 200, r.text[:300]
+    job_id = r.json()["job"]["job_id"]
+    other = f"chat-{uuid.uuid4().hex[:6]}"
+    run(lambda: seed_chat_source(chat.org, other, NAME))
+    subject = f"archive-admin-{uuid.uuid4().hex[:6]}"
+    admin = mint_test_token(org=chat.org, namespaces=[other], roles=["admin"], subject=subject)
+    unknown = "ai_" + "0" * 24
+
+    def missing(job: str, **body: Any) -> dict[str, Any]:
+        """The 404 for `job` in the other namespace, its id written out of the message."""
+        sent = {"org": chat.org, "namespace": other, "name": NAME, **body}
+        r = _post(chat.base, admin, OP, sent)
+        assert r.status_code == 404, r.text[:300]
+        detail = _detail(r)
+        return {**detail, "message": detail["message"].replace(job, "<id>")}
+
+    for mode in ({"dry_run": True}, {"confirm": NAME, "preview_sha256": "ab" * 32}):
+        assert missing(job_id, undo_job=job_id, **mode) == missing(
+            unknown, undo_job=unknown, **mode
+        )
+    assert missing(job_id, cancel_job=job_id) == missing(unknown, cancel_job=unknown)
+    (listed,) = chat.jobs(chat.admin)
+    assert (listed["job_id"], listed["cancelled_by"], listed["undo"]) == (job_id, "", None)
+
+
 @pytest.fixture
 def max_bytes(control_plane_url: str) -> Iterator[None]:
     """knowledge_source_archive_max_bytes at 10 on every process; cleared afterwards."""
@@ -152,3 +212,52 @@ def test_an_export_past_the_limit_is_refused_with_nothing_written(
     )
     assert detail["message"].endswith(TOO_LARGE_REMEDY)
     assert chat.jobs(chat.admin) == []
+
+
+async def test_a_copy_an_import_wrote_reads_as_imported_and_is_found_once(
+    served: Any, mint_test_token: Any
+) -> None:
+    """Fails when a copy an archive import wrote answers another class or no job, when
+    inspect does not name the principal who confirmed the import, or when a search finds
+    the thread at more than its one address."""
+    from server.knowledge.domain import slack as slack_domain
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+
+    org, ns = unique_org("archive-copy"), "eng"
+    await seed_chat_source(org, ns, NAME, source_id=SOURCE_ID)
+    at = datetime.now(UTC).replace(microsecond=0)
+    job_id = await seed_job(org, ns, NAME, state="done", changed_at=at)
+    confirmer = "human:ana@example.com"
+    for kind in ("preview", "confirm"):
+        await seed_decision(org, ns, NAME, job_id, kind, by=confirmer, created_at=at)
+    uri = slack_domain.thread_address("T0123ABCD", "C0123ABCD", "1709283600.000100")
+    text = "harbour crane maintenance plan agreed in the archived thread"
+    await document(
+        org,
+        ns,
+        uri,
+        text,
+        title="#design · thread",
+        tags=(f"source:{NAME}",),
+        actor=SYNC_WORKER_ACTOR,
+        metadata={"source_import_job": job_id, "source_item_type": "slack_thread"},
+        source_class="imported",
+    )
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="admin@example.com")
+
+    async def call(op: str, **body: Any) -> dict[str, Any]:
+        r = await served.post(
+            f"/v1/{op}",
+            json={"org": org, "namespace": ns, **body},
+            headers={"Authorization": f"Bearer {admin}"},
+            timeout=60.0,
+        )
+        assert r.status_code == 200, r.text[:500]
+        return dict(r.json())
+
+    found = await call("knowledge.search", query=text, namespace_scope="this", rerank="none")
+    assert [(h["source_uri"], h["source_class"]) for h in found["results"]] == [(uri, "imported")]
+    got = await call("knowledge.get", source_uri=uri)
+    assert got["found"] and got["metadata"]["source_import_job"] == job_id
+    (job,) = (await call("knowledge.source.inspect", name=NAME))["archive_imports"]
+    assert (job["job_id"], job["state"], job["confirmed_by"]) == (job_id, "done", confirmer)

@@ -11,13 +11,33 @@
 // itself.
 import { post } from "../api";
 import type { Identity } from "../api";
-import type { KnowledgeSourceRate } from "../lib/knowledgeSources";
+import type { KnowledgeSourceProgress, KnowledgeSourceRate } from "../lib/knowledgeSources";
 import type { CoverageLeg } from "./skills";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 
 /** The most pages one read follows: a longer catalogue is listed with `loom sources catalog`. */
 export const CATALOG_MAX_PAGES = 20; // not a setting: the default reply budget reads a namespace in one page
+
+/** The parts of a card the Catalogue shows, which its read names in `fields`: every part
+ *  the server lists but `progress`, which reads every namespace's pass records and no card
+ *  shows (tests/unit/test_frontend_card_mirrors.py). A read that names none leaves
+ *  `contract` out, since it repeats the mode, words and data sets. */
+export const CARD_FIELDS = [
+  "items",
+  "mode",
+  "capabilities",
+  "clocks",
+  "data_sets",
+  "card_lint",
+  "lifecycle",
+  "pending_notice",
+  "rate",
+  "cost_30d",
+  "contract",
+  "probe",
+  "mode_advice",
+] as const;
 
 /** A read the server answered without the stored card: a blank card in its place would
  *  have a save replace the stored lists, so the reader offers no field. The message is
@@ -38,6 +58,9 @@ export interface WordView {
   proven_at: string | null;
   /** Why it is unproven; "" when proven, and always "" for anyone but an admin. */
   reason: string;
+  /** On a proven `person_listing` alone, to every reader: whether each person's listing holds
+   *  every item they can open. Null on any other word; an older server sends none. */
+  enumeration_complete?: boolean | null;
 }
 
 /** A rung of the mode ladder: `none`, `live`, `cache` (with `ttl_s`), `rolling` (with
@@ -297,6 +320,9 @@ export interface LiveOperationView {
   probed_at: string | null;
   /** Why the last probe failed; "" when it passed or none ran. */
   probe_reason: string;
+  /** Whose credential a call is sent with: the operation's own mode, else the source's; a
+   *  server a release behind leaves it out. */
+  credential_mode?: string;
   example: { op: string; arguments: Record<string, unknown> };
 }
 
@@ -312,6 +338,17 @@ export interface LiveCardView {
   ad_hoc_sql: boolean;
 }
 
+/** What an approved composite read's card adds: its parameters, its parts in order and a
+ *  call `live.query` takes as one of its `calls`. */
+export interface CompositeCardView {
+  /** The approved version's digest. */
+  digest: string;
+  /** The JSON Schema of a call's `params`. */
+  params: Record<string, unknown>;
+  example: Record<string, unknown>;
+  parts: { id: string; kind: string }[];
+}
+
 /** A source's card as `knowledge.source.list`, `.inspect` and a card write answer it. The
  *  item maps are inspect's and a write's, to a namespace admin; `card_lint` a namespace
  *  admin's. */
@@ -325,10 +362,16 @@ export interface SourceCardSummary {
   tags_pending: boolean | null;
   examples: CardExample[];
   lifecycle: CardLifecycle | null;
+  /** Whether the source's documents are produced from Loom reads; absent from an older
+   *  server. */
+  derived?: boolean;
+  /** Of a table or push source, to a namespace admin alone: the id of the webhook told of
+   *  its erasures, "" for none; null for anyone else, absent from an older server. */
+  owner_webhook?: string | null;
 }
 
 export interface CatalogCard {
-  /** `source`, `repository_set` or `registration`. */
+  /** `source`, `repository_set`, `registration` or `composite`. */
   type: string;
   name: string;
   namespace: string;
@@ -370,6 +413,12 @@ export interface CatalogCard {
   contract: ContractView | null;
   /** A live source's operations and schema cards; null on every other card. */
   live: LiveCardView | null;
+  /** An approved composite read's parameters, parts and call; null on every other card,
+   *  absent from an older server's card. */
+  composite?: CompositeCardView | null;
+  /** How far the source's current listing has come, as the reader may see it; null unless
+   *  `fields` names `progress`, absent from an older server's card. */
+  progress?: KnowledgeSourceProgress | null;
   /** The header of a card an earlier page served, carrying this page's items of it. */
   continued?: boolean;
 }
@@ -415,13 +464,14 @@ async function pages(
   return { pages: read, cut: typeof cursor === "string" && !!cursor };
 }
 
-/** The namespace's whole catalogue, each card complete (no `fields`). `lint` asks for the
- *  findings, which the server answers a namespace admin alone. */
+/** The namespace's whole catalogue, each card with every part the Catalogue shows, its
+ *  contract included, whose link pattern the Catalogue shows beside the words. `lint` asks
+ *  for the findings, which the server answers a namespace admin alone. */
 export function readCatalog(
   scope: Scope,
   opts: { lint: boolean; signal?: AbortSignal },
 ): Promise<{ pages: KnowledgeCatalogOutput[]; cut: boolean }> {
-  return pages({ org: scope.org, namespace: scope.namespace, lint: opts.lint }, opts.signal);
+  return pages({ org: scope.org, namespace: scope.namespace, fields: CARD_FIELDS, lint: opts.lint }, opts.signal);
 }
 
 /** One source's items as its card serves them, in server order, for the Edit card dialog.

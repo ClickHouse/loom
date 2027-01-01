@@ -119,7 +119,9 @@ class Memory:
         return ["team"], self.cut
 
     async def session_reach(self, org: str, names: list[str]) -> SessionReach:
-        return SessionReach(readable=tuple(names), admin=())
+        return SessionReach(
+            readable=tuple(names), admin=(), viewer_unverified=False, admin_unverified=False
+        )
 
     async def recent_sessions(self, org: str, ns: Any, **kw: Any) -> list[RecentSession]:
         self.asked.append(kw)

@@ -76,15 +76,21 @@ class BisectSource:
         self.scan: dict[str, Any] | None = None
         self.calls: list[str] = []
         self.rels: Any = None
+        self.repo_names = ["ClickHouse/ClickHouse"]
 
-    def repos(self) -> list[str]:
-        return ["ClickHouse/ClickHouse"]
+    async def repos(self) -> list[str]:
+        return list(self.repo_names)
 
     async def items_by_number(
         self, org: str, ns: str, nums: list[int]
     ) -> dict[int, dict[str, Any]]:
         self.calls.append("items")
         return {n: self.issue for n in nums if n == self.issue["number"]}
+
+    async def items_by_ref(self, org: str, ns: str, refs: list[str]) -> dict[str, dict[str, Any]]:
+        self.calls.append("items")
+        held = f"{self.issue['repo']}#{self.issue['number']}"
+        return {r: self.issue for r in refs if r == held}
 
     async def edges_from(
         self, org: str, ns: str, refs: Any, rels: Any = None, *, budget_ms: Any = None

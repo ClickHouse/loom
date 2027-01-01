@@ -175,14 +175,29 @@ async def test_a_plain_insert_projects_its_edges_as_an_embedded_write_does(
     monkeypatch.setattr(memory_repo, "tombstone_vectors_of", _nothing)
     w = set_commit._SetWrite(
         input=MemorySetInput(
-            org="o", namespace="n", agent="a", memory_key="k", value="Alice works with Bob"
+            org="o",
+            namespace="n",
+            agent="a",
+            memory_key="k",
+            memory_type="episodic",
+            value="Alice works with Bob",
         ),
         version=2,
         retyped_from="",
         existing=None,
         expires_at=None,
         new_sha="sha",
-        memory_row={"version": 2},
+        memory_row={
+            "org": "o",
+            "namespace": "n",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "k",
+            "memory_type": "episodic",
+            "sensitivity": "",
+            "version": 2,
+        },
         memory_id="m1",
         had_existing_row=revised,
     )
@@ -356,6 +371,7 @@ def _revision(*, relations: bool = False, restated: bool = False, memory_type: s
         valid_at=None,
         valid_to=None,
         sensitivity="",
+        entities=[],
         files=[],
         source_resource_id="",
         source_class="",

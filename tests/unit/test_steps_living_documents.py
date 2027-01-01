@@ -8,6 +8,7 @@ cursors stop naming an erased document."""
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -404,7 +405,8 @@ async def test_the_documents_naming_the_user_are_read_once_each_under_the_filter
             org=org,
             namespace=namespace,
             source_uri=uri,
-            doc_id=f"{namespace}-{uri}-{version}",
+            # A UUID column: ClickHouse refuses a text it cannot parse as one.
+            doc_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{org}/{namespace}/{uri}#{version}")),
             content="text",
             version=version,
             user_id="bo",

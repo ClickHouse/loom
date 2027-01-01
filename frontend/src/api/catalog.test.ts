@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CardUnreadError,
+  CARD_FIELDS,
   CATALOG_MAX_PAGES,
   readCatalog,
   readRepositorySetCard,
@@ -18,6 +19,7 @@ import fixture from "./catalog.fixture.json";
 const ADMIN: KnowledgeCatalogOutput = fixture.admin;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
 const LIVE: CatalogCard = fixture.live;
+const COMPOSITE: CatalogCard = fixture.composite;
 const SCOPE = { org: "acme", namespace: "eng" };
 
 let answer: (body: Record<string, unknown>) => KnowledgeCatalogOutput;
@@ -57,19 +59,30 @@ describe("the fixture's pages", () => {
     expect(op?.params.map((p) => p.name)).toEqual(["start", "level"]);
     expect(LIVE.live?.schema_cards).toEqual(["live-card:events:db.errors"]);
   });
+
+  // Fails when a composite read's card stops carrying its parts in order and its call.
+  it("carry a composite read's parts and call", () => {
+    expect(COMPOSITE.type).toBe("composite");
+    expect(COMPOSITE.composite?.parts.map((p) => p.id)).toEqual(["blockers", "branches", "fixes", "lines"]);
+    expect(COMPOSITE.composite?.example.op).toBe("eng/composite/blocker_fixes");
+  });
 });
 
 describe("readCatalog", () => {
-  // Fails when a read sends `fields` (the card would be partial), drops `lint`, or does not
+  // Fails when a read names fewer parts than a card shows (the card would be partial, or
+  // carry no contract), asks for the progress no card shows, drops `lint`, or does not
   // follow the cursor.
-  it("reads every page with the whole card", async () => {
+  it("reads every page with the parts a card shows and its contract", async () => {
     answer = (body) => (body.cursor ? VIEWER : { ...VIEWER, next: { arguments: { cursor: "c2" } } });
     const read = await readCatalog(SCOPE, { lint: false });
     expect(read.pages).toHaveLength(2);
     expect(read.cut).toBe(false);
+    const fields = [...CARD_FIELDS];
+    expect(fields).toContain("contract");
+    expect(fields).not.toContain("progress");
     expect(sent()).toEqual([
-      { org: "acme", namespace: "eng", lint: false },
-      { org: "acme", namespace: "eng", lint: false, cursor: "c2" },
+      { org: "acme", namespace: "eng", fields, lint: false },
+      { org: "acme", namespace: "eng", fields, lint: false, cursor: "c2" },
     ]);
   });
 

@@ -9,13 +9,12 @@ Configured caps target the deployment-wide rate; each replica's bucket refills a
 `loom.instances` row (`replica_count()`), floored at LOOM_REPLICA_COUNT, and keeps the
 configured capacity (`_scale_for_replicas`).
 
-Within one replica the web workers share one table: a
-memory-mapped file under /tmp holds the buckets for every process of a
-`uvicorn --workers N` server, so a keep-alive client pinned to one worker
-sees the whole per-replica rate, not 1/N of it. When the table cannot be
-opened, or the server runs one worker, buckets live in this process and
-the rate is divided by the worker count too;
-`/v1/health` reports which (`ratelimit.backend`).
+Within one replica the web workers share one table: a memory-mapped file in the runtime
+directory, or at LOOM_RATELIMIT_SHARED_PATH, holds the buckets for every process of a
+`uvicorn --workers N` server, so a keep-alive client pinned to one worker sees the whole
+per-replica rate, not 1/N of it. When the table cannot be opened, or LOOM_RATELIMIT_SHARED
+leaves it off (`off`, or `auto` with one worker), buckets live in this process and the
+rate is divided by the worker count too; `/v1/health` reports which (`ratelimit.backend`).
 
 Bucket fill is per host on purpose: it refills in seconds, and a ClickHouse
 round trip per request is the wrong trade. The admin overrides are the
@@ -79,18 +78,26 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     # that rewrite and not by the request.
     "skill.delete": "skill.delete",
     # A worker subject's reads (its poll for a turn, a page of what its source holds, a
-    # renewal of its turn's upstream share) and its writes (an upload, a commit): their
-    # own buckets, so a fleet of workers never spends a namespace's knowledge.add
-    # budget, and a poll storm never refuses a commit.
+    # renewal of its turn's upstream share) and its writes (an upload, a commit, a page of
+    # a source's users and groups): their own buckets, so a fleet of workers never spends
+    # a namespace's knowledge.add budget, and a poll storm never refuses a commit.
     "knowledge.source.worker.claim": "source.worker.poll",
     "knowledge.source.worker.stored": "source.worker.poll",
     "knowledge.source.worker.renew": "source.worker.poll",
     "knowledge.source.worker.put": "source.worker.write",
+    "knowledge.source.worker.put_batch": "source.worker.write",
     "knowledge.source.worker.commit": "source.worker.write",
+    "knowledge.source.worker.put_identities": "source.worker.write",
     # A client's reports of its run's live state: their own bucket, so reports never
     # spend the budget of the ops filed under default (the run's own begin and close
     # among them), and a report storm stops at its own limit.
     "run.progress": "run.progress",
+    # An ontology file's plan and apply parse a document of up to 2 MiB (about 0.6 s of
+    # libyaml holding the interpreter at the bound) and check every term it names: their
+    # own bucket, so a CI run and an admin's review never spend the namespace's other
+    # budgets, and a parse storm stops at its own limit.
+    "namespace.plan_ontology": "ontology.file",
+    "namespace.apply_ontology": "ontology.file",
 }
 
 # Exact-key memory reads: one primary-key lookup each, and the shape an agent that uses loom
@@ -134,6 +141,7 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
         "knowledge.access.explain",
         "knowledge.catalog",
+        "knowledge.composite.list",
         "knowledge.corrections.get",
         "knowledge.corrections.list",
         "knowledge.covering",
@@ -152,6 +160,7 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
         "knowledge.source.inspect",
         "knowledge.source.list",
         "knowledge.source.live",
+        "knowledge.source.locate",
         "knowledge.source.parse_links",
         "knowledge.source.push_status",
         "knowledge.source.worker_accounts",
@@ -227,8 +236,9 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     # revisions in a row; the sustained rate keeps queued rewrites of the table apart.
     "skill.delete": Limit(capacity=10, rate=1 / 60),  # 1/min
     # One worker subject's polls: an agent's draw on its own namespace, any other
-    # subject's on a slot of its own. A claim names no namespace, so its handler draws
-    # these buckets, not the transport; a fleet shares the org's (`DEFAULT_ORG_LIMITS`).
+    # subject's on a slot of its own. A claim skips the gate's namespace check, so its
+    # handler draws these buckets, not the transport; a fleet shares the org's
+    # (`DEFAULT_ORG_LIMITS`).
     "source.worker.poll": Limit(capacity=20, rate=2),
     # A turn commits a checkpoint every few seconds at most and ends within its bound.
     "source.worker.write": Limit(capacity=40, rate=0.5),
@@ -237,6 +247,10 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     # three times that, stays under the 250 a second one replica served, and 500 a second
     # ran out of its ClickHouse connections (docs/architecture/run-coordination.md).
     "run.progress": Limit(capacity=100, rate=50),
+    # A review is a plan, a re-plan and an apply (2 to 4 tokens), so two admins and a CI
+    # run fit the burst; one parse every 5 s sustained keeps a 2 MiB file's parse to about
+    # an eighth of a replica's second per namespace.
+    "ontology.file": Limit(capacity=12, rate=1 / 5),
     "default": Limit(capacity=50, rate=10),
 }
 

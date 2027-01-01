@@ -362,11 +362,14 @@ async def test_a_write_held_as_a_draft_keeps_its_links(
     if live_revision is not None:
         head = _head("a.md").model_copy(update={"revision": live_revision})
     stamp = {"actor": AGENT}
+    # The verdict is handed the original the body sends, as the write hands it.
+    fresh = writes._fresh_original(body)
     if answer == "draft":
-        assert await writes._verdict("knowledge.add", body, stamp, head, None, links) == "draft"
+        verdict = await writes._verdict("knowledge.add", body, stamp, head, None, links, fresh)
+        assert verdict == "draft"
         return
     with pytest.raises(AuthInsufficientError) as refused:
-        await writes._verdict("knowledge.add", body, stamp, head, None, links)
+        await writes._verdict("knowledge.add", body, stamp, head, None, links, fresh)
     assert refused.value.extra["reason"] == "review_required"
 
 
@@ -387,9 +390,9 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
     from server.knowledge.app.link_targets import LinkPlan, ResolvedSource, ResolvedTarget
     from server.knowledge.domain.document_links import TargetHead
     from server.knowledge.store import document_drafts as store
-    from tests.unit.test_bulk_add_replace import _Store
+    from tests.unit.document_store_fake import DocumentStore
 
-    world = _Store(monkeypatch)
+    world = DocumentStore(monkeypatch)
     uris = ("a.md", "built.md", "kept.md", "ended.md", "same.md", "old.md", "old2.md", "src.md")
     world.documents = {uri: _head(uri) for uri in uris}
     # holds what kept.md sends: `derived_from` stores the text as `derived`
@@ -1119,8 +1122,12 @@ def test_a_draft_that_declared_no_class_is_fenced_as_the_copied_document_it_draf
         Live(True, 3),
         content=True,
     )
-    own = app.draft_out(_row(title="Refunds", change_note="Tidy"), Live(True, 3), content=True)
-    assert (declared_none.source_class, own.source_class) == ("", "direct")
+    own = app.draft_out(
+        _row(source_class="asserted", title="Refunds", change_note="Tidy"),
+        Live(True, 3),
+        content=True,
+    )
+    assert (declared_none.source_class, own.source_class) == ("", "asserted")
     got = KnowledgeGetOutput(
         found=True,
         source_uri="a.md",
@@ -1253,3 +1260,23 @@ async def test_a_decisions_audit_row_keeps_the_notes_length_and_no_hash_of_it(
     written = json.dumps(row["subject"])
     assert note not in written and hashlib.sha256(note.encode()).hexdigest() not in written
     assert "note_sha256" not in row["subject"]
+
+
+def test_a_publish_settled_over_a_head_the_read_leaves_out_names_the_reason() -> None:
+    """Fails when a publish the write path settled over a head ClickHouse does not hold
+    answers that a revision was published after the draft was made, or when a `conflict`
+    without that mark stops answering it."""
+    from server.core.errors import DraftOutdatedError
+    from server.knowledge.app import drafts as app
+    from server.knowledge.domain import write_outcome
+    from server.knowledge.store import pg_documents
+
+    draft = _row(base_revision=1)
+    live = write_outcome.Live(True, 1, "b" * 64, AGENT, AT, "doc-1")
+    marked = write_outcome.Settled("conflict", live, live.current(), unpublished=True)
+    refused = app._settled(draft, marked)
+    assert isinstance(refused, pg_documents.HeadUnpublished)
+    detail = refused.to_detail()
+    assert detail["reason"] == "head_unpublished" and repr(draft.source_uri) in detail["message"]
+    unmarked = write_outcome.Settled("conflict", live, live.current())
+    assert isinstance(app._settled(draft, unmarked), DraftOutdatedError)

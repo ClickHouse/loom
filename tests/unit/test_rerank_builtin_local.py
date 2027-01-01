@@ -3567,7 +3567,7 @@ async def test_a_context_pack_memory_section_names_a_head_its_sections_share_sho
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A context.pack's sections stop at three quarters of its `deadline_ms`, a fixed cut
-    (`context_pack._sections_by`), and its memories section runs memory search with the
+    (`context_pack._await_sections`), and its memories section runs memory search with the
     namespace's reranker. At 0.9 s a pair, a pack with 4 s of `deadline_ms` leaves its
     sections 3 s, so builtin:local fits the two of its candidates that end by that cut
     less CUT_RESERVE_S, where three would end by the cut. Memory search has no `partial`

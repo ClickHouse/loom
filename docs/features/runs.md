@@ -182,8 +182,9 @@ a close writes above every fill made since it read the row (`run.complete` at th
 clock's version, the idle close one second of the nanosecond clock above the row it
 read), so a close that lands at the same moment stands with the summary it sent or
 kept, and of two saves that land together only one's additions are kept. A run the
-caller's token does not reach, a curator pass or request
-([ids the server reserves](#ids-the-server-reserves)) and a save that adds no done item
+caller's token does not reach, a run under an id the server reserves (an MCP session's
+run, a curator pass or a request:
+[ids the server reserves](#ids-the-server-reserves)) and a save that adds no done item
 or dead end are left alone. With conversation recording off, an automatic save
 (`precompact`, `session_end`, `stop`) stores nothing and fills nothing; a `manual` or
 `model` save stores the brief and fills the summary. A fill that fails never fails the
@@ -619,12 +620,14 @@ cx-99887766  ~/wt/api-2  Working: last activity just now                    code
 `loom runs show <run>` prints one run: its goal, its state with whose run it is, its
 client, branch and worktree and, on your own run, who sees it; then its summary, checks,
 requirements, commits and pull requests, intents, decisions and questions, its grade and
-its figures. `<run>` is a run id; the start of one, four characters or more, matched
-against the runs active or closed in the last day, which exits 2 listing the runs when
-it matches several and names the run it opened on standard error when its id is longer;
-or `.` or a directory, for your active run whose worktree holds it, the deepest of
-several. An id no run of the fleet starts with is read in `--namespace`, else in your
-token's namespace first, then in the rest of the fleet.
+its figures. The figures name the memories the run `used` and, when there are any, those
+that `misled` it and those it `likely used`; your own private notes among them, which
+the team cannot read, are marked `(private)`. `<run>` is a run id; the start of one, four
+characters or more, matched against the runs active or closed in the last day, which
+exits 2 listing the runs when it matches several and names the run it opened on standard
+error when its id is longer; or `.` or a directory, for your active run whose worktree
+holds it, the deepest of several. An id no run of the fleet starts with is read in
+`--namespace`, else in your token's namespace first, then in the rest of the fleet.
 
 ### Runs of a pull request
 
@@ -1147,7 +1150,8 @@ can say what was used. These lists travel on `run.complete`:
 - **`memories_misled`** — the keys that sent the agent the wrong way. Each gets a `misled`
   event and one `harm` event, whatever the outcome: a run can succeed in spite of a
   memory. A failed run's `memories_used` get `harm` and no `misled`: a run that fails does
-  not say which memory was wrong.
+  not say which memory was wrong. In the SDKs' run handles, `run.misled(...)` (Python) and
+  `RunFinishOptions::memories_misled(...)` (Rust) name them.
 - **`memories_likely_used`** — at most 100 keys the session's client judges were used, from
   what it saw of the session. Each gets a `likely_used` event, which ranks no memory. The
   field is not listed over MCP: an agent knows what it used. The Claude Code and Codex
@@ -1242,10 +1246,13 @@ whose input names no namespace, such as `erasure.export`, records the namespace 
 item it serves. A stored answer replayed for an `Idempotency-Key` is recorded the same
 way, under the resend's run and token, before it is served: the namespaces its first
 call's handler noted, which the stored answer keeps, each one that call was admitted on,
-and the one the call addressed, else those its items name. The record is one waited insert that every ClickHouse replica can read
-(`loom.run_reads`, or its Postgres twin under the Postgres authority). It is kept so a
-run's writes can be labelled with what the run read; no write is labelled from it yet
-(`ops.capabilities` answers `write_labels: "pending"`).
+and the one the call addressed, else those its items name. A call that served an item
+whose namespace could not be read stores no answer unless it writes (a write's dry run
+does not), so its resend runs again and marks its run incomplete again; a content write's
+answer is stored all the same, since running its resend would write a second time. The
+record is one waited insert that every ClickHouse replica can read (`loom.run_reads`, or
+its Postgres twin under the Postgres authority). It is kept so a run's writes are labelled
+with what the run read ([labelling a write from its run](#labelling-a-write-from-its-run)).
 
 - **The run.** A request's reads go under the run its `X-Loom-Run-Id` header names, else
   under its MCP session's run, when that run belongs to the caller's run family: the
@@ -1263,29 +1270,38 @@ run's writes can be labelled with what the run read; no write is labelled from i
   authority a run holds one begin row.
 - **Token runs.** A bot's reads also go under its token's run, one per delegator and
   audience, which holds what the bot read outside any run.
+- **Mirrored documents.** Each mirrored document a read serves is recorded too, under the
+  run and under its reader (the sign-in session, the bot or the token), where it counts
+  for `LOOM_LABELS_TOKEN_RUN_WINDOW_S` (8 hours by default): for a bot's write in any run
+  or none, and for a person's write in any run of the person's that its target labels
+  ([per-item reads](../architecture/labels.md#per-item-reads-and-attribution)). A stored
+  answer keeps the documents its call served, and its replay records them again. When that
+  record cannot be stored and no marker can say so, the read is refused for a person too,
+  cause `items`.
 - **Who records.** Every person's reads are recorded, and every bot's that can write. A
   read-only bot records nothing, unless it was registered with `--companion-writer` naming
   the bot that writes what it reads.
 - **When the record cannot be stored.** A bot that can write is refused, 503
-  `BACKEND_UNAVAILABLE` with reason `run_label_unavailable` and a `cause`, and nothing the
-  read found reaches it; retry after `Retry-After`. An answer that holds more items than
-  Loom reads to record its namespaces would be refused on every resend, so it refuses a
-  bot that can write with 422 `SCOPE_TOO_LARGE`, reason `answer_too_large`: ask for fewer
-  items. A person's read is served once the run
-  is marked incomplete, with a plain insert that lands while the replicas' quorum is lost.
-  A person is refused as well when no marker lands either (cause `store`), or when the
-  run the request names cannot be read (cause `store_unavailable`): Loom cannot then tell
-  whose run it is, so it can neither record nor mark it. What does not depend on the
-  answer, the run the request names and which releases serve, is decided before the call
-  runs, so a call that writes and returns content (`memory.set`, `task.create`) is
-  refused only before it writes. Once it has written, its record not stored marks the
-  run incomplete, a bot's too, and the reply is served: a client never resends a write
-  that landed. When no marker lands either, the write is still served, and the run's
-  record lacks its reads with no marker saying so. Each call served after its record
-  failed to store is counted by cause and by whether its run was marked
-  ([`loom.run.reads_incomplete`](../operations/monitoring.md#watch), `outcome` `marked` or
-  `unmarked`). Every other content call is a read here, an audited one
-  (`knowledge.synthesize`) and one above the viewer role (`erasure.export`) included.
+  `BACKEND_UNAVAILABLE` with reason `run_label_unavailable` and a `cause`, and nothing
+  the read found reaches it; retry after `Retry-After`. An answer that holds more items
+  than Loom reads to record its namespaces would be refused on every resend, so it
+  refuses a bot that can write with 422 `SCOPE_TOO_LARGE`, reason `answer_too_large`:
+  ask for fewer items. A person's read is served once the run is marked incomplete, with
+  a plain insert that lands while the replicas' quorum is lost. A person is refused as
+  well when no marker lands either (cause `store`), or when the run the request names
+  cannot be read (cause `store_unavailable`): Loom cannot then tell whose run it is, so
+  it can neither record nor mark it. What does not depend on the answer, the run the
+  request names and which releases serve, is decided before the call runs, so a call
+  that writes and returns content (`memory.set`, `task.create`) is refused only before
+  it writes. Once it has written, its record not stored marks the run incomplete, a
+  bot's too, and the reply is served: a client never resends a write that landed. When
+  no marker lands either, the write is still served, and the run's record lacks its
+  reads with no marker saying so. Each call served after its record failed to store is
+  counted by cause and by whether its run was marked
+  ([`loom.run.reads_incomplete`](../operations/monitoring.md#watch), `outcome` `marked`
+  or `unmarked`). Every other content call is a read here, an audited one
+  (`knowledge.synthesize`), one above the viewer role (`erasure.export`) and a write's
+  dry run (`dry_run=true`, which makes none of the write's changes) included.
 - **Parent runs.** `run.begin` takes `parent_run`, the run this run continues: the reads
   its record holds count as this run's too. The parent must belong to the caller's run
   family (or be the run of a bot that names the caller as its companion writer), and it
@@ -1308,16 +1324,22 @@ run's writes can be labelled with what the run read; no write is labelled from i
   (`run_label_unavailable`) when either insert fails, for a person too.
 - **Retention.** Each row expires `LOOM_RUN_READS_RETENTION_DAYS` (30 by default) after
   it is written: a parent must have begun within it, and an older run reads as one with
-  no record. Under the Postgres authority the retention sweep deletes expired rows.
+  no record. A mirrored document's read under its reader expires after seven days, the
+  longest `LOOM_LABELS_TOKEN_RUN_WINDOW_S` can be, when that is sooner. Under the Postgres
+  authority the retention sweep deletes expired rows.
 - **Erasure.** A namespace erasure deletes the runs' reads of that namespace, a user
-  erasure the reads the user made or that were made for them, and a session erasure the
-  reads of that namespace's session, by the namespace each request named as its own,
-  whatever namespace it read. Each reader's read of a namespace is a row of its own, so
-  erasing one reader leaves the run's record of another's read of the same namespace. A
-  process remembers the reads it recorded, so a reply that repeats them writes nothing,
-  until the namespace's next erasure or, for a user or session erasure, until it hears
-  of it on the grant watermark (`LOOM_ACL_WATERMARK_POLL_SECONDS`); a process that
-  cannot read the watermark remembers them for at most five minutes.
+  erasure the reads the user made or that were made for them, a session erasure the reads
+  of that namespace's session, by the namespace each request named as its own, whatever
+  namespace it read, and a person erasure the reads of its namespaces that name the person
+  by an address or chat member id that is no Loom account, and those of a run's begin,
+  parent and marker rows that name the person, found by the namespace their request named
+  as its own ([person erasure](../architecture/speaker-erasure.md)). Each reader's read of a
+  namespace is a row of its own, so erasing one reader leaves the run's record of
+  another's read of the same namespace. A process remembers the reads it recorded, so a
+  reply that repeats them writes nothing, until it hears on the grant watermark
+  (`LOOM_ACL_WATERMARK_POLL_SECONDS`) of an erasure that deleted runs' reads, a
+  namespace's, a user's, a session's or a person's; a process that cannot read the
+  watermark remembers them for at most five minutes.
 
 Nothing is recorded, and nothing refused, until every live replica runs the release that
 added the record; until then a process that cannot read which releases serve records
@@ -1334,15 +1356,39 @@ holds an incomplete record that is not marked as such.
 
 ### Labelling a write from its run
 
-`memory.set`, `memory.pin` and `knowledge.upsert` compute each write's label from the
-writer's run and what the write declares ([labels](../architecture/labels.md#computing-a-writes-label)):
+`memory.set`, `memory.pin`, `knowledge.upsert`, `working_memory.set`, `working_memory.append`
+and `working_memory.replace` compute each write's label from the writer's run and what the
+write declares ([labels](../architecture/labels.md#computing-a-writes-label)):
 
-- **The run.** A bot's write reads its run's record and the runs it continues; when that
-  holds no read, its token run's. A person's write reads neither.
+- **The run.** A bot's write (its own token, a delegation it holds, a caller acting for a
+  person) reads its run's record and the runs it continues; when that holds no read, its
+  token run's. When the run did record reads, what only the token run read is left out
+  and named in the write's audit row (`token_run_excluded`). A person's write (their own
+  token, a personal agent's, a public client's) reads its run only in a namespace or
+  collection whose admin turned on `label_person_writes` (`namespace.register`,
+  `collection.settings_set`); there a run that lost reads, continues one or cites one in
+  `derived_from_run` refuses the write 503 `derivation_pending` until the person writes
+  from a new run that neither continues nor cites such a run, and a personal agent's write
+  that sends no run, `derived_from_run`, `derived_from` or `labels` is refused 422
+  `derivation_required` with `setting: label_person_writes`.
+- **One person.** A bot's write for the audience `user:<person>`, or from reads made for
+  it, is that person's: its label carries the person's entry, it stores the person as its
+  `user_id` (another named user is refused 422 `person_entry_user`, as is a working-memory
+  write that does not name the person's login handle as the directory spells it, since a
+  block is read by its exact identity), and it is served to the person and to that
+  bot reading for the person alone.
+  A label names one person at most (422 `label_too_wide`, `cause: persons`): write for one
+  person per run.
+- **`derived_from_complete`**, from a bot registered with `--declares-derivation`, builds
+  the label from `derived_from` and `labels` alone; what the runs read beyond them is named
+  in the audit row (`excluded_reads`). From any other writer it is refused 422
+  `declares_derivation_required`.
 - **`derived_from_run`** cites another run whose reads the write derives from: one of the
   writer's family, or of a bot that names the writer its companion writer, begun within
-  `LOOM_RUN_READS_RETENTION_DAYS`. Any other run answers 422 `derivation_unknown`, one body
-  for every case.
+  `LOOM_RUN_READS_RETENTION_DAYS`. That bot's run must hold a read, in it or a run it
+  continues; a run of the writer's family that read nothing adds nothing, and with no
+  other evidence the write is stored as content from outside Loom. Any other run answers
+  422 `derivation_unknown`, one body for every case.
 - **`derived_from`** names items the write was built from, `memory:<namespace>/<key>` or
   `knowledge:<namespace>/<source_uri>` on the memory writes, and source documents on
   `knowledge.upsert`; an item the writer cannot read adds nothing.
@@ -1351,15 +1397,13 @@ writer's run and what the write declares ([labels](../architecture/labels.md#com
   the writer's personal collection.
 
 What every reader of the target reaches anyway is dropped. A write whose label is then
-empty is stored and answers `label_checked: true`. No labelled write is stored yet: a
-write whose label names a namespace is refused 422 `label_too_wide` with `cause:
-unstored`, naming them. A bot's write that declares nothing after a run that read nothing
-is stored unchecked on `memory.set` (`label_checked: false`) and refused 422
-`derivation_required` on `memory.pin` and `knowledge.upsert`. A bot's write that declares
-`labels: []` after its run read another namespace is refused 422 `derivation_required` on
-every op. Until every live replica records runs' reads, and while an older release serves
-again, a bot's write that declares nothing after a run that read nothing is stored
-unchecked on every op. A record, grant or item that cannot be read refuses the write 503
+empty is stored and answers `label_checked: true`. A write whose label names a namespace
+is stored in the target's derived shadow, served only to a reader of every namespace it
+names, under the target's name; its answer lists them in `input_namespaces`
+([labels](../architecture/labels.md#storing-a-labelled-write)). A bot's write that
+declares nothing after a run that read nothing, or that declares `labels: []` after its run
+read another namespace, is refused 422 `derivation_required` on every op and stores
+nothing. A record, grant or item that cannot be read refuses the write 503
 `derivation_pending`; retry after `Retry-After`.
 
 ## What a run read
@@ -1623,7 +1667,7 @@ answers without the session's reads while a rolling upgrade lasts
 
 - **A read that wrote no receipt**: the cases of
   [what gets none](../architecture/read-receipts.md#what-gets-none).
-- **A read that recalled no item.** The list holds the memory rows, documents and skills
+- **A read that served no item.** The list holds the memory rows, documents and skills
   an answer carried, and kept catch-up positions. The entries of a list read
   (`memory.list`, `knowledge.list`), a source's copy and a live source's operations and
   hits leave receipts of their own kinds, which it does not read.
@@ -1666,8 +1710,10 @@ the text the run read.
 
 - **`served`** holds a memory's value or a skill's body in `value`, a document's
   passages in `passages`, each whole as stored, also where a `memory.ask` gave the model
-  a cut of it, the stored version, when it was recorded, and `since`:
-  `current` when the item is unchanged, `changed`, or `deleted`.
+  a cut of it, but for the values of a field class hidden from the request, which read
+  `masked` ([field classes](../architecture/sharing.md#field-classes)), the stored
+  version, when it was recorded, and `since`: `current` when the item is unchanged,
+  `changed`, or `deleted`.
 - **`match`** is `hash`, `version` or `nearest_version` when the history holds the
   revision, and `none` when it does not: the revision was not retained, was removed, or
   is withheld from this read. `served` is then absent, and nothing tells those cases
@@ -1729,7 +1775,10 @@ another namespace has no such button.
 
 A call that names `request_id` in place of `run_id` lists what that one request was
 served in the namespace, with the same fields. It takes no `namespaces`. A request id
-that left no receipt in the namespace answers `found: false`.
+is the caller's to choose, so the answer lists the caller's own receipts, and every
+reader's to a caller who administers the namespace. In another person's own namespace
+an administrator too is listed its own receipts alone. A request id that left no receipt
+in the namespace, or none that the caller may list, answers `found: false`.
 
 ```bash
 loom history run --request-id <request_id> --namespace <namespace> --content
@@ -2411,15 +2460,17 @@ times, and after the session's end too. What a report adds once the run's client
 closed it has no outcome; on a run only the server closed, the report's outcome still
 applies.
 
-A run the server closed, which `metadata.closed_by` names (the
-[idle sweep](#a-run-its-client-never-completes), an [MCP session's](#mcp-sessions) end
-or idle close), judged nothing, so its client's close replaces it and says how the run
-ended. Two closes that both read the run active both apply as the first, and each credits
-what it reports, as long as neither reads the other's usage events. For two client closes,
-or a client's close and its MCP session's, the row that lands last keeps its status,
-`confidence` and `memories_used`: a row's version is the time it lands. The idle sweep's
-close takes the version of the row it read plus 1 s, below that of any client close since,
-so a client's close racing it stands whichever row lands last.
+A run the [idle sweep](#a-run-its-client-never-completes) closed, which
+`metadata.closed_by` names, judged nothing, so its client's close replaces it and says how
+the run ended. Two closes that both read the run active both apply as the first, and each
+credits what it reports, as long as neither reads the other's usage events. For two client
+closes, the row that lands last keeps its status, `confidence` and `memories_used`: a
+row's version is the time it lands. The idle sweep's close takes the version of the row it
+read plus 1 s, below that of any client close since, so a client's close racing it stands
+whichever row lands last. An [MCP session's](#mcp-sessions) own run takes no client's
+close: the server closes it at the session's end or once it is idle, names that close in
+`metadata.closed_by` too, and answers a `run.complete` on its id as for a run that does
+not exist ([ids the server reserves](#ids-the-server-reserves)).
 
 ## A run its client never completes
 
@@ -2516,7 +2567,8 @@ application began without knowing its id. Such a call [never closes the
 run](#one-close-a-run), whoever began it. The claim is not checked first: a run that is
 absent or out of the caller's reach answers as not found, as an id the caller sent does.
 With no header the call is refused for its missing `run_id`: it never reports on, or
-closes, the session's own run.
+closes, the session's own run. A call whose header or `run_id` names that run answers as
+not found ([ids the server reserves](#ids-the-server-reserves)).
 
 A call that takes the claimed run, a decision or a call of an SDK's connection, begins no
 session run: the session's run exists for the calls that fall back to it. A toolset
@@ -2608,10 +2660,15 @@ A `run.begin` that supplies an id of one of these shapes opens a run under an id
 server makes for that caller, as it does for an id another user holds. The answer carries
 the id to use, and the same begin sent again lands on the same run.
 
-The id of a curator pass or of a request is refused whether or not a row holds it.
-`run.complete` and `run.grade` on one answer as for a run that does not exist, and a
-grade addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a
-pass's row to whoever may read the namespace's runs. Neither row is an agent's work, so
+A `run.complete` on an id of one of these shapes answers as for a run that does not
+exist, whether or not a row holds it, and whether the call names the id in `run_id` or
+takes it from the `X-Loom-Run-Id` header. The server alone closes a session's run, which
+reports nothing, and a curator's row. A `session.brief_save` whose `run_id` is of one of
+these shapes stores the brief and fills no summary.
+
+`run.grade` on the id of a curator pass or of a request answers the same way, and a grade
+addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a pass's
+row to whoever may read the namespace's runs. Neither curator row is an agent's work, so
 three reads leave both out: `run.list(grade="ungraded")`, the run count of
 `namespace.inventory`, and the runs manifest of a context pack.
 
@@ -2707,7 +2764,7 @@ follows:
 - **What this run read** ([what a run read](#what-a-run-read)), which counts the items the run
   was served and those its agent reported as used, then **Recall history**: the keys
   the searches in the recall history returned under the run and those its close listed as
-  recalled, a record apart from the reads, and the link to the run's recall history.
+  served, a record apart from the reads, and the link to the run's recall history.
 
 Checks, commits and PRs, intents, decisions and questions with nothing in them are not
 drawn as sections: one line under the rest names each ("No checks reported · No commits
@@ -2914,8 +2971,8 @@ counts every run the filters match, and is null on a full page after the first, 
 page alone cannot tell it.
 
 The full field lists are in the [operations reference](../reference/operations.md#run).
-`memory.outcome_run` records one helped / hurt outcome for every memory recalled under a
-run, for callers that grade in bulk rather than naming keys.
+`memory.outcome_run` records one helped / hurt outcome for every memory a run's
+searches returned, for callers that grade in bulk rather than naming keys.
 
 ## Example
 
@@ -2938,8 +2995,9 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
         answer = await agent.memory.ask("what is the refund policy for annual plans?")
         run.used("policy/refunds/annual")  # used beyond what the answer cited
         hits = await agent.memory.search("refund exceptions for annual plans")
-        run.used(hits["results"][0])  # a hit: its key, with the version it prints
-        run.delivered("policy/refunds/annual", "policy/refunds/monthly")  # what the prompt showed
+        run.used(*hits[:1])  # a hit: its key, with the version it prints
+        run.delivered("policy/refunds/annual", *hits)  # what the prompt showed
+        run.misled("policy/refunds/2023")  # sent the run the wrong way
         run.final_response = answer["answer"]
 
     replay = await agent.run.get(run.run_id)

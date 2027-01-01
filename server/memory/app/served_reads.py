@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import functools
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from datetime import date, timedelta
 from typing import Any, Protocol
 
@@ -108,6 +110,39 @@ def reader(input: Any) -> str:
     return recall_credit.current_named_consumer() or agent
 
 
+# A pack embedded in another reply needs the enclosing text to fit as well.
+_PackCheck = Callable[[str, Callable[[], None]], None]
+_pack_check: ContextVar[_PackCheck | None] = ContextVar("pack_check", default=None)
+
+
+def embedding_pack() -> bool:
+    """The enclosing reply takes the complete rendered pack or omits it."""
+    return _pack_check.get() is not None
+
+
+@contextmanager
+def embedded_pack(check: Callable[[str], None]) -> Iterator[Callable[[], None]]:
+    """Check the rendered text before committing receipts. Record the read only
+    when the outer reply includes it, with the scope and consumer of the pack."""
+    pending: list[Callable[[], None]] = []
+
+    def hold(rendered: str, record: Callable[[], None]) -> None:
+        check(rendered)
+        context = copy_context()
+        pending.append(lambda: context.run(record))
+
+    def release() -> None:
+        for record in pending:
+            record()
+
+    token = _pack_check.set(hold)
+    try:
+        yield release
+    finally:
+        _pack_check.reset(token)
+        pending.clear()
+
+
 def records_served[I: _AgentRead, O](
     keys_of: Callable[[I, O], Keys],
 ) -> Callable[[Callable[[I], Awaitable[O]]], Callable[[I], Awaitable[O]]]:
@@ -122,14 +157,22 @@ def records_served[I: _AgentRead, O](
             if continues(input):
                 # A later page of a cut answer: the first page wrote every key of it.
                 return out
-            try:
-                keys = keys_of(input, out)
-                if keys:
-                    agent = reader(input)
-                    if agent:
-                        schedule_served(input.org, agent, keys)
-            except Exception as e:  # noqa: BLE001 — a served row must not fail the read
-                log.warning("served keys of %s failed (non-fatal): %s", handler.__name__, e)
+
+            def record() -> None:
+                try:
+                    keys = keys_of(input, out)
+                    if keys:
+                        agent = reader(input)
+                        if agent:
+                            schedule_served(input.org, agent, keys)
+                except Exception as e:  # noqa: BLE001 — a served row must not fail the read
+                    log.warning("served keys of %s failed (non-fatal): %s", handler.__name__, e)
+
+            hold = _pack_check.get() if keys_of is rendered_rows else None
+            if hold is None:
+                record()
+            else:
+                hold(getattr(out, "rendered", ""), record)
             return out
 
         return handle
@@ -203,15 +246,15 @@ def stack_keys(input: Any, out: Any) -> Keys:
 def search_query_keys(input: Any, out: Any) -> Keys:
     """search.query: the memory section's hits it kept and the caller's private notes beside
     them, unless the call came through the assistant toolset, whose memory section records
-    no usage (`fanout._memory_input`)."""
+    no usage (`fanout._memory_input`). The hits are the search's models, as many as the
+    section holds (`read_receipts.search_query_items`): a dumped row has lost the namespace
+    its row is stored in."""
     if assistant_call():
         return []
     memory = out.memory or {}
-    return [
-        hit_row(h, input.namespace)
-        for h in [*(memory.get("results") or []), *(memory.get("private_results") or [])]
-        if isinstance(h, dict) and h.get("memory_key")
-    ]
+    rows, notes = memory.get("results") or [], memory.get("private_results") or []
+    hits = [*out._memory_hits[: len(rows)], *out._private_hits[: len(notes)]]
+    return [hit_row(h, input.namespace) for h in hits if h.memory_key]
 
 
 # The window of the served figure a summary answers: today and the six days before it,

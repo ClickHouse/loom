@@ -183,8 +183,9 @@ test("keeps emoji whole and zero-width non-joiners between letters", () => {
   assert.equal(shown("می‌خواهم"), "می‌خواهم");
 });
 
-test("the toolset decides: no collections line on assistant alone; a roster left to the server may list it", () => {
+test("assistant and recall omit collections, a roster left to the server may list them", () => {
   assert.equal(listsCollections("assistant"), false);
+  assert.equal(listsCollections("recall"), false);
   assert.equal(listsCollections("readonly"), true);
   assert.equal(listsCollections("core+coding"), true);
   assert.equal(listsCollections(null), true);

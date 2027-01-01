@@ -9,6 +9,11 @@ synthetic vectors. A width or a method with no row answers no search time (warni
 `no_reference`), and the method is still offered: each build checks its recall on the
 scope's own vectors before a search reads it.
 
+A dry run that names a fallback also prices it (`fallback_cost`): the share of the
+namespace's searches of the last day its fallback answered, their rate, and the CPU one
+search through it takes, from the rows it ranks and their width at a provisional scan
+rate (`EXACT_ROWS_PER_CPU_SECOND`).
+
 A graph is stored once more on disk, two bytes a dimension (`Array(BFloat16)`,
 uncompressed), beside its quantized vectors and links, and takes its loaded bytes in
 memory, the allocator's block model (`server/core/vectors/index/arena.py`): ClickHouse
@@ -29,9 +34,17 @@ from typing import Final, NamedTuple
 from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import Method, VectorClass
-from server.knowledge.domain.vector_search_option import WarningCode, duration_text, words
+from server.knowledge.domain.vector_search_option import (
+    ONE_CLUSTER,
+    WarningCode,
+    duration_text,
+    percent,
+    words,
+)
 from server.settings import (
     VECTOR_BUDGET_SETTING,
+    VECTOR_MIN_CHUNKS_SETTING,
+    VECTOR_NOT_HELPING_SETTING,
     VECTOR_ORG_SHARE_SETTING,
     VECTOR_PART_BUDGET_SETTING,
 )
@@ -72,10 +85,24 @@ WARN_SHARE: Final = 0.8
 # not a setting: the point past which a dry run warns of a cold load, not a limit on
 # one; the seconds are an estimate at the fixed `COLD_LOAD_BYTES_PER_SECOND`
 WARN_COLD_LOAD_SECONDS: Final = 60
-# not a setting: the 7 days `vector_index.WRITTEN_7D` counts over (`INTERVAL 7 DAY`);
-# the rate divides by them
+# not a setting: the 7 days `server.knowledge.store.vector_index.WRITTEN_7D` counts over
+# (`INTERVAL 7 DAY`); `dead_row_cadence` divides by them for the write rate
 _WEEK_SECONDS: Final = 7 * 86400
-_MIN_CHUNKS_SETTING: Final = "knowledge_vector_index_min_chunks"
+# not a setting: the day `server.knowledge.store.vector_index.FALLBACK_SEARCHES` counts
+# over (`INTERVAL 1 DAY`); `fallback_cost` divides by it for the search rate
+_DAY_SECONDS: Final = 86400
+# The rows one CPU second ranks at full precision in a scan of the coded copy at
+# `EXACT_REFERENCE_DIM` dimensions; a narrower vector ranks proportionally more. A
+# provisional figure on synthetic vectors, which a benchmark of the class replaces.
+EXACT_ROWS_PER_CPU_SECOND: Final = 1_000_000
+EXACT_REFERENCE_DIM: Final = 3072
+# How many times fewer bytes a codes-first read ranks than a full-precision one: a
+# BFloat16 value is 16 bits and its RaBitQ code one; the rescoring of its candidates is
+# left out.
+CODES_SPEEDUP: Final = 16
+# not a setting: the searches of the last day below which the fallback's share is too
+# few to measure it, and `fallback_cost` calls its figures estimated
+FALLBACK_MEASURED_SEARCHES: Final = 100
 
 # The warnings' sentences; each names no method id.
 BELOW_MIN_SIZE: Final = (
@@ -92,13 +119,21 @@ COLD_LOAD: Final = (
     "searches wait for it."
 )
 NO_REFERENCE: Final = "No benchmark row measures this method at this size and vector width."
-ONE_CLUSTER: Final = "Read as one cluster until it holds {rows} rows; it clusters then on its own."
 SCOPED_GRAPH: Final = (
     "This scope gets a graph of its own, loaded beside every other graph of the namespace."
 )
 DEFAULT_NOT_BUILT: Final = (
     "No graph or clusters are built yet for a scope that follows the class default, "
     "{default}: it is read by a scan of its vectors, and a graph it holds is dropped."
+)
+RARELY_SERVED: Final = (
+    "{percent} of this scope's searches in the last hour were filtered, key-range or "
+    "version-resolved, which a graph does not serve: they would still scan."
+)
+INDEX_ROWS_EXPIRE: Final = (
+    "The graph's rows expire with their chunks, {window} after they are written: a TTL "
+    "merge of the graph table removes them, and a row still there {grace} past its expiry "
+    "starts a rebuild within {audit} more."
 )
 
 
@@ -120,6 +155,17 @@ class Budget(NamedTuple):
     own: int
 
 
+class FallbackCost(NamedTuple):
+    """What the searches a graph cannot serve cost through a fallback
+    (`fallback_cost`)."""
+
+    share: float
+    searches_per_second: float
+    cpu_seconds_per_search: float
+    cpu_seconds_per_second: float
+    source: str
+
+
 class DryRun(NamedTuple):
     method: Method
     partitions: int
@@ -138,15 +184,18 @@ class DryRun(NamedTuple):
     deployment_share: float | None
     clusters: int | None
     warnings: tuple[Caution, ...]
+    fallback_cost: FallbackCost | None = None
 
 
 class Scope(NamedTuple):
     """What a dry run reads of the scope: its class and id, its live rows and the rows
     written in the last 7 days (each counted as superseding an older version), the
     vector width, quantization and connectivity of its graphs, its graph's parts now,
-    the active parts of the table the method's index lives in, and the dead-row rule of
-    its plane (a share of the graph's rows, and an age past which any dead row rebuilds
-    it, or None)."""
+    the active parts of the table the method's index lives in, the dead-row rule of its
+    plane (a share of the graph's rows, and an age past which any dead row rebuilds it,
+    or None), the days after their time its graph's rows expire (0: never) and how long
+    one may stay past its expiry for the graph table's TTL merge
+    (`build.read_ttl_grace_s`, read only when they expire)."""
 
     cls: VectorClass
     scope: str
@@ -159,6 +208,8 @@ class Scope(NamedTuple):
     table_parts: int
     dead_rows_share: float
     dead_rows_seconds: int | None
+    expiry_days: int
+    ttl_grace_s: int
 
 
 def reference(*, chunks: int, dims: int) -> ReferenceRow | None:
@@ -272,6 +323,42 @@ def dry_run(
     return dry._replace(warnings=cautions)
 
 
+def fallback_cost(
+    fallback: str, *, rows: int, dim: int, read_rows: int, searches: int, fell_back: int
+) -> FallbackCost:
+    """What `fallback` costs the scope's searches: `exact` ranks its `rows` at full
+    precision; `copy` ranks the codes of `read_rows` of them (the whole copy, or the
+    rows its probed clusters hold), `CODES_SPEEDUP` times faster. The share is the
+    namespace's `fell_back` of its `searches` of the last day, estimated while they are
+    fewer than FALLBACK_MEASURED_SEARCHES."""
+    per_row = dim / (EXACT_ROWS_PER_CPU_SECOND * EXACT_REFERENCE_DIM)
+    if fallback == "exact":
+        cpu = rows * per_row
+    else:
+        cpu = min(rows, read_rows) * per_row / CODES_SPEEDUP
+    share = min(1.0, fell_back / searches) if searches else 0.0
+    rate = searches / _DAY_SECONDS
+    return FallbackCost(
+        share=share,
+        searches_per_second=rate,
+        cpu_seconds_per_search=cpu,
+        cpu_seconds_per_second=share * rate * cpu,
+        source="measured" if searches >= FALLBACK_MEASURED_SEARCHES else "estimated",
+    )
+
+
+def rarely_served(dry: DryRun, filtered: float | None, cut: float) -> DryRun:
+    """`dry` of a graph, warning `rarely_served` when the share of the scope's searches
+    the threshold watch last found filtered (`filtered`: None under its fewest reads, or
+    with no finding) reaches `cut`, the share past which a built graph reads as not
+    helping."""
+    if filtered is None or filtered < cut:
+        return dry
+    text = RARELY_SERVED.format(percent=f"{percent(filtered)}%")
+    caution = Caution("rarely_served", VECTOR_NOT_HELPING_SETTING, text)
+    return dry._replace(warnings=(*dry.warnings, caution))
+
+
 def unbuilt_default(scan: DryRun, default: Method) -> DryRun:
     """The dry run of a cleared override whose class default, `default`, is a graph or
     clusters. No build reads a cleared override yet, so the scope is read by a scan:
@@ -297,16 +384,18 @@ def _cautions(
     warnings: list[Caution] = []
     if method == vi.HNSW and scope.cls == "documents" and rows < min_chunks:
         text = BELOW_MIN_SIZE.format(rows=f"{rows:,}", min_chunks=f"{min_chunks:,}")
-        warnings.append(Caution("below_min_size", _MIN_CHUNKS_SETTING, text))
+        warnings.append(Caution("below_min_size", VECTOR_MIN_CHUNKS_SETTING, text))
     if method == vi.HNSW and scope.scope:
         warnings.append(Caution("scoped_graph", None, SCOPED_GRAPH))
     if loaded and budget is not None and budget.limit:
         share = (budget.deployment + loaded - budget.own) / budget.limit
         if share > WARN_SHARE:
-            text = BUDGET_SHARE.format(percent=f"{share:.0%}") if platform_admin else BUDGET_MOST
+            text = (
+                BUDGET_SHARE.format(percent=f"{percent(share)}%") if platform_admin else BUDGET_MOST
+            )
             warnings.append(Caution("budget_share", VECTOR_BUDGET_SETTING, text))
         if dry.org_share is not None and dry.org_share > WARN_SHARE:
-            text = ORG_SHARE.format(percent=f"{dry.org_share:.0%}")
+            text = ORG_SHARE.format(percent=f"{percent(dry.org_share)}%")
             warnings.append(Caution("org_share", VECTOR_ORG_SHARE_SETTING, text))
     if dry.parts and dry.table_parts > WARN_SHARE * dry.part_budget:
         text = PART_BUDGET.format(parts=f"{dry.table_parts:,}", budget=f"{dry.part_budget:,}")
@@ -317,6 +406,13 @@ def _cautions(
     if dry.p95_ms is None:
         warnings.append(Caution("no_reference", None, NO_REFERENCE))
     if method == vi.IVF and dry.clusters is None:
-        text = ONE_CLUSTER.format(rows=f"{scan_rows:,}")
+        text = ONE_CLUSTER.format(rows=f"{scan_rows:,} rows")
         warnings.append(Caution("one_cluster", scan_setting, text))
+    if method == vi.HNSW and scope.expiry_days:
+        text = INDEX_ROWS_EXPIRE.format(
+            window=duration_text(scope.expiry_days * 86400),
+            grace=duration_text(scope.ttl_grace_s),
+            audit=duration_text(vi.AUDIT_SECONDS),
+        )
+        warnings.append(Caution("index_rows_expire", None, text))
     return tuple(warnings)

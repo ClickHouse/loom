@@ -9,6 +9,10 @@ from typing import Any
 
 _JSON_RE = re.compile(r"\{.*\}", re.S)
 
+# The `error` of a stage whose model answered without the JSON it was asked for (cut
+# at the token cap, prose, another shape).
+UNREADABLE_REPLY = "unreadable_reply"
+
 
 def clip(text: Any, limit: int) -> str:
     """`text` stripped, cut to `limit` characters with an ellipsis when longer."""
@@ -24,8 +28,8 @@ def json_object(text: Any) -> Any:
         return None
     try:
         return json.loads(m.group(0))
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # no JSON, or nested past the parser's depth
         return None
 
 
-__all__ = ["clip", "json_object"]
+__all__ = ["UNREADABLE_REPLY", "clip", "json_object"]

@@ -234,7 +234,7 @@ async def header_fields(
     chain: list[tuple[str, int]] = []
     try:
         chain = await gitrepo.first_parent_times(git_dir, head, path_snapshot.CHAIN_MAX)
-    except (gitrepo.GitError, ValueError):
+    except gitrepo.GitError:
         pass
     return {
         "format_version": path_snapshot.FORMAT_VERSION,

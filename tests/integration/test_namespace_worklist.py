@@ -67,7 +67,7 @@ from server.settings.catalog import OP_BUDGETS_P99_MS
 from tests.integration import _corrections, _knowledge_reports
 from tests.integration._eventually import overrides_adopted_sync, wait_until
 from tests.integration._in_process import run
-from tests.integration._resources import unique_org
+from tests.integration._resources import from_outside, in_postgres, unique_org
 from tests.integration._skills import folder
 from tests.integration._sources import put_source
 from tests.integration.test_stewardship import AGENT, _at_the_ceiling, _Team, _wording
@@ -91,6 +91,43 @@ SECTION = STALE_SECTION
 ANSWER = "curator_draft"
 CORRECTION = "correction"
 QUESTION = "question"
+
+# The order and minimum role of every worklist kind, independent of the server registry.
+_LISTING_ROLES = {
+    "conflict": "viewer",
+    DISPUTE: "viewer",
+    CONTRADICTED: "viewer",
+    "misleading_memory": "viewer",
+    CHANGED: "viewer",
+    UPSTREAM: "viewer",
+    "entity_suggestion": "admin",
+    SECTION: "viewer",
+    "stale_term": "admin",
+    REPORT: "admin",
+    "answer_report": "admin",
+    STALE: "viewer",
+    REVIEW: "viewer",
+    DISCUSSION_DECISION: "viewer",
+    "decision_owner_inactive": "writer",
+    "proposal": "viewer",
+    LINK_SUGGESTION: "viewer",
+    "change_request": "viewer",
+    DUPLICATE: "admin",
+    LEARNING: "viewer",
+    ANSWER: "admin",
+    "live_operation": "admin",
+    DRAFT: "writer",
+    DOC_DRAFT: "writer",
+    SUITE: "admin",
+    "extractor_audit_due": "admin",
+    CHANNELS: "admin",
+    PROPOSED: "admin",
+    QUESTION: "viewer",
+    CORRECTION: "writer",
+    "labelled_output": "viewer",
+    "names_replaced": "viewer",
+}
+_NO_WORK = dict.fromkeys(_LISTING_ROLES, 0)
 # The plan states the correction list's Awaiting review filter names.
 WAITING_PLANS = ["awaiting_review", "partly_applied"]
 # What a drafted answer written directly holds that no worklist answer may carry.
@@ -130,6 +167,113 @@ ANSWER_POINTER = {
 }
 
 
+def _copy_memory(ch: Any, org: str, ns: str, keys: list[str]) -> None:
+    """Give the authority the same synthetic rows, including ClickHouse's defaults.
+    These fixtures set up current rows only. Writes under test go through the server."""
+    if not pg.enabled():
+        return
+    from server.cli.authority_mover import stored_row
+    from server.core import content_keys
+    from server.memory.domain.sealed_memory import key_ref, sealed_rows
+    from server.memory.store import pg_memory
+    from server.memory.store.rows import MEMORY_PERSISTED_COLS
+
+    selected = ch.query(
+        f"SELECT {', '.join(MEMORY_PERSISTED_COLS)} FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)}",
+        parameters={"org": org, "ns": ns, "keys": keys},
+    )
+    rows = [stored_row(row) for row in selected.named_results()]
+    assert {row["memory_key"] for row in rows} == set(keys)
+
+    async def copy(conn: Any) -> None:
+        await pg.init_connection(conn)
+        async with conn.transaction():
+            held = await content_keys.keys_for(conn, map(key_ref, rows))
+            sealed = sealed_rows(rows, [pg_memory.slim_row(r) for r in rows], held)
+            latest = await conn.fetchval(
+                "SELECT coalesce(max(seq), 0) FROM loom.memory_current WHERE org=$1 AND namespace=$2",
+                org,
+                ns,
+            )
+            await conn.executemany(
+                "INSERT INTO loom.memory_current AS c (org, namespace, agent, user_id, session_id, "
+                "memory_key, memory_id, version, seq, content_sha256, row) "
+                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) "
+                "ON CONFLICT (org, namespace, agent, user_id, session_id, memory_key) DO UPDATE SET "
+                "memory_id=EXCLUDED.memory_id, version=EXCLUDED.version, seq=EXCLUDED.seq, "
+                "content_sha256=EXCLUDED.content_sha256, row=EXCLUDED.row "
+                "WHERE c.version < EXCLUDED.version",
+                [
+                    (
+                        org,
+                        ns,
+                        r["agent"],
+                        r["user_id"],
+                        r["session_id"],
+                        r["memory_key"],
+                        r["memory_id"],
+                        r["version"],
+                        latest + i,
+                        r["content_sha256"],
+                        payload,
+                    )
+                    for i, (r, payload) in enumerate(zip(rows, sealed, strict=True), start=1)
+                ],
+            )
+
+    in_postgres(copy)
+
+
+def _mark(ch: Any, org: str, ns: str, key: str, status: str) -> None:
+    """Base the synthetic change on the version the server wrote, even if delivery trails."""
+    params = {"org": org, "ns": ns, "key": key, "status": status}
+    if pg.enabled():
+        current = in_postgres(
+            lambda conn: conn.fetch(
+                "SELECT memory_id, version FROM loom.memory_current "
+                "WHERE org=$1 AND namespace=$2 AND memory_key=$3",
+                org,
+                ns,
+                key,
+            )
+        )
+        assert current
+        want = {(str(mid), version) for mid, version in current}
+        wait_until(
+            lambda: (
+                set(
+                    ch.query(
+                        "SELECT toString(memory_id), version FROM loom.memory FINAL "
+                        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
+                        parameters=params,
+                    ).result_rows
+                )
+                == want
+            ),
+            description=f"the mirror holds the current versions of {key}",
+        )
+    ch.command(
+        "INSERT INTO loom.memory SELECT * REPLACE ({status:String} AS status, "
+        "version + 1 AS version) FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
+        parameters=params,
+    )
+    _copy_memory(ch, org, ns, [key])
+
+
+def _copy_answers(rows: list[dict[str, Any]]) -> None:
+    """Give the authority the pending answers and later versions the test inserted."""
+    from server.memory.store import pg_learnings
+
+    async def copy(conn: Any) -> None:
+        async with conn.transaction():
+            for row in rows:
+                await pg_learnings.upsert(conn, row)
+
+    in_postgres(copy)
+
+
 class _Tenant:
     """One fresh org with the namespace `ns`, an admin token and both clients."""
 
@@ -151,7 +295,7 @@ class _Tenant:
     def post(self, op: str, body: dict[str, Any] | None = None, token: str = "") -> httpx.Response:
         return self.http.post(
             f"/v1/{op}",
-            json={"org": self.org, "namespace": self.ns, **(body or {})},
+            json=from_outside(op, {"org": self.org, "namespace": self.ns, **(body or {})}),
             headers={"Authorization": f"Bearer {token or self.token}"},
         )
 
@@ -167,6 +311,7 @@ class _Tenant:
         names two by two with different bodies: each pair is a disputed name."""
         at = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
         version = time.time_ns()
+        keys = [f"definition/metric-{n:04d}" for n in range(count)]
         self.ch.insert(
             "loom.memory",
             [
@@ -176,7 +321,7 @@ class _Tenant:
                     "-",
                     "-",
                     "-",
-                    f"definition/metric-{n:04d}",
+                    keys[n],
                     "definition",
                     json.dumps({"term": f"Metric {n // 2:04d}", "body": f"As source {n} counts."}),
                     version + n,
@@ -203,6 +348,7 @@ class _Tenant:
                 "status",
             ],
         )
+        _copy_memory(self.ch, self.org, self.ns, keys)
 
     def skill_acts(self, name: str, revisions: int, *, at: datetime) -> None:
         """One skill's `revisions` saves written directly, each a second after the one
@@ -281,6 +427,25 @@ class _Tenant:
                 "drafted_at",
             ],
         )
+        if pg.enabled():
+            self._copy_suites()
+
+    def _copy_suites(self) -> None:
+        """Seed the authority from the same rows the ClickHouse read measures."""
+        from server.knowledge.store import pg_suites
+
+        async def copy(conn: Any) -> None:
+            for name in ("loom.knowledge_suites", "loom.knowledge_suite_drafts"):
+                table = pg_suites.PG_TABLES[name]
+                result = self.ch.query(
+                    f"SELECT {', '.join(pg_suites.TABLES[table])} FROM {name} "
+                    "WHERE org = {org:String} AND namespace = {ns:String}",
+                    parameters={"org": self.org, "ns": self.ns},
+                )
+                rows = [{**row, "id": uuid.uuid4()} for row in result.named_results()]
+                await pg_suites.copy(conn, table, self.org, self.ns, rows)
+
+        in_postgres(copy)
 
     def _skill_rows(self, skills: list[tuple[str, datetime]], revisions: int) -> None:
         self.ch.insert(
@@ -416,6 +581,8 @@ class _Tenant:
             [list(row.values()) for row in rows],
             column_names=list(rows[0]),
         )
+        if pg.enabled():
+            _copy_answers(rows)
         return ids
 
     def citing(self, count: int, uri: str, *, prefix: str = "citing") -> list[str]:
@@ -470,6 +637,7 @@ class _Tenant:
                 "evidence",
             ],
         )
+        _copy_memory(self.ch, self.org, self.ns, keys)
         return keys
 
     def row(
@@ -529,6 +697,7 @@ class _Tenant:
                 *columns,
             ],
         )
+        _copy_memory(self.ch, self.org, self.ns, [key])
         return mid
 
     def served(self, memory_id: str, n: int, *, day: date | None = None, agent: str = "r") -> None:
@@ -616,12 +785,7 @@ class _Tenant:
 
     def mark(self, key: str, status: str) -> None:
         """A newer version of the key's rows under `status`, as a decision writes one."""
-        self.ch.command(
-            "INSERT INTO loom.memory SELECT * REPLACE ({status:String} AS status, "
-            "version + 1 AS version) FROM loom.memory FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
-            parameters={"org": self.org, "ns": self.ns, "key": key, "status": status},
-        )
+        _mark(self.ch, self.org, self.ns, key, status)
 
     def served_total(self, memory_id: str = "") -> int:
         """The served reads the namespace recorded, or those on one row."""
@@ -637,12 +801,21 @@ class _Tenant:
             ).result_rows[0][0]
         )
 
+    def embedded(self, key: str) -> bool:
+        """Whether the key's search document holds its vector yet."""
+        rows = self.ch.query(
+            "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND memory_key = {key:String} AND embedding_dim > 0",
+            parameters={"org": self.org, "ns": self.ns, "key": key},
+        ).result_rows
+        return rows[0][0] > 0
+
     def read_until_served(self, key: str, query: str, memory_id: str, **extra: Any) -> None:
-        """Search for `key` until the search returns it (its embedding lands in the
-        background), then wait for that read's served row."""
-        wait_until(
-            lambda: self.search(query, **extra) == [key], description=f"a search returns {key}"
-        )
+        """Wait for the key's embedding, which lands in the background, then search for it
+        once and wait for that read's served row. A search sent earlier could return, and
+        count, another row, and any search that returns the key leaves a receipt."""
+        wait_until(lambda: self.embedded(key), description=f"{key} is embedded")
+        assert self.search(query, **extra) == [key]
         wait_until(
             lambda: self.served_total(memory_id) >= 1, description=f"the read of {key} is served"
         )
@@ -668,6 +841,15 @@ def _items(out: dict[str, Any], kind: str) -> list[dict[str, Any]]:
 
 def _kinds(out: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {k["kind"]: k for k in out["kinds"]}
+
+
+def _above_role(role: str) -> list[dict[str, str]]:
+    hidden = {"admin", "writer"} if role == "viewer" else {"admin"}
+    return [
+        {"kind": kind, "cause": "role", "listing_role": required, "code": ""}
+        for kind, required in _LISTING_ROLES.items()
+        if required in hidden
+    ]
 
 
 def _totals(out: dict[str, Any]) -> dict[str, int]:
@@ -885,10 +1067,96 @@ def test_the_duplicates_are_those_memory_dedup_list_lists(tenant: _Tenant) -> No
     tenant.row("deploy/unnamed", "duplicate")
     tenant.row("deploy/deleted", "duplicate", tombstoned=True, duplicate_of=canonical)
     clusters = tenant.call("memory.dedup_list")["clusters"]
+    assert clusters[0]["canonical_key"] == "deploy/window"
+    assert clusters[0]["canonical_created_at"]
+    assert clusters[0]["bulk_revision"]
     out = tenant.worklist(kinds=[DUPLICATE])
     assert [d["memory_id"] for c in clusters for d in c["duplicates"]] == [duplicate]
     assert _totals(out)[DUPLICATE] == sum(c["dup_count"] for c in clusters) == 1
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [(DUPLICATE, duplicate)]
+
+
+def test_duplicate_group_bulk_review_requires_every_member_to_be_available(tenant: _Tenant) -> None:
+    expired = datetime.now(UTC) - timedelta(hours=1)
+    later = datetime.now(UTC) + timedelta(days=1)
+    for key, held in (
+        ("plain", {}),
+        ("expired", {"expires_at": expired}),
+        ("ended", {"valid_to": expired}),
+        ("expires-later", {"expires_at": later}),
+        ("ends-later", {"valid_to": later}),
+        ("locked", {"lock_mode": "no_delete"}),
+        ("unlocked", {"lock_mode": "no_delete", "lock_until": expired}),
+        ("sensitive", {"sensitivity": "high"}),
+        ("pinned", {"pinned": 1}),
+    ):
+        original = tenant.row(key, "active")
+        tenant.row(f"{key}/a", "duplicate", duplicate_of=original)
+        tenant.row(f"{key}/b", "duplicate", duplicate_of=original, **held)
+    for column in ("expires_at", "valid_to"):
+        for when, end in (("past", expired), ("future", later)):
+            key = f"{column}/{when}"
+            original = tenant.row(key, "active", **{column: end})
+            tenant.row(f"{key}/a", "duplicate", duplicate_of=original)
+            tenant.row(f"{key}/b", "duplicate", duplicate_of=original)
+    original = tenant.row("unlocked-original", "active", lock_mode="no_delete", lock_until=expired)
+    tenant.row("unlocked-original/a", "duplicate", duplicate_of=original)
+    tenant.row("unlocked-original/b", "duplicate", duplicate_of=original)
+    clusters = tenant.call("memory.dedup_list")["clusters"]
+    assert len(clusters) == 14
+    ids = [c["canonical_id"] for c in clusters]
+    assert ids == sorted(ids)
+    assert [
+        c["canonical_id"] for c in tenant.call("memory.dedup_list", {"limit": 2})["clusters"]
+    ] == ids[:2]
+    for group in clusters:
+        assert group["dup_count"] == len(group["duplicates"]) == 2
+        assert bool(group["bulk_revision"]) == (
+            group["canonical_key"] in {"plain", "unlocked", "unlocked-original"}
+        )
+
+
+def test_duplicate_group_bulk_review_leaves_human_verified_text_in_place(tenant: _Tenant) -> None:
+    verified = {"content_sha256": SHA_A, **_verified(SHA_A)}
+    first = tenant.row("verified-original", "active", **verified)
+    tenant.row("newer-copy", "duplicate", duplicate_of=first)
+    second = tenant.row("unverified-original", "active")
+    tenant.row("verified-copy", "duplicate", duplicate_of=second, **verified)
+    third = tenant.row("edited-original", "active", content_sha256=SHA_B, **_verified(SHA_A))
+    tenant.row("copy-of-edit", "duplicate", duplicate_of=third)
+    groups = tenant.call("memory.dedup_list")["clusters"]
+    assert {c["canonical_id"]: bool(c["bulk_revision"]) for c in groups} == {
+        first: False,
+        second: False,
+        third: True,
+    }
+
+
+def test_duplicate_group_bulk_review_preserves_a_redirect_outside_the_page(tenant: _Tenant) -> None:
+    current = tenant.row("current", "active")
+    middle = tenant.row("middle", "duplicate", duplicate_of=current)
+    tenant.row("copy", "duplicate", duplicate_of=current)
+    tenant.row("old", "duplicate", duplicate_of=middle)
+    # The larger group would delete the middle of old → middle → current.
+    (group,) = tenant.call("memory.dedup_list", {"limit": 1})["clusters"]
+    assert group["canonical_id"] == current
+    assert not group["bulk_revision"]
+
+
+def test_duplicate_group_bulk_revision_tracks_rewrites_on_either_side(tenant: _Tenant) -> None:
+    original = tenant.row("first", "active")
+    copy = tenant.row("copy", "duplicate", duplicate_of=original)
+
+    def revision() -> str:
+        return tenant.call("memory.dedup_list")["clusters"][0]["bulk_revision"]
+
+    first = revision()
+    assert first and revision() == first
+    tenant.row("first", "active", memory_id=original, version=2)
+    second = revision()
+    assert second and second != first
+    tenant.row("copy", "duplicate", memory_id=copy, duplicate_of=original, version=2)
+    assert revision() != second
 
 
 def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
@@ -896,30 +1164,7 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
     out = tenant.worklist(limit=2)
     kinds = _kinds(out)
-    assert [k["kind"] for k in out["kinds"]] == [
-        "conflict",
-        DISPUTE,
-        CONTRADICTED,
-        CHANGED,
-        UPSTREAM,
-        SECTION,
-        REPORT,
-        STALE,
-        REVIEW,
-        DISCUSSION_DECISION,
-        "proposal",
-        LINK_SUGGESTION,
-        DUPLICATE,
-        LEARNING,
-        ANSWER,
-        DRAFT,
-        DOC_DRAFT,
-        SUITE,
-        CHANNELS,
-        PROPOSED,
-        QUESTION,
-        CORRECTION,
-    ]
+    assert [k["kind"] for k in out["kinds"]] == list(_LISTING_ROLES)
     assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (3, True)
     assert (kinds["proposal"]["total"], kinds["proposal"]["truncated"]) == (2, False)
     # Two of each kind, the conflicts first; with no served read, the oldest write first.
@@ -942,30 +1187,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
     waiting = tenant.remember(
         "proposal/kept", "release notes are drafted on fridays", proposed=True
     )
-    assert _totals(tenant.worklist()) == {
-        "conflict": 3,
-        "proposal": 3,
-        STALE: 0,
-        REVIEW: 0,
-        DISPUTE: 0,
-        CONTRADICTED: 0,
-        DRAFT: 0,
-        SUITE: 0,
-        CHANNELS: 0,
-        PROPOSED: 0,
-        DOC_DRAFT: 0,
-        REPORT: 0,
-        CHANGED: 0,
-        UPSTREAM: 0,
-        SECTION: 0,
-        ANSWER: 0,
-        DISCUSSION_DECISION: 0,
-        LINK_SUGGESTION: 0,
-        DUPLICATE: 0,
-        LEARNING: 0,
-        QUESTION: 0,
-        CORRECTION: 0,
-    }
+    assert _totals(tenant.worklist()) == _NO_WORK | {"conflict": 3, "proposal": 3}
 
     # A settled conflict is a newer version under another status; a deleted one a tombstone.
     tenant.row("conflict/resolved", "active", version=2, memory_id=resolved)
@@ -975,6 +1197,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
         parameters={"org": tenant.org, "ns": NS, "key": "conflict/deleted"},
     )
+    _copy_memory(tenant.ch, tenant.org, tenant.ns, ["conflict/deleted"])
     decided = tenant.call(
         "memory.proposal_decide",
         {
@@ -988,30 +1211,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
     tenant.call("memory.delete", {"agent": "bot", "memory_key": "proposal/deleted"})
 
     out = tenant.worklist()
-    assert _totals(out) == {
-        "conflict": 1,
-        "proposal": 1,
-        STALE: 0,
-        REVIEW: 0,
-        DISPUTE: 0,
-        CONTRADICTED: 0,
-        DRAFT: 0,
-        SUITE: 0,
-        CHANNELS: 0,
-        PROPOSED: 0,
-        DOC_DRAFT: 0,
-        REPORT: 0,
-        CHANGED: 0,
-        UPSTREAM: 0,
-        SECTION: 0,
-        ANSWER: 0,
-        DISCUSSION_DECISION: 0,
-        LINK_SUGGESTION: 0,
-        DUPLICATE: 0,
-        LEARNING: 0,
-        QUESTION: 0,
-        CORRECTION: 0,
-    }
+    assert _totals(out) == _NO_WORK | {"conflict": 1, "proposal": 1}
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [
         ("conflict", kept),
         ("proposal", waiting["memory_id"]),
@@ -1021,51 +1221,14 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
 def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> None:
     out = tenant.worklist()
     assert [(k["kind"], k["total"], k["truncated"]) for k in out["kinds"]] == [
-        ("conflict", 0, False),
-        (DISPUTE, 0, False),
-        (CONTRADICTED, 0, False),
-        (CHANGED, 0, False),
-        (UPSTREAM, 0, False),
-        (SECTION, 0, False),
-        (REPORT, 0, False),
-        (STALE, 0, False),
-        (REVIEW, 0, False),
-        (DISCUSSION_DECISION, 0, False),
-        ("proposal", 0, False),
-        (LINK_SUGGESTION, 0, False),
-        (DUPLICATE, 0, False),
-        (LEARNING, 0, False),
-        (ANSWER, 0, False),
-        (DRAFT, 0, False),
-        (DOC_DRAFT, 0, False),
-        (SUITE, 0, False),
-        (CHANNELS, 0, False),
-        (PROPOSED, 0, False),
-        (QUESTION, 0, False),
-        (CORRECTION, 0, False),
+        (kind, 0, False) for kind in _LISTING_ROLES
     ]
     assert out["items"] == [] and out["served_recorded"] is False
     # An admin lists every kind, and no item is under stewardship, no name is disputed
     # no skill has a draft and no report is open: nothing is an entry or withheld.
     assert (out["entries"], out["not_listed"], out["unknown_kinds"]) == ([], [], [])
     assert all(k["capped"] is False for k in out["kinds"])
-    # Every reader lists every kind but the skill and document drafts and the corrections,
-    # which are their writers', and the reports, the duplicates, the curator's drafted
-    # answers, the suites whose draft cases wait, the channels waiting for their notice and
-    # the channels a propose item offered, which are their admins'.
-    assert {
-        k["kind"]: k["listing_role"] for k in out["kinds"] if k["listing_role"] != "viewer"
-    } == {
-        DRAFT: "writer",
-        DOC_DRAFT: "writer",
-        SUITE: "admin",
-        CHANNELS: "admin",
-        PROPOSED: "admin",
-        REPORT: "admin",
-        DUPLICATE: "admin",
-        ANSWER: "admin",
-        CORRECTION: "writer",
-    }
+    assert {k["kind"]: k["listing_role"] for k in out["kinds"]} == _LISTING_ROLES
     assert (out["org"], out["namespace"], out["window_days"]) == (tenant.org, NS, 30)
     assert all(k["reason"] and k["settle_op"] for k in out["kinds"])
     assert "key lookups" in out["served_covers"]
@@ -1203,30 +1366,8 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
         (STALE, both),
         ("proposal", proposed),
     ]
-    assert [(k["kind"], k["total"]) for k in out["kinds"]] == [
-        ("conflict", 1),
-        (DISPUTE, 0),
-        (CONTRADICTED, 0),
-        (CHANGED, 0),
-        (UPSTREAM, 0),
-        (SECTION, 0),
-        (REPORT, 0),
-        (STALE, 1),
-        (REVIEW, 0),
-        (DISCUSSION_DECISION, 0),
-        ("proposal", 1),
-        (LINK_SUGGESTION, 0),
-        (DUPLICATE, 0),
-        (LEARNING, 0),
-        (ANSWER, 0),
-        (DRAFT, 0),
-        (DOC_DRAFT, 0),
-        (SUITE, 0),
-        (CHANNELS, 0),
-        (PROPOSED, 0),
-        (QUESTION, 0),
-        (CORRECTION, 0),
-    ]
+    expected = _NO_WORK | {"conflict": 1, STALE: 1, "proposal": 1}
+    assert [(k["kind"], k["total"]) for k in out["kinds"]] == list(expected.items())
 
 
 def test_a_row_with_an_unset_stored_hash_is_listed(tenant: _Tenant) -> None:
@@ -1276,30 +1417,7 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
     tenant.row("search/resize", "proposed")
     sentinel = tenant.remember("oncall/rota", "the on-call rota changes hands on thursdays")
     out = tenant.worklist()
-    assert _totals(out) == {
-        "conflict": 1,
-        "proposal": 1,
-        STALE: 0,
-        REVIEW: 0,
-        DISPUTE: 0,
-        CONTRADICTED: 0,
-        DRAFT: 0,
-        SUITE: 0,
-        CHANNELS: 0,
-        PROPOSED: 0,
-        DOC_DRAFT: 0,
-        REPORT: 0,
-        CHANGED: 0,
-        UPSTREAM: 0,
-        SECTION: 0,
-        ANSWER: 0,
-        DISCUSSION_DECISION: 0,
-        LINK_SUGGESTION: 0,
-        DUPLICATE: 0,
-        LEARNING: 0,
-        QUESTION: 0,
-        CORRECTION: 0,
-    }
+    assert _totals(out) == _NO_WORK | {"conflict": 1, "proposal": 1}
     # Background rows land after the answer: a counted read of the sentinel is awaited, so
     # a row the worklist call had written would have landed too.
     tenant.read_until_served(
@@ -1325,12 +1443,7 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
 def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     conflicts = [tenant.row(f"conflict/{i}", "conflicted") for i in range(3)]
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
-    whole = {"conflict": 3, "proposal": 2, STALE: 0, REVIEW: 0, DISPUTE: 0, DRAFT: 0, REPORT: 0}
-    whole |= {CHANGED: 0, UPSTREAM: 0, SECTION: 0, ANSWER: 0, CORRECTION: 0, CONTRADICTED: 0}
-    whole |= {SUITE: 0, CHANNELS: 0, PROPOSED: 0, DOC_DRAFT: 0, QUESTION: 0}
-    whole |= {DISCUSSION_DECISION: 0}
-    whole |= {DUPLICATE: 0}
-    whole |= {LEARNING: 0, LINK_SUGGESTION: 0}
+    whole = _NO_WORK | {"conflict": 3, "proposal": 2}
     # An empty list counts every kind and lists none.
     out = tenant.worklist(kinds=[], limit=2)
     assert _totals(out) == whole
@@ -1347,7 +1460,9 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     assert _totals(out) == whole
     # Omitted, every kind is listed.
     assert len(tenant.worklist()["items"]) == 5
-    for bad in ({"kinds": ["k"] * 21}, {"kinds": ["k" * 65]}, {"kinds": "conflict"}):
+    names = [f"later_{i}" for i in range(64)]
+    assert tenant.worklist(kinds=names)["unknown_kinds"] == names
+    for bad in ({"kinds": [*names, "one_more"]}, {"kinds": ["k" * 65]}, {"kinds": "conflict"}):
         assert tenant.post("namespace.worklist", bad).status_code == 422, bad
 
 
@@ -1411,34 +1526,20 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
     # Once the writes are done the count is exact.
     out = tenant.worklist(limit=100)
     totals = _totals(out)
-    # The dispute read stopped at its cap: its count is a floor, and says so.
-    assert 1 <= totals.pop(DISPUTE) <= settings.memory_shared_definitions_max // 2
+    # The dispute read stopped at its cap. Its count is a floor and says so.
+    assert 1 <= totals[DISPUTE] <= settings.memory_shared_definitions_max // 2
     assert _kinds(out)[DISPUTE]["capped"] is True
-    assert totals == {
+    assert totals == _NO_WORK | {
         "conflict": per_kind,
+        DISPUTE: totals[DISPUTE],
         "proposal": per_kind,
-        STALE: 0,
         REVIEW: stewarded,
         DRAFT: drafted,
-        DOC_DRAFT: 0,
-        # No suite holds a draft: the kind's one statement runs in every call all the same.
-        SUITE: 0,
-        # No Slack source: the kinds read the registry alone.
-        CHANNELS: 0,
-        PROPOSED: 0,
         REPORT: reported,
         # The newest facts the citing rule scanned, and the drafts counted up to the cap.
         CHANGED: SCAN_CAP,
-        UPSTREAM: 0,
-        SECTION: 0,
         ANSWER: CANDIDATE_COUNT_CAP,
-        DISCUSSION_DECISION: 0,
-        LINK_SUGGESTION: 0,
-        DUPLICATE: 0,
-        LEARNING: 0,
-        QUESTION: 0,
         CORRECTION: stopped,
-        CONTRADICTED: 0,
     }
     assert (_kinds(out)[CHANGED]["capped"], _kinds(out)[ANSWER]["capped"]) == (True, True)
     listed_changed = _items(out, CHANGED)
@@ -1551,18 +1652,7 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "viewer",
     )
     assert out["items"] == []
-    # A viewer reads every kind but the six an admin lists and the three a writer lists.
-    assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
-        (REPORT, "role"),
-        (DUPLICATE, "role"),
-        (ANSWER, "role"),
-        (DRAFT, "role"),
-        (DOC_DRAFT, "role"),
-        (SUITE, "role"),
-        (CHANNELS, "role"),
-        (PROPOSED, "role"),
-        (CORRECTION, "role"),
-    ]
+    assert out["not_listed"] == _above_role("viewer")
     # The list's order: by state, so the item with no review comes before the late one.
     first, second = out["entries"]
     assert (first["target_key"], first["state"]) == (never, "never_reviewed")
@@ -1887,18 +1977,8 @@ def test_an_open_skill_draft_is_listed_to_a_writer_and_leaves_when_decided(
         "admin",
         "writer",
     )
-    # A writer reads every kind but the reports, the duplicates, the curator's drafted
-    # answers, the suites whose draft cases wait, the channels waiting for their notice
-    # and the channels a propose item offered, which an admin lists.
     assert out["items"] == []
-    assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
-        (REPORT, "role"),
-        (DUPLICATE, "role"),
-        (ANSWER, "role"),
-        (SUITE, "role"),
-        (CHANNELS, "role"),
-        (PROPOSED, "role"),
-    ]
+    assert out["not_listed"] == _above_role("writer")
     listed = {
         s["name"]: s["open_draft"]
         for s in tenant.call("skill.list", {"kind": "team", "state": "all"}, author)["skills"]
@@ -1960,17 +2040,7 @@ def test_a_viewer_gets_the_skill_draft_kind_in_not_listed(tenant: _Tenant) -> No
     for asked in ({}, {"kinds": [DRAFT]}, {"kinds": []}):
         out = tenant.call("namespace.worklist", asked, viewer)
         assert DRAFT not in _kinds(out)
-        assert out["not_listed"] == [
-            {"kind": REPORT, "cause": "role", "listing_role": "admin", "code": ""},
-            {"kind": DUPLICATE, "cause": "role", "listing_role": "admin", "code": ""},
-            {"kind": ANSWER, "cause": "role", "listing_role": "admin", "code": ""},
-            {"kind": DRAFT, "cause": "role", "listing_role": "writer", "code": ""},
-            {"kind": DOC_DRAFT, "cause": "role", "listing_role": "writer", "code": ""},
-            {"kind": SUITE, "cause": "role", "listing_role": "admin", "code": ""},
-            {"kind": CHANNELS, "cause": "role", "listing_role": "admin", "code": ""},
-            {"kind": PROPOSED, "cause": "role", "listing_role": "admin", "code": ""},
-            {"kind": CORRECTION, "cause": "role", "listing_role": "writer", "code": ""},
-        ]
+        assert out["not_listed"] == _above_role("viewer")
         assert out["entries"] == [] and name not in str(out)
     # The writer who saved it is listed it.
     assert [e["target_key"] for e in _drafts(tenant)["entries"]] == [name]
@@ -2057,15 +2127,8 @@ def test_a_draft_saved_during_the_read_never_fails_it(
     drafted = {(name, revision) for _, name, revision in saved}
     for r in answers:
         out = r.json()
-        # No read failed: the kinds not listed are the six above a writer's role.
-        assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
-            (REPORT, "role"),
-            (DUPLICATE, "role"),
-            (ANSWER, "role"),
-            (SUITE, "role"),
-            (CHANNELS, "role"),
-            (PROPOSED, "role"),
-        ]
+        # No read failed. Only kinds above a writer's role may be absent.
+        assert out["not_listed"] == _above_role("writer")
         assert 1 <= _kinds(out)[DRAFT]["total"] <= skills
         assert {(e["target_key"], e["revision"]) for e in out["entries"]} <= drafted
     # Once the saves are done each skill's last save is its draft.
@@ -2330,12 +2393,12 @@ def test_two_hundred_suites_at_the_draft_ceiling_answer_inside_the_budget(
         took.append((time.perf_counter() - started) * 1000)
         assert r.status_code == 200, r.text
         out = r.json()
+        assert out["not_listed"] == []
         kind = _kinds(out)[SUITE]
         assert (kind["total"], kind["truncated"], kind["capped"]) == (suites, True, False)
         # The suite whose drafts were filed first leads, and each names its own count.
         assert [e["ref"] for e in out["entries"]] == [f"suite-{n:03d}" for n in range(100)]
         assert {e["label"] for e in out["entries"]} == {f"{drafts} draft cases"}
-        assert out["not_listed"] == []
     took.sort()
     median = took[len(took) // 2]
     answered, read_rows, statement_ms = _suite_read_rows(tenant.org, tenant.ns, 100)
@@ -2695,16 +2758,6 @@ def test_a_run_stored_in_another_namespace_takes_no_grade(tenant: _Tenant) -> No
     assert "run-0" not in said and "run-1" not in said and other not in said
 
 
-def _conflicted(ch: Any, team: _Team, key: str) -> None:
-    """A newer version of the team's row under `key`, marked as conflicted."""
-    ch.command(
-        "INSERT INTO loom.memory SELECT * REPLACE ('conflicted' AS status, "
-        "version + 1 AS version) FROM loom.memory FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
-        parameters={"org": team.org, "ns": team.ns, "key": key},
-    )
-
-
 BO = "bo@example.com"
 
 
@@ -2718,7 +2771,7 @@ def test_an_item_names_its_steward_and_the_one_who_should_act(
     assigned, plain = "glossary/sla", "glossary/slo"
     for key in (assigned, plain):
         team.remember(key)
-        _conflicted(ch_client, team, key)
+        _mark(ch_client, team.org, team.ns, key, "conflicted")
     for person in (ANA, BO):
         team.grant(person)
     team.assign(assigned, steward=ANA, review_every_days=90)
@@ -2880,6 +2933,7 @@ def test_a_hundred_keys_over_ninety_days_of_receipts_answer_inside_the_budget(
             "status",
         ],
     )
+    _copy_memory(tenant.ch, tenant.org, tenant.ns, keys)
     params = {"org": tenant.org, "ns": tenant.ns, "keys": keys, "n": _HOT_KEYS}
     spread = "now() - 60 - (number * 7919) % (85 * 86400)"
     tenant.ch.command(

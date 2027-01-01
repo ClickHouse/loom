@@ -34,6 +34,7 @@ from server.memory.app import identity as identity_app
 from server.memory.app.identity import EntityIdentity
 from server.memory.domain.entity_identity import PERSON_KINDS, Facts, MapRow, clusters, decisions
 from server.memory.store import entity_identity as store
+from server.memory.store import entity_pairs
 from server.observability import audit, degradations
 
 ORG, NS = "acme", "home"
@@ -158,8 +159,12 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
             degradations.partial(op, "identity_unavailable", e)
             return frozenset()
 
+    async def no_address_decision(*_: Any) -> None:
+        return None
+
     monkeypatch.setattr(entity_decide, "get_client", object)
     monkeypatch.setattr(entity_history, "get_client", object)
+    monkeypatch.setattr(entity_pairs, "by_decision_id", no_address_decision)
     monkeypatch.setattr(identity_app, "resolve_stored", held.resolve_stored)
     monkeypatch.setattr(store, "decisions_naming", held.decisions_naming)
     monkeypatch.setattr(store, "decision_by_id", held.decision_by_id)
@@ -593,18 +598,27 @@ def test_every_decision_read_of_the_history_follows_the_identity_key(
 
 
 @pytest.mark.parametrize(
-    ("call", "field"),
+    ("call", "reason", "field"),
     [
-        (lambda: _decide(other="entity:service/billing"), "other"),
-        (lambda: _decide(entity="Entity:service/billing"), "entity"),
-        (lambda: _history(entity="entity:service/billing"), "entity"),
+        (lambda: _decide(other="entity:service/billing"), "address_and_name", "entity"),
+        (lambda: _decide(entity="Entity:service/billing"), "address_and_name", "other"),
+        (
+            lambda: _decide(decision="not_entity", entity="entity:service/billing", other=""),
+            "decision_not_allowed",
+            "decision",
+        ),
+        (
+            lambda: _history(entity="entity:service/billing", prefix="bi"),
+            "field_not_allowed",
+            "prefix",
+        ),
     ],
 )
-def test_an_entity_address_is_refused_before_any_read(
-    call: Callable[[], Any], field: str, monkeypatch: pytest.MonkeyPatch
+def test_an_entity_address_beside_a_name_is_refused_before_any_read(
+    call: Callable[[], Any], reason: str, field: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """This build decides on stored names only: an `entity:` value is a 422 no fleet wait
-    clears, answered before a statement is sent."""
+    """An entity address is decided and listed apart from stored names: with a name, with
+    `not_entity` or with a name filter it is a 422 answered before a statement is sent."""
 
     def no_client() -> Any:
         raise AssertionError("a refused call sent a statement")
@@ -612,5 +626,4 @@ def test_an_entity_address_is_refused_before_any_read(
     monkeypatch.setattr(entity_decide, "get_client", no_client)
     with pytest.raises(ValidationError) as refused:
         call()
-    assert refused.value.extra == {"reason": "entity_address_unsupported", "field": field}
-    assert "entity address decisions" in refused.value.message
+    assert refused.value.extra == {"reason": reason, "field": field}

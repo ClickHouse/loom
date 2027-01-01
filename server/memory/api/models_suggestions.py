@@ -105,6 +105,11 @@ class Suggestion(BaseModel):
     # On a link, the words of a new row that state it; "" on a kind and when either end is
     # a high-sensitivity row.
     quote: str = ""
+    # `imported` or `external` when a row of the prompt it was made from, or either row it
+    # joins, was copied from outside Loom (a row whose class is unknown counts as
+    # `imported`, and so does a suggestion stored with no class); '' for any other. Over
+    # MCP the excerpts, the reason and the quote of such a suggestion are fenced as data.
+    source_class: str = ""
     # Who said the rows the suggestion rests on: `user`, `assistant` or `mixed`.
     said_by: SuggestionSaidBy
     # The person who said them: the caller when the caller's session captured them, else the

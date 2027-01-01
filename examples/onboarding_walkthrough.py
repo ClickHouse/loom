@@ -1,16 +1,22 @@
 """The onboarding kit, end to end, as one runnable script (docs/getting-started/quickstart.md).
 
-Probe the catalogue, register the namespace with an owner and a traffic class,
-write two facts, ask, report the outcome, read the wire stats back. A fresh
-shell following the kit against an isolated server should
-reach the first correct answer with outcome feedback flowing in well under an
-hour — this script is that walk, so the claim can be re-timed.
+Probe the catalogue, register a new namespace with an owner and a traffic class,
+write two facts, ask, report the outcome, read the wire stats back. A fresh shell
+following the kit against an isolated server should reach the first correct answer
+with outcome feedback flowing in well under an hour — this script is that walk, so the
+claim can be re-timed.
 
     LOOM_BASE_URL=http://127.0.0.1:7893 LOOM_API_KEY=... \\
         python examples/onboarding_walkthrough.py --org dev --namespace onboard-walkthrough \\
-        --owner you@example.com --traffic-class bench
+        --owner my-bot --traffic-class bench
 
-Exit code 0 when the answer contains the fact and the outcome was recorded.
+Name a namespace of its own: it writes two facts under fixed keys. The name must be new
+and `--owner` your own subject (`my-bot` above, the subject of the token in
+LOOM_API_KEY): a registration writes its owner over the stored one, and the first makes
+you admin of the name, so a later run on a name it made registers it with the same
+owner. Exit code 0 when the answer contains the fact and the outcome was recorded; 1
+when the registration is refused, the answer misses the fact or no outcome was
+recorded; 2 when the server does not serve an op the walk needs.
 """
 
 from __future__ import annotations
@@ -31,7 +37,11 @@ async def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--org", required=True)
     ap.add_argument("--namespace", required=True)
-    ap.add_argument("--owner", required=True, help="owner_email for the namespace row")
+    ap.add_argument(
+        "--owner",
+        required=True,
+        help="owner_email for the new namespace's row: your own subject",
+    )
     ap.add_argument(
         "--traffic-class", default="production", choices=("production", "interactive", "bench")
     )
@@ -50,22 +60,31 @@ async def main(argv: list[str] | None = None) -> int:
             print("   missing ops:", probe.missing)
             return 2
 
-        # 2. the first call: the namespace with an owner and a traffic class
+        # 2. the first call: the new namespace with an owner and a traffic class. No
+        # request names it before this one: a row of any kind under an unregistered name,
+        # the telemetry of a slow read included, makes it a name only an admin registers.
         reg = await c.register_namespace(args.owner, traffic_class=args.traffic_class)
         print(
             "2 register  ",
             "ok" if reg.ok else f"failed [{reg.code}] {reg.error}",
             f"(registered={reg.get('registered')})",
         )
+        if not reg.ok:
+            return 1
 
-        # 3. two facts, one of which the question is about
+        # 3. two facts, one of which the question is about: `wait_for_verdict` answers once
+        # a search finds the fact
         w1 = await c.set(
             "deploy_window",
             "Deploys go out Tuesday and Thursday only; never on a Friday.",
             tags=["ops"],
+            wait_for_verdict=True,
         )
         w2 = await c.set(
-            "oncall_rota", "The on-call rota rotates every Monday at 09:00 UTC.", tags=["ops"]
+            "oncall_rota",
+            "The on-call rota rotates every Monday at 09:00 UTC.",
+            tags=["ops"],
+            wait_for_verdict=True,
         )
         print(
             "3 set       ",

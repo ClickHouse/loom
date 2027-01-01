@@ -1,0 +1,39 @@
+<!-- A content shard at the fault gate's local rung (scripts/gates/testsupport/fault_gate/
+     cold_reads.py): every table on a local object store behind a filesystem cache that
+     inserts and merges write through, the layout ClickHouse Cloud uses, and the cache log
+     on, so each search's reads from the object store name their file. -->
+<clickhouse>
+  <max_server_memory_usage>1073741824</max_server_memory_usage>
+  <mark_cache_size>67108864</mark_cache_size>
+  <uncompressed_cache_size>67108864</uncompressed_cache_size>
+  <storage_configuration>
+    <disks>
+      <objects>
+        <type>local_blob_storage</type>
+        <path>/var/lib/clickhouse/objects/</path>
+      </objects>
+      <cached>
+        <type>cache</type>
+        <disk>objects</disk>
+        <path>/var/lib/clickhouse/cache/</path>
+        <max_size>512Mi</max_size>
+        <cache_on_write_operations>1</cache_on_write_operations>
+      </cached>
+    </disks>
+    <policies>
+      <default>
+        <volumes><main><disk>cached</disk></main></volumes>
+      </default>
+    </policies>
+  </storage_configuration>
+  <!-- A part a merge replaced keeps its files for the run, so a read of it still names its
+       table when the oracle reads the log. -->
+  <merge_tree>
+    <old_parts_lifetime>86400</old_parts_lifetime>
+  </merge_tree>
+  <filesystem_cache_log>
+    <database>system</database>
+    <table>filesystem_cache_log</table>
+    <flush_interval_milliseconds>1000</flush_interval_milliseconds>
+  </filesystem_cache_log>
+</clickhouse>

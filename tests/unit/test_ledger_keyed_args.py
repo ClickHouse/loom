@@ -7,12 +7,28 @@ and an org admin. A `grants.resolve` audit row keeps the addresses a call asked 
 as hashes keyed by the root secret and bound to the namespace (`resolve_spelling_hmac`), a
 removal's row its requester's address bound to the namespace, an alias's rows its person
 and address and an SSO connection's row an address, each bound to the org, a suite's audit
-row its cases' text only as a keyed hash, and a crawl's proof its people only as keyed
-hashes. Were those values in the digest, a reader of the export would test a guessed value
-against every call offline. So the input marks each such field `LEDGER_HIDDEN`, and the
-map and its digest are built without it and without every argument the input does not
-declare (`event_args.read_args`). The digest still covers the call's other arguments, and
-the policy gate, a `policy.check` dry run and the stored row read it alike."""
+row its cases' text only as a keyed hash, a crawl's proof its people only as keyed
+hashes, and a public grant's dry-run record and audit row its preview hash only keyed
+(`public_previews.keyed`). Were those values in the digest, a reader of the export would test a guessed value
+against every call offline, and so with the id `person.alias_confirm` names, an unkeyed
+hash of the alias's address (`alias_rows.alias_id`). So the input marks each such field
+`LEDGER_HIDDEN`, and the map and its digest are built without it and without every argument
+the input does not declare (`event_args.read_args`). The digest still covers the call's
+other arguments, and the policy gate, a `policy.check` dry run and the stored row read it
+alike.
+
+`namespace.register` and `collection.settings_set` take lists that name namespaces and
+people: a default label, the replacements of an archived namespace, a default answer set
+and the attribution opt-out lists. The settings read names a namespace of them only to a
+reader who reaches it, and a person never whole, and the op's audit row keeps how many
+each list names (`attribution_settings.audit_subject`). Their inputs mark each list
+`LEDGER_HIDDEN` too, so the digest covers none of them.
+
+`knowledge.move` names the namespace its documents go to and `governance.declassify` the
+namespaces it drops from labels. The ledger row of each is filed under the namespace the
+call addresses and keeps neither name, and the audit row names them only to a reader of
+them (`audit_naming.NAMING_EVENTS`). Their inputs mark the field `LEDGER_HIDDEN`, so the
+digest of the two covers no namespace the row does not name."""
 
 from __future__ import annotations
 
@@ -27,6 +43,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import alias_rows
 from server.core import ch as ch_core
 from server.identity.api.models_policy import PolicyCheckInput
 from server.identity.app import history_policy_ops, policy_gate
@@ -54,15 +71,67 @@ _CRAWL = {
     "directory_subject": "reader@example.com",
     "subjects": [{"type": "person", "email": "ada@example.com"}],
 }
+# The rest of a call of each outbound screen terms op: one per op, as `_HIDDEN_OPS` keeps
+# one, ending in an argument the digest covers.
+_TERMS_PAGE = {"org": "acme", "limit": 10}
+_TERMS_CHANGE = {"org": "acme", "detectors": {"email": "block"}}
+# The rest of a call of each settings op, ending in an argument the digest covers, and two
+# values of each list of theirs that names namespaces or people.
+_SETTINGS_OPS = (
+    ("collection.settings_set", {**_SCOPE, "declassify_role": "admin"}),
+    ("namespace.register", {**_SCOPE, "owner_email": "boss@example.com"}),
+)
+_SETTINGS_LISTS: list[tuple[str, tuple[Any, Any]]] = [
+    ("default_label", (["board", "finance"], ["legal"])),
+    ("preferred_namespaces", (["team-next"], ["team-next", "team-archive"])),
+    ("assistant_default_namespaces", (["wiki"], ["wiki", "handbook"])),
+    ("attribution_opt_out_add", (["Ada Lovelace <ada@example.com>"], ["bob@example.com"])),
+    ("attribution_opt_out_remove", (["ada@example.com"], ["bob@example.com"])),
+]
 # Each field an input marks `LEDGER_HIDDEN`: the op, the field, the rest of a call (its
 # last argument one the digest still covers, when the op has one beside its identity),
 # and two values of the field.
 _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
+    (
+        "code.search",
+        "delivered_ranges",
+        {**_SCOPE, "query": "where is price computed"},
+        (
+            [dict(path="a.py", start_line=1, end_line=2, commit="a" * 40, blob_sha="b" * 40)],
+            [dict(path="b.py", start_line=3, end_line=4, commit="c" * 40, blob_sha="d" * 40)],
+        ),
+    ),
+    *(
+        (op_name, field, rest, values)
+        for op_name, rest in _SETTINGS_OPS
+        for field, values in _SETTINGS_LISTS
+    ),
+    ("content.screen_terms.list", "after", _TERMS_PAGE, ("a" * 24, "b" * 24)),
+    ("content.screen_terms.list", "contains", _TERMS_PAGE, ("falcon", "billing")),
+    (
+        "content.screen_terms.set",
+        "add",
+        _TERMS_CHANGE,
+        ([{"term": "Project Falcon", "action": "block"}], [{"term": "Ada Lovelace"}]),
+    ),
+    ("content.screen_terms.set", "remove", _TERMS_CHANGE, (["a" * 24], ["b" * 24])),
     ("grants.resolve", "subjects", _SCOPE, (_GUESS, ["bob@example.com", "eve@example.com"])),
+    (
+        "grants.create",
+        "preview_sha256",
+        {**_SCOPE, "subject": "public", "role": "viewer"},
+        ("a" * 64, "b" * 64),
+    ),
     ("person.alias_add", "address", {"person": _PERSONS[0], "org": "acme"}, _ADDRESSES),
     ("person.alias_remove", "address", {"person": _PERSONS[0], "org": "acme"}, _ADDRESSES),
     ("person.alias_add", "person", {"address": _ADDRESSES[0], "org": "acme"}, _PERSONS),
     ("person.alias_remove", "person", {"address": _ADDRESSES[0], "org": "acme"}, _PERSONS),
+    (
+        "person.alias_confirm",
+        "alias_id",
+        {"org": "acme"},
+        tuple(alias_rows.alias_id("acme", _PERSONS[0], a) for a in _ADDRESSES),
+    ),
     ("knowledge.source.remove", "requester", {**_SCOPE, "name": "people"}, _ADDRESSES),
     ("knowledge.source.exclude", "requester", {**_SCOPE, "name": "people"}, _ADDRESSES),
     (
@@ -82,6 +151,13 @@ _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
         "crawl_options",
         {**_SCOPE, "name": "people"},
         (_CRAWL, {**_CRAWL, "directory_subject": "other@example.com"}),
+    ),
+    ("knowledge.move", "to_namespace", {**_SCOPE, "source_uris": ["doc://a"]}, ("vault", "board")),
+    (
+        "governance.declassify",
+        "drop_namespaces",
+        {**_SCOPE, "run": "r1"},
+        (["vault"], ["board", "finance"]),
     ),
     (
         "knowledge.suites.add_draft",
@@ -182,6 +258,19 @@ def test_every_field_an_input_marks_ledger_hidden_is_listed() -> None:
     assert marked == sorted((op_name, field) for op_name, field, _, _ in _HIDDEN)
 
 
+def test_every_input_field_named_alias_id_is_ledger_hidden() -> None:
+    """Fails when an op's input takes an alias's id without `LEDGER_HIDDEN`: the id is an
+    unkeyed hash of its address (`alias_rows.alias_id`), so whichever op takes it hides it."""
+    takes = [
+        (op.name, info)
+        for op in ALL_OPERATIONS
+        for name, info in op.input_model.model_fields.items()
+        if name == "alias_id"
+    ]
+    assert takes
+    assert [n for n, info in takes if not any(m is LEDGER_HIDDEN for m in info.metadata)] == []
+
+
 _ROOT = Path(__file__).resolve().parents[2]
 # The keyed hashes an audit row or a proof holds a caller's value as.
 _KEYED_HASHES = frozenset(
@@ -216,6 +305,7 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
         ("knowledge.source.add", "crawl_options"),
         ("knowledge.source.update", "crawl_options"),
     ],
+    "server.identity.store.public_previews:keyed": [("grants.create", "preview_sha256")],
     "server.auth.scim:_flag_collateral": "the subject a SCIM deprovisioning revoked, which "
     "the server resolved; a SCIM route writes no ledger row",
     "server.auth.scim:_audit": "the subjects of a SCIM user row, which the server resolved; "
@@ -311,9 +401,10 @@ def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
 ) -> None:
     """Fails when the map of the row, its digest included, changes with the value or the
     presence of a `LEDGER_HIDDEN` field, when a value of it is the digest an outsider
-    computes of the call, when an entry says something of the field, when the digest stays
-    the same though another argument of the call changed, or when a call with no other
-    argument keeps a digest."""
+    computes of the call, or when an entry says something of the field. A call whose
+    `rest` ends in an argument the digest covers fails when its row holds no digest or
+    keeps the same one though that argument changed; a call whose `rest` is its identity
+    and other hidden fields alone fails when its row holds a digest."""
     first, second, none = (
         stored(op_name, {**rest, **sent}) for sent in ({field: values[0]}, {field: values[1]}, {})
     )
@@ -323,22 +414,19 @@ def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
     assert _says_of(first, field, values[0]) == []
     last = next(reversed(rest))
     if last in IDENTITY_KEYS:
-        # Nothing of the call is left to digest beside its identity.
+        # The rest ends in an identity key, so it holds no argument a digest covers: the
+        # call's identity, and for an alias call the other hidden field.
         assert "_sha256" not in first
         return
     other = stored(op_name, {**rest, last: f"{rest[last]}-2", field: values[0]})
     assert "_sha256" in first and other["_sha256"] != first["_sha256"]
 
 
-@pytest.mark.parametrize(
-    ("op_name", "own"),
-    [
-        ("grants.resolve", _SCOPE),
-        ("knowledge.suites.publish", {**_SCOPE, "suite": "core"}),
-        ("knowledge.source.remove", {**_SCOPE, "name": "people"}),
-        ("knowledge.source.set_rules", {**_SCOPE, "name": "people"}),
-    ],
-)
+# Each op of `_HIDDEN` once, with the rest of a call of it there.
+_HIDDEN_OPS = sorted({op_name: rest for op_name, _, rest, _ in _HIDDEN}.items())
+
+
+@pytest.mark.parametrize(("op_name", "own"), _HIDDEN_OPS, ids=[op for op, _ in _HIDDEN_OPS])
 def test_an_argument_the_input_does_not_declare_is_left_out(
     stored: Callable[[str, dict[str, Any]], dict[str, str]], op_name: str, own: dict[str, Any]
 ) -> None:
@@ -346,7 +434,15 @@ def test_an_argument_the_input_does_not_declare_is_left_out(
     argument the op does not declare, where a value of that field sent under another name
     lands, or loses a key the transports read."""
     plain = stored(op_name, own)
-    for key in ("emails", "subject", "case_text", "requested_by"):
+    declared = OPERATIONS_BY_NAME[op_name].input_model.model_fields
+    # `grants.create` declares `subject`, which its row keeps.
+    undeclared = [
+        key
+        for key in ("emails", "subject", "case_text", "requested_by", "previewSha256")
+        if key not in declared
+    ]
+    assert len(undeclared) >= 4
+    for key in undeclared:
         assert stored(op_name, {**own, key: _GUESS}) == plain
     with_consumer = stored(op_name, {**own, "consumer": "sdk"})
     assert with_consumer["consumer"] == "sdk"

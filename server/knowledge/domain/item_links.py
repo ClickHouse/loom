@@ -12,12 +12,15 @@ writer (`Writer`). An asserter names one rule of one source, or one declarer:
 | `stated:text`                             | an address written in the item's text     |
 | `extractor:<source key>/<id>@<version>`   | a source's reference extractor            |
 | `block:<source key>/<block id>@<version>` | a source's machine block                  |
-| `board:<id>`                              | a board the item is on                    |
+| `board:<source>/<owner>/<number>`         | a source's listing of a board             |
 | `person:<folded principal>`               | a person                                  |
 | `agent:<actor>`                           | an agent                                  |
+| `lineage:decision`                        | Loom, from a decision's lineage           |
 
 The source key is the source's name for a namespace source and its id for a mirrored
-one, so `(owner namespace, asserter)` names one rule version of one source.
+one, so `(owner namespace, asserter)` names one rule version of one source. Only
+decision lineage asserts a decision relation (`relations.is_reserved`), on links a
+decision owns (`check_lineage`).
 
 The table names, their keys and the end-row fragments (`END_AS_LINK`, `END_KEY_IN`) are
 here, not in the store, so the erasure's store layer, which may import another plane's
@@ -47,7 +50,7 @@ from pydantic import Field
 
 from server.core.cursor_envelope import Check, filters_digest
 from server.core.datetimes import to_naive_utc
-from server.knowledge.domain.addresses import canonical, key
+from server.knowledge.domain.addresses import canonical, key, parse_decision_address
 from server.knowledge.domain.screen import strip_link_signature
 from server.memory.domain.trust import fold_principal
 
@@ -55,6 +58,7 @@ if TYPE_CHECKING:
     from server.knowledge.domain.discussion import TurnMap
     from server.knowledge.domain.extraction import CompiledExtractor, ContainerSpec, MatchNote
     from server.knowledge.domain.facets import FacetResult
+    from server.knowledge.domain.hidden_text import HiddenSpan
     from server.knowledge.domain.machine_blocks import Evaluated
     from server.knowledge.domain.source_profile import StoredProfile
 
@@ -64,6 +68,11 @@ LINK_STORE_MIGRATION: Final = 317
 # write waits until every live replica runs it, so no replica that cannot alias or
 # retract what it stores still serves.
 LINK_WRITE_MIGRATION: Final = 324
+# schemas/migrations/386_served_text_derive_gate.sql: a record without the `text` part
+# every derive of this build stamps (`source_profile.TEXT_CLASS`) reads behind only once
+# every live replica derives from the text a read serves, so an item an earlier build
+# derived from the stored text, hidden passages in, is derived again.
+SERVED_TEXT_MIGRATION: Final = 386
 # The rows and estimated bytes of one link or alias insert, far under the server's
 # min_insert_block_size_rows and _bytes, so one statement is one part and one block of
 # its view: an item's new versions and tombstones land together or not at all.
@@ -81,6 +90,8 @@ FACET_TABLE: Final = "loom.document_facets"
 FACET_ITEMS_TABLE: Final = "loom.document_facet_items"
 AUDIT_TABLE: Final = "loom.link_audit_labels"
 STATED_ASSERTER: Final = "stated:text"
+# The one asserter of the links a decision's lineage states, which only it owns.
+LINEAGE_ASSERTER: Final = "lineage:decision"
 _CONTROL: Final = re.compile(r"[\x00-\x1f\x7f]")
 # An asserter entry that ends in one of these owns every asserter it starts.
 _PREFIX_ENDS: Final = (":", "/", "@")
@@ -165,7 +176,7 @@ class AliasReason(StrEnum):
     EXTERNAL_KEY = "external_key"
 
 
-AsserterKind = Literal["source", "person", "agent"]
+AsserterKind = Literal["source", "person", "agent", "lineage"]
 # The asserter entries a writer owns: one entry, or several (`owns`).
 AsserterClass = str | tuple[str, ...]
 
@@ -202,6 +213,15 @@ class ItemRef:
     source_name: str = ""
     # the namespace whose registry and profile govern the item; '' = `namespace`
     registry_namespace: str = ""
+    # the item head's label set and removals, which every row derived from it copies
+    # (docs/architecture/labels.md, "Derived rows")
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
+
+    def label_columns(self) -> dict[str, Any]:
+        """The head's label columns as a link, facet value or derivation record of the item
+        stores them."""
+        return {"label_set_id": self.label_set_id, "reach_removed": list(self.reach_removed)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,12 +254,61 @@ class DerivationCounts:
     counts: Mapping[str, int] = field(default_factory=dict, hash=False)
 
 
+@dataclass(frozen=True, slots=True)
+class LineageLink:
+    """One link of a decision's lineage, both ends canonical: `decided_in` from a source
+    item to the decision, `supersedes` from a version to the version it replaced, and
+    `restates` or `revises` from the decision to an earlier-said decision of another
+    scope."""
+
+    relation: Literal["decided_in", "supersedes", "restates", "revises"]
+    from_address: str
+    to_address: str
+
+
+def check_lineage(owner_uri: str, links: Sequence[LineageLink]) -> None:
+    """ValueError, a caller's bug and never a request's, unless `owner_uri` is a decision
+    address with no version and each link fits its relation: a `decided_in` from an
+    address that is no decision to the owner, a `supersedes` between two versions of the
+    owner, and a `restates` or `revises` from the owner to another decision with no
+    version."""
+    owner = parse_decision_address(owner_uri)
+    if owner is None or owner.version:
+        raise ValueError(f"lineage owner is no decision: {owner_uri}")
+    whole = (owner.namespace, owner.memory_key)
+    for link in links:
+        start = parse_decision_address(link.from_address)
+        end = parse_decision_address(link.to_address)
+        match link.relation:
+            case "decided_in":
+                fits = link.to_address == owner_uri and start is None
+            case "supersedes":
+                fits = (
+                    link.from_address != link.to_address
+                    and start is not None
+                    and end is not None
+                    and bool(start.version and end.version)
+                    and (start.namespace, start.memory_key) == whole
+                    and (end.namespace, end.memory_key) == whole
+                )
+            case "restates" | "revises":
+                fits = (
+                    link.from_address == owner_uri
+                    and end is not None
+                    and not end.version
+                    and (end.namespace, end.memory_key) != whole
+                )
+            case _:
+                fits = False
+        if not fits:
+            raise ValueError(f"lineage link does not fit {link.relation}: {link}")
+
+
 def owns(asserter: str, cls: AsserterClass) -> bool:
     """Whether a writer whose class is `cls` owns `asserter`. An entry ending in `:`, `/`
     or `@` owns every asserter it starts; any other entry owns exactly that asserter, so
     `board:o/7` never owns `board:o/70` and `person:alice` never `person:alice2`. The
-    same rule in SQL: arrayExists(p -> if(match(p, '[:/@]$'), startsWith(asserter, p),
-    asserter = p), {prefixes:Array(String)})."""
+    store's statements bind the same rule (`store.item_links._owns_term`)."""
     entries = (cls,) if isinstance(cls, str) else cls
     return any(
         asserter.startswith(e) if e.endswith(_PREFIX_ENDS) else asserter == e for e in entries
@@ -286,8 +355,9 @@ def block_asserter(source_key: str, block_id: str, version: int) -> str:
 
 
 def board_asserter(board_id: str) -> str:
-    """`board:<id>`; a closing `/` is kept, which makes the asserter a class of one
-    board's rows under `owns`."""
+    """`board:<id>`: a board listing's rows, `board:<source>/<owner>/<number>` for a
+    source's listing of one board. An id ending in `/` is kept, which `owns` reads as the
+    class of every asserter it starts: `board:<source>/`, all of a source's listings."""
     return _asserter("board", board_id)
 
 
@@ -303,8 +373,10 @@ def agent_asserter(actor: str) -> str:
 
 def asserter_kind(asserter: str) -> AsserterKind:
     """Who stands behind an asserter: a source's rule (`field`, `stated`, `extractor`,
-    `block`, `board`), a person or an agent. ValueError for an unknown prefix, so a row no
-    class owns is never diffed."""
+    `block`, `board`), a person, an agent or a decision's lineage. ValueError for an
+    unknown prefix, so a row no class owns is never diffed."""
+    if asserter == LINEAGE_ASSERTER:
+        return "lineage"
     prefix, sep, _ = asserter.partition(":")
     if sep and prefix in _SOURCE_KINDS:
         return "source"
@@ -323,7 +395,16 @@ DERIVE_ALIAS_REASONS: Final = frozenset({AliasReason.LOOKUP_FORM, AliasReason.EX
 ALL_ALIAS_REASONS: Final = frozenset(AliasReason)
 # Why an assertion was refused by the relation registry, and why it was invalid: each is
 # counted on the owner's derivation record and the source's sync state, never stored.
-REFUSALS: Final = frozenset({"relation_unknown", "relation_retired", "endpoint_type", "self_link"})
+REFUSALS: Final = frozenset(
+    {
+        "relation_unknown",
+        "relation_retired",
+        "derived_relation",
+        "relation_reserved",
+        "endpoint_type",
+        "self_link",
+    }
+)
 INVALIDS: Final = frozenset(
     {
         "address_invalid",
@@ -331,9 +412,14 @@ INVALIDS: Final = frozenset(
         "attribute_missing",
         "attribute_type",
         "attribute_unknown",
+        "attributes_max",
         "validity",
     }
 )
+# Why a contributor held back a link it read: a target that holds a contact, a person's
+# while `person_edges` is off, or a value that names no link. Counted on the owner's
+# derivation record, never stored.
+HELD_BACK: Final = frozenset({"contact_dropped", "person_edges_off", "field_value"})
 # The derivation record's count of an item whose last derive failed alone, on an error no
 # retry would pass: the sync's catch-up leaves its `pending` record for a while.
 FAILED_ALONE: Final = "failed_alone"
@@ -397,6 +483,9 @@ class LiveRow(NamedTuple):
     actor: str
     source_class: str
     version: int
+    # the owner head's label columns the version was written with
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
     @property
     def key(self) -> OwnedKey:
@@ -533,7 +622,7 @@ def _live_link_payload(r: LiveRow) -> tuple[Any, ...]:
     )
 
 
-def _tombstone[R: (LiveRow, LiveAlias)](row: R, *, actor: str, now: datetime, now_ns: int) -> R:
+def tombstone[R: (LiveRow, LiveAlias)](row: R, *, actor: str, now: datetime, now_ns: int) -> R:
     """A tombstone of a live link or alias: its addresses, keys and owner identity kept,
     so the erasure of the asserting user still finds it; `actor` the remover."""
     return row._replace(
@@ -577,7 +666,7 @@ def diff(
             if rewrite:
                 tombstones.append(row._replace(version=passing(now_ns, row.version)))
         elif row.relation not in retired:
-            tombstones.append(_tombstone(row, actor=writer.actor, now=now, now_ns=now_ns))
+            tombstones.append(tombstone(row, actor=writer.actor, now=now, now_ns=now_ns))
     return LinkDiff(tuple(inserts), tuple(tombstones))
 
 
@@ -612,7 +701,7 @@ def alias_diff(
         ):
             inserts.append(AliasWrite(a, row.asserted_at, passing(now_ns, row.version)))
     tombstones = [
-        _tombstone(row, actor=writer.actor, now=now, now_ns=now_ns)
+        tombstone(row, actor=writer.actor, now=now, now_ns=now_ns)
         for k, row in live.items()
         if k not in wanted_keys and not row.removed and row.reason in reasons
     ]
@@ -925,6 +1014,8 @@ class DeriveInput:
     item: ItemRef
     owner_address: str  # canonical(owner_uri)
     title: str
+    # the text an agent's read serves of the stored row (`hidden_text.served`): no passage
+    # a read leaves out
     text: str
     tags: tuple[str, ...]
     metadata: Mapping[str, Any]
@@ -941,20 +1032,35 @@ class DeriveInput:
     unloaded: tuple[str, ...] = ()
     # a preview's: the matches kept as notes per item
     notes: int = 0
-    # the profile's facet rule patterns and path lookups by rule id, built on the event
-    # loop, and the facet values one item keeps (`knowledge_facets_per_item_max`), read
-    # there too
+    # the profile's facet rule patterns and map lookups by rule id, built before the
+    # wave's contributors run, and the facet values one item keeps
+    # (`knowledge_facets_per_item_max`), read on the event loop; None for an input whose
+    # derive runs no facet rule: the facets contributor refuses None when the profile has
+    # facet rules
     facet_compiled: Mapping[str, Any] = field(default_factory=dict)
-    facet_limit: int = 0
-    # the passages the stored text hides, which no facet value or machine block is read
-    # of, but a block written as an HTML comment, which the text hides by its form
+    facet_limit: int | None = None
+    # the passages `text` keeps (a hidden slide or sheet, a passage a person shows to
+    # agents), offsets into it: no facet value is read of them
     hidden: tuple[tuple[int, int], ...] = ()
+    # the ranges of the stored text `text` leaves out, in order (`Served.cuts`): a facet
+    # value's span is stored as offsets into the stored text (`hidden_text.stored_span`)
+    cuts: tuple[tuple[int, int], ...] = ()
+    # for a profile with block rules, the text they read, the row's as the derive holds
+    # it (a write's stored text, a dry run's served one), and the passages it hides: no
+    # block is read of them but one written as an HTML comment that no other passage
+    # overlaps, which the text hides by its form, so a write reads such a block though
+    # no read serves it
+    block_text: str = ""
+    block_hidden: tuple[HiddenSpan, ...] = ()
     # the item's turn map, read on the event loop for a profile with block rules: who
-    # wrote each block
+    # wrote each block, offsets into `block_text`
     turn_map: TurnMap | None = None
     # the item's machine blocks under its profile's block rules, read in the
     # contributors' step before any contributor runs; None for a profile with none
     blocks: Evaluated | None = None
+    # the source kind's own derive, built for the source's profile (`KindSpec.derive_extra`)
+    # once every live replica runs its gate; None otherwise
+    kind_derive: Callable[[DeriveInput], Contribution] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -990,6 +1096,9 @@ class Contributor:
     digest_class: str
     asserters: tuple[str, ...]
     run: Callable[[DeriveInput], Contribution]
+    # Whether it reads references in the item's text: it also reads the pages a source's
+    # write quoted after it (`server.knowledge.domain.unfurl`), whose links are leads.
+    reads_text: bool = False
 
 
 # --- Reading links -----------------------------------------------------------------------
@@ -1011,7 +1120,7 @@ Direction = Literal["out", "in"]
 
 @dataclass(frozen=True, slots=True)
 class AuthorityTerms:
-    """The one authority rule of a link read, in SQL: `where` (fixed text, '' for none)
+    """The one authority rule of a link read, in SQL: `where` (fixed text, never empty)
     keeps the rows a read serves, `served` is the authority each is served at, and
     `params` binds their values."""
 
@@ -1235,11 +1344,13 @@ def hub_order(links: Iterable[LogicalLink]) -> list[LogicalLink]:
 class WalkLimits:
     """The bounds of one links read, read from the settings once a request so one read
     never mixes values: the hops it walks, the nodes one answer lists (the items read
-    included) and the visible links past which a node it reaches is a hub."""
+    included), the visible links past which a node it reaches is a hub, and the most
+    items one step of a derived rule reads from: as many as a links read starts from."""
 
     max_hops: int
     max_nodes: int
     hub_degree: int
+    max_seeds: int
 
 
 class WalkPoint(NamedTuple):

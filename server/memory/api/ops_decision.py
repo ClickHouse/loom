@@ -20,7 +20,7 @@ from server.memory.api.models_pr_block import DecisionPrBlockInput, DecisionPrBl
 from server.memory.app.decision import (
     handle_decision_outcome,
     handle_decision_precedents,
-    handle_decision_record,
+    handle_decision_record_op,
 )
 from server.memory.app.decision_review import handle_decision_review, review_audit_subject
 from server.memory.app.pr_block import handle_decision_pr_block
@@ -37,7 +37,7 @@ decision_record = Operation(
     output_model=DecisionRecordOutput,
     # The write has landed when its receipts are built, so it queues them (`writes`): with
     # no dry run, it never commits them first, and no gate migration applies.
-    handler=records_receipts(resting_items, writes=True)(handle_decision_record),
+    handler=records_receipts(resting_items, writes=True)(handle_decision_record_op),
     # Same category+scenario → supersedes; the record plane is versioned.
     idempotent=True,
     required_role=Role.WRITER,
@@ -45,6 +45,9 @@ decision_record = Operation(
     # A coding plugin records a decision its person made in the session, as memory.set is
     # dual-use: deployment session protection admits the call.
     session_content=True,
+    # Only the server sets a people field's basis: one sent is served unread, never refused
+    # as a misspelled `decision_maker`, `owner` or `due`.
+    discarded_args=frozenset({"decision_maker_basis", "owner_basis", "due_basis"}),
 )
 
 decision_precedents = Operation(

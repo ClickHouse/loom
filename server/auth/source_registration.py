@@ -12,6 +12,7 @@ from pydantic import TypeAdapter, ValidationError
 from server.auth import aliases, authz, org_host, revocation, scim, tenancy
 from server.auth.bot_flags import NO_FLAGS
 from server.auth.context import current_auth
+from server.auth.fail_closed import marks_unverified
 from server.auth.jwt import (
     AuthInfo,
     AuthorizationClaims,
@@ -31,14 +32,14 @@ from server.settings import settings
 PURPOSE = "knowledge_crawl.approval"
 _now = time.time
 _CLAIMS = TypeAdapter(AuthorizationClaims)
-# The claims a sealed approval holds: every claim but a bot's flags and `ceiling_bound`
-# (a strict bot's call for a person), which no flagged caller seals (`capture`). The frame
-# is the one a build without flags seals and reads, so either build loads the other's
-# approvals.
+# The claims a sealed approval holds: every claim but a bot's flags, the org_admin role a
+# `read_only` one holds at viewer, and `ceiling_bound` (a strict bot's call for a person),
+# which no flagged caller seals (`capture`). The frame is the one a build without flags
+# seals and reads, so either build loads the other's approvals.
 _CLAIM_FIELDS = frozenset(
     field.name
     for field in dataclasses.fields(AuthorizationClaims)
-    if field.name not in ("bot_flags", "ceiling_bound")
+    if field.name not in ("bot_flags", "org_admin_at_viewer", "ceiling_bound")
 )
 _SIGNING_FIELDS = frozenset(field.name for field in dataclasses.fields(SigningAuthority))
 
@@ -82,6 +83,10 @@ class AdminPermit:
         await self._approval._validate(fresh)
         if current_auth() is not self._auth:
             raise Refused()
+        # Decided here and not by the gate, which notes what it admits: a stored answer
+        # of the call records this check too.
+        scope = self._approval.scope
+        authz.note_admitted(self._auth, scope.org, scope.namespace, Role.ADMIN)
 
 
 async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:
@@ -240,7 +245,12 @@ class Approval:
         finally:
             org_host.unbind(unbound)
 
+    @marks_unverified
     async def _validate(self, fresh: bool) -> None:
+        """A refusal made after a read it needed failed (a grant, an account, a namespace
+        classification) is marked `unverified`, so a caller can tell a failed read from a
+        refusal (`crawl_sources._refusals` answers it 503). A tenancy row this cell cannot
+        read raises the cell check's 503 rather than refusing."""
         scope, claims = self.scope, self.claims
         scope.check()
         if (
@@ -253,7 +263,7 @@ class Approval:
             or not authz.org_admin_of(claims, scope.org)
             or claims.expires_at is not None
             and _now() > claims.expires_at + settings.jwt_leeway_seconds
-            or not await tenancy.is_held(scope.org)
+            or not await tenancy.is_held(scope.org, unread_raises=True)
         ):
             raise Refused()
         try:

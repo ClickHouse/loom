@@ -39,8 +39,6 @@ from tests.integration.test_memory_protection import (
     _Team,
 )
 
-pytestmark = pytest.mark.lite_zero_server_uuid  # the module starts a second Loom server
-
 THIRD = "Refunds take a fortnight."
 STEP = "change_requests.delete"
 
@@ -596,7 +594,9 @@ def test_erasure_deletes_the_requests(
         if scope_type == "session":
             value = json.dumps({"namespace": scope[0], "session_id": scope[1]})
         spellings = await saga_steps.census_spellings(org, scope_type, value)
-        residue = await census.table_residue(org, scope_type, value, spellings=spellings)
+        residue = await census.table_residue(
+            org, scope_type, value, contact_keys=[], spellings=spellings
+        )
         return int(residue[domain.TABLE])
 
     assert _in_process.run(erase) == 0

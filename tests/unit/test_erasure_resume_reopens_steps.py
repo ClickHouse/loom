@@ -21,6 +21,17 @@ from server.erasure.store import ledger as erasure_ledger
 pytestmark = pytest.mark.usefixtures("no_mirrors")
 
 
+@pytest.fixture(autouse=True)
+def no_waiting_erasure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A completing erasure reads the erasures of its scope left waiting for a reconcile:
+    this ledger holds none."""
+
+    async def none(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(erasure_ledger, "waiting", none)
+
+
 _OPERATOR_RESIDUE = {
     "loom.memory_belief_sources": 454610,
     "loom.memory_chunk_sources": 1812448,
@@ -96,6 +107,7 @@ async def test_the_user_saga_runs_exactly_the_owner_steps_plus_the_documented_st
 
     monkeypatch.setattr(eb, "all_backends", list)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _async_noop)
+    monkeypatch.setattr(h, "pin_person_hashes", _async_noop)  # no directory to read
     calls = _record_steps(monkeypatch)
     await h._saga_user_id("o", "alice", completed=set(), row={})
     ran = set(calls) - {"verify.residue"}
@@ -344,7 +356,14 @@ def _steps_over_a_ledger_row(
     monkeypatch.setattr(h, "_do_step", do_step)
     monkeypatch.setattr(eb, "all_backends", list)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _async_noop)
+    monkeypatch.setattr(h, "pin_person_hashes", _async_noop)  # no directory to read
     return ran, skipped, checkpoints
+
+
+# The steps of `saga.PG_STEPS` that mark nothing in the ledger row.
+_UNMARKED = frozenset(
+    {"idempotency.delete", "namespaces.forget_optout_adder", "label_reached.erase"}
+)
 
 
 @pytest.mark.parametrize(("scope_type", "scope_value"), [("user_id", "ci"), ("namespace", "team")])
@@ -355,7 +374,7 @@ async def test_a_run_again_of_an_abandoned_saga_runs_each_postgres_step_its_ledg
     """Under Postgres a step with a Postgres side commits its mark in the ledger row with
     its writes or after its last one, before a checkpoint names it. A run again of an
     abandoned saga skips, of the steps with a Postgres side that its checkpoint names,
-    exactly those the row records, and its first checkpoint names no other; the two that
+    exactly those the row records, and its first checkpoint names no other; those that
     mark nothing run, and the capture of what the deliveries landed runs whenever
     `pg_memory.delete` does."""
     ran, skipped, checkpoints = _steps_over_a_ledger_row(monkeypatch, set(recorded))
@@ -367,9 +386,10 @@ async def test_a_run_again_of_an_abandoned_saga_runs_each_postgres_step_its_ledg
     first = checkpoints[0]
     assert first["status"] == "in_progress"
     assert set(first["steps_completed"]) & h.PG_STEPS == recorded
-    marks_nothing = {"idempotency.delete", "namespaces.forget_optout_adder"} & done
+    marks_nothing = _UNMARKED & done
     assert marks_nothing <= set(ran)
     assert ("namespaces.forget_optout_adder" in marks_nothing) is (scope_type == "user_id")
+    assert ("label_reached.erase" in marks_nothing) is (scope_type == "namespace")
     delivered = skipped if "pg_memory.delete" in recorded else ran
     assert "memory.refusals.delivered" in delivered
 
@@ -401,15 +421,16 @@ async def test_a_second_run_again_of_an_abandoned_saga_runs_only_the_postgres_st
 ) -> None:
     """A run again marks the ledger row in each step of `PG_ONLY_STEPS` it runs. A second
     run again of the saga, abandoned again with the same checkpoint, reads those marks: of
-    the steps with a Postgres side that the checkpoint names it runs the two that mark
+    the steps with a Postgres side that the checkpoint names it runs those that mark
     nothing and no other."""
+    assert h.PG_STEPS - h.PG_ONLY_STEPS - h.speaker_saga.SPEAKER_PG_STEPS == _UNMARKED
     ran, _skipped, _checkpoints = _steps_over_a_ledger_row(monkeypatch, set())
     done = _every_step_but_the_census(scope_type)
     assert await h._run_steps(_abandoned_run(scope_type, scope_value, done), {}) is None
     assert set(ran) & h.PG_STEPS == done & h.PG_STEPS
     ran.clear()
     assert await h._run_steps(_abandoned_run(scope_type, scope_value, done), {}) is None
-    marks_nothing = {"idempotency.delete", "namespaces.forget_optout_adder"} & done
+    marks_nothing = _UNMARKED & done
     assert marks_nothing
     assert set(ran) & h.PG_STEPS == marks_nothing
 
@@ -417,8 +438,8 @@ async def test_a_second_run_again_of_an_abandoned_saga_runs_only_the_postgres_st
 async def test_a_run_again_of_an_abandoned_speaker_saga_runs_each_postgres_step_its_row_does_not_record(
     monkeypatch,
 ) -> None:
-    """A speaker saga's three steps with a Postgres side mark the ledger row too: its run
-    again is handed, of those its checkpoint names, the ones the row records."""
+    """A speaker saga's steps with a Postgres side mark the ledger row too: its run again
+    is handed, of those its checkpoint names, the ones the row records."""
     from server.erasure.app import speaker_saga
 
     handed: list[set[str]] = []
@@ -649,7 +670,7 @@ async def test_the_cli_resume_reopens_from_the_fresh_census_and_reports_what_ran
     async def fake_list(*, org=None, ch=None):
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         return dict(_OPERATOR_RESIDUE)
 
     async def fake_counts(*, ch=None):
@@ -746,7 +767,7 @@ async def test_the_cli_resume_also_reopens_what_the_ledgers_census_found(monkeyp
     async def fake_list(*, org=None, ch=None):
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         return {"loom.memory": 3, "loom.shared": 0}, {"postgres": ConnectionError("down")}
 
     async def fake_run_saga(**kw):

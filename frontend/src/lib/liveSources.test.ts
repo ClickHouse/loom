@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { LiveCheckItem, LiveOpChange } from "../api/live";
+import type { LiveCatalogueChange, LiveCheckItem, LiveOpChange } from "../api/live";
 import { liveRow } from "../test/liveRows";
 import { repositoryText } from "../test/opNames";
 import {
   addBody,
   audienceLabel,
   breakerLine,
+  catalogueChangeLines,
+  catalogueChip,
+  catalogueDetailLine,
+  catalogueDropWords,
   changedFields,
   choosesMode,
   diffRows,
@@ -15,11 +19,16 @@ import {
   portProblem,
   LIMIT_DEFAULTS,
   lineProblem,
+  mappedProblems,
   matcherProblem,
+  MODE_LINES,
+  modeLine,
   paramText,
+  postOperations,
   probeLabel,
   probeState,
   stateLine,
+  tierReasonField,
   unanswered,
   withEngine,
 } from "./liveSources";
@@ -55,6 +64,50 @@ describe("stateLine", () => {
       "Waiting for an approved spec",
     );
     expect(stateLine(liveRow({ serving: "ready" }), false)).toBe("Ready");
+  });
+
+  // Fails when a source held for its tier reads Ready, which the broker never serves, its
+  // line leaves out either tier, or a reader below namespace admin is told to set the
+  // tier, which only a namespace admin may.
+  it("says a source held for its tier is not serving, whatever its checks say", () => {
+    const held = liveRow({
+      serving: "ready",
+      tier: "production",
+      tier_check: { state: "mismatch", tier: "production", deployment_tier: "staging" },
+    });
+    expect(stateLine(held, true)).toBe(
+      "Not serving: tier production does not match this staging deployment. Set the tier, or have a namespace admin record an override reason.",
+    );
+    expect(stateLine(held, false)).toBe(
+      "Not serving: tier production does not match this staging deployment; a namespace admin sets its tier",
+    );
+    const matched = liveRow({ tier_check: { state: "inherited", tier: "staging", deployment_tier: "staging" } });
+    expect(stateLine(matched, false)).toBe("Ready");
+  });
+});
+
+describe("the tier fields", () => {
+  // Fails when an Edit sends a tier it did not change, or sends the deployment's as
+  // anything but "", or a first add sends a tier it was not given.
+  it("sends a tier only when it changed, the deployment's as an empty tier", () => {
+    const tiered = liveRow({ tier: "production" });
+    expect(changedFields(tiered, formOf(tiered))).toEqual({});
+    expect(changedFields(tiered, { ...formOf(tiered), tier: "inherit" })).toEqual({ tier: "" });
+    expect(changedFields(liveRow(), { ...formOf(liveRow()), tier: "staging" })).toEqual({ tier: "staging" });
+    const form = { ...emptyForm(), name: "events", host: "db.example.com", login: "reader" };
+    expect(addBody(form)).not.toHaveProperty("tier");
+    expect(addBody({ ...form, tier: "development" })).toMatchObject({ tier: "development" });
+    expect(addBody({ ...emptyForm("promql"), name: "m", host: "m.example.com", tier: "staging" })).toMatchObject({
+      tier: "staging",
+    });
+  });
+
+  // Fails when a reason left from another tier is sent, or a blank one is.
+  it("sends the trimmed reason only while the field asks for one", () => {
+    const form = { ...emptyForm(), tierReason: "  why  " };
+    expect(tierReasonField(form, true)).toEqual({ tier_override_reason: "why" });
+    expect(tierReasonField(form, false)).toEqual({});
+    expect(tierReasonField({ ...form, tierReason: "   " }, true)).toEqual({});
   });
 });
 
@@ -172,6 +225,95 @@ describe("diffRows", () => {
   });
 });
 
+describe("entity catalogues", () => {
+  const declaration = {
+    operation: "accounts",
+    entity_kind: "instance",
+    columns: { key: "id", names: ["name"], aliases: [], match_keys: {}, attributes: { region: "region" } },
+    partition_column: null,
+    identity_attributes: ["region"],
+  };
+
+  it("words each state as its chip, and a state it does not know as it is", () => {
+    const states = ["awaiting_approval", "first_run", "fresh", "held", "stale", "removed", "paused"];
+    expect(states.map(catalogueChip)).toEqual([
+      "Awaiting approval",
+      "First run pending",
+      "Fresh",
+      "Held",
+      "Stale",
+      "Removed",
+      "paused",
+    ]);
+  });
+
+  it("names what a catalogue reads, with one partition when it declares no partition column", () => {
+    const columns = { key: "id", names: ["name", "title"], aliases: [], match_keys: {}, attributes: { tier: "tier" } };
+    expect(catalogueDetailLine({ columns, partition_column: "region" })).toBe(
+      "Key id · names name, title · attributes tier=tier · partition column region",
+    );
+    expect(catalogueDetailLine({ columns: { ...columns, names: [], attributes: {} }, partition_column: "" })).toBe(
+      "Key id · no names · no attributes · one partition",
+    );
+    expect(catalogueDetailLine({ columns: null, partition_column: "" })).toBeNull();
+  });
+
+  // Fails when the card shows a bare reason code where it names what a run left out.
+  it("words each reason a run left records out for, and a reason it does not know as it is", () => {
+    expect(catalogueDropWords({ duplicate_key: 3, foreign_origin: 1200, person_excluded: 1, later_reason: 2 })).toBe(
+      "repeated keys 3, keys another source owns 1,200, erased people 1, later_reason 2",
+    );
+    expect(catalogueDropWords({})).toBe("");
+    expect(catalogueDropWords(undefined)).toBe("");
+  });
+
+  // Fails when an approval could add, change or remove a catalogue its reader never saw.
+  it("words an added, a changed and a removed catalogue", () => {
+    const changes: LiveCatalogueChange[] = [
+      { operation: "accounts", change: "added", fields: Object.keys(declaration), before: null, after: declaration },
+      {
+        operation: "hosts",
+        change: "changed",
+        fields: ["partition_column"],
+        before: { partition_column: "region" },
+        after: { partition_column: "zone" },
+      },
+      {
+        operation: "teams",
+        change: "removed",
+        fields: [],
+        before: { ...declaration, entity_kind: "team" },
+        after: null,
+      },
+    ];
+    expect(catalogueChangeLines(changes)).toEqual([
+      {
+        operation: "accounts",
+        line: "New catalogue: accounts -> instance · key id · names name · attributes region=region · one partition",
+        fields: [],
+      },
+      { operation: "hosts", line: "Changed catalogue: hosts", fields: ["partition_column: region -> zone"] },
+      { operation: "teams", line: "Removed catalogue: teams -> team", fields: [] },
+    ]);
+    expect(catalogueChangeLines(undefined)).toEqual([]);
+  });
+
+  it("cuts a long value of a changed catalogue and marks a side without one", () => {
+    const [block] = catalogueChangeLines([
+      {
+        operation: "hosts",
+        change: "changed",
+        fields: ["columns", "partition_column"],
+        before: { columns: { key: "x".repeat(500) }, partition_column: null },
+        after: { columns: { key: "id" }, partition_column: "zone" },
+      },
+    ]);
+    expect(block.fields[0].length).toBeLessThan(230);
+    expect(block.fields[0]).toContain("…");
+    expect(block.fields[1]).toBe("partition_column: - -> zone");
+  });
+});
+
 describe("lineProblem", () => {
   it("accepts each line shape on a table among the objects", () => {
     const objects = ["db.events"];
@@ -263,6 +405,102 @@ describe("engine modes", () => {
     expect(choosesMode("clickhouse")).toBe(false);
     expect(choosesMode("promql")).toBe(false);
     expect(choosesMode("mapped")).toBe(true);
+  });
+});
+
+describe("modeLine", () => {
+  // Fails when an operation's mode is not worded, or a server a release behind, which sends
+  // none, reads as anything but the service.
+  it("words each credential mode and an attested POST", () => {
+    expect(modeLine({ credential_mode: "service" })).toBe("The source's service credential");
+    expect(modeLine({ credential_mode: "connected" })).toBe("Each person's own account");
+    expect(modeLine({ credential_mode: "obo" })).toBe("Each person's own account, also for an agent acting for them");
+    expect(modeLine({ credential_mode: "none" })).toBe("No credential");
+    expect(modeLine({})).toBe(MODE_LINES.service);
+    expect(modeLine({ credential_mode: "none", attested: true })).toBe("No credential; POST attested as a read");
+  });
+});
+
+describe("postOperations", () => {
+  it("names a mapped spec's POST operations and nothing of other text", () => {
+    const spec = {
+      live_ops: [
+        { name: "find_incidents", call: { method: "POST", path: ["v1", "search"] } },
+        { name: "service_status", call: { path: ["v1", "status"] } },
+        { name: "tool", call: null },
+      ],
+    };
+    expect(postOperations(JSON.stringify(spec))).toEqual(["find_incidents"]);
+    expect(postOperations('{"operations": []}')).toEqual([]);
+    expect(postOperations("{")).toEqual([]);
+    expect(postOperations("null")).toEqual([]);
+  });
+});
+
+describe("a mapped source's form", () => {
+  const WORKER = "83d061b4-2542-4db7-adc0-4b81b3280c08";
+  const mapped = liveRow({
+    name: "status",
+    engine: "mapped",
+    host: "",
+    login: "",
+    port: null,
+    database: null,
+    objects: [],
+    worker_id: WORKER,
+    profile_digest: DIGEST,
+    account_profile_digest: null,
+    placement_values: ["team-a"],
+  });
+
+  it("adds with the worker and the profile, and no database field", () => {
+    const form = { ...emptyForm("mapped"), name: "status", workerId: WORKER, profileDigest: DIGEST, host: "h" };
+    expect(addBody(form)).toEqual({ name: "status", engine: "mapped", worker_id: WORKER, profile_digest: DIGEST });
+    form.accountProfileDigest = "cd".repeat(32);
+    form.placementValues = "team-a\n\nteam-b";
+    expect(addBody(form)).toMatchObject({
+      account_profile_digest: "cd".repeat(32),
+      placement_values: ["team-a", "team-b"],
+    });
+  });
+
+  // Fails when an Edit of a mapped source re-sends what did not change or a field the
+  // engine refuses.
+  it("sends only the mapped fields that changed", () => {
+    const form = formOf(mapped);
+    expect(form).toMatchObject({ workerId: WORKER, profileDigest: DIGEST, placementValues: "team-a" });
+    expect(changedFields(mapped, form)).toEqual({});
+    expect(changedFields(mapped, { ...form, placementValues: "team-a\nteam-b", adHocSql: true })).toEqual({
+      placement_values: ["team-a", "team-b"],
+    });
+    expect(changedFields(mapped, { ...form, accountProfileDigest: "cd".repeat(32) })).toEqual({
+      account_profile_digest: "cd".repeat(32),
+    });
+  });
+
+  // Fails when a mapped source's tier, which the server holds it by as any source's, is
+  // left out of its first add or of an Edit that changed it.
+  it("sends the tier like any source's", () => {
+    const form = { ...emptyForm("mapped"), name: "status", workerId: WORKER, profileDigest: DIGEST };
+    expect(addBody({ ...form, tier: "staging" })).toMatchObject({ tier: "staging" });
+    expect(changedFields(mapped, { ...formOf(mapped), tier: "production" })).toEqual({ tier: "production" });
+  });
+
+  it("checks the worker id and each digest as the server does", () => {
+    expect(mappedProblems({ ...emptyForm("mapped"), workerId: WORKER, profileDigest: DIGEST })).toEqual({
+      workerId: null,
+      profileDigest: null,
+      accountProfileDigest: null,
+      placementValues: null,
+    });
+    expect(
+      mappedProblems({ ...emptyForm("mapped"), workerId: "w-1", profileDigest: "AB", accountProfileDigest: "x" }),
+    ).toEqual({
+      workerId: "Use the worker's UUID",
+      profileDigest: "Use the 64 hex characters of the digest",
+      accountProfileDigest: "Use the 64 hex characters of the digest",
+      placementValues: null,
+    });
   });
 });
 

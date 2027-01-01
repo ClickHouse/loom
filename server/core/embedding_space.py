@@ -41,20 +41,37 @@ def inferred_provider(model: str) -> str:
     raise ValueError(f"unknown embedding model: {model!r}")
 
 
+def configured_provider(provider: str, model: str) -> str:
+    """The embedding provider settings name: `provider` (embedding_provider) when set,
+    else the one `model` (embedding_model) implies; '' for a name none does, which is
+    refused where the embedder is built."""
+    if provider:
+        return provider
+    try:
+        return inferred_provider(model)
+    except ValueError:
+        return ""
+
+
+def served_label(provider: str, model: str, dim: int) -> str:
+    """The label the embedder `provider` serves `model` with stores its vectors under: the
+    fake embedder's names its width, a local model named other than `local` or
+    `local:<alias>` is `local`, and any other model is its own name."""
+    if provider == "fake":
+        return f"fake-ngram-{dim}"
+    if provider == "local" and not (model == "local" or model.startswith("local:")):
+        return "local"
+    return model
+
+
 def identity(values: Mapping[str, Any]) -> Identity:
     """The identity `values` (settings, or a dump of them) describe. An empty
     provider is the one the model implies ('' for a name none does); the
     endpoint's trailing slash is not part of it. Rebuild recipes store its
     fingerprint: it must not change for a given configuration."""
     model = str(values["embedding_model"])
-    provider = str(values["embedding_provider"])
-    if not provider:
-        try:
-            provider = inferred_provider(model)
-        except ValueError:
-            provider = ""
     return (
-        provider,
+        configured_provider(str(values["embedding_provider"]), model),
         model,
         int(values["embedding_dim"]),
         str(values["embedding_base_url"]).rstrip("/"),

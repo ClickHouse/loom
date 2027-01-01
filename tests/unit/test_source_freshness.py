@@ -1,13 +1,14 @@
 """Source freshness for the alert (`source_freshness.publish`, the gauges
 `loom.knowledge.source.success_age_seconds` and `loom.knowledge.source.behind`): each
 counted source is dated by its last successful turn, or its registration before any, and
-measured against its freshness bound; paused sources and statuses this build does not know
-are left out; the count is read at scrape, by kind alone; and the snapshot is cleared when
-this process stops running the sync worker."""
+measured against its freshness bound; paused sources, those their environment tier holds
+and statuses this build does not know are left out; the count is read at scrape, by kind
+alone; and the snapshot is cleared when this process stops running the sync worker."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -99,6 +100,22 @@ def test_paused_sources_and_unknown_statuses_are_left_out() -> None:
     assert _behind() == {"gdrive": 1}
 
 
+def test_a_source_held_for_its_tier_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a source its environment tier holds, which no turn syncs until a person
+    acts, raises the behind alert: `loom.knowledge.source.tier_held` counts it."""
+    monkeypatch.setattr(settings, "environment_tier", "production")
+    held = dataclasses.replace(_src("held"), tier="staging")
+    late = _src("late")
+    states = {
+        name: _state(status="blocked", last_synced_at=_ago(10), last_ok_at=_ago(BOUND + 60))
+        for name in (held.name, late.name)
+    }
+    snapshot = _publish([held, late], states)
+    assert snapshot.oldest_by_kind == {"gdrive": _ago(BOUND + 60).timestamp()}
+    assert len(snapshot.deadlines_by_kind["gdrive"]) == 1
+    assert _behind() == {"gdrive": 1}
+
+
 def test_publish_reads_no_store_and_counts_a_budget_pause(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when publishing reads the states or the budgets again, or leaves out a source
     a budget pause keeps past its bound."""
@@ -157,15 +174,49 @@ def test_a_failing_source_counts_from_its_last_ok_turn() -> None:
     )
 
 
+def _projects(*ages: float) -> dict[str, dict[str, str]]:
+    """A source's container entries, one project read whole `age` seconds ago for each of
+    `ages`; one past the bound is failing."""
+    return {
+        f"p{i}": {
+            "name": f"p{i}",
+            "health": "failing" if age > BOUND else "ok",
+            "synced_through": _ago(age).isoformat(),
+        }
+        for i, age in enumerate(ages)
+    }
+
+
+def test_a_source_behind_through_one_container_counts_once_by_its_kind() -> None:
+    """Fails when a source whose turns end ok while one of its projects is past the bound
+    does not count as behind, when it counts once a container, or when its series carries
+    a label beyond its kind (`_behind` checks that)."""
+    lagging, fresh = _src("lagging", "linear"), _src("fresh", "linear")
+    states = {
+        lagging.name: _state(
+            status="ok", last_synced_at=_ago(30), containers=_projects(60, BOUND + 60, 90)
+        ),
+        fresh.name: _state(status="ok", last_synced_at=_ago(30), containers=_projects(60, 90)),
+    }
+    snapshot = _publish([lagging, fresh], states)
+    assert snapshot.oldest_by_kind == {"linear": _ago(BOUND + 60).timestamp()}
+    assert _behind() == {"linear": 1}
+    three = [_src(f"lagging-{i}", "linear") for i in range(3)]
+    late = _state(status="ok", last_synced_at=_ago(30), containers=_projects(BOUND + 60, 60))
+    _publish(three, dict.fromkeys((s.name for s in three), late))
+    assert _behind() == {"linear": 3}
+
+
 def test_an_ok_turn_records_when_it_ended_and_a_failed_one_keeps_it() -> None:
     """Fails when a failed turn moves the time a source last succeeded, or an ok one
     does not record it."""
     detail: dict[str, Any] = {}
-    source_sync._record_turn(detail, source_sync.TurnResult(), "2026-03-02T12:00:00+00:00")
+    ok = source_sync.TurnResult()
+    source_sync._record_turn(detail, ok, "2026-03-02T12:00:00+00:00", transcribing=False)
     assert detail["last_ok_at"] == "2026-03-02T12:00:00+00:00"
     failed = source_sync.TurnResult()
     failed.fail("failed", "http_500")
-    source_sync._record_turn(detail, failed, "2026-03-02T12:10:00+00:00")
+    source_sync._record_turn(detail, failed, "2026-03-02T12:10:00+00:00", transcribing=False)
     assert detail["last_ok_at"] == "2026-03-02T12:00:00+00:00"
     assert detail["last_synced_at"] == "2026-03-02T12:10:00+00:00"
 
@@ -178,7 +229,7 @@ def test_a_turn_over_an_older_build_s_ok_state_keeps_when_it_succeeded() -> None
     detail: dict[str, Any] = {"status": "ok", "last_synced_at": stamped}
     limited = source_sync.TurnResult()
     limited.fail("rate_limited", "rate_limited")
-    source_sync._record_turn(detail, limited, _ago(60).isoformat())
+    source_sync._record_turn(detail, limited, _ago(60).isoformat(), transcribing=False)
     assert (detail["status"], detail["last_ok_at"]) == ("rate_limited", stamped)
     upgraded = _src("upgraded")
     snapshot = _publish([upgraded], {upgraded.name: _state(**detail)})
@@ -205,6 +256,31 @@ def test_a_state_an_older_build_left_failing_counts_from_its_last_complete_turn(
         _ago(300).timestamp() + BOUND,
         _ago(200).timestamp() + BOUND,
     )
+
+
+def _channel(synced: datetime, health: str = "ok") -> dict[str, Any]:
+    at = synced.isoformat()
+    return {"name": "design", "health": health, "synced_through": at, "first_seen": at}
+
+
+def test_a_source_whose_turns_complete_counts_behind_while_one_of_its_containers_is() -> None:
+    """Fails when a source whose last turns completed is dated by them while one of its
+    channels is past its bound, or when a stopped channel, which no turn reads, holds it
+    back. The series names the kind alone, never the channel."""
+    late, archived = _src("late", "slack"), _src("archived", "slack")
+    recent = {"status": "ok", "last_synced_at": _ago(60), "last_complete_at": _ago(60)}
+    states = {
+        late.name: _state(
+            **recent, containers={"C1": _channel(_ago(BOUND + 60)), "C2": _channel(_ago(60))}
+        ),
+        archived.name: _state(
+            **recent,
+            containers={"C1": _channel(_ago(10 * BOUND), "stopped"), "C2": _channel(_ago(60))},
+        ),
+    }
+    snapshot = _publish([late, archived], states)
+    assert snapshot.oldest_by_kind == {"slack": _ago(BOUND + 60).timestamp()}
+    assert _behind() == {"slack": 1}
 
 
 def test_every_late_source_counts_in_one_series_per_kind() -> None:

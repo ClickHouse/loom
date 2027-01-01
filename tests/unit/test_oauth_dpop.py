@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from jwt.algorithms import ECAlgorithm
 
 from server.auth import dpop, machines, oauth
+from server.core import instances
 from server.settings import settings
 from tests.unit.oauth_store_fake import oauth_app
 from tests.unit.test_consent_exchange import RETURN, VERIFIER, Bed
@@ -38,7 +39,7 @@ def _binding(monkeypatch: pytest.MonkeyPatch, *, setting: str = "on", fleet: boo
         return fleet or migration != dpop.SENDER_CONSTRAINED_MIGRATION
 
     monkeypatch.setattr(settings, "auth_sender_constrained_tokens", setting)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
 
 
 def _post(form: dict[str, str], *proofs: str) -> Any:
@@ -179,7 +180,7 @@ def test_the_metadata_names_the_proof_algorithms_while_the_setting_is_on(
         raise AssertionError("the public metadata reads no store")
 
     monkeypatch.setattr(settings, "auth_sender_constrained_tokens", setting)
-    monkeypatch.setattr(machines, "fleet_at_cached", unread)
+    monkeypatch.setattr(instances, "fleet_at_cached", unread)
     meta = TestClient(oauth_app()).get("/.well-known/oauth-authorization-server").json()
     if listed:
         assert meta["dpop_signing_alg_values_supported"] == ["ES256", "EdDSA", "RS256", "PS256"]

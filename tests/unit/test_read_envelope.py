@@ -123,6 +123,21 @@ RULES: list[tuple[str, Coverage, dict[str, Any], bool]] = [
     ("a withheld copy", _block([_leg("knowledge")], withheld={"unverified_copy": 1}), {}, False),
     ("a trim alone", _block([_leg("knowledge")], trimmed={"answer_first": 3}), {}, True),
     ("past time incomplete", _block([_leg("memory")]), {"past_complete": False}, False),
+    (
+        "a composite part whose input found nothing",
+        _block([_leg("part:a"), _leg("part:b", "skipped", "input_empty")]),
+        {},
+        True,
+    ),
+    (
+        "a composite part whose input did not answer",
+        _block(
+            [_leg("part:a", "cut_off", "deadline"), _leg("part:b", "skipped", "input_unavailable")]
+        ),
+        {},
+        False,
+    ),
+    ("a part a policy refused", _block([_leg("part:a", "refused", "policy")]), {}, False),
     ("no legs and no sources", _block(), {}, True),
 ]
 

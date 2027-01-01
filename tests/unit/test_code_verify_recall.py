@@ -74,6 +74,8 @@ class _Repo:
             "DB::Caller::f": [
                 {
                     "symbol_id": "caller",
+                    "start_line": 1,
+                    "end_line": 3,
                     "qualified_name": "DB::Caller::f",
                     "path": "src/c.cpp",
                     "tier": "scip",
@@ -83,6 +85,8 @@ class _Repo:
             "DB::Quiet::g": [
                 {
                     "symbol_id": "quiet",
+                    "start_line": 1,
+                    "end_line": 3,
                     "qualified_name": "DB::Quiet::g",
                     "path": "src/q.cpp",
                     "tier": "scip",
@@ -132,11 +136,7 @@ def _env(monkeypatch: pytest.MonkeyPatch):
     async def _body(repo, org, ns, sym):
         return repo.bodies.get(str(sym["symbol_id"]), "")
 
-    async def _complete(repo, org, ns, seeds):
-        return True
-
     monkeypatch.setattr(m, "symbol_body", _body)
-    monkeypatch.setattr(m, "_body_complete", _complete)
 
 
 @pytest.mark.asyncio
@@ -180,10 +180,10 @@ async def test_calls_not_established_when_name_mentioned_but_no_edge() -> None:
 async def test_calls_incomplete_body_never_refutes(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.code.api.models_verify import CodeVerifyInput
 
-    async def _incomplete(repo, org, ns, seeds):
-        return False
+    async def _incomplete(repo, org, ns, sym):
+        return ""
 
-    monkeypatch.setattr(m, "_body_complete", _incomplete)
+    monkeypatch.setattr(m, "symbol_body", _incomplete)
     out = await m.handle_code_verify(
         CodeVerifyInput(kind="calls", subject="DB::Quiet::g", object="DB::helper")
     )

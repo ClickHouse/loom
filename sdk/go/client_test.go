@@ -175,7 +175,9 @@ func TestSearchHitCarriesADecisionsOriginConfirmationAndCheckFlags(t *testing.T)
 	srv, _ := fakeServer(t, 200, `{"results":[
 		{"memory_key":"d1","memory_type":"decision","content_excerpt":"Ship on Tuesday.","similarity":0.8,"version":1,
 		 "origin":"meeting","confirmation":{"state":"unconfirmed","by":[]},
-		 "check_flags":[{"category":"number","text":"Tuesday","field":"outcome","char_start":8,"char_end":15}]},
+		 "check_flags":[{"category":"number","text":"Tuesday","field":"outcome","char_start":8,"char_end":15}],
+		 "decision_maker":"Ada","decision_maker_basis":"stated","owner":"Grace","owner_basis":"field",
+		 "due":"2030-01-02","due_basis":"reviewed"},
 		{"memory_key":"f1","memory_type":"semantic","content_excerpt":"Deploys run Tue.","similarity":0.6},
 		{"memory_key":"d2","memory_type":"decision","content_excerpt":"Use Postgres.","similarity":0.5,"version":1,
 		 "origin":"recorded","confirmation":{"state":"confirmed","by":[]},"check_flags":[]}
@@ -196,7 +198,14 @@ func TestSearchHitCarriesADecisionsOriginConfirmationAndCheckFlags(t *testing.T)
 	if d.CheckFlags == nil || len(*d.CheckFlags) != 1 || (*d.CheckFlags)[0].Text != "Tuesday" {
 		t.Errorf("check flags = %+v", d.CheckFlags)
 	}
+	people := [6]string{d.DecisionMaker, d.DecisionMakerBasis, d.Owner, d.OwnerBasis, d.Due, d.DueBasis}
+	if people != [6]string{"Ada", "stated", "Grace", "field", "2030-01-02", "reviewed"} {
+		t.Errorf("people = %q", people)
+	}
 	f := out.Results[1]
+	if f.DecisionMaker != "" || f.Owner != "" || f.Due != "" {
+		t.Errorf("a row that is no decision names no people: %+v", f)
+	}
 	if f.Origin != "" || f.Confirmation != nil || f.CheckFlags != nil {
 		t.Errorf("a row that is no decision carries no trust fields: %+v", f)
 	}
@@ -332,6 +341,74 @@ func TestErrorsCarryTheServersClass(t *testing.T) {
 				t.Errorf("message %q does not name the code", err.Error())
 			}
 		})
+	}
+}
+
+// TestARefusalsDetailHoldsTheNextCall reads the next of a refused change to a protected
+// memory and sends it as it stands.
+func TestARefusalsDetailHoldsTheNextCall(t *testing.T) {
+	const detail = `{"code":"LOCKED","message":"only a person changes this memory","category":"input","retryable":false,` +
+		`"reason":"memory_protected","next":{"op":"memory.suggest_change","arguments":{"org":"acme","namespace":"support",` +
+		`"memory_id":"m-1","action":"text","if_version":"42","value":"Deploys run on Friday."}}}`
+	srv, rec := fakeServer(t, 423, `{"detail": `+detail+`}`, nil)
+	client := newClient(srv)
+
+	_, err := client.Set(context.Background(), "deploy_window", "Deploys run on Friday.", nil)
+
+	var e *Error
+	if !errors.As(err, &e) || e.Code != "LOCKED" {
+		t.Fatalf("err = %v, want LOCKED", err)
+	}
+	if got := string(e.Detail()); got != detail {
+		t.Fatalf("Detail() = %s, want %s", got, detail)
+	}
+	if want := "memory.set: HTTP 423 LOCKED: only a person changes this memory"; e.Error() != want {
+		t.Errorf("Error() = %q, want %q", e.Error(), want)
+	}
+	e.Detail()[0] = 'x'
+	if got := string(e.Detail()); got != detail {
+		t.Errorf("a caller's write to one Detail() changed the next: %s", got)
+	}
+	// An Error stays comparable: a caller may compare one or key a map by it.
+	if other := *e; other != *e || !map[Error]bool{*e: true}[other] {
+		t.Error("an Error with a detail is not equal to its copy")
+	}
+
+	var refusal struct {
+		Next *struct {
+			Op        string                   `json:"op"`
+			Arguments MemorySuggestChangeInput `json:"arguments"`
+		} `json:"next"`
+	}
+	if err := json.Unmarshal(e.Detail(), &refusal); err != nil || refusal.Next == nil {
+		t.Fatalf("next = %v, err = %v", refusal.Next, err)
+	}
+	rec.body = nil // the recorder decodes each request into the map of the one before
+	// The fake server refuses this call too: what it was sent is the point.
+	_, _ = client.Memory.SuggestChange(context.Background(), WithInput(refusal.Next.Arguments))
+	if rec.path != "/v1/"+refusal.Next.Op {
+		t.Errorf("path = %q, want the op of next", rec.path)
+	}
+	assertBody(t, rec, map[string]any{"org": "acme", "namespace": "support", "agent": "assistant",
+		"memory_id": "m-1", "action": "text", "if_version": "42", "value": "Deploys run on Friday."})
+}
+
+func TestAnErrorWithNoDetailObjectHasANilDetail(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty":     "",
+		"not JSON":  "<html>bad gateway</html>",
+		"no detail": `{"code":"LOCKED","message":"at the top level"}`,
+		"string":    `{"detail":"Not Found"}`,
+		"list":      `{"detail":[{"loc":["body"]}]}`,
+		"null":      `{"detail":null}`,
+	} {
+		if got := errorFromResponse("memory.set", 423, []byte(body), "id", "").Detail(); got != nil {
+			t.Errorf("%s: Detail() = %s, want nil", name, got)
+		}
+	}
+	redirect := errorFromResponse("memory.set", 307, []byte(`{"detail":{"next":{}}}`), "id", "")
+	if got := redirect.Detail(); got != nil {
+		t.Errorf("redirect: Detail() = %s, want nil", got)
 	}
 }
 

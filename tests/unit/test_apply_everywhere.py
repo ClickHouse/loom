@@ -257,7 +257,7 @@ async def test_history_behind(store: MemoryStore, monkeypatch: pytest.MonkeyPatc
     await _apply(memory_id)
 
     async def lagging(*_: Any, **__: Any) -> list[HistoryVersion]:
-        return [HistoryVersion.from_row({"version": 1, "tags": SCOPED})]
+        return [HistoryVersion.from_row({"version": 1, "tags": SCOPED, "source_class": ""})]
 
     monkeypatch.setattr(memory_repo, "list_history", lagging)
     out = await _apply(memory_id, undo=True)

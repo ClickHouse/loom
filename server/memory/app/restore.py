@@ -12,7 +12,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import label_scope, pg
+from server.core import audit_label, label_scope, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -189,7 +189,8 @@ async def _key_head(input: MemoryRestoreInput, ch: Any) -> dict[str, Any] | None
         """
         SELECT memory_key, memory_type, value, confidence, source_trace,
                memory_id, entities, tags, valid_at, char_limit, pinned,
-               tombstoned_at, version, status, superseded_by
+               tombstoned_at, version, status, superseded_by,
+               org, namespace, input_namespaces, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND namespace = {ns:String}
@@ -208,6 +209,16 @@ async def _key_head(input: MemoryRestoreInput, ch: Any) -> dict[str, Any] | None
             "k": input.memory_key,
         },
     )
+    return row
+
+
+async def _routing_head(input: MemoryRestoreInput, ch: Any) -> dict[str, Any] | None:
+    """`_key_head`, noted for the call's audit rows when the request's label scope admits
+    it (`audit_label.note_admitted`): the read leaves no head out, so one the caller may
+    not read is noted for none."""
+    row = await _key_head(input, ch)
+    if row is not None:
+        await audit_label.note_admitted(input.org, input.namespace, row)
     return row
 
 
@@ -411,6 +422,7 @@ async def _write_restore(
                 # the Undo while the row holds that value, from that version on.
                 "content_sha256": str(existing.content_sha256 or ""),
                 "version": new_version,
+                **audit_label.subject_field(restore_row),
             },
         )
     except Exception as e:  # the Undo must not land without its record
@@ -724,7 +736,7 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
     if input.agent == "*":
         raise ValidationError("memory.restore needs a concrete agent, not '*'")
     ch = get_client()
-    row = await _key_head(input, ch)
+    row = await _routing_head(input, ch)
     if row is None:
         return MemoryRestoreOutput(restored=False)
     live = not _deleted(row.get("tombstoned_at"), row.get("status"))

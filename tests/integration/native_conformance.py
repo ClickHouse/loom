@@ -30,7 +30,16 @@ from typing import Any, ClassVar, Literal
 import httpx
 import pytest
 
-from server.clients import _vendor, gdrive, github_issues, linear, notion, slack, upstream_draw
+from server.clients import (
+    _vendor,
+    gdrive,
+    github_issues,
+    linear,
+    notion,
+    page_step,
+    slack,
+    upstream_draw,
+)
 from server.clients.github_issues import Installation
 from server.code.app.index import gitrepo, repo_documents
 from server.code.domain.index import repo_documents as repo_docs
@@ -53,7 +62,7 @@ from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES
 from server.knowledge.domain.kinds import github as github_kind
 from server.knowledge.domain.kinds.issues import compose_issue
 from server.knowledge.domain.native_proof import NATIVE_PROVEN, native_digest
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import sources as source_store
 from server.settings import settings
 
@@ -83,6 +92,16 @@ NOTION_TOKEN = "conformance-fixture-token"
 NOTION_DATABASE = "2b1e7c40-5a3d-4f6e-9c8b-0000000000d1"
 GDRIVE_TOKEN = "conformance-fixture-token"
 GDRIVE_FOLDER = "1AcmeHandbookFolder"
+# The mirrored folder source on the shared credential, whose turn reads each file's own list.
+GDRIVE_SOURCE = KnowledgeSource(
+    org="acme",
+    namespace="handbook",
+    name="handbook",
+    kind="gdrive",
+    source_id="s-gdrive",
+    items=[{"type": "folder", "id": GDRIVE_FOLDER}],
+    access=MIRRORED_ACCESS,
+)
 GITHUB_APP_ID = "12345"
 GITHUB_INSTALLATION = 4242
 GITHUB_REPOSITORY = "acme/handbook"
@@ -421,9 +440,10 @@ class NotionReader(_ListedItems):
 class GdriveReader(_ListedItems):
     """The documents of one folder, listed as the folder turn lists them (`list_items`:
     every file, or from a checkpoint those changed after the stamp of the listing
-    before), fetched as their export (`_converted`) with the permission list the
-    mirrored turn reads (`_file_access`), and looked up as a retirement looks one up
-    (`file_gone`). A file's revision is its change time, as listed."""
+    before), fetched as their export (`_converted`) with the access list the mirrored
+    turn reads for a source on the shared credential (`_source_access`), and looked up as
+    a retirement looks one up (`file_gone`). A file's revision is its change time, as
+    listed."""
 
     def __init__(self, client: httpx.AsyncClient) -> None:
         super().__init__(client)
@@ -438,7 +458,7 @@ class GdriveReader(_ListedItems):
         listing = self._listing = await self._call(
             lambda: source_gdrive_items.list_items(
                 GDRIVE_TOKEN,
-                [{"type": "folder", "id": GDRIVE_FOLDER}],
+                GDRIVE_SOURCE.items,
                 ["docs"],
                 modified_after=since,
                 pace_s=0.0,  # a replay keeps no store's pace
@@ -457,7 +477,9 @@ class GdriveReader(_ListedItems):
         fetched = await self._call(lambda: source_sync._converted(GDRIVE_TOKEN, f))
         try:
             access = await self._call(
-                lambda: source_sync_mirror._file_access(GDRIVE_TOKEN, f, source_sync.TurnResult())
+                lambda: source_sync_mirror._source_access(
+                    GDRIVE_SOURCE, GDRIVE_TOKEN, f, source_sync.TurnResult()
+                )
             )
         except source_sync_mirror._Refused as e:
             raise self._error(e.__cause__) from None
@@ -512,6 +534,10 @@ class GithubReader(_Replayed):
     (`_stamp`), where the next listing of changes starts. The reader opens as a turn does:
     it mints the installation's token and reads the installation's repositories, whose
     ids its lookups tell a transfer from a rename by."""
+
+    # A comment page that still fails (`page_step.PageStuck`) leaves its issue waiting
+    # unwritten in the turn (`source_sync_github._unread`): a transient failure.
+    ERRORS = (*_Replayed.ERRORS, (page_step.PageStuck, "upstream_unavailable"))
 
     def __init__(self, client: httpx.AsyncClient) -> None:
         super().__init__(client)

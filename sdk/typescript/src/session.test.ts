@@ -137,7 +137,14 @@ describe("Session", () => {
     const { bot, calls } = harness({
       "context.offload": { blob_key: "blob/abc", pointer: "[offloaded 3 bytes → context.fetch blob_key=blob/abc] log" },
       "context.fetch": { found: true, blob_key: "blob/abc", content: "x", next_offset: -1 },
-      "working_memory.append": { block_key: "main", version: 2, char_limit: 4000, value_length: 10 },
+      // A server that labels the block, so the label fields a note sends are applied.
+      "working_memory.append": {
+        block_key: "main",
+        version: 2,
+        char_limit: 4000,
+        value_length: 10,
+        label_checked: true,
+      },
     });
     const s = bot.session("t");
     const blob = await s.offload("log", { summary: "pytest run", ttlSeconds: 60 });
@@ -149,5 +156,8 @@ describe("Session", () => {
     const n = await s.note("plan: migrate billing first");
     expect(n.version).toBe(2);
     expect(calls[2].body).toMatchObject({ addition: "plan: migrate billing first" });
+    expect(calls[2].body).not.toHaveProperty("labels");
+    await s.note("the user's words", { labels: [], derivedFromRun: "run-1" });
+    expect(calls[3].body).toMatchObject({ labels: [], derived_from_run: "run-1" });
   });
 });

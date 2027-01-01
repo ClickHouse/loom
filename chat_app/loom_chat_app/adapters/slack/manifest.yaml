@@ -8,15 +8,21 @@ features:
     display_name: Loom
     always_online: true
   app_home:
-    home_tab_enabled: false
+    home_tab_enabled: true
     messages_tab_enabled: true
     messages_tab_read_only_enabled: false
+  assistant_view:
+    assistant_description: Answers questions from your organisation's sources, with dated citations.
 oauth_config:
   scopes:
     bot:
       - app_mentions:read
+      - assistant:write
+      - channels:history
       - channels:read
       - chat:write
+      - files:write
+      - groups:history
       - groups:read
       - im:history
       - im:read
@@ -27,10 +33,13 @@ oauth_config:
 settings:
   event_subscriptions:
     bot_events:
+      - agent_session_stopped
+      - app_home_opened
       - app_mention
+      - assistant_thread_started
       - message.im
   interactivity:
-    is_enabled: false
+    is_enabled: true
   org_deploy_enabled: false
   socket_mode_enabled: true
   token_rotation_enabled: false

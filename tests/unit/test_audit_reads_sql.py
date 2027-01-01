@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core.naming import not_reserved_sql
 from server.insights.store import receipts
 from server.insights.store.receipts import ExportPosition, ReadsScope
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
@@ -28,8 +29,7 @@ ORG = "acme"
 MIRROR = "acl-0123456789abcdef01234567"
 SCOPE = ReadsScope(" AND namespace IN {ns_list:Array(String)}", {"ns_list": ["n1"]})
 PLATFORM = ReadsScope(
-    " AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')"
-    " AND namespace NOT IN {ns_hidden:Array(String)}",
+    f" AND {not_reserved_sql()} AND namespace NOT IN {{ns_hidden:Array(String)}}",
     {"ns_hidden": ["r1"]},
     private=True,
 )
@@ -64,12 +64,14 @@ def test_every_filter_value_is_bound() -> None:
         "source_id": "src-17",
         "item": ("document", "https://example.com/doc/9"),
         "request_id": "req-42",
+        "run_id": "run-7",
     }
     sql, params = receipts.filter_where(**values)  # type: ignore[arg-type]
     for value in ("Ada@Example.com", "ada@example.com", "desk-bot", "ben@example.com"):
         assert value not in sql
-    for value in ("src-17", "https://example.com/doc/9", "req-42"):
+    for value in ("src-17", "https://example.com/doc/9", "req-42", "run-7"):
         assert value not in sql
+    assert " AND run_id = {f_run:String}" in sql and params["f_run"] == "run-7"
     assert params["f_actor"] == ["Ada@Example.com"] and params["f_actor_lc"] == ["ada@example.com"]
     assert params["f_person"] == ["ben@example.com"]
     assert params["f_audience"] == ["user:ben@example.com"]
@@ -87,9 +89,9 @@ def test_the_private_branch_is_read_only_for_a_view_that_holds_it() -> None:
     assert both.count("FROM loom.read_receipts ") == 1
     assert both.count("FROM loom.read_receipts_private ") == 1
     private = both.split("UNION ALL", 1)[1]
-    # A reserved name's rows (a mirror's, a code store's or a derived shadow's, which
-    # `is_private_answer` routes here), or a row the same scope admits.
-    reserved = "match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')"
+    # A reserved name's rows (a mirror's, a code store's, a derived shadow's or the org
+    # layer's, which `is_private_answer` routes here), or a row the same scope admits.
+    reserved = "match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')"
     assert f"({reserved} OR (1 = 1{PLATFORM.where}))" in private
 
 
@@ -183,10 +185,10 @@ async def test_a_window_ending_on_a_month_start_reads_the_month_before_first() -
     assert [(p["lo"], p["hi"]) for _, p in ch.calls] == [(_at(2026, 11, 20), _at(2026, 12, 1))]
 
 
-def test_the_export_keyset_is_nested_ors_over_the_key_with_every_value_bound() -> None:
+def test_the_export_keyset_compares_the_key_column_by_column_with_every_value_bound() -> None:
     assert receipts.export_keyset("private") == (
         " AND (namespace > {a0:String} OR (namespace = {a0:String} AND (ts > {a1:DateTime}"
-        " OR (ts = {a1:DateTime} AND (item_key > {a2:String})))))"
+        " OR (ts = {a1:DateTime} AND item_key > {a2:String}))))"
     )
     ordinary = receipts.export_sql("ordinary", SCOPE, "", resume=True)
     # A page ends at a key, its ties included: an order past the sort key would read on
@@ -328,12 +330,29 @@ async def test_a_page_runs_on_the_receipt_tables_with_every_filter() -> None:
         source_id="s1",
         item=("memory", "1"),
         request_id="q1",
+        run_id="r1",
     )
     rows = await receipts.read_page(
         ORG, PLATFORM, sql, params, since=_at(2026, 9, 1), until=_at(2026, 12, 1),
         before=None, limit=5, ch=_local(),
     )  # fmt: skip
     assert rows == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_page_filtered_by_run_answers_only_that_runs_receipts() -> None:
+    ch = LocalCH(
+        ddl("read_receipts"),
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, operation, run_id)"
+        " SELECT toDateTime('2026-11-01 00:00:00') + number * 3600, 'acme', 'n1', 'memory',"
+        " toString(number), 'memory.get', ['r1', 'r2', ''][number % 3 + 1] FROM numbers(30)",
+    )
+    where, params = receipts.filter_where(run_id="r1")
+    rows = await receipts.read_page(
+        ORG, SCOPE, where, params, since=_at(2026, 10, 1), until=_at(2026, 12, 1),
+        before=None, limit=50, ch=ch,
+    )  # fmt: skip
+    assert len(rows) == 10 and {r["run_id"] for r in rows} == {"r1"}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")

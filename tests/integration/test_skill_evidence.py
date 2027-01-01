@@ -332,11 +332,12 @@ async def test_a_publish_that_starts_after_the_delete_was_answered_is_refused(
 ) -> None:
     """The delete and the publish go over two connections, the publish sent once the
     delete was answered. Fails if any publish reads a head from before the delete."""
-    rounds = 4
-    for n in range(rounds):
+    # Write the independent evidence before any read of the skill namespace can label it.
+    ids = await written(
+        bench.author, bench.cited, {f"k{n}": f"the east gate opens at {n + 6}" for n in range(4)}
+    )
+    for n, (key, memory_id) in enumerate(ids.items()):
         draft = replace(bench, name=f"{bench.name}-{n}")
-        key = f"k{n}"
-        memory_id = await draft.memory(key, f"the east gate opens at {n + 6}")
         saved = await draft.save([draft.memory_entry(memory_id)])
         await _delete(draft, key)
         await draft.refused(saved, [1])

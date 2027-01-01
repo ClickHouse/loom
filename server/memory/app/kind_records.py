@@ -216,9 +216,16 @@ async def writer_heads(
     scope or is one the request's label scope leaves out (`label_scope.admits`) is
     absent, so it reads as headless: that row is never served, since its id would tell
     of it."""
-    found = await held_writer_heads(org, namespace, recs)
+    return await admitted_heads(org, namespace, await held_writer_heads(org, namespace, recs))
+
+
+async def admitted_heads(
+    org: str, namespace: str, found: Mapping[str, MemoryRow]
+) -> dict[str, MemoryRow]:
+    """The rows of `found` (`held_writer_heads`, `in_read_scope`) the request's label scope
+    admits (`label_scope.admits`)."""
     if not found:
-        return found
+        return dict(found)
     label = await label_scope.scope(org, [namespace])
     return {key: row for key, row in found.items() if label_scope.admits(row, label)}
 
@@ -229,12 +236,45 @@ async def held_writer_heads(
     """`writer_heads` for a record write, which decides on the writer's row whatever the
     caller may see: a row the label scope leaves out still answers, so a write never
     retypes or rewrites it blind. A row outside the read scope is absent."""
-    idents = {key: (org, namespace, *rec["_identity"], key) for key, rec in recs.items()}
     scope = request_scope()
-    found = await memory_rows_by_identity_keys(
-        [i for i in idents.values() if row_in_read_scope(scope, i[3], i[4])]
-    )
+    in_scope = {k: r for k, r in recs.items() if row_in_read_scope(scope, *r["_identity"][1:])}
+    return await writer_rows(org, namespace, in_scope)
+
+
+async def writer_rows(
+    org: str, namespace: str, recs: Mapping[str, Mapping[str, Any]]
+) -> dict[str, MemoryRow]:
+    """The live row of each record's writer (`rec["_identity"]`), by memory key, in one
+    read, whatever the caller may see: what a read of the records takes their class from
+    (`_decision_rows`), never a row it serves (`in_read_scope`)."""
+    idents = {key: (org, namespace, *rec["_identity"], key) for key, rec in recs.items()}
+    found = await memory_rows_by_identity_keys(list(idents.values()))
     return {key: found[i] for key, i in idents.items() if i in found}
+
+
+def in_read_scope(found: Mapping[str, MemoryRow]) -> dict[str, MemoryRow]:
+    """The rows of `found` the request's read scope holds (`row_in_read_scope`)."""
+    scope = request_scope()
+    return {k: r for k, r in found.items() if row_in_read_scope(scope, r.user_id, r.session_id)}
+
+
+async def check_blacklist(org: str, namespace: str, text: str) -> None:
+    """memory.set's blacklist check of `text`, counted as memory.set counts it: a
+    blacklisted text raises 422 `BLACKLISTED`."""
+    from server.memory.app.blacklist_guard import capture_policy, enforce_on_insert
+
+    try:
+        # Under Postgres the policy generations, not the timed watermark read, say whether
+        # the patterns moved, as for memory.set's own check.
+        policy = await capture_policy(org)
+        await enforce_on_insert(org=org, namespace=namespace, value=text, policy=policy)
+    except HTTPException:
+        count_write("blacklisted")
+        raise
+    except Exception:
+        # An accounting hook, as in memory.set: an outage counts as `error`, re-raised.
+        count_write("error")
+        raise
 
 
 async def checked_text(
@@ -252,20 +292,7 @@ async def checked_text(
     blacklist over `blacklist_text`, the level of `labels` and the statement unless
     `declared` names one, and the attribute labels of each of `labels` beside `tags`.
     Returns (sensitivity, attribute labels to add). A blacklisted record raises."""
-    from server.memory.app.blacklist_guard import capture_policy, enforce_on_insert
-
-    try:
-        # Under Postgres the policy generations, not the timed watermark read, say whether
-        # the patterns moved, as for memory.set's own check.
-        policy = await capture_policy(org)
-        await enforce_on_insert(org=org, namespace=namespace, value=blacklist_text, policy=policy)
-    except HTTPException:
-        count_write("blacklisted")
-        raise
-    except Exception:
-        # An accounting hook, as in memory.set: an outage counts as `error`, re-raised.
-        count_write("error")
-        raise
+    await check_blacklist(org, namespace, blacklist_text)
     sensitivity = await resolve_level(declared or "", await decoded_text([*labels, statement]))
     added: list[str] = []
     for label in labels:
@@ -339,9 +366,11 @@ async def record_kind(
     `edges` names by relation, then for a hypothesis its status (`status` is the one its
     writer states; None keeps the stated one). `status_tags` are the row's own status tags
     (an experiment's), which replace the head's. Nothing is written for a key the writer
-    holds a row of another type at. A row whose publication is pending (`set_kind_row`) gets
-    its record, edges and status all the same, and `RecordedKind.pending` for the op to
-    raise. The caller has checked the kinds gate (`require_kinds_open`)."""
+    holds a row of another type at. The record carries the removals of the writer's row
+    (`_row_removals`), as a decision's does, so a read that leaves the row out leaves the
+    record out too. A row whose publication is pending (`set_kind_row`) gets its record,
+    edges and status all the same, and `RecordedKind.pending` for the op to raise. The
+    caller has checked the kinds gate (`require_kinds_open`)."""
     from server.memory.app.records import write_record
 
     key = kind_key(spec, input)
@@ -432,6 +461,7 @@ async def record_kind(
             # follow, and the kind's reads serve the head.
             retire_unless_live=True,
             raise_pending=False,
+            removals=_row_removals(written, head),
         )
     # Retire the record if the writer's row was deleted before the record landed; under
     # Postgres the record write did (`retire_unless_live`).
@@ -503,6 +533,18 @@ async def record_kind(
         prior_fields=record._prior_fields,
         pending=pending,
     )
+
+
+def _row_removals(written: MemorySetOutput | None, head: MemoryRow | None) -> list[str]:
+    """The removals the writer's row at the key carries once `written` is in: those of the
+    row it stored, or those of the head a write that stored none (a restatement) left as it
+    was; none while the row's publication is pending, since the Postgres record write
+    reads that row itself."""
+    if written is None:
+        return []
+    if written._row:
+        return list(written._row.get("reach_removed") or ())
+    return list(head.reach_removed) if head is not None else []
 
 
 def _stated_now(status: str) -> dict[str, str]:

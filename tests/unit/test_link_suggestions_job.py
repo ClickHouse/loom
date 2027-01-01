@@ -556,9 +556,41 @@ def test_suggestions_stored_pending_with_their_ends(world: World) -> None:
     assert world.llm.calls[0]["format"] == domain.RESPONSE_FORMAT
 
 
+def test_a_suggestion_is_stored_with_the_class_of_its_prompt(world: World) -> None:
+    """Fails when a suggestion is not stored with the class of the prompt it was made
+    from: its reason may draw on any row the model was shown, so one copied row makes
+    every suggestion of the call copied, a link between two rows written in Loom
+    included, and a row whose class is unknown counts as copied; `imported` wins over
+    `external`. A prompt of rows written in Loom stores `derived`."""
+    world.rows = [r.model_copy(update={"source_class": "extracted"}) for r in world.rows]
+    world.near = {N1.value: [(S1.memory_key, 0.2)]}
+    world.llm.replies = [(reply(kinds=[KIND], links=[LINK]), "")]
+    run(job("m1", "m2"))
+    assert [r["source_class"] for r in world.written] == ["derived", "derived"]
+    cases = (("extracted", "external", "external"), ("external", "", "imported"))
+    for s1, s2, stored in cases:
+        world.rows[2] = S1.model_copy(update={"source_class": s1})
+        world.rows[3] = S2.model_copy(update={"source_class": s2})
+        world.near = {N1.value: [(S1.memory_key, 0.2)], N2.value: [(S2.memory_key, 0.3)]}
+        world.llm = _Replies([(reply(kinds=[KIND], links=[LINK]), "")])
+        world.written.clear()
+        run(job("m1", "m2"))
+        assert "Exports finish within an hour." in prompt(world)
+        assert [r["source_class"] for r in world.written] == [stored, stored]
+
+
 def test_parse_error_fails_at_once(world: World) -> None:
     """Fails when an uncut reply that is not JSON is retried or ends other than `parse`."""
     world.llm.replies = [("not json", "stop")]
+    with pytest.raises(link_suggestions.JobFailed) as e:
+        run(job("m1"))
+    assert e.value.reason == "parse" and len(world.llm.calls) == 1
+
+
+def test_a_reply_nested_past_the_parsers_depth_fails_at_once(world: World) -> None:
+    """Fails when an uncut reply the JSON parser refuses for its depth is retried as an
+    error, a model call each time, and not ended `parse` as one that is no JSON is."""
+    world.llm.replies = [("[" * 100_000 + "]" * 100_000, "stop")]
     with pytest.raises(link_suggestions.JobFailed) as e:
         run(job("m1"))
     assert e.value.reason == "parse" and len(world.llm.calls) == 1

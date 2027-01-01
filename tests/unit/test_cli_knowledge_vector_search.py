@@ -1,4 +1,4 @@
-"""`loom knowledge vector-search status|set`: the op body each command sends and what
+"""`loom knowledge vector-search status|set|report`: the op body each command sends and what
 it prints.
 
 A defect these fail on: a `set` without `--apply` that changes the method, an apply sent
@@ -7,9 +7,17 @@ answer ignored either reported as a success, a body that names the class and sco
 their defaults (which a server a release behind ignores), a method outside the closed
 set sent to the server, a `--json` that prints two documents or words the answer, a
 status that prints a class with no scope, drops a class default, a scope's warning or
-the org's budget line, a progress or cluster count printed where the answer holds none,
-an older server's status read as a namespace with no vectors, and a dry run that drops
-a figure or a warning's setting.
+the org's budget line, a progress or cluster count printed where the answer holds none
+or beside a method other than the `ivf` that serves them, a phase printed for a scope no
+build waits for, an older server's status read as a namespace with no vectors or as the
+class asked for, a report a server does not serve read as a refusal alone, a report text
+that drops a page's notes, a dry run that drops a figure or a warning's setting, a
+fallback-only set that sends a method (which would queue a failed build again), a set
+that names neither sent at all, a server that ignored the fallback sent the change or
+its apply read as a success, a documents scope line set to `hnsw` without its fallback,
+or one set to another method with it, and a copy line that prints figures or a time for
+a copy in a state other than `backfilling`, or a `backfilling` copy's line without its
+start time or its reason.
 """
 
 from __future__ import annotations
@@ -22,10 +30,12 @@ from typing import Any
 
 import pytest
 
+from server.auth.unmapped_person import HEADER as UNMAPPED_HEADER
 from server.cli import knowledge_source
 from server.cli import knowledge_vector_search as cli
+from server.cli._client import not_applied_line
 from server.knowledge.domain.vector_search_option import duration_text, size
-from tests.unit.cli_notes import NOTED, NOTES
+from tests.unit.cli_notes import DEGRADED_NOTE, NOTED, NOTES
 
 Call = tuple[str, dict[str, Any]]
 ROOT = Path(__file__).resolve().parents[2]
@@ -192,6 +202,13 @@ def _parse(*argv: str) -> argparse.Namespace:
     return parser.parse_args(["vector-search", *argv, "--namespace", "docs", "--org", "acme"])
 
 
+def _parse_report(*argv: str) -> argparse.Namespace:
+    """The report's flags: it reads an org or every org, no namespace."""
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_vector_search_cli(parser.add_subparsers(required=True))
+    return parser.parse_args(["vector-search", "report", *argv])
+
+
 def _run(*argv: str) -> int:
     args = _parse(*argv)
     func: Callable[[argparse.Namespace], int] = args.func
@@ -254,17 +271,18 @@ def test_a_refused_dry_run_sends_no_write(
 
 
 @pytest.mark.parametrize("json_flag", [(), ("--json",)], ids=["text", "json"])
-def test_a_server_that_ignores_the_class_gets_no_apply(
+def test_set_apply_after_an_unapplied_dry_run_sends_no_write(
     server: _Server, capsys: pytest.CaptureFixture[str], json_flag: tuple[str, ...]
 ) -> None:
     """A server a release behind ignores `vector_class` and would set the documents
-    method: the command stops after the dry run, with one sentence and no note."""
+    method: the command stops after the dry run with the not-applied line, no note, and
+    1."""
     dry = _set_answer(True, ignored_args=["vector_class", "zz_field"])
     server.answers = [(200, dry), (200, _set_answer(False))]
-    assert _run("set", "hnsw", "--class", "memory", "--apply", *json_flag) == 2
+    assert _run("set", "hnsw", "--class", "memory", "--apply", *json_flag) == 1
     assert server == [(SET, _body(method="hnsw", vector_class="memory", dry_run=True))]
     printed = capsys.readouterr()
-    assert printed.err == "The server does not take vector_class yet; nothing was changed.\n"
+    assert printed.err == not_applied_line(["vector_class"]) + "\n"
     if json_flag:
         assert json.loads(printed.out) == dry
     else:
@@ -308,6 +326,25 @@ def test_a_documents_call_goes_through_whatever_the_server_ignores(server: _Serv
 # --- JSON ---
 
 
+@pytest.mark.parametrize("json_flag", [(), ("--json",)], ids=["text", "json"])
+def test_status_with_a_class_an_older_server_ignored_exits_1(
+    server: _Server, capsys: pytest.CaptureFixture[str], json_flag: tuple[str, ...]
+) -> None:
+    """A server that ignored `vector_class` did not answer for the class asked for: the
+    command prints what it answered, then the not-applied line in place of a note, and
+    fails."""
+    answer = _status(ignored_args=["vector_class", "zz_field"])
+    server.answers = [(200, answer)]
+    assert _run("status", "--class", "memory", *json_flag) == 1
+    printed = capsys.readouterr()
+    notes = [] if json_flag else ["not applied by the server: zz_field"]
+    assert printed.err.splitlines() == [*notes, not_applied_line(["vector_class"])]
+    if json_flag:
+        assert json.loads(printed.out) == answer
+    # Without --class nothing was sent that the server could ignore.
+    assert _run("status") == 0
+
+
 def test_status_json_prints_the_answer(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
     server.answers = [(200, _status())]
     assert _run("status", "--json") == 0
@@ -339,6 +376,30 @@ def test_status_prints_one_block_per_class_that_holds_a_scope(
     assert capsys.readouterr().out.splitlines() == LAYOUT
 
 
+def test_the_copy_line_prints_a_backfilling_copy_by_its_figures_and_another_by_its_state() -> None:
+    # This server answers `ready`, with the copy's times; an older one, during a rolling
+    # upgrade, the other states. A copy in any state but `backfilling` prints its state alone.
+    ready = {
+        "state": "ready",
+        "copied": 10,
+        "total": 10,
+        "progress": 100,
+        "started_at": "2026-12-01T10:00Z",
+        "ready_at": "2026-12-01T11:00Z",
+    }
+    assert cli.copy_line(ready) == "Vector copy: ready"
+    assert cli.copy_line({"state": "queued", "copied": 0, "total": 10, "progress": 0}) == (
+        "Vector copy: queued"
+    )
+    filling = {"state": "backfilling", "copied": 5, "total": 10, "progress": 50}
+    assert cli.copy_line(filling) == "Vector copy: backfilling 50% (5 of 10 rows)"
+    again = filling | {"started_at": "2026-12-01T10:00Z", "reason": "copy_rows_missing"}
+    assert cli.copy_line(again) == (
+        "Vector copy: backfilling 50% (5 of 10 rows) since 2026-12-01T10:00Z"
+        " (copy rows were missing)"
+    )
+
+
 def test_a_scope_line_leaves_out_what_the_answer_does_not_hold() -> None:
     assert cli.scope_line(_scope(progress=None)) == (
         "whole namespace: configured codes_first; serving codes_first; ready"
@@ -348,8 +409,11 @@ def test_a_scope_line_leaves_out_what_the_answer_does_not_hold() -> None:
     for none in (None, 0):
         line = cli.scope_line(clustered | {"clusters": none, "phase": "clustering", "progress": 0})
         assert line == "shared: configured ivf; serving ivf; clustering 0%"
+    # Clusters no search reads, as with every index switched off, are no figure of the line.
+    scanned = clustered | {"serving": "codes_first", "reason": "disabled"}
+    assert cli.scope_line(scanned) == "shared: configured ivf; serving codes_first"
     assert cli.scope_line(_scope(scope="agent:bot", label="One agent")).startswith("One agent:")
-    assert cli.scope_line(_scope(phase="below_minimum")).endswith("; below minimum")
+    assert cli.scope_line(_scope(phase="below_minimum")).endswith("; below the graph minimum")
 
 
 def _ivf_scope(**over: Any) -> dict[str, Any]:
@@ -423,6 +487,81 @@ def test_an_ivf_scope_prints_its_clusters_under_its_sentence(
     ]
 
 
+def test_a_graph_scope_prints_one_line_a_replica(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A cold replica says searches read the scan; a restart's load time is printed."""
+    replicas = [
+        {
+            "replica": "1",
+            "warm": True,
+            "warmed_at": "2026-01-02T03:04:05Z",
+            "warmup_seconds": 12.5,
+        },
+        {"replica": "2", "warm": True, "warmed_at": "2026-01-02T03:04:06Z", "warmup_seconds": None},
+        {"replica": "3", "warm": False, "warmed_at": None, "warmup_seconds": None},
+    ]
+    status = _status()
+    status["classes"][0]["scopes"][0].update(
+        phase="warming", reason="warming", detail="Why.", progress=None, replicas=replicas
+    )
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    lines = capsys.readouterr().out.splitlines()
+    at = lines.index("  whole namespace: configured hnsw; serving codes_first; loading on replicas")
+    assert lines[at + 1] == "    Why."
+    at = lines.index(
+        "    Replica 1: warm since 2026-01-02T03:04:05Z, loaded in 12.5 s after a restart."
+    )
+    assert lines[at + 1 : at + 3] == [
+        "    Replica 2: warm since 2026-01-02T03:04:06Z.",
+        "    Replica 3: cold, searches read the scan.",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("table", "figures", "line"),
+    [
+        ("chunk_vectors_2", None, "Index table: chunk_vectors_2."),
+        (
+            "chunk_vectors_2",
+            {"table": "chunk_vectors_2", "parts": 812, "budget": 2500, "share": 0.18},
+            "Index table: chunk_vectors_2 (812 of 2,500 parts; your organization holds 18% "
+            "of its share).",
+        ),
+        (
+            None,
+            {"table": "chunk_vectors_3", "parts": 40, "budget": 2500, "share": 0.0},
+            "Index table: not placed yet; chunk_vectors_3 holds 40 of 2,500 parts; your "
+            "organization holds 0% of its share.",
+        ),
+    ],
+)
+def test_status_names_the_index_table_and_its_parts_where_the_server_reports_them(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    table: str | None,
+    figures: dict[str, Any] | None,
+    line: str,
+) -> None:
+    """The index table the namespace's index is in, and its active parts against the
+    part budget and the org's share of them where the server reports them (to a
+    platform admin)."""
+    status = _status()
+    status["classes"][0]["scopes"][0].update(table=table, part_budget=figures)
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    assert f"    {line}" in capsys.readouterr().out.splitlines()
+
+
+def test_status_from_a_server_that_names_no_table_prints_no_table_line(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.answers = [(200, _status())]
+    assert _run("status") == 0
+    assert "Index table" not in capsys.readouterr().out
+
+
 def test_a_scope_prints_its_warnings_and_a_viewer_reads_no_figures(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -441,6 +580,27 @@ def test_a_scope_prints_its_warnings_and_a_viewer_reads_no_figures(
     ] == ("    A sentence on this scope.")
     assert "    2,939,445 rows; 1,790,210 indexed" in lines
     assert not any(line.startswith("Organization budget use") for line in lines)
+
+
+def test_a_scope_that_follows_an_unbuilt_default_names_no_phase(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No build begins for it, so `queued` would promise one: the server's sentence
+    below the line says what serves."""
+    unbuilt = _scope(
+        configured="hnsw",
+        serving="brute_force",
+        phase="queued",
+        reason="default_not_built",
+        detail="No build begins for a scope that follows the class default.",
+    )
+    status = _status()
+    status["classes"][1]["scopes"] = [unbuilt]
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    lines = capsys.readouterr().out.splitlines()
+    at = lines.index("  whole namespace: configured hnsw; serving brute_force")
+    assert lines[at + 1] == "    No build begins for a scope that follows the class default."
 
 
 def test_a_namespace_with_no_vectors_says_so(
@@ -487,6 +647,20 @@ def test_the_budget_line_adds_the_parts_share_once_it_is_set() -> None:
     assert cli.budget_line({"org_budget": None}) == []
 
 
+def test_status_of_a_placed_index_ends_with_the_orgs_share_of_its_tables_parts(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An admin's status of a namespace whose index is placed names its table and ends
+    with the org's share of that table's parts beside its memory share."""
+    status = _status(org_budget={"memory_share": 0.42, "parts_share": 0.18})
+    status["classes"][0]["scopes"][0]["table"] = "chunk_vectors_2"
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "    Index table: chunk_vectors_2." in lines
+    assert lines[-1] == "Organization budget use: memory 42%, parts 18%"
+
+
 # --- The dry run ---
 
 
@@ -522,6 +696,36 @@ def test_the_dry_run_prints_every_figure_the_answer_holds() -> None:
     )
     assert not any("partitions" in line or "Rebuilt" in line for line in scan)
     assert scan[0].startswith("Loaded memory: ")
+
+
+def test_the_dry_run_rounds_a_half_up_as_the_dashboard_does() -> None:
+    """Python's `round` and format specs round a half to even; the dashboard's dialog
+    rounds it up, and the two print one dry run."""
+    halves = _dry(
+        build_seconds=150,
+        rebuild_seconds=9000,
+        cold_load_seconds=2.5,
+        p95_ms=12.5,
+        cpu_ms_per_search=0.5,
+        org_share=0.125,
+        deployment_share=0.625,
+        warnings=[],
+    )
+    lines = cli.dry_run_lines(halves)
+    assert "Build: 3 min; rebuild: 3 h; cold load: 3 s" in lines
+    assert "Search p95: 13 ms; CPU per search: 1 ms" in lines
+    assert "Organization share of loaded memory: 13%" in lines
+    assert "Deployment share of loaded memory: 63%" in lines
+    cost = {
+        "share": 0.125,
+        "searches_per_second": 1_000.5,
+        "cpu_seconds_per_search": 0.25,
+        "cpu_seconds_per_second": 0.015,
+        "source": "measured",
+    }
+    assert cli.fallback_cost_line("exact", cost).startswith(
+        "When the graph cannot serve, the exact scan: 13% of 1,001 searches a second"
+    )
 
 
 def test_set_default_names_the_method_it_resolves_to(
@@ -572,3 +776,511 @@ def test_the_text_ends_with_the_notes_and_the_json_form_prints_none(
     assert _run(*argv, "--json") == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer | NOTED and printed.err == ""
+
+
+# --- The fallback ---
+
+COST = {
+    "share": 0.12,
+    "searches_per_second": 0.5,
+    "cpu_seconds_per_search": 0.25,
+    "cpu_seconds_per_second": 0.015,
+    "source": "measured",
+}
+COST_LINE = (
+    "When the graph cannot serve, the exact scan: 12% of 0.5 searches a second, 0.25 CPU "
+    "seconds each, 0.015 CPU seconds a second (measured)."
+)
+
+
+def test_a_fallback_alone_sends_no_method(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A fallback-only call changes what a cold graph falls to and nothing else: a body
+    that named the method would queue its build again."""
+    dry = _set_answer(True, dry_run=_dry(fallback_cost=COST, warnings=[]))
+    server.answers = [(200, dry), (200, _set_answer(False))]
+    assert _run("set", "--fallback", "exact", "--apply") == 0
+    assert server == [
+        (SET, _body(fallback="exact", dry_run=True)),
+        (SET, _body(fallback="exact", dry_run=False)),
+    ]
+    lines = capsys.readouterr().out.splitlines()
+    # It builds nothing, so the configured method's figures the answer holds are not
+    # printed: the cost line alone.
+    assert lines[:3] == [
+        "Dry run: nothing changed. documents whole namespace: fallback exact.",
+        COST_LINE,
+        "",
+    ]
+    # A cost the server could not read is said to be so, never left out.
+    server.clear()
+    server.answers = [(200, _set_answer(True, dry_run=_dry(fallback_cost=None)))]
+    assert _run("set", "--fallback", "copy") == 0
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "Dry run: nothing changed. documents whole namespace: fallback copy.",
+        "When the graph cannot serve, the coded copy: its cost could not be read.",
+    ]
+
+
+def test_a_cost_figure_prints_whole_from_a_thousand_and_never_in_exponent_form() -> None:
+    """The figures print as the dashboard prints them."""
+    cost = COST | {
+        "searches_per_second": 2_212.6,
+        "cpu_seconds_per_search": 0.000123456,
+        "cpu_seconds_per_second": 1e-7,
+    }
+    assert cli.fallback_cost_line("copy", cost) == (
+        "When the graph cannot serve, the coded copy: 12% of 2,213 searches a second, "
+        "0.000123 CPU seconds each, 0.0000001 CPU seconds a second (measured)."
+    )
+    assert [cli.figure(n) for n in (0, 0.5, 12.34, 999.4, 999.6, 1_000, 1_234_567.8)] == [
+        "0",
+        "0.5",
+        "12.3",
+        "999",
+        "1,000",
+        "1,000",
+        "1,234,568",
+    ]
+
+
+def test_a_method_and_a_fallback_go_in_one_call(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.answers = [(200, _set_answer(True, dry_run=_dry(fallback_cost=COST)))]
+    assert _run("set", "hnsw", "--fallback", "exact") == 0
+    assert server == [(SET, _body(method="hnsw", fallback="exact", dry_run=True))]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "Dry run: nothing changed. documents whole namespace: hnsw, fallback exact."
+    # The cost line comes before the warnings and the hint.
+    assert lines.index(COST_LINE) < lines.index("Warning: No benchmark row.")
+    # A call that names no fallback prints no cost line, whatever the answer holds.
+    server.clear()
+    assert _run("set", "hnsw") == 0
+    assert COST_LINE not in capsys.readouterr().out
+
+
+def test_a_set_with_neither_a_method_nor_a_fallback_sends_nothing(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run("set") == 2
+    assert server == []
+    assert capsys.readouterr().err == "Name a method, --fallback or both.\n"
+    with pytest.raises(SystemExit):
+        _parse("set", "--fallback", "graph")
+
+
+def test_a_server_that_ignores_the_fallback_gets_no_apply(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.answers = [(200, _set_answer(True, ignored_args=["fallback"]))]
+    assert _run("set", "--fallback", "copy", "--apply") == 1
+    assert server == [(SET, _body(fallback="copy", dry_run=True))]
+    assert capsys.readouterr().err == not_applied_line(["fallback"]) + "\n"
+
+
+def test_an_apply_that_ignored_the_fallback_is_no_success(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The method stands; the line says the fallback did not, without a retry hint."""
+    applied = _set_answer(False, ignored_args=["fallback"])
+    server.answers = [(200, _set_answer(True)), (200, applied)]
+    assert _run("set", "hnsw", "--fallback", "exact", "--apply") == 1
+    assert capsys.readouterr().err == (
+        "not applied by this server: fallback; the server stored the call without it\n"
+    )
+
+
+def test_a_documents_scope_line_names_its_fallback_where_a_graph_is_set() -> None:
+    """The fallback answers while a graph cannot serve: a scope set to another method
+    reads none, so its line names none."""
+    line = cli.scope_line(_scope(configured="hnsw", serving="hnsw", fallback="copy"))
+    assert line == "whole namespace: configured hnsw; serving hnsw; ready; fallback copy"
+    assert "fallback" not in cli.scope_line(_scope(configured="hnsw", fallback=None))
+    assert "fallback" not in cli.scope_line(_scope(configured="ivf", fallback="copy"))
+
+
+def test_the_mirror_scope_is_sent_and_printed_as_mirrored_sources(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--scope mirror` names the namespace's mirrored sources, sent as the scope id; a
+    refusal prints the server's sentence; the status line names the scope in words."""
+    refusal = "Mirrored sources are read with a per-row access check."
+    server.answers = [(422, {"detail": {"code": "VALIDATION_ERROR", "message": refusal}})]
+    assert _run("set", "hnsw", "--scope", "mirror", "--apply") == 1
+    assert server == [(SET, _body(method="hnsw", scope="mirror", dry_run=True))]
+    assert refusal in capsys.readouterr().err
+
+    mirrored = _scope(scope="mirror", reason="mirror_remedy")
+    assert cli.scope_line(mirrored) == (
+        "mirrored sources: configured codes_first; serving codes_first; ready"
+    )
+
+
+def test_the_derived_scope_is_sent_and_printed_as_the_derived_shadow(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--scope derived` names the namespace's derived shadow, sent as the scope id; the
+    status line names the scope in words, never the shadow's reserved name."""
+    server.answers = [(200, _set_answer(True))]
+    assert _run("set", "exact", "--scope", "derived") == 0
+    assert server == [(SET, _body(method="exact", scope="derived", dry_run=True))]
+    capsys.readouterr()
+
+    derived = _scope(scope="derived", configured="exact", serving="exact")
+    assert cli.scope_line(derived) == "derived shadow: configured exact; serving exact; ready"
+
+
+ENTRY: dict[str, Any] = {
+    "org": "acme",
+    "namespace": "support",
+    "label": "",
+    "vector_class": "memory",
+    "scope": "shared",
+    "scope_kind": "memory",
+    "configured": "codes_first",
+    "serving": "codes_first",
+    "threshold_state": "report",
+    "not_helping": False,
+    "share": 0.92,
+    "binding": "vector_rows",
+    "scan_cpu_share": 0.31,
+    "scope_vectors": 984_400,
+    "projected_p95_ms": 230.0,
+    "cpu_ms_per_search": 460.0,
+    "filtered_share": 0.04,
+    "rate_source": "ledger",
+    "recommended": ["hnsw"],
+    "cost": {"storage_bytes": 1, "memory_bytes": 1288490189, "build_seconds": 2400},
+    "flags": ["method_threshold_passed"],
+    "evaluated_at": "2026-01-01T00:00:00Z",
+}
+MIRROR_ENTRY = ENTRY | {
+    "namespace": "handbook",
+    "vector_class": "documents",
+    "scope": "mirror",
+    "scope_kind": "mirror",
+    "recommended": [],
+    "cost": None,
+}
+
+
+def _report_server(
+    monkeypatch: pytest.MonkeyPatch, *pages: dict[str, Any], status: int = 200
+) -> list[Call]:
+    """A server that answers the report's pages in turn; each body it was sent."""
+    sent: list[Call] = []
+    answers = list(pages)
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
+        sent.append((op, body))
+        return status, answers.pop(0) if len(answers) > 1 else answers[0]
+
+    monkeypatch.setattr(knowledge_source, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(knowledge_source, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    return sent
+
+
+def _page(**over: Any) -> dict[str, Any]:
+    page = {
+        "entries": [ENTRY],
+        "next_cursor": None,
+        "last_pass_at": "2026-01-01T00:05:00Z",
+        "report_share": 0.8,
+    }
+    return page | over
+
+
+def test_report_posts_the_op_with_no_namespace_and_prints_three_lines_a_scope(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _report_server(monkeypatch, _page(entries=[ENTRY, MIRROR_ENTRY]))
+    args = _parse_report("--org", "acme")
+    assert args.func(args) == 0
+    assert sent == [("knowledge.vector_search_report", {"org": "acme", "page_size": 50})]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:3] == [
+        " 1  memory  acme/support  shared  codes_first→codes_first  report  92% of the "
+        "codes_first row threshold",
+        "      scan CPU 31%; projected p95 230 ms, 460 ms CPU per search; filtered 4%",
+        "      recommended hnsw (hnsw: 1.2 GiB loaded, about 40 min to build)",
+    ]
+    assert lines[3].startswith(" 2  documents  acme/handbook  mirrored sources")
+    assert lines[5] == f"      {cli.no_recommendation('mirror', None, None)}"
+
+
+def test_report_text_names_the_command_that_reads_the_next_page(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The cursor is bound to the org and the class, so the line names both; a page read
+    from a cursor prints no rank, which counts from the first page."""
+    _report_server(monkeypatch, _page(next_cursor="c1"))
+    args = _parse_report("--org", "acme", "--class", "memory")
+    assert args.func(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith(" 1  memory  acme/support")
+    assert lines[-1] == (
+        "More scopes: rerun with --org acme --class memory --cursor c1, or --all for every page."
+    )
+    _report_server(monkeypatch, _page(next_cursor="c2"))
+    args = _parse_report("--every-org", "--cursor", "c1")
+    assert args.func(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("memory  acme/support")
+    assert lines[-1] == "More scopes: rerun with --every-org --cursor c2, or --all for every page."
+    # A page size of its own is named too, so the next page holds as many.
+    _report_server(monkeypatch, _page(next_cursor="c3"))
+    args = _parse_report("--org", "acme", "--page-size", "10")
+    assert args.func(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-1] == (
+        "More scopes: rerun with --org acme --page-size 10 --cursor c3, or --all for every page."
+    )
+
+
+def test_report_every_org_sends_a_null_org(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _report_server(monkeypatch, _page(entries=[]))
+    args = _parse_report("--every-org", "--class", "memory")
+    assert args.func(args) == 0
+    assert sent == [
+        ("knowledge.vector_search_report", {"org": None, "page_size": 50, "vector_class": "memory"})
+    ]
+    assert capsys.readouterr().out == "No scope is past 80% of its threshold.\n"
+
+
+def test_report_all_reads_every_page_and_prints_one_document(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The pages' `degraded` and `ignored_args` entries are merged sorted and once each,
+    and no note is printed as a line: the document holds them. A page names in
+    `ignored_args` only a request header the server did not honour."""
+    sent = _report_server(
+        monkeypatch,
+        _page(next_cursor="c1", degraded=["zz_part"]),
+        _page(
+            entries=[MIRROR_ENTRY],
+            degraded=["knowledge: watch_stale", "zz_part"],
+            ignored_args=[UNMAPPED_HEADER],
+        ),
+    )
+    args = _parse_report("--org", "acme", "--all", "--json")
+    assert args.func(args) == 0
+    assert [body.get("cursor") for _, body in sent] == [None, "c1"]
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == {
+        "entries": [ENTRY, MIRROR_ENTRY],
+        "last_pass_at": "2026-01-01T00:05:00Z",
+        "report_share": 0.8,
+        "degraded": ["knowledge: watch_stale", "zz_part"],
+        "ignored_args": [UNMAPPED_HEADER],
+    }
+    assert printed.err == ""
+
+
+def test_report_prints_the_state_line_and_a_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _report_server(monkeypatch, _page(entries=[], last_pass_at=None))
+    args = _parse_report("--org", "acme")
+    assert args.func(args) == 0
+    assert capsys.readouterr().out.startswith("Not evaluated yet: the threshold watch")
+    refusal = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "every organization"}}
+    _report_server(monkeypatch, refusal, status=403)
+    args = _parse_report("--every-org")
+    assert args.func(args) == 1
+    assert capsys.readouterr().err.startswith("knowledge.vector_search_report → ")
+
+
+def test_the_report_text_ends_with_each_pages_notes_and_its_json_holds_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the report's text drops a note of any page it read, prints one twice
+    when two pages carry it, changes its standard output for pages that carry a part it
+    does not word, or drops the line it words for one of the report's own; when
+    `--json`, whose standard output is the page itself, prints the notes as lines; and
+    when the `--all --json` document holds a note key while no page does."""
+    clean = _page(next_cursor="c1"), _page(entries=[MIRROR_ENTRY])
+    _report_server(monkeypatch, *clean)
+    args = _parse_report("--org", "acme", "--all", "--json")
+    assert args.func(args) == 0
+    assert not {"degraded", "ignored_args"} & set(json.loads(capsys.readouterr().out))
+    _report_server(monkeypatch, *clean)
+    args = _parse_report("--org", "acme", "--all")
+    assert args.func(args) == 0
+    plain = capsys.readouterr()
+    assert plain.out and plain.err == ""
+    # The first page's own note, a note both carry, and the last page's own.
+    _report_server(
+        monkeypatch,
+        clean[0] | {"degraded": ["zz_first", "zz_part"]},
+        clean[1] | {"degraded": ["zz_part"], "ignored_args": [UNMAPPED_HEADER]},
+    )
+    assert args.func(args) == 0
+    assert capsys.readouterr() == (
+        plain.out,
+        f"degraded: zz_first\n{DEGRADED_NOTE}\nnot applied by the server: {UNMAPPED_HEADER}\n",
+    )
+    _report_server(monkeypatch, _page(degraded=["knowledge: watch_stale"]))
+    args = _parse_report("--org", "acme")
+    assert args.func(args) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines()[0] == (
+        "Partial: the threshold watch last completed a pass at 2026-01-01T00:05:00Z."
+    )
+    assert printed.err == "degraded: knowledge: watch_stale\n"
+    _report_server(monkeypatch, _page(degraded=["zz_part"]))
+    args = _parse_report("--org", "acme", "--json")
+    assert args.func(args) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == _page(degraded=["zz_part"]) and printed.err == ""
+
+
+THRESHOLD: dict[str, Any] = {
+    "threshold_state": "report",
+    "evaluated_method": "codes_first",
+    "pending_build": None,
+    "graph_refused": None,
+    "share": 0.844,
+    "binding": "vector_rows",
+    "recommended": ["hnsw"],
+    "scope_vectors": 1_856_800,
+    "projected_p95_ms": 211.0,
+    "cpu_ms_per_search": 422.0,
+    "filtered_share": None,
+    "scan_cpu_share": 0.31,
+    "rate_source": "ledger",
+    "flags": ["method_threshold_passed"],
+    "evaluated_at": "2026-01-01T00:00:00Z",
+}
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [{"code": "UNKNOWN_OP", "message": "no such operation", "did_you_mean": []}, "Not Found"],
+)
+def test_report_against_a_server_without_the_op_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], detail: object
+) -> None:
+    """A server without the op answers 404 `UNKNOWN_OP`, and an older build its
+    transport's 404, which names no Loom code."""
+    _report_server(monkeypatch, {"detail": detail}, status=404)
+    args = _parse_report("--org", "acme")
+    assert args.func(args) == 1
+    assert capsys.readouterr().err.splitlines()[-1] == knowledge_source.UNSERVED_LINE.format(
+        op=cli.REPORT_OP
+    )
+
+
+def test_status_prints_the_threshold_line_of_a_reported_scope(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status = _status()
+    status["classes"][0]["scopes"][0]["threshold"] = THRESHOLD
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    assert (
+        "    threshold report: 84% of the codes_first row threshold; projected p95 211 ms, "
+        "422 ms CPU per search (recommended hnsw)"
+    ) in capsys.readouterr().out.splitlines()
+
+
+def test_the_threshold_line_ends_with_why_nothing_is_recommended() -> None:
+    held = THRESHOLD | {"recommended": [], "share": 0.92, "projected_p95_ms": 230.0}
+    assert cli.threshold_line(_scope(threshold=held | {"cpu_ms_per_search": 460.0})) == [
+        "threshold report: 92% of the codes_first row threshold; projected p95 230 ms, 460 ms "
+        f"CPU per search. {cli.no_recommendation('', None, None)}"
+    ]
+    helping = THRESHOLD | {
+        "threshold_state": "clear",
+        "binding": "filtered_share",
+        "filtered_share": 0.8,
+        "flags": ["method_not_helping"],
+        "recommended": ["codes_first"],
+    }
+    assert cli.threshold_line(_scope(threshold=helping)) == [
+        "not helping: 80% of reads filtered, key-range or version-resolved, which the graph "
+        "does not serve (recommended codes_first)"
+    ]
+    clear = THRESHOLD | {"threshold_state": "clear", "binding": None, "flags": []}
+    assert cli.threshold_line(_scope(threshold=clear)) == []
+    assert cli.threshold_line(_scope()) == []
+    assert cli.threshold_line(_scope(threshold=None)) == []
+
+
+def test_a_scope_waiting_on_the_graph_it_set_names_its_build_phase() -> None:
+    held = THRESHOLD | {"pending_build": "held", "recommended": []}
+    (line,) = cli.threshold_line(_scope(configured="hnsw", threshold=held))
+    assert line.endswith(f"CPU per search. {cli.no_recommendation('', 'held', None)}")
+    waiting = ENTRY | {
+        "vector_class": "documents",
+        "scope": "",
+        "configured": "hnsw",
+        "pending_build": "held",
+        "recommended": [],
+        "cost": None,
+    }
+    assert cli._report_rows(1, waiting)[2] == f"      {cli.no_recommendation('', 'held', None)}"
+    mirror = cli._report_rows(1, MIRROR_ENTRY)
+    assert mirror[0].startswith(" 1  documents  acme/handbook  mirrored sources  ")
+    assert mirror[2] == f"      {cli.no_recommendation('mirror', None, None)}"
+
+
+def test_a_scope_whose_graph_is_refused_names_the_refusal() -> None:
+    sentence = cli.no_recommendation("", None, "memory_budget")
+    assert "vector index memory budget" in sentence
+    held = THRESHOLD | {"graph_refused": "memory_budget", "recommended": []}
+    (line,) = cli.threshold_line(_scope(configured="hnsw", threshold=held))
+    assert line.endswith(f"CPU per search. {sentence}")
+    refused = ENTRY | {
+        "vector_class": "documents",
+        "scope": "",
+        "configured": "hnsw",
+        "graph_refused": "memory_budget",
+        "recommended": [],
+        "cost": None,
+    }
+    assert cli._report_rows(1, refused)[2] == f"      {sentence}"
+
+
+def test_a_scope_whose_move_waits_for_its_recall_check_names_the_phase() -> None:
+    """A move whose recall check has not passed is worded in place of a graph's refusal,
+    in the status line and the report row alike: the admin's set is under way."""
+    sentence = cli.no_recommendation("", "moving", "memory_budget")
+    assert "recall check" in sentence and "memory budget" not in sentence
+    held = THRESHOLD | {
+        "graph_refused": "memory_budget",
+        "pending_build": "moving",
+        "recommended": [],
+    }
+    (line,) = cli.threshold_line(_scope(configured="ivf", threshold=held))
+    assert line.endswith(f"CPU per search. {sentence}")
+    moving = ENTRY | {
+        "vector_class": "documents",
+        "scope": "",
+        "configured": "ivf",
+        "serving": "hnsw",
+        "graph_refused": "memory_budget",
+        "pending_build": "moving",
+        "recommended": [],
+        "cost": None,
+    }
+    assert cli._report_rows(1, moving)[2] == f"      {sentence}"
+
+
+def test_a_derived_scope_reads_as_the_derived_shadow_with_the_other_sentence() -> None:
+    """A report row of a derived shadow names it as the status line does, and one with
+    no recommendation ends with the sentence of a scope with no phase or refusal: only
+    memory's `derived` takes no set, and the report words no class."""
+    derived = ENTRY | {"scope": "derived", "scope_kind": "derived", "recommended": [], "cost": None}
+    rows = cli._report_rows(1, derived)
+    assert rows[0].startswith(" 1  memory  acme/support  derived shadow  ")
+    assert rows[2] == f"      {cli.no_recommendation('', None, None)}"
+    held = THRESHOLD | {"recommended": []}
+    (line,) = cli.threshold_line(_scope(scope="derived", threshold=held))
+    assert line.endswith(f"CPU per search. {cli.no_recommendation('', None, None)}")

@@ -22,8 +22,13 @@ pytestmark = pytest.mark.usefixtures("ch_target_required")
 NEEDLE = "x-ab-12"
 QUERY = "harbour pilot rota"
 _WORDS = "the harbour pilot boards at the outer buoy before the rota turns "
-# What a projected document hit keeps beside the named fields; `next` only where it has one.
-FLOOR = {"source_uri", "namespace", "ref", "next", "source_class"}
+# What a projected document hit keeps beside the named fields: its address and its label;
+# `next` and `_meta` only where it has one.
+FLOOR = {"source_uri", "namespace", "ref", "next", "source_class"} | {
+    "audience_label",
+    "machine_authored",
+    "_meta",
+}
 # The tables a search leg reads, which a refused call never reaches.
 _LEG_TABLES = frozenset(
     {
@@ -130,7 +135,7 @@ async def test_fields_keep_the_named_fields_and_refuse_an_unknown_one_before_any
         for answer in await _both(c, me, fields=["title", "source_link"]):
             assert answer["results"]
             for hit in answer["results"]:
-                assert FLOOR - {"next"} <= set(hit) <= FLOOR | {"title", "source_link"}
+                assert FLOOR - {"next", "_meta"} <= set(hit) <= FLOOR | {"title", "source_link"}
         for op, body in (
             ("knowledge.search", {"namespace_scope": "this"}),
             ("search.query", {"sections": ["knowledge", "memory"]}),

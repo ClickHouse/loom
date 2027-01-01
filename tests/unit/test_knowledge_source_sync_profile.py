@@ -115,7 +115,8 @@ async def test_the_record_holds_the_profile_version_and_class_digest(links: Stor
     wanted = profiles.class_digests(
         SourceProfile.model_validate({"links": [FIXED_BY]}), item_links_write.derive_classes()
     )
-    assert record["profile_digest"] == profiles.digest_text(wanted)
+    # with the `text` part every derive stamps, whatever the served-text gate reads
+    assert record["profile_digest"] == profiles.digest_text(profiles.with_text(wanted, True))
 
 
 async def test_profile_change_rederives_on_next_pass_without_fetch(links: Store) -> None:

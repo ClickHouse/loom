@@ -28,6 +28,7 @@ import {
 } from "./model";
 import { DirectionIcon } from "./Direction";
 import type { ExpandNotice } from "./notices";
+import { OtherEndType } from "./OtherEndType";
 
 /**
  * Inspector — the right pane (300 px, its own scroll). Empty: the legend,
@@ -38,7 +39,9 @@ import type { ExpandNotice } from "./notices";
  * each: excerpt, type, namespace chip when foreign), "why it is here" (the chain from the
  * seed), its Identity section (`./IdentitySection`: the other names of its cluster and the
  * decisions people made about them), and the actions: walk from here, path to here, open in
- * Memories, copy, pin, expand, collapse. A fact the identity makes no longer current (another
+ * Memories, copy, pin, expand, collapse. Its "Other end's type" select keeps the facts whose
+ * other end has that entity type or a subtype: one read with the node as subject, one with
+ * it as object, merged. A fact the identity makes no longer current (another
  * name of its subject's cluster states a newer value) is marked "not current" with why. An edge: relation, direction, co-mentions, validity,
  * provenance, and the rows behind it (`facts.list` with `subject` + `object`, both
  * directions), each with its stale flag and both ends' accepted types.
@@ -348,6 +351,10 @@ export function Inspector({
   const retry = () => setRetries((n) => n + 1);
   const [copied, setCopied] = useState(false);
   const [showWhy, setShowWhy] = useState(true);
+  // The "Other end's type" pick, kept with its namespace: types are accepted per namespace.
+  const scope = `${identity.org}/${identity.namespace}`;
+  const [typePick, setTypePick] = useState({ scope, name: "" });
+  const otherType = typePick.scope === scope ? typePick.name : "";
   const keyRef = useRef<string>("");
 
   const node: XNode | null = useMemo(() => {
@@ -376,7 +383,7 @@ export function Inspector({
         keyRef.current = "";
         return;
       }
-      const key = `${identity.org}/${identity.namespace}|${model.seed}|${sel}|${asOf}|${provKey}|${typesKey}|${tagsKey}|${retries}`;
+      const key = `${identity.org}/${identity.namespace}|${model.seed}|${sel}|${asOf}|${provKey}|${typesKey}|${tagsKey}|${otherType}|${retries}`;
       // The same selection under a new model (an Expand, a re-walk) keeps what it read,
       // its failures included.
       if (keyRef.current === key) return;
@@ -396,9 +403,18 @@ export function Inspector({
         keyRef.current = key;
         unsettled = node ? 2 : 1;
         if (node) {
-          listFacts(id, { entity: node.entity, limit: 12, as_of: asOfInstant(asOf), provenance: prov, signal })
-            .then((r) => {
-              if (live()) setFacts(r.rows || []);
+          const page = { limit: 12, as_of: asOfInstant(asOf), provenance: prov, signal };
+          // A type filters the end that is not the node, so the node is anchored on each side
+          // in turn; each read serves its rows with the node on the side it asked.
+          const read = otherType
+            ? Promise.all([
+                listFacts(id, { ...page, subject: node.entity, object_type: otherType }),
+                listFacts(id, { ...page, object: node.entity, subject_type: otherType }),
+              ]).then(([out, into]) => mergeFacts([...(out.rows || []), ...(into.rows || [])]))
+            : listFacts(id, { ...page, entity: node.entity }).then((r) => r.rows || []);
+          read
+            .then((rows) => {
+              if (live()) setFacts(rows);
             })
             .catch((e) => {
               if (live()) setFactsError(e);
@@ -447,7 +463,7 @@ export function Inspector({
         if (unsettled > 0 && keyRef.current === key) keyRef.current = "";
       });
     },
-    [model, node, edge, asOf, provKey, typesKey, tagsKey, identity.org, identity.namespace, retries],
+    [model, node, edge, asOf, provKey, typesKey, tagsKey, otherType, identity.org, identity.namespace, retries],
   );
 
   const degree = (entity: string, fallback: number): { n: number; what: string } => {
@@ -825,6 +841,7 @@ export function Inspector({
           caption={provenance.size ? [...provenance].join(", ") : undefined}
           hint={`Typed facts with ${n.entity} as subject or object, with how each was found (extracted, inferred or from a facet), when it was last seen and the source rows behind it. ${BRACKETED_TYPE}`}
         />
+        <OtherEndType identity={identity} value={otherType} onChange={(name) => setTypePick({ scope, name })} />
         <FactList
           key={`n:${n.entity}`}
           facts={facts}
@@ -834,9 +851,11 @@ export function Inspector({
           onWalk={onWalk}
           onOpenMemory={onOpenMemory}
           emptyText={
-            provenance.size
-              ? "No typed fact with the chosen provenance names this entity."
-              : "No typed fact names this entity; the walk is co-mention only."
+            otherType
+              ? `No typed fact links this entity to an entity of type ${otherType}.`
+              : provenance.size
+                ? "No typed fact with the chosen provenance names this entity."
+                : "No typed fact names this entity; the walk is co-mention only."
           }
         />
       </div>

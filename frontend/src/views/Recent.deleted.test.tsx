@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MemoryListEntry } from "../api";
+import type { KnowledgeEntry, MemoryListEntry } from "../api";
 import { useStore } from "../lib/state";
 import { Recent } from "./Recent";
 
@@ -13,6 +13,8 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     listMemories: vi.fn(),
+    listKnowledge: vi.fn(async () => ({ rows: [], next_cursor: null })),
+    searchMemory: vi.fn(async () => ({ results: [], embedding_model: "fake" })),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listMine: vi.fn(async () => []),
     restoreMemory: vi.fn(async () => ({ restored: true })),
@@ -22,8 +24,9 @@ vi.mock("../api", async (importOriginal) => {
     isAuthDisabled: () => false,
   };
 });
-import { clearMemoryExpiry, listMemories, restoreMemory, type MyNamespaceEntry } from "../api";
+import { clearMemoryExpiry, listKnowledge, listMemories, restoreMemory, type MyNamespaceEntry } from "../api";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
+import { PRIVACY_LINE } from "./recent/DeletedMemoryFooter";
 
 const entry = (key: string, tombstoned = false): MemoryListEntry => ({
   memory_key: key,
@@ -37,6 +40,38 @@ const entry = (key: string, tombstoned = false): MemoryListEntry => ({
   value: `value of ${key}`,
   ...(tombstoned ? { tombstoned_at: new Date().toISOString() } : {}),
 });
+
+/** What a projecting memory.list answers: with `fields`, only those keys and the ones every
+ *  entry carries (`read_projection.LIST_ENTRY_ALWAYS`, of which these rows hold
+ *  `memory_key` and `expired`); without, the whole row. */
+function projected(rows: MemoryListEntry[], fields: string[] | undefined): MemoryListEntry[] {
+  if (!fields?.length) return rows;
+  const keep = new Set([...fields, "memory_key", "expired"]);
+  // Deliberate partial double: a projected row lacks the fields the page did not name.
+  return rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => keep.has(k))) as MemoryListEntry);
+}
+
+/** Whether a read with `id` covers a row: `*` spans every user or session, and an unnamed
+ *  one is `-`, as the server reads them. */
+function covers(id: { user_id?: string; session_id?: string }, row: MemoryListEntry): boolean {
+  const spans = (asked: string | undefined, filed: string | undefined) =>
+    asked === "*" || (asked || "-") === (filed || "-");
+  return spans(id.user_id, row.user_id) && spans(id.session_id, row.session_id);
+}
+
+/** A deleted document whose restore brings back the decisions `ids`. */
+function deletedDoc(ids: string[]): KnowledgeEntry {
+  return {
+    source_uri: "docs/q4.md",
+    title: "Q4 review",
+    tags: [],
+    ingested_at: "2026-11-01T10:00:00Z",
+    chunk_count: 0,
+    superseded: true,
+    deleted_at: new Date().toISOString(),
+    decisions_restorable_ids: ids,
+  } as KnowledgeEntry;
+}
 
 // Click UI's Select items carry no option role; they are addressed by value.
 const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
@@ -80,6 +115,7 @@ describe("Recently deleted status", () => {
     expect(vi.mocked(listMemories).mock.calls.at(-1)?.[2]).toMatchObject({
       include_tombstoned: true,
       deletedOnly: true,
+      fields: expect.arrayContaining(["expires_at"]),
     });
     const after = within(screen.getByLabelText("Search and filters")).getByRole("button", { name: "Status" });
     expect(after).toBe(status);
@@ -127,6 +163,127 @@ describe("Recently deleted status", () => {
     await waitFor(() => expect(screen.queryByText("No recently deleted memories")).toBeNull());
     // The status is a filter too, so the row names the filters in force, not the tag alone.
     expect(await screen.findByText(/No memories match/)).toHaveTextContent("No memories match the filters in force");
+  });
+
+  it("shows the restore countdown for an expired keyword match outside the loaded page", async () => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
+      const match = {
+        ...entry("other/key"),
+        expired: true,
+        expires_at: opts?.fields?.includes("expires_at") ? new Date(Date.now() - 86_400_000).toISOString() : null,
+      };
+      const first = opts?.deletedOnly ? entry("gone/key", true) : entry("live/key");
+      return { entries: [opts?.contains ? match : first], total: 1, today: 0, truncated: false };
+    });
+    render(<Recent />);
+    await screen.findByText("live/key");
+    await userEvent.click(screen.getByRole("button", { name: "Status" }));
+    await waitFor(() => expect(item("deleted")).not.toBeNull());
+    await userEvent.click(item("deleted") as HTMLElement);
+    await screen.findByText("gone/key");
+    await userEvent.type(screen.getByLabelText("Search memories"), "other");
+    await screen.findByText("other/key");
+    expect(screen.getByText("Expired · 13 days left to restore")).toBeInTheDocument();
+  });
+
+  // A search is not read again when the Status changes, so one typed under Live has read the
+  // fields an expired match's restore countdown needs.
+  it("keeps an expired match's restore countdown when a search typed under Live turns to Recently deleted", async () => {
+    vi.mocked(listMemories).mockClear();
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
+      const match = {
+        ...entry("other/key"),
+        expired: true,
+        expires_at: new Date(Date.now() - 86_400_000).toISOString(),
+      };
+      const first = opts?.deletedOnly ? entry("gone/key", true) : entry("live/key");
+      return {
+        entries: projected([opts?.contains ? match : first], opts?.fields),
+        total: 1,
+        today: 0,
+        truncated: false,
+      };
+    });
+    const keywordReads = () => vi.mocked(listMemories).mock.calls.filter(([, , o]) => o?.contains === "other");
+    render(<Recent />);
+    await screen.findByText("live/key");
+    await userEvent.type(screen.getByLabelText("Search memories"), "other");
+    await waitFor(() => expect(keywordReads()).toHaveLength(1));
+    expect(screen.queryByText("other/key")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Status" }));
+    await waitFor(() => expect(item("deleted")).not.toBeNull());
+    await userEvent.click(item("deleted") as HTMLElement);
+    await screen.findByText("other/key");
+    expect(screen.getByText("Expired · 13 days left to restore")).toBeInTheDocument();
+    expect(keywordReads()).toHaveLength(1);
+  });
+
+  // Fails when Recently deleted reads a field of a cascade's decision that no list of the
+  // page names: the projection drops it, as the server does. The decision's id, which a
+  // replica a release behind refuses by name, comes from a read that names no field.
+  it("says what the decision cascade did, from the fields the page names", async () => {
+    const decision = (key: string, trace: string, id: string): MemoryListEntry => ({
+      ...entry(key, true),
+      source_trace: trace,
+      memory_id: id,
+    });
+    const gone = [
+      decision("dec/purged", "decision_cascade:privacy:removed", "m-p"),
+      decision("dec/retired", "decision_cascade:deleted", "m-r"),
+    ];
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
+      const rows = opts?.include_tombstoned
+        ? gone.filter((r) => !opts.source_trace || r.source_trace === opts.source_trace)
+        : [entry("live/key")];
+      return { entries: projected(rows, opts?.fields), total: rows.length, truncated: false, today: 0 };
+    });
+    vi.mocked(listMemories).mockClear();
+    vi.mocked(listKnowledge).mockResolvedValue({ rows: [deletedDoc(["m-r"])], next_cursor: null });
+    render(<Recent />);
+    await screen.findByText("live/key");
+    await userEvent.click(screen.getByRole("button", { name: "Status" }));
+    await waitFor(() => expect(item("deleted")).not.toBeNull());
+    await userEvent.click(item("deleted") as HTMLElement);
+    const row = async (key: string) => (await screen.findByText(key)).closest<HTMLElement>(".list-row") as HTMLElement;
+    const purged = await row("dec/purged");
+    expect(within(purged).getByText(PRIVACY_LINE)).toBeInTheDocument();
+    expect(within(purged).queryByRole("button", { name: /Restore/ })).toBeNull();
+    const retired = await row("dec/retired");
+    expect(await within(retired).findByRole("button", { name: "Restore its document…" })).toBeInTheDocument();
+    expect(
+      within(retired).getByText(/^Retired because its source document Q4 review was deleted\./),
+    ).toBeInTheDocument();
+    const idRead = vi.mocked(listMemories).mock.calls.find(([, , o]) => o?.source_trace === "decision_cascade:deleted");
+    expect(idRead?.[2]?.fields).toBeUndefined();
+  });
+
+  // Fails when the id read covers fewer writers than the list it fills: a decision filed
+  // under a person's own user and session maps to its document too.
+  it("reads the id of a retired decision another writer filed", async () => {
+    const retired: MemoryListEntry = {
+      ...entry("dec/retired", true),
+      agent: "claude",
+      user_id: "ada",
+      session_id: "s-1",
+      source_trace: "decision_cascade:deleted",
+      memory_id: "m-r",
+    };
+    vi.mocked(listMemories).mockClear();
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => {
+      const all = opts?.include_tombstoned
+        ? [retired].filter((r) => !opts.source_trace || r.source_trace === opts.source_trace)
+        : [entry("live/key")];
+      const rows = all.filter((r) => covers(id, r));
+      return { entries: projected(rows, opts?.fields), total: rows.length, truncated: false, today: 0 };
+    });
+    vi.mocked(listKnowledge).mockResolvedValue({ rows: [deletedDoc(["m-r"])], next_cursor: null });
+    render(<Recent />);
+    await screen.findByText("live/key");
+    await userEvent.click(screen.getByRole("button", { name: "Status" }));
+    await waitFor(() => expect(item("deleted")).not.toBeNull());
+    await userEvent.click(item("deleted") as HTMLElement);
+    const row = (await screen.findByText("dec/retired")).closest<HTMLElement>(".list-row") as HTMLElement;
+    expect(await within(row).findByRole("button", { name: "Restore its document…" })).toBeInTheDocument();
   });
 
   // The UTC rule itself is daysLeftToRestore's (lib/format.test.ts). The row's trace does

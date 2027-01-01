@@ -1961,12 +1961,25 @@ _DISCOVERY = (
     "a flag, not an org: whether search and listing show the source's copies to every "
     "reader their access lists admit; turning it on needs a namespace admin"
 )
-# Every op input field other than `org` that names an org, and how it is checked.
+_FORGE = (
+    "a kind of code host, not an org (the name only holds the letters): where the "
+    "repository's merged pull requests are read from, `forgejo`, `git` or '' for what the "
+    "remote's host says; `code.repo.add_branch` and `code.repo.update` also take null, "
+    "which keeps the stored value"
+)
+_ORG_READABLE = (
+    "a flag, not an org: whether every member of the entry's own org reads the index; a "
+    "platform admin's to turn on, and on `code.repo.update` to name "
+    "(repo_admin._require_reach_admin)"
+)
+# Every op input field other than `org` whose name holds `org`, and how it is checked.
 ORG_FIELDS = {
     "memory.copy_to.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "memory.cross_promote.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "procedure.fork.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "instance.export.orgs": "a platform admin's; handle_export refuses an org is_held denies",
+    "instance.absorb.orgs": "a platform admin's; the source's orgs, which the absorb refuses "
+    "where this deployment holds one already (instance_absorb._target_checks)",
     "org.update.add_org_admin": "a subject, not an org: the field's name says what it adds",
     "org.update.remove_org_admin": "a subject, not an org: the field's name says what it removes",
     "usage.month.orgs": "a platform admin's (require_platform_admin); reads this cell's meter "
@@ -1975,6 +1988,12 @@ ORG_FIELDS = {
     "knowledge.source.update.discover_org_wide": _DISCOVERY,
     "knowledge.source.worker_assign.discover_org_wide": _DISCOVERY,
     "knowledge.source.worker_assign_preview.discover_org_wide": _DISCOVERY,
+    "code.repo.add.forge": _FORGE,
+    "code.repo.add_branch.forge": _FORGE,
+    "code.repo.update.forge": _FORGE,
+    "code.repo.add.org_readable": _ORG_READABLE,
+    "code.repo.add_branch.org_readable": _ORG_READABLE,
+    "code.repo.update.org_readable": _ORG_READABLE,
 }
 
 
@@ -2182,7 +2201,7 @@ def test_the_held_orgs_are_the_rows_of_the_tenancy_table(
     assert asyncio.run(tenancy.held_orgs()) == ["held"]
     cell_pg.held.add("recorded-since")
     assert asyncio.run(tenancy.held_orgs()) == ["held", "recorded-since"]
-    assert statements == [("SELECT org FROM loom.tenancy", ())] * 2
+    assert statements == [(tenancy._HELD, ())] * 2
     failing = True
     with pytest.raises(RuntimeError):
         asyncio.run(tenancy.held_orgs())
@@ -2243,7 +2262,7 @@ _FLAGS_PENDING = BotFlagsPending(frozenset({"read_only"}))
             "KeyringUnavailable",
         ),
         (
-            AuthUnavailable("provisioning cannot be checked yet", reason="provisioning"),
+            AuthUnavailable("provisioning cannot be checked yet"),
             "5",
             None,
             "AuthUnavailable",
@@ -2376,6 +2395,67 @@ def test_an_mcp_batch_keeps_its_answers_when_one_entry_names_another_cells_org(
     assert "error" not in frames[2]
 
 
+@pytest.mark.parametrize("namespace", [None, "ns"])
+def test_an_mcp_batch_keeps_its_answers_when_the_cell_cannot_tell_for_one_entry(
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
+) -> None:
+    """Through the endpoint of an app that answers a raised error as the server's does.
+    Fails when the cell's 503 for the org of a call, met at the namespace screen when the
+    call names a namespace and at the cell check when it names none, is raised out of the
+    batch: the HTTP request then answers 503 and the entry before it loses its answer."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.auth.jwt import mint_token
+    from server.transport import mcp as mcp_mod
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    monkeypatch.setattr(settings, "mcp_auth_mode", "required")
+    monkeypatch.setattr(settings, "oauth_enabled", False)
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(cell, "gate_reason", lambda: "")
+
+    async def _unread(org: Any, auth: Any) -> None:
+        raise errors.BackendUnavailableError(
+            f"this cell cannot tell whether it holds org {org!r}", operation="tenancy"
+        )
+
+    monkeypatch.setattr(tenancy, "ensure_held", _unread)
+    app = FastAPI()
+    errors.register_exception_handler(app)
+    mcp_mod.attach(app)
+    client = TestClient(app, raise_server_exceptions=False)
+    token = mint_token(
+        subject="alice@beta", org="beta", namespaces=["ns"], roles=["writer"], ttl_seconds=300
+    )
+    arguments = {"memory_key": "k", "value": "v"}
+    if namespace is not None:
+        arguments["namespace"] = namespace
+    batch = [
+        {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "loom_memory_set", "arguments": arguments},
+        },
+    ]
+    r = client.post("/mcp", json=batch, headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200, r.text
+    frames = {f["id"]: f for f in r.json()}
+    assert set(frames) == {1, 2}
+    assert "result" in frames[1] and "error" not in frames[1]
+    assert "result" not in frames[2], frames[2]
+    error = frames[2]["error"]
+    assert error["code"] == TOOL_EXEC_FAILED
+    assert error["message"].startswith("memory.set did not run. BACKEND_UNAVAILABLE")
+    data = error["data"]
+    assert (data["code"], data["status"], data["op"]) == ("BACKEND_UNAVAILABLE", 503, "memory.set")
+    assert (data["retryable"], data["retry_after_s"]) == (True, 1)
+
+
 def test_an_mcp_call_without_a_namespace_from_another_cells_org_answers_wrong_cell(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2475,28 +2555,57 @@ def test_an_mcp_call_for_a_token_org_past_the_limit_is_the_callers_error(
     assert ledgered == ["VALIDATION_FAILED:False"]
 
 
-def test_a_503_from_the_mcp_pre_check_is_ledgered_and_raised(
+def test_a_503_from_the_mcp_pre_check_is_ledgered_and_answered_as_a_gates(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a cell that cannot tell whether it holds the caller's org raises out of
+    the call: the HTTP request then answers 503 with no JSON-RPC frame. The call answers
+    the error a gate's 503 gets, which names the code, the status and the op, and its row
+    counts against the server."""
+    from server.transport import mcp_call
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+
+    cell_pg.down = True
+    rows = _pre_check_rows(monkeypatch)
+    params = {"name": "loom_memory_set", "arguments": {"memory_key": "k", "value": "v"}}
+    answer = asyncio.run(mcp_call._call_tool(7, params, auth=_auth("beta")))
+    assert "result" not in answer, answer
+    error = answer["error"]
+    assert (answer["id"], error["code"]) == (7, TOOL_EXEC_FAILED)
+    assert error["message"].startswith("memory.set did not run. BACKEND_UNAVAILABLE")
+    assert "cannot tell whether it holds org" in error["message"]
+    data = error["data"]
+    assert (data["code"], data["status"], data["op"]) == ("BACKEND_UNAVAILABLE", 503, "memory.set")
+    assert data["retry_after_s"] == 1
+    assert rows == [("BACKEND_UNAVAILABLE", "beta", True)]
+
+
+def test_a_refusal_the_mcp_pre_check_names_no_arm_for_is_a_tool_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A 4xx no earlier arm names, as the router's refusals the placement call maps to
+    errors of their own, is a tool error counted as the caller's: it has no failure body,
+    which the error a gate's 503 gets is built from."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import mcp_call
 
     monkeypatch.setattr(settings, "cell", "eu-1")
-    ledgered: list[str] = []
 
-    async def _down(org: Any, auth: Any) -> None:
-        raise errors.BackendUnavailableError("router down", operation="placement")
+    async def _full(org: Any, auth: Any) -> None:
+        raise errors.CellFullError("cell eu-1 takes no new org")
 
-    monkeypatch.setattr(tenancy, "ensure_held", _down)
+    monkeypatch.setattr(tenancy, "ensure_held", _full)
+    rows: list[tuple[str, str, bool]] = []
     monkeypatch.setattr(
         mcp_call,
         "emit_token_refusal",
-        lambda *_a, **k: ledgered.append(f"{k['error_code']}:{k.get('server_fault')}"),
+        lambda *_a, **k: rows.append((k["error_code"], k["org"], k["server_fault"])),
     )
     op = OPERATIONS_BY_NAME["memory.set"]
-    with pytest.raises(errors.BackendUnavailableError):
-        asyncio.run(mcp_call._another_cells_org(1, op, {"memory_key": "k"}, _auth("beta")))
-    assert ledgered == ["BACKEND_UNAVAILABLE:True"]
+    answer = asyncio.run(mcp_call._another_cells_org(1, op, {"memory_key": "k"}, _auth("beta")))
+    assert answer is not None and answer["result"]["isError"] is True
+    assert answer["result"]["structuredContent"]["code"] == "CELL_FULL"
+    assert rows == [("CELL_FULL", "beta", False)]
 
 
 @pytest.mark.asyncio
@@ -2659,15 +2768,17 @@ def test_the_mcp_pre_check_of_a_sign_up_org_configured_here_is_a_503(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The sign-up org is checked with no principal, as the middleware checks it: one this
-    cell is configured for and has not placed yet answers the retryable 503, counted
-    against the server, not WRONG_CELL."""
+    cell is configured for and has not placed yet answers the retryable 503, as the error
+    a gate's 503 gets, counted against the server, not WRONG_CELL."""
     rows = _pre_check_rows(monkeypatch)
     monkeypatch.setattr(settings, "self_signup_org", "sign-up")
     monkeypatch.setattr(cell, "mine", lambda: {"configured_orgs": ["sign-up"]})
-    with pytest.raises(errors.BackendUnavailableError) as raised:
-        _pre_check(_auth("*"), {"memory_key": "k"})
-    assert "not placed yet" in str(raised.value)
-    assert rows == [(raised.value.code, "sign-up", True)]
+    answer = _pre_check(_auth("*"), {"memory_key": "k"})
+    assert answer is not None and "result" not in answer, answer
+    error = answer["error"]
+    assert "not placed yet" in error["message"]
+    assert (error["data"]["code"], error["data"]["status"]) == ("BACKEND_UNAVAILABLE", 503)
+    assert rows == [("BACKEND_UNAVAILABLE", "sign-up", True)]
 
 
 def test_the_mcp_pre_check_checks_the_caller_org_a_tracker_call_acts_in(
@@ -2762,21 +2873,23 @@ def test_the_mcp_pre_check_refuses_a_tracker_call_with_the_role_refusal(
     assert rows == [("AUTH_INSUFFICIENT", "placed-elsewhere", False)]
 
 
-def test_the_mcp_pre_check_raises_the_acted_for_checks_503(
+def test_the_mcp_pre_check_answers_the_acted_for_checks_503(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A SCIM read that fails is the server's: raised as a 503 and counted against it,
-    never answered with the cell check's WRONG_CELL."""
+    """A SCIM read that fails is the server's: answered as the error a gate's 503 gets and
+    counted against it, never answered with the cell check's WRONG_CELL."""
 
     def _down(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise ConnectionError("clickhouse is down")
 
     _scim_users(monkeypatch, _down)
     rows = _pre_check_rows(monkeypatch)
-    with pytest.raises(errors.BackendUnavailableError) as raised:
-        _pre_check(_person("placed-elsewhere"), {"memory_key": "k"})
-    assert "us-1" not in str(raised.value)
-    assert rows == [(raised.value.code, "placed-elsewhere", True)]
+    answer = _pre_check(_person("placed-elsewhere"), {"memory_key": "k"})
+    assert answer is not None and "result" not in answer, answer
+    data = answer["error"]["data"]
+    assert (data["code"], data["status"]) == ("BACKEND_UNAVAILABLE", 503)
+    assert "us-1" not in str(answer)
+    assert rows == [("BACKEND_UNAVAILABLE", "placed-elsewhere", True)]
 
 
 @pytest.mark.asyncio

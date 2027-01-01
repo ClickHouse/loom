@@ -5,7 +5,10 @@ field rows under their keys' record locks and marks itself once; a user erasure 
 shared job takes the user's record and its half of a conflict; a redaction and the
 decision purge delete heads and scrub the jobs' copies under the record lock, waiting out
 a send in flight but not a job its writer ended; the record locks go in one order
-whatever the order given; and the residue census counts heads and field rows."""
+whatever the order given; the residue census counts heads and field rows; and a finding's
+record read judges each head by its writer's memory row at the key and serves no head past
+its end, a kind's excepted, to a links read or a confirmation, while its record write's read
+finds an ended one."""
 
 from __future__ import annotations
 
@@ -21,8 +24,11 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
-from server.core import ch, jobs, pg
+from server.core import ch, jobs, label_scope, pg
+from server.core.label_scope import LabelScope
 from server.erasure.store import steps_pg
+from server.knowledge.app import findings
+from server.knowledge.domain.findings import FindingRef, finding_address
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import pg_records
 from server.memory.workers import pg_delivery
@@ -554,3 +560,96 @@ async def test_the_record_locks_go_in_lock_key_order_whatever_the_order_given(
             await holder.close()
             await taker.close()
         assert granted == 1, given
+
+
+async def test_a_finding_s_record_read_judges_each_head_by_its_writer_s_memory_row(
+    stores: str,
+) -> None:
+    """`scoped_heads` on Postgres: a head whose writer's `memory_current` row at the key
+    carries an entry the label scope leaves out is left out, and one whose writer holds no
+    row there is served with no removal entries. The plain filter a finding's record write
+    reads with serves both, each with its writer row's entries."""
+    org = unique_org("records")
+    lapsed = "ops#1:everyone"
+    hidden = await _head(org, "k-hidden")
+    plain = await _head(org, "k-plain")
+    await pg.execute(
+        "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_id, version, seq, content_sha256, row) "
+        "VALUES ($1, $2, 'agent-1', 'u1', '-', 'k-hidden', $3, 1, 1, '', $4)",
+        org,
+        NS,
+        uuid4(),
+        {"reach_removed": [lapsed]},
+    )
+    keys = [(NS, "vendor", "k-hidden"), (NS, "vendor", "k-plain")]
+
+    scoped = await pg_records.scoped_heads(
+        org, keys, LabelScope(targets=(NS,), unheld={NS: (lapsed,)})
+    )
+    every = await pg_records.scoped_heads(org, keys, label_scope.every_row(NS))
+
+    assert [(h["rid"], h["reach_removed"]) for h in scoped] == [(plain, ())]
+    assert sorted((h["memory_key"], h["rid"], h["reach_removed"]) for h in every) == [
+        ("k-hidden", hidden, (lapsed,)),
+        ("k-plain", plain, ()),
+    ]
+
+
+async def test_a_finding_s_record_read_serves_no_head_past_its_end_but_a_kind_s(
+    stores: str,
+) -> None:
+    """`scoped_heads` on Postgres leaves out a head whose `valid_to` has passed and serves
+    a kind's whatever its end, as a links read and a confirmation read them. The read a
+    finding's record write makes (`include_ended`) serves all three."""
+    org = unique_org("records")
+    held = await _head(org, "k-held")
+    ended = await _head(org, "k-ended")
+    kind = await _head(org, "k-kind", schema_name="hypothesis")
+    await pg.execute(
+        "UPDATE loom.records SET valid_to = now() - interval '1 day' "
+        "WHERE org = $1 AND memory_key IN ('k-ended', 'k-kind')",
+        org,
+    )
+    keys = [(NS, "vendor", "k-held"), (NS, "vendor", "k-ended"), (NS, "hypothesis", "k-kind")]
+    every = label_scope.every_row(NS)
+
+    served = await pg_records.scoped_heads(org, keys, every)
+    written = await pg_records.scoped_heads(org, keys, every, include_ended=True)
+
+    assert sorted(h["rid"] for h in served) == sorted([held, kind])
+    assert sorted(h["rid"] for h in written) == sorted([held, ended, kind])
+
+
+async def test_a_links_read_and_a_confirmation_find_no_finding_past_its_end(
+    stores: str,
+) -> None:
+    """The finding plane's reads of a record on Postgres, through
+    `records.scoped_record_rows`: a links read (`resolve_records`) resolves no finding whose
+    record's `valid_to` has passed and the confirmation's read finds none, so it answers as
+    for a missing one, while the read a finding's record write links by still finds it.
+    Fails when `scoped_record_rows` serves an ended head to a read, or none to a write."""
+    org = unique_org("records")
+    held = await _head(org, "k-held", schema_name="finding")
+    ended = await _head(org, "k-ended", schema_name="finding")
+    await pg.execute(
+        "UPDATE loom.records SET valid_to = now() - interval '1 day' "
+        "WHERE org = $1 AND memory_key = 'k-ended'",
+        org,
+    )
+    live, gone = FindingRef(NS, "finding", "k-held"), FindingRef(NS, "finding", "k-ended")
+    addresses = [finding_address(*live), finding_address(*gone)]
+
+    resolved = await findings.resolve_records(org, [NS], addresses)
+    confirmed = await findings._head(org, live)
+    written = await findings._head(org, gone, for_write=True)
+
+    # No schema is registered: the node is titled `<schema>/<key>`, and a head that stores
+    # no class is served as copied text.
+    assert resolved == {
+        addresses[0]: findings.RecordNode(NS, "finding/k-held", "imported"),
+        addresses[1]: None,
+    }
+    assert confirmed is not None and confirmed.record_id == held
+    assert await findings._head(org, gone) is None
+    assert written is not None and written.record_id == ended

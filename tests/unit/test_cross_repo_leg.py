@@ -42,6 +42,7 @@ from server.core.ttl_cache import clear_all
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape
 from tests.unit import test_code_structural_verdicts as verdicts
+from tests.unit.code_fixtures import RepairState
 from tests.unit.test_code_structural_verdicts import (  # noqa: F401 — the fixture pins org/ns
     _impact,
     _intel_on,
@@ -1756,7 +1757,7 @@ async def test_a_group_call_prices_the_group_shape() -> None:
 # ---- the ops --------------------------------------------------------------------------
 
 
-class _CallersRepo(_Repo):
+class _CallersRepo(RepairState, _Repo):
     """The walk's reads for one seed with no caller, beside the leg's."""
 
     async def symbols_by_name(self, org: str, ns: str, name: str, limit: int = 10) -> list[Any]:

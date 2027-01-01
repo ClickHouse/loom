@@ -1,16 +1,17 @@
 """The link writer's statements on clickhouse-local, over the production tables and views
 (`server.knowledge.store.item_links`): the keyed reads answer the newest version of each
 key, tombstones included, for the owners asked in the org and namespace asked; the
-derivation records read their newest version. A source's retraction marks the current
-records it wrote `pending`, then, a page of items at a time, tombstones the live rows of
-its asserter classes and every alias and facet value of those items, the end rows, the
-owner-keyed aliases and the item-keyed facets with them, and marks the page's records
-still pending retracted, last: a
-declarer's rows, another source's items and another org's or namespace's rows stay, a
-failed statement leaves the records of its page and the pages after it pending for the
-retry, which starts at that page and whose link statement sends again the tombstones a
-cut attempt wrote past the item's pending record, a record a wave wrote `current`
-meanwhile stays for the next run, and a second run writes nothing.
+derivation records read their newest version, and a record's relabel writes it again
+under the label given, every other column kept, and nothing for an owner with none. A
+source's retraction marks the current records it wrote `pending`, then, a page of items
+at a time, tombstones the live rows of its asserter classes and every alias and facet
+value of those items, the end rows, the owner-keyed aliases and the item-keyed facets
+with them, and marks the page's records still pending retracted, last: a declarer's rows,
+another source's items and another org's or namespace's rows stay, a failed statement
+leaves the records of its page and the pages after it pending for the retry, which starts
+at that page and whose link statement sends again the tombstones a cut attempt wrote past
+the item's pending record, a record a wave wrote `current` meanwhile stays for the next
+run, and a second run writes nothing.
 
 A defect these fail on: a read that keeps an older version of a key or another owner's
 rows; a tombstone that skips its end rows or loses its owner's identity; a filter that
@@ -20,9 +21,11 @@ failure that leaves a record `current` over tombstoned links; a record statement
 retracts an item whose rows landed after the tombstones read; a retry that leaves the end
 rows of a cut attempt's tombstone live; a retry that writes again a page a cut attempt
 finished. A source's pending items are those whose newest record reads pending, and it
-holds items while one reads pending or current. The facet reads answer the newest
-version of each key for the owners asked, and an item's live values by field and value.
-Skips without the clickhouse binary."""
+holds items while one reads pending or current; the items with a record version it wrote
+past a bound that reads current without a digest part are read with no FINAL. The facet
+reads answer the newest version of each key for the owners asked, an item's live values
+by field and value, and items' values of one field, a list of items longer than one form
+field read in parts. Skips without the clickhouse binary."""
 
 from __future__ import annotations
 
@@ -33,6 +36,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch_params
 from server.knowledge.app.item_links_write import SOURCE_ASSERTERS
 from server.knowledge.domain import item_links as item_links_domain
 from server.knowledge.domain.addresses import key
@@ -41,6 +45,7 @@ from server.knowledge.store.document_facets import (
     FacetsRecord,
     facets_record,
     item_facets,
+    items_facets,
     live_facets,
 )
 from server.knowledge.store.item_links import (
@@ -49,10 +54,12 @@ from server.knowledge.store.item_links import (
     live_aliases,
     live_owned,
     pending_items,
+    relabel_record,
     retract_source_rows,
+    unstamped_since,
 )
 from tests.unit import item_link_rows
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
+from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, KeptCH, ddl, view
 from tests.unit.item_link_rows import ORG, alias, derivation, facet, link
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -138,6 +145,32 @@ async def test_keyed_reads_answer_the_newest_version_of_each_key(tmp_path: Path)
     )
 
 
+async def test_a_relabelled_record_keeps_every_column_but_its_label(tmp_path: Path) -> None:
+    """Fails when a record's relabel drops or changes a column it keeps, filters on a
+    replaced column, writes a version that does not pass the record's, or writes a record
+    for another owner or for an owner with none."""
+    ch = item_link_rows.kept(tmp_path)
+    await _seed(
+        ch,
+        "item_derivations",
+        [
+            derivation(D, state="pending", version=1, source_name="docs"),
+            derivation(D, version=2, revision=3, source_name="docs"),
+            derivation(E, version=1),
+        ],
+    )
+    read = "SELECT * FROM loom.item_derivations FINAL ORDER BY source_uri"
+    before = await ch.query_all(read)
+    for uri in (D, "kb://docs/none.md"):
+        await relabel_record(
+            ORG, "pub", uri, label_set_id=4, reach_removed=["ops#5:public"], now_ns=NOW_NS, ch=ch
+        )
+    after = await ch.query_all(read)
+    relabelled = {"label_set_id": 4, "reach_removed": ["ops#5:public"], "version": NOW_NS}
+    assert after == [{**before[0], **relabelled}, before[1]]
+    assert (await _counts(ch))["item_derivations"] == 4
+
+
 async def test_facet_reads_answer_the_newest_version_and_an_items_live_values(
     tmp_path: Path,
 ) -> None:
@@ -208,6 +241,56 @@ async def test_a_facets_record_answers_the_newest_record_and_its_count(tmp_path:
         FacetsRecord(1, "current", "d", 0)
     )
     assert await facets_record(ORG, "pub", "kb://docs/none.md", count="x", ch=ch) is None
+
+
+async def test_items_facets_of_one_field_answer_each_items_live_values_up_to_limit(
+    tmp_path: Path,
+) -> None:
+    ch = item_link_rows.kept(tmp_path)
+    await _seed(
+        ch,
+        "document_facets",
+        [
+            facet(D, "team", "Search", version=1),
+            facet(D, "team", "Billing", version=1),
+            facet(D, "team", "Ads", version=2),
+            facet(D, "team", "Ads", version=3, removed=True),
+            facet(D, "owner", "ada", version=1),
+            facet(E, "team", "Search", version=1),
+            facet(E, "team", "Other", ns="team"),
+            {**facet(E, "team", "Other"), "org": "globex"},
+        ],
+    )
+    items = [("pub", D), ("pub", E), ("pub", "kb://docs/none.md")]
+    assert await items_facets(ORG, items, limit=5, field="team", ch=ch) == {
+        ("pub", D): {"team": ["Billing", "Search"]},
+        ("pub", E): {"team": ["Search"]},
+    }
+    assert await items_facets(ORG, items, limit=1, field="team", ch=ch) == {
+        ("pub", D): {"team": ["Billing"]},
+        ("pub", E): {"team": ["Search"]},
+    }
+    assert await items_facets(ORG, [], limit=5, field="team", ch=ch) == {}
+
+
+async def test_items_facets_read_more_items_than_one_form_field_carries_in_parts(
+    tmp_path: Path,
+) -> None:
+    tables = ("document_facets", "document_facet_items")
+    ch = FieldBoundCH(tmp_path, *(ddl(t) for t in tables), view("document_facet_items_mv"))
+    items = [("pub", f"kb://docs/{i:05d}-{'x' * 40}.md") for i in range(2_000)]
+    assert not ch_params.fits(items)
+    first, last = items[0][1], items[-1][1]
+    await _seed(
+        ch,
+        "document_facets",
+        [facet(first, "team", "Ads"), facet(last, "team", "Search"), facet(last, "owner", "ada")],
+    )
+
+    got = await items_facets(ORG, items, limit=5, field="team", ch=ch)
+
+    assert got == {("pub", first): {"team": ["Ads"]}, ("pub", last): {"team": ["Search"]}}
+    assert ch.statements > 1
 
 
 async def _source_world(ch: KeptCH) -> None:
@@ -373,6 +456,32 @@ async def test_a_source_retraction_tombstones_its_items_rows_and_runs_once(
     before = await _counts(ch)
     await _retract(ch)
     assert await _counts(ch) == before
+
+
+async def test_a_source_retractions_facet_tombstones_take_their_items_label(
+    tmp_path: Path,
+) -> None:
+    """The item-keyed facet copy holds no label column: a source retraction's facet
+    tombstone takes its item's label columns from the item's record, as the derive wrote
+    them from the owner head."""
+    ch = item_link_rows.kept(tmp_path)
+    await _source_world(ch)
+    labelled = {"label_set_id": 7, "reach_removed": ["ops#5:public"]}
+    await _seed(
+        ch, "item_derivations", [{**derivation(D, version=2, source_name="docs"), **labelled}]
+    )
+    await _retract(ch)
+    facets = await _newest(
+        ch,
+        "document_facets",
+        "org, namespace, field, value, source_uri",
+        "source_uri, actor, label_set_id, reach_removed",
+    )
+    assert sorted(
+        (f["source_uri"], int(f["label_set_id"]), tuple(f["reach_removed"]))
+        for f in facets
+        if f["actor"] == REMOVER
+    ) == [(D, 7, ("ops#5:public",)), (E, 0, ())]
 
 
 async def test_the_class_term_owns_what_owns_owns(tmp_path: Path) -> None:
@@ -686,3 +795,49 @@ async def test_a_sources_pending_items_and_its_hold_read_the_newest_record(
     await _retract(ch)
     assert not await holds_items(ORG, "pub", "docs", ch=ch)
     assert await pending("docs", 10, failed_since=6) == []
+
+
+async def test_the_records_written_since_a_version_without_a_part_read_with_no_final(
+    tmp_path: Path,
+) -> None:
+    """The record versions the source wrote past a (version, address) position that read
+    `current` without the part, by position, a version a later one replaced included,
+    since the read has no FINAL and the caller reads each item's newest record; not one
+    at the position or before it, a pending one, one holding the part before another
+    class's, or another source's, namespace's or org's. Versions one wave wrote alike
+    page by address, a position with no address reads its version, and the limit bounds
+    the answer."""
+    ch = item_link_rows.kept(tmp_path)
+    part = "text=served"
+
+    def record(uri: str, digest: str, version: int, **kw: Any) -> dict[str, Any]:
+        row = derivation(uri, version=version, **{"source_name": "docs", **kw})
+        return {**row, "profile_digest": digest}
+
+    await _seed(
+        ch,
+        "item_derivations",
+        [
+            record("kb://docs/a.md", "links=a1", 5),
+            record("kb://docs/b.md", "links=a1", 5),
+            record("kb://docs/b.md", f"links=a1;{part}", 6),
+            record("kb://docs/c.md", "links=a1", 3),
+            record("kb://docs/d.md", f"{part};zz=b2", 5),
+            record("kb://docs/e.md", "links=a1", 5, state="pending"),
+            record("kb://docs/f.md", "links=a1", 5, source_name="other"),
+            record("kb://docs/g.md", "links=a1", 5, ns="team"),
+            {**record("kb://docs/h.md", "links=a1", 5), "org": "globex"},
+            record("kb://docs/i.md", "links=a1", 4),
+        ],
+    )
+
+    async def since(after: tuple[int, str], limit: int = 10) -> list[tuple[str, int]]:
+        return await unstamped_since(ORG, "pub", "docs", part, after, limit=limit, ch=ch)
+
+    a, b = ("kb://docs/a.md", 5), ("kb://docs/b.md", 5)
+    c, i = ("kb://docs/c.md", 3), ("kb://docs/i.md", 4)
+    assert await since((3, "")) == [c, i, a, b]
+    assert await since(c[::-1]) == [i, a, b]
+    assert await since(a[::-1]) == [b]
+    assert await since(b[::-1]) == []
+    assert await since((3, ""), limit=2) == [c, i]

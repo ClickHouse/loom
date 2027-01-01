@@ -1,3 +1,4 @@
+import { shellWord } from "./shellWord";
 // The evidence pack's window and sizes, as `loom compliance export` reads them: a start day
 // is its 00:00 UTC, and an end day is covered whole, so the window ends at the next day's
 // 00:00 UTC (the end is excluded).
@@ -31,11 +32,6 @@ export function windowOf(from: string, to: string): { since: string; until: stri
 /** The last 30 days, today (UTC) included. */
 export function defaultDays(now: Date = new Date()): { from: string; to: string } {
   return { from: utcDay(new Date(now.getTime() - 29 * DAY_MS)), to: utcDay(now) };
-}
-
-/** `value` as one shell word: quoted unless it holds only characters no shell reads. */
-function shellWord(value: string): string {
-  return /^[\w.@:+-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 /** The command that writes the same pack from a terminal: the org and the window's days,

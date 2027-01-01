@@ -146,6 +146,15 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.signing_keys": ("deployment", "the deployment's token signing keys."),
     "loom.audit_keys": ("deployment", "the deployment's audit note signing keys."),
     "loom.storage_authority": ("deployment", "the deployment's memory authority and epoch."),
+    "loom.deployment_moves": (
+        "deployment",
+        "the deployment moves and absorbs this store took part in.",
+    ),
+    "loom.move_partitions": (
+        "deployment",
+        "the partitions or whole tables a deployment move or an absorb copied here, and an "
+        "absorb's claim and record of its orgs and its abandon mark.",
+    ),
     "loom.worker_status": ("deployment", "each worker pass's outcome and counts."),
     "loom.namespace_write_keys": (
         "dropped",
@@ -190,6 +199,15 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         leased=True,
     ),
     Batch("loom.knowledge_heads", (("namespace", "text"), ("source_uri", "text"))),
+    Batch(
+        "loom.knowledge_published",
+        (
+            ("namespace", "text"),
+            ("source_uri", "text"),
+            ("version", "bigint"),
+            ("published_at", "timestamptz"),
+        ),
+    ),
     Batch("loom.knowledge_jobs", (("namespace", "text"), ("ingestion_id", "text"))),
     Batch("loom.knowledge_uploads", (("namespace", "text"), ("upload_id", "uuid"))),
     Batch(
@@ -205,6 +223,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.corrections", (("namespace", "text"), ("correction_id", "text"))),
     Batch("loom.label_sets", (("namespace", "text"), ("label_set_id", "bigint"))),
     Batch(
+        "loom.label_item_sets",
+        (("item_set_id", "bigint"), ("mirror", "text"), ("source_uri", "text")),
+    ),
+    Batch(
         "loom.label_removals",
         (
             ("namespace", "text"),
@@ -213,6 +235,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
             ("rule", "text"),
         ),
     ),
+    Batch("loom.publication_requests", (("request_id", "text"),)),
     Batch(
         "loom.knowledge_datasets",
         (
@@ -398,6 +421,13 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     # After every table a row sealed under a content key lives in (`boot.sealed_tables`): a
     # deletion cancelled before this batch leaves no sealed row without its key.
     Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
+    # The content shards' keys, under the same wraps: gone before them, so none outlives its
+    # wrap to open as other bytes under a first wrap made again.
+    Batch(
+        "loom.content_source_keys",
+        (("namespace", "text"), ("source_id", "uuid"), ("key_no", "smallint")),
+    ),
+    Batch("loom.content_speaker_keys", ()),
     # Then the retirement row, and with it the org's wraps (ON DELETE CASCADE), every key
     # under them gone: a claim racing the deletion either took the row first, and the
     # cascade deletes the generation it made, or finds none and makes none.
@@ -429,6 +459,37 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
     Batch("loom.org_retention", ()),
     Batch("loom.sql_access", (("namespace", "text"), ("user_name", "text"))),
+    # The cursor carries `subjects` as text, like every key: an array's text form reads back
+    # as the same array.
+    Batch(
+        "loom.run_reads",
+        (
+            ("run_key", "text"),
+            ("kind", "text"),
+            ("namespace", "text"),
+            ("incarnation", "bigint"),
+            ("audience", "text"),
+            ("session_namespace", "text"),
+            ("session_id", "text"),
+            ("subjects", "text[]"),
+        ),
+    ),
+    Batch(
+        "loom.run_read_items",
+        (
+            ("run_key", "text"),
+            ("kind", "text"),
+            ("namespace", "text"),
+            ("item", "text"),
+            ("reader_person", "text"),
+            ("delegator", "text"),
+            ("incarnation", "bigint"),
+            ("audience", "text"),
+            ("session_namespace", "text"),
+            ("session_id", "text"),
+            ("subjects", "text[]"),
+        ),
+    ),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.
@@ -449,6 +510,7 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.erased_documents": "deletion evidence, no content; swept to its window.",
     "loom.erased_messages": "deletion evidence, no content; goes with its erasure_ledger row.",
     "loom.authority_mover_scopes": "counts and hashes, truncated at the authority switch.",
+    "loom.cell_move_units": "a move's units: counts and hashes, deleted at the move's end.",
     "loom.org_deletions": "the deletion's own record, kept with the tombstone.",
     "loom.code_repos_changes": (
         "the repository registry's last change number per org, no content; kept so a "
@@ -458,7 +520,23 @@ PG_ORG_KEPT: dict[str, str] = {
         "the governance records of removals, the org's deletion among them, which a restore "
         "replays to take the rows out again; no content."
     ),
+    # The content directory names the rows the org's content shards hold by id: deleting
+    # it before those rows are gone would leave them unreachable.
+    "loom.content_namespaces": (
+        "a namespace's numeric id and shard, no content; kept while the org's content shard "
+        "rows it names remain."
+    ),
+    "loom.content_orgs": (
+        "the org's numeric id, no content; kept while the org's content shard rows remain."
+    ),
+    "loom.content_shards": (
+        "a dedicated content shard's registry row, no content; kept while its database remains."
+    ),
 }
+
+# The batches of keys under the org's wraps: a transaction that deletes some marks the org
+# owed a retirement.
+_UNDER_WRAPS = {"loom.content_keys", *(t.table for t in content_keys.RETIRED_KEY_TABLES)}
 
 # Published to loom.audit_log by the job itself, then counted with the batches.
 PG_ORG_PUBLISHED = "loom.audit_outbox"
@@ -709,7 +787,7 @@ async def delete_pg_batch(
     if row["n"] and batch.table == pg_code_repos.TABLE:
         # Marked, so every process drops the org's entries and tokens at its next read.
         await pg_code_repos.mark(conn, org)
-    if row["n"] and batch.table == "loom.content_keys":
+    if row["n"] and batch.table in _UNDER_WRAPS:
         await content_keys.mark_deleted(conn, org)
     if row["n"] and batch.table in _REWRITTEN:
         # The table owes a rewrite, which drops the org's rows from its file.

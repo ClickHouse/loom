@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -343,6 +344,34 @@ def test_decode_row_keeps_exact_decimals_and_safe_integers() -> None:
     )
     # A type the parser does not know still answers its values.
     assert clickhouse.decode_row(["Object('json')"])([{"a": Decimal("2.5")}]) == ({"a": 2.5},)
+
+
+def test_a_parsed_column_type_leaves_no_name_in_the_parser_or_its_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An ad hoc CAST to an Enum or a named Tuple puts request text in a column type's
+    name. The type parser caches every name it parses, an element's too, with no bound or
+    expiry, and logs a base type it does not know with the whole name. Fails when the
+    decoder leaves such a name in the parser's cache or lets that record through, or when
+    it removes a name another parse cached before."""
+    from clickhouse_connect.datatypes import registry
+
+    registry.get_from_name("Int16")  # a name none of these types parses
+    marker = f"mark{uuid.uuid4().hex[:12]}"  # a name no earlier parse cached
+    types = [
+        f"Enum8('{marker}' = 1, 'b' = 2)",
+        f"Tuple({marker}_a UInt64, b Array(Enum8('{marker}_in' = 1)))",
+        f"Tuple(a Object('{marker}_json'))",
+    ]
+    with caplog.at_level(logging.DEBUG):
+        decode = clickhouse.decode_row(types)
+    assert [name for name in registry.type_cache if marker in name] == []
+    assert "Int16" in registry.type_cache
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert marker not in logged
+    assert f"a column type of {len(types[2])} characters" in logged
+    row = [marker, {f"{marker}_a": "7", "b": [f"{marker}_in"]}, {"a": {"k": 1}}]
+    assert decode(row) == (marker, {f"{marker}_a": 7, "b": [f"{marker}_in"]}, {"a": {"k": 1}})
 
 
 async def test_fields_project_and_reorder_with_their_own_types(client: ScriptedClient) -> None:

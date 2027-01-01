@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from typing import get_args
 
 import httpx
 import pytest
@@ -21,9 +22,11 @@ from loom.errors import (
     CodedWidthMismatch,
     IdempotentConflict,
     IdempotentInProgress,
+    LabelRefused,
     Locked,
     LoomError,
     NotFound,
+    OrgMoving,
     Overloaded,
     PreconditionFailed,
     RateLimited,
@@ -35,7 +38,23 @@ from loom.errors import (
 )
 from loom.transport import Transport, unreachable_error
 
-from server.core.errors import AnswerAlreadyStartedError, LoomServerError, WrongCellError
+from server.core.errors import (
+    DISCLOSURE_SESSION_TEXT,
+    NO_PUBLISHER_TEXT,
+    AnswerAlreadyStartedError,
+    AudiencePersonEntryError,
+    AuthInsufficientError,
+    DerivationPendingError,
+    DisclosureIncompleteError,
+    LoomServerError,
+    OrgMovingError,
+    OverLimitCause,
+    PerItemLabelOverLimitError,
+    PreconditionFailedError,
+    WrongCellError,
+    classified,
+)
+from server.core.refusals import REFUSALS_BY_REASON
 
 
 def test_code_in_detail_wins_over_status() -> None:
@@ -187,6 +206,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "CURSOR_NEEDS_ORDER_RECENT": ValidationError,
     # the 422 a knowledge.list cursor of the other order is refused with
     "CURSOR_ORDER_CHANGED": ValidationError,
+    # a 422 with no SDK class: a public client's metadata document is refused
+    "CLIENT_METADATA_REFUSED": ValidationError,
     "AUTH_INSUFFICIENT": AuthInsufficient,
     "IDENTITY_INCOMPLETE": ValidationError,
     "RESOURCE_NOT_FOUND": NotFound,
@@ -203,6 +224,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "PRIVATE_UNAVAILABLE": AuthInsufficient,
     "KEY_IN_USE": PreconditionFailed,
     "KEY_TAKEN": PreconditionFailed,
+    # a 409 with no SDK class: another bot of the org registered the client's URL
+    "CLIENT_ID_URL_TAKEN": PreconditionFailed,
     # A change an agent asks a person for: mapped by code.
     "NOT_PROTECTED": PreconditionFailed,
     "CHANGE_REQUEST_LIMIT": RateLimited,
@@ -250,6 +273,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "RUN_NOT_YOURS": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "RUN_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
     "ONE_REPO_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
+    "WRONG_REPOSITORY": AuthInsufficient,  # a 403 with no SDK class: mapped by status
     # question.ask's and question.answer's refusals, with no SDK class: mapped by status.
     "RUN_NOT_ACTIVE": PreconditionFailed,
     "QUESTION_LIMIT": PreconditionFailed,
@@ -261,10 +285,12 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "DEFINITION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_PROMOTION_REFUSED": ValidationError,  # a 422 with no SDK class
     "SENSITIVE_DEFINITION_REFUSED": ValidationError,  # a 422 with no SDK class
+    "LABELLED_COPY_REFUSED": ValidationError,  # a 422 with no SDK class
     "SECRET_REFUSED": SecretRefused,
     "NO_ROOT_SECRET": ValidationError,  # a 422: the deployment has no sealing root
     "ERASURE_RUNNING": PreconditionFailed,  # a 409 the server names retryable
     "WRONG_CELL": WrongCell,
+    "ORG_MOVING": OrgMoving,
     "ANSWER_ALREADY_STARTED": AnswerAlreadyStarted,
     "ORG_SUSPENDED": AuthInsufficient,  # a 403 with no SDK class: mapped by status
     "ORG_NOT_FOUND": NotFound,  # a 404 with no SDK class: mapped by status
@@ -310,6 +336,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
 
 
 def test_every_server_error_maps_to_its_documented_sdk_class() -> None:
+    import server.auth.client_metadata  # defines CLIENT_METADATA_REFUSED, CLIENT_ID_URL_TAKEN
     import server.auth.keyring  # defines NO_SIGNING_KEY
     import server.code.app.ingest  # defines ENTRY_LEASE_NOT_HELD
     import server.core.admission  # defines SERVER_BUSY and PAYLOAD_TOO_LARGE
@@ -581,6 +608,20 @@ def test_an_answer_the_server_classes_configuration_is_not_retried() -> None:
     assert (err.retryable, len(calls)) == (False, 1)
 
 
+def test_a_write_from_a_run_that_lost_reads_is_sent_once() -> None:
+    """Only a new run passes it, so an idempotent write is not resent."""
+    calls: list[str] = []
+    refused = DerivationPendingError("m", run_incomplete=True)
+
+    def answer(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.path)
+        detail = classified(refused.to_detail(), refused.status_code)
+        return httpx.Response(503, json={"detail": detail}, headers=refused.headers())
+
+    err = _sent("memory.set", answer, attempts=3)
+    assert (err.detail["reason"], err.retryable, len(calls)) == ("derivation_pending", False, 1)
+
+
 def test_a_wrong_cell_error_names_the_org_and_its_cell() -> None:
     """The server's detail carries both; a caller looks the cell's host up and calls it."""
     detail = WrongCellError("acme", cell="eu-2").to_detail()
@@ -589,6 +630,24 @@ def test_a_wrong_cell_error_names_the_org_and_its_cell() -> None:
     assert (err.org, err.cell) == ("acme", "eu-2")
     unnamed = from_response({"detail": WrongCellError("acme").to_detail()}, 409)
     assert isinstance(unnamed, WrongCell) and (unnamed.org, unnamed.cell) == ("acme", "")
+    assert (unnamed.host, unnamed.reason) == ("", "")
+    moved = WrongCellError("acme", cell="eu-2", host="eu-2.example", reason="moved")
+    err = from_response({"detail": moved.to_detail()}, 409)
+    assert isinstance(err, WrongCell)
+    assert (err.org, err.cell, err.host, err.reason) == ("acme", "eu-2", "eu-2.example", "moved")
+    # `.reason` is the base property over `detail`, so an error built by hand reads it too.
+    built = WrongCell("acme")
+    built.detail = {"reason": "incoming"}
+    assert built.reason == "incoming"
+
+
+def test_an_org_moving_error_is_retried_after_its_hint() -> None:
+    """A move's 503 names the org and the step, and the caller retries after the hint."""
+    refused = OrgMovingError("acme", "sealed")
+    hint = (refused.headers() or {})["Retry-After"]
+    err = from_response({"detail": refused.to_detail()}, 503, retry_after_s=float(hint))
+    assert isinstance(err, OrgMoving) and isinstance(err, BackendUnavailable)
+    assert (err.org, err.state, err.retry_after_s, err.retryable) == ("acme", "sealed", 5, True)
 
 
 @pytest.mark.parametrize("reason", ["running", "completed"])
@@ -604,3 +663,53 @@ def test_an_answer_already_started_names_its_reason_and_run(reason: str) -> None
         run_id,
         "r-1",
     )
+
+
+def _answered(err: LoomServerError) -> LoomError:
+    """The SDK's exception for the body the server answers `err` with."""
+    return from_response({"detail": classified(err.to_detail(), err.status_code)}, err.status_code)
+
+
+@pytest.mark.parametrize("cause", get_args(OverLimitCause))
+def test_an_over_limit_refusal_is_label_refused_with_its_cause_and_step(
+    cause: OverLimitCause,
+) -> None:
+    """Fails when a write or a share refused past a per-item bound reaches a client as a
+    plain ValidationError, without the cause and the step its body names."""
+    refused = PerItemLabelOverLimitError(cause=cause)
+    err = _answered(refused)
+    assert type(err) is LabelRefused
+    assert (err.reason, err.namespaces, err.detail["cause"]) == (
+        "per_item_label_over_limit",
+        (),
+        cause,
+    )
+    assert err.detail["next_step"] == refused.extra["next_step"]
+
+
+def test_a_person_entry_or_an_incomplete_disclosure_is_label_refused_naming_no_namespace() -> None:
+    for refused in (AudiencePersonEntryError(), DisclosureIncompleteError(2)):
+        err = _answered(refused)
+        reason = refused.extra["reason"]
+        assert type(err) is LabelRefused and (err.reason, err.namespaces) == (reason, ())
+        assert err.detail["next_step"] == REFUSALS_BY_REASON[reason].next_step
+
+
+def test_a_disclosure_or_publication_refusal_raises_its_codes_class_with_its_reason() -> None:
+    cases = [
+        (
+            AuthInsufficientError(
+                DISCLOSURE_SESSION_TEXT.format(target="eng"), reason="disclosure_not_allowed"
+            ),
+            AuthInsufficient,
+        ),
+        (
+            PreconditionFailedError(NO_PUBLISHER_TEXT.format(target="eng"), reason="no_publisher"),
+            PreconditionFailed,
+        ),
+    ]
+    for refused, cls in cases:
+        err = _answered(refused)
+        reason = refused.extra["reason"]
+        assert type(err) is cls and err.reason == reason
+        assert err.detail["next_step"] == REFUSALS_BY_REASON[reason].next_step

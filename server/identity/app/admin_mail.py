@@ -1,7 +1,8 @@
 """The email a namespace's admins get when documents of one of its sources are removed for
 good (docs/architecture/source-governance.md): the source, the counts and the reason, never a
 title, an address or who asked. The removal is recorded before this runs, so nothing here
-fails the op that removed them."""
+fails the op that removed them. And the address an erasure's notice to a table or push
+source's owner goes to: the verified login email of the account that assigned it."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import logging
 from server.core import ch
 from server.identity.app import invites, mail
 from server.identity.app.namespace_membership import list_namespace_admins
+from server.identity.store import namespaces as namespaces_repo
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 
 log = logging.getLogger(__name__)
@@ -62,3 +64,13 @@ async def tell_source_admins(
             for to in admitted
         )
     )
+
+
+async def owner_mailbox(org: str, subject: str) -> str:
+    """The login email of the account `subject` names, the first in address order; '' for
+    none (an agent, a service account, an address never verified). A failed read raises, so
+    the erasure step that asked runs again rather than record that no address exists."""
+    if not subject:
+        return ""
+    emails = await namespaces_repo.login_emails(org, [subject])
+    return emails[0] if emails else ""

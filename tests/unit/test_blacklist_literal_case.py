@@ -68,6 +68,32 @@ async def test_the_write_path_refuses_the_value_in_any_case(
         assert hit is not None and hit.pattern_id == "p1", value
 
 
+@pytest.mark.asyncio
+async def test_a_write_into_a_derived_shadow_meets_its_targets_patterns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a labelled write, stored under the target's derived shadow, is checked
+    against the shadow's own name, which no pattern names: the value is stored."""
+    from fastapi import HTTPException
+
+    from server.core import naming
+
+    async def _loaded(*_: object) -> None:
+        return None
+
+    async def _noted(_pattern_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(guard, "_ensure_loaded", _loaded)
+    monkeypatch.setattr(guard, "note_hit", _noted)
+    monkeypatch.setattr(guard, "_cache", guard._by_org([_pattern("User prefers")]))
+    with pytest.raises(HTTPException) as refused:
+        await guard.enforce_on_insert(
+            org="o", namespace=naming.shadow_of("team"), value=json.dumps(_CASES[0])
+        )
+    assert refused.value.detail["pattern_id"] == "p1"
+
+
 def test_the_sweep_matches_a_literal_in_any_case_and_a_regex_as_written() -> None:
     where, _ = sweep.sweep_where("substring", "namespace", "team")
     assert "positionCaseInsensitiveUTF8(value, {pat:String}) > 0" in where

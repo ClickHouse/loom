@@ -5,7 +5,9 @@ user's scope reads originals from every stored version of a document, a namespac
 the heads. A document held only through a head committed in Postgres and not yet
 published is read from Postgres, and what ClickHouse stores at its address is read by
 that address. The deliveries not yet settled at the address of a held head not yet
-published are read by that address too, for either scope.
+published are read by that address too, for either scope. A user's release runner
+also reads the user's writes of its namespace that are no stored version yet
+(`_users_unstored`).
 
 SELECTs only, so they carry the hold subqueries a mutation cannot (`HELD_DOCUMENTS_SQL`).
 Every read is sequentially consistent and a decision read (`ch.decision_reads`: a short
@@ -24,8 +26,9 @@ from typing import Any, NamedTuple
 from server.core import pg
 from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_params import chunks, one_of
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, shadow_of, shadow_targets, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.vectors.index.classes import graph_tables
 from server.erasure.domain.held_scope import (
     ERASABLE_PAGE,
     HELD_PARAMS,
@@ -37,7 +40,9 @@ from server.erasure.domain.held_scope import (
 )
 from server.erasure.store.mutations import DOC_FILTER_KINDS
 from server.erasure.store.predicates import DOCUMENT_PERSON, DRAFT_PERSON, ORG_UID, person_ends
+from server.erasure.store.steps_index_vectors import CHUNK_COPIES
 from server.erasure.store.steps_item_links import ALIAS_USER, FACET_USER, LINK_USER, SPELLED
+from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.legal_holds import (
     HELD_DOCUMENTS_SQL,
     HeldSet,
@@ -49,14 +54,16 @@ from server.knowledge.domain.legal_holds import (
     source_name_of,
     source_names_of,
 )
+from server.knowledge.domain.owed_originals import INGESTION_SHAS
 
 # Every table of kind `doc` whose rows a document step deletes by row (DOC_FILTER_KINDS
-# less loom.chunk_vectors, whose rows go by partition drop), plus loom.chunk_terms through
-# its chunk rows (term = '', which carry source_uri), plus every `owner_doc` table through
-# its owner (`owner_uri`). A table holding an owner-keyed table's rows in another order
-# (loom.item_link_ends, loom.address_aliases, loom.document_facets) is read through that
-# table, which every delete reaches after it, so a stopped run leaves its rows there: its
-# sort key puts an address key or a field before the owner, which no page read prunes.
+# less the document graph tables and their staging table, whose rows go by partition
+# drop), plus loom.chunk_terms through its chunk rows (term = '', which carry source_uri),
+# plus every `owner_doc` table through its owner (`owner_uri`). A table holding an
+# owner-keyed table's rows in another order (loom.item_link_ends, loom.address_aliases,
+# loom.document_facets) is read through that table, which every delete reaches after it,
+# so a stopped run leaves its rows there: its sort key puts an address key or a field
+# before the owner, which no page read prunes.
 # loom.link_target_checks is the exception, read although its sort key puts the source
 # name before the owner: the link steps delete check rows after their links, so a run
 # stopped between the two leaves check rows no other table names. Each page of a held
@@ -179,7 +186,8 @@ async def _read(
 
 # The mirror registry (server/knowledge/store/mirrors.py): under the Postgres authority
 # its Postgres table, else loom.knowledge_mirrors. A mirror holds no holds of its own; the
-# holds of the namespace it belongs to keep its copies, deleted mirrors' too.
+# holds of the namespace it belongs to keep its copies, deleted mirrors' too. A derived
+# shadow holds none either, and its target is named by its name, with no read.
 _PG_MIRRORS = (
     "SELECT mirror, namespace FROM loom.knowledge_mirrors "
     "WHERE org = $1 AND namespace = ANY($2::text[])"
@@ -194,21 +202,26 @@ async def _holders(
     org: str, names: Sequence[str] | None, *, ch: _CHClient | None = None
 ) -> tuple[set[str], dict[str, str]]:
     """The namespaces of `names` (any of the org's for None) with an active hold, and the
-    mirrors of `names` (every one for None) whose namespace has one, with that namespace.
-    `names` that hold no mirror's name are one statement filtered by them; otherwise the
-    org's held namespaces and the mirror registry are read. HoldsUnreadable when a read
-    fails."""
+    mirrors and derived shadows of `names` (every one for None) whose namespace has one,
+    with that namespace. `names` that hold no mirror's name are one statement filtered by
+    them and their shadows' targets; otherwise the org's held namespaces and the mirror
+    registry are read. HoldsUnreadable when a read fails."""
     scoped = names is not None and not any(map(is_mirror_name, names))
     where = f" AND namespace IN {_HELD_NS}" if scoped else ""
+    asked = sorted({*(names or ()), *map(target_of, names or ())})
     rows = await _read(
         "SELECT DISTINCT namespace FROM loom.legal_holds FINAL "
         f"WHERE org = {{org:String}}{where} AND state = 'active'",
-        {"org": org, "held_ns": list(names or ())},
+        {"org": org, "held_ns": asked},
         ch=ch,
     )
     held = sorted({str(r["namespace"]) for r in rows})
+    if names is None:
+        shadows = {shadow_of(ns): ns for ns in held}
+    else:
+        shadows = {s: t for s, t in shadow_targets(names).items() if t in held}
     if scoped or not held:
-        return set(held), {}
+        return set(held).intersection(names or ()), shadows
     if not pg.enabled():
         found = await _read(_CH_MIRRORS, {"org": org, "held_ns": held}, ch=ch)
     elif pg.unstorable(org):
@@ -220,27 +233,28 @@ async def _holders(
             raise HoldsUnreadable(type(e).__name__) from e
     owners = {str(r["mirror"]): str(r["namespace"]) for r in found}
     if names is None:
-        return set(held), owners
+        return set(held), owners | shadows
     wanted = set(names)
-    return wanted.intersection(held), {m: ns for m, ns in owners.items() if m in wanted}
+    return wanted.intersection(held), {m: ns for m, ns in owners.items() if m in wanted} | shadows
 
 
 async def _owners_of(
     org: str, held_ns: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
-    """The namespace of each mirror of `held_ns` whose namespace has an active hold; no
-    read when none has a mirror's name."""
+    """The namespace of each mirror of `held_ns` whose namespace has an active hold, and
+    the target of each derived shadow; no read when none has a mirror's name."""
+    shadows = shadow_targets(held_ns)
     if not any(map(is_mirror_name, held_ns)):
-        return {}
-    return (await _holders(org, held_ns, ch=ch))[1]
+        return shadows
+    return (await _holders(org, held_ns, ch=ch))[1] | shadows
 
 
 async def scope_holders(
     org: str, scope_type: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> tuple[list[str], dict[str, str]]:
     """The scope's held namespaces (`held_namespaces`), and the namespace each held mirror
-    among them belongs to: one read of the holds, and of the mirror registry when a
-    mirror may be among them."""
+    or derived shadow among them belongs to: one read of the holds, and of the mirror
+    registry when a mirror may be among them."""
     if scope_type == "session":
         return [], {}
     names = None if _user(scope_type) else _scope_namespaces(scope)
@@ -254,8 +268,9 @@ async def held_params_of(
     org: str, held_ns: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, Any]:
     """`held_params` of `held_ns`, each mirror among them whose namespace has an active
-    hold paired with that namespace: the holds a statement reads are active ones, so a
-    mirror of a namespace with none has no pair to bind."""
+    hold paired with that namespace, and each derived shadow with its target: the holds a
+    statement reads are active ones, so a mirror of a namespace with none has no pair to
+    bind."""
     return held_params(org, held_ns, owners=await _owners_of(org, held_ns, ch=ch))
 
 
@@ -263,8 +278,8 @@ async def held_namespaces(
     org: str, scope_type: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> list[str]:
     """The namespaces of the scope with an active hold (any of the org's for a user), and
-    the mirrors of the scope (every mirror of a held namespace for a user) whose
-    namespace has one."""
+    the mirrors and derived shadows of the scope (every one of a held namespace for a
+    user) whose namespace has one."""
     return (await scope_holders(org, scope_type, scope, ch=ch))[0]
 
 
@@ -310,8 +325,9 @@ async def held_sets(
     ch: _CHClient | None = None,
 ) -> dict[str, HeldSet]:
     """What the active holds of each of `namespaces` cover, a mirror's by the source
-    targets of its namespace's holds. `owners`: the namespace of each held mirror among
-    them, when the caller read it."""
+    targets of its namespace's holds, a derived shadow's by every target of its target's.
+    `owners`: the namespace of each held mirror and shadow among them, when the caller
+    read it."""
     try:
         if owners is None:
             owners = await _owners_of(org, namespaces, ch=ch)
@@ -596,6 +612,46 @@ async def _unsettled_at(org: str, pairs: Sequence[tuple[str, str]]) -> list[dict
         return await steps_pg.unsettled_originals_at(org, pairs)
     except Exception as e:  # an unread delivery may name an original the hold keeps
         raise HoldsUnreadable(type(e).__name__) from e
+
+
+# The originals a user's writes of one namespace name that ClickHouse does not store as
+# a document version: an unexpired upload, and for an open ingestion job the file it was
+# uploaded with, the transcript it reads and the artifact it stored ('' for a job with
+# none, which names no original).
+_USERS_UNSTORED = (
+    "SELECT DISTINCT namespace, sha FROM ("
+    "SELECT namespace, toString(sha256) AS sha FROM loom.knowledge_uploads "
+    f"WHERE {ORG_UID} AND namespace = {{ns:String}} AND expires_at > now64(3) "
+    f"UNION ALL SELECT namespace, {INGESTION_SHAS} AS sha "
+    "FROM loom.knowledge_ingestions FINAL "
+    f"WHERE {ORG_UID} AND namespace = {{ns:String}} AND state IN {{open:Array(String)}}) "
+    "WHERE sha != ''"
+)
+
+
+async def _users_unstored(
+    org: str, namespace: str, user_id: str, *, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """(namespace, sha) of the originals that the writes of `user_id` in `namespace`
+    name while ClickHouse stores no document version of them. Under the ClickHouse
+    authority one statement: the user's unexpired uploads and open ingestion jobs.
+    Under the Postgres authority one Postgres statement and no ClickHouse one
+    (`steps_pg.users_unstored_originals`): the user's deliveries not yet settled, open
+    jobs and unexpired uploads. An open job names the file it was uploaded with, the
+    transcript it reads and the artifact it stored. Bound by org, user and namespace:
+    another user's write, one in another namespace or org, an expired upload, an ended
+    job and a settled delivery answer nothing. HoldsUnreadable when the read fails."""
+    if pg.enabled():
+        from server.erasure.store import steps_pg
+
+        try:
+            rows = await steps_pg.users_unstored_originals(org, user_id, namespace)
+        except Exception as e:  # an unread write of the user's may name an original to keep
+            raise HoldsUnreadable(type(e).__name__) from e
+    else:
+        bound = {"org": org, "uid": user_id, "ns": namespace, "open": list(OPEN_STATES)}
+        rows = await _read(_USERS_UNSTORED, bound, ch=ch)
+    return {(str(r["namespace"]), str(r["sha"])) for r in rows}
 
 
 async def _stored_at(
@@ -1014,6 +1070,16 @@ def exclusion(held: HeldScope) -> DocFilter | None:
     return held.exclusion(chunks)
 
 
+# The document graph tables: a namespace's vector rows are in one of them.
+GRAPH_TABLES = graph_tables("documents")
+
+
+def vector_rows_sql(columns: str, where: str, tables: Sequence[str] = GRAPH_TABLES) -> str:
+    """`columns` of the document vector rows under `where`, of each of `tables` (every
+    graph table unless given), one `UNION ALL` branch each with the predicate inside it."""
+    return " UNION ALL ".join(f"SELECT {columns} FROM {t} WHERE {where}" for t in tables)
+
+
 async def released_have_vectors(
     org: str,
     namespace: str,
@@ -1022,20 +1088,29 @@ async def released_have_vectors(
     user_id: str = "",
     ch: _CHClient | None = None,
 ) -> bool:
-    """Whether a vector copy of any of `uris` is stored, of `user_id`'s chunks only when
-    given (a user's runner deletes no other writer's): whether their release needs an
-    index rebuild."""
+    """Whether a vector copy of any of `uris` is stored in the document index's build
+    staging table or in a graph table (`CHUNK_COPIES`, read in that order), of `user_id`'s
+    chunks only when given (a user's runner deletes no other writer's): whether their
+    release needs an index rebuild, which drops them all. A copy only the staging table
+    holds counts: the build would move it into a graph table."""
     if not uris:
         return False
     mine = " AND user_id = {uid:String}" if user_id else ""
-    rows = await _read(
-        "SELECT 1 FROM loom.chunk_vectors WHERE org = {org:String} AND namespace = {ns:String} "
-        f"AND source_uri IN {{uris:Array(String)}}{mine} LIMIT 1",
-        {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id},
-        ch=ch,
-        sliced="uris",
+    where = (
+        "org = {org:String} AND namespace = {ns:String} "
+        f"AND source_uri IN {{uris:Array(String)}}{mine}"
     )
-    return bool(rows)
+    params = {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id}
+    for tables in CHUNK_COPIES:
+        rows = await _read(
+            f"SELECT 1 FROM ({vector_rows_sql('source_uri', where, tables)}) LIMIT 1",
+            params,
+            ch=ch,
+            sliced="uris",
+        )
+        if rows:
+            return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1046,8 +1121,9 @@ class ReleaseKeys:
     versions: Mapping[int, str] = field(default_factory=dict)  # version_id -> source_uri
     # (namespace, sha) -> the documents that name the original: at their heads, or for a
     # user's runner in any stored version. A namespace's runner holds those no other head
-    # names; a user's, those no document still held and no other document of the user's
-    # names, whoever else names the bytes.
+    # names; a user's, those no document still held, no other document of the user's and
+    # no write of the user's not yet stored as a document version names, whoever else
+    # names the bytes.
     originals: Mapping[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)
 
 
@@ -1091,8 +1167,9 @@ async def _filter_of(
     originals, so the caller hands in what it does not store or list as held: `kept`,
     which stay (a release runner's: the originals the held heads not yet published
     name, and for a user's those the versions stored or not yet settled at such heads'
-    addresses name), or `erasable`, the only originals the filter may carry (a page's:
-    `HeldScope.erasable_blobs`, with the kept ones already taken out)."""
+    addresses name and those the user's writes not yet stored name), or `erasable`,
+    the only originals the filter may carry (a page's: `HeldScope.erasable_blobs`, with
+    the kept ones already taken out)."""
     if not docs:
         empty = include(chunks, (), (), (), ())
         assert empty is not None
@@ -1253,11 +1330,17 @@ async def release_keys(
     is held again too, for either runner: ClickHouse does not store that version yet,
     so the filter would lack what it names, and the row waits for the pass after the
     delivery lands. Those deliveries are read before any stored version as well.
+    A user's runner then reads, once a call and before any stored version, the
+    originals the user's writes of the namespace name that are no stored version yet
+    (`_users_unstored`), so a write published between the reads is in one of them.
+    Each stays out of the filter, with the user's upload record of it, its catalog row
+    and its bytes.
     FilterOverflow past one filter: the caller halves `docs`."""
     owners = await _owners_of(org, [namespace], ch=ch)
     unpublished = await _unpublished(org, [namespace], (), owners=owners, ch=ch)
     heads = (*unpublished.mine, *unpublished.others)
     owed = await _unsettled_at(org, [(namespace, uri) for uri in dict.fromkeys(docs)])
+    unstored = await _users_unstored(org, namespace, user_id, ch=ch) if user_id else set()
     held = await _read(
         f"SELECT source_uri FROM ({HELD_DOCUMENTS_SQL}) WHERE source_uri IN {{uris:Array(String)}}",
         {**held_params(org, [namespace], owners=owners), "uris": list(docs)},
@@ -1274,7 +1357,7 @@ async def release_keys(
         user_id=user_id,
         ch=ch,
         owners=owners,
-        kept=_named_originals(at_heads, unpublished),
+        kept=_named_originals(at_heads, unpublished) | unstored,
     )
     if f is None:
         raise FilterOverflow(f"{len(docs)} documents overflow one filter")

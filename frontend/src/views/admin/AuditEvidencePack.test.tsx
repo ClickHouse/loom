@@ -165,7 +165,16 @@ describe("Evidence pack: Check", () => {
     await check();
     const last = vi.mocked(compliancePlan).mock.calls.at(-1)?.[0];
     expect(last?.read_rows).toBe(true);
-    expect(last?.sections).toEqual(["audit", "reads_summary", "canaries"]);
+    expect(last?.sections).toEqual([
+      "audit",
+      "reads_summary",
+      "grants",
+      "bots",
+      "credentials",
+      "governance",
+      "residency",
+      "canaries",
+    ]);
   });
 
   it("shows the upgrade line while the servers roll out", async () => {
@@ -175,6 +184,13 @@ describe("Evidence pack: Check", () => {
     render(<AuditEvidencePack org="acme" />);
     await check();
     expect(await screen.findByRole("alert")).toHaveTextContent(ROLLOUT_LINE);
+  });
+
+  it("reports a lost connection during Check as a failed read", async () => {
+    vi.mocked(compliancePlan).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<AuditEvidencePack org="acme" />);
+    await check();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Lost connection to Loom\.$/);
   });
 
   it("shows another refusal with its request id", async () => {
@@ -189,7 +205,9 @@ describe("Evidence pack: Check", () => {
     );
     render(<AuditEvidencePack org="acme" />);
     await check();
-    expect(await screen.findByRole("alert")).toHaveTextContent("req-9");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Loom didn't answer: The audit section could not be read");
+    expect(alert).toHaveTextContent("Request id req-9.");
   });
 
   it("shows each file's size for a pack too large", async () => {
@@ -231,6 +249,41 @@ describe("Evidence pack: Export", () => {
     expect(chunks.map((c) => c.byteLength)).toEqual([2, 1000, 10, 12]);
     expect(vi.mocked(openFileSink).mock.calls[0][0]).toMatch(/^evidence-acme-\d{8}-\d{8}\.zip$/);
     expect(await screen.findByText(/^Wrote evidence-acme-/)).toBeInTheDocument();
+  });
+
+  // Fails when an export that lost its connection before the answer reads as a failed read:
+  // the export may have started on the server, its audit row written and the org's lease held.
+  it("keeps the write warning for an export that lost its connection before the answer", async () => {
+    const { sink, closed, aborted } = recordingSink();
+    vi.mocked(openFileSink).mockResolvedValueOnce(sink);
+    vi.mocked(compliancePack).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<AuditEvidencePack org="acme" />);
+    await check();
+    await screen.findByRole("region", { name: "Estimate" });
+    await userEvent.click(exportButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(/may still have committed/);
+    expect(aborted()).toBe(true);
+    expect(closed()).toBe(false);
+  });
+
+  it("shows an export refusal with its request id", async () => {
+    const { sink } = recordingSink();
+    vi.mocked(openFileSink).mockResolvedValueOnce(sink);
+    vi.mocked(compliancePack).mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: "BACKEND_UNAVAILABLE",
+        message: "The pack could not be built.",
+        requestId: "req-7",
+      }),
+    );
+    render(<AuditEvidencePack org="acme" />);
+    await check();
+    await screen.findByRole("region", { name: "Estimate" });
+    await userEvent.click(exportButton());
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The pack could not be built.");
+    expect(alert).toHaveTextContent("Request id req-7.");
   });
 
   it("says a stream cut short left an incomplete file, and discards it", async () => {
@@ -323,7 +376,16 @@ describe("Evidence pack: Export", () => {
     setDay("To", "2026-01-31");
     await userEvent.click(screen.getByRole("checkbox", { name: "Read receipts, summarized by day" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Erasures" }));
-    await userEvent.click(screen.getByRole("checkbox", { name: "Security canary checks" }));
+    for (const name of [
+      "Grants",
+      "Bots and delegations",
+      "Credentials",
+      "Sources, retention and legal holds",
+      "Where the data is kept",
+      "Security canary checks",
+    ]) {
+      await userEvent.click(screen.getByRole("checkbox", { name }));
+    }
     await userEvent.click(screen.getByRole("switch", { name: "Include read-audit rows" }));
     await check();
     const estimate = await screen.findByRole("region", { name: "Estimate" });

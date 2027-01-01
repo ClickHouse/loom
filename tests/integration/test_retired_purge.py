@@ -86,6 +86,16 @@ def _load(ch_client: Any, ns: str) -> int:
         "AS v) AS versions",
         parameters={**params, "live": live},
     )
+    # A chunk's vector is kept in `loom.chunk_ivf`, the one a search ranks by.
+    ch_client.command(
+        f"INSERT INTO loom.chunk_ivf SELECT s.* REPLACE ({uri} AS source_uri, "
+        "toUInt64(v) AS doc_version) "
+        f"FROM (SELECT * FROM loom.chunk_ivf WHERE {seed} AND doc_version = {{live:UInt64}}) AS s "
+        "CROSS JOIN (SELECT number AS d FROM numbers({docs:UInt32})) AS n "
+        "CROSS JOIN (SELECT arrayJoin([{live:UInt64} - 2, {live:UInt64} - 1, {live:UInt64}]) "
+        "AS v) AS versions",
+        parameters={**params, "live": live},
+    )
     ch_client.command(
         "INSERT INTO loom.chunk_supersessions (org, namespace, embedding_model, source_uri, "
         "doc_version, superseded_at) SELECT DISTINCT org, namespace, embedding_model, "
@@ -112,6 +122,7 @@ def _counts(ch_client: Any, ns: str) -> dict[str, int]:
             f"SELECT count() FROM loom.chunks WHERE {scope} AND {live_chunk_sql(namespace='ns')}"
         ),
         "retired": one(f"SELECT count() FROM loom.chunk_supersessions FINAL WHERE {scope}"),
+        "vectors": one(f"SELECT count() FROM loom.chunk_ivf WHERE {scope}"),
         # The chunk rows of the copies' postings, one a chunk.
         "postings": one(f"SELECT count() FROM loom.chunk_terms FINAL WHERE {scope} AND term = ''"),
     }
@@ -192,6 +203,7 @@ async def test_a_search_during_a_purge_serves_only_live_versions(
             "chunks": 3 * DOCS,
             "live": DOCS,
             "retired": 2 * DOCS,
+            "vectors": 3 * DOCS,
             "postings": 3 * DOCS,
         }
 
@@ -231,13 +243,25 @@ async def test_a_search_during_a_purge_serves_only_live_versions(
 
     assert (result.stopped, result.swept, result.purged) == ("", True, 2 * DOCS)
     assert result.postings_kept == 0
-    # Each list of versions: its chunks, its postings (term rows, then every row), its
-    # retirement rows. The searches ran after the first and before the last.
-    part = ["loom.chunks", "loom.chunk_terms", "loom.chunk_terms", "loom.chunk_supersessions"]
+    # Each list of versions: its chunks, their vectors, its postings (term rows, then every
+    # row), its retirement rows. The searches ran after the first and before the last.
+    part = [
+        "loom.chunks",
+        "loom.chunk_ivf",
+        "loom.chunk_terms",
+        "loom.chunk_terms",
+        "loom.chunk_supersessions",
+    ]
     assert own.deletes == part * result.deletes
     assert 1 <= result.deletes <= worker.MAX_DELETES
     assert len(searched) == SEARCHES * (2 * result.deletes + 1)
-    assert _counts(ch_client, ns) == {"chunks": DOCS, "live": DOCS, "retired": 0, "postings": DOCS}
+    assert _counts(ch_client, ns) == {
+        "chunks": DOCS,
+        "live": DOCS,
+        "retired": 0,
+        "vectors": DOCS,
+        "postings": DOCS,
+    }
     # The caller's own document, written through the API, keeps its chunk.
     seed = ch_client.query(
         "SELECT count() FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String}"

@@ -3,10 +3,13 @@ redirect is an answer with its status, which fails the statement as any status w
 ClickHouse code does, and no request goes to the address it names: at start-up, for a
 statement, an insert, a streamed read and a ping, and on a session the driver opens later.
 A plain connection to a vetted address reaches it through no proxy the environment names,
-and a connection by name goes through the one the environment names."""
+and a connection by name goes through the one the environment names. The blocking client
+an absorb's source and a deployment move's stores take holds to the same."""
 
 from __future__ import annotations
 
+import asyncio
+import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -15,10 +18,11 @@ from typing import Any
 import clickhouse_connect
 import pytest
 from aiohttp import web
-from clickhouse_connect.driver.exceptions import DatabaseError
+from clickhouse_connect.driver import httputil
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.core.ch import ExternalCHClient
-from server.core.remote_ch import connect, driver_client, failure
+from server.core.remote_ch import blocking_client, connect, driver_client, failure
 
 _REDIRECTS = (301, 302, 303, 307, 308)
 # Where the `Location` of a redirect points: the second server, the answering server's
@@ -297,3 +301,225 @@ async def test_the_constructor_builds_the_client_the_drivers_factory_builds() ->
                 await ours.close()
         finally:
             await from_factory.close()
+
+
+def _blocking(port: int, **arguments: Any) -> Any:
+    """A blocking client of the server on `port`, built as an absorb's source is: by name,
+    plain."""
+    return blocking_client(
+        host="127.0.0.1",
+        port=port,
+        secure=False,
+        username="reader",
+        password=_PASSWORD,
+        database="default",
+        compress=True,
+        connect_timeout=5,
+        send_receive_timeout=30,
+        settings={"session_timezone": "UTC"},
+        **arguments,
+    )
+
+
+def _blocking_error(sent: Callable[[], Any]) -> BaseException | None:
+    try:
+        sent()
+    except Exception as e:  # noqa: BLE001 — the case asserts on the class
+        return e
+    return None
+
+
+@_EVERY_REDIRECT
+async def test_a_blocking_client_follows_no_redirect_at_start_up(status: int, to: str) -> None:
+    async with _stage(status, to, redirecting=True) as stage:
+        error = await asyncio.to_thread(_blocking_error, lambda: _blocking(stage.first))
+    assert stage.followed() == []
+    assert isinstance(error, DatabaseError) and failure(error) is None
+    assert [got[:3] for got in stage.at_first] == [("POST", "/", True)]
+
+
+@_EVERY_REDIRECT
+async def test_a_blocking_client_follows_no_redirect_for_a_statement_an_insert_or_a_stream(
+    status: int, to: str
+) -> None:
+    async with _stage(status, to) as stage:
+        client = await asyncio.to_thread(_blocking, stage.first)
+        try:
+            stage.redirecting = True
+
+            def sent() -> list[BaseException | None]:
+                return [
+                    _blocking_error(lambda: client.raw_query("SELECT 1", fmt="TabSeparated")),
+                    _blocking_error(
+                        lambda: client.raw_insert("t", insert_block=b"1\n", fmt="TabSeparated")
+                    ),
+                    _blocking_error(lambda: client.raw_stream("SELECT 1", fmt="TabSeparated")),
+                ]
+
+            errors = await asyncio.to_thread(sent)
+        finally:
+            await asyncio.to_thread(client.close)
+    assert stage.followed() == []
+    assert all(isinstance(e, DatabaseError) and failure(e) is None for e in errors), errors
+
+
+async def test_a_blocking_client_by_name_goes_through_the_proxy_the_environment_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _stage(307, "another host") as stage:
+        for name in ("http_proxy", "no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{stage.second}")
+        await asyncio.to_thread(_blocking_error, lambda: _blocking(stage.first))
+    assert stage.at_first == []
+    assert stage.at_second and stage.at_second[0][0] == "POST"
+
+
+_PROXY_VARIABLES = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+)
+
+
+@pytest.mark.parametrize(
+    ("secure", "env", "asked"),
+    [
+        (True, {"HTTPS_PROXY": "http://tls-proxy:3128"}, {"https_proxy": "http://tls-proxy:3128"}),
+        (True, {"HTTP_PROXY": "http://plain-proxy:3128"}, {"https_proxy": None}),
+        (
+            False,
+            {"HTTP_PROXY": "http://plain-proxy:3128"},
+            {"http_proxy": "http://plain-proxy:3128"},
+        ),
+        (False, {"ALL_PROXY": "http://any-proxy:3128"}, {"http_proxy": None}),
+    ],
+)
+def test_a_blocking_client_takes_the_proxy_the_async_client_takes(
+    monkeypatch: pytest.MonkeyPatch, secure: bool, env: dict[str, str], asked: dict[str, Any]
+) -> None:
+    """`HTTPS_PROXY` alone over TLS, `HTTP_PROXY` alone on a plain connection, never
+    `ALL_PROXY`. The driver's own blocking factory would also take `HTTP_PROXY` over TLS."""
+    for name in _PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    pools: list[tuple[dict[str, Any], Any]] = []
+    build = httputil.get_pool_manager
+
+    def pool_manager(**keywords: Any) -> Any:
+        pools.append((keywords, build(**keywords)))
+        return pools[-1][1]
+
+    monkeypatch.setattr(httputil, "get_pool_manager", pool_manager)
+    monkeypatch.setattr(clickhouse_connect, "get_client", lambda **kw: _Built())
+    try:
+        blocking_client(host="ch.example.com", port=8443 if secure else 8123, secure=secure)
+        assert [keywords for keywords, _ in pools] == [asked]
+    finally:
+        for _, pool in pools:
+            httputil._close_pool_manager(pool)
+
+
+class _Built:
+    """What the driver's factory answers, without a server."""
+
+    def __init__(self) -> None:
+        self._backend = type("Backend", (), {})()
+
+
+def test_a_blocking_client_that_cannot_start_leaves_no_pool_open() -> None:
+    """A start that fails closes the client's pool: cleared and out of the driver's list of
+    pools, which it otherwise keeps for good."""
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        port = held.getsockname()[1]
+    before = set(httputil.all_managers)
+    with pytest.raises(OperationalError):
+        _blocking(port)
+    assert set(httputil.all_managers) == before
+
+
+def test_a_pool_that_fails_to_close_leaves_the_starts_error_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refused(**keywords: Any) -> Any:
+        raise OperationalError("the server refused the connection")
+
+    def stuck(pool: Any) -> None:
+        raise OSError("the pool could not close")
+
+    close = httputil._close_pool_manager
+    build = httputil.get_pool_manager
+    pools: list[Any] = []
+    monkeypatch.setattr(
+        httputil, "get_pool_manager", lambda **kw: pools.append(build(**kw)) or pools[-1]
+    )
+    monkeypatch.setattr(clickhouse_connect, "get_client", refused)
+    monkeypatch.setattr(httputil, "_close_pool_manager", stuck)
+    try:
+        with pytest.raises(OperationalError, match="refused the connection"):
+            _blocking(1)
+    finally:
+        for pool in pools:
+            close(pool)
+
+
+def test_a_blocking_client_refuses_the_keywords_that_shape_the_drivers_pool() -> None:
+    """With a pool passed in, the driver applies none of them: a caller would get a client
+    without the TLS check or the proxy it asked for."""
+    for keyword, value in (("verify", False), ("ca_cert", "certifi"), ("http_proxy", "p")):
+        with pytest.raises(TypeError, match=keyword):
+            _blocking(1, **{keyword: value})
+
+
+async def test_a_blocking_client_closes_its_pool_and_is_built_as_the_factory_builds() -> None:
+    """For the keywords `move_ch.server_endpoint` passes on a plain connection, but the
+    pool: the driver's factory shares one it does not close, and this client's is its own,
+    closed with it. A release of the driver whose factory sets a default the constructor
+    does not, or whose client no longer closes a pool it is told it owns, is seen here."""
+    async with _stage(307, "another host") as stage:
+        ours = await asyncio.to_thread(_blocking, stage.first)
+        made = await asyncio.to_thread(
+            clickhouse_connect.get_client,
+            host="127.0.0.1",
+            port=stage.first,
+            secure=False,
+            username="reader",
+            password=_PASSWORD,
+            database="default",
+            compress=True,
+            connect_timeout=5,
+            send_receive_timeout=30,
+            settings={"session_timezone": "UTC"},
+        )
+        try:
+            # Each client draws a session id of its own.
+            held, built = (
+                {
+                    part: {
+                        name: {k: v for k, v in value.items() if k != "session_id"}
+                        if isinstance(value, dict)
+                        else value
+                        for name, value in attributes.items()
+                    }
+                    for part, attributes in _configured(client).items()
+                }
+                for client in (ours, made)
+            )
+            assert [
+                (part, name)
+                for part in held
+                for name in sorted(held[part].keys() | built[part].keys())
+                if held[part].get(name, ...) != built[part].get(name, ...)
+            ] == [("backend", "owns_pool_manager")]
+        finally:
+            pool = ours._backend.http
+            await asyncio.to_thread(ours.close)
+            await asyncio.to_thread(made.close)
+    assert pool not in httputil.all_managers

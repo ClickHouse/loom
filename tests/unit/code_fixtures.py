@@ -70,6 +70,21 @@ def configure_repositories(monkeypatch: Any, *entries: RepoConfig) -> None:
     monkeypatch.setattr(registration, "namespace_row", AsyncMock(return_value=None))
 
 
+class RepairState:
+    """An index with no pending repairs unless a test queues them."""
+
+    pending_repairs = 0
+
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        assert set(keys) == {
+            "dependents_owed",
+            "dependents_pending",
+            "dependents_scans",
+            "dependents_rederive",
+        }
+        return {"dependents_pending": str(self.pending_repairs)} if self.pending_repairs else {}
+
+
 class UnindexedFiles:
     """The reads a pull request's overlay makes of its changed files' index rows, for a fake
     repository whose index holds none of those files."""
@@ -90,7 +105,7 @@ class UnindexedFiles:
         return []
 
     async def ids_defined_outside(
-        self, org: str, ns: str, keys: list[tuple[str, str]], paths: Collection[str]
+        self, org: str, ns: str, keys: list[tuple[str, str]], excluded: Collection[str]
     ) -> set[str]:
         return set()
 

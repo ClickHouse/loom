@@ -12,6 +12,7 @@ from server.core.ch_writes import async_insert_settings
 from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetResult
 from server.memory.app.projections import write_entity_triples
+from server.memory.app.write_notes import Noted
 from server.settings import settings
 
 # What ClickHouse reads back as a fact's newest open row when it has none.
@@ -124,6 +125,9 @@ async def test_a_row_link_lands_before_its_triple() -> None:
         ({"status": "conflicted"}, True),
         ({"status": "proposed"}, False),
         ({"tombstoned_at": datetime(2020, 1, 1)}, False),
+        # No graph read applies a label: a labelled or removal-carrying row states nothing.
+        ({"reach_removed": ["ops#5:everyone"]}, False),
+        ({"label_set_id": 7}, False),
     ],
 )
 async def test_a_point_write_states_relations_only_for_a_row_that_may_hold_them(
@@ -269,7 +273,15 @@ async def test_a_merge_states_its_relations_without_reconciling_the_row(monkeypa
         value="I live in Rome",
         relations=[("user", "live_in", "rome")],
     )
-    w = SimpleNamespace(input=write, retyped_from="", version=1, new_sha="h", memory_id="new")
+    w = SimpleNamespace(
+        input=write,
+        retyped_from="",
+        version=1,
+        new_sha="h",
+        memory_id="new",
+        stored_apart=False,
+        noted=Noted([], None),
+    )
     result = SimpleNamespace(existing_memory_id="m1", merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, result, [])
     assert out.conflict_verdict == "merge"

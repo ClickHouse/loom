@@ -53,6 +53,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.llm import client as llm_client
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
+from server.memory.app import labels as derivations
 from server.memory.app import profile_schema as schema_app
 from server.memory.app.model_attribution import newest_subject
 from server.memory.domain import lock, profile_schema
@@ -72,6 +73,8 @@ from server.workers.holds import hold_seconds
 from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
+
+WORKER = "structured_profile"
 
 # One scan lists up to SCAN_FACTOR times the namespace's share; later passes take from
 # it until it drains or is `structured_profile_scan_max_age_seconds` old, whichever
@@ -587,7 +590,10 @@ async def build_profile(schema: ActiveSchema, user_id: str) -> int | None:
     # digest's): tagged SHORT, so it reads as behind and rebuilds after the cooldown.
     tagged_digest = digest if len(rows) >= min(count, limit) else profile_sources.SHORT
     # A row whose value reads as high, whatever its label, is never sent to the model either.
+    # Nor is one that carries removals: the profile is stored through memory.set, which
+    # stores none of them.
     rows = [r for r in rows if not value_reads_high(r.get("value"))]
+    rows = derivations.derive_from(WORKER, rows, gated=False)
     used = [r["memory_id"] for r in rows]
     facts = render_facts(rows)
     answer: Any = {}

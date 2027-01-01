@@ -25,10 +25,9 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
-from server.core import keyed_hash
+from server.core import instances, keyed_hash
 from server.core.datetimes import naive_utc_now_ms
 from server.erasure.store import census, steps_ledgers
 from server.knowledge.app import item_links_write
@@ -74,7 +73,7 @@ def writable(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     async def opened(*_: Any) -> bool:
         return True
 
-    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(instances, "fleet_at_cached", opened)
     monkeypatch.setattr(entity_read, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
@@ -433,10 +432,12 @@ async def test_a_user_erasure_leaves_no_pair_row_in_the_users_census(ch_client: 
     async with _in_process.stores() as ch:
         await entity_pairs.insert([row])
         before = await census.table_residue(
-            org, "user_id", spellings[0], ch=ch, spellings=spellings
+            org, "user_id", spellings[0], ch=ch, contact_keys=[], spellings=spellings
         )
         assert await steps_ledgers.scrub_entity_pairs_by_user(org, spellings) == 1
-        after = await census.table_residue(org, "user_id", spellings[0], ch=ch, spellings=spellings)
+        after = await census.table_residue(
+            org, "user_id", spellings[0], ch=ch, contact_keys=[], spellings=spellings
+        )
         [kept] = [
             r
             for r in await entity_pairs.decisions_among(org, "service", [(ns, list(e.ends))], ch=ch)

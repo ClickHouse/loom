@@ -109,7 +109,12 @@ async def handle_namespace_guide_set(input: NamespaceGuideSetInput) -> Namespace
         # An end user's personal collection needs no guide, and only their user
         # erasure removes it.
         raise ValidationError("a personal collection (col-me-…) has no guide")
-    await refuse_non_person(input.org, input.namespace, text=review_policy.GUIDE_REVIEW_REQUIRED)
+    await refuse_non_person(
+        input.org,
+        input.namespace,
+        text=review_policy.GUIDE_REVIEW_REQUIRED,
+        writer_text=review_policy.GUIDE_ADMIN_REQUIRED,
+    )
     if not _every_replica_erases_guides():
         raise OverloadedError(
             "not every replica serves namespace guides yet; retry once the rollout is done",
@@ -172,6 +177,13 @@ async def current_guide(org: str, namespace: str) -> NamespaceGuideGetOutput:
     """The current guide as the session-start pack shows it: from any replica,
     without the sequentially consistent read a get makes."""
     return _output(await repo.latest(org, namespace))
+
+
+async def current_guides(org: str, namespaces: list[str]) -> dict[str, str]:
+    """The current text of each of `namespaces`' guides, read as `current_guide` reads
+    one, in one statement: '' for a cleared one, and a namespace that never had a guide
+    is not listed."""
+    return await repo.latest_contents(org, namespaces)
 
 
 def guide_audit_subject(input: NamespaceGuideSetInput, response: dict[str, Any]) -> dict[str, Any]:

@@ -267,7 +267,12 @@ def _sentence(
         return f"An erasure that waited for a legal hold finished on {at}."
     who = _line(actor_text(_text(row.get("actor"))))
     if event == MOVE:
-        to = _text(s.get("to_namespace")) or _text(row.get("namespace"))
+        # The row filed where the document was names where it went, blank for a reader
+        # who does not read that place; the row filed where it went names no other.
+        if "to_namespace" in s:
+            to = _text(s["to_namespace"]) or "another namespace"
+        else:
+            to = _text(row.get("namespace"))
         return f"Moved to {_line(to)} on {at} by {who}."
     if event == RESTORE:
         return f"Restored on {at} by {who}."

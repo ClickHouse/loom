@@ -22,6 +22,7 @@ from server.auth.ceiling_access import ceiling_access as read_ceiling_access
 from server.auth.context import reads_past_claims
 from server.auth.gateway import effective_auth
 from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
+from server.auth.route_models import WhoamiAnswer
 from server.core.datetimes import iso_utc_ms
 from server.observability.metrics import record_auth_refusal
 from server.settings import settings
@@ -107,7 +108,7 @@ async def v1_jwks() -> dict[str, object]:
 
 
 @auth_router.get("/v1/whoami")
-async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, object]:
+async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, Any]:
     """Service-account self-introspection.
 
     When the request carries a valid bearer token, returns the verified
@@ -135,7 +136,12 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     its own.
     `bot_flags`: whether every replica enforces bot flags (`pending` or `enforced`),
     never the token's claim of that name. `write_labels`: whether a write is labelled with
-    the namespaces its caller read (`pending` or `enforced`). `flags`: for a bot's token (an `sa:`
+    the namespaces its caller read (`pending` or `enforced`). `declassifies`: the token's
+    own subject has labelled outputs to review (it holds the declassify role of a label
+    namespace in use, or answers for a target with a shadow or `declassify_review`).
+    `publication_requests`: the open publication requests naming the token's own subject
+    as one who could publish a kept row, at most 100.
+    `flags`: for a bot's token (an `sa:`
     subject), the flags it carries, in the shape `bots.list` answers.
     `act` and `acting_for_mode`: who acts in the request and how, as the op endpoint
     resolves the token and the header (`reach.resolve`): `""` and `own` for a caller
@@ -149,7 +155,9 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     `consent_expires_at`, when that consent ends (null for a token minted before the
     claim existed), and within `auth_delegation_renew_notice_days` of it `renewal_link`,
     a link for the person alone that extends it, signed from the token's claims with no
-    read.
+    read. `client_kind`: on a delegation token, `public` when its bot is a client on the
+    person's device that holds no key, else `confidential`, read from the bot's row; a
+    row that cannot be read answers 503.
     `sender_constrained`: the token is bound to a proof key, so it is served only with
     `Authorization: DPoP` and a proof of that key (`server.auth.dpop`).
     `audience`: who a content read of this request would be answered for, as a content op
@@ -176,6 +184,8 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     the step; null when a read it needs fails.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
+    Every answer is `route_models.WhoamiAnswer`, whose fields are pinned at its contract
+    (`server.operations.route_contracts`).
 
     Useful for SDK clients to debug "which kid is signing my tokens?" and
     for ops to verify a rolled-out kid is being accepted.
@@ -186,9 +196,9 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
         token = bearer_token(request.headers.get("Authorization"))
     except TokenError as e:
         record_auth_refusal(e, transport="http")
-        return {"authenticated": False, "reason": str(e)}
+        return WhoamiAnswer.answered({"authenticated": False, "reason": str(e)})
     if token is None:
-        return {"authenticated": False}
+        return WhoamiAnswer.answered({"authenticated": False})
     try:
         info = await authenticate_token(token)
     except TokenError as e:
@@ -196,7 +206,7 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
         if not isinstance(e, AuthUnavailable):
             # 200 + authenticated=false (not an error) so the SPA drops a stale
             # token and shows login rather than erroring the welcome screen.
-            return {"authenticated": False, "reason": str(e)}
+            return WhoamiAnswer.answered({"authenticated": False, "reason": str(e)})
         # Transient: the token may be fine. authenticated=false would make the SPA
         # drop it, so answer 503 and let the client retry.
         raise auth_unavailable(e) from e
@@ -244,6 +254,12 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
         "bot_flags": await bot_flags.state(),
         "sender_constrained": bool(info.bound_key),
         "write_labels": await namespace_labels.capability(),
+        # Whether the caller has labelled outputs to review: the dashboard lists Review
+        # queue → Labelled outputs and polls its count only then.
+        "declassifies": await namespace_labels.declassifies(info),
+        # The open publication requests naming the caller: the dashboard lists Review queue
+        # → Labelled outputs → Requests while it is above 0.
+        "publication_requests": await namespace_labels.publication_requests(info),
         "audience": (
             reach.parse_audience(
                 acting.aud_principal or request.headers.get(reach.AUDIENCE_HEADER) or ""
@@ -263,8 +279,15 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     if ceiling_access and info.subject in settings.trusted_callers_set:
         body["ceiling_access"] = await _ceiling_access(info)
     if read_as.mode == "delegated":  # the person's consent the bot reads under
-        body["delegation_id"] = info.delegation_id
-        body.update(_consent_expiry(info, unverified_claims.get("consent_exp")))
+        body.update(
+            delegation_id=info.delegation_id,
+            client_kind=(
+                "public"
+                if await bot_flags.is_public_client(info.org, read_as.bot)
+                else "confidential"
+            ),
+            **_consent_expiry(info, unverified_claims.get("consent_exp")),
+        )
     if acting.ns_roles and (info.subject.startswith("sa:") or acting.ceiling_bound):
         body["ceiling"] = [{"namespace": ns, "role": role} for ns, role in acting.ns_roles]
     if info.ns_roles:
@@ -276,7 +299,9 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     if pinned or info.read_scope in ("own_user", "own_session"):
         body["read_scope"] = "own_session" if info.read_scope == "own_session" else "own_user"
         body["read_user_pinned"] = pinned
-    return body
+    # The pinned answer (`server.operations.route_contracts`): a key or a type the model
+    # does not declare fails here, before any client reads it.
+    return WhoamiAnswer.answered(body)
 
 
 async def _private_notes(acting: AuthInfo) -> dict[str, object] | None:

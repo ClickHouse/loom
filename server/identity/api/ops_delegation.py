@@ -57,7 +57,7 @@ OPERATIONS: list[Operation] = [
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
         deployment_scoped=True,
-        maturity="experimental",
+        contract=1,
         idempotent=True,
         audit=True,
         audit_subject=h.consent_link_audit_subject,
@@ -91,11 +91,14 @@ OPERATIONS: list[Operation] = [
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
         row_scoped=True,
-        maturity="experimental",
+        contract=1,
         idempotent=True,
     ),
     # The handler decides who may revoke: the consent's person, an org admin whose view
     # reaches it, or an admin of a namespace it names; anyone else is told it is missing.
+    # No stored answer: the answer is a read under the caller's access now, and the
+    # handler notes no single namespace a repeat could be checked on. A repeat runs and is
+    # decided again; a consent already revoked answers `revoked: false`.
     Operation(
         name="delegation.revoke",
         input_model=DelegationRevokeInput,
@@ -109,6 +112,7 @@ OPERATIONS: list[Operation] = [
         audit=True,
         destructive=True,
         audit_subject=h.revoke_audit_subject,
+        replays=False,
     ),
     _admin_op(
         "delegation.admin_consent.set",

@@ -700,7 +700,10 @@ claim, on the head read there:
 A text write runs the same checks once before it embeds, on a read with sequential
 consistency, and answers from there when they settle it, without an embedding call or a
 claim; under the claim it runs them again only when the head moved since. An unguarded
-write reads before the claim without sequential consistency: that read decides nothing.
+write reads before the claim without sequential consistency: that read decides nothing,
+except under the Postgres authority, where it and a read of the head's version before it
+and after it refuse a write over a head ClickHouse does not hold
+([knowledge documents](storage-authority.md#knowledge-documents)).
 
 Of any number of guarded text writes that name revision `N`, the first to hold the claim
 reads `N`, stores `N + 1` and releases; every later one reads `N + 1` under the claim and
@@ -815,34 +818,40 @@ A read serves a section's marks where the reader meets the section: on a
 `knowledge.search` hit, in the knowledge section of `loom_search`, in a `context.pack`
 passage, in a `knowledge.synthesize` citation and in `knowledge.get`.
 
-**Two read rounds per page.** `marks_read.marks_for` reads a page of documents in at most
-two dependent rounds. The first reads the documents' open marks (`document_marks.open_reads`,
-point ranges of the open table's key) beside their parse records
-(`document_parses.section_index`, no properties or anchor warnings). The second reads the
-sections that track code (`document_anchors.tracking_of`, aggregated per section in
-ClickHouse and bounded by the code namespaces round one named), whether the caller reads
-each of those code namespaces (`CodeReaders.reads_many`, one authorization check per
-code namespace) and the repositories' check states (`check_state.check_states`, cached a
-minute), and beside them what the reader may know of every decision the page's decision
-marks name (`decision_mark_reads.page_decisions`: one `decision_targets.reader_view` for
-the page's parts and their successors, deduplicated). The documents' edges are read and
-served beside both rounds (`links_read.read_links`, then `serve_read`). A get also reads
-its Rests on list: its parse record's `decisions` pairs and warnings in round one's
-statement (`section_index` with `links`), and its `rests_on` edges in the statement that
-reads its other edges. Its decision read in round two waits for those edges, and reads,
-beside the decisions' views, the state of the keys that left
-(`decision_targets.key_states`) and the namespaces its unknown bare keys may be named in
-(`decision_mark_reads.namespace_hints`). Two kinds of entry read past round two: a key
-that left superseded reads its successor's key and then the successor's view, one after
-the other, and an unknown bare key reads the namespaces that hold it, then checks up to
-10 of them one after another. Search runs both rounds beside its own document read
-(`hit_documents.fill`), `context.pack` beside the read of its passages' documents
+**Two read rounds per page.** `marks_read.marks_for` reads a page of documents in at
+most two dependent rounds. The first reads the documents' open marks
+(`document_marks.open_reads`, point ranges of the open table's key) beside their parse
+records (`document_parses.section_index`, no properties or anchor warnings). The second
+reads the sections that track code (`document_anchors.tracking_of`, aggregated per
+section in ClickHouse and bounded by the code namespaces round one named), whether the
+caller reads each of those code namespaces (`CodeReaders.reads_many`, one authorization
+check per code namespace) and the repositories' check states
+(`check_state.check_states`, cached a minute), and beside them what the reader may know
+of every decision the page's decision marks name (`decision_mark_reads.page_decisions`:
+one `decision_targets.reader_view` for the page's parts and their successors,
+deduplicated). The documents' edges are read and served beside both rounds
+(`links_read.read_links`, then `serve_read`). A get also reads its Rests on list: its
+parse record's `decisions` pairs and warnings in round one's statement (`section_index`
+with `links`), and its `rests_on` edges in the statement that reads its other edges. Its
+decision read in round two waits for those edges, and reads, beside the decisions'
+views, the state of the keys that left (`decision_targets.key_states`); beside it, round
+two reads the namespaces the first five unknown bare keys of the parse record may be
+named in (`decision_mark_reads.namespace_hints`). Two kinds of entry read past round
+two: a key that left superseded reads its successor's key and then the successor's view,
+one after the other, and an unknown bare key reads the namespaces that hold it, then
+checks up to 10 of them one after another. A get whose answer cuts its frontmatter makes
+a third read after round two when one of the first five unknown bare keys the
+frontmatter it serves declares is not among those round two looked up, as when the cut
+text declares one of round two's five: it reads those of the five alone, as round two
+does, keeps round two's hints for the rest, and reads nothing for a key past them
+(`decision_mark_reads.served_hints`). Search runs both rounds beside its own document
+read (`hit_documents.fill`), `context.pack` beside the read of its passages' documents
 (`hit_marks.mark_passages`), whose rows also give a worker copy's source state, and
-`knowledge.get` starts the first beside its row read. A page with no open mark and no anchored document reads nothing past
-round one. The answers of a get, an outline and a document's history name no tracking
-section, so their reads (`tracking=False`) skip the tracking read, a FINAL read of the
-anchors table, and their round two reads only for the repositories their code marks name:
-a document with none has no round two.
+`knowledge.get` starts the first beside its row read. A page with no open mark and no
+anchored document reads nothing past round one. The answers of a get, an outline and a
+document's history name no tracking section, so their reads (`tracking=False`) skip the
+tracking read, a FINAL read of the anchors table, and their round two reads only for the
+repositories their code marks name: a document with none has no round two.
 `tests/integration/test_hit_marks_latency.py` holds a get of a marked document to the
 get's 30 ms p99 budget. A failed read degrades (`knowledge.search marks_unread`) and
 serves every hit's code as `unknown`, never fresh. A failed decision read degrades
@@ -1298,7 +1307,7 @@ namespace's, by key; nothing is inherited down the collection tree. Inheriting w
 every agent write read its collection's ancestors with sequential consistency, and a
 moved collection would change the rules of its documents without anyone setting them.
 `collection.document_rules_set` answers `children_without`: the collections below it, at
-any depth (the cached sharing tree, `sharing.MAX_DEPTH` levels, nearest first), that the
+any depth (the cached sharing tree, `collection_tree.MAX_DEPTH` levels, nearest first), that the
 caller's token reaches (`sharing.roles`) and that lack a rule the call set, read with
 sequential consistency, at most 100. A child lacks a prefix it does not hold, Agent
 drafts when the call turned them on and it holds them off, or another automatic-anchors
@@ -1464,10 +1473,12 @@ state with reason `unknown`. A readable one is listed in the namespaces that may
 mark the filter keeps (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces
 at a time without `FINAL`), each kept only when the caller reads it, before the cap of
 200, so unreadable namespaces never crowd out readable ones; a cut list notes
-`repo_namespaces_capped`. Every repository filter (`document_marks._repo_term`) keeps a
-mark with an open part in the repository (`has(repo_ids, {repo})`), so a section open in
-two repositories lists under both, and a decision mark of one of the repository's own
-documents (`repo-doc:<id>:`), since a decision part names no repository.
+`repo_namespaces_capped`, and a namespace whose check could not be verified is left out
+and noted as `identity: mark_namespaces_unverified`. Every repository filter
+(`document_marks._repo_term`) keeps a mark with an open part in the repository
+(`has(repo_ids, {repo})`), so a section open in two repositories lists under both, and a
+decision mark of one of the repository's own documents (`repo-doc:<id>:`), since a
+decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
 check states of the repositories a stale list names whatever its rows: those the
@@ -1597,11 +1608,16 @@ model, so a re-run after the fixes finds nothing.
 not indexed yet (`not_indexed`): those have no indexed head to resolve at. A pending
 backticked name waits out its window with no finding.
 
-**Links.** A parse stores the Markdown links of the text in the record's `md_links`
+**Links.** Parse version 8 refreshes the stored links of unchanged documents on the
+regular reconciliation pass once the decision links gate is open. During a rolling
+upgrade, a reader of version 7 accepts a version 8 record. A write at version 7
+can still leave a false link until that pass. No migration is needed.
+
+A parse stores the Markdown links of the text in the record's `md_links`
 (`md_links.links`): inline and reference links outside fenced code, HTML blocks (the line
-that opens one included), code spans, comments and the passages the original hid
-([hidden text](#hidden-text)), at most 500, each with its section
-key, line, target as written and one or two addresses; a text with more sets
+that opens one included), code spans and comments (over the lines of one paragraph too)
+and the passages the original hid ([hidden text](#hidden-text)), at most 500, each with
+its section key, line, target as written and one or two addresses; a text with more sets
 `md_links_cut`. A link's key is its ordinal in `md_links`, its place in the text, so the
 same link twice on a line is two places and a long target never lengthens a cursor. A
 repository document's relative link to a Markdown file is the file's document address
@@ -1877,10 +1893,12 @@ is scanned off the event loop.
 Under the Postgres authority a hit row is scanned only when its source's head serves the
 revision the text read holds (`serving.serves_document`): a deleted head serves nothing,
 and a head of a newer revision no older row. A row dropped so still moves the call's
-position but is not counted in `scanned_documents`. Grep reads the namespaces' own
-documents, as a folder does: withheld copies are left out in SQL, and the copies of a
-source that admits each reader separately are not read, since only the checked mirror
-leg, which pages by time with each reader's proofs, reaches them.
+position but is not counted in `scanned_documents`. A page that checked no text against
+a head reads one row of the org's heads in its place (`pg_documents.heads_answer`), so a
+grep answers 503 `POSTGRES_UNAVAILABLE` while Postgres is down, whatever it found. Grep
+reads the namespaces' own documents, as a folder does: withheld copies are left out in SQL,
+and the copies of a source that admits each reader separately are not read, since only the
+checked mirror leg, which pages by time with each reader's proofs, reaches them.
 
 ## Hidden text
 
@@ -1978,14 +1996,21 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   chunk's `hidden`, so a default ranking from them reads none of a hidden chunk's. A hit says why its
   original hid it in `hidden`, and `loom_search` prints the label under it.
 - **Whole documents.** `knowledge.get` serves the text without the passages and says how many it left out
-  (`hidden_omitted`, `hidden_note`); `lines` and grep number lines in that text. The outline and synthesis leave hidden
+  (`hidden_omitted`, `hidden_note`); `lines` and grep number lines in that text, and a meeting's or chat's turn ranges
+  count it (`hidden_text.ranges_in_served`): each moves left past the cuts before it and shrinks by one inside it, and
+  a turn the cuts leave out whole is not listed. The outline and synthesis leave hidden
   chunks out and count them; a chunk with a label is led by it. A citation is checked against the served text, and a
   list preview is cut at the first hidden passage. The file hook's section text leaves them out after its hash check
   and leads a hidden slide or sheet with its label ([one section, not the document](#the-file-hooks-documents)).
-- **Profile dry run.** A source profile's preview plans each item over the text a read serves
-  (`source_profile._as_served`): a passage a read leaves out gives no match, link, key or count. The write still derives
-  links over the stored text, so the preview may list fewer links than the write adds, and a match across the place a
-  passage was cut can show a link, key or facet value the write does not give.
+- **Derived links, facets and keys.** A source's derive reads each item's text as a read serves it
+  (`item_links_write.served_text`), so a passage a read leaves out gives no link, mention or facet value, and a match
+  across the place it was cut reads as an agent reads the text there; machine blocks alone are read over the stored
+  text, where a block written as an HTML comment is read unless a passage hidden for another reason holds it. Key
+  outputs read that text with no passage shown (`key_outputs.key_text`): a person's choice re-flags the stored chunks
+  and keeps their keys, so no passage gives a key. A source profile's preview plans each item the same way, so it
+  lists the links, keys and facet values a write would give, every span an offset into the served text, but for those
+  of such a comment block, which the served text leaves out. A person's choice of passages to show is a write, whose
+  derive reads the text it now serves.
 - **Download.** Anyone but a person downloads the text without the passages (`X-Loom-Hidden-Omitted`) and is refused
   the original file of a document that holds them (403 `include_hidden_person_only`); a hidden slide or sheet, served
   anyway, refuses no original (`hidden_text.holds_hidden_text`).
@@ -1996,7 +2021,7 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   or not served.
 - **Link audits.** `knowledge.links.audit` `sample` and `label` show the stored text around each span, hidden passages
   too, so they are refused the same way for anyone but a person over HTTP (403 `person_only`,
-  `refused_action: "link_audit"`); `status` answers counts alone.
+  `refused_action: "link_audit"`); `status` answers counts, the interval and the serving state, no item text.
 - **Capability.** Health warns (`extractor_hidden_text_missing`) about an extractor route that takes DOCX, HTML or PDF
   without declaring `hidden_text`, from a snapshot a background loop refreshes; `ops.capabilities` lists the routes.
 
@@ -2113,8 +2138,11 @@ the row), the marks (`marks_read.marks_for`, then `served`) and the repository's
 state. Each ClickHouse read of the page binds a form field's worth of addresses a
 statement, so a page of 2,000 documents (about 140 KB of addresses) takes a few. A
 candidate whose document is not read is dropped, so a deleted document's leftover anchors
-stay invisible; `total` counts what passed. A row knows its section's key, so its code
-state reads the marks and tracking anchors of that key, its empty-bodied ancestors' and
+stay invisible; `total` counts what passed. Under the Postgres authority a lookup with no
+candidate reads one row of the org's heads beside the check state
+(`pg_documents.heads_answer`), so it answers 503 `POSTGRES_UNAVAILABLE` while Postgres is
+down, as a page does. A row knows its section's key, so its code state reads the marks
+and tracking anchors of that key, its empty-bodied ancestors' and
 the document level's (`marks_read.section_view_by_key`), never a sibling's on the same
 heading path, and the document level reads only its own, not the preamble's. Its mark is
 the section's code mark (the document level's code mark, else its source mark; the
@@ -2205,7 +2233,9 @@ and its token estimate is taken over the whole.
 document's open marks with a page read of its own (`_document_marks`), run beside the
 section text and the anchored symbols, and prints each under
 `Marked sections in <path> (Loom):`, with the lines the plugin chooses among once it
-compares the checkout's copy (`mark_notes.checkout_lines`).
+compares the checkout's copy (`mark_notes.checkout_lines`). That page read checks the
+document's Postgres head under that authority, so the lookup of a Markdown file with no
+candidate reads no `heads_answer` of its own: the part reads the heads once.
 
 **Anchored symbols.** The symbol anchors and the cited names of the file anchors on the
 path resolve on the code index from the file's own definitions
@@ -2488,11 +2518,9 @@ closed on any error. Closed, a parse writes version 6 (`anchor_grammar.parse_ver
 with no new pair, each entry `not_linked_yet`, and adds no edge; an undeclared edge still
 ends and a dropped part still closes, so a version-6 record never sits beside an edge its
 text no longer names. A version-6 record whose frontmatter cannot be read keeps the pairs
-of the record before it, so they still name its live edges when the gate opens and the
-record reads current. Open, a version-6 record whose frontmatter names decisions
-(`anchor_grammar.names_decisions`: a `decisions` property, a skipped one or a
-`decisions` link warning) is behind its text (`anchor_grammar.parse_current`), and every
-other version-6 record stays current. The reconcile queues one `decisions_behind` focus
+of the record before it so they still name its live edges. Once the gate opens, the
+regular pass refreshes records written before version 8, including records whose
+frontmatter names no decisions. The reconcile queues one `decisions_behind` focus
 item per org (`anchor_reconcile._queue_decisions_behind`, on the org's first turn that
 reads the gate open, and again after a page of the org reads it closed), served before
 the org's rest, so a resting org links them within a pass. In place of a second item, a
@@ -2503,7 +2531,7 @@ while the gate reads closed. The item pages those records with
 `document_parses.decisions_behind_page`, which names `org` and `parse_version` in an
 explicit `PREWHERE`, since ClickHouse moves no condition of a `FINAL` read there; a key it
 returns from an older version is read again by `needs`.
-Once every such record is version 7, an item costs one scan of the org's prefix of
+Once every such record is at least version 7, an item costs one scan of the org's prefix of
 `document_parses` before its short page ends it.
 
 **Confirm.** A confirm entry with `seen_decision` (or a `mark_id` of a decision mark) is
@@ -2670,7 +2698,9 @@ not be read.
   code namespace. A get's Rests on list reads more only for the entries that need it: a
   key that left superseded reads its successor's key and then its view after round two's
   state read, and an unknown bare key reads the namespaces that hold it, then checks up
-  to 10 of them one after another.
+  to 10 of them one after another. A get whose answer cuts its frontmatter makes a third
+  read after round two (`decision_mark_reads.served_hints`), only for those of the first
+  five unknown bare keys of the frontmatter it serves that round two did not look up.
 - A decision's key, text and change kind reach only a reader of that decision; its
   part's stored state (`revised`, `deleted`, `gone`) reaches every reader of the document.
 - A confirm writes nothing until every entry's note, address, commit and repository were

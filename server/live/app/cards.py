@@ -24,7 +24,8 @@ values than `live_value_index_max_values` or a value longer than VALUE_MAX_CHARS
 its column out, with the reason on the card.
 
 `LiveCards` is the catalogue's provider of live sources (`catalog.register_provider`): one
-card per registration with the operations the caller's role and subject admit, read in
+card per registration with the operations the caller's role and subject admit (`_admitted`;
+under an audience that narrows the read, only those the audience may call), read in
 three statements whatever the number of registrations, and an index line of each
 registration and operation, which holds no probe state, once every live replica runs
 `schema_cards.CATALOG_LINES_MIGRATION`. A serving registration's card reads `failed` while
@@ -50,13 +51,11 @@ from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, cast
 
-from clickhouse_connect.datatypes.registry import get_from_name
-
-from server.auth import machines
+from server.auth import reach as auth_reach
 from server.auth.context import current_auth
-from server.core import leases
+from server.core import instances, leases
 from server.core.background import (
     bounded_gather,
     detached_task,
@@ -75,12 +74,13 @@ from server.core.errors import (
 )
 from server.core.read_envelope import NextCall
 from server.core.ttl_cache import MISS, TtlCache
-from server.live.app import broker, checklist, registrations
+from server.live.app import broker, checklist, column_types, registration_tiers, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import cards as schema_cards
 from server.live.domain import checks, outcomes, probes, schema_text
 from server.live.domain.cards import ColumnValues
-from server.live.domain.model import SYSTEM_ACTOR, Operation, SourceRow
+from server.live.domain.leg_identity import PERSON_MODES
+from server.live.domain.model import SYSTEM_ACTOR, Operation, SourceRow, op_mode
 from server.live.store import remote_clickhouse, specs
 from server.live.store.specs import ActiveOp, DueOp
 from server.llm import customer
@@ -92,7 +92,7 @@ if TYPE_CHECKING:
     from server.knowledge.api.models_catalog import CatalogCard, LiveOperationView
     from server.knowledge.app.address_copies import StoredFields
     from server.knowledge.app.catalog import IndexLine
-    from server.knowledge.domain.catalog_card import CardState
+    from server.knowledge.domain.catalog_card import CardState, CardType
 
 log = logging.getLogger(__name__)
 
@@ -185,9 +185,10 @@ def _removing(org: str, ns: str, name: str) -> str:
 
 def enum_values(column_type: str) -> tuple[str, ...] | None:
     """The values of an Enum8 or Enum16 type, also inside Nullable or LowCardinality;
-    None for any other type, and for one the driver cannot parse."""
+    None for any other type, and for one the driver cannot parse. The labels are a table's
+    data, so the parse leaves no name behind (`column_types.parse`)."""
     try:
-        parsed = get_from_name(column_type)
+        parsed = column_types.parse(column_type)
     except Exception:  # noqa: BLE001 — a type the driver cannot parse is read from the table
         return None
     if parsed.base_type not in ("Enum8", "Enum16"):
@@ -554,7 +555,8 @@ async def retiring(org: str, ns: str, name: str) -> AsyncIterator[None]:
     step that keeps the claim past RETIRE_WAIT_S refuses the remove, which may be sent
     again, as does a card write or retirement still owed to ClickHouse (`_owed`): the
     retirement's page of the stored cards would miss that card, which would outlive the
-    tombstone."""
+    tombstone. The remove enters before it retires or writes anything, so both refusals
+    are resendable on an op that is not idempotent too (`retryable`)."""
     async with (
         # A second remove of the name finds the mark held, which marks it all the same.
         leases.holding(
@@ -568,11 +570,13 @@ async def retiring(org: str, ns: str, name: str) -> AsyncIterator[None]:
             raise OverloadedError(
                 "the live source's cards are being written; remove it again shortly",
                 retry_after_s=int(CARDS_LEASE_WAIT_S),
+                retryable=True,
             )
         if await _owed(org, ns, name):
             raise OverloadedError(
                 f"a schema card of {name} is still being published; remove it again shortly",
                 retry_after_s=int(OWED_WAIT_S),
+                retryable=True,
             )
         yield
 
@@ -589,23 +593,39 @@ def publish(org: str, ns: str) -> None:
 # ---- the cards run
 
 
+def _head_key(row: SourceRow) -> tuple[Any, ...]:
+    """Fields of a registration head whose change invalidates a cards run's value sample
+    and per-run refusal cache."""
+    return (
+        row.source_id,
+        row.version,
+        row.generation,
+        row.active_spec,
+        row.objects_json,
+        row.attested_objects,
+        row.value_columns,
+    )
+
+
 async def run_cards(org: str, ns: str, name: str) -> bool:
     """Cards steps until none is left to write, each in one of the process's
     CARDS_STEPS_AT_ONCE slots and then under its own claim: False when another process
     holds the claim, whose run builds the cards, or when an applied remove waits for it
     (`retiring`), which goes first; the run is tried again after either. The values are
-    read once per run, so every step compares against the same sample, a card's text is
-    screened once per run, and a card refused once is not tried again in the run. A step
-    that finds a card still waiting on its publication (`_owed`) writes nothing: the run
-    lets go of its slot and the claim and steps again OWED_WAIT_S later, up to OWED_WAITS
-    times in a row. A run ends at a step with nothing left, at one that did nothing (only
-    cards a hold keeps are left), when a card's publication outlasts those waits, or after
-    CARDS_RUN_STEPS steps; the next change resumes it. A refused or removed registration
-    is left as it is."""
+    read once per registration head, so every step compares against the same sample while
+    the head is unchanged and re-reads if the head changes mid-run; a card's text is
+    screened once per run, and a card refused once is not tried again until the head
+    changes. A step that finds a card still waiting on its publication (`_owed`) writes
+    nothing: the run lets go of its slot and the claim and steps again OWED_WAIT_S later,
+    up to OWED_WAITS times in a row. A run ends at a step with nothing left, at one that
+    did nothing (only cards a hold keeps are left), when a card's publication outlasts
+    those waits, or after CARDS_RUN_STEPS steps; the next change resumes it. A refused or
+    removed registration, or one held for its environment tier, is left as it is."""
     values: dict[str, dict[str, ColumnValues]] | None = None
+    last_head: tuple[Any, ...] | None = None
     refused: set[str] = set()
     screened: dict[str, str] = {}
-    steps = waits = 0
+    steps = waits = restarts = 0
     while steps < CARDS_RUN_STEPS:
         out: CardsRefresh | None = None
         async with (
@@ -617,8 +637,29 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
                 return False
             # Read under the claim: a step never writes from a stale head.
             row = await registrations.row(org, ns, name, fresh=True)
-            if row is None or row.deleted or row.check_state not in ("pending", "ready"):
+            if (
+                row is None
+                or row.deleted
+                or row.check_state not in ("pending", "ready")
+                or registration_tiers.held(row)
+            ):
                 return True
+            head = _head_key(row)
+            if last_head is not None and head != last_head:
+                # A change committed while this run was stepping: invalidate the cached
+                # value sample and refusal set so new value_columns and updated card texts
+                # are picked up instead of being dropped, and give the new head its own
+                # bounded step budget instead of inheriting the old head's spent steps.
+                values = None
+                refused.clear()
+                if steps > 0:
+                    if restarts < CARDS_LEASE_TRIES:
+                        restarts += 1
+                        steps = 0
+                    else:
+                        schedule_refresh(org, ns, name)
+                        return True
+            last_head = head
             # A page of the stored cards misses a card owed to ClickHouse, which the step
             # would write again.
             if not await _owed(org, ns, name):
@@ -644,7 +685,27 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
             continue
         refused.update(out.refused)
         steps, waits = steps + 1, 0
-        if not out.more or not (out.written or out.retired or out.refused):
+        finishing = (
+            not out.more
+            or not (out.written or out.retired or out.refused)
+            or steps == CARDS_RUN_STEPS
+        )
+        if finishing:
+            # Check the fresh head after releasing the claim: a re-add committed during
+            # the last step whose refresh exhausted its lease retries while we held the
+            # claim must still get a run.
+            latest = await registrations.row(org, ns, name, fresh=True)
+            if (
+                latest is not None
+                and not latest.deleted
+                and latest.check_state in ("pending", "ready")
+                and _head_key(latest) != last_head
+            ):
+                if restarts < CARDS_LEASE_TRIES:
+                    restarts += 1
+                    steps = 0
+                    continue
+                schedule_refresh(org, ns, name)
             break
     return True
 
@@ -788,8 +849,15 @@ async def _with_specs(org: str, rows: Sequence[SourceRow]) -> list[_Registration
 
 
 def _example(address: str, op: Operation) -> NextCall:
+    """The `live.query` call of `op` with its golden parameters, for the audience the
+    request named (`reach.sent_argument`): an agent that follows it reads for that
+    audience, as the card was read."""
     return NextCall(
-        op="live.query", arguments={"calls": [{"op": address, "params": dict(op.golden_params)}]}
+        op="live.query",
+        arguments={
+            "calls": [{"op": address, "params": dict(op.golden_params)}],
+            **auth_reach.sent_argument(),
+        },
     )
 
 
@@ -820,6 +888,7 @@ def _op_view(row: SourceRow, active: ActiveOp) -> LiveOperationView:
         probe_state=active.shown_state,
         probed_at=active.probed_at,
         probe_reason=active.probe_reason,
+        credential_mode=op_mode(op, row),
         example=_example(address, op),
     )
 
@@ -828,7 +897,10 @@ def _state(row: SourceRow, ops: Sequence[ActiveOp]) -> CardState:
     """A registration's state as a catalogue card names it: a ready one serving is
     current, or failed while one of its active operations `ops`, whether or not the reader
     is shown it, failed its scheduled probe `probes.PROBE_FAILURES_FAILED` times in a row; a
-    pending one unknown, and a refused or stale one not syncing."""
+    pending one unknown, and a refused or stale one, or one held for its environment tier,
+    not syncing."""
+    if registration_tiers.held(row):
+        return "not_syncing"
     serving, _ = registrations.serving_state(row, utc_now())
     if serving != "ready":
         return "unknown" if serving == "pending" else "not_syncing"
@@ -838,15 +910,28 @@ def _state(row: SourceRow, ops: Sequence[ActiveOp]) -> CardState:
 
 async def _admitted(
     reach: LiveReach,
-    ns: str,
+    row: SourceRow,
     ops: Sequence[ActiveOp],
     seen: dict[tuple[str, tuple[str, ...]], bool],
 ) -> list[ActiveOp]:
-    """The operations of `ops` whose audience admits the caller on `ns`, each verdict read
-    once per namespace and audience into `seen`."""
+    """The operations of `ops`, the registration `row`'s, whose audience admits the caller
+    on its namespace, each verdict read once per namespace and audience into `seen`. A
+    request narrowed to an audience is admitted to those with no audience alone and reads
+    no role an operation's audience names (`LiveReach.audience_admits`); it is admitted to
+    no operation that reads a person's account (`connected` or `obo`, by the operation's
+    own mode, else its registration's: `model.op_mode`), nor in a namespace the live reach
+    refuses or cannot verify (`LiveReach.admits`), such as a bot's working namespace in its
+    delegated or strict run, which the gate admits though the audience does not read it:
+    every call of these answers `skipped: audience`, `not_found` or `unavailable:
+    reach_unverified` there (`broker._classify`). The card lists none of them, and so no
+    catalogue hit, which is read from the card, serves one."""
+    if reach.narrowed and await reach.admits(row.namespace) is not True:
+        return []
     out: list[ActiveOp] = []
     for a in ops:
-        key = (ns, a.operation.audience)
+        if reach.narrowed and op_mode(a.operation, row) in PERSON_MODES:
+            continue
+        key = (row.namespace, a.operation.audience)
         if (verdict := seen.get(key)) is None:
             verdict = seen[key] = await reach.audience_admits(*key) is True
         if verdict:
@@ -857,9 +942,9 @@ async def _admitted(
 async def _fleet_has_lines() -> bool:
     """Whether every live replica runs `schema_cards.CATALOG_LINES_MIGRATION`: an earlier
     build's index refresh turns each line it did not produce into a tombstone. One
-    heartbeat read per `machines.FLEET_CACHE_S`. Raises while the replicas cannot be read,
+    heartbeat read per `instances.FLEET_CACHE_S`. Raises while the replicas cannot be read,
     so the refresh keeps the lines it has rather than retiring them."""
-    ready = await machines.fleet_state_cached(schema_cards.CATALOG_LINES_MIGRATION)
+    ready = await instances.fleet_state_cached(schema_cards.CATALOG_LINES_MIGRATION)
     if ready is None:
         raise BackendUnavailableError("the Loom servers' versions are not read yet")
     return ready
@@ -868,13 +953,18 @@ async def _fleet_has_lines() -> bool:
 class LiveCards:
     """The catalogue's live sources: a card per registration, and index lines."""
 
+    card_type: ClassVar[CardType] = "registration"
+
     async def cards(
         self, org: str, namespaces: Sequence[str], *, names: Collection[str] = ()
     ) -> list[CatalogCard]:
         """The card of every live registration of `namespaces`, or of each named in
         `names` when given, which the caller reads, each listing the operations its role
-        and subject admit: one registration read and two spec reads, whatever the number
-        of registrations, and one role read per namespace and role an audience names."""
+        and subject admit, and under an audience that narrows the read those the audience
+        may call (`_admitted`): one registration read and two spec reads, whatever the
+        number of registrations, and one role read per namespace and role an audience
+        names, with a viewer's read per namespace under an audience that narrows the
+        read."""
         from server.knowledge.api.models_catalog import (
             CatalogCard,
             LiveCardView,
@@ -895,10 +985,10 @@ class LiveCards:
         seen: dict[tuple[str, tuple[str, ...]], bool] = {}
         out: list[CatalogCard] = []
         for row, active, description in found:
-            ops = await _admitted(reach, row.namespace, active, seen)
+            ops = await _admitted(reach, row, active, seen)
             out.append(
                 CatalogCard(
-                    type="registration",
+                    type=self.card_type,
                     name=row.source_name,
                     namespace=row.namespace,
                     kind=f"live_{row.engine}",

@@ -1,6 +1,6 @@
 """The review rule on the ops the commit check does not hold, and the
 table that names what the rule answers every op that writes: each op is in exactly one
-of the two tables, a person's call reads no rule, an unread rule refuses, and a
+of the two tables, a person's call checks the writer rule, an unread rule refuses, and a
 background revision the rule refuses is counted and kept from failing its pass."""
 
 from __future__ import annotations
@@ -64,7 +64,11 @@ def test_no_op_is_classified_twice_and_every_entry_is_a_registered_op() -> None:
     assert all(route.says for route in rp.ROUTES)
     reasons = {rp.OTHER_RECORD, rp.OWN_REVIEW, rp.NOT_SERVED, rp.READS}
     assert set(rp.NO_SHARED_CONTENT.values()) == reasons
-    assert rp.route_ops(rp.PERSON_ONLY) == ("knowledge.corrections.apply", "memory.proposal_decide")
+    assert rp.route_ops(rp.PERSON_ONLY) == (
+        "knowledge.corrections.apply",
+        "memory.change_request_decide",
+        "memory.proposal_decide",
+    )
 
 
 def test_the_rules_refusal_is_told_from_any_other_403() -> None:
@@ -90,10 +94,12 @@ def test_the_unread_rule_is_told_from_any_other_503() -> None:
 
 
 class _Namespaces:
-    """A counting stand-in for the read of `loom.namespaces`."""
+    """A counting stand-in for the read of `loom.namespaces`, which answers the review rule
+    and the memory protection (off here) of the namespace."""
 
-    def __init__(self, rule: str | None = "", fails: bool = False) -> None:
+    def __init__(self, rule: str | None = "", fails: bool = False, *, proposals: str = "") -> None:
         self.rule, self.fails = rule, fails
+        self.proposals = proposals
         self.statements: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -102,7 +108,14 @@ class _Namespaces:
             raise RuntimeError("the namespaces table is away")
         if self.rule is None:
             return []
-        return [{"namespace": params["namespaces"][0], "review_policy": self.rule}]
+        return [
+            {
+                "namespace": params["namespaces"][0],
+                "review_policy": self.rule,
+                "memory_protection": "",
+                "writer_proposals": self.proposals,
+            }
+        ]
 
 
 def _calling_as(monkeypatch: pytest.MonkeyPatch, auth: Any, ch: _Namespaces) -> None:
@@ -111,13 +124,22 @@ def _calling_as(monkeypatch: pytest.MonkeyPatch, auth: Any, ch: _Namespaces) -> 
 
 
 @pytest.mark.asyncio
-async def test_a_person_reads_no_rule_on_a_refused_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when `refuse_non_person` issues a statement for an actor that begins
-    `human:`, or lets a service account past a rule that is on."""
+async def test_shared_content_routes_check_writer_proposals_even_for_people(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Independent review permits a person. Only a direct admin may skip writer proposals."""
     ch = _Namespaces(rp.INDEPENDENT)
     _calling_as(monkeypatch, _token("alice"), ch)
     await review_routes.refuse_non_person("o", "ns")
-    assert ch.statements == []
+    assert len(ch.statements) == 1
+
+    ch = _Namespaces(proposals=rp.WRITER_PROPOSALS)
+    _calling_as(monkeypatch, _token("alice"), ch)
+    with pytest.raises(AuthInsufficientError) as member:
+        await review_routes.refuse_non_person("o", "ns")
+    assert member.value.message == rp.MEMBER_REQUIRED
+    assert member.value.extra == {"reason": "review_required"}
+    assert len(ch.statements) == 1
 
     for auth in (_token("bot", sa=True), None):  # a service account, and no identity
         _calling_as(monkeypatch, auth, ch := _Namespaces(rp.INDEPENDENT))

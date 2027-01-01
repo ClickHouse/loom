@@ -15,16 +15,24 @@ vi.mock("../../api", async (importOriginal) => ({
   checkSkill: vi.fn(),
   getLatestSkill: vi.fn(),
   saveSkill: vi.fn(),
+  getNamespace: vi.fn(),
+  listGrants: vi.fn(),
+  decideSkill: vi.fn(),
 }));
 import {
   checkSkill,
   getLatestSkill,
   saveSkill,
   type MyNamespaceEntry,
+  type NamespaceInfo,
+  getNamespace,
+  listGrants,
+  decideSkill,
   type SkillCheckResponse,
   type SkillDetail,
   type SkillSaveResponse,
 } from "../../api";
+import { ConfirmViewport } from "../../components/ConfirmDialog";
 import { ToastViewport } from "../../components/Toast";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
@@ -103,7 +111,14 @@ describe("Import a folder", () => {
   beforeEach(() => {
     useStore.setState({
       authed: true,
-      whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] },
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: "dev",
+        roles: ["admin"],
+        namespaces: ["*"],
+        reads_org: true,
+      },
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },
       deniedNamespace: null,
       myNamespaces: null,
@@ -116,6 +131,64 @@ describe("Import a folder", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  it.each([
+    ["a new draft", { written: true, revision: 3, self_publish: true }, true],
+    ["an unchanged draft", { written: false, revision: 2, revision_state: "draft" }, true],
+    ["a newer draft", { written: false, revision: 3, revision_state: "draft" }, false],
+    ["a changed review rule", { written: true, revision: 3, self_publish: false }, false],
+    ["a different hash", { written: true, revision: 3, self_publish: true, content_sha256: "0".repeat(64) }, false],
+  ] as const)("publishes only the checked revision for %s and keeps it after a refusal", async (_, result, decides) => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: "dev",
+        roles: ["admin"],
+        namespaces: ["*"],
+        reads_org: true,
+        is_service_account: false,
+      },
+    });
+    vi.mocked(getNamespace).mockResolvedValue({
+      namespace: "ns",
+      visibility: "private",
+      review_policy: "off",
+    } as NamespaceInfo);
+    vi.mocked(listGrants).mockResolvedValue({ rows: [] });
+    vi.mocked(saveSkill).mockResolvedValue({ ...SAVED, ...result });
+    vi.mocked(decideSkill).mockRejectedValue(new Error("Evidence unavailable"));
+    const saved = vi.fn();
+    render(
+      <>
+        <ImportFolder onSaved={saved} />
+        <ConfirmViewport />
+        <ToastViewport />
+      </>,
+    );
+    pick(FOLDER);
+    const dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    const publish = await within(dialog).findByRole("button", { name: "Publish" });
+    await waitFor(() => expect(publish).not.toHaveAttribute("aria-disabled", "true"));
+    await userEvent.click(publish);
+    const confirmation = await screen.findByRole("dialog", { name: /Publish deploy-notes in ns/ });
+    expect(saveSkill).not.toHaveBeenCalled();
+    await userEvent.click(within(confirmation).getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    expect(saveSkill).toHaveBeenCalledTimes(1);
+    if (decides) {
+      expect(decideSkill).toHaveBeenCalledWith({ org: "dev", namespace: "ns" }, "deploy-notes", {
+        decision: "publish",
+        revision: result.revision,
+        approvedSha256: ACCEPTED.content_sha256,
+      });
+      expect(screen.getByText(/Could not confirm publication/)).toBeVisible();
+    } else {
+      expect(decideSkill).not.toHaveBeenCalled();
+      expect(screen.getByText(/Nothing was published/)).toBeVisible();
+    }
+    expect(screen.getByRole("button", { name: "Open revision" })).toBeVisible();
   });
 
   // Fails if the import can be sent before the read of what it replaces answered, if the
@@ -173,31 +246,47 @@ describe("Import a folder", () => {
     expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([{ org: "dev", namespace: "ns" }, files, 0]);
     expect(vi.mocked(checkSkill).mock.calls[0][1]).toEqual(files);
   });
-
-  // Fails if the receipt of a save does not say the draft is not served yet and who may
-  // publish it, as the server answered it, or offers its author no way to the draft where
-  // the server answered that they may publish it themselves.
-  it("says who publishes the draft it saved", async () => {
-    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, publishers: ["tom@example.com", "carol@example.com"] });
-    const { unmount } = render(
-      <>
-        <ImportFolder onSaved={() => {}} />
-        <ToastViewport />
-      </>,
-    );
-    pick(FOLDER);
-    let dialog = await screen.findByRole("dialog", { name: "Import a folder" });
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Send for review" })).toBeEnabled());
-    await userEvent.click(saveButton(dialog));
-    expect(
-      await screen.findByText(
-        "Saved revision 3 of deploy-notes as a draft, not served yet; tom@example.com or carol@example.com can publish it.",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Open draft" })).toBeNull();
-    unmount();
-
-    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, self_publish: true, publishers: ["tom@example.com"] });
+  // A writer can return to the saved files to check for approval. Opening the draft
+  // must use the saved revision even if a later save changes the open draft.
+  it.each([
+    {
+      who: "a writer",
+      service: false,
+      self_publish: false,
+      message:
+        "Saved revision 3 of deploy-notes as a draft. tom@example.com or carol@example.com can publish it. After an admin approves this revision, a contributor can publish it from a personal account.",
+    },
+    {
+      who: "a service account",
+      service: true,
+      self_publish: false,
+      message:
+        "Saved revision 3 of deploy-notes as a draft. tom@example.com or carol@example.com can publish it. After an admin approves this revision, a contributor can publish it from a personal account.",
+    },
+    {
+      who: "an admin",
+      service: false,
+      self_publish: true,
+      message:
+        "Saved revision 3 of deploy-notes as a draft in the review queue. You or tom@example.com can publish it.",
+    },
+  ])("shows $who how to publish and opens the exact draft", async ({ self_publish, message, service }) => {
+    window.history.replaceState(null, "", "/skills?namespace=ns");
+    if (!self_publish) {
+      useStore.setState({
+        whoami: {
+          authenticated: true,
+          subject: "alice",
+          org: "dev",
+          roles: ["writer"],
+          namespaces: ["ns"],
+          is_service_account: service,
+        },
+        myNamespaces: [{ namespace: "ns", role: "writer" }] as MyNamespaceEntry[],
+      });
+    }
+    const publishers = self_publish ? ["tom@example.com"] : ["tom@example.com", "carol@example.com"];
+    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, self_publish, publishers });
     render(
       <>
         <ImportFolder onSaved={() => {}} />
@@ -205,12 +294,16 @@ describe("Import a folder", () => {
       </>,
     );
     pick(FOLDER);
-    dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    const dialog = await screen.findByRole("dialog", { name: "Import a folder" });
     await waitFor(() => expect(within(dialog).getByRole("button", { name: "Send for review" })).toBeEnabled());
+    if (service)
+      expect(
+        within(dialog).getByText(
+          "Service accounts can save drafts. Only people signed in with their own accounts can approve or publish them.",
+        ),
+      ).toBeVisible();
     await userEvent.click(saveButton(dialog));
-    expect(
-      await screen.findByText("Saved revision 3 of deploy-notes as a draft, not served yet. You can publish it now."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(message)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Open draft" }));
     const address = new URLSearchParams(window.location.search);
     expect([address.get("skill"), address.get("revision"), address.get("tab")]).toEqual([

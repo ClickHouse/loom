@@ -1,12 +1,11 @@
 """memory.search vector-ranking service.
 
-Retrieves memories by semantic similarity: query embedding, vector +
-filter SQL against loom.memory_embeddings FINAL, and an additive
-(non-gating) entity-filter boost so entity-named queries surface tagged
-rows even when phrasing is weak.
+Retrieves memories by semantic similarity: query embedding, vector + filter SQL against each
+row's head in loom.memory_embeddings, and an additive (non-gating) entity-filter boost so
+entity-named queries surface tagged rows even when phrasing is weak.
 
-search_trace reuses the same SQL shape with extra columns; keep the two
-paths in lockstep when ranking changes. The handler owns input
+search_trace ranks with the same distance and filters over a `FINAL` read, with extra
+columns; keep the two paths in lockstep when ranking changes. The handler owns input
 validation, Pydantic output, and tracing; the service owns the query.
 
 Modules, each importing only from those listed before it:

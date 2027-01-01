@@ -41,6 +41,8 @@ from .credential_store import VaultCredentialStore
 from .direct_backend import ApprovedProfile, Authorization, DirectBackend
 from .enrollment import ENROLLMENT_CONCURRENT, EnrollmentService
 from .http_service import create_app
+from .live_ops import LiveOpService
+from .live_profiles import LiveProfile, load_live_profiles
 from .mcp_client import (
     MCPDataPolicy,
     MCPLimits,
@@ -50,10 +52,12 @@ from .mcp_client import (
     MCPToolMapping,
     validate_source_config,
 )
-from .read_service import ReadLimits, ReadService
+from .read_service import MAX_ADMITTED_WIRE_BYTES, ReadLimits, ReadService
 from .watch import WatchRegistry
 
 _CONFIG = Path("/etc/loom-source-worker/config.json")
+# The live profiles a worker with `live_ops` runs mapped live operations from.
+_LIVE_DIR = Path("/etc/loom-source-worker/live")
 _VERIFIER = Path("/etc/loom-source-worker/grant-verifier.pem")
 _VAULT_CA = Path("/etc/loom-source-worker/vault-ca.pem")
 _VAULT_TOKEN = Path("/run/loom-source-worker/credentials/vault-token")
@@ -65,7 +69,6 @@ _STATE_KEY_MIN_BYTES = 32
 _STATE_KEY_MAX_BYTES = 4096
 _SOCKET = Path("/run/loom-source-worker/socket/worker.sock")
 _CONFIG_BYTES = 2 * 1024 * 1024
-_MAX_ADMITTED_WIRE_BYTES = 16 * 1024 * 1024
 _BACKLOG = 64
 
 
@@ -83,7 +86,10 @@ class _Settings(Strict):
     vault: _Vault
     read_limits: ReadLimits
     enrollment: bool = False
-    profiles: Annotated[tuple[ApprovedProfile, ...], Field(min_length=1, max_length=4096)]
+    # A worker that runs live operations may approve no profile of its own: its live
+    # profiles are its whole reach.
+    profiles: Annotated[tuple[ApprovedProfile, ...], Field(max_length=4096)]
+    live_ops: bool = False
 
 
 def _known_fields(value: Any, model: Any) -> None:
@@ -107,6 +113,26 @@ def profile_fields(raw: bytes) -> list[dict[str, list[str]] | None]:
     ]
 
 
+def live_profile_digests(raw: bytes, directory: Path) -> list[str]:
+    """The digest of each live profile in `directory`, sorted, as the installed worker
+    version computes it under the worker configuration `raw`; raises StartupError for
+    an invalid one."""
+    return sorted(_live_profiles(_parse_settings(raw), directory))
+
+
+def _live_profiles(settings: _Settings, directory: Path) -> dict[str, LiveProfile]:
+    approved = {profile.digest: profile for profile in settings.profiles}
+    try:
+        profiles = load_live_profiles(
+            directory, approved, content_bytes=settings.read_limits.content_bytes
+        )
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise StartupError("invalid live profile") from None
+    if not profiles:
+        raise StartupError("invalid live profile")
+    return profiles
+
+
 def _parse_settings(raw: bytes) -> _Settings:
     try:
         if not 0 < len(raw) <= _CONFIG_BYTES:
@@ -115,7 +141,7 @@ def _parse_settings(raw: bytes) -> _Settings:
         if not isinstance(document, dict):
             raise ValueError("configuration object")
         profiles = document.get("profiles")
-        if not isinstance(profiles, list) or not 1 <= len(profiles) <= 4096:
+        if not isinstance(profiles, list) or len(profiles) > 4096:
             raise ValueError("profile count")
         _known_fields(document.get("read_limits"), ReadLimits)
         for profile in profiles:
@@ -131,6 +157,8 @@ def _parse_settings(raw: bytes) -> _Settings:
             if "authorization" in profile:
                 _known_fields(profile["authorization"], Authorization)
         settings = _Settings.model_validate_json(json.dumps(document, allow_nan=False))
+        if not (settings.profiles or settings.live_ops):
+            raise ValueError("profile count")
         if (
             settings.worker_id.int == 0
             or not visible_ascii(settings.issuer, 255)
@@ -145,7 +173,7 @@ def _parse_settings(raw: bytes) -> _Settings:
         for profile in settings.profiles:
             if (
                 settings.read_limits.concurrent * profile.config.limits.max_wire_bytes
-                > _MAX_ADMITTED_WIRE_BYTES
+                > MAX_ADMITTED_WIRE_BYTES
             ):
                 raise ValueError("worker wire budget exceeded")
             validate_source_config(profile.config)
@@ -235,6 +263,7 @@ def _authorization_secrets(settings: _Settings) -> AuthorizationSecrets | None:
 
 def _application(settings: _Settings) -> Starlette:
     verifier = _read_verifier(_VERIFIER)
+    live_profiles = _live_profiles(settings, _LIVE_DIR) if settings.live_ops else {}
     token = partial(_read_vault_token, _VAULT_TOKEN)
     try:
         token()
@@ -261,6 +290,20 @@ def _application(settings: _Settings) -> Starlette:
         verifier=verifier,
         backend=backend,
         limits=settings.read_limits,
+    )
+    live = (
+        LiveOpService(
+            service,
+            settings.read_limits,
+            backend,
+            store,
+            live_profiles,
+            issuer=settings.issuer,
+            worker_id=settings.worker_id,
+            verifier=verifier,
+        )
+        if settings.live_ops
+        else None
     )
     enrollment = (
         EnrollmentService(
@@ -292,7 +335,7 @@ def _application(settings: _Settings) -> Starlette:
     )
     if authorization is not None:
         backend.refresh_with(authorization.refresh)
-    app = create_app(service, enrollment, authorization)
+    app = create_app(service, enrollment, authorization, live)
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
@@ -300,6 +343,8 @@ def _application(settings: _Settings) -> Starlette:
             yield
         finally:
             await watches.aclose()
+            if live is not None:
+                await live.aclose()
             if authorization is not None:
                 await authorization.aclose()
             await store.aclose()

@@ -10,15 +10,18 @@ the rows a search pooled, or of the ids they name, scopes each namespace by its 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import ch_params, final_reads, label_scope, pg
 from server.core.hashing import hash_text
 from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.memory.domain.lock import locked_predicate
+from server.memory.domain.protection import protected_sql
 from server.memory.domain.search_types import RowKey
 from server.memory.domain.temporal_sql import DUPLICATE_SQL
 from server.memory.store import pg_memory
@@ -34,7 +37,8 @@ def _s(row: Mapping[str, Any], name: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class OrphanDuplicate:
-    """A live `duplicate` head whose canonical is gone."""
+    """A live `duplicate` head whose canonical is gone, or one of a ring
+    (`find_orphan_duplicates`)."""
 
     memory_id: str
     memory_key: str
@@ -56,17 +60,19 @@ class OrphanDuplicate:
 @dataclass(frozen=True, slots=True)
 class DuplicateCluster:
     """One canonical id and the duplicates naming it: each duplicate is
-    (memory_id, memory_key, agent, created_at)."""
+    (memory_id, memory_key, agent, created_at, version)."""
 
     canonical_id: str
     dup_count: int
     dups: tuple[tuple[Any, ...], ...]
+    held: bool = False
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> DuplicateCluster:
         return cls(
             canonical_id=_s(r, "canonical_id"),
             dup_count=int(r.get("dup_count") or 0),
+            held=bool(r.get("held")),
             dups=tuple(tuple(d) for d in (r.get("dups") or [])),
         )
 
@@ -77,12 +83,18 @@ class CanonicalRef:
 
     memory_key: str
     agent: str
+    created_at: datetime | None
+    version: int
+    held: bool
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> CanonicalRef:
         return cls(
             memory_key=_s(r, "memory_key"),
             agent=_s(r, "agent"),
+            created_at=r.get("created_at"),
+            version=int(r["version"]),
+            held=bool(r.get("held")),
         )
 
 
@@ -113,7 +125,7 @@ class DuplicateStatus:
 
 @dataclass(frozen=True, slots=True)
 class CanonicalRow:
-    """The live active row behind a `duplicate_of` id."""
+    """The live active row behind a `duplicate_of` id, with its attestation columns."""
 
     namespace: str
     canonical_id: str
@@ -130,6 +142,13 @@ class CanonicalRow:
     agent: str = ""
     sensitivity: str = ""
     content_sha256: str = ""
+    verified_by: str = ""
+    verified_sha256: str = ""
+    run_id: str = "-"
+    temporal_anchor: str = ""
+    temporal_confidence: float = 0.0
+    source_resource_id: str = ""
+    entities: tuple[str, ...] = ()
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> CanonicalRow:
@@ -149,6 +168,13 @@ class CanonicalRow:
             agent=_s(r, "agent"),
             sensitivity=_s(r, "sensitivity"),
             content_sha256=hash_text(r.get("content_sha256")),
+            verified_by=_s(r, "verified_by"),
+            verified_sha256=hash_text(r.get("verified_sha256")),
+            run_id=_s(r, "run_id") or "-",
+            temporal_anchor=_s(r, "temporal_anchor"),
+            temporal_confidence=float(r.get("temporal_confidence") or 0.0),
+            source_resource_id=_s(r, "source_resource_id"),
+            entities=tuple(str(e) for e in (r.get("entities") or []) if e),
         )
 
 
@@ -204,30 +230,60 @@ class DuplicatePair:
         )
 
 
+async def chained_duplicates(
+    org: str, label: label_scope.LabelScope, *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """The live duplicates `label` admits whose canonical is itself one, each memory_id with
+    its `duplicate_of`: the links `dedup.duplicate_rings` follows. A report of the
+    namespace's rows, so no version an open publication request lets in
+    (`label_scope.without_requested`)."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    in_label = label_scope.namespaces_sql(
+        label_scope.without_requested(label), params, table="loom.memory"
+    )
+    live = f"""FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND {in_label} AND {DUPLICATE_SQL} AND tombstoned_at IS NULL"""
+    rows = await ch.query_all(
+        f"""
+        SELECT toString(memory_id) AS mid, duplicate_of
+        {live} AND duplicate_of IN (SELECT toString(memory_id) {live})
+        """,
+        params=params,
+    )
+    return {str(r["mid"]): str(r["duplicate_of"]) for r in rows}
+
+
 async def find_orphan_duplicates(
     org: str,
     namespace: str,
     *,
+    rings: Sequence[str],
     batch_size: int = 500,
     ch: _CHClient | None = None,
 ) -> list[OrphanDuplicate]:
-    """Active-head rows stuck at status='duplicate' whose canonical is gone.
+    """Active-head rows stuck at status='duplicate' whose canonical is gone, or that are
+    among `rings` (`dedup.duplicate_rings`). The rows of `rings` come first, and all of
+    them come back even past `batch_size`: one left out would name a row that is served.
 
     A row lands status='duplicate' + duplicate_of=<peer> from
     conflicts.check_on_commit when it's a same-fact/different-words match of a
     LIVE peer (see memory/app/conflicts.py). It's kept in recall but treated as
     non-canonical, deferring to that peer. When the peer later disappears —
     duplicate_of never got set, or the pointed-at memory is now tombstoned /
-    superseded / otherwise not a live served head — the row is an ORPHAN
-    duplicate: there is no canonical left to defer to, yet nothing flips it
-    back. This scan finds those so the caller can re-activate them.
+    superseded — the row is an ORPHAN duplicate: there is no canonical left to
+    defer to, yet nothing flips it back. This scan finds those so the caller can
+    re-activate them.
 
     "Orphan" predicate (evaluated on the argMax latest-version HEAD per identity
     key): live (tombstoned_at IS NULL) AND status='duplicate' AND
-    (duplicate_of='' OR duplicate_of is NOT the memory_id of a live active or
-    conflicted head in the same org+namespace). A duplicate whose duplicate_of
-    still points at one is a REAL duplicate and is left alone: reads serve a
-    conflicted canonical too.
+    (duplicate_of='' OR duplicate_of is NOT the memory_id of a live active,
+    conflicted or duplicate head in the same org+namespace). A duplicate whose
+    duplicate_of still points at one is a REAL duplicate and is left alone: reads
+    serve a conflicted canonical too, and one that is itself a duplicate (a key
+    moved twice) leads on to the row that replaced both texts. When the last row
+    of such a chain goes, only the row that names it is an orphan. A ring leads to
+    no served row and none of its rows is gone, so its rows come in by id.
 
     Aggregations are kept FLAT and alias-safe:
     the freshness input is exposed as `max_version`, NOT aliased `version` —
@@ -235,15 +291,16 @@ async def find_orphan_duplicates(
     argMax(x, max(version)), the aggregate-inside-aggregate (ILLEGAL_AGGREGATION)
     trap. The HAVING clause references the aggregate ALIASES
     (post-aggregation), so `status`/`duplicate_of`/`live` there are the argMax
-    results, not bare columns. The live-active id set is a self-contained
+    results, not bare columns. The live id set is a self-contained
     subquery over the same table (its own argMax head-collapse, same alias
     discipline — no `max(version) AS version` shadow). No FINAL: argMax gives the
     latest state and re-activation is idempotent (a re-activated row is no longer
     status='duplicate', so it's never re-found).
     """
     ch = ch or _default_client()
+    in_ring, bound = ch_params.one_of("memory_id", rings, "rings")
     rows = await ch.query_all(
-        """
+        f"""
         SELECT org, namespace, agent, user_id, session_id, memory_key,
                argMax(status, version)                AS status,
                argMax(duplicate_of, version)          AS duplicate_of,
@@ -252,27 +309,36 @@ async def find_orphan_duplicates(
                toString(argMax(memory_id, version))   AS memory_id,
                max(version)                           AS max_version
         FROM loom.memory
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
         GROUP BY org, namespace, agent, user_id, session_id, memory_key
         HAVING live = 1
            AND status = 'duplicate'
            AND (
-               duplicate_of = ''
+               {in_ring}
+               OR duplicate_of = ''
                OR duplicate_of NOT IN (
                    SELECT toString(argMax(memory_id, version))
                    FROM loom.memory
-                   WHERE org = {org:String} AND namespace = {ns:String}
+                   WHERE org = {{org:String}} AND namespace = {{ns:String}}
                    GROUP BY org, namespace, agent, user_id, session_id, memory_key
                    HAVING argMax(tombstoned_at IS NULL, version) = 1
-                      AND argMax(status, version) IN ('active', 'conflicted')
+                      AND argMax(status, version) IN ('active', 'conflicted', 'duplicate')
                )
            )
-        ORDER BY org, namespace, agent, user_id, memory_key
-        LIMIT {lim:UInt32}
+        ORDER BY {in_ring} DESC, org, namespace, agent, user_id, memory_key
+        LIMIT {{lim:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "lim": int(batch_size)},
+        params={"org": org, "ns": namespace, "lim": max(int(batch_size), len(rings)), **bound},
     )
     return [OrphanDuplicate.from_row(r) for r in rows]
+
+
+# A time limit can pass between the preview check and promotion of the last copy.
+_HELD = (
+    f"(pinned OR {protected_sql()} OR {locked_predicate(now='now64(3)')}"
+    " OR sensitivity = 'high'"
+    " OR expires_at IS NOT NULL OR valid_to IS NOT NULL)"
+)
 
 
 async def find_duplicate_clusters(
@@ -296,14 +362,20 @@ async def find_duplicate_clusters(
         SELECT
             duplicate_of AS canonical_id,
             count() AS dup_count,
-            groupArray(50)((memory_id, memory_key, agent, created_at)) AS dups
+            -- A copy can be the destination of another move outside this page.
+            max({_HELD} OR toString(memory_id) IN (
+                SELECT duplicate_of FROM loom.memory FINAL
+                WHERE org = {{org:String}} AND {in_label}
+                  AND {DUPLICATE_SQL} AND tombstoned_at IS NULL
+            )) AS held,
+            groupArray(50)((memory_id, memory_key, agent, created_at, version)) AS dups
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {in_label}
           AND {DUPLICATE_SQL}
           AND tombstoned_at IS NULL
         GROUP BY duplicate_of
-        ORDER BY dup_count DESC
+        ORDER BY dup_count DESC, canonical_id ASC
         LIMIT {{lim:UInt32}}
         """,
         params=params,
@@ -311,36 +383,35 @@ async def find_duplicate_clusters(
     return [DuplicateCluster.from_row(r) for r in rows]
 
 
-async def get_canonical_row(
+async def canonical_refs(
     org: str,
     namespace: str,
-    memory_id: str,
+    memory_ids: list[str],
     *,
     ch: _CHClient | None = None,
-) -> CanonicalRef | None:
-    """Point-fetch a canonical row of `namespace` by memory_id (UUID): a duplicate names
-    a peer of its own namespace.
-
-    Used by `memory.dedup_list` to enrich clusters with the canonical
-    row's memory_key + agent for display. Returns None if the row was
-    tombstoned, doesn't exist, or the request's label scope leaves it out.
-    """
+) -> dict[str, CanonicalRef]:
+    """Display fields for a page of duplicate groups, including live, non-active
+    originals a person must review individually. No memory text is needed."""
+    if not memory_ids:
+        return {}
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "mid": memory_id}
+    params: dict[str, Any] = {"org": org, "ids": memory_ids}
     in_label = await label_scope.where(params, org=org, targets=[namespace])
-    r = await ch.query_one(
+    rows = await ch.query_all(
         f"""
-        SELECT memory_id, memory_key, agent, value, created_at
+        SELECT toString(memory_id) AS mid, memory_key, agent, created_at, version,
+               ({_HELD} OR status != 'active') AS held
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {in_label}
-          AND memory_id = {{mid:UUID}}
+          AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
-        LIMIT 1
+        ORDER BY version DESC
+        LIMIT 1 BY memory_id
         """,
         params=params,
     )
-    return None if r is None else CanonicalRef.from_row(r)
+    return {str(r["mid"]): CanonicalRef.from_row(r) for r in rows}
 
 
 _UUID_RE = re.compile(
@@ -374,7 +445,9 @@ async def status_by_rows(
     carries the status.
 
     Only rows inside `scope` and the request's label scope are read, so another user's
-    row, or one the request may not read, never names a canonical for this read.
+    row, or one the request may not read, never names a canonical for this read. The
+    condition names the writer column (`label_scope.OWN_ACTOR_COLUMNS`), so the caller's
+    own rows of a set read on those rows alone, which the legs rank, are judged too.
     """
     wanted = sorted({r for r in rows if r.memory_key})
     if not wanted:
@@ -382,7 +455,7 @@ async def status_by_rows(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "rows": wanted}
     in_label = await label_scope.where(
-        params, org=org, targets={target_of(r.namespace) for r in wanted}
+        params, org=org, targets={target_of(r.namespace) for r in wanted}, table="loom.memory"
     )
     in_scope = scope_and(scope, params)
     found = await query_all_sliced(
@@ -413,14 +486,23 @@ async def canonical_rows_by_ids(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> list[CanonicalRow]:
-    """The live ACTIVE rows behind a set of `duplicate_of` ids, one per id:
-    the canonical that answers for a hidden duplicate.
-    Returns nothing for an id whose row is gone or no longer active, so the
-    caller drops the duplicate without a substitute. Malformed ids are
-    skipped rather than bound, and the rest go a form field of ids a statement. A
-    canonical outside `scope` or the request's label scope is not returned: to this read
-    it is gone. Each namespace is scoped by its target (`naming.target_of`), as a read by
-    id scopes its row."""
+    """The live ACTIVE rows behind a set of `duplicate_of` ids, one per id: the canonical
+    that answers for a hidden duplicate. Returns nothing for an id whose row is gone or no
+    longer active, so the caller drops the duplicate without a substitute. Malformed ids are
+    skipped rather than bound, and the rest are bound one form field of ids per statement. A
+    canonical outside `scope` or the request's label scope is not returned: to this read it
+    is gone. The caller's own row of a set read on those rows alone is inside it, by the
+    writer column, as in `status_by_rows`. Each namespace is scoped by its target
+    (`naming.target_of`), as a read by id scopes its row.
+
+    The PREWHERE keeps only the keys that hold one of the ids in some version
+    (`final_reads.keys_holding`), so `FINAL` merges those keys and not every granule that
+    overlaps one the memory_id bloom filter keeps (the widening `final_reads.keyed_by_index`
+    describes). It tests sort-key columns only: it runs before the merge, and a memory_id,
+    state or label test there would drop a key's newer version and serve an older one. The
+    key set and the read take one snapshot of the parts, so a key rebound meanwhile is in
+    both or in neither, and the query condition cache is off: it keeps granules by part
+    name, while the set's rows change."""
     ids = _uuid_strings(memory_ids)
     nss = sorted({target_of(str(n)) for n in namespaces if n})
     if not ids or not nss:
@@ -430,24 +512,33 @@ async def canonical_rows_by_ids(
         return [_canonical_row(h) for h in heads]
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
-    in_label = await label_scope.where(params, org=org, targets=nss)
+    in_label, in_names = await label_scope.terms(params, org=org, targets=nss, table="loom.memory")
     in_scope = scope_and(scope, params)
+    in_keys = final_reads.keys_holding(
+        "loom.memory",
+        "namespace, agent, user_id, session_id, memory_key",
+        f"org = {{org:String}} AND {in_names} AND memory_id IN {{ids:Array(UUID)}}",
+    )
     rows = await query_all_sliced(
         ch,
         f"""
         SELECT namespace, toString(memory_id) AS canonical_id, memory_key, memory_type,
-               value, tags, version, agent, session_id, user_id, source_class, sensitivity,
-               content_sha256, toString(created_at) AS created_at,
+               value, tags, entities, version, agent, session_id, user_id, run_id,
+               source_class, sensitivity,
+               toString(temporal_anchor) AS temporal_anchor, temporal_confidence,
+               source_resource_id,
+               content_sha256, verified_by, verified_sha256, toString(created_at) AS created_at,
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL
-        WHERE org = {{org:String}}
-          AND {in_label}
+        PREWHERE org = {{org:String}} AND {in_keys}
+        WHERE {in_label}
           AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
           AND status = 'active'{in_scope}
         ORDER BY namespace, memory_id, version DESC
         LIMIT 1 BY namespace, memory_id
-        SETTINGS select_sequential_consistency = 0
+        SETTINGS select_sequential_consistency = 0, enable_shared_storage_snapshot_in_query = 1,
+            use_query_condition_cache = 0
         """,
         params,
         "ids",
@@ -477,7 +568,8 @@ async def live_ids_in_scope(
     ch: _CHClient | None = None,
 ) -> set[str]:
     """The ids among `memory_ids` whose row is live (not tombstoned) inside `scope` and the
-    request's label scope, whatever its status: a successor that was itself superseded or
+    request's label scope (the caller's own rows by the writer column, as in
+    `status_by_rows`), whatever its status: a successor that was itself superseded or
     conflicted still names a row this read may see. Each namespace is scoped by its target
     (`naming.target_of`). Malformed ids are skipped rather than bound."""
     ids = _uuid_strings(memory_ids)
@@ -488,7 +580,7 @@ async def live_ids_in_scope(
         return {mid for _, mid in await pg_memory.keys_by_ids(org, nss, ids, scope=scope)}
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
-    in_label = await label_scope.where(params, org=org, targets=nss)
+    in_label = await label_scope.where(params, org=org, targets=nss, table="loom.memory")
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
         f"""
@@ -516,8 +608,12 @@ async def superseded_successors(
     search pooled: its `superseded_by` id, the successor's memory_key when that row is
     still live, and the retirement instant (`invalid_at`, else the row's own `updated_at`).
     The pooled rows only, a slice of them per statement. Both the superseded row and its
-    successor are read inside `scope` and the request's label scope: a successor outside
-    them is unnamed ('')."""
+    successor are read inside `scope` and the request's label scope, the caller's own rows
+    by the writer column as in `status_by_rows`: a successor outside them is unnamed ('').
+
+    The successors are read keys first, as in `canonical_rows_by_ids` and with its settings:
+    `FINAL` merges only the keys that hold, in any version, an id that a version of a pooled
+    row names. The join then keeps only a link between two newest versions."""
     wanted = sorted({r for r in rows if r.memory_key})
     if not wanted:
         return []
@@ -525,10 +621,21 @@ async def superseded_successors(
         return await _successors_from_heads(org, wanted, scope)
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "rows": wanted}
-    in_label = await label_scope.where(
-        params, org=org, targets={target_of(r.namespace) for r in wanted}
+    in_label, in_names = await label_scope.terms(
+        params, org=org, targets={target_of(r.namespace) for r in wanted}, table="loom.memory"
     )
     in_scope = scope_and(scope, params)
+    pooled = (
+        "org = {org:String} AND (namespace, agent, user_id, session_id, memory_key) "
+        "IN {rows:Array(Tuple(String, String, String, String, String))}"
+    )
+    # A key's versions from before it was replaced name nothing: '' would add the zero id.
+    in_keys = final_reads.keys_holding(
+        "loom.memory",
+        "namespace, agent, user_id, session_id, memory_key",
+        f"org = {{org:String}} AND {in_names} AND memory_id IN (SELECT "
+        f"toUUIDOrZero(superseded_by) FROM loom.memory WHERE {pooled} AND superseded_by != '')",
+    )
     found = await query_all_sliced(
         ch,
         f"""
@@ -540,9 +647,7 @@ async def superseded_successors(
             SELECT namespace, agent, user_id, session_id, memory_key, superseded_by,
                    invalid_at, updated_at, created_at
             FROM loom.memory FINAL
-            WHERE org = {{org:String}}
-              AND (namespace, agent, user_id, session_id, memory_key)
-                  IN {{rows:Array(Tuple(String, String, String, String, String))}}
+            WHERE {pooled}
               AND {in_label}
               AND status = 'superseded'
               AND tombstoned_at IS NULL{in_scope}
@@ -550,11 +655,12 @@ async def superseded_successors(
         LEFT JOIN (
             SELECT namespace, toString(memory_id) AS mid, memory_key
             FROM loom.memory FINAL
-            WHERE org = {{org:String}}
-              AND {in_label}
+            PREWHERE org = {{org:String}} AND {in_keys}
+            WHERE {in_label}
               AND tombstoned_at IS NULL{in_scope}
         ) AS s ON s.namespace = m.namespace AND s.mid = m.superseded_by
-        SETTINGS select_sequential_consistency = 0
+        SETTINGS select_sequential_consistency = 0, enable_shared_storage_snapshot_in_query = 1,
+            use_query_condition_cache = 0
         """,
         params,
         "rows",

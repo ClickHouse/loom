@@ -46,6 +46,11 @@ DEFAULT_SOURCE = "qa"
 # with a letter (matched whole, with fullmatch). Document sources
 # (`knowledge.source.add`) take the same rule.
 SOURCE_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{1,31}")
+# The key of a registry namespace entry, on a binding switched to Loom's store, that keeps
+# its repositories and audience containers as the external database spells them, for
+# switching back: `{"repos": [...], "containers": [...]}`. The entry's own `repos` and
+# `audience` hold them as Loom's addresses spell them, which every build reads.
+DATABASE_SPELLING = "database_spelling"
 
 _SETTING = "LOOM_TRACKER_SOURCES_JSON"
 
@@ -95,6 +100,11 @@ class TrackerEndpoint:
     # Unique in the deployment: an operator source's name, or `registry_key(org, name)`
     # for a registry row. Its client, breaker and contract report are keyed by it.
     key: str = ""
+    # What it reads: `external`, the database above, or `loom`, the documents of the
+    # namespaces its `store_spec_json` names (a registry row's only; no host, database or
+    # credential)
+    store: str = "external"
+    store_spec_json: str = ""
 
     @property
     def configured(self) -> bool:
@@ -130,7 +140,8 @@ class DbSource:
     # Opened, for the reads; '' when the stored one does not open.
     password: str = field(repr=False)
     # namespace → {"repos": [...], "restricted": bool, "join_policy": "" | open | approval,
-    #              "audience"?: {"containers": [...], "values": [...]}}
+    #              "audience"?: {"containers": [...], "values": [...]},
+    #              "database_spelling"?: {"repos": [...], "containers": [...]}}
     namespaces: dict[str, dict[str, Any]] = field(default_factory=dict)
     created_by: str = ""
     # The tracker's schema mapping as JSON ('' = loom's logical
@@ -145,6 +156,11 @@ class DbSource:
     # The stored password is sealed under the sealing root, which the key manager has not
     # unwrapped in this process: `password` is '' until the snapshot is read again.
     password_waits: bool = False
+    # `external` (the database above) or `loom` (Loom's own store, as `store_spec_json`
+    # says: host, database and credential are the external database kept for switching
+    # back, empty for a binding added on Loom's store)
+    store: str = "external"
+    store_spec_json: str = ""
 
     @property
     def password_unopened(self) -> bool:
@@ -157,6 +173,11 @@ def registry_key(org: str, name: str) -> str:
     """The key of an org's registry row. A source name holds no '/', so no registry key
     is an operator source's name."""
     return f"{org}/{name}"
+
+
+def is_registry_key(key: str) -> bool:
+    """Whether `key` is a registry row's (`registry_key`), not an operator source's name."""
+    return "/" in key
 
 
 def key_name(key: str) -> str:
@@ -299,10 +320,25 @@ def _operator(text: str) -> _Operator:
 # --- the parser (one for every source) ------------------------------------------
 
 
-def _endpoint_from_json(key: str, name: str, org: str, raw: Any) -> TrackerEndpoint | None:
+def _endpoint_from_json(
+    key: str, name: str, org: str, raw: Any, *, registry: bool = False
+) -> TrackerEndpoint | None:
+    """A source's endpoint. That of a registry row on Loom's store has no host or database,
+    whatever external database the row keeps for switching back; every other source needs
+    both, the operator's always: its JSON declares external sources only."""
     if not isinstance(raw, dict):
         _warn_once(f"source:{key}", f"{_SETTING} source {key!r} is not an object")
         return None
+    if registry and raw.get("store") == "loom":
+        return TrackerEndpoint(
+            name=name,
+            host="",
+            database="",
+            org=org,
+            key=key,
+            store="loom",
+            store_spec_json=str(raw.get("store_spec") or ""),
+        )
     host = host_of(str(raw.get("host") or ""))
     database = str(raw.get("database") or "").strip()
     if not host or not database:
@@ -465,8 +501,16 @@ def _build(operator_text: str, credentials_text: str, rows: list[DbSource]) -> _
         if op.source_org.get(s.name) == s.org:
             key = s.name  # the operator's source of this org wins by name
         else:
-            raw = {"host": s.host, "port": s.port, "secure": s.secure, "database": s.database}
-            ep = _endpoint_from_json(key, s.name, s.org, {**raw, "mapping": s.mapping_json})
+            raw = {
+                "host": s.host,
+                "port": s.port,
+                "secure": s.secure,
+                "database": s.database,
+                "mapping": s.mapping_json,
+                "store": s.store,
+                "store_spec": s.store_spec_json,
+            }
+            ep = _endpoint_from_json(key, s.name, s.org, raw, registry=True)
             if ep is not None:
                 endpoints[key] = ep
             if (cred := _credential({"user": s.user, "password": s.password})) is not None:
@@ -645,6 +689,7 @@ def operator_orgs_for(config: Settings) -> set[str]:
 
 
 __all__ = [
+    "DATABASE_SPELLING",
     "DEFAULT_SOURCE",
     "SOURCE_NAME_RE",
     "DbSource",
@@ -659,6 +704,7 @@ __all__ = [
     "endpoints",
     "endpoints_for",
     "host_of",
+    "is_registry_key",
     "key_for",
     "key_name",
     "mapping_for",

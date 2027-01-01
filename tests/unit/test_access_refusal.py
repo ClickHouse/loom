@@ -114,7 +114,7 @@ def test_a_refused_collection_points_at_collection_list_and_a_namespace_does_not
     assert mcp_auth.DASHBOARD_REQUEST in other["structuredContent"]["error"]
 
 
-def test_an_assistant_connection_is_pointed_at_no_tool_it_cannot_call() -> None:
+def test_a_connection_without_a_router_is_pointed_at_no_tool_it_cannot_call() -> None:
     auth = AuthInfo(
         subject="avery@example.com",
         org="clickhouse",
@@ -123,13 +123,13 @@ def test_an_assistant_connection_is_pointed_at_no_tool_it_cannot_call() -> None:
         is_service_account=False,
     )
     col = mcp_auth._not_accessible_result(
-        "loom_knowledge_search", auth, "col-research", org="clickhouse", assistant=True
+        "loom_knowledge_search", auth, "col-research", org="clickhouse", no_router=True
     )
     text = col["structuredContent"]["error"]
     assert "admin" in text
     assert "loom_op" not in text and "loom_search" not in text
     plain = mcp_auth._not_accessible_result(
-        "loom_knowledge_search", auth, "other", org="clickhouse", assistant=True
+        "loom_knowledge_search", auth, "other", org="clickhouse", no_router=True
     )
     assert mcp_auth.DASHBOARD_REQUEST in plain["structuredContent"]["error"]
     assert "loom_search" not in plain["structuredContent"]["error"]
@@ -327,7 +327,7 @@ def test_a_namespace_or_collection_refusal_says_why_a_held_platform_admin_does_n
         writer = replace(holder, roles=(Role.WRITER,))
         for ns in ("team-x", "col-team-docs", "col-me-0123456789abcdef"):
             for auth, noted in ((holder, True), (writer, False)):
-                for flags in ({}, {"unverified": True}, {"assistant": True}, {"away": True}):
+                for flags in ({}, {"unverified": True}, {"no_router": True}, {"away": True}):
                     text = mcp_auth._not_accessible_result(
                         "loom_memory_get", auth, ns, org="clickhouse", **flags
                     )["structuredContent"]["error"]
@@ -470,6 +470,25 @@ async def test_an_ordinary_name_the_token_cannot_read_keeps_its_way_in(
     else:
         assert code == ar.refusal(auth, "clickhouse", "code-nope", noted=False)
         assert "dashboard's Repositories page" in code["error"]
+
+
+async def test_an_ops_own_step_in_place_of_the_screens_leaves_one_period(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the screen's refusal of a namespace for `assistant.ask`, whose own step
+    stands in for the screen's, keeps the period that ended the screen's step: the text
+    would read `list.. Omit`."""
+    from server.transport import mcp
+
+    monkeypatch.setattr(mcp_auth, "_may_read", AsyncMock(return_value=(False, False)))
+    args = {"org": "clickhouse", "namespace": "team-x", "question": "q"}
+    params = {"name": "loom_assistant_ask", "arguments": args}
+    call = {"id": 1, "method": "tools/call", "params": params}
+    out = await mcp._screened(call, _person(), None)
+    assert out is not None, "the call was dispatched"
+    text = out["result"]["content"][0]["text"]
+    assert mcp_auth.NAMESPACE_NEXT not in text
+    assert "accessible list. Omit the namespace argument" in text and ".." not in text
 
 
 @pytest.fixture
@@ -684,6 +703,71 @@ def test_an_end_user_tokens_read_tells_nothing_of_the_audience_it_names(
     assert (status, said["detail"]["reason"]) == (403, "audience_user_rows")
     assert mcp["structuredContent"]["reason"] == "audience_user_rows"
     assert looked_up == []
+
+
+def test_a_read_of_one_users_rows_under_an_audience_says_why_on_both_transports(
+    callers: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a transport drops the reason of the read scope's refusal: a read that
+    names an audience and a `user_id` is refused 403 `audience_user_rows`
+    (`gates.read_scope`)."""
+    import server.code.app.member_writes as member_writes
+    from server.auth import reach, sharing
+
+    async def _admitted(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _groups(org: str) -> frozenset[str]:
+        return frozenset({"group:g1"})
+
+    # The role gate admits the bot, so the call reaches the read scope.
+    monkeypatch.setattr(member_writes, "authorize_op", _admitted)
+    monkeypatch.setattr(sharing, "groups_with_members", _groups)
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="enforced"))
+    monkeypatch.setattr(mcp_auth, "_may_read", AsyncMock(return_value=(True, False)))
+    body = {
+        "org": "clickhouse",
+        "namespace": "code-loom",
+        "query": "q",
+        "audience": "group:g1",
+        "user_id": "u1",
+    }
+    http = callers["http"]("plain", "code.search", body)
+    mcp = callers["mcp"]("plain", "loom_code_search", body)["structuredContent"]
+    said = http.json()["detail"]
+    assert (http.status_code, said["reason"]) == (403, "audience_user_rows"), http.text
+    assert (mcp["code"], mcp.get("reason")) == (said["code"], "audience_user_rows"), mcp
+    assert said["message"] == mcp["message"]
+
+
+def test_a_read_scope_that_names_no_user_is_refused_400_over_http(
+    callers: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when HTTP answers a read scope that does not resolve otherwise than 400
+    `IDENTITY_INCOMPLETE` in the refusal's own words (`gates.read_scope`), leaves the
+    refusal off the ledger, or runs the handler: a token bound to its own user's rows
+    that names no user, on a call that names none either."""
+    import server.auth.bearer as bearer_mod
+    import server.code.app.member_writes as member_writes
+    from server.core.errors import IdentityIncompleteError
+    from server.identity.domain.read_scope import resolve_read_filters
+
+    unpinned = replace(_person(), read_scope="own_user")
+    with pytest.raises(IdentityIncompleteError) as refusal:
+        # The scope `memory.search` asks for when its body names none.
+        resolve_read_filters(requested="namespace", user_id=None, session_id=None, auth=unpinned)
+    monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(return_value=unpinned))
+    # The role gate admits the token, so the call reaches the read scope.
+    admits, handled = AsyncMock(return_value=None), AsyncMock()
+    monkeypatch.setattr(member_writes, "authorize_op", admits)
+    monkeypatch.setattr("server.transport.gates.handled", handled)
+    body = {"org": "clickhouse", "namespace": "code-loom", "query": "q"}
+    r = callers["http"]("unpinned", "memory.search", body)
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"] == {"code": "IDENTITY_INCOMPLETE", "message": str(refusal.value)}
+    assert [row["error_code"] for row in callers["ledger"]] == ["IDENTITY_INCOMPLETE"]
+    admits.assert_awaited_once()
+    handled.assert_not_awaited()
 
 
 def test_a_grants_only_bots_other_op_is_refused_with_its_reason(callers: dict[str, Any]) -> None:

@@ -37,7 +37,8 @@ settingsFile:
   # passes, its printed ceiling.
   namespace_scan_ceiling_rows: 25000
   # The ClickHouse service's backup frequency: never set below it. Under the Postgres
-  # authority the memory journal keeps two intervals and an hour (clickhouse-cloud.md).
+  # authority the memory journal and the published document texts keep two intervals and
+  # an hour (clickhouse-cloud.md).
   ch_backup_interval_minutes: 1440
   # One row per op in agent_events and agent_events_private, kept 90 days rather than
   # forever. This is the table default, not a cap: a namespace's own retention_days, or

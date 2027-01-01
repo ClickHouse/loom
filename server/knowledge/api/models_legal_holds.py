@@ -73,7 +73,8 @@ class HoldTargetOut(BaseModel):
     # removed; null for a `document` or `repository` target.
     source_state: Literal["live", "retired"] | None = None
     # The document's title for a `document` target ('' when untitled, null when no row has
-    # the address); '' for a `source` or `repository` target.
+    # the address, `masked` for a titled one where a field class of the hold's namespace
+    # is hidden from the request); '' for a `source` or `repository` target.
     title: str | None = None
 
 
@@ -90,7 +91,7 @@ class TargetCoverage(BaseModel):
 class WaitingErasure(BaseModel):
     # The erasure, as `erasure.status` takes it.
     erasure_id: str
-    # The reference its requester gave, "" for none.
+    # The reference its waiting rows carry, "" for none.
     reference: str = ""
     # Its documents the hold keeps, not erased yet.
     documents: int
@@ -184,6 +185,8 @@ class WouldRun(BaseModel):
 
 class HeldDocument(BaseModel):
     source_uri: str
+    # '' when untitled; `masked` for a titled document where a field class of the hold's
+    # namespace is hidden from the request.
     title: str
     # When the document's source last changed; null when it records none.
     item_time: datetime | None = None

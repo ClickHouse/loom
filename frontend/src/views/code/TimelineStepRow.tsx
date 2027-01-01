@@ -55,7 +55,8 @@ export interface TimelineStepRowProps {
   sameSecond: boolean;
 }
 
-/** A step's open button: its time after the session's start, its icon and what it was. */
+/** A step's open button: its time after the session's start, its icon and what it was, in two
+ *  parts. On a phone the second takes a line of its own: beside the first it has no room. */
 export function StepHead({
   rowKey,
   ts,
@@ -85,7 +86,7 @@ export function StepHead({
         <span className="sr-only">{elapsedLabel(start, ts)}</span>
       </time>
       <Icon name={icon} size="sm" aria-hidden="true" className="shrink-0 text-text-muted" />
-      {children}
+      <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-2">{children}</span>
     </button>
   );
 }
@@ -171,8 +172,11 @@ function CallQuery({ step }: { step: TimelineStep }) {
  *  it is never shown. */
 function LocalPath({ step }: { step: TimelineStep }) {
   if (step.redacted) return <span className="italic text-text-muted">{PATH_HIDDEN}</span>;
-  const span = step.start_line > 0 ? `:${step.start_line}-${step.end_line || step.start_line}` : "";
-  return <span className="font-mono text-xs">{`${step.path}${span}`}</span>;
+  return <span className="font-mono text-xs">{pathText(step)}</span>;
+}
+
+function pathText({ path, start_line, end_line }: TimelineStep): string {
+  return start_line > 0 ? `${path}:${start_line}-${end_line || start_line}` : path;
 }
 
 function StepDetails({
@@ -225,6 +229,12 @@ function StepDetails({
           </>
         ) : (
           <>
+            {/* The row's head cuts a long path. */}
+            {step.path && !step.redacted && (
+              <MetaRow label="Path" mono>
+                {pathText(step)}
+              </MetaRow>
+            )}
             <MetaRow label="Decision" mono>
               {step.decision}
             </MetaRow>

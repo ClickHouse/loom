@@ -20,11 +20,21 @@ import pytest
 
 from server.clients import recording
 from server.core.secrets_at_rest import seal
-from server.knowledge.app import recording_discovery, source_sync
-from server.knowledge.domain import recording_scope
+from server.knowledge.app import (
+    recording_discovery,
+    recording_summaries,
+    source_sync,
+    source_sync_recording,
+)
+from server.knowledge.domain import media, recording_scope
 from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import settings
 from tests.fixtures.recording_store import RecordingStore
+from tests.unit.test_knowledge_source_recordings import (
+    MEETING_TRANSCRIPT_SCOPE,
+    _counted_fetches,
+    _transcribing,
+)
 from tests.unit.test_knowledge_source_sync import (  # noqa: F401
     NS,
     ORG,
@@ -322,6 +332,173 @@ def test_a_user_gone_in_the_first_window_is_not_asked_in_the_later_ones(
         ORDER[2],
     ] * 2
     assert _detail(world, NAME)["users_not_found"] == 1
+
+
+# an account
+
+
+def _account(**config: Any) -> KnowledgeSource:
+    return dataclasses.replace(
+        _scoped(),
+        config={"provider": "zoom", "scope": "account", "audience": "namespace"} | config,
+    )
+
+
+def _staff(store: RecordingStore, n: int) -> list[str]:
+    """`n` more active users of the account, by store user id."""
+    ids = [f"s-{k}" for k in range(n)]
+    for k, user in enumerate(ids):
+        store.add_user(user, f"staff{k}@example.com")
+    return ids
+
+
+@pytest.mark.parametrize("total", [True, False], ids=["total", "no-total"])
+def test_an_account_over_the_bound_ends_the_turn_before_any_listing_and_keeps_its_place(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+    total: bool,
+) -> None:
+    """An account of 14 active users against a bound of 10 lists no meeting, writes and
+    retires nothing and keeps its cursor: the store's total answers in one users request,
+    and without one the listing stops once 11 users were read."""
+    world.sources = [_account()]
+    store.add_meeting("u-0", store.meeting("m-kept", _days_ago(3)))
+    asyncio.run(source_sync.run_sync())
+    assert _written(world) == ["m-kept"]
+    cursor = _detail(world, NAME)["window_cursor"]
+    _staff(store, 11)
+    store.add_meeting("u-1", store.meeting("m-new", _days_ago(1)))
+    store.page_size, store.answers_total = 1, total
+    monkeypatch.setattr(settings, "knowledge_recording_account_max_users", 10)
+    store.requests.clear()
+    world.upserts.clear()
+    out = asyncio.run(source_sync.run_sync(full=True))
+    assert store.listings() == [] and world.upserts == [] and store.downloads() == []
+    assert (out.changed, out.removed) == (0, 0) and _written(world) == ["m-kept"]
+    assert len(store.user_listings()) == (1 if total else 11)
+    detail = _detail(world, NAME)
+    assert detail["status"] == "too_many_users"
+    assert "more than 10 active users" in detail["error"]
+    assert "knowledge_recording_account_max_users" in detail["error"]
+    assert detail["window_cursor"] == cursor
+
+
+def test_an_account_whose_credential_cannot_list_its_users_names_the_scope(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """Fails when the turn asks the store for the account's users without the scope that
+    lists them, whose 403 names no scope, or lists, writes or retires anything."""
+    world.sources = [_account()]
+    store.add_meeting("u-0", store.meeting("m-kept", _days_ago(3)))
+    asyncio.run(source_sync.run_sync())
+    cursor = _detail(world, NAME)["window_cursor"]
+    store.scopes = " ".join(s for s in store.scopes.split() if s not in recording.USER_LIST_SCOPES)
+    store.requests.clear()
+    world.upserts.clear()
+    out = asyncio.run(source_sync.run_sync(full=True))
+    assert store.user_listings() == [] and store.listings() == [] and world.upserts == []
+    assert (out.changed, out.removed) == (0, 0) and _written(world) == ["m-kept"]
+    detail = _detail(world, NAME)
+    assert detail["status"] == "credential_invalid"
+    assert detail["error"] == recording_scope.USERS_SCOPE_TEXT.format(
+        scope=recording.USER_LIST_SCOPES[0]
+    )
+    assert detail["window_cursor"] == cursor
+
+
+def test_an_account_over_the_bound_sweeps_no_summary_and_adds_no_link(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The turn ends at the bound: neither the sweep of orphaned summaries, which retires
+    copies, nor the links leg, which asks the store and writes maps, runs after it."""
+    ran: list[str] = []
+
+    async def _links_on(*_: Any) -> tuple[bool, bool]:
+        return True, False  # links on, not following the store
+
+    async def _links_first(*_: Any) -> dict[str, Any]:
+        return {"applied": False, "stored": True, "cursor": ""}
+
+    def _spy(name: str, answer: Any) -> Any:
+        async def _call(*_: Any, **__: Any) -> Any:
+            ran.append(name)
+            return answer
+
+        return _call
+
+    monkeypatch.setattr(source_sync_recording, "_switches", _links_on)
+    monkeypatch.setattr(source_sync_recording, "_links_first", _links_first)
+    monkeypatch.setattr(recording_summaries, "sweep", _spy("sweep", None))
+    monkeypatch.setattr(source_sync_recording, "_links_on_leg", _spy("links", {}))
+    world.sources = [_account()]
+    asyncio.run(source_sync.run_sync())
+    assert ran == ["sweep", "links"]  # a turn under the bound runs both
+    ran.clear()
+    monkeypatch.setattr(settings, "knowledge_recording_account_max_users", 2)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert _detail(world, NAME)["status"] == "too_many_users" and ran == []
+
+
+def test_an_account_at_the_bound_is_walked_by_store_user_id(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    staff = _staff(store, 7)
+    monkeypatch.setattr(settings, "knowledge_recording_account_max_users", 10)
+    world.sources = [_account(backfill_days=30)]
+    store.add_meeting("s-0", store.meeting("m-staff", _days_ago(2)))
+    asyncio.run(source_sync.run_sync())
+    assert _written(world) == ["m-staff"]
+    listed = [user for user, *_ in store.listings()]
+    walked = [
+        u
+        for _, u in recording_scope.walk_order(
+            SOURCE_ID, ["u-0", "u-1", "u-2", *staff], frozenset()
+        )
+    ]
+    assert listed == walked
+    detail = _detail(world, NAME)
+    assert (detail["status"], detail["users_total"]) == ("ok", 10)
+
+
+def test_an_account_leaves_out_the_users_it_excludes_by_email_or_by_id(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    world.sources = [_account(exclude_users=[USERS[0].upper(), "u-1"], backfill_days=30)]
+    for n in range(3):
+        store.add_meeting(f"u-{n}", store.meeting(f"m-{n}", _days_ago(3)))
+    asyncio.run(source_sync.run_sync())
+    assert {user for user, *_ in store.listings()} == {"u-2"}
+    assert _written(world) == ["m-2"]
+    assert _detail(world, NAME)["users_total"] == 1
+
+
+def test_an_inactive_user_is_not_read_and_an_account_turn_cut_by_the_pass_bound_goes_on(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store.add_user("u-away", "away@example.com", status="inactive")
+    world.sources = [_account(backfill_days=90)]
+    order = [
+        u for _, u in recording_scope.walk_order(SOURCE_ID, ["u-0", "u-1", "u-2"], frozenset())
+    ]
+    uncut = source_sync.Pass.cut_by
+    _cut_after(monkeypatch, 4, store)  # the first window, then the first user of the second
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, NAME)
+    assert (detail["users_walked"], detail["users_total"]) == (1, 3)
+    monkeypatch.setattr(source_sync.Pass, "cut_by", uncut)
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert store.listings()[0][0] == order[1]
+    assert "u-away" not in {user for user, *_ in store.listings()}
 
 
 # progress and position
@@ -699,6 +876,66 @@ def test_an_incremental_turn_cut_while_it_lists_writes_the_batches_listed_before
     assert _written(world) == [f"m-new-{n}" for n in range(len(USERS))]
 
 
+@pytest.mark.parametrize("arrives", ["meeting_transcript", "transcript_file"])
+def test_an_incremental_walk_reads_a_machine_copy_again_only_once_its_listing_changes(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+    arrives: str,
+) -> None:
+    """A transcriber's copy of a meeting listed with no transcript file is unchanged to an
+    incremental walk, which reads no meeting transcript of it and charges none of the pass
+    bound. A transcript file listed since is read at once; a meeting transcript the store
+    made since, at the next full walk."""
+    jobs = _transcribing(monkeypatch)
+    fetched = _counted_fetches(monkeypatch)
+    store.scopes = f"{store.scopes} {MEETING_TRANSCRIPT_SCOPE}"
+    world.sources = [_scoped(transcribe=True)]
+    started = _days_ago(0.1)
+    store.add_meeting(ORDER[0], store.meeting("m-1", started, transcript=False))
+    store.meeting_transcripts["m-1"] = store.ready("m-1", _days_ago(0.05))
+    asyncio.run(source_sync.run_sync())
+    uri = "https://api.zoom.us/v2/meetings/m-1/recordings"
+    # The copy a transcription job wrote, which no store transcript has replaced.
+    world.docs[uri]["metadata"]["source_revision"] = media.machine_revision(started)
+    store.meeting_transcripts["m-1"] = {"can_download": False}
+
+    def walk(*, full: bool = False) -> None:
+        store.requests.clear()
+        fetched.clear()
+        world.upserts.clear()
+        asyncio.run(source_sync.run_sync(full=full))
+        assert _detail(world, NAME)["status"] == "ok"
+
+    walk()
+    assert store.asked("transcript") == [] and fetched == [] and world.upserts == []
+    if arrives == "transcript_file":
+        store.meetings[ORDER[0]] = [store.meeting("m-1", started)]
+        walk()
+        assert fetched == [uri] and world.docs[uri]["metadata"]["source_revision"] == started
+        return
+    store.meeting_transcripts["m-1"] = store.ready("m-1", _days_ago(0.01))
+    walk()
+    assert store.asked("transcript") == [] and fetched == [] and world.upserts == []
+    walk(full=True)
+    assert store.asked("transcript") == ["m-1"] and fetched == [uri] and jobs == []
+    assert world.docs[uri]["metadata"]["source_revision"] == f"{started}#meeting"
+
+
+def test_a_meeting_queued_for_transcription_names_the_user_its_listing_named(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A settled meeting a user's listing names with no transcript is queued with that
+    user's key, which its copy names as a transcript's copy does."""
+    jobs = _transcribing(monkeypatch)
+    world.sources = [_scoped(transcribe=True)]
+    store.add_meeting(ORDER[1], store.meeting("m-1", _days_ago(3), transcript=False))
+    asyncio.run(source_sync.run_sync())
+    assert [(r.item_id, r.file_id, r.host_key) for r in jobs] == [("m-1", "v-m-1", KEYS[1])]
+
+
 def test_checkpoints_are_saved_at_most_every_thirty_seconds_and_at_each_window_end(
     world: _World,  # noqa: F811
     store: RecordingStore,
@@ -848,3 +1085,159 @@ def test_the_probe_names_an_unknown_user_by_their_index_as_sent_and_skips_exclud
 
 def _scope_of(**config: Any) -> recording_scope.RecordingScope:
     return recording_scope.parse(_scoped(**config).config)[0]
+
+
+def test_a_meeting_stopped_and_started_found_by_user_is_one_document_naming_its_files(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """Both transcript files of an instance a user's listing names are read into one
+    document, the second file's turn placed in its own file."""
+    from server.knowledge.app import discussion_hits
+    from server.knowledge.domain.discussion import CitedSpan
+
+    world.sources = [_scoped()]
+    meeting = store.meeting("m-1", "2026-11-03T14:00:00Z")
+    first = meeting["recording_files"][0]
+    second = {**first, "id": "t-m-1-b", "download_url": "https://files.zoom.us/rec/download/m-1b"}
+    second["recording_start"] = "2026-11-03T14:20:00Z"
+    meeting["recording_files"].append(second)
+    meeting["start_time"] = _days_ago(3)
+    store.add_meeting(ORDER[0], meeting)
+    store.texts = {
+        "m-1": "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nAda North: We keep the hash join.\n",
+        "m-1b": "WEBVTT\n\n00:00:05.000 --> 00:00:08.000\nGrace West: Back after the stop.\n",
+    }
+    asyncio.run(source_sync.run_sync())
+    uri = "https://api.zoom.us/v2/meetings/m-1/recordings"
+    doc, tm = world.docs[uri], world.turn_maps[uri]
+    assert doc["content"].index("We keep the hash join.") < doc["content"].index("Back after")
+    assert tm.recording_files == 2
+    assert [(t.recording_file, t.offset_start_ms) for t in tm.turns] == [(1, 1000), (2, 5000)]
+    span = CitedSpan(
+        namespace=NS,
+        source_uri=uri,
+        revision=1,
+        doc_start=doc["content"].index("Grace West"),
+        doc_end=len(doc["content"]),
+        narrow=None,
+        base=0,
+        limit=None,
+        kind="meeting",
+        title="",
+        source_link=None,
+        item_time=None,
+        link_source=None,
+    )
+    hit = discussion_hits.hit_discussion(tm, span, all_turns=False, link_on=True)
+    assert hit.offset_text == "0:05 into recording 2 of 2"
+
+
+# participants, title and speakers of a meeting found by user
+
+PARTICIPANTS_SCOPE = "meeting:read:list_past_participants:admin"
+SPEAKERS = """WEBVTT
+
+00:00:01.000 --> 00:00:04.000
+Ada North: The rollout waits for the index rebuild.
+
+00:00:05.000 --> 00:00:09.000
+Grace West: Then the migration goes first.
+
+00:00:10.000 --> 00:00:12.000
+Ada Nort: And the planner pass moves later.
+"""
+
+
+def test_a_meeting_found_by_user_is_titled_by_its_topic_and_ties_a_speaker_by_exact_name(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """With the participant scope, a meeting a user's listing names is titled by its topic
+    and start, its map lists its participants with their emails, and a speaker is tied to
+    the one participant whose name matches exactly: never to two of that name, nor to a
+    near match."""
+    store.scopes = f"{store.scopes} {PARTICIPANTS_SCOPE}"
+    world.sources = [_scoped()]
+    start = _days_ago(3)
+    store.add_meeting(ORDER[0], store.meeting("m-1", start, topic="Index review"))
+    store.participants = [
+        {"id": "u1", "name": "Ada North", "user_email": "ada@example.com"},
+        {"id": "u2", "name": "Grace West", "user_email": "grace.w@example.com"},
+        {"id": "u3", "name": "Grace West", "user_email": "grace.e@example.com"},
+    ]
+    store.vtt = SPEAKERS
+    asyncio.run(source_sync.run_sync())
+    ((inp, _),) = world.upserts
+    assert inp.title == f"Index review · {start[:10]} {start[11:16]} UTC"
+    tm = world.turn_maps[inp.source_uri]
+    assert [(p.name, p.email) for p in tm.participants] == [
+        ("Ada North", "ada@example.com"),
+        ("Grace West", "grace.w@example.com"),
+        ("Grace West", "grace.e@example.com"),
+    ]
+    assert [(t.speaker, t.speaker_ref) for t in tm.turns] == [
+        ("Ada North", 0),
+        ("Grace West", -1),
+        ("Ada Nort", -1),
+    ]
+
+
+def test_a_meeting_found_by_user_without_the_participant_scope_is_written_with_none_known(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the participant scope the turn asks for no participants, writes the meeting
+    with none known, and inspect answers participants `unavailable`, naming the scope."""
+    from server.knowledge.app import sources as source_ops
+    from server.knowledge.domain.discussion import ItemMeta
+
+    world.sources = [_scoped()]
+    store.add_meeting(ORDER[0], store.meeting("m-1", _days_ago(3)))
+    store.participants = [{"id": "u1", "name": "Ada North", "user_email": "ada@example.com"}]
+    metas: list[ItemMeta] = []
+    write = source_sync.write_document
+
+    async def recorded(*args: Any, item_meta: ItemMeta | None = None, **kw: Any) -> bool:
+        assert item_meta is not None
+        metas.append(item_meta)
+        return await write(*args, item_meta=item_meta, **kw)
+
+    monkeypatch.setattr(source_sync, "write_document", recorded)
+    asyncio.run(source_sync.run_sync())
+    assert _written(world) == ["m-1"]
+    assert [m.participants_known for m in metas] == [False]
+    assert not any(r.url.path.endswith("/participants") for r in store.requests)
+    assert world.turn_maps["https://api.zoom.us/v2/meetings/m-1/recordings"].participants == ()
+    answer = source_ops._participants(_detail(world, NAME))
+    assert (answer["participants"], answer["missing_scope"]) == (
+        "unavailable",
+        recording.PARTICIPANTS_SCOPE_NAMED,
+    )
+
+
+def test_a_meeting_stopped_and_started_found_in_an_account_is_one_document(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """Both transcript files of an instance an account user's listing names are read into
+    one document, in their order."""
+    world.sources = [_account(backfill_days=30)]
+    started = datetime.now(UTC) - timedelta(days=3)
+    meeting = store.meeting("m-1", started.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    first = meeting["recording_files"][0]
+    second = {**first, "id": "t-m-1-b", "download_url": "https://files.zoom.us/rec/download/m-1b"}
+    second["recording_start"] = (started + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    meeting["recording_files"].append(second)
+    store.add_meeting("u-0", meeting)
+    store.texts = {
+        "m-1": "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nAda North: We keep the hash join.\n",
+        "m-1b": "WEBVTT\n\n00:00:05.000 --> 00:00:08.000\nGrace West: Back after the stop.\n",
+    }
+    asyncio.run(source_sync.run_sync())
+    uri = "https://api.zoom.us/v2/meetings/m-1/recordings"
+    assert list(world.docs) == [uri]
+    doc, tm = world.docs[uri], world.turn_maps[uri]
+    assert tm.recording_files == 2
+    assert doc["content"].index("We keep the hash join.") < doc["content"].index("Back after")

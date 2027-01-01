@@ -21,7 +21,7 @@ from fastapi import HTTPException
 from starlette.requests import ClientDisconnect
 
 from server.auth.jwt import AuthInfo
-from server.core import leases
+from server.core import leases, tenant_pool
 from server.core.errors import BackendUnavailableError, OverloadedError, PreconditionFailedError
 from server.insights.api.models_compliance import CompliancePackBody
 from server.insights.app import admin_routes
@@ -139,7 +139,8 @@ async def test_a_second_export_of_the_org_is_refused_while_one_runs(monkeypatch)
 
 async def test_another_orgs_admin_is_refused_before_the_lease_is_read(monkeypatch) -> None:
     """While an export of the org runs, an admin of another org gets the 403 it gets when
-    none runs, never the 409 that would tell it one does, and the lease is not read."""
+    none runs, never the 409 that would tell it one does, and the lease is not read. The
+    refused caller takes no tenant key."""
     world = World(monkeypatch, ["audit"])
     world.lease = None  # another export holds it
     monkeypatch.setattr(routes, "admit_org", admin_routes.admit_org)
@@ -157,6 +158,7 @@ async def test_another_orgs_admin_is_refused_before_the_lease_is_read(monkeypatc
     assert "running" not in str(refused.value.detail)
     assert world.takes == 0 and world.abandoned == []
     assert world.got.rows == [] and world.got.audit == []
+    assert tenant_pool.current_key() == tenant_pool.OUTSIDE
 
 
 async def test_a_fleet_short_of_the_table_refuses_before_the_lease(monkeypatch) -> None:
@@ -328,6 +330,52 @@ async def test_a_pack_sent_whole_is_counted_ok_once_with_the_bytes_sent(monkeypa
     await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
     assert body and counted == [("ok", len(body))]
     assert [r["state"] for r in world.got.rows] == ["running", "done"]
+
+
+@pytest.mark.parametrize("spec_version", ["2.4", "2.3"])
+async def test_the_pack_reads_under_the_tenant_key_of_its_org(
+    monkeypatch, spec_version: str
+) -> None:
+    """The route holds no tenant slot and makes the pack's org its tenant key: the plan is
+    prepared, and a section's first page, read before the stream, and a page asked for
+    while the body is sent are read, under that key, in the request's task and, on an ASGI
+    server before spec 2.4, in the task the response starts for it."""
+    world = World(monkeypatch, ["audit"])
+    keys: list[str] = []
+    prepared = routes.pack.prepare
+
+    async def prepare(info: Any, input: Any, *, now: Any) -> Any:
+        keys.append(tenant_pool.current_key())  # its estimates are pooled reads
+        return await prepared(info, input, now=now)
+
+    monkeypatch.setattr(routes.pack, "prepare", prepare)
+
+    class Keyed(Reader):
+        """Notes the tenant key each page is pulled under, as a streamed read takes it."""
+
+        async def pages(self, org: str, window: Any) -> AsyncIterator[list[dict[str, Any]]]:
+            for page in self.page_list:
+                keys.append(tenant_pool.current_key())
+                yield page
+
+    world.readers["audit"] = Keyed([AUDIT, AUDIT])
+
+    async def send(message: dict[str, Any]) -> None:
+        return None
+
+    async def receive() -> dict[str, Any]:
+        await asyncio.Event().wait()  # a client that stays and sends nothing more
+        return {"type": "http.disconnect"}
+
+    before = tenant_pool.current_key()
+    try:
+        response = await world.post()
+        probed = len(keys)  # the plan, then the first page, read before the stream
+        await response({"type": "http", "asgi": {"spec_version": spec_version}}, receive, send)
+    finally:
+        tenant_pool.set_key(before)  # the handler ran in this case's own task
+    assert before == tenant_pool.OUTSIDE and probed == 2
+    assert keys == ["acme", "acme", "acme"]
 
 
 async def test_a_client_that_leaves_mid_stream_leaves_the_export_failed(monkeypatch) -> None:

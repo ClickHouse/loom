@@ -26,6 +26,7 @@ import pytest
 from pydantic import ValidationError
 from pydantic.fields import FieldInfo
 
+from server.core.mcp_revisions import BUILT_PROTOCOL_VERSIONS
 from server.settings import Settings
 from server.settings._env import JsonArray, JsonObject, RoutePrior
 from server.settings.catalog import BackoffSteps
@@ -115,6 +116,7 @@ def _bounded(f: FieldInfo, value: float) -> bool:
 # value of that form.
 _VALID = {
     "embedding_max_input_tokens": 8192,  # 0 or at least 64
+    "content_embedding_max_input_tokens": 8192,  # 0 or at least 64
     "admission_share_background": 0.9,  # at least admission_share_batch's sweep value, 0.75
     "cell_router_token": "lcr_" + "0" * 128,
     "router_operator_sha256": "0" * 64,
@@ -137,6 +139,18 @@ _VALID = {
     "security_canary_namespaces": '["probe-canary-a", "probe-canary-b"]',
     # Absolute directories or ones under ~/.
     "code_local_roots": "/srv/probe-code",
+    # Class names: lowercase letters, digits and _, starting with a letter.
+    "field_classes_custom": "probe_class",
+    # A time zone name.
+    "deployment_time_zone": "Europe/Berlin",
+    # Decision mining accepts a comma-separated list of known origins.
+    "knowledge_mine_decisions_default_origins": "meeting,chat",
+    # The three thresholds must satisfy clear < report <= check.
+    "vector_method_clear_share": 0.25,
+    "vector_method_report_share": 0.75,
+    "vector_method_check_share": 1.25,
+    # Revisions this build speaks, comma-separated, each once.
+    "mcp_protocol_versions": ",".join(BUILT_PROTOCOL_VERSIONS[:2]),
 }
 
 

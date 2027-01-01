@@ -1,14 +1,17 @@
 """A stored knowledge document row's text, sealed under its source's content key
 (storage-authority.md, "Content keys").
 
-Under the Postgres authority a head's `row` and a delivery's hold the document's text
-(`CONTENT_FIELDS`) sealed in `enc`, and every other column plain: the keys, hashes, spans,
-permissions and metadata the statements read in SQL, and the text's stored size
-(`CONTENT_BYTES`), which the head revision read measures. The list's preview and the
-description are sealed again apart (`LISTED`), so a listing's statement returns them, not
-the whole text. The key is the source's in its namespace: one row of `loom.content_keys` per
-source address, which every version of the source is sealed under, so an erasure that leaves
-no row of the source deletes it. Pure: no I/O.
+Under the Postgres authority a delivery's `row` holds the document's text (`CONTENT_FIELDS`)
+sealed in `enc`, and every other column plain, with the text's stored size
+(`CONTENT_BYTES`). The list's preview and the description are sealed again apart (`LISTED`),
+so a listing's read of an owed delivery opens them, not the whole text. A published copy
+keeps the sealed fields and the other text columns alone, and a head holds no text
+(`document_heads`). The key is the source's in its namespace: one row of `loom.content_keys`
+per source address, which every version of the source is sealed under, so an erasure that
+leaves no row of the source deletes it, and the source's published copies with it
+(`DROP_KEYS`). A purge of older versions that keeps rows of the source rotates its key: a
+new key under the same id, which those rows are sealed again under (`ROTATED_KEYS`,
+`reseal`). Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -21,10 +24,12 @@ from typing import Any
 from uuid import UUID
 
 from server.core.seal import (
+    SEALED,
     KeyRef,
     SealedTable,
     ciphertext,
     open_fields,
+    rekey,
     seal_content,
     seal_fields,
     unseal_content,
@@ -114,6 +119,16 @@ def open_document(row: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
     return out
 
 
+def reseal(sealed: Mapping[str, Any], old: bytes, new: bytes) -> dict[str, Any]:
+    """The sealed fields of a stored row (`SEALED`, and `LISTED` where it has one), opened
+    with `old` and sealed again under `new`: what a key rotation writes back."""
+    return {
+        field: rekey(ciphertext(sealed, field), old, new)
+        for field in (SEALED, LISTED)
+        if field in sealed
+    }
+
+
 def open_listed(row: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
     """A row of list fields with its `LISTED` opened in place with `key`, its source's
     content key, `content_preview` among them. A plain row, or one read without its key,
@@ -126,9 +141,10 @@ def open_listed(row: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
 
 
 # The key `k` of a source `p` (namespace, uri) of org $1 that no head or owed delivery holds
-# any more. A settled delivery is opened only with its head: a delivery owed again is copied
-# from that head. A user's erasure leaves another user's rows of a source, and the key they
-# are sealed under.
+# any more. A settled delivery and a published copy hold no key: a settled delivery is opened
+# only when it is owed again, which a head of the source holds, and a key's deletion takes
+# the source's copies with it (`DROP_KEYS`). A user's erasure leaves another user's rows of
+# a source, and the key they are sealed under.
 _UNHELD = (
     f"k.org = $1 AND k.namespace = p.namespace AND k.key_id = {name_key_id_sql('p.uri')} "
     "AND NOT EXISTS (SELECT 1 FROM loom.knowledge_heads h WHERE h.org = $1 "
@@ -137,23 +153,30 @@ _UNHELD = (
     "AND d.namespace = p.namespace AND d.source_uri = p.uri AND NOT d.settled)"
 )
 _SOURCES = "unnest($2::text[], $3::text[]) AS p(namespace, uri)"
-# Delete the unheld keys of the sources ($2 namespaces, $3 addresses). Its caller holds the
-# namespaces' document lock alone, so no commit is between making a key and committing the
-# rows sealed under it.
-DROP_KEYS = f"DELETE FROM loom.content_keys k USING {_SOURCES} WHERE {_UNHELD}"
+# Delete the unheld keys of the sources ($2 namespaces, $3 addresses), and the published
+# copies of each source whose key it deleted, sealed under that key: how many keys it
+# deleted. Its caller holds the namespaces' document lock alone, so no commit is between
+# making a key and committing the rows sealed under it.
+DROP_KEYS = (
+    f"WITH gone AS (DELETE FROM loom.content_keys k USING {_SOURCES} WHERE {_UNHELD} "
+    "RETURNING p.namespace, p.uri), "
+    "copies AS (DELETE FROM loom.knowledge_published c USING gone WHERE c.org = $1 "
+    "AND c.namespace = gone.namespace AND c.source_uri = gone.uri) "
+    "SELECT count(*) FROM gone"
+)
 # Which of the sources have an unheld key, read without the lock: the namespaces whose lock
 # a deleter must take.
 UNHELD_KEYS = f"SELECT p.namespace, p.uri FROM {_SOURCES} JOIN loom.content_keys k ON {_UNHELD}"
-
-
-# The knowledge tables the boot seals, in key order as a commit locks heads.
-HEADS = SealedTable(
-    table="knowledge_heads",
-    key=(("org", "text"), ("namespace", "text"), ("source_uri", "text")),
-    column="row",
-    key_ref=key_ref,
-    seal=seal_document,
+# Delete the keys of namespace $2 of org $1 with the ids $3, which a rotation inserts again
+# under the same ids (`pg_documents.rotate_keys`). Its caller holds the namespace's document
+# lock alone, as for `DROP_KEYS`.
+ROTATED_KEYS = (
+    "DELETE FROM loom.content_keys WHERE org = $1 AND namespace = $2 AND key_id = ANY($3::uuid[])"
 )
+
+
+# The knowledge deliveries the boot seals, in key order as a commit locks them; the heads
+# are `document_heads.HEADS`.
 DELIVERIES = SealedTable(
     table="knowledge_deliveries",
     key=(("org", "text"), ("namespace", "text"), ("source_uri", "text"), ("version", "bigint")),

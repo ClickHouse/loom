@@ -68,7 +68,8 @@ if hasattr(os, "register_at_fork"):
 def _get(url: str) -> tuple[int, Any]:
     """(status, JSON body) of a GET, a 503 included; (0, None) when nothing answers."""
     try:
-        with urllib.request.urlopen(url, timeout=2) as answer:
+        # longer than the server's bound for one readiness check (2 s)
+        with urllib.request.urlopen(url, timeout=3) as answer:
             return answer.status, json.load(answer)
     except urllib.error.HTTPError as e:
         try:

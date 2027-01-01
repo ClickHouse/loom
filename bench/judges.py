@@ -14,7 +14,8 @@ after one, and a harness that retries it or gives up on it, still counts it.
 A model named `claude*` goes to the Anthropic Messages API (ANTHROPIC_API_KEY);
 every other name to an OpenAI-compatible endpoint (OPENAI_API_KEY,
 `OPENAI_BASE_URL`). Each reply's usage is read into the OpenAI shape
-(`prompt_tokens`, `completion_tokens`) for both providers.
+(`prompt_tokens`, `completion_tokens`) for both providers. `price_name` gives the name
+the price table lists a model under, for the harnesses that cap what they spend.
 """
 
 from __future__ import annotations
@@ -29,17 +30,33 @@ from server.llm import anthropic as _anthropic
 from server.llm import openai as _openai
 from server.llm import traits
 from server.llm.chat_completions import ChatCompletions
+from server.observability.cost_accumulator import is_priced_for
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+# Model names a test or a dry run stands in with: grades from one are noise.
+FAKE_JUDGE_PREFIXES = ("fake", "stub", "mock", "echo")
 
 
 def is_claude(model: str) -> bool:
     return model.startswith("claude")
 
 
+def require_real_judge(model: str) -> None:
+    """Refuse a judged run whose judge is no model or a stand-in: its grades would be noise."""
+    if not model or model.lower().startswith(FAKE_JUDGE_PREFIXES):
+        raise SystemExit(f"judge model {model!r} is unknown or fake: no judged numbers")
+
+
 def openai_chat_url() -> str:
     base = os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1"
     return base.rstrip("/") + "/chat/completions"
+
+
+def price_name(model: str) -> str:
+    """`model` as the price table lists it, or "". A Gemini model is listed under its Vertex
+    name, whose rate is not below the Gemini API's."""
+    names = (model, f"vertex:{model}")
+    return next((n for n in names if is_priced_for(n, embedding=False)), "")
 
 
 # The most replies one `achat` call is billed for, each sent with at most the caller's cap

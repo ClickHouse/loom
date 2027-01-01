@@ -90,7 +90,7 @@ def is_curator_run_id(run_id: str) -> bool:
 
 def is_reserved_run_id(run_id: str) -> bool:
     """Whether `run_id` is one the server keeps for itself, an MCP session's run or a
-    curator's row: no caller addresses one, and none has live state."""
+    curator's row: no caller opens or closes one, and none has live state."""
     return is_session_run_id(run_id) or is_curator_run_id(run_id)
 
 

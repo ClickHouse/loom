@@ -1,8 +1,9 @@
-# Access lists on worker uploads (docs/architecture/access-lists.md). Both counters name no
-# org, source or address. The knowledge_source_retire pass's copy age scan counts the
-# mirrored sources holding a copy whose list is past the source's bound, a page of sources
-# a pass, every 15 to 30 minutes; each web process counts the uploads sent with a list
-# already past it, outside private work. The sum is the deployment's.
+# Access lists on worker uploads (docs/architecture/access-lists.md), and the org identity
+# source that group entries resolve through (docs/architecture/document-sources.md). No
+# counter names an org, source or address. The knowledge_source_retire pass's copy age
+# scan counts the mirrored sources holding a copy whose list is past the source's bound, a
+# page of sources a pass, every 15 to 30 minutes; each web process counts the uploads sent
+# with a list already past it, outside private work. The sum is the deployment's.
 groups:
   - name: loom-access
     rules:
@@ -22,3 +23,18 @@ groups:
           summary: "Mirrored sources hold copies whose access list is past the source's bound"
           description: "The copy age scan found mirrored sources whose copies hold an access list older than the source's bound, or a worker sent uploads with such lists, so those copies are shown to nobody. Library → Sources shows each source's stale count to its namespace admins."
           runbook_url: __RUNBOOK_URL__#loomaccessliststale
+      # The org's designated identity source ran no complete identity turn within its
+      # bound, counted from its designation until its first (a stopped, blocked or
+      # failing worker, or a directory too large for one turn): group entries that
+      # resolve through it stop admitting once their memberships pass the bound.
+      - alert: LoomOrgIdentityStale
+        expr: |
+          sum(increase(loom_knowledge_identity_org_stale_total{job="__JOB__"}[1h])) > 0
+        for: 15m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "An org identity source has no complete identity turn within its bound"
+          description: "The retirement pass found a source designated its org's identity source whose last complete identity turn started longer ago than its permission_lag_bound_s, or that ran none in that long since it was designated, so the group entries that resolve through the org's directory admit nobody once their memberships pass the bound. org.identity_source names the source and its last complete turn to an org admin."
+          runbook_url: __RUNBOOK_URL__#loomorgidentitystale

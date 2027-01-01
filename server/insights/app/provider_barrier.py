@@ -3,7 +3,7 @@
 On chDB only the process holding the directory can write. On a shared server
 a participant counts as stopped only by its own retirement, an acknowledgement
 of the transition, a later process on its host that proves it gone
-(`retire_dead_here`), or an operator's retirement (`loom participant retire`).
+(`retire_dead_on_host`), or an operator's retirement (`loom participant retire`).
 An expired heartbeat proves nothing: a paused process can hold admitted work
 outside ClickHouse and write it with the old configuration once it resumes, so
 it blocks a reconfiguration until it beats again and drains, or is retired.
@@ -27,9 +27,11 @@ from server.core.model_work_gate import get_model_work_gate
 from server.core.provider_process import (
     LIFECYCLE,
     has_certificate,
+    judgeable,
     participant_proof,
     process_identity,
     proves_stopped,
+    this_boot,
 )
 from server.core.repo_base import _default_client
 from server.insights.store.provider_participants import (
@@ -464,22 +466,37 @@ HERE_S = 10.0
 
 
 async def retire_dead_here(*, end: float, now: float | None = None) -> int:
-    """Exact local deaths still need positive settlement of both stores."""
+    """`retire_dead_on_host`, at most once every `HERE_S`."""
     global _last_here
     t = monotonic() if now is None else now
     if t - _last_here < HERE_S:
         return 0
     _last_here = t
+    return await retire_dead_on_host(end=end)
+
+
+async def retire_dead_on_host(*, end: float) -> int:
+    """Retire each participant whose exact local death this process proves, once both
+    stores settled. Only the rows of its kernel boot that it can judge (`judgeable`) are
+    checked: where commands on a host share a ClickHouse with servers in containers, the
+    others are many. The check of a live process does not suspend, so the loop runs
+    between two checks."""
+    boot = this_boot()
+    if boot is None:
+        return 0
     retired = 0
     ch = _default_client()
     async with asyncio.timeout_at(end):
-        for row in await participants(ch=ch):
+        for row in await participants(ch=ch, boot=boot):
+            if not judgeable(str(row.get("host_proof") or "")):
+                continue
             if await _retire_dead_row(ch, row, end=end):
                 log.info(
                     "provider participant %s retired: its process on this host is gone",
                     row["participant_id"],
                 )
                 retired += 1
+            await asyncio.sleep(0)
     return retired
 
 

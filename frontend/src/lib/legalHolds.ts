@@ -140,8 +140,10 @@ export const MIRROR_KEPT = "Copies in the mirror are kept (not counted)";
  *  such a source. Kept equal to the server by tests/unit/test_hold_cause_words.py. */
 export const MIRROR_SYNCED_MODES: Record<string, readonly string[]> = {
   gdrive: ["shared", "connected", "crawl"],
-  linear: ["connected"],
+  linear: ["shared", "connected"],
   notion: ["connected"],
+  recording: ["shared"],
+  slack: ["shared"],
 };
 
 // The server's `hold_causes` literals and the SDK's, kept equal by

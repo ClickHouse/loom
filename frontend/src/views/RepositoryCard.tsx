@@ -77,6 +77,7 @@ import { RepoDocsList } from "./RepoDocs";
 import { RepoDocumentChecks } from "./RepoDocumentChecks";
 import { RepoMarkdownDocuments, sameOption, type StoredOption } from "./RepoMarkdownDocuments";
 import { RepoPrDecisions, type StoredSwitches } from "./RepoPrDecisions";
+import { RepoAudienceGrants } from "./RepoAudienceGrants";
 import { oneOf } from "../lib/oneOf";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCallOn } from "../lib/namespaceUpdate";
@@ -419,9 +420,10 @@ export interface CodeActions {
   onSetInheritance?: (branch: CodeRepoSummary, on: boolean) => void;
   /** The repository's trackers in order, primary first ([] unlinks all). */
   onSetSource?: (facet: CodeFacet, tracker_namespaces: string[]) => void;
-  /** The card stored a repository option (its Markdown files as documents, its PR decision
-   *  switches): read the repositories again. */
-  onDocumentsChanged?: () => void;
+  /** Reads the repositories again: after the card stores a repository option (its Markdown
+   *  files as documents, its PR decision switches, its audience grants), and after the server
+   *  refuses an audience grants call. */
+  onReread?: () => void;
   /** The registered records the binding picks from, and the register dialog (absent when
    *  the deployment turned self-service off). */
   trackerSources?: TrackerSource[];
@@ -1016,6 +1018,9 @@ export const RepositoryCard = memo(function RepositoryCard({
     switchRow && storedSwitches && switchRow.set_at < storedSwitches.set_at
       ? { ...switchRow, ...storedSwitches }
       : switchRow;
+  // The audience grants are set on the trunk, which every branch taking its readers reads; a
+  // server without them sends no list.
+  const trunk = card.code && trunkOf(card.code);
   const settings =
     card.maintained ||
     (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin")) ||
@@ -1070,6 +1075,11 @@ export const RepositoryCard = memo(function RepositoryCard({
             {card.code && <BranchTable facet={card.code} busy={anyBusy} actions={code} />}
             {card.code && <TierFailures facet={card.code} />}
             <TrackerLine card={card} busy={anyBusy} code={code} record={record} trackerNote={trackerNote} />
+            {trunk?.audience_grants && (
+              <FacetRow icon="users" label="Audience grants">
+                <RepoAudienceGrants trunk={trunk} busy={anyBusy} reread={() => code.onReread?.()} />
+              </FacetRow>
+            )}
             {settings && (
               <Settings
                 card={card}
@@ -1079,7 +1089,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                 prDecisions={prDecisions}
                 onPrDecisionsSaved={(answer) => {
                   setStoredSwitches(answer);
-                  code.onDocumentsChanged?.();
+                  code.onReread?.();
                 }}
               />
             )}
@@ -1106,7 +1116,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                     onSaved={(answer) => {
                       // What the save replaced: the row, and the answer the card showed over it.
                       if (row) setStored({ answer, replaced: [...(stored?.replaced ?? []), row, documents] });
-                      code.onDocumentsChanged?.();
+                      code.onReread?.();
                     }}
                   />
                 )}

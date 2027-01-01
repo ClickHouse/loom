@@ -1282,6 +1282,7 @@ async fn completion_admission_refusals_allow_corrected_completion() {
         (403, "AUTH_INSUFFICIENT"),
         (403, "POLICY_FORBIDDEN"),
         (408, "REQUEST_TIMEOUT"),
+        (422, "UNKNOWN_ARGUMENT"),
         (429, "RATE_LIMITED"),
         (503, "AUTH_UNAVAILABLE"),
     ] {

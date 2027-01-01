@@ -197,7 +197,7 @@ describe("The Review queue's Corrections tab", () => {
     expect(within(closed).getAllByText("—")).toHaveLength(2);
 
     const planned = rowOf("cor-cccccccccccccccccccc-02");
-    expect(within(planned).getByText("Plan ready")).toBeInTheDocument();
+    expect(within(planned).getByText("Plan submitted")).toBeInTheDocument();
     expect(within(planned).getByText("Published")).toBeInTheDocument();
     expect(within(rowOf("cor-dddddddddddddddddddd-01")).getByText("Cancelled")).toBeInTheDocument();
     // Codes this build does not know, as the server sent them.
@@ -315,9 +315,7 @@ describe("The Review queue's Corrections tab", () => {
     await screen.findByRole("table", { name: "Corrections" });
     expect(within(rowOf("cor-aaaaaaaaaaaaaaaaaaaa-01")).getByText("Rejected, 1 of 3 published")).toBeInTheDocument();
     expect(within(rowOf("cor-bbbbbbbbbbbbbbbbbbbb-01")).getByText("Rejected")).toBeInTheDocument();
-    expect(
-      within(rowOf("cor-cccccccccccccccccccc-01")).getByText("Partly published, 2 of 4 published"),
-    ).toBeInTheDocument();
+    expect(within(rowOf("cor-cccccccccccccccccccc-01")).getByText("2 of 4 changes published")).toBeInTheDocument();
   });
 
   // Fails if a filter is applied to the rows on hand in place of a read, sends another
@@ -563,7 +561,9 @@ describe("The Review queue's Corrections tab", () => {
     seed("admin");
     render(<ReviewQueue />);
     await screen.findByRole("heading", { name: "Stages" }, WAIT);
-    expect(screen.getByRole("tab", { name: /Corrections/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: /Reports/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: /^Corrections/, pressed: true })).toBeVisible();
+    expect(screen.queryByRole("tab", { name: /Corrections/ })).toBeNull();
     expect(sent(fetchMock, "get")).toEqual([{ org: "acme", namespace: "team", correction_id: ID }]);
     // The address names the tab it opened, so the tab outlives the correction: Back to
     // corrections leaves an address a reload opens on this tab.

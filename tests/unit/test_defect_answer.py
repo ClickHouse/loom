@@ -359,6 +359,7 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "Offers: loom_op memory.user_corrections",
         "Loom counts user corrections",
         "Loom: you corrected the agent on",
+        "Loom: a correction given in ",
         'from your recent sessions. Say "',
         'waiting for your review. Say "',
         # The review list's headers, as the script builds them
@@ -421,6 +422,29 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
     ],
 )
 def test_the_native_memory_and_save_lines_are_loom_output_and_a_like_sentence_is_not(
+    text: str, junk: bool
+) -> None:
+    assert (fact_quality.chunk_junk_class(text) == "loom_output") is junk
+
+
+@pytest.mark.parametrize(
+    ("text", "junk"),
+    [
+        (
+            '[assistant] Loom: you corrected the agent on "use pnpm, not npm" in 2 sessions '
+            "(2026-03-02). Your agent will ask whether to pin it.",
+            True,
+        ),
+        (
+            "[assistant] Loom: a correction given in 2 sessions (2026-03-02). "
+            "Your agent will ask whether to pin it.",
+            True,
+        ),
+        # A person's sentence that shares the notice's words stays evidence.
+        ("[user] a correction given in two sessions should be pinned", False),
+    ],
+)
+def test_the_user_correction_notices_are_loom_output_and_a_like_sentence_is_not(
     text: str, junk: bool
 ) -> None:
     assert (fact_quality.chunk_junk_class(text) == "loom_output") is junk

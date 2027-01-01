@@ -239,26 +239,32 @@ def test_calls_made_during_a_read_wait_for_it(switch: _Switch, monkeypatch) -> N
     asyncio.run(first_then_stale())  # one loop, as a server process has
 
 
-def test_a_cancelled_read_leaves_the_next_call_to_read(switch: _Switch, monkeypatch) -> None:
+def test_a_cancelled_call_leaves_its_read_to_the_next_call(switch: _Switch, monkeypatch) -> None:
+    """The request that started the read goes away. The read is every call's, so it goes
+    on, and the next call is served it instead of sending a second one."""
     plain = switch.query_all
-    reading = asyncio.Event()
+    reading, release = asyncio.Event(), asyncio.Event()
+    sent = 0
 
-    async def hang(sql: str, **kw: Any) -> list[dict[str, Any]]:
+    async def slow(sql: str, **kw: Any) -> list[dict[str, Any]]:
+        nonlocal sent
+        sent += 1
         reading.set()
-        await asyncio.sleep(10)
-        return []
+        await release.wait()
+        return await plain(sql, **kw)
 
-    async def cancelled_then_read() -> bool:
-        monkeypatch.setattr(switch, "query_all", hang)
+    async def cancelled_then_served() -> bool:
+        monkeypatch.setattr(switch, "query_all", slow)
         first = asyncio.create_task(customer.switched_off("acme"))
         await reading.wait()
-        first.cancel()  # the request that made the read went away
+        first.cancel()  # the request that started the read went away
         with pytest.raises(asyncio.CancelledError):
             await first
-        monkeypatch.setattr(switch, "query_all", plain)
+        release.set()
         return await customer.switched_off("acme")
 
-    assert asyncio.run(cancelled_then_read()) is False
+    assert asyncio.run(cancelled_then_served()) is False
+    assert sent == 1
 
 
 def test_a_call_made_during_a_read_is_served_the_copy_in_hand(switch: _Switch, monkeypatch) -> None:
@@ -586,7 +592,9 @@ def test_the_stub_query_leaves_out_switched_off_orgs() -> None:
     sent: list[tuple[str, dict[str, Any]]] = []
 
     class _CH:
-        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+        async def query_all(
+            self, sql: str, params: dict[str, Any], settings: dict[str, Any] | None = None
+        ) -> list[Any]:
             sent.append((sql, params))
             return []
 

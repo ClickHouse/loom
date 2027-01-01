@@ -55,6 +55,87 @@ def _wait_hidden(c: httpx.Client, ns: str, key: str) -> None:
     )
 
 
+@pytest.mark.parametrize("days", [1, 30])
+def test_capture_keeps_the_table_window_in_both_orders(
+    admin: httpx.Client, ns: str, days: int
+) -> None:
+    def capture(tool: str, schedule: bool = True) -> dict:
+        data = _ident(ns, tool_name=tool, demote_after_capture=schedule)
+        r = _post(admin, "observe.record", data)
+        assert r.status_code == 200, r.text
+        saved = r.json()
+        assert (saved["capture_demote_days"] is not None) is schedule
+        return _ident(ns, memory_key=saved["memory_key"])
+
+    early = capture("Read")
+    r = _post(
+        admin,
+        "namespace.register",
+        {"org": ORG, "namespace": ns, "owner_email": "", "retention_days": days},
+    )
+    assert r.status_code == 200, r.text
+    rule = _post(admin, "namespace.get", {"org": ORG, "namespace": ns}).json()
+    assert rule["retention_days"] == days
+    for key in (early, capture("Bash"), capture("Edit", False)):
+        row = _post(admin, "memory.get", key).json()
+        # The table's coalesce(expires_at, created_at + N) must use its window
+        # whether it is shorter or longer than the confidence timer.
+        assert row["found"] and row["expires_at"] is None and not row["on_expire"]
+
+
+def test_a_repeated_capture_and_a_recreated_key_can_share_a_batch(
+    admin: httpx.Client, ns: str
+) -> None:
+    _set(admin, ns, "old", "Old note.")
+    removed = _post(admin, "memory.delete", _ident(ns, memory_key="old"))
+    assert removed.status_code == 200, removed.text
+    assert not _post(admin, "memory.get", _ident(ns, memory_key="old")).json()["found"]
+    saved = _post(admin, "observe.record", _ident(ns, tool_name="Read", demote_after_capture=True))
+    assert saved.status_code == 200 and saved.json()["capture_demote_days"] is not None, saved.text
+    key = saved.json()["memory_key"]
+    prior = _post(admin, "memory.get", _ident(ns, memory_key=key)).json()
+    entries = [
+        {
+            "memory_key": key,
+            "memory_type": "episodic",
+            "value": prior["value"],
+            "sensitivity": "low",
+        },
+        {"memory_key": "old", "memory_type": "episodic", "value": "Fresh note."},
+    ]
+    reply = _post(admin, "memory.bulk_set", _ident(ns, entries=entries))
+    assert reply.status_code == 200, reply.text
+    new = _post(admin, "memory.get", _ident(ns, memory_key=key)).json()
+    assert new["version"] != prior["version"]
+    assert _post(admin, "memory.get", _ident(ns, memory_key="old")).json()["value"] == "Fresh note."
+
+
+@pytest.mark.slow
+def test_a_far_future_timer_leaves_the_only_slot_for_a_due_row(
+    admin: httpx.Client, ns: str
+) -> None:
+    from tests.integration._spawn import loom_server
+
+    # This timer falls beyond the range of ClickHouse DateTime.
+    env = {"LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS": "36500", "LOOM_BACKGROUND_WORKERS": "off"}
+    with (
+        loom_server("long-observation", env) as base,
+        httpx.Client(base_url=base, headers=admin.headers, timeout=30.0) as client,
+    ):
+        saved = _post(
+            client, "observe.record", _ident(ns, tool_name="Read", demote_after_capture=True)
+        )
+        assert saved.status_code == 200 and saved.json()["capture_demote_days"] == 36500, saved.text
+        _set(client, ns, "temporary", "Short note", ttl_seconds=1)
+        _wait_hidden(client, ns, "temporary")
+        body = {"org": ORG, "namespace": ns, "limit": 1}
+        result = _post(client, "memory.sweep_expired", body)
+        assert result.status_code == 200 and result.json()["tombstoned"] == 1, result.text
+        assert _post(client, "memory.sweep_expired", body).json()["scanned"] == 0
+        key = saved.json()["memory_key"]
+        assert _post(client, "memory.get", _ident(ns, memory_key=key)).json()["confidence"] == 1.0
+
+
 @pytest.mark.slow
 def test_each_post_action(admin: httpx.Client, ns: str) -> None:
     _set(admin, ns, "gone", "tombstone me", ttl_seconds=1)

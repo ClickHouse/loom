@@ -301,6 +301,11 @@ class MemoryAskOutput(AudienceEcho):
 
     # The synthesized answer; empty when the ask abstained or ran retrieval_only.
     answer: str = ""
+    # `imported` or `external` when a record the answer, its consistency and premise notes
+    # or the entities it followed were built from was copied from outside Loom (a row
+    # that names no class counts as copied), so a reader treats that text as data; ''
+    # when every one was written in Loom, or there is no such text.
+    source_class: str = ""
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None
@@ -444,7 +449,8 @@ class MemoryAskOutput(AudienceEcho):
     # One line naming the presupposition and what the trusted memory records;
     # empty when no conflict was found.
     premise_note: Annotated[str, CONTENT] = ""
-    # The synthesizer's premise verdict (supported / unsupported / "").
+    # The verdict on the question's premise (supported / unsupported / ""), written by
+    # the synthesis call whose answer is served.
     premise_verdict: str = ""
     # "fired" when the computed attribution note rode
     # the synthesis call, "" otherwise.
@@ -492,7 +498,8 @@ class MemoryAskOutput(AudienceEcho):
     deep_reason: str = ""
     # The memory keys whose source turns the raw read opened.
     deep_keys: list[str] = Field(default_factory=list)
-    # Characters of source text the raw read handed the synthesizer.
+    # Characters of the source-turn block the raw read handed the synthesizer: each turn's
+    # text with its date, keys, role and fence markers.
     deep_chars: int = 0
     # Code-plane grounding rows the synthesizer saw.
     code_hits: int = 0

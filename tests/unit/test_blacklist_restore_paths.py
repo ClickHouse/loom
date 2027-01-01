@@ -133,7 +133,11 @@ async def test_rollback_checks_later_batches_before_writing_the_first(
     monkeypatch, guarded, copy_pattern
 ):
     monkeypatch.setattr(namespace_rollback, "_INSERT_BATCH", 1)
-    historical = [row("allowed"), row()]
+    # Each under the key of its action, as the version read answers them: the preflight
+    # puts the rows in the plan's order by their identity.
+    historical = [
+        r.model_copy(update={"memory_key": str(i)}) for i, r in enumerate([row("allowed"), row()])
+    ]
 
     async def reinstated(org, namespace, actions, **kw):
         return [(historical[int(a.memory_key)], row("head")) for a in actions]
@@ -157,15 +161,13 @@ async def test_rollback_checks_later_batches_before_writing_the_first(
         ],
         remove=[],
     )
-    applied = namespace_rollback.Applied()
+    applied, at = namespace_rollback.Applied(), datetime.now(UTC).replace(tzinfo=None)
     with pytest.raises(HTTPException, match="422"):
+        checked = await namespace_rollback.refuse_before_writes(
+            "o", [("n", plan)], applied_at=at, ch=object()
+        )
         await namespace_rollback.apply_rollback(
-            "o",
-            "n",
-            plan,
-            applied_at=datetime.now(UTC).replace(tzinfo=None),
-            ch=object(),
-            applied=applied,
+            "o", "n", plan, applied_at=at, ch=object(), applied=applied, checked=checked
         )
     written.assert_not_awaited()
     assert applied.reinstated == applied.removed == 0
@@ -261,6 +263,8 @@ async def test_a_blocked_payload_does_not_create_namespace_or_grants(monkeypatch
     )
     monkeypatch.setattr(pg_registry, "row", AsyncMock(return_value=None))  # a new name
     monkeypatch.setattr(pg_memory, "erased_ids", AsyncMock(return_value=set()))
+    # No stored version matches a payload row: each is written as the caller's content.
+    monkeypatch.setattr(store, "find_history_targets", AsyncMock(return_value=[]))
     payload = NamespaceSnapshotOutput(
         snapshot_id="22222222-2222-2222-2222-222222222222",
         org="o",

@@ -9,14 +9,16 @@ from typing import Any, NamedTuple
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import pg
+from server.core import ch_params, pg
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.assigned_source import ASSIGNMENT
+from server.knowledge.domain.group_cap import ALL_READERS, CAP_GROUP
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_bindings import WORKER_ASSIGNMENT, WORKER_HISTORY
 from server.knowledge.domain.source_fields import DATE_KEY, dated_at
 from server.knowledge.store import pg_sources
+from server.knowledge.store.group_members import GROUPS
 from server.knowledge.store.pg_documents import decode_row
 from server.knowledge.store.source_documents import COPY_SOURCE_SQL, MIRROR_COPY_SQL
 from server.settings import settings
@@ -128,11 +130,13 @@ async def active_sources(
     stored registration names an owner-only copy mode too, each worker row decoded by the
     caller before it trusts one. A live worker row has no copy, so it is left out here.
     Each row's `discover_org_wide` is whether its stored options set the switch to true,
-    as `sources.discovers_org_wide` reads it, and its `recheck_after_s` the recheck age
-    they hold, 0 for none or for a value not written as a whole number, as
-    `sources.recheck_after` reads it. Its `kind` and `source_kind` name the reader a
-    recheck of its copies asks. With `mappings` its `options_json` carries the stored
-    options, whose `reads_as` the caller decodes (`sources.stored_reads_as`)."""
+    as `sources.discovers_org_wide` reads it, its `recheck_after_s` the recheck age they
+    hold, 0 for none or for a value not written as a whole number, as
+    `sources.recheck_after` reads it, and its `group_evidence` the stored value of that
+    option as JSON text ('' for none, `sources.group_evidence_value`). Its `kind` and
+    `source_kind` name the reader a recheck of its copies asks. With `mappings` its
+    `options_json` carries the stored options, whose `reads_as` the caller decodes
+    (`sources.stored_reads_as`)."""
     if not namespaces:
         return []
     if pg.enabled():
@@ -146,7 +150,8 @@ async def active_sources(
         "JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide, "
         # `JSONExtractInt` alone reads 60.5 and "60" as 60.
         "if(JSONType(options_json, 'recheck_after_s') = 'Int64', "
-        "JSONExtractInt(options_json, 'recheck_after_s'), 0) AS recheck_after_s"
+        "JSONExtractInt(options_json, 'recheck_after_s'), 0) AS recheck_after_s, "
+        "JSONExtractRaw(options_json, 'group_evidence') AS group_evidence"
         f"{', options_json' if mappings else ''} FROM loom.knowledge_sources FINAL "
         f"WHERE {_active_where(workers)} ORDER BY namespace, name",
         params={"org": org, "names": sorted(set(namespaces))},
@@ -216,28 +221,88 @@ async def listings(
 async def metadata(
     org: str, pairs: list[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    if not pairs:
-        return []
-    return await (ch or _default_client()).query_all(
+    """The documents' rows at `pairs` (namespace, source URI), read a form field's worth
+    of addresses at a time, so any number of them can be read."""
+    wanted = sorted(set(pairs))
+    return await query_all_sliced(
+        ch or _default_client(),
         f"SELECT {', '.join(_METADATA)}, dated_at FROM loom.documents FINAL "
         "WHERE org = {org:String} AND (namespace, source_uri) "
         "IN {pairs:Array(Tuple(String, String))} "
         "LIMIT {limit:UInt32}",
-        params={"org": org, "pairs": sorted(set(pairs)), "limit": len(set(pairs))},
+        {"org": org, "pairs": wanted, "limit": len(wanted)},
+        "pairs",
     )
 
 
 async def group_members(
-    org: str, groups: list[tuple[str, str, str]], *, ch: _CHClient | None = None
+    org: str,
+    groups: list[tuple[str, str, str]],
+    emails: frozenset[str],
+    *,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    if not groups:
+    """The membership rows of the (mirror, source id, group) `groups`, each with whether
+    it names one of the reader's verified `emails` (`holds`, each member compared with
+    its spaces trimmed and lower-cased), and for an over-cap row (group `CAP_GROUP`)
+    whether it names every reader (`everyone`). No member leaves the store."""
+    return await _group_members(org, groups, sorted(emails), named=False, ch=ch)
+
+
+async def named_group_members(
+    org: str,
+    groups: list[tuple[str, str, str]],
+    emails: frozenset[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """`group_members` read once for several readers, whose verified addresses `emails`
+    holds: each row also says which of `emails` it names (`named`). No other member leaves
+    the store. The addresses are bound a part at a time, each fitting one form field
+    (`ch_params.chunks`), and each row's `holds` and `named` are joined across the parts."""
+    merged: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for part in list(ch_params.chunks(sorted(emails))) or [[]]:
+        for row in await _group_members(org, groups, part, named=True, ch=ch):
+            key = (row["namespace"], row["source_id"], row["group"])
+            held = merged.setdefault(key, {**row, "holds": False, "named": []})
+            held["holds"] = held["holds"] or bool(row["holds"])
+            held["named"] += row["named"]
+    return list(merged.values())
+
+
+async def _group_members(
+    org: str,
+    groups: list[tuple[str, str, str]],
+    emails: Sequence[str],
+    *,
+    named: bool,
+    ch: _CHClient | None,
+) -> list[dict[str, Any]]:
+    wanted = sorted(set(groups))
+    if not wanted:
         return []
+    which = (
+        "arrayIntersect(arrayMap(m -> lowerUTF8(trimBoth(m)), members), "
+        "{emails:Array(String)}) AS named, "
+        if named
+        else ""
+    )
     return await (ch or _default_client()).query_all(
-        "SELECT namespace, source_id, `group`, members, read_at, deleted "
-        "FROM loom.knowledge_group_members FINAL WHERE org = {org:String} "
+        "SELECT namespace, source_id, `group`, read_at, deleted, "
+        "arrayExists(m -> lowerUTF8(trimBoth(m)) IN {emails:Array(String)}, members) AS holds, "
+        f"{which}"
+        "`group` = {cap_group:String} AND has(members, {all:String}) AS everyone "
+        f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
         "AND (namespace, source_id, `group`) IN {groups:Array(Tuple(String, String, String))} "
         "LIMIT {limit:UInt32}",
-        params={"org": org, "groups": sorted(set(groups)), "limit": len(set(groups))},
+        params={
+            "org": org,
+            "groups": wanted,
+            "emails": list(emails),
+            "cap_group": CAP_GROUP,
+            "all": ALL_READERS,
+            "limit": len(wanted),
+        },
     )
 
 

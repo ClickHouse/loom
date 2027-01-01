@@ -517,6 +517,22 @@ class GovWorld:
             ]
             return w.candidates.pop(change_id, 0) + len(open_)
 
+        async def count_candidates(
+            org: str, ns: str, *, cause: str, change_id: str, source_name: str, **_: Any
+        ) -> int:
+            w._log("count candidates", f"{change_id}|{source_name}")
+            return sum(
+                r.state == "candidate"
+                and (r.cause, r.change_id, r.source_name) == (cause, change_id, source_name)
+                for r in w.store
+            )
+
+        async def count_documents(org: str, ns: str, tag: str, **_: Any) -> int:
+            w._log("count documents", tag)
+            return sum(
+                d.namespace == ns and tag in d.tags and not d.deleted for d in w.docs.values()
+            )
+
         async def removals_where(org: str, ns: str, *, limit: int, **kw: Any) -> list[Removal]:
             w._log("removals where", f"{kw.get('change_id', '')}|{kw.get('source_name', '')}")
             after = kw.get("after", ("", ""))
@@ -725,6 +741,8 @@ class GovWorld:
             (document_removals, "privacy_remove", privacy_remove),
             (document_removals, "cancel_candidates", cancel_candidates),
             (document_removals, "removals_where", removals_where),
+            (document_removals, "count_candidates", count_candidates),
+            (sources_store, "count_documents", count_documents),
             (document_removals, "set_state", set_state),
             (leases, "cluster_lease", cluster_lease),
             (source_ops, "sources_lease", sources_lease),

@@ -24,6 +24,7 @@ from server.core import ch
 from server.core.ch_names import database
 from server.core.request_work import Served
 from server.memory.app import run_reads
+from server.memory.store import run_reads as run_reads_store
 from server.observability import run_context
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -53,8 +54,18 @@ async def recording(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     async def every_replica_at_the_migration(client: Any, migration: int) -> bool:
         return True
 
+    # The gate opens on that fleet, but its deployment-wide key reads absent and takes no write:
+    # a stored key makes a later process with no heartbeat refuse a bot 503 `fleet_unread`.
+    async def key_absent() -> bool:
+        return False
+
+    async def no_key_write() -> None:
+        return None
+
     monkeypatch.setattr(run_reads.instances, "live_replicas_at", every_replica_at_the_migration)
-    monkeypatch.setattr(run_reads._gate_state, "opened", False)
+    monkeypatch.setattr(run_reads, "_gate_state", run_reads.GateState())
+    monkeypatch.setattr(run_reads_store, "gate_opened", key_absent)
+    monkeypatch.setattr(run_reads_store, "note_gate_opened", no_key_write)
     monkeypatch.setattr(run_context, "claimed_run", lambda: "")
     monkeypatch.setattr(run_context, "current_session_run", lambda: "")
     run_reads._seen.clear()

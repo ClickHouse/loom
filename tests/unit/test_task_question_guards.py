@@ -1,8 +1,8 @@
 """The question task kind under the generic task ops: `task.create` posts none, and
-`task.update`, `task.unblock`, `task.reopen` and `task.reassign` refuse one (its brief,
-poster and inbox stay as question.ask wrote them, which the erasure predicate and the
-served status read); `task.cancel` dismisses it; a request narrowed to one user or
-session reads none."""
+`task.update`, `task.unblock`, `task.wont_do`, `task.reopen` and `task.reassign` refuse one
+(its brief, poster, inbox and line stay as question.ask wrote them, which the erasure
+predicate, the served status and the reads' line check read); `task.cancel` dismisses it; a
+request narrowed to one user or session reads none."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from server.auth import context
 from server.auth.jwt import AuthInfo
 from server.operations.base import Role
 from server.tasks.api import models_task as wire
-from server.tasks.app import reads, transitions
+from server.tasks.app import per_item, reads, transitions
 from server.tasks.domain.questions import QUESTION_KIND
 from tests.unit.test_task_inbox import (  # noqa: F401 — fixture
     ORG,
@@ -64,10 +64,19 @@ async def test_task_create_posts_no_question(fake: FakeRepo) -> None:  # noqa: F
     assert fake.tasks == {}
 
 
-async def test_a_question_is_not_edited_unblocked_reopened_or_moved(
+async def test_a_question_is_not_edited_unblocked_closed_reopened_or_moved(
     fake: FakeRepo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     task_id = await _question(fake)
+    # A labelled question's line, which the caller's check admits: a write that cleared it
+    # would serve the question to every reader of the inbox.
+    fake.tasks[task_id].update(item_set_id=7, kept_person="", readers=[])
+
+    async def admitted(org: str, rows: Any) -> frozenset[int]:
+        return frozenset()
+
+    monkeypatch.setattr(per_item, "refused_sets", admitted)
     before = dict(fake.tasks[task_id])
     who = _caller("private", "alice")
     await _register(fake, inbox="other-bot", owner_ns="private")
@@ -78,6 +87,9 @@ async def test_a_question_is_not_edited_unblocked_reopened_or_moved(
             )
         ),
         transitions.handle_task_unblock(wire.TaskUnblockInput(**who, task_id=task_id)),
+        transitions.handle_task_wont_do(
+            wire.TaskWontDoInput(**who, task_id=task_id, reason="not needed")
+        ),
         transitions.handle_task_reassign(
             wire.TaskReassignInput(**who, task_id=task_id, to_inbox="other-bot", reason="x")
         ),

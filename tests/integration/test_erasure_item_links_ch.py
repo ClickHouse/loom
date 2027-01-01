@@ -215,7 +215,11 @@ async def _census(org: str, scope_type: str, scope: str) -> dict[str, int]:
         spellings = (
             await saga_steps.folded_spellings(org, scope) if scope_type == "user_id" else None
         )
-        return _left(await census.residue_census(org, scope_type, scope, spellings=spellings))
+        return _left(
+            await census.residue_census(
+                org, scope_type, scope, contact_keys=[], spellings=spellings
+            )
+        )
 
 
 @pytest.mark.slow

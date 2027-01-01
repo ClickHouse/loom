@@ -410,10 +410,16 @@ class _Delegated:
         return False  # a viewer token: it saves nowhere
 
     def mint(
-        self, subject: str, *, reads_as_creator: bool = False, capture_origin: str | None = None
+        self,
+        subject: str,
+        *,
+        reads_as_creator: bool = False,
+        live_accounts: bool = False,
+        capture_origin: str | None = None,
     ) -> str:
         assert capture_origin is None
         assert reads_as_creator is False  # Ordinary service accounts do not identify a reader.
+        assert live_accounts is False  # Nor read their creator's connected accounts live.
         return "jwt"
 
     def expires_at(self, now: Any) -> None:
@@ -574,7 +580,13 @@ async def test_the_mcp_primer_writes_the_audit_row_before_a_narrowed_tokens_rend
         rows_written_before.append(len(audit_rows))
         return []
 
-    ch = RecordingCH().on("FROM loom.memory", no_section).install(monkeypatch)
+    # The namespace's shadow holds no label set, so no statement asks which its sections carry.
+    ch = (
+        RecordingCH()
+        .on("FROM loom.memory", no_section)
+        .on("FROM loom.label_sets", [])
+        .install(monkeypatch)
+    )
     token = _alice(**claims)
     await _read_the_primer(monkeypatch, token)
     ((event, kw),) = audit_rows

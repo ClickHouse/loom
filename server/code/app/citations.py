@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
@@ -57,6 +58,7 @@ from server.code.app.spans import code_span, set_code_span_attributes, span_attr
 from server.code.app.symbol.resolve import definition_key, starts_at_name
 from server.code.domain.index import citations as cit
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.git_history import git_lines
 from server.code.domain.index.overlay_merge import OverlayChange, norm
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import ENCLOSING_KINDS, FUNCTION_KINDS
@@ -91,6 +93,8 @@ REGISTRATION_PATHSPECS = (
 )
 REGISTRATION_GREP_CAP = 8
 PR_LOG_CANDIDATES = 5
+# A merge commit's sha, from the ledger or a log line: it goes on to git as an argument.
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
 # Aggregate-function combinators and the registration-class convention live in
 # `code/app/index/sql_names.py`, shared with code.coverage_claim and the symbol ops'
 # registration rule.
@@ -580,13 +584,15 @@ def _judge_name(c: cit.Citation, idx: _Index) -> None:
             c.verdict, c.reason = "unresolved", "name_unknown"
         return
     mismatch = idx.name_via.get(c.name, "") if c.name in idx.name_as else ""
-    defs: dict[str, dict[str, Any]] = {}
+    # The same name can have platform-specific definitions in different files.
+    defs: dict[tuple[str, str], dict[str, Any]] = {}
     for r in idx.names.get(c.name, []):
         q = str(r.get("qualified_name") or "")
-        if q and q not in defs:
-            defs[q] = {
+        path = str(r.get("path") or "")
+        if q and (q, path) not in defs:
+            defs[q, path] = {
                 "qualified_name": q,
-                "path": str(r.get("path") or ""),
+                "path": path,
                 "kind": str(r.get("kind") or ""),
                 "tier": str(r.get("tier") or ""),
                 "start_line": int(r.get("start_line") or 0),
@@ -891,7 +897,7 @@ async def _merge_sha_of(
             logger.info("verify_citations: pr_merge_facts failed for %s: %s", ns_i, e)
             facts = None
         sha = sha_text(facts.get("merge_sha")) if facts else ""
-        if sha:
+        if _FULL_SHA.fullmatch(sha):
             out["merge_sha"], out["source"] = sha, "ledger"
             return out
     if git_dir and head and budget.take():
@@ -907,9 +913,9 @@ async def _merge_sha_of(
                 f"--grep=#{pr_number}",
                 timeout_s=budget.remaining_s(),
             )
-            for ln in text.splitlines():
-                sha, _, subject = ln.strip().partition(" ")
-                if _is_merge_subject(subject, pr_number):
+            for ln in git_lines(text):
+                sha, _, subject = ln.partition(" ")
+                if _FULL_SHA.fullmatch(sha) and _is_merge_subject(subject, pr_number):
                     out["merge_sha"], out["source"] = sha, "mirror_log"
                     break
         except gitrepo.GitError as e:

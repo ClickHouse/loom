@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from server.cli._client import server_shown
+from server.cli._client import config_file, server_shown
 from server.cli._paths import write_private
 from server.cli.install_diff import InstallPreview
 from server.code.domain.clients import HOOK_CLIENTS
@@ -96,7 +96,7 @@ def claude_config_path() -> Path:
 
 
 def loom_config_path() -> Path:
-    return Path("~/.loom/config.json").expanduser().absolute()
+    return config_file().expanduser().absolute()
 
 
 def object_section(document: dict[str, Any], key: str, path: Path) -> dict[str, Any]:
@@ -233,15 +233,17 @@ def print_dry_run(path: Path, changes: dict[str, Any]) -> None:
 
 
 def write_loom_config(
-    server_url: str,
-    token: str,
+    server_url: str | None = None,
+    token: str | None = None,
     *,
     label: str,
     dry_run: bool,
     record_sessions: RecordSessions | None = None,
     preview: InstallPreview | None = None,
+    shunt_max_lines: int | None = None,
+    shunt_read_cap: int | None = None,
 ) -> bool:
-    """Write url + token into ~/.loom/config.json, the file the hooks of both coding-agent
+    """Merge the supplied settings into the active Loom config, the file both coding-agent
     plugins and the code hook read when LOOM_BASE_URL / LOOM_API_KEY are not exported (0600,
     merging what exists), and Codex's `record_sessions` answer when `record_sessions` gives
     one. The file is written, and the line printed, only when its bytes change; a file that
@@ -268,10 +270,14 @@ def write_loom_config(
                 file=sys.stderr,
             )
             return False
-    existing["url"] = server_url.rstrip("/")
-    existing["token"] = token
-    # What a dry run prints: no token, and no credential of the address.
-    changes: dict[str, Any] = {"url": server_shown(existing["url"]), "token": "<token>"}
+    # Thresholds also apply to hooks installed for a different client or server.
+    changes: dict[str, Any] = {}
+    if server_url is not None:
+        existing["url"] = server_url.rstrip("/")
+        changes["url"] = server_shown(existing["url"])
+    if token is not None:
+        existing["token"] = token
+        changes["token"] = "<token>"
     answer = (
         record_sessions.answer("codex", existing.get("record_sessions"), dry_run=dry_run)
         if record_sessions
@@ -279,6 +285,12 @@ def write_loom_config(
     )
     if answer is not None:
         existing["record_sessions"] = changes["record_sessions"] = answer
+    # The code hook reads these when the environment does not name them. A run that
+    # omits the flags leaves a value the file already holds.
+    if shunt_max_lines is not None:
+        existing["shunt_max_lines"] = changes["shunt_max_lines"] = shunt_max_lines
+    if shunt_read_cap is not None:
+        existing["shunt_read_cap"] = changes["shunt_read_cap"] = shunt_read_cap
     rendered = json.dumps(existing, indent=2) + "\n"
     if preview is not None:
         preview.add(path, before if existed else None, rendered, label=label)

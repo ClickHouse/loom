@@ -22,6 +22,15 @@ Its sync state keeps the traversal as ids, counts and times, never titles:
   it waits in `child_pages` (`WAITING`).
 - `checkpoint_at`: when the last turn that left work in the queue ended; '' with none left.
 
+Every shared source also keeps its id pass under `unshare` (`UnsharePass`): ids, counts and
+times. The pass runs every half of the source's unshare bound (`UNSHARE_BOUND`): it lists
+the integration's page ids through the search, then looks up the stored pages the search
+no longer returns, so a page unshared from the integration stops being served within the
+bound. The search is documented incomplete: absence alone retires nothing. A page unshared
+after a pass listed it is left to the next one, so the bound counts from the start of the
+last pass to end. While a pass's listing spans turns, the stored pages it listed so far
+wait in the `unshare_seen` map.
+
 A page's copy is its properties, then its blocks as Markdown (`page_document`). Its status
 or first select is its `state:` tag, each select and multi-select option a
 `prop-<property>:<option>` tag, and each rich-text property a leading `<Property>: <text>`
@@ -34,15 +43,17 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, fields, replace
+from collections.abc import Iterator, Mapping, Sequence, Set
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timedelta
+from math import ceil
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.core.hashing import sha256_text
 from server.core.invisible_chars import strip_invisible
 from server.core.naming import slugify
+from server.knowledge.domain import native_proof
 from server.knowledge.domain.catalog_card import (
     RESERVED_PREFIX_START,
     TAG_PREFIX_MAX,
@@ -54,16 +65,28 @@ from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
     FACET_PREFIXES,
     AuthorKind,
+    Exposure,
+    ExposureRoot,
     KindLag,
     KindSpec,
     NativeDocument,
+    OptionSpec,
+    PathOffer,
     by_item_id,
     capabilities,
+    exposure_of,
     last_complete,
 )
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
-from server.knowledge.domain.sources import ITEM_FIELDS
+from server.knowledge.domain.sources import (
+    ITEM_FIELDS,
+    NOTION_UNSHARE_MIGRATION,
+    KnowledgeSource,
+    item_ids,
+    page_store_id,
+)
 from server.knowledge.domain.speaker_text import paragraph_turn_map
+from server.settings import settings
 
 if TYPE_CHECKING:
     from _typeshed import DataclassInstance
@@ -74,12 +97,53 @@ synced_at = last_complete
 # under the reserved start no admin sets a tag with.
 STATE_TAG, PROPERTY_TAG = "state:", RESERVED_PREFIX_START
 
+# The bounds of the unshare bound, in seconds: 15 minutes to 7 days.
+UNSHARE_BOUND_MIN_S: Final = 900  # not a setting: the option's wire bounds
+UNSHARE_BOUND_MAX_S: Final = 604_800  # not a setting: the option's wire bounds
+
+
+def _bound(value: Any) -> int:
+    if type(value) is not int or not UNSHARE_BOUND_MIN_S <= value <= UNSHARE_BOUND_MAX_S:
+        raise ValueError
+    return value
+
+
+# The longest a page unshared from the integration may still be served, in seconds: an id
+# pass runs every half of it. Refused below the smallest bound the source can hold
+# (`unshare_min_bound`).
+UNSHARE_BOUND = OptionSpec(
+    key="unshare_bound_s",
+    default=21_600,
+    parse=_bound,
+    expects=f"a whole number of seconds, {UNSHARE_BOUND_MIN_S:,} to {UNSHARE_BOUND_MAX_S:,}",
+    gate=NOTION_UNSHARE_MIGRATION,
+)
+
+
+def permission_paths(src: KnowledgeSource, *, mirrors_on: bool) -> tuple[PathOffer, ...]:
+    """The permission paths a `notion` source is offered. A person's own (connected) source
+    is read by its owner alone and takes none. A shared one is read collection-wide once a
+    person acknowledges what it exposes, since the store reports no page's sharing to the
+    integration, so per item is never offered; and observed, through the people who
+    present their own accounts, once the kind's committed live verdict proves person
+    listing (`native_proof.NATIVE_PERSON_LISTING`, never `NATIVE_PROVEN`) and per-item
+    paths are on (`mirrors_on`)."""
+    if src.credential_mode != "shared":
+        return ()
+    collection = PathOffer("namespace", needs_ack=True)
+    verdict = native_proof.NATIVE_PERSON_LISTING.get("notion")
+    if not (mirrors_on and verdict is not None and verdict.proven):
+        return (collection,)
+    # Observed access needs each person's own account to list what that person opens.
+    return collection, PathOffer("observed", needs_ack=False, word="person_listing")
+
+
 SPEC = KindSpec(
     kind="notion",
     item_types=tuple(ITEM_FIELDS["notion"]),
     # '' for a copy written before pages carried a turn map.
     document_item_types=frozenset({"", "other_document", "meeting_transcript"}),
-    options=(AUTHOR_TAGS,),
+    options=(AUTHOR_TAGS, UNSHARE_BOUND),
     author_tags_default=frozenset(),
     ceiling=Terms("allowed"),
     capabilities=capabilities(
@@ -101,7 +165,13 @@ SPEC = KindSpec(
     kind_tag_prefixes=(STATE_TAG, PROPERTY_TAG),
     document_id=document_id,
     synced_at=synced_at,
-    authors_unkeyed=True,
+    # Each block's turn is keyed `uid:notion:<user id>` by the person who created it, an
+    # id written as a page's is, and names no speaker: the API names a block's creator by
+    # id alone.
+    author_id_form="notion:<user id>",
+    author_id_of=page_store_id,
+    names_authors=False,
+    permission_paths=permission_paths,
 )
 
 # Page entries a workspace source's queue holds, at most.
@@ -172,14 +242,52 @@ def in_excluded_data_source(obj: Mapping[str, Any], ex: Exclusions) -> bool:
     )
 
 
+def _creator(obj: Mapping[str, Any]) -> str:
+    """The id of the person or integration that created an object; '' when it names none."""
+    creator = obj.get("created_by")
+    return str(creator.get("id") or "") if isinstance(creator, Mapping) else ""
+
+
 def excluded(obj: Mapping[str, Any], ex: Exclusions) -> bool:
     """Whether an exclusion keeps out a page, data source or database read whole: an
-    excluded data source and what it holds (`in_excluded_data_source`), or a page an
-    excluded person or integration created."""
-    if in_excluded_data_source(obj, ex):
-        return True
-    creator = obj.get("created_by")
-    return isinstance(creator, Mapping) and str(creator.get("id") or "") in ex.creators
+    excluded data source and what it holds (`in_excluded_data_source`), or a page, data
+    source or database an excluded person or integration created."""
+    return in_excluded_data_source(obj, ex) or _creator(obj) in ex.creators
+
+
+def creator_rule(obj: Mapping[str, Any], items: Sequence[Mapping[str, Any]]) -> str:
+    """The rule id under which the source's `items` keep out an object by its creator:
+    `creator:<index>`, the index of the first `exclude_creator` item that names it, never
+    the creator's id; '' when none does."""
+    creator = _creator(obj)
+    return next(
+        (
+            f"creator:{n}"
+            for n, item in enumerate(items)
+            if creator and item.get("type") == "exclude_creator" and item.get("id") == creator
+        ),
+        "",
+    )
+
+
+def is_gone(obj: Mapping[str, Any] | None) -> bool:
+    """Whether the store no longer has an object read (None), or has it in the trash or
+    archived."""
+    return obj is None or bool(obj.get("in_trash") or obj.get("archived"))
+
+
+def parent_of(parent: Any) -> tuple[str, str]:
+    """What a `parent` names: (workspace, ''), (page | data_source | database | block,
+    id), or ('', '') for a form not read here."""
+    if not isinstance(parent, Mapping):
+        return "", ""
+    found = str(parent.get("type") or "")
+    if found == "workspace":
+        return "workspace", ""
+    for name in ("page", "data_source", "database", "block"):
+        if found == f"{name}_id":
+            return name, str(parent.get(found) or "")
+    return "", ""
 
 
 def split_window(start: str, end: str) -> str | None:
@@ -201,6 +309,13 @@ def holder_of(value: Any) -> str:
     if not isinstance(value, str):
         return ""
     return value.rpartition("|")[0] if "|" in value else value
+
+
+def stored_map(raw: Any) -> dict[str, str]:
+    """A stored map of ids, its entries of any other form left out."""
+    if not isinstance(raw, Mapping):
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, str)}
 
 
 def mark_of(state: str, generation: int) -> str:
@@ -325,6 +440,279 @@ def traversal_shown(state: Mapping[str, Any]) -> dict[str, Any] | None:
         "partitioned_queries": trav.partitioned_queries,
         "excluded": trav.excluded,
         "ancestry_unknown": trav.ancestry_unknown,
+    }
+
+
+# The marks of a page that is not exposed: found gone, or one the store refused to read.
+_NOT_EXPOSED: Final = frozenset({GONE, UNREAD})
+
+
+def _tops(holders: Mapping[str, str], excluded: Set[str]) -> dict[str, str | None]:
+    """Each id of `holders` (id -> the id it sits in, '' at the workspace's top) with the
+    root its chain of holders reaches: itself for a root; '' when the chain leaves
+    `holders` or loops; None when it passes an id of `excluded`. Each id is walked once."""
+    top: dict[str, str | None] = dict.fromkeys(excluded)
+    for start in holders:
+        chain: list[str] = []
+        walked: set[str] = set()
+        node = start
+        while node not in top:
+            if node not in holders or node in walked:
+                found: str | None = ""
+                break
+            chain.append(node)
+            walked.add(node)
+            if not (holder := holders[node]):
+                found = node
+                break
+            node = holder
+        else:
+            found = top[node]
+        top.update(dict.fromkeys(chain, found))
+    return top
+
+
+def exposure_tree(
+    pages: Mapping[str, str],
+    data_sources: Mapping[str, str],
+    *,
+    complete: bool,
+    excluded: Set[str] = frozenset(),
+) -> Exposure:
+    """What a workspace source exposes, from where each page and data source sits (id ->
+    the page or data source holding it, '' at the workspace's top): the objects at the top
+    are its roots, and each page under one, at any depth, counts under it. A page whose
+    chain of holders leaves what was read, or loops, counts under none (`other`); one
+    under an id of `excluded`, which the source does not read, counts nowhere. Only a
+    `complete` reading knows every root. The roots are untitled (`Exposure.titled`)."""
+    top = _tops({**data_sources, **pages}, excluded)
+    under = Counter(top[p] for p, held_by in pages.items() if held_by and top[p] is not None)
+    roots = [
+        ExposureRoot(i, "", "page", under[i])
+        for i, held_by in pages.items()
+        if not held_by and top[i] == i
+    ]
+    roots += [
+        ExposureRoot(i, "", "data_source", under[i])
+        for i, held_by in data_sources.items()
+        if not held_by and top[i] == i
+    ]
+    counted = sum(1 for p in pages if top[p] is not None)
+    return exposure_of(
+        roots, other=under[""], counted=counted, complete=complete, every_root=complete
+    )
+
+
+def exposure_from_state(state: Mapping[str, Any]) -> Exposure:
+    """A workspace source's exposure as its sync state tells it (`exposure_tree`): the
+    pages its reading knows (`child_pages`) but those found gone or unread, the pages an
+    exclusion keeps out and what sits under them left out, and its data sources. Complete
+    while the latest reading of the whole workspace (`Traversal`) has ended with nothing
+    left out: once another starts, the exposure is incomplete until that one ends."""
+    pages: dict[str, str] = {}
+    excluded: set[str] = set()
+    for page_id, value in stored_map(state.get(CHILD_PAGES)).items():
+        mark = state_in(value, generation_in(value))
+        if mark == EXCLUDED:
+            excluded.add(page_id)
+        elif mark not in _NOT_EXPOSED:
+            pages[page_id] = holder_of(value)
+    data_sources = {k: holder_of(v) for k, v in stored_map(state.get(DATA_SOURCES)).items()}
+    trav = Traversal.of(state.get(TRAVERSAL))
+    whole = trav.generation > 0 and trav.phase == "done" and not trav.incomplete
+    return exposure_tree(pages, data_sources, complete=whole, excluded=excluded)
+
+
+def items_exposure(items: list[dict[str, Any]]) -> Exposure:
+    """What a source that names its pages and databases exposes: each of them, every root
+    it has, with what it holds uncounted."""
+    roots = [ExposureRoot(i, "", "page", None) for i in item_ids(items, "page")]
+    roots += [ExposureRoot(i, "", "database", None) for i in item_ids(items, "database")]
+    return exposure_of(roots, other=0, counted=0, complete=False, every_root=True)
+
+
+# What an id pass may spend: a share of the source's rate, the lookups it expects for the
+# stored pages the search misses, and the ids one search request answers.
+UNSHARE_SHARE: Final = 0.25  # not a setting: the rest of the rate is the content sync's
+LOOKUP_ALLOWANCE: Final = 0.01  # not a setting: the share of stored pages a search misses
+PAGE_IDS_PER_REQUEST: Final = 100  # not a setting: the store's search page size
+# A pass looks up this many times the allowance at most; the rest of the stored pages the
+# search missed wait for a later pass.
+LOOKUP_HEADROOM: Final = 4  # not a setting: room for a burst of unshared pages
+UNSHARE: Final = "unshare"
+# The stored pages a pass's search listed, `{page id: 1}`, kept only while its listing
+# spans turns: a map keyed by document (`sources.DOCUMENT_MAPS`).
+UNSHARE_SEEN: Final = "unshare_seen"
+UNSHARE_STEPS: Final = ("pages", "lookup", "done")
+
+
+def unshare_requests(pages: int, listed: int) -> int:
+    """The requests one id pass makes for a source that stores `pages` pages, whose
+    integration's search listed `listed` page ids to the last pass: the search's pages of
+    ids, as many as the larger of the two (the search returns every page the integration
+    shares, not only those the source stores), and the lookups of the stored pages it is
+    expected to miss."""
+    listing = max(pages, listed)
+    return ceil(listing / PAGE_IDS_PER_REQUEST) + ceil(pages * LOOKUP_ALLOWANCE)
+
+
+def unshare_turn_gap_s() -> int:
+    """The longest from the start of a source's sync turn to the end of its next one: the
+    turn may start its sync pass, which runs `knowledge_source_sync_max_pass_seconds` at
+    most, the next sync pass starts `knowledge_source_sync_interval_seconds` after that one
+    ended, and the next turn may end it."""
+    interval = settings.knowledge_source_sync_interval_seconds
+    return interval + 2 * settings.knowledge_source_sync_max_pass_seconds
+
+
+def _whole_minutes(seconds: float) -> int:
+    """`seconds` rounded up to a minute, and UNSHARE_BOUND_MIN_S at least."""
+    return max(UNSHARE_BOUND_MIN_S, ceil(seconds / 60) * 60)
+
+
+def unshare_turn_floor_s() -> int:
+    """The smallest unshare bound a source's sync turns hold, whatever it stores. A pass is
+    due half a bound after the last one started and runs in the source's first turn from
+    then, which may end `unshare_turn_gap_s` after the start of the turn before it: the
+    turns hold no bound below twice the gap. Rounded up to a minute."""
+    return _whole_minutes(2 * unshare_turn_gap_s())
+
+
+def unshare_min_bound(pages: int, listed: int, rate_rps: float) -> int:
+    """The smallest unshare bound a source holds that stores `pages` pages, whose last id
+    pass listed `listed` page ids, at `rate_rps` requests a second: the turns' floor
+    (`unshare_turn_floor_s`), or more when two passes a bound need more than UNSHARE_SHARE
+    of the rate, so unshare_requests(pages, listed) * 2 / bound <= rate_rps *
+    UNSHARE_SHARE. Rounded up to a minute."""
+    budget = unshare_requests(pages, listed) * 2 / (rate_rps * UNSHARE_SHARE)
+    return max(unshare_turn_floor_s(), _whole_minutes(budget))
+
+
+def unshare_binds(smallest_s: int) -> Literal["turns", "rate"]:
+    """What sets a smallest bound of `smallest_s` (`unshare_min_bound`): the sync turns'
+    floor, or the rate budget once it needs more."""
+    return "rate" if smallest_s > unshare_turn_floor_s() else "turns"
+
+
+def lookup_cap(pages: int) -> int:
+    """The stored pages one id pass looks up at most, of `pages`."""
+    return ceil(pages * LOOKUP_ALLOWANCE * LOOKUP_HEADROOM)
+
+
+@dataclass
+class UnsharePass:
+    """A source's id pass, as its sync state keeps it under UNSHARE. In `pages` it lists the
+    integration's page ids through the search, from `cursor`; in `lookup` it looks up
+    `missing`, the stored pages the search did not list; `done` waits until the next pass
+    is due (`unshare_due`). The rules it keeps: `app.source_sync_notion_unshare`."""
+
+    step: str = "done"
+    started_at: str = ""
+    # When the last pass to end started and ended; '' before the first did.
+    covered_from: str = ""
+    done_at: str = ""
+    cursor: str = ""
+    # The stored pages the search did not list that are still to be looked up.
+    missing: list[str] = field(default_factory=list)
+    # The last page a pass looks up: the next one starts after it.
+    looked_up_to: str = ""
+    # The page ids the search returned to the last complete listing, and to the one under
+    # way: every page the integration shares, which can be far more than the source stores.
+    listed: int = 0
+    listing: int = 0
+    # The source's stored pages, and the smallest bound it holds for them and its listing,
+    # as its last turn counted them.
+    pages: int = 0
+    smallest_bound_s: int = 0
+    # Stored pages past the lookup cap of the pass that listed last, `failing` apart.
+    deferred: int = 0
+    # Stored pages whose lookup failed, each to what the bound counts from for it.
+    failing: dict[str, str] = field(default_factory=dict)
+    # The round of lookups under way: it started after `round_from`, in the pass that
+    # started at `round_since`; `starts_round` marks the pass that ends it. '' with none.
+    round_from: str = ""
+    round_since: str = ""
+    starts_round: bool = False
+    # While pages wait, what the bound counts from; '' with none waiting.
+    deferred_since: str = ""
+    # Pages retired past the bound, all passes counted.
+    missed: int = 0
+    # When the source is past its bound (`since` plus the bound as the last turn read it);
+    # '' before any pass.
+    due_by: str = ""
+
+    @classmethod
+    def of(cls, raw: Any) -> UnsharePass:
+        """A stored pass with its non-string ids dropped; a fresh pass when the value is not a
+        mapping, a field has another type, or the step is unknown."""
+        if isinstance(raw, Mapping):
+            raw = {k: _ids(v) for k, v in raw.items()}
+        found = _read(cls(), raw)
+        return found if found.step in UNSHARE_STEPS else cls()
+
+    def state(self) -> dict[str, Any]:
+        """The pass as the sync state keeps it, an empty list or map of ids left out."""
+        return {k: v for k, v in asdict(self).items() if v not in ([], {})}
+
+    def since(self) -> datetime | None:
+        """What the bound is counted from: the earliest of `decided_since` and the times of
+        the pages whose lookup failed (`failing`)."""
+        left = (parse_iso_aware(at) for at in self.failing.values())
+        return min((at for at in (self.decided_since(), *left) if at is not None), default=None)
+
+    def decided_since(self) -> datetime | None:
+        """What the bound is counted from for every stored page but those in `failing`:
+        `deferred_since` while pages a pass left wait, else the start of the last pass to
+        end, else the first's start."""
+        return (
+            parse_iso_aware(self.deferred_since)
+            or parse_iso_aware(self.covered_from)
+            or parse_iso_aware(self.started_at)
+        )
+
+
+def _ids(value: Any) -> Any:
+    """A stored list of ids, or map of ids to times, with its non-string entries dropped;
+    any other value as it is."""
+    if isinstance(value, list):
+        return [i for i in value if isinstance(i, str)]
+    if isinstance(value, Mapping):
+        return {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, str)}
+    return value
+
+
+def unshare_due(p: UnsharePass, bound_s: int, now: datetime) -> bool:
+    """Whether a turn at `now` goes on with the id pass: one is under way, none has ended,
+    or half the bound has passed since the last one to end started."""
+    began = parse_iso_aware(p.covered_from)
+    return p.step != "done" or began is None or now >= began + timedelta(seconds=bound_s / 2)
+
+
+def unshare_overdue_s(p: UnsharePass, bound_s: int, now: datetime) -> int:
+    """How far past its bound a source is at `now`, in seconds; 0 inside it and before any
+    pass."""
+    since = p.since()
+    return 0 if since is None else max(0, int((now - since).total_seconds()) - bound_s)
+
+
+def unshare_shown(state: Mapping[str, Any], bound_s: int, now: datetime) -> dict[str, Any] | None:
+    """What a reader sees of a source's id pass (`KnowledgeSourceUnshare`); None for a
+    source with none."""
+    raw = state.get(UNSHARE)
+    if not isinstance(raw, Mapping):
+        return None
+    p = UnsharePass.of(raw)
+    done = parse_iso_aware(p.done_at)
+    return {
+        "bound_s": bound_s,
+        "last_pass_at": p.done_at,
+        "pass_age_s": max(0, int((now - done).total_seconds())) if done else None,
+        "listed": p.listed,
+        "pages": p.pages,
+        "smallest_bound_s": p.smallest_bound_s,
+        "binds": unshare_binds(p.smallest_bound_s),
+        "deferred": p.deferred + len(p.failing),
+        "missed": p.missed,
     }
 
 
@@ -645,11 +1033,13 @@ __all__ = [
     "HANDLED",
     "KEPT",
     "LISTED",
+    "LOOKUP_ALLOWANCE",
     "MARKS",
     "MAX_LEAD_CHARS",
     "MAX_LEAD_LINES",
     "MAX_PROPERTY_TAGS",
     "NOTION_QUEUE_MAX",
+    "PAGE_IDS_PER_REQUEST",
     "PROPERTY_TAG",
     "QUEUE",
     "RETRY",
@@ -658,6 +1048,12 @@ __all__ = [
     "STATE_TAG",
     "TRAVERSAL",
     "UNREAD",
+    "UNSHARE",
+    "UNSHARE_BOUND",
+    "UNSHARE_BOUND_MAX_S",
+    "UNSHARE_BOUND_MIN_S",
+    "UNSHARE_SEEN",
+    "UNSHARE_SHARE",
     "WAITING",
     "WALK_KEYS",
     "WINDOW_FLOOR",
@@ -665,19 +1061,37 @@ __all__ = [
     "Exclusions",
     "PageFacets",
     "Traversal",
+    "UnsharePass",
+    "creator_rule",
     "document_id",
     "entry",
     "excluded",
+    "exposure_from_state",
+    "exposure_tree",
     "generation_in",
     "holder_of",
     "in_excluded_data_source",
+    "is_gone",
+    "items_exposure",
+    "lookup_cap",
     "mark_of",
     "page_document",
     "page_facets",
     "page_turn_map",
+    "parent_of",
+    "permission_paths",
     "reads_workspace",
     "split_window",
     "state_in",
+    "stored_map",
     "synced_at",
     "traversal_shown",
+    "unshare_binds",
+    "unshare_due",
+    "unshare_min_bound",
+    "unshare_overdue_s",
+    "unshare_requests",
+    "unshare_shown",
+    "unshare_turn_floor_s",
+    "unshare_turn_gap_s",
 ]

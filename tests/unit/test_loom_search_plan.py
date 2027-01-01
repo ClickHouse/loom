@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, ScopeTooLargeError, ValidationError
 from server.knowledge.app import repo_docs
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import plan as loom_plan
@@ -518,6 +518,37 @@ async def test_a_refused_facet_refuses_the_request(
 
 @pytest.mark.parametrize(
     "error",
+    [BackendUnavailableError("down"), ScopeTooLargeError("past the bound")],
+    ids=["unread", "too_large"],
+)
+async def test_fields_to_count_alone_that_cannot_be_read_leave_the_other_sections(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Fails when `facet_counts` alone, which filters nothing, fails the call because the
+    declared fields or the scope could not be read, rather than leaving the knowledge
+    section unavailable beside the others; a facet filter, and a field the resolution
+    refuses, still refuse the request."""
+    from server.knowledge.app import knowledge_search
+
+    raised: list[Exception] = [error]
+
+    async def compile_facets(input: Any, **_k: Any) -> None:
+        raise raised[0]
+
+    monkeypatch.setattr(knowledge_search, "compile_facets", compile_facets)
+    plan = await loom_plan.build_plan(_input(facet_counts=["component"]))
+    assert plan.knowledge is not None and plan.knowledge[0] is error
+    assert asked.knowledge == [] and plan.filters == frozenset()
+    with pytest.raises(type(error)):
+        await loom_plan.build_plan(_input(facets={"component": "A"}))
+    raised[0] = ValidationError("unknown facet 'nope'", reason="unknown_facet", field="nope")
+    with pytest.raises(ValidationError) as got:
+        await loom_plan.build_plan(_input(facet_counts=["nope"]))
+    assert got.value is raised[0]
+
+
+@pytest.mark.parametrize(
+    "error",
     [
         BackendUnavailableError("down"),
         ValidationError("the cursor was not issued for this search", reason="cursor_invalid"),
@@ -537,3 +568,40 @@ async def test_a_failed_knowledge_scope_is_kept_for_its_section(
     asked = loom_plan.knowledge_input(_input(), "this", order="relevance")
     prepared, read = await loom_plan._prepare_knowledge(asked, "", None)
     assert prepared is error and not read.marked
+
+
+@pytest.mark.parametrize(
+    ("sent", "reason"),
+    [
+        ({"facets": {"state": "closed"}}, "filtered_out"),
+        ({"linked_to": {"address": "issues/1.md"}}, "filtered_out"),
+        ({"not_linked": {"relations": ["fixes"], "direction": "in"}}, "filtered_out"),
+        ({"since": T}, "no_query"),
+    ],
+)
+async def test_an_empty_query_under_a_filter_is_a_listing_the_knowledge_section_serves(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any], reason: str
+) -> None:
+    """An empty query under a facet, link or date filter is planned as a listing in date
+    order, which `applied` names. The knowledge section lists; every other section is
+    skipped, for the filter it cannot apply or else for the missing query, and either
+    reason leaves the answer complete. Fails when the request is refused, ranked by
+    relevance, or a section that cannot list answers."""
+    from server.core.read_envelope import NARROWING_REASONS
+    from server.knowledge.app import knowledge_search
+
+    async def compiled(input: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(knowledge_search, "compile_links", compiled)
+    monkeypatch.setattr(knowledge_search, "compile_facets", compiled)
+    asked.tracker = _TRACKER
+    plan = await loom_plan.build_plan(SearchInput(org=ORG, namespace=HOME, query="", **sent))
+    assert plan.order == "recent" and plan.listing
+    assert plan.order_applied is not None
+    assert (plan.order_applied.field, plan.order_applied.reason) == ("order", "no_query")
+    skips = _skips(dataclasses.replace(plan, sections=frozenset({"live", *plan.sections})))
+    assert skips.pop("knowledge") is None
+    assert skips.pop("catalog") is not None
+    assert skips == {name: reason for name in skips}
+    assert reason in NARROWING_REASONS and "filtered_out" in NARROWING_REASONS

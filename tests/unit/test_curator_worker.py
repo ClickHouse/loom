@@ -1342,6 +1342,7 @@ async def test_the_reports_write_no_usage_audit_or_receipt_row(
         .on("countIf(kind = 'missing') AS missing", [no_report])
         .install(
             monkeypatch,
+            "server.auth.scim",
             "server.identity.app.namespace_audit",
             "server.identity.app.namespace_validate",
         )
@@ -1547,7 +1548,7 @@ async def test_an_open_request_is_taken_before_a_scheduled_pass(world: _World, s
         "taken_s": NOW,
         "outcome": "done",
         "priced": True,
-        "prompt_version": 1,
+        "prompt_version": 3,
         "model": "ok",
         "llm_calls": 3,
         "spend_usd": 0.03,

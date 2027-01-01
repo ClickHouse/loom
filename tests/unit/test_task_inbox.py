@@ -13,6 +13,7 @@ task.updates. Loom stores the trust mode the owner sets and never moves it.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,10 +26,11 @@ from server.core import pg
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.tasks.api import models_task as wire
 from server.tasks.api import ops_task
-from server.tasks.app import common, inboxes, reads, sweep, transitions, trust
+from server.tasks.app import common, inboxes, per_item, reads, sweep, transitions, trust
 from server.tasks.store import repo as repo
 from server.tasks.store import rows
 from server.tasks.store.repo import ClaimResult, KeeperLeases, resolve_policy
+from server.tasks.store.rows import EventPage
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.claims_fake import memory_claims
@@ -37,7 +39,7 @@ ORG = "acme"
 
 # The modules the handlers live in. A name a test replaces is replaced in
 # each module that binds it, so every caller sees the replacement.
-HANDLER_MODULES = (common, trust, inboxes, transitions, reads, sweep)
+HANDLER_MODULES = (common, trust, inboxes, transitions, reads, sweep, per_item)
 
 
 def patch_handlers(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
@@ -104,6 +106,16 @@ class FakeLeases:
         if row is not None and row["owner"] == holder and row["fence"] == fence:
             await self.delete(task_id)
         return task_id not in self.rows
+
+
+def _left_out(row: dict, left: Any) -> bool:
+    """Whether `left` (`rows.LeftOut`) leaves the row out, as `rows.per_item_candidates`."""
+    readers = row.get("readers")
+    if left.readers is not None and readers and set(readers).isdisjoint(left.readers):
+        return True
+    set_id = int(row.get("item_set_id") or 0)
+    labelled = bool(set_id) and not row.get("kept_person")
+    return labelled and (left.every or set_id in left.sets)
 
 
 def _addressed_to(row: dict) -> str:
@@ -219,8 +231,11 @@ class FakeRepo:
         fields=None,
         newest_first=False,
         for_me=None,
+        left_out=None,
     ):
         rows = [r for r in self.tasks.values() if r["org"] == org and not r.get("is_deleted")]
+        if left_out is not None:
+            rows = [r for r in rows if not _left_out(r, left_out)]
         if for_me is not None:
             rows = [r for r in rows if _addressed_to(r) in ("", *for_me)]
         if inbox:
@@ -247,7 +262,9 @@ class FakeRepo:
             out = [{k: v for k, v in r.items() if k in keep} for r in out]
         return out
 
-    async def claimable_candidates(self, org, inbox, *, kinds, now, limit, exclude_kinds=None):
+    async def claimable_candidates(
+        self, org, inbox, *, kinds, now, limit, exclude_kinds=None, left_out=None
+    ):
         rows = await self.list_tasks(
             org,
             inbox=inbox,
@@ -255,6 +272,7 @@ class FakeRepo:
             kinds=kinds,
             exclude_kinds=exclude_kinds,
             limit=limit,
+            left_out=left_out,
         )
         return [r for r in rows if r.get("not_before") is None or r["not_before"] <= now]
 
@@ -307,19 +325,62 @@ class FakeRepo:
             for (i, s, b, f), n in out.items()
         ]
 
+    async def labelled_counts(
+        self, org, *, namespace=None, inbox=None, me=(), readers=None, per_set=True
+    ):
+        out: dict[tuple[str, str, str, int, int, int], int] = {}
+        for r in self.tasks.values():
+            if r["org"] != org or not r.get("item_set_id"):
+                continue
+            names = r.get("readers") or ()
+            hidden = int(readers is not None and bool(names) and not set(names) & set(readers))
+            if r.get("kept_person") and not hidden:
+                continue
+            if (inbox and r["inbox"] != inbox) or (namespace and r["namespace"] != namespace):
+                continue
+            for_me = int(r["status"] != "blocked" or _addressed_to(r) in ("", *me))
+            set_id = int(r["item_set_id"]) if per_set and not hidden else 0
+            key = (r["inbox"], r["status"], r.get("blocked_on") or "", for_me, set_id, hidden)
+            out[key] = out.get(key, 0) + 1
+        return [
+            {
+                "inbox": i,
+                "status": s,
+                "blocked_on": b,
+                "for_me": f,
+                "item_set_id": k,
+                "hidden": h,
+                "n": n,
+            }
+            for (i, s, b, f, k, h), n in out.items()
+        ]
+
+    async def task_line_sets(self, org, pairs):
+        return {
+            tid: int(r["item_set_id"])
+            for inbox, tid in pairs
+            if (r := self.tasks.get(tid)) is not None
+            and (r["org"], r["inbox"]) == (org, inbox)
+            and r.get("item_set_id")
+            and not r.get("kept_person")
+        }
+
     # events
     async def insert_event(self, row):
         self.events.append(dict(row))
 
-    async def task_history(self, org, task_id, *, inbox, since_seq=0, limit=500, consistent=False):
-        return [
+    async def task_history(
+        self, org, task_id, *, inbox, since_seq=0, limit=500, consistent=False, keep
+    ):
+        rows = [
             e
             for e in self.events
             if e["org"] == org
             and e["inbox"] == inbox
             and e["task_id"] == str(task_id)
             and e["seq"] > since_seq
-        ][:limit]
+        ]
+        return (await keep(rows))[:limit]
 
     async def events_since(
         self,
@@ -331,13 +392,17 @@ class FakeRepo:
         inbox=None,
         from_subject=None,
         limit=200,
+        keep,
     ):
         rows = [e for e in self.events if e["org"] == org and e["seq"] > since_seq]
         if inbox:
             rows = [e for e in rows if e["inbox"] == inbox]
         if from_subject:
             rows = [e for e in rows if e["from_subject"] == from_subject]
-        return rows[:limit]
+        kept = (await keep(rows))[:limit]
+        if len(kept) == limit:
+            return EventPage(kept, kept[-1]["seq"])
+        return EventPage(kept, rows[-1]["seq"] if rows else since_seq)
 
     # principals
     service_accounts: list[dict[str, Any]] = []
@@ -469,7 +534,9 @@ def test_resolve_policy_prefers_the_most_specific_row() -> None:
 
 def test_projection_keeps_identity_columns_and_drops_unknown_names() -> None:
     cols = repo._projection(["title", "drop table", "nope"], rows.TASK_COLS, rows.TASK_FIELDS)
-    assert cols == "title, org, inbox, task_id, status, version"
+    assert cols == (
+        "title, org, inbox, task_id, status, version, kind, item_set_id, kept_person, readers"
+    )
     assert repo._projection(None, rows.TASK_COLS, rows.TASK_FIELDS) == rows.TASK_COLS
 
 
@@ -643,7 +710,9 @@ async def test_a_backfilled_created_event_with_nothing_after_it_reaches_cursor_r
     fake.events.clear()
     cursor = await fake.server_version()
     await _post(fake, idempotency_key="k1")
-    delivered = await fake.events_since(ORG, since_seq=cursor, lag_s=0)
+    delivered, _ = await fake.events_since(
+        ORG, since_seq=cursor, lag_s=0, keep=functools.partial(per_item.unlabelled, ORG)
+    )
     assert [(e["event"], e["task_id"]) for e in delivered] == [("created", a.task.task_id)]
 
 
@@ -1069,7 +1138,7 @@ async def test_defer_block_unblock_wont_do_reopen_carry_reasons(fake: FakeRepo) 
     )
     assert b.task.status == "blocked" and b.task.blocked_on == "sender"
     w = await transitions.handle_task_wont_do(
-        wire.TaskReasonInput(**_caller("private", "alice"), task_id=t.task_id, reason="not a bug")
+        wire.TaskWontDoInput(**_caller("private", "alice"), task_id=t.task_id, reason="not a bug")
     )
     assert w.task.status == "wont_do" and w.task.reason == "not a bug"
     with pytest.raises(HTTPException) as e:
@@ -1629,7 +1698,9 @@ def test_a_made_up_task_id_reads_as_not_found_not_as_a_parse_error() -> None:
 async def test_fetch_task_and_history_skip_clickhouse_for_a_non_uuid() -> None:
     ch = StubCH()
     assert await repo.fetch_task(ORG, "nope", ch=ch) is None
-    assert await repo.task_history(ORG, "nope", inbox="work", ch=ch) == []
+    assert (
+        await repo.task_history(ORG, "nope", inbox="work", keep=per_item.every_event, ch=ch) == []
+    )
     assert ch.execute_calls == [] and ch.insert_calls == []
 
 
@@ -1666,34 +1737,45 @@ async def test_history_reads_after_since_seq_with_only_the_tasks_first_creation(
     monkeypatch.setattr(pg, "enabled", lambda: False)
     held = [(1, "created"), (2, "accepted"), (3, "created"), (4, "claimed"), (5, "progress")]
     ch = _stored_events(*held)
-    whole = await repo.task_history(ORG, TASK, inbox="work", ch=ch)
+    whole = await repo.task_history(ORG, TASK, inbox="work", keep=per_item.every_event, ch=ch)
     assert [r["seq"] for r in whole] == [1, 2, 4, 5]
     [read] = ch.statements("FROM loom.task_events")
     assert "seq > {since:UInt64}" in read.sql and read.params["since"] == 0
     # The read keeps to the task's inbox, a prefix of the table's key with `org`.
     assert "inbox = {inbox:String}" in read.sql and read.params["inbox"] == "work"
-    assert await repo.task_history(ORG, TASK, inbox="other", ch=ch) == []
+    assert await repo.task_history(ORG, TASK, inbox="other", keep=per_item.every_event, ch=ch) == []
     # The first page lost seq 3 and read on from there to fill its limit.
     ch.calls.clear()
-    first = await repo.task_history(ORG, TASK, inbox="work", limit=3, ch=ch)
+    first = await repo.task_history(
+        ORG, TASK, inbox="work", limit=3, keep=per_item.every_event, ch=ch
+    )
     assert [r["seq"] for r in first] == [1, 2, 4]
     assert [s.params["since"] for s in ch.statements("FROM loom.task_events")] == [0, 3]
-    rest = await repo.task_history(ORG, TASK, inbox="work", since_seq=4, ch=ch)
+    rest = await repo.task_history(
+        ORG, TASK, inbox="work", since_seq=4, keep=per_item.every_event, ch=ch
+    )
     assert [r["seq"] for r in [*first, *rest]] == [r["seq"] for r in whole]
     # A page that starts past the first creation leaves out the second.
     ch.calls.clear()
-    after = await repo.task_history(ORG, TASK, inbox="work", since_seq=2, ch=ch)
+    after = await repo.task_history(
+        ORG, TASK, inbox="work", since_seq=2, keep=per_item.every_event, ch=ch
+    )
     assert [r["seq"] for r in after] == [4, 5]
     [count] = ch.statements("SELECT count() AS n")
     assert count.params == {"org": ORG, "inbox": "work", "tid": TASK, "seq": 2}
     # One that starts before the task's first event keeps its created event.
     later = _stored_events(*((s + 10, e) for s, e in held))
-    from_before = await repo.task_history(ORG, TASK, inbox="work", since_seq=5, ch=later)
+    from_before = await repo.task_history(
+        ORG, TASK, inbox="work", since_seq=5, keep=per_item.every_event, ch=later
+    )
     assert [r["seq"] for r in from_before] == [11, 12, 14, 15]
     # A page that holds no created event asks no count.
     ch.calls.clear()
     assert [
-        r["seq"] for r in await repo.task_history(ORG, TASK, inbox="work", since_seq=3, ch=ch)
+        r["seq"]
+        for r in await repo.task_history(
+            ORG, TASK, inbox="work", since_seq=3, keep=per_item.every_event, ch=ch
+        )
     ] == [4, 5]
     assert ch.statements("SELECT count() AS n") == []
 
@@ -1866,5 +1948,6 @@ async def test_the_subject_filter_never_matches_an_agent_label_on_clickhouse() -
         async def query_all(self, sql: str, params: Any = None) -> Any:
             return clickhouse_local.run(setup, sql, params)
 
-    assert await repo.list_tasks("o", from_subject="public-bot", ch=_Local()) == []
-    assert len(await repo.list_tasks("o", posted_by="public-bot", ch=_Local())) == 1
+    none = rows.NONE_LEFT_OUT
+    assert await repo.list_tasks("o", from_subject="public-bot", left_out=none, ch=_Local()) == []
+    assert len(await repo.list_tasks("o", posted_by="public-bot", left_out=none, ch=_Local())) == 1

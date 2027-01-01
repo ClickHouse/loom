@@ -226,6 +226,61 @@ describe("MoveDocumentsDialog", () => {
     );
   });
 
+  it("takes a document a label keeps here off the list, and Move again sends the rest", async () => {
+    answers({
+      found: true,
+      results: [{ source_uri: "doc://a.md", moved: true, reason: "" }],
+      error: new ApiError({
+        status: 422,
+        code: "LABELLED_COPY_REFUSED",
+        message: "knowledge.move refuses 'doc://b.md': a document written from reads of other namespaces",
+        detail: { labelled: ["doc://b.md"], labelled_count: 1 },
+      }),
+    });
+    dialog(["doc://a.md", "doc://b.md", "doc://c.md"]);
+    await pick("Engineering");
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "1 document moved before that. 'doc://b.md' carries a label that keeps it in Ingest, so it is off the list. Move sends the 1 document left.",
+    );
+    expect(alert).not.toHaveTextContent("may have moved too");
+    // The refused document is off the list: Move again sends only the one never sent.
+    expect(screen.getByRole("dialog", { name: "Move 1 document" })).toBeInTheDocument();
+    answers({ found: true, results: [] });
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(api.moveKnowledge).toHaveBeenLastCalledWith(
+      { org: "acme", namespace: "col-ingest" },
+      "col-eng",
+      ["doc://c.md"],
+      expect.any(AbortSignal),
+      expect.any(Function),
+    );
+  });
+
+  it("names the first labelled document, counts the rest, and leaves Move off once none is left", async () => {
+    answers({
+      found: true,
+      results: [],
+      error: new ApiError({
+        status: 422,
+        code: "LABELLED_COPY_REFUSED",
+        message: "knowledge.move refuses 'doc://a.md' and 1 other document(s)",
+        detail: { labelled: ["doc://a.md", "doc://b.md"], labelled_count: 2 },
+      }),
+    });
+    dialog();
+    await pick("Engineering");
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /^'doc:\/\/a\.md' and 1 other document carry a label that keeps them in Ingest, so they are off the list\.$/,
+    );
+    // Every document was refused: nothing is left to send.
+    expect(screen.getByRole("dialog", { name: "Move 0 documents" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Move" })).toBeDisabled();
+    expect(api.moveKnowledge).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the words of a call refused under one document's claims, and drops what it moved", async () => {
     const words =
       "'B' was not moved; the call moved 1 of its 2 documents. A namespace admin has preserved this document.";

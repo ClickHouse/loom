@@ -117,7 +117,9 @@ def zoom(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def download(token: str, url: str, *, max_bytes: int) -> str:
         return _vtt(started)
 
-    monkeypatch.setattr(source_ops, "credential_of", lambda src: '{"account_id": "a"}')
+    monkeypatch.setattr(
+        source_ops, "credential_of", lambda src, *, warn=True: '{"account_id": "a"}'
+    )
     monkeypatch.setattr(recording, "zoom_token", token)
     monkeypatch.setattr(recording, "zoom_instances", instances)
     monkeypatch.setattr(recording, "zoom_recording", found)
@@ -195,8 +197,8 @@ async def test_links_follow_the_switch_and_no_passcode_is_stored(
     got = _ok(_post(url, viewer, "knowledge.get", {**at, "source_uri": hit["source_uri"]}))
     assert got["title"].startswith("Weekly sync · ")
     assert got["discussion"]["participants"] == [
-        {"name": "Ana Ruiz", "email": None},
-        {"name": "Ben", "email": None},
+        {"name": "Ana Ruiz", "email": None, "person": None},
+        {"name": "Ben", "email": None, "person": None},
     ]
     shown = _ok(_post(url, admin, "knowledge.get", {**at, "source_uri": hit["source_uri"]}))
     assert shown["discussion"]["participants"][0]["email"] == "ana@acme.com"

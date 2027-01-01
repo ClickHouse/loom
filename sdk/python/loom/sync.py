@@ -36,6 +36,7 @@ from loom.agent import Agent
 from loom.audience import DEFAULT_MEMBERSHIP_CACHE_S, AudienceCoverage, AudienceScope
 from loom.credentials import StoredLogin
 from loom.machine import MachineLogin
+from loom.per_item import DEFAULT_AUTOMATIC_PER_ITEM, AutomaticPerItem, _KeptWarningsHere
 from loom.retry import RetryPolicy
 from loom.run import _ACTIVE_RUN, RunClient, RunScope
 from loom.session_protection import SessionProtection
@@ -291,6 +292,8 @@ class SyncAgent:
         auth: StoredLogin | MachineLogin | None = None,
         audience: str | None = None,
         membership_cache_s: float = DEFAULT_MEMBERSHIP_CACHE_S,
+        require_write_labels: bool = False,
+        automatic_per_item: AutomaticPerItem = DEFAULT_AUTOMATIC_PER_ITEM,
     ) -> None:
         self._closed = False
         self._close_lock = threading.Lock()
@@ -325,6 +328,8 @@ class SyncAgent:
                     auth=auth,
                     audience=audience,
                     membership_cache_s=membership_cache_s,
+                    require_write_labels=require_write_labels,
+                    automatic_per_item=automatic_per_item,
                 )
 
             self._agent: Agent = self._submit(_build()).result(_CLOSE_TIMEOUT_S)
@@ -400,6 +405,7 @@ class SyncAgent:
     # Agent's own signatures and docstrings, blocking.
     call = _blocking(Agent.call)
     call_with_meta = _blocking(Agent.call_with_meta)
+    automatic_read = _blocking(Agent.automatic_read)
     mentor = _blocking(Agent.mentor)
     guide = _blocking(Agent.guide)
     probe = _blocking(Agent.probe)
@@ -430,7 +436,9 @@ class SyncAgent:
         if self._closed:
             coro.close()  # avoid "coroutine was never awaited" warning
             raise RuntimeError("SyncAgent is closed")
-        return self._submit(coro).result(self._call_timeout_s)
+        # A store's kept warning names the caller's line, which the loop thread's stack lacks.
+        with _KeptWarningsHere():
+            return self._submit(coro).result(self._call_timeout_s)
 
     # --- lifecycle -----------------------------------------------------
     def close(self, failed: bool = False) -> None:
@@ -469,7 +477,7 @@ class SyncRunScope(RunScope):
     `run_coroutine_threadsafe` copies into every call the thread makes, so
     `memory.set` / `memory.search` / `memory.ask` from that thread stamp the
     run_id and `ask` credits its cited keys. Yields itself, the run's RunScope
-    (`used()`, `final_response`, `confidence`, `outcome`, `status`, `completed`),
+    (`used()`, `misled()`, `final_response`, `confidence`, `outcome`, `status`, `completed`),
     whose `progress()`, `check()`, `intent()`, `note()`, `append_note()`, `trace()` and
     `ask()` block. A question `ask()` returns is waited for with
     `sa.questions.wait(q.question_id, inbox=q.inbox)`."""

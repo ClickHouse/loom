@@ -767,7 +767,7 @@ class ReceiptRecorder:
             return []
         file_created = self._file_created(path)
         keys: list[tuple[list[str], str]] = []
-        for key in ("url", "token"):
+        for key in ("url", "token", "shunt_max_lines", "shunt_read_cap"):
             if key in after:
                 keys.append(([key], key))
         if "record_sessions" in after:
@@ -1078,7 +1078,6 @@ class ReceiptRecorder:
                         force=force,
                     )
                 )
-                changes.extend(dict(change) for change in config_changes)
             else:
                 path = resolve_install_path(client)
                 if client not in mcp_failed:
@@ -1089,7 +1088,7 @@ class ReceiptRecorder:
                         changes.append(change)
                 if client in HOOK_INSTALL_CLIENTS:
                     changes.extend(self._hook_changes(client, hook_failed=hook_failed))
-                    changes.extend(dict(change) for change in config_changes)
+            changes.extend(dict(change) for change in config_changes)
             if client in HOOK_INSTALL_CLIENTS:
                 changes.extend(self._resource_changes())
             changes = [change for change in changes if self._managed(change, client=client)]

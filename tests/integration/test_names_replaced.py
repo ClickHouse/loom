@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from tests.integration import _in_process
 from tests.integration._resources import unique_org
 
@@ -36,13 +37,12 @@ EXPORT = "Export `REDIS_URL` before the integration tests."
 @pytest.fixture
 async def ns(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("needs LOOM_CH_HOST")
-    from server.auth import machines
     from server.memory.app import names_replaced
 
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     names_replaced._LISTS.clear()
     async with _in_process.stores():
         yield f"sessions-{uuid.uuid4().hex[:8]}"
@@ -53,6 +53,7 @@ async def _set(ns: str, key: str, value: str, **more: Any) -> Any:
     from server.memory.app.write import handle_memory_set
 
     fields = {"org": ORG, "namespace": ns, "agent": AGENT, "memory_key": key, "value": value}
+    fields["wait_for_verdict"] = True  # the list reads its search document
     return await handle_memory_set(MemorySetInput(**fields | more))
 
 

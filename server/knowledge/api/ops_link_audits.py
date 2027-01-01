@@ -12,8 +12,8 @@ from server.operations.base import Operation, Role
 
 # A person draws and labels the samples of the links an agent reads: sample and label
 # refuse anyone but a person over HTTP, before any read, and the op stays off MCP. status
-# answers counts alone, to any namespace admin over HTTP. The samples carry spans of item
-# text, so each answer is receipted.
+# answers counts, the interval and the serving state, no item text, to any namespace admin
+# over HTTP. The samples carry spans of item text, so each answer is receipted.
 knowledge_links_audit = Operation(
     name="knowledge.links.audit",
     maturity="experimental",

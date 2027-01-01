@@ -25,7 +25,7 @@ import pytest
 
 from server.core.vectors.index import state as index_state
 from server.memory import store as mr
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import redaction
 from server.memory.store.rows import MEMORY_PERSISTED_COLS
 from tests.unit.clickhouse_local import CLICKHOUSE, run
@@ -441,10 +441,14 @@ async def test_derived_rows_are_purged_except_the_live_heads(head_live: bool) ->
     emb_sql, emb_params = ch.statements[0]
     purge_sql, purge_params = ch.statements[1]
     chunk_sql, chunk_params = ch.statements[2]
-    links_sql, _ = ch.statements[3]
-    # The embeddings delete asks the memory vector index to drop the deleted rows' copies.
+    chunk_purge_sql, chunk_purge_params = ch.statements[3]
+    links_sql, _ = ch.statements[4]
+    # The embeddings delete asks the memory vector index to drop the deleted rows' copies,
+    # and the chunks delete the memory chunk index.
     assert purge_sql == index_state.sql(MEMORY_INDEX).write_purge
     assert (purge_params["org"], purge_params["ns"]) == ("acme", "shop")
+    assert chunk_purge_sql == index_state.sql(MEMORY_CHUNK_INDEX).write_purge
+    assert (chunk_purge_params["org"], chunk_purge_params["ns"]) == ("acme", "shop")
     # the suggestions deleted links kept; the live head's links are its own
     assert links_sql.startswith("ALTER TABLE loom.memory_code_links UPDATE suggestion = ''")
     # every row not made from the live head's value: superseded, deleted, not relinked yet
@@ -565,8 +569,10 @@ def test_the_record_purge_reaches_every_table_that_holds_a_record() -> None:
 
     # The governance outbox's record_id names a governance record, not a kind record. A
     # lineage edge's record_ids name the decision versions it supports, and its quotes are
-    # the source document's words, not a record's fields.
-    named_only = {"governance_outbox", "decision_sources"}
+    # the source document's words, not a record's fields. A re-derivation names the version
+    # to state again and its sources, none of its text; one whose version is gone ends
+    # `purged` with nothing restated (`decision_rederive._rederive`).
+    named_only = {"governance_outbox", "decision_sources", "decision_rederivations"}
     holding = {
         f"loom.{t}"
         for t in tables()

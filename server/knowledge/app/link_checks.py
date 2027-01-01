@@ -29,6 +29,18 @@ wins whatever clock its insert meets, and a rewrite of a row a page read at the 
 read (`_rewrite`), which wins as the later insert of the tie. Each step's cursor is
 written after its page's insert and fence, so a pass cut anywhere repeats a page and
 writes the same rows.
+
+A check row is derived from its link row alone: it carries the link's removals, and only a
+link row `labels.derivable` keeps derives one. Each cursor write stores a digest of the
+state (`stamp`); a cursor a build without the check rows' label columns wrote last walks
+its namespace's links once more and then replays the tail from where that build left it
+(`rewalk`), so every row it wrote is rebuilt with its removals.
+
+`fill_unresolved` reads the rows back for `knowledge.source.list`: a namespace admin's
+report of each source's links whose target no namespace the admin reads holds
+(docs/architecture/links.md#coverage-unresolved-references). A check row the admin's label
+scope hides is in no count, and a link resolves only through holding rows that scope does
+not hide.
 """
 
 from __future__ import annotations
@@ -39,26 +51,37 @@ import logging
 import time
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import Any, Final
 
-from server.auth import machines
+from server.auth import authz, machines
 from server.code.app.anchor_reads import Cursor
-from server.core import governance_journal, org_registry
+from server.core import governance_journal, label_scope, org_registry
 from server.core.ch import get_client, quorum_writes, sequential_reads, set_query_tag
 from server.core.datetimes import to_naive_utc
 from server.core.errors import BackendUnavailableError
 from server.core.naming import is_reserved_name
+from server.core.read_envelope import Applied
+from server.core.single_flight import SingleFlight
+from server.core.ttl_cache import TtlCache
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceEntry,
+    KnowledgeSourceUnresolved,
+    UnresolvedGroup,
+)
 from server.knowledge.app import gaps, item_links_read, item_links_write, source_profile
 from server.knowledge.app.item_links_read import TargetEnd
 from server.knowledge.domain.link_checks import (
     CHECK_KEY_ZERO,
     CURSOR_NS,
+    LINK_CHECK_LABELS_MIGRATION,
     LINK_CHECK_OUTCOMES,
-    LINK_CHECKS_MIGRATION,
     LINK_KEY_ZERO,
+    REPORT_CACHE_S,
+    REPORT_GROUPS,
+    STAMP,
     CheckKey,
     LinkEnd,
     address_parts,
@@ -69,17 +92,24 @@ from server.knowledge.domain.link_checks import (
     fence_key,
     fence_keys,
     fence_value,
+    lapped_at,
+    rewalk,
     settle,
+    stamp,
     stored_check_key,
     stored_link_key,
     stored_tail_key,
     tombstone_row,
+    walked,
 )
 from server.knowledge.domain.source_profile import ProfileUnreadable
-from server.knowledge.domain.sources import NAMESPACE_ACCESS
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import link_checks as store
 from server.knowledge.store import sources as source_store
+from server.memory.domain import labels
 from server.observability import metrics
+from server.observability.budget_shape import note_budget_shape
+from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
 
@@ -103,9 +133,11 @@ PASS_PAGES: Final = 50  # not a setting: pages per pass, over every namespace
 # not a setting: a link row younger than this waits for a later pass, so a write that
 # lands late never falls behind the tail's cursor
 SETTLE_NS: Final = 300 * 10**9
-_MARGIN_S: Final = 5.0  # no page starts with less than this left of the pass
+# not a setting: no page starts with less than this left of the pass, so the deadline
+# rarely cuts one; a cut page is repeated whole, so the margin only saves that work
+_MARGIN_S: Final = 5.0
 _ATTEMPTS: Final = 3  # not a setting: tries of one namespace on a transient store error
-_BACKOFF_S: Final = 1.0
+_BACKOFF_S: Final = 1.0  # not a setting: the pause before each further try grows by it
 
 
 def _now_s() -> float:
@@ -209,14 +241,21 @@ class _Turn:
         """Whether a check row's source declares its scheme unresolvable."""
         return row["scheme"] in self.declared.get(row["source_name"], ())
 
+    async def save(self) -> None:
+        """Write the cursor state with its digest (`stamp`)."""
+        self.state[STAMP] = stamp(self.state)
+        await self.cur.write(self.state)
+
 
 async def run_pass() -> dict[str, int]:
-    """One pass: idle until every live replica runs the check table's migration (an
-    older build's erasure has no step for it) and the link writers; then each namespace
-    from where the last pass stopped, until PASS_PAGES pages or the pass's time."""
+    """One pass: idle until every live replica runs the migration of the check rows' label
+    columns, which follows the check table's (an older build's erasure has no step for the
+    table, and its rewrite of a check row drops the label columns), and the link writers;
+    then each namespace from where the last pass stopped, until PASS_PAGES pages or the
+    pass's time."""
     set_query_tag(f"worker.{WORKER}")
     with record_pass(WORKER) as rec:
-        if not await machines.fleet_at(get_client(), LINK_CHECKS_MIGRATION):
+        if not await machines.fleet_at(get_client(), LINK_CHECK_LABELS_MIGRATION):
             pass_context.mark_idle()
             return {}
         if not await item_links_write.links_open():
@@ -284,13 +323,13 @@ async def _namespace_turn(
     org: str, ns: str, sources: Mapping[str, str], pages_left: int, counts: Counts
 ) -> None:
     """One namespace's turn, the steps of the module docstring in their order, once the
-    fence a cut turn left is finished (`_finish_fence`). Reads and writes nothing more
-    while an erasure that reaches the namespace is open, or while a source's profile does
-    not decode."""
+    fence a cut turn left is finished (`_finish_fence`) and a cursor an older build wrote
+    last restarts the walk (`rewalk`). Reads and writes nothing more while an erasure that
+    reaches the namespace is open, or while a source's profile does not decode."""
     fence: Cursor[list[list[Any]]] = Cursor(fence_key(org, ns), [], namespace=CURSOR_NS)
     await _finish_fence(org, ns, fence, counts)
     now_s = _now_s()
-    if await gaps.erasure_since(org, ns, int(now_s), None):
+    if await gaps.erasure_since(org, ns, int(now_s), None, links=True):
         counts.erasure_waits += 1
         return
     try:
@@ -304,6 +343,8 @@ async def _namespace_turn(
     with sequential_reads():  # a retry right after a cursor write reads that write
         state = await cur.read()
     t = _Turn(org, ns, cur, fence, state, declared, pages_left, counts, now_s)
+    if rewalk(t.state, int(now_s * 10**9) - SETTLE_NS):
+        await t.save()
     resting = now_s - float(t.state.get("lap_at", 0)) < RECHECK_AFTER_S
     try:
         lapped = resting or await _rotate(t, until=max(1, pages_left // RECHECK_SHARE))
@@ -367,7 +408,7 @@ async def _reconcile(t: _Turn) -> None:
         changed = {n for n in applied.keys() | target.keys() if applied.get(n) != target.get(n)}
         sources, key = sorted(changed.union(rec["sources"] if rec else ())), CHECK_KEY_ZERO
         t.state["reconcile"] = {"sets": target, "sources": sources, "key": list(key)}
-        await t.cur.write(t.state)
+        await t.save()
     at = _at(t.now_s)
     while t.room(t.pages_left):
         started = int(_now_s())
@@ -376,7 +417,9 @@ async def _reconcile(t: _Turn) -> None:
         t.page()
         live = [c for c in page if not c["removed"]]
         into = [
-            _rewrite(c, state="unresolvable", holders=[], mirrored=0, checked_at=at)
+            _rewrite(
+                c, state="unresolvable", holders=[], mirrored=0, holder_removed=[], checked_at=at
+            )
             for c in live
             if c["state"] != "unresolvable" and t.declares(c)
         ]
@@ -394,17 +437,19 @@ async def _reconcile(t: _Turn) -> None:
         if len(page) < RECHECK_PAGE:
             t.state["schemes"] = target
             t.state.pop("reconcile", None)
-            await t.cur.write(t.state)
+            await t.save()
             return
         key = check_key(page[-1])
         t.state["reconcile"] = {"sets": target, "sources": sources, "key": list(key)}
-        await t.cur.write(t.state)
+        await t.save()
 
 
 async def _new_links(t: _Turn) -> None:
     """Check the links written since the last turn: a key-order backfill of the live
-    links on the namespace's first visit, then the version tail from the backfill's
-    bound."""
+    links on the namespace's first visit, then the version tail from the backfill's bound
+    (or from where a re-walk's older build left it, `rewalk`). Each batch derives from
+    the link rows `labels.derivable` keeps, each carrying its row's removals
+    (`_derivable`)."""
     settled = int(t.now_s * 10**9) - SETTLE_NS
     if not t.state.get("after") and not t.state.get("backfill"):
         t.state["backfill"] = {"to": settled, "key": list(LINK_KEY_ZERO)}
@@ -432,14 +477,17 @@ async def _new_links(t: _Turn) -> None:
                 )
         t.page()
         if bf is not None:  # a backfill page is one batch
-            rows = await _checked(t, links)
+            rows = await _checked(t, _derivable(links, tail=False))
             await _commit(t, rows, started)
-            if len(links) < CHECK_PAGE:  # the walk is done: the tail starts at its bound
+            if len(links) < CHECK_PAGE:
+                # the walk is done: the tail starts at its bound, or a re-walk's tail where
+                # the older build left it
                 t.state.pop("backfill")
-                t.state["after"] = [int(bf["to"]), "", "", "", 0, 0]
+                resume = t.state.pop("resume_after", None)
+                t.state["after"] = resume or [int(bf["to"]), "", "", "", 0, 0]
             else:
                 bf["key"] = list(links[-1].link_key())
-            await t.cur.write(t.state)
+            await t.save()
             t.counts.checked(rows)
             continue
         for i, batch in enumerate(batched(links, CHECK_PAGE)):
@@ -447,13 +495,39 @@ async def _new_links(t: _Turn) -> None:
                 if not t.room(t.pages_left):
                     return  # the tail's cursor stands after the last batch written
                 t.page()
-            rows = await _checked(t, batch)
+            rows = await _checked(t, _derivable(batch, tail=True))
             await _commit(t, rows, started)
             t.state["after"] = list(batch[-1].cursor())
-            await t.cur.write(t.state)
+            await t.save()
             t.counts.checked(rows)
         if len(links) < TAIL_PAGE:
             return
+
+
+def _derivable(links: Sequence[LinkEnd], *, tail: bool) -> list[LinkEnd]:
+    """The links of a batch a check row may derive from (`labels.derivable`), each carrying
+    its row's removals (`labels.removals_of`). A link row in a shadow or carrying a label
+    set derives none, and is counted in `loom.labels.derivation_skipped`: the tail handles
+    it as a retracted link, whose tombstone withdraws a row an earlier version derived, and
+    the backfill leaves it out. The pass visits no shadow, so it leaves none out."""
+    out: list[LinkEnd] = []
+    skipped = 0
+    for e in links:
+        row = {
+            "namespace": e.namespace,
+            "label_set_id": e.label_set_id,
+            "reach_removed": e.reach_removed,
+        }
+        carried = replace(e, reach_removed=labels.removals_of([row]))
+        kept, dropped = labels.derivable([row], gated=True)
+        skipped += dropped
+        if kept:
+            out.append(carried)
+        elif tail:
+            out.append(replace(carried, removed=True))
+    if skipped:
+        metrics.count_labels_derivation_skipped(WORKER, skipped)
+    return out
 
 
 async def _checked(t: _Turn, batch: Sequence[LinkEnd]) -> list[dict[str, Any]]:
@@ -487,10 +561,16 @@ async def _checked(t: _Turn, batch: Sequence[LinkEnd]) -> list[dict[str, Any]]:
             t.org, [TargetEnd(t.ns, e.to_address, e.to_key) for e, _ in ask]
         )
         for e, src in ask:
-            state, holders, mirrored = settle(found.get(e.to_key, ()))
+            state, holders, mirrored, removed = settle(found.get(e.to_key, ()))
             rows.append(
                 check_row(
-                    e, source_name=src, state=state, holders=holders, mirrored=mirrored, at=at
+                    e,
+                    source_name=src,
+                    state=state,
+                    holders=holders,
+                    mirrored=mirrored,
+                    holder_removed=removed,
+                    at=at,
                 )
             )
     return rows
@@ -526,7 +606,7 @@ async def _rotate(t: _Turn, *, until: int) -> bool:
         t.state["recheck"] = list(rotation)
         if rotation == CHECK_KEY_ZERO:
             t.state["lap_at"] = int(_now_s())
-        await t.cur.write(t.state)
+        await t.save()
         if rotation == CHECK_KEY_ZERO:
             return True  # one lap a turn at most
     return False
@@ -549,10 +629,15 @@ async def _resolved(
             t.org, [TargetEnd(t.ns, c["to_address"], c["to_key"]) for c in batch]
         )
         for c in batch:
-            state, holders, mirrored = settle(found.get(c["to_key"], ()))
+            state, holders, mirrored, removed = settle(found.get(c["to_key"], ()))
             out.append(
                 _rewrite(
-                    c, state=state, holders=list(holders), mirrored=int(mirrored), checked_at=at
+                    c,
+                    state=state,
+                    holders=list(holders),
+                    mirrored=int(mirrored),
+                    holder_removed=list(removed),
+                    checked_at=at,
                 )
             )
     return out, True
@@ -569,24 +654,25 @@ def _rewrite(row: Mapping[str, Any], **change: Any) -> dict[str, Any]:
 async def _commit(t: _Turn, rows: Sequence[dict[str, Any]], started: int) -> None:
     """Insert `rows`, read by a page that started at `started`, behind the erasure fence,
     before the page's step writes its cursor. When an erasure that may have removed what
-    the page read began or ended since `started`, its step may have run before the
-    insert, so the rows whose link `item_links` no longer holds are deleted by key and
-    `_Fenced` ends the turn, each step's cursor where it was. The keys of the page's rows
-    are in the fence before its first insert, in one write (`fence_value`), so a turn cut
-    before a check has the namespace's next turn finish it (`_finish_fence`). A key whose
-    insert passed its check is withdrawn there only when its link is gone, and the
-    erasure that removed the link deletes its row too. A page with no rows asks too: no
-    cursor, which names the keys the page read, is written while an erasure that deletes
-    it may run."""
+    the page read began or ended since `started` (the namespace's, any user erasure of
+    the org, a speaker erasure whose entity step reaches the namespace), its step may
+    have run before the insert, so the rows whose link `item_links` no longer holds are
+    deleted by key and `_Fenced` ends the turn, each step's cursor where it was. The keys
+    of the page's rows are in the fence before its first insert, in one write
+    (`fence_value`), so a turn cut before a check has the namespace's next turn finish it
+    (`_finish_fence`). A key whose insert passed its check is withdrawn there only when
+    its link is gone, and the erasure that removed the link deletes its row too. A page
+    with no rows asks too: no cursor, which names the keys the page read, is written
+    while an erasure that deletes it may run."""
     if rows:
         await t.fence.write(fence_value(check_key(r) for r in rows))
         t.fence_written = True
     for part in batched(rows, CHECK_PAGE):
         await store.insert(part)
-        if await gaps.erasure_since(t.org, t.ns, started, None):
+        if await gaps.erasure_since(t.org, t.ns, started, None, links=True):
             await _withdraw(t.org, t.ns, [check_key(r) for r in part], t.counts)
             raise _Fenced
-    if not rows and await gaps.erasure_since(t.org, t.ns, started, None):
+    if not rows and await gaps.erasure_since(t.org, t.ns, started, None, links=True):
         raise _Fenced
 
 
@@ -604,4 +690,221 @@ async def _withdraw(org: str, ns: str, keys: Sequence[CheckKey], counts: Counts)
     counts.fenced += len(gone)
     log.info(
         "link_target_check: %s/%s: the erasure fence withdrew %d check rows", org, ns, len(gone)
+    )
+
+
+# (org, namespace) -> the holder namespaces its check rows name: the same for every caller
+# whose label scope hides no check row of the namespace, so one read a minute serves them
+# all; reach is judged from it on every call.
+_HOLDERS: TtlCache[tuple[str, str], list[str]] = TtlCache(
+    REPORT_CACHE_S, name="knowledge.unresolved_holders", maxsize=256
+)
+_HOLDER_READS: SingleFlight[tuple[str, str], list[str]] = SingleFlight()
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ReportKey:
+    """A report's cache key. Reach and the worker's cursor are read before the report, so
+    callers with different reach never share an answer and no report states a cursor newer
+    than its counts. Only a report read under a label scope that hides nothing of the
+    namespace or its readable holders is kept, since the key holds no scope."""
+
+    org: str
+    namespace: str
+    sources: tuple[str, ...]
+    readable: tuple[str, ...]  # the namespace and the holders the caller reads
+    samples: int
+    complete: bool  # the worker's first walk of the namespace is done
+    lap: datetime | None  # when its recheck rotation last ended a lap
+
+
+type _Reports = dict[str, KnowledgeSourceUnresolved]  # source name -> its report
+# not a setting: a memory bound on the reports the minute keeps, by about the bytes their
+# groups and samples hold; a miss only reads again
+REPORT_CACHE_BYTES: Final = 32 << 20
+_GROUP_BYTES: Final = 512  # about one group's model with its counts
+_SAMPLE_BYTES: Final = 64  # about one sample's str, past its characters
+# key -> (about the bytes its reports hold, the reports)
+_REPORTS: TtlCache[_ReportKey, tuple[int, _Reports]] = TtlCache(
+    REPORT_CACHE_S,
+    name="knowledge.unresolved_reports",
+    maxsize=256,
+    weigh=lambda held: held[0],
+    maxweight=REPORT_CACHE_BYTES,
+)
+_REPORT_READS: SingleFlight[_ReportKey, tuple[int, _Reports]] = SingleFlight()
+
+
+async def fill_unresolved(
+    org: str,
+    namespace: str,
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry],
+) -> Applied | None:
+    """Give each entry of a source read in its own namespace its unresolved-reference
+    report, for a namespace admin; for anyone else, read nothing more and answer the
+    `applied` entry that names the field. A link counts unresolved when its target is in
+    no namespace the caller reads (a holder whose grant cannot be verified counts as
+    unread), and a mirror never counts as a holder; a mirrored source has no check rows
+    and keeps no report. A check row the caller's label scope hides is in no count, and a
+    holder resolves a link only when the rows holding its target carry no removal that
+    scope hides on a readable holder (`store.report`'s `hidden` and `strict`): the caller
+    never learns that a row hidden from it holds a target. The holder candidates are
+    cached only under a scope that hides no check row of the namespace, and the report
+    only under one that also hides nothing of its readable holders. A list that reads a
+    report is priced as the `unresolved` shape."""
+    from server.knowledge.app import source_controls  # it imports sources, which imports this
+
+    if not await source_controls.is_admin(org, namespace):
+        return Applied(field="unresolved", requested=True, served=False, reason="admin_only")
+    names = tuple(s.name for s in found if s.access == NAMESPACE_ACCESS)
+    if not names:
+        return None
+    note_budget_shape("unresolved")
+    # Hides no check row of the namespace, so its holder candidates are every caller's.
+    shared = not (await label_scope.scope(org, [namespace])).leaves_out(namespace)
+    # Uncached, so `complete` turns true on the first list after the first walk ends, or
+    # the walk after an older build's (`walked`).
+    cur: Cursor[dict[str, Any]] = Cursor(cursor_key(org, namespace), {}, namespace=CURSOR_NS)
+    readable, state = await asyncio.gather(_readable(org, namespace, shared=shared), cur.read())
+    held = await label_scope.scope(org, readable)
+    hidden = tuple(sorted({e for h in readable for e in held.unheld.get(h, ())}))
+    strict = held.summary_unread
+    samples = int(settings.knowledge_unresolved_samples_max)
+    key = _ReportKey(
+        org=org,
+        namespace=namespace,
+        sources=names,
+        readable=tuple(readable),
+        samples=samples,
+        complete=walked(state),
+        lap=lapped_at(state),
+    )
+    if shared and not hidden and not strict:
+        reports = await _reports(key)
+    else:
+        reports = (await _read_reports(key, hidden=hidden, strict=strict))[1]
+    for s, entry in zip(found, entries, strict=True):
+        if s.access == NAMESPACE_ACCESS:
+            entry.unresolved = reports[s.name]
+    return None
+
+
+async def _readable(org: str, namespace: str, *, shared: bool) -> list[str]:
+    """The namespace and those of its holders the caller reads, sorted; the holders from
+    the cache only when `shared` (`_holders`)."""
+    holders = await _holders(org, namespace) if shared else await _read_holders(org, namespace)
+    return await authz.readable_among(
+        org, {*holders, namespace}, unverified="unresolved_reach_unverified"
+    )
+
+
+async def _holders(org: str, namespace: str) -> list[str]:
+    """The namespace's holder namespaces, cached, else read once for every caller that asks
+    while the read runs (`_read_holders`)."""
+    held = _HOLDERS.get((org, namespace))
+    if held is None:
+        held = await _HOLDER_READS.run((org, namespace), lambda: _kept_holders(org, namespace))
+    return held
+
+
+async def _kept_holders(org: str, namespace: str) -> list[str]:
+    """`_read_holders`, kept for the minute."""
+    started = time.monotonic()
+    held = await _read_holders(org, namespace)
+    _HOLDERS.put((org, namespace), held, started=started)
+    return held
+
+
+async def _read_holders(org: str, namespace: str) -> list[str]:
+    """The namespace's holder namespaces, of the check rows the caller's label scope
+    admits, HOLDER_SCAN_MAX at most: past it the rest are dropped, so a target held only
+    there counts unresolved, and a warning says so."""
+    held = await store.holder_namespaces(org, namespace, n=store.HOLDER_SCAN_MAX + 1)
+    if len(held) > store.HOLDER_SCAN_MAX:
+        log.warning(
+            "unresolved report: %s/%s has more than %d holder namespaces; targets held "
+            "only past them count unresolved",
+            org,
+            namespace,
+            store.HOLDER_SCAN_MAX,
+        )
+        held = held[: store.HOLDER_SCAN_MAX]
+    return held
+
+
+async def _reports(key: _ReportKey) -> _Reports:
+    """The reports of `key`, cached, else read once for every caller that asks while the
+    read runs (`_read_reports`)."""
+    held = _REPORTS.get(key)
+    if held is None:
+        held = await _REPORT_READS.run(key, lambda: _kept_reports(key))
+    return held[1]
+
+
+async def _kept_reports(key: _ReportKey) -> tuple[int, _Reports]:
+    """`_read_reports` of `key`, kept for the minute with about the bytes it holds."""
+    started = time.monotonic()
+    held = await _read_reports(key)
+    _REPORTS.put(key, held, started=started)
+    return held
+
+
+async def _read_reports(
+    key: _ReportKey, *, hidden: Sequence[str] = (), strict: bool = False
+) -> tuple[int, _Reports]:
+    """Each source's report of `key` from one `store.report` under the caller's label
+    scope, with `hidden` and `strict` judging the holders' removals, and about the bytes
+    it holds; zeros for a source with no check rows."""
+    rows = await store.report(
+        key.org,
+        key.namespace,
+        key.sources,
+        key.readable,
+        hidden=hidden,
+        strict=strict,
+        samples=key.samples,
+        groups=REPORT_GROUPS,
+    )
+    by_source: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        by_source[str(row["source_name"])].append(row)
+    reports = {
+        name: _report(by_source.get(name, []), key.complete, key.lap) for name in key.sources
+    }
+    weight = sum(
+        _GROUP_BYTES + sum(_SAMPLE_BYTES + len(a) for a in g.samples)
+        for r in reports.values()
+        for g in r.groups
+    )
+    return weight, reports
+
+
+def _report(
+    rows: Sequence[Mapping[str, Any]], complete: bool, lap: datetime | None
+) -> KnowledgeSourceUnresolved:
+    """One source's report from its rows of `store.report`, with the cursor's `complete`
+    and its last lap as the check time; zeros and no check time for a source with none."""
+    if not rows:
+        return KnowledgeSourceUnresolved(links=0, unresolved=0, unresolvable=0, complete=complete)
+    first = rows[0]
+    return KnowledgeSourceUnresolved(
+        links=int(first["s_links"]),
+        unresolved=int(first["s_unresolved"]),
+        unresolvable=int(first["s_unresolvable"]),
+        groups=[
+            UnresolvedGroup(
+                relation=str(r["relation"]),
+                scheme=str(r["scheme"]),
+                container=str(r["container"]),
+                links=int(r["links"]),
+                unresolved=int(r["unresolved"]),
+                unresolvable=int(r["unresolvable"]),
+                samples=[str(a) for a in r["samples"]],
+            )
+            for r in rows
+        ],
+        truncated=int(first["s_groups"]) > len(rows),
+        checked_at=lap,
+        complete=complete,
     )

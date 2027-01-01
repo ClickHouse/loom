@@ -340,7 +340,8 @@ def memories_and_documents(url: str) -> None:
     with it, and a document's write names the local model at its width."""
     where = {"namespace": NAMESPACE, "agent": "smoke"}
     for key, value in MEMORIES.items():
-        op(url, "memory.set", **where, memory_key=key, value=value)
+        # Waits for the vector the search below reads.
+        op(url, "memory.set", **where, memory_key=key, value=value, wait_for_verdict=True)
     hits = op(url, "memory.search", **where, query=MEMORY_QUESTION)["results"]
     assert [hit["memory_key"] for hit in hits][:1] == ["deploys"], hits
     for uri, text in DOCUMENTS.items():

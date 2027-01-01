@@ -50,6 +50,7 @@ from server.memory.app.update import (
     enforce_char_limit,
     live_rows_for_key,
     refuse_blacklisted,
+    refuse_hidden_text,
     update_sensitivity,
 )
 from server.memory.domain import lock as _lock
@@ -57,7 +58,7 @@ from server.memory.domain.delete_marks import amend_trace
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.past_time import world_start
 from server.memory.domain.provenance import source_class_for
-from server.memory.store.rows import MemoryRow, amend_versions
+from server.memory.store.rows import MemoryRow, amend_versions, json_column
 
 log = logging.getLogger("loom.memory.amend")
 
@@ -135,7 +136,7 @@ async def _correction_row(
         head,
         {
             "value": serialized,
-            "value_json": serialized if isinstance(input.value, dict) else "{}",
+            "value_json": json_column(input.value, serialized),
             "content_sha256": sha,
             "version": version,
             "updated_at": memory_repo.written_now(),
@@ -225,6 +226,7 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
         input, head, serialized, sha, version=correction_version, start=start, end=end
     )
     copy, moved = _head_copy(head, version=head_version, end=end)
+    await refuse_hidden_text(head, correction, copy, ch=ch)
     # One insert of both rows over the head read above: a head that moved since answers
     # 503 with nothing written, so no correction lands without the copy above it.
     await memory_repo.insert_versions_over_heads(

@@ -2,7 +2,8 @@ import { act, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { axeViolations } from "../../test/axe";
-import { listFacts, searchMemory } from "../../api";
+import { entityTypes, listFacts, searchMemory } from "../../api";
+import { NotAppliedError } from "../../lib/notApplied";
 import { Inspector } from "./Inspector";
 import { fromClosure, fromTraverse } from "./model";
 import { expandNotice } from "./notices";
@@ -19,6 +20,14 @@ vi.mock("../../api", async (importOriginal) => {
     ...actual,
     listFacts: vi.fn(async () => facts),
     searchMemory: vi.fn(async () => ({ results: [], embedding_model: "test" })),
+    entityTypes: vi.fn(async () => ({
+      types: [
+        { kind: "entity_type", name: "service", parent_type: "" },
+        { kind: "entity_type", name: "microservice", parent_type: "service" },
+      ],
+      counts: null,
+      countsApplied: true,
+    })),
   };
 });
 
@@ -473,6 +482,82 @@ describe("Inspector entity types", () => {
     const mergetree = await screen.findByRole("button", { name: "mergetree" });
     expect(mergetree.closest("li")).not.toHaveTextContent("(");
     expect(heading("keeper")).toHaveTextContent(/^keeper$/);
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+});
+
+// The node section's "Other end's type": the accepted types, read on the first open; a
+// type reads the node as subject and as object, each with the other end's type, merged.
+describe("Inspector other end's type", () => {
+  const fact = (subject: string, object: string, type: { subject_type?: string; object_type?: string }) => ({
+    subject,
+    relation: "uses",
+    object,
+    co_occur: 1,
+    provenance: "",
+    last_seen: "",
+    stale: false,
+    source_keys: [],
+    sources: [],
+    ...type,
+  });
+  // Click UI's Select items carry no option role; they are addressed by value.
+  const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
+
+  async function pick(value: string) {
+    await userEvent.click(screen.getByRole("button", { name: "Other end's type" }));
+    await waitFor(() => expect(item(value)).not.toBeNull());
+    await userEvent.click(item(value) as HTMLElement);
+  }
+
+  it("reads the types on the first open and the node's facts on each side with the type, merged", async () => {
+    vi.mocked(listFacts).mockImplementation(async (_id, opts = {}) => {
+      if (opts.object_type) return { rows: [fact("mergetree", "keeper", { object_type: "service" })] } as never;
+      if (opts.subject_type) return { rows: [fact("zookeeper", "mergetree", { subject_type: "service" })] } as never;
+      return facts as never;
+    });
+    const before = vi.mocked(entityTypes).mock.calls.length;
+    const { container } = mount();
+    await screen.findByText(/No typed fact names this entity/);
+    expect(entityTypes).toHaveBeenCalledTimes(before);
+    await pick("microservice");
+    expect(item("microservice")).toBeNull();
+    expect(entityTypes).toHaveBeenCalledTimes(before + 1);
+    // The select shows no count, so it asks for none.
+    expect(vi.mocked(entityTypes).mock.lastCall?.[1]).toMatchObject({ counts: false });
+    expect(await screen.findByRole("button", { name: "keeper" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "zookeeper" })).toBeInTheDocument();
+    const reads = vi.mocked(listFacts).mock.calls.map(([, opts]) => opts);
+    expect(reads).toContainEqual(expect.objectContaining({ subject: "mergetree", object_type: "microservice" }));
+    expect(reads).toContainEqual(expect.objectContaining({ object: "mergetree", subject_type: "microservice" }));
+    expect(await axeViolations(container)).toEqual([]);
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+
+  it("names an option by its parent type and says when nothing links to the type", async () => {
+    mount();
+    await screen.findByText(/No typed fact names this entity/);
+    await userEvent.click(screen.getByRole("button", { name: "Other end's type" }));
+    await waitFor(() => expect(item("microservice")).toHaveTextContent("microservice, a kind of service"));
+    await userEvent.click(item("service") as HTMLElement);
+    expect(
+      await screen.findByText("No typed fact links this entity to an entity of type service."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the not-applied line in place of the list and keeps the type", async () => {
+    vi.mocked(listFacts).mockImplementation(async (_id, opts = {}) => {
+      if (opts.object_type || opts.subject_type)
+        throw new NotAppliedError("facts.list", ["object_type"], { labels: { object_type: "entity type" } });
+      return facts as never;
+    });
+    mount();
+    await screen.findByText(/No typed fact names this entity/);
+    await pick("service");
+    expect(
+      await screen.findByText("Not applied by this server: entity type. Try again after the upgrade."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Other end's type" })).toHaveTextContent("service");
     vi.mocked(listFacts).mockImplementation(async () => facts as never);
   });
 });

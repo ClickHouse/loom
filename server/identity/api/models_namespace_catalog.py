@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, PerItemEcho
 from server.identity.api.models_findings import FindingContract, ReportCoverage
 from server.identity.domain.code_refs import REF_TEXT_MAX
 from server.identity.domain.relations import (
@@ -31,7 +31,7 @@ from server.identity.domain.vocabulary import (
 from server.memory.domain.entity_kinds import EntitySpec
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
-from server.settings.catalog import RELATION_ATTRIBUTES_CEILING
+from server.settings.catalog import DERIVED_PATH_CEILING, RELATION_ATTRIBUTES_CEILING
 
 
 class NamespaceTaxonomyInput(ReplyResume, PerItemInput, AudienceInput):
@@ -113,6 +113,27 @@ class NamespaceRegisterCategoryOutput(BaseModel):
     # call's description and summary; absent when the server that answered does not check
     # `if_match_sha256`.
     written: bool | None = None
+
+
+class NamespaceRemoveCategoryInput(BaseModel):
+    """Remove a category while no memory is filed under it. No memory and no link is
+    removed, and registering the name again brings the category back."""
+
+    org: str
+    namespace: str
+    # The category's name.
+    name: str
+    # The SHA-256 of the category's description as read, 64 hex characters: the removal is
+    # refused (409) when the live description is another.
+    if_match_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class NamespaceRemoveCategoryOutput(BaseModel):
+    # True when the call removed the category; false when no live category has the name,
+    # as on the repeat of a removal.
+    removed: bool
+    # The id of the category removed; empty when `removed` is false.
+    category_id: str = ""
 
 
 class NamespaceListCategoriesInput(ReplyResume, PerItemInput, AudienceInput):
@@ -216,7 +237,7 @@ _RelationCardinality = Literal["", "one", "many"]
 _Authority = Literal["", "strong", "lead"]
 _Endpoint = Annotated[str, Field(min_length=4, max_length=72)]
 _Spelling = Annotated[str, Field(min_length=1, max_length=64)]
-_Origin = Literal["seed", "namespace"]
+_Origin = Literal["seed", "org", "namespace"]
 # A term's digest as list_ontology serves it, or 'absent' for no row.
 SHA256_OR_ABSENT = r"^(absent|[0-9a-f]{64})$"
 
@@ -232,6 +253,31 @@ class RelationAttributeIn(ClosedModel):
     )
     # True refuses a link of this relation that leaves the attribute out.
     required: bool = False
+
+
+class DerivedStepIn(ClosedModel):
+    """One step of a derived rule's path: a stored relation followed one way."""
+
+    # An accepted relation of this namespace by its name, inverse name or alias; a stored
+    # relation, never another derived rule.
+    relation: str = Field(min_length=1, max_length=64)
+    # out: from the current item along the relation; in: against it. An inverse name
+    # flips it.
+    direction: Literal["out", "in"] = "out"
+    # True: a path may also end before this step. Only the last steps of a path, never
+    # the first, may be optional.
+    optional: bool = False
+
+
+class DerivedIn(ClosedModel):
+    """A relation computed at read from a path of stored relations."""
+
+    # The steps from the item read to the linked item, 1 to
+    # knowledge_derived_rule_max_path.
+    path: list[DerivedStepIn] = Field(min_length=1, max_length=DERIVED_PATH_CEILING)
+    # A facet field of the linked items to return with each derived link; '' returns
+    # none.
+    project: str = Field(default="", max_length=64, pattern=r"^([a-z][a-z0-9_]{0,63})?$")
 
 
 class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
@@ -315,16 +361,29 @@ class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
         default=None, max_length=RELATION_ATTRIBUTES_CEILING
     )
     # Other spellings of the name. On a relation verb, upstream spellings stored under it.
-    # On an entity type, spellings that trigger delivery to agents (not used by
-    # extraction). Not on an attribute. At most 16.
+    # On an entity type, spellings that resolve to it in writes, type filters and
+    # extraction, and trigger delivery. Not on an attribute. At most 16.
     aliases: list[_Spelling] | None = Field(default=None, max_length=ALIASES_MAX)
     # entity_type only: the entity kind's identity spec (key pattern, match keys, name
     # fields, context, tie rule). Omitted keeps the stored spec; null clears it.
     entity: EntitySpec | None = None
+    # entity_type only: the entity type this one is a kind of, '' for a top-level type;
+    # null keeps the stored one. An endpoint list naming the parent type admits this type,
+    # and agents read "a kind of" it. At most 3 parent types above a type, and none above
+    # itself; an accepted type takes an accepted parent type.
+    parent_type: str | None = Field(default=None, max_length=200)
+    # relation_verb only: make this entry a rule computed at read from a path of stored
+    # relations, with no relation fields. Left out keeps the stored rule. A stored
+    # relation is tombstoned before its name becomes a rule, and the reverse.
+    derived: DerivedIn | None = None
     # The sha256 list_ontology served for the term, or 'absent' for a term the namespace
     # sets nothing of: the save is refused (409) when the term changed since; null checks
     # nothing.
     if_match_sha256: str | None = Field(default=None, pattern=SHA256_OR_ABSENT)
+    # The inherited_sha256 list_ontology served for the term, or 'absent' when it served
+    # none: the save is refused (409) when the org changed the term since, so an org
+    # change never makes a save of a followed term a copy unseen; null checks nothing.
+    if_match_inherited_sha256: str | None = Field(default=None, pattern=SHA256_OR_ABSENT)
 
     def relation_fields(self) -> dict[str, Any]:
         """The relation fields sent, by name."""
@@ -356,6 +415,22 @@ class _RelationAttribute(BaseModel):
     type: str
     enum: list[str] = Field(default_factory=list)
     required: bool = False
+
+
+class _OntologyDerivedStep(BaseModel):
+    # The stored relation the step follows.
+    relation: str
+    # out: along the relation; in: against it.
+    direction: Literal["out", "in"]
+    # True: a path may also end before this step.
+    optional: bool = False
+
+
+class _OntologyDerivedRule(BaseModel):
+    # The steps from the item read to the linked item.
+    path: list[_OntologyDerivedStep]
+    # The facet field returned with each derived link; '' for none.
+    project: str = ""
 
 
 class _OntologyRef(BaseModel):
@@ -391,6 +466,19 @@ class _OntologyRef(BaseModel):
     confirmed_note: Annotated[str, CONTENT] = ""
 
 
+class TermWarning(BaseModel):
+    code: str
+    # What is wrong and how to fix it.
+    text: str
+
+
+class ExtractionOffer(BaseModel):
+    # The accepted entity types extraction chooses from.
+    types_accepted: int
+    # How many of them extraction offers per input, those the input names first.
+    offered_per_input: int
+
+
 class _OntologyEntry(BaseModel):
     kind: str
     name: str
@@ -408,9 +496,50 @@ class _OntologyEntry(BaseModel):
     to_types: list[str] = Field(default_factory=list)
     attributes: list[_RelationAttribute] = Field(default_factory=list)
     aliases: list[str] = Field(default_factory=list)
-    # `seed`: Loom's vocabulary, not stored for the namespace; `namespace`: registered
-    # here.
+    # Where the term comes from: `seed`, Loom's vocabulary, and `org`, the org's
+    # vocabulary, whether or not this namespace stores a row of it; `namespace`,
+    # registered here.
     origin: _Origin = "namespace"
+    # Set when this namespace keeps its own copy of an inherited term; later changes to
+    # the inherited term do not reach it.
+    copy_of: Literal["seed", "org"] | None = None
+    # True when the term is hidden in this namespace; it neither labels, filters nor
+    # reaches agents here.
+    hidden: bool = False
+    # Relations from the seed: whether memory facts use this relation's aliases and
+    # inverse here; null for other terms.
+    memory_facts: bool | None = None
+    # True when this namespace chose memory-facts use itself (Use or Stop using);
+    # inherit_memory_facts drops that choice.
+    memory_facts_own: bool = False
+    # Set when the org retired the org term this namespace follows (`retired`) or hid the
+    # seed relation (`hidden`): the term applies nowhere here, and this namespace's own
+    # fields of it are kept.
+    off_at_org: Literal["retired", "hidden"] | None = None
+    # True for this namespace's copy of a seed relation the org hides: the copy keeps
+    # applying here.
+    org_hidden: bool = False
+    # A followed org term: the aliases this namespace adds to the org's.
+    own_aliases: list[str] = Field(default_factory=list)
+    # A followed org term: the fields this namespace sets itself (code_refs, entity,
+    # aliases); the others are the org's.
+    own_fields: list[str] = Field(default_factory=list)
+    # The shared fields of the inherited term as the org or the seed holds them now, at
+    # their defaults left out; null for a term registered here.
+    inherited: Annotated[dict[str, Any] | None, CONTENT] = None
+    # Digest of the org's entry for the term; send it as if_match_inherited_sha256 to
+    # save, follow, copy or hide only the version you read. Null for a term the org layer
+    # holds no row of.
+    inherited_sha256: str | None = None
+    # When and by whom the org last changed the term; null as inherited_sha256.
+    inherited_updated_at: datetime | None = None
+    inherited_updated_by: str | None = None
+    # Spellings of this inherited term a term registered here shadows: they resolve to
+    # that term in this namespace.
+    shadowed_spellings: list[str] = Field(default_factory=list)
+    # Problems with this term: relation_lemma_collision, alias_ambiguous,
+    # parent_type_chain_broken.
+    warnings: list[TermWarning] = Field(default_factory=list)
     # Operational facts about the term, delivered to agents in full.
     usage_notes: Annotated[str, CONTENT] = ""
     # The entry's code refs in repositories you can read, '<owner/name>:<path>[#<Symbol>]'.
@@ -441,9 +570,33 @@ class _OntologyEntry(BaseModel):
     # entity_type: the entity kind's identity spec; null for a type that is no entity
     # kind.
     entity: EntitySpec | None = None
+    # entity_type: the entity type this one is a kind of; '' for a top-level type.
+    parent_type: str = ""
+    # relation_verb: the rule a relation computed at read follows, with no steps for a
+    # rule stored in a form this server cannot read; null for a relation links are stored
+    # under.
+    derived: _OntologyDerivedRule | None = None
     # Digest of this namespace's own entry for the term, or 'absent' when it sets nothing;
     # send it as if_match_sha256 to save only over what you read.
     sha256: str = "absent"
+    # file:<label>[@<commit>] when a file last set the term; file: for a file applied
+    # with no label; starter:<name>@<version> when a starter vocabulary added it; ''
+    # otherwise.
+    source: str = ""
+    # True: a relation reserved for decision lineage, which only Loom's lineage writer may
+    # assert. A namespace cannot give it relation fields, and no source profile,
+    # extractor, block, push or agent finding asserts it.
+    reserved: bool = False
+    # True: this namespace holds a live relation of its own (with relation fields or a
+    # derived rule) that shares a spelling with a decision relation, and links read that
+    # spelling as the decision relation's. On a decision relation's seed entry, the
+    # namespace's row of its name. On a namespace entry, the entry itself: named as a
+    # decision relation's inverse, so links no longer use it, or listing a decision
+    # relation's spelling as its inverse or an alias. Register the relation under another
+    # name or give it another inverse or alias, point source profiles and schemas at it,
+    # and retire a row named as a decision relation's inverse or alias; a row of the
+    # decision relation's own name is dropped with follow, since no namespace retires it.
+    shadowed: bool = False
 
 
 class NamespaceRegisterOntologyOutput(AudienceEcho):
@@ -459,28 +612,58 @@ class NamespaceRegisterOntologyOutput(AudienceEcho):
     status: str
     # The entry before this call: the stored one, the seed entry of the name, or null.
     previous: _OntologyEntry | None = None
-    # The entry as list_ontology now serves it; null from a server a release behind.
+    # The entry as list_ontology now serves it, for a decision relation's name the
+    # namespace's own row (listed with origin `namespace`); null from a server a release
+    # behind.
     entry: _OntologyEntry | None = None
     # Digest of the entry now stored, as list_ontology serves it.
     sha256: str = "absent"
     # False when the stored entry already equalled the request: nothing was stored and
     # nothing needs retrying.
     written: bool = True
+    # On a seed relation: whether the saved row follows the seed's relation fields or
+    # keeps a copy of them; null on the namespace's own terms.
+    layer_effect: Literal["follows", "copies"] | None = None
+
+
+# The most characters of an ontology file's source label, such as acme/shop:ontology.yaml.
+# not a setting: the wire bound of a plan's and an apply's `source` and a list's
+# `files_source`, stated in their input schemas
+SOURCE_LABEL_MAX = 200
 
 
 class NamespaceListOntologyInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
-    kind: OntologyKind | None = None  # None = both
+    # Only entries of this kind; None lists every kind.
+    kind: OntologyKind | None = None
     # Only entries with this status; None lists every status.
     status: _OntologyStatus | None = "accepted"
-    # Only `seed` or only `namespace` entries; None lists both.
+    # Only the entries of one layer: the seed's, the org's or the namespace's own; None
+    # lists every layer.
     origin: _Origin | None = None
     # Only the entries with one of these names or aliases, compared with case, '-', '_',
     # spaces, CamelCase and plurals folded. At most 50.
     names: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
         default_factory=list, max_length=NAMES_FILTER_MAX
     )
+    # Also count the entities of each accepted entity type.
+    counts: bool = False
+    # Only the applied version of this file, by the source label its apply recorded.
+    files_source: str | None = Field(default=None, min_length=1, max_length=SOURCE_LABEL_MAX)
+
+
+class AppliedFile(BaseModel):
+    # The source label the apply sent, such as acme/shop:ontology.yaml.
+    source: str
+    # The commit of the file the apply sent; '' when none was sent.
+    commit: str
+    # When it was applied.
+    at: datetime
+    # Who applied it.
+    by: str
+    # Term rows the apply stored; 0 when every term already matched.
+    terms_written: int
 
 
 class VocabularyDelivery(BaseModel):
@@ -493,15 +676,54 @@ class VocabularyDelivery(BaseModel):
     capped: int
 
 
+class OrgChange(BaseModel):
+    kind: str
+    name: str
+    # What the org layer did: added, changed or retired an org term, or hid or changed a
+    # seed relation (its memory-facts use included). The row keeps no earlier version, so
+    # which field changed is not said.
+    change: Literal["added", "changed", "retired", "hidden"]
+    # What the change does in this namespace, in one sentence.
+    effect: str
+    # When and by whom the org made the change.
+    at: datetime
+    by: str = ""
+
+
 class NamespaceListOntologyOutput(AudienceEcho):
     # The matching entries, ordered by kind, then name.
     entries: list[_OntologyEntry]
     org: str
     namespace: str
+    # Steps a derived rule's path may hold on this deployment
+    # (knowledge_derived_rule_max_path); a stored rule with more is skipped at read. Null
+    # from a server a release behind.
+    derived_max_path: int | None = None
     # Whether agents are told this namespace's entries, once per answer; null under a
     # `kind`, a `status` other than accepted, or `origin` seed, which read only some of
     # them.
     delivery: VocabularyDelivery | None = None
+    # How many accepted entity types extraction chooses from, 20 per input, those the
+    # input names first.
+    extraction: ExtractionOffer | None = None
+    # Problems with the vocabulary as a whole: types_over_offer when more entity types are
+    # accepted than extraction offers per input.
+    section_warnings: list[TermWarning] = Field(default_factory=list)
+    # With `counts`, the entities of each accepted entity type, approximate (each entity
+    # under the type most of its rows give it by their latest typing); null without
+    # `counts` or when the count failed.
+    type_counts: dict[str, int] | None = None
+    # The last applied version of each ontology file, latest first, at most 100.
+    files: list[AppliedFile] = Field(default_factory=list)
+    # True when more files were applied than listed; send files_source to read one.
+    files_truncated: bool = False
+    # True when the org layer holds vocabulary this namespace inherits.
+    org_layer: bool = False
+    # The org terms (and the org's changes of seed relations) changed in the last 7 days,
+    # latest first, at most 3; org_changes_total counts them all.
+    org_changes: list[OrgChange] = Field(default_factory=list)
+    # How many org changes of the last 7 days there are, past the 3 org_changes lists.
+    org_changes_total: int = 0
 
 
 _ValidateSeverity = Literal["error", "warning", "info"]
@@ -530,8 +752,8 @@ class NamespaceValidateInput(ReplyResume, PerItemInput, AudienceInput):
     # Rows below this confidence with no source pointer are the agent's own
     # unqualified inferences — reported as info, not error.
     confidence_floor: float = Field(default=0.5, ge=0.0, le=1.0)
-    # A memory without a vector younger than this is the embedding worker's
-    # normal lag, not a finding.
+    # A memory whose `updated_at` is younger than this and that has no vector yet is the
+    # embedding worker's normal lag, not a finding.
     embed_grace_seconds: int = Field(default=600, ge=0, le=86400)
     # True makes `healthy` require zero warnings as well as zero errors.
     strict: bool = False
@@ -546,7 +768,9 @@ class _NamespaceValidateFinding(FindingContract):
     check: str
     severity: _ValidateSeverity
     count: int
-    # Up to `sample_limit` rows; keys vary per check (memory_key always present).
+    # Up to `sample_limit` rows; keys vary per check (memory_key on each check of
+    # memories; `ontology_warnings` names a vocabulary term's kind and name;
+    # `types_over_offer` gives the accepted and offered entity type counts).
     samples: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # One sentence: what the check means and what to do about a hit.
     detail: str
@@ -555,7 +779,7 @@ class _NamespaceValidateFinding(FindingContract):
     totals: dict[str, int] = Field(default_factory=dict)
 
 
-class NamespaceValidateOutput(AudienceEcho):
+class NamespaceValidateOutput(AudienceEcho, PerItemEcho):
     org: str
     namespace: str
     # errors == 0 (and warnings == 0 when strict).
@@ -569,7 +793,8 @@ class NamespaceValidateOutput(AudienceEcho):
     # One entry per check that ran, including checks whose count is 0.
     findings: list[_NamespaceValidateFinding]
     # Rules that could not run (checks, the evidence read), then rules that do not apply
-    # here (`event_stale` where no reference can mark), as "name: reason". Only those that
+    # here (`event_stale` where no reference can mark, `ontology_warnings` and
+    # `types_over_offer` on a report scoped to `keys`), as "name: reason". Only those that
     # could not run are in `coverage.rules_skipped` and make the report incomplete.
     skipped: list[str] = Field(default_factory=list)
     # How many keys the report was scoped to (0 = whole

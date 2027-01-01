@@ -57,7 +57,7 @@ def test_private_boundary_starts_before_lease_and_listing(
         raise RuntimeError("private lease failure")
         yield
 
-    monkeypatch.setattr(source_sync, "_source_turn", lease)
+    monkeypatch.setattr(source_sync, "source_turn", lease)
     world.sources = [_mirrored()]
     result = asyncio.run(source_sync.run_sync())
     assert result.private_work

@@ -250,18 +250,21 @@ async def delete_whole_keys(
     params: dict[str, Any],
     *,
     kept: tuple[str, dict[str, Any]],
+    read: Sequence[str] = (),
 ) -> int:
-    """Delete every row of each key a row of `tables` matching `user_where` holds: the
-    keys read from every table (a run that stopped between two deletes left rows in a
-    later one), then deleted from each table in the order given, the owner-keyed table
-    last. `kept` is the hold filter's `(fragment, parameters)` (`doc_filter_sql`),
-    ANDed into every read and delete; `("", {})` binds none. The tables of one call share
-    one hold kind and its column. The rows deleted."""
+    """Delete every row of each key a row of `read` (every table of `tables` when empty)
+    matching `user_where` holds: the keys read from those tables (a run that stopped
+    between two deletes left rows in a later one), then deleted from each table of
+    `tables` in the order given, the owner-keyed table last, or the one table read last,
+    where a run that stopped leaves rows the read finds again. `kept` is the hold filter's
+    `(fragment, parameters)` (`doc_filter_sql`), ANDed into every read and delete;
+    `("", {})` binds none. The tables of one call share one hold kind and its column. The
+    rows deleted."""
     frag, kept_params = kept
     params = params | kept_params
     found: list[dict[str, Any]] = []
     with sequential_reads():
-        for table in tables:
+        for table in read or tables:
             found += await ch.query_all(
                 f"SELECT DISTINCT {key.sql} AS k FROM {table} "
                 f"WHERE org = {{org:String}} AND {user_where}{frag}",

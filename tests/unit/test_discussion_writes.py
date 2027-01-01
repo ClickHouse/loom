@@ -586,6 +586,21 @@ async def test_a_meeting_write_reads_a_listed_person_as_participant(
     assert call["f"]["author"] == "" and lists.reads == 1
 
 
+async def test_a_meeting_map_of_any_source_kind_reads_a_listed_person_as_participant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A source worker's transcript is a meeting map from a source of no meeting kind:
+    the opt-out list applies to it as to a recording's."""
+    from tests.unit import speaker_world as sw
+
+    lists = OptOuts(monkeypatch)
+    src = dataclasses.replace(SPEAKER_SRC, kind="design_doc")
+    suppressed = await discussion_writes.suppressed_for_write(src, _ana_item())
+    item = suppressed.result.item
+    assert item.text == f"Participant: {sw.SHIP}\n\nBen Ode: {sw.DEMO}"
+    assert item.turn_map.participants == (sw.BEN,) and lists.reads == 1
+
+
 async def test_an_erased_persons_turns_go_before_the_opt_out_relabels_any(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

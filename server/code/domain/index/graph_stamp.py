@@ -9,13 +9,19 @@ import hashlib
 import json
 
 from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
-from server.code.domain.index.state import NAME_TABLE_KEY, SHIPMENT_KEY, IndexState
+from server.code.domain.index.state import NAME_TABLE_KEY, REPAIR_KEYS, SHIPMENT_KEY, IndexState
 
 # The rows the graph answers to: the indexed head, each compiler tier's watermark, the
 # shipment applied last (a complete snapshot of the head's own commit moves it alone) and
-# the name table's repair row. `state_generation` would be correct too, but it moves on
+# the name table and dependent repairs. `state_generation` would be correct too, but it moves on
 # every ingest pass, so a cache keyed by it would almost never hit.
-STAMP_KEYS: tuple[str, ...] = ("git_head", *WATERMARK_KEYS, SHIPMENT_KEY, NAME_TABLE_KEY)
+STAMP_KEYS: tuple[str, ...] = (
+    "git_head",
+    *WATERMARK_KEYS,
+    SHIPMENT_KEY,
+    NAME_TABLE_KEY,
+    *REPAIR_KEYS,
+)
 
 
 def graph_stamp(state: IndexState) -> str:

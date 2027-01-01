@@ -23,6 +23,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput, Envelope, NextCall
+from server.knowledge.api.models_source_progress import KnowledgeSourceProgress
 from server.knowledge.domain.catalog_card import (
     COST_WINDOW_DAYS,
     DESCRIPTION_MAX,
@@ -44,7 +45,7 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, DeletionAction, QualityTier, RungName
-from server.live.domain.model import ProbeState
+from server.live.domain.model import CredentialMode, ProbeState
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
@@ -147,6 +148,12 @@ class SourceCardSummary(BaseModel):
     examples: list[CardExample] = Field(default_factory=list)
     # The source's archive; null when no archive date is set.
     lifecycle: CardLifecycle | None = None
+    # Of a table or push source: the id of the namespace's webhook that takes the source's
+    # erasure notices, '' for none; to a namespace admin only, null for anyone else.
+    owner_webhook: str | None = None
+    # Whether the source's documents are produced from Loom reads: each entry it stores
+    # declares what it came from (`labels` or `derived_from_run`).
+    derived: bool = False
 
 
 # The card fields of `knowledge.source.add` and `.update`: None keeps a field.
@@ -258,6 +265,10 @@ class WordView(BaseModel):
     # no_release_proof, failed:<rule>), or partial when it holds with a limit; '' otherwise,
     # and always '' for a caller who is no admin of the namespace.
     reason: str = ""
+    # On a proven person_listing only, to every caller: whether each person's listing
+    # holds every item that person can open, so an item missing from it may be read as
+    # not open to them; null on every other word.
+    enumeration_complete: bool | None = None
 
 
 class RungView(BaseModel):
@@ -579,6 +590,8 @@ class LiveOperationView(BaseModel):
     probed_at: datetime | None = None
     # Why the last probe failed; "" when it passed or none ran.
     probe_reason: str = ""
+    # Whose credential a call is sent with: the operation's own mode, else the source's.
+    credential_mode: CredentialMode = "service"
     # A `live.query` call with the spec's golden parameters, which can be sent unchanged.
     example: NextCall
 
@@ -591,12 +604,27 @@ class LiveCardView(BaseModel):
     engine: str
     # The approved spec's digest.
     active_spec: str
-    # The approved operations the caller's role and subject admit.
+    # The approved operations the caller's role and subject admit; under an audience that
+    # narrows the read, those the audience may call.
     operations: list[LiveOperationView] = Field(default_factory=list)
     # The addresses of its allowed tables' schema cards (`live-card:<source>:<db.table>`).
     schema_cards: list[str] = Field(default_factory=list)
     # Whether it runs ad hoc SQL.
     ad_hoc_sql: bool = False
+
+
+class CompositeCardView(BaseModel):
+    """What an approved composite read's card adds: its parameters, its parts and a call."""
+
+    # The approved version's digest.
+    digest: str
+    # The JSON Schema of a call's `params`.
+    params: dict[str, Any] = Field(default_factory=dict)
+    # A call of it: {"op": "<namespace>/composite/<name>", "params": {...}}, which
+    # live.query takes as one of its calls.
+    example: dict[str, Any] = Field(default_factory=dict)
+    # Its parts in order, each {"id", "kind"}.
+    parts: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ModeMove(BaseModel):
@@ -629,7 +657,7 @@ class ModeAdvice(BaseModel):
 
 
 class CatalogCard(BaseModel):
-    # source, repository_set or registration.
+    # source, repository_set, registration or composite.
     type: CardType = "source"
     # The source's name, unique in its namespace.
     name: str
@@ -712,10 +740,16 @@ class CatalogCard(BaseModel):
     cost_30d: CostView | None = None
     # A live source's operations and schema cards; null for every other card.
     live: LiveCardView | None = None
+    # An approved composite read's parameters, parts and call; null for every other card.
+    composite: CompositeCardView | None = None
     # Advice to move a data set's mode, computed each day from its reads, live legs and
     # spend over a window; null when no move holds now or when `fields` leaves
     # `mode_advice` out.
     mode_advice: ModeAdvice | None = None
+    # How far the source's current listing has come, as the reader may see it
+    # (`knowledge.source.list` `progress`); null unless `fields` names `progress`, and when
+    # the sync state was not read.
+    progress: KnowledgeSourceProgress | None = None
     # True on the header of a card an earlier page served (the fields that name it, every
     # other at its default), carrying this page's items or waiting channels of it; left
     # out when false.
@@ -743,8 +777,8 @@ class KnowledgeCatalogInput(ReplyChars, PerItemInput, AudienceInput):
     sources: list[FilterName] = Field(default_factory=list, max_length=CATALOG_SOURCES_MAX)
     # Source kinds to keep, such as slack; [] keeps every kind.
     kinds: list[FilterName] = Field(default_factory=list, max_length=CATALOG_KINDS_MAX)
-    # Optional card parts to fill; [] fills every part but `contract`, which repeats the
-    # mode, capabilities and data sets, and a part left out is not read.
+    # Optional card parts to fill; [] fills every part but `progress` and `contract`, which
+    # repeats the mode, capabilities and data sets; a part left out is not read.
     fields: list[CatalogField] = Field(default_factory=list, max_length=len(CATALOG_FIELDS))
     # Whether each card lists its items; true by default.
     include_items: bool = True

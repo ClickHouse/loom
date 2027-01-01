@@ -3,6 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { inspectRemovalEffects, moveKnowledge, type KnowledgeMoveResult, type MoveRefusal } from "../api";
 import { type Effects, moveEffects } from "../lib/deletedDocuments";
+import { ApiError } from "../lib/errors";
 import { holdErrorCopy } from "../lib/legalHolds";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui";
@@ -20,6 +21,21 @@ export interface MovePlace {
   /** Its depth in the collection tree, for the indent. */
   depth: number;
   kind: "collection" | "personal" | "namespace";
+}
+
+// A refusal `knowledge.move` answers before it claims any document of the call: none moved.
+const REFUSED_WHOLE = new Set(["LABELLED_COPY_REFUSED"]);
+
+function refusedWhole(err: unknown): boolean {
+  return err instanceof ApiError && REFUSED_WHOLE.has(err.code);
+}
+
+// The documents a label keeps where they are: `LABELLED_COPY_REFUSED` names every one of
+// the call (`labelled`), which no later Move can take.
+function labelledOf(err: unknown): string[] {
+  if (!(err instanceof ApiError) || err.code !== "LABELLED_COPY_REFUSED") return [];
+  const named = err.detail.labelled;
+  return Array.isArray(named) ? named.filter((u): u is string => typeof u === "string") : [];
 }
 
 // Why a document stayed, by `knowledge.move`'s reason.
@@ -130,21 +146,36 @@ export function MoveDocumentsDialog({
     // A call a legal hold refuses before its claims moves nothing; one refused under a
     // document's claims, by a hold placed or the holds unread while it ran, moves its other
     // documents, which its words count.
-    const gone = new Set([...moved, ...(held?.moved ?? [])]);
-    setLeft(left.filter((u) => !gone.has(u)));
+    // A document a label keeps here leaves the list too, so Move again sends the rest.
+    const labelled = labelledOf(r.error);
+    const gone = new Set([...moved, ...(held?.moved ?? []), ...labelled]);
+    const rest = left.filter((u) => !gone.has(u));
+    setLeft(rest);
     // A selection sent in several calls may have moved some before the stop.
     const before = moved.length ? ` ${documents(moved.length)} moved before that.` : "";
     if (!r.found) {
       setError(`You can no longer move documents to ${target.label}.${before}`);
     } else if (held) {
       setError(`${held.text}${before}`);
+    } else if (labelled.length) {
+      // Refused before any claim: the call moved none of its own.
+      const one = labelled.length === 1;
+      const earlier = moved.length ? `${documents(moved.length)} moved before that. ` : "";
+      // Named as the server names them: the first, and a count of the rest.
+      const others = labelled.length - 1;
+      const named = `'${labelled[0]}'${one ? "" : ` and ${fmtInt(others)} other document${others === 1 ? "" : "s"}`}`;
+      const kept = `${named} ${one ? "carries a label that keeps it" : "carry a label that keeps them"} in ${fromLabel}, so ${one ? "it is" : "they are"} off the list.`;
+      const next = rest.length ? ` Move sends the ${documents(rest.length)} left.` : "";
+      setError(`${earlier}${kept}${next}`);
     } else {
-      // The failed call may have moved some of its own before it failed. The error
-      // words end the line: they may close with a retry tail.
+      // The failed call may have moved some of its own before it failed, unless it was
+      // refused before it claimed any. The error words end the line: they may close with
+      // a retry tail.
       const earlier = moved.length ? `${documents(moved.length)} moved before the call that failed. ` : "";
-      setError(
-        `${earlier}Some documents of that call may have moved too; the list shows where each one is now. ${humanizeError(r.error)}`,
-      );
+      const ofThatCall = refusedWhole(r.error)
+        ? ""
+        : "Some documents of that call may have moved too; the list shows where each one is now. ";
+      setError(`${earlier}${ofThatCall}${humanizeError(r.error)}`);
     }
     setBusy(false);
   };
@@ -197,7 +228,7 @@ export function MoveDocumentsDialog({
           <Button type="secondary" htmlType="button" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="primary" htmlType="submit" disabled={busy || !target} loading={busy}>
+          <Button type="primary" htmlType="submit" disabled={busy || !target || left.length === 0} loading={busy}>
             Move
           </Button>
         </ModalFooter>

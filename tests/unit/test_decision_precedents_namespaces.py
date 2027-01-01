@@ -72,6 +72,7 @@ def searched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
                 memory_key=ident[5],
                 value="o",
                 source_resource_id="",
+                source_class="",
             )
             for ident in idents
         }

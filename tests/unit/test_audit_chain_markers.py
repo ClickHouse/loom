@@ -66,13 +66,7 @@ MARKED_SITES = {
     ),
 }
 # The sites that name a receipt table and delete other rows only, each with why.
-OTHER_DELETES = {
-    "server.erasure.app.speaker_saga._speaker_residue": (
-        "names the receipt tables to label the person's receipts left; a document read "
-        "it makes can drop a Postgres document head that lost its row "
-        "(`pg_documents.drop_unbacked`)"
-    ),
-}
+OTHER_DELETES: dict[str, str] = {}
 _Def = ast.FunctionDef | ast.AsyncFunctionDef
 _Ref = tuple[str, str]  # (module, name)
 
@@ -620,6 +614,8 @@ def _kept(path: Path, applied: datetime = APPLIED) -> KeptCH:
         ddl("read_receipts_private"),
         ddl("audit_removal_markers"),
         ddl("audit_checkpoints"),
+        # The person step deletes the person's citation credits after their receipts.
+        ddl("citation_credits"),
         *migration("000_migrations.sql"),
     )
     _applied(path, applied)

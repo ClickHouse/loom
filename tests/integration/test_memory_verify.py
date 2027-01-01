@@ -1,9 +1,9 @@
 """memory.verify end to end against a live Loom + ClickHouse.
 
-The attestation binds to content: set → verify reads `human`; an edit turns
-it `stale` without anyone touching the attestation; namespace.validate
-reports the stale attestation as a warning naming the key; re-verify makes
-it `human` again against the new content; revoke returns it to `none`.
+The attestation binds to content. A person's edit of verified text vouches for
+the new text. An agent's edit leaves the previous attestation stale.
+`namespace.validate` names the key in a warning. Verifying the new content
+restores `human` and revoking the verification returns it to `none`.
 Under a person's JWT the actor is `human:<subject>` (the body's `actor` is
 ignored); under a service-account token it is `process:<subject>` — a bot
 cannot attest as a human. A token whose only authority is the writer role on
@@ -99,9 +99,19 @@ async def test_attestation_follows_the_content(control_plane_url, mint_test_toke
         assert again["found"] and again["changed"] and again["verification"] == "human"
         assert (await a.memory.get("deploy_window"))["verified_at"] >= got["verified_at"]
 
-        # an edit voids it without touching the attestation columns
-        upd = await a.memory.update_by_id(w["memory_id"], "Fridays are fine now.")
-        assert upd["updated"] and upd["content_sha256"] != w["content_sha256"]
+        own = await a.memory.update_by_id(w["memory_id"], "Deploys on Thursdays only.")
+        assert own["updated"] and own["content_sha256"] != w["content_sha256"]
+        edited = await a.memory.get("deploy_window")
+        assert edited["content_sha256"] == own["content_sha256"]
+        assert (edited["verification"], edited["verified_by"]) == ("human", "human:alice")
+
+        # A service account can edit here, but cannot vouch for the new text as Alice.
+        editor = _scoped_token(org=ORG, namespace=ns, subject="deploy-bot")
+        async with Agent(
+            org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=editor
+        ) as bot:
+            upd = await bot.memory.update_by_id(w["memory_id"], "Fridays are fine now.")
+        assert upd["updated"] and upd["content_sha256"] != own["content_sha256"]
         got = await a.memory.get("deploy_window")
         assert got["verification"] == "stale"
         assert got["verified_by"] == "human:alice"  # who said so is kept
@@ -177,7 +187,7 @@ async def test_list_carries_the_state_and_by_id_addressing_works(
 async def test_a_set_or_bulk_set_revision_keeps_the_attestation_as_stale(
     control_plane_url,
 ) -> None:
-    """memory.set and memory.bulk_set revise a key the way memory.update does:
+    """An agent's memory.set and memory.bulk_set revise a key the way memory.update does:
     the attestation stays on the new version, over the old bytes, so it reads
     `stale` and keeps who attested."""
     from loom import Agent
@@ -194,16 +204,20 @@ async def test_a_set_or_bulk_set_revision_keeps_the_attestation_as_stale(
         for key in ("via_set", "via_bulk"):
             v = await a.memory.verify(key)
             assert v["verification"] == "human"
-        await a.memory.set("via_set", "Deploys on any weekday.", memory_type="semantic")
-        await a.memory.bulk_set(
-            [
-                {
-                    "memory_key": "via_bulk",
-                    "value": "Backups run at 03:30 UTC.",
-                    "memory_type": "semantic",
-                }
-            ]
-        )
+        editor = _scoped_token(org=ORG, namespace=ns, subject="deploy-bot")
+        async with Agent(
+            org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=editor
+        ) as bot:
+            await bot.memory.set("via_set", "Deploys on any weekday.", memory_type="semantic")
+            await bot.memory.bulk_set(
+                [
+                    {
+                        "memory_key": "via_bulk",
+                        "value": "Backups run at 03:30 UTC.",
+                        "memory_type": "semantic",
+                    }
+                ]
+            )
         for key in ("via_set", "via_bulk"):
             got = await a.memory.get(key)
             assert got["verification"] == "stale", key

@@ -16,8 +16,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -72,6 +72,18 @@ def chdb_error(message: str, code: int = 395) -> DatabaseError:
     return DatabaseError(f"Code: {code}. DB::Exception: {message}", code=code)
 
 
+@contextmanager
+def write_attempt() -> Iterator[None]:
+    """One attempt of a write, counted as started, as the real client counts each of its
+    own (`ch.write_attempts`). A fake client that models a send whose outcome is unknown
+    raises inside it: a memory write that fails having started no attempt releases its
+    fences."""
+    from server.core import ch
+
+    ch._count_attempt("write")
+    yield
+
+
 @dataclass(frozen=True)
 class Statement:
     kind: str  # query_one | query_all | raw_stream | execute | insert
@@ -80,6 +92,8 @@ class Statement:
     table: str | None = None
     rows: tuple[dict[str, Any], ...] = ()
     external_data: ExternalData | None = None
+    # The settings a read sent with the statement (`query_all(..., settings=...)`).
+    settings: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -125,9 +139,12 @@ class RecordingCH:
         sql: str,
         params: dict[str, Any] | None,
         external_data: ExternalData | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> Rows:
         params = dict(params or {})
-        self.calls.append(Statement(kind, sql, params, external_data=external_data))
+        self.calls.append(
+            Statement(kind, sql, params, external_data=external_data, settings=dict(settings or {}))
+        )
         for route in self._routes:
             if route.matches(sql):
                 return route.rows(sql, params)
@@ -148,7 +165,7 @@ class RecordingCH:
         external_data: ExternalData | None = None,
         **_: Any,
     ) -> Rows:
-        return self._read("query_all", sql, params, external_data)
+        return self._read("query_all", sql, params, external_data, settings)
 
     async def query_one(
         self, sql: str, params: dict[str, Any] | None = None, **_: Any

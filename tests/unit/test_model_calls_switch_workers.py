@@ -260,8 +260,8 @@ def test_tracker_embedding_leaves_a_switched_off_orgs_cursor_where_it_is(monkeyp
         raise RuntimeError("stop here: the source is all this test needs")
 
     namespaces = [
-        SimpleNamespace(org="acme", namespace="t-a"),
-        SimpleNamespace(org="beta", namespace="t-b"),
+        SimpleNamespace(org="acme", namespace="t-a", store="external"),
+        SimpleNamespace(org="beta", namespace="t-b", store="external"),
     ]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
@@ -788,8 +788,8 @@ def test_tracker_links_scores_no_namespace_of_a_switched_off_org(monkeypatch) ->
         return None
 
     namespaces = [
-        SimpleNamespace(org="acme", namespace="t-a", restricted=False),
-        SimpleNamespace(org="beta", namespace="t-b", restricted=False),
+        SimpleNamespace(org="acme", namespace="t-a", restricted=False, store="external"),
+        SimpleNamespace(org="beta", namespace="t-b", restricted=False, store="external"),
     ]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces

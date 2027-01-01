@@ -34,11 +34,12 @@ from server.memory.app.auto_resolution import (
 from server.memory.domain import fact_scope, lock, memory_stage
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.store import pg_memory
+from server.memory.store.reads import CURRENT_ROWS
 
 log = logging.getLogger(__name__)
 
 # Suffixes an extractor adds to avoid "overwriting" an attribute it has seen
-# (`andy_warhol_death_location_alternate`). The store keeps every version, so
+# (`lise_ambry_death_location_alternate`). The store keeps every version, so
 # the key stays the attribute's. `old` / `previous` / `former` are NOT here:
 # they name a different, closed-window fact.
 VARIANT_SUFFIXES: frozenset[str] = frozenset(
@@ -74,7 +75,7 @@ VARIANT_SUFFIXES: frozenset[str] = frozenset(
 
 
 def strip_variant_suffix(key: str) -> str:
-    """`andy_warhol_death_location_alternate` → `andy_warhol_death_location`.
+    """`lise_ambry_death_location_alternate` → `lise_ambry_death_location`.
     A key with fewer than three parts is left alone (`user_current` is a
     whole key, not a variant of `user`)."""
     parts = key.split("_")
@@ -88,17 +89,17 @@ def same_key_victims(
 ) -> list[dict[str, Any]]:
     """Pure: which live rows retire behind the rows a write just inserted.
 
-    `new_rows` carry `memory_id`, `memory_key` and the columns their stage is read
-    from (`memory_stage.row_stage`; the last row for a key is the newest when a
-    caller sent a key twice); `live_rows` are the namespace's live rows for those
-    keys with their embedding identity (`namespace`, `agent`, `user_id`,
-    `session_id`) and `pinned`. A live row retires when it shares a key with a new
-    row, is not one of the new rows, is not pinned and is not a definition's
-    namespace-wide row (`live_rows` carry `memory_type`); `superseded_by` is the
-    new row's id. A key whose newest new row is undecided retires nothing: an
-    undecided row disputes nothing. A live row retires only behind a new row of its
-    own scope key (`fact_scope.scope_key` over `tags` and `session_id`, which both
-    sides carry): an everywhere row and a session note of one key never retire each
+    `new_rows` carry `memory_id`, `memory_key` and the columns their stage is read from
+    (`memory_stage.row_stage`; the last row for a key is the newest when a caller sent a
+    key twice); `live_rows` are the namespace's live rows for those keys with their
+    embedding identity (`namespace`, `agent`, `user_id`, `session_id`) and `pinned`; both
+    carry their ends (`memory_stage.row_ended`). A live row retires when it shares a key
+    with a new row, is not one of the new rows, is not pinned, is not past its end and is
+    not a definition's namespace-wide row (`live_rows` carry `memory_type`);
+    `superseded_by` is the new row's id. A key whose newest new row is undecided or past its
+    end retires nothing: neither disputes a standing row. A live row retires only behind a
+    new row of its own scope key (`fact_scope.scope_key` over `tags` and `session_id`, which
+    both sides carry): an everywhere row and a session note of one key never retire each
     other, and a live row whose tags were not read retires behind none. Nor does the same
     text learned in another repository: the new row is not served there
     (`fact_scope.covers_repositories`)."""
@@ -110,7 +111,7 @@ def same_key_victims(
         if not key or not mid:
             continue
         new_ids.add(mid)
-        if memory_stage.row_stage(r) == "undecided":
+        if memory_stage.row_stage(r) == "undecided" or memory_stage.row_ended(r):
             newest_by_key.pop(key, None)
         else:
             scope = fact_scope.scope_key(r.get("tags") or (), str(r.get("session_id") or ""))
@@ -121,6 +122,8 @@ def same_key_victims(
         mid = str(m.get("memory_id") or "")
         if key not in newest_by_key or not mid or mid in new_ids or bool(m.get("pinned")):
             continue
+        if memory_stage.row_ended(m):
+            continue  # it says what held until then, beside what holds now
         if is_namespace_definition(m):
             continue  # only a write of the namespace-wide row itself revises it
         newest, scope = newest_by_key[key]
@@ -157,8 +160,8 @@ async def keys_held_elsewhere(
     such a pair, since a shared key is not proof of one attribute. None for the
     anonymous user (`-`, or a user_id sent empty), whose sessions are separate tasks: a
     verdict there could only clear a flag, and a fresh write has none. Inside the
-    writer's read scope only; a 'high' row is never a peer, nor an undecided one, which
-    is no rule to contradict (the resolver judges no unflagged idea)."""
+    writer's read scope only; a 'high' row is never a peer, nor one past its end, nor an
+    undecided one, which is no rule to contradict (the resolver judges no unflagged idea)."""
     if not memory_rows:
         return set()
     # The stored values as they are: a session sent empty is stored "", so a '-'
@@ -190,6 +193,7 @@ async def keys_held_elsewhere(
             and not (str(h["agent"]) == params["own_agent"] and str(h["session_id"]) in own)
             and h.get("sensitivity") != "high"
             and h.get("status") in ("active", "conflicted")
+            and not memory_stage.row_ended(h)
             and memory_stage.row_stage(h) != "undecided"
         }
     in_scope = scope_and(scope, params)
@@ -202,7 +206,7 @@ async def keys_held_elsewhere(
           AND NOT (agent = {{own_agent:String}}
                    AND session_id IN {{own_sessions:Array(String)}})
           AND tombstoned_at IS NULL AND sensitivity != 'high'
-          AND status IN ('active', 'conflicted')
+          AND status IN ('active', 'conflicted') AND {CURRENT_ROWS}
           AND NOT {memory_stage.UNDECIDED_SQL}{in_scope}
         """,
         params=params,
@@ -217,7 +221,7 @@ async def _live_same_key_rows(
     org: str, namespace: str, keys: list[str], *, ch: Any, user_id: str = ""
 ) -> list[dict[str, Any]]:
     """The live rows of `keys` in the write's scope that a same-key write may retire,
-    each with its identity, type, value, `pinned` and `tags`. Under Postgres the
+    each with its identity, type, value, `pinned`, `tags` and ends. Under Postgres the
     authority's heads: a write of the key in another session answers at its commit, before
     ClickHouse holds it. A write that names its user, under a namespace-wide token, reads
     that user's rows only; a write that names no user keeps the request's scope."""
@@ -237,8 +241,8 @@ async def live_rows(
     superseded_by: str = "",
 ) -> list[dict[str, Any]]:
     """The live rows of `keys` inside `scope` that a supersession may retire, each with its
-    identity, type, status, value, `pinned` and `tags`; with `superseded_by`, also the rows
-    already superseded behind that row. Under Postgres the authority's heads."""
+    identity, type, status, value, `pinned`, `tags` and ends; with `superseded_by`, also the
+    rows already superseded behind that row. Under Postgres the authority's heads."""
     if pg.enabled():
         heads = await pg_memory.live_key_heads(org, namespace, keys, scope=scope)
         behind = ("superseded", superseded_by) if superseded_by else None
@@ -252,6 +256,8 @@ async def live_rows(
                 "value": h.get("value"),
                 "pinned": h.get("pinned"),
                 "tags": h.get("tags"),
+                "expires_at": h.get("expires_at"),
+                "valid_to": h.get("valid_to"),
             }
             for h in heads
             if h.get("status") in _SUPERSEDABLE
@@ -269,7 +275,7 @@ async def live_rows(
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
-               memory_key, memory_type, status, value, pinned, tags
+               memory_key, memory_type, status, value, pinned, tags, expires_at, valid_to
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL

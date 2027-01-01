@@ -1,6 +1,8 @@
-"""`entity.decide` and `entity.history`: the identity decisions a namespace admin records
-about stored entity names, and the history of a name's cluster, its decisions and the
-automatic joins (`server.memory.app.entity_decide`, `server.memory.app.entity_history`)."""
+"""`entity.decide`, `entity.history` and `entity.suggestions`: the identity decisions a
+namespace admin records about stored entity names and entity addresses, the history of a
+name's cluster or an address's decisions, and the entity suggestions waiting for a decision
+(`server.memory.app.entity_decide`, `server.memory.app.entity_history`,
+`server.memory.app.entity_suggestions`)."""
 
 from __future__ import annotations
 
@@ -10,7 +12,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, Envelope
+from server.knowledge.api.models_links import EntityResolution
+from server.knowledge.domain.addresses import ENTITY_ADDRESS_CHARS_MAX
 from server.memory.domain.entity_identity import GateReason
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
@@ -20,6 +24,10 @@ ConfidenceBand = Literal["high", "medium", "low"]
 PreviewCount = Literal[
     "facts_by_name", "facts_no_longer_current", "rows_not_separated", "type_conflict"
 ]
+PairKind = Literal["mention_record", "record_record"]
+SuggestionState = Literal["open", "decided", "dropped"]
+AddressDecisionKind = Literal["same", "different"]
+RecordState = Literal["live", "retired"]
 
 
 class HiddenRef(BaseModel):
@@ -112,9 +120,122 @@ class DecisionView(BaseModel):
     revoke_reason: Annotated[str | None, CONTENT] = None
 
 
+class AddressDecisionView(BaseModel):
+    """One decision on two entity addresses, in force or revoked."""
+
+    decision_id: str
+    decision: AddressDecisionKind
+    # The two entity addresses, lesser first.
+    left: Annotated[str, CONTENT]
+    right: Annotated[str, CONTENT]
+    pair_kind: PairKind
+    # `same`: the address shown for the pair.
+    keep: Annotated[str | None, CONTENT] = None
+    # Why, as recorded; empty after an erasure of its author.
+    reason: Annotated[str, CONTENT] = ""
+    # Who recorded it, case-folded; `<erased>` after an erasure of its author.
+    actor: str
+    decided_at: datetime
+    # Who revoked it, when and why; null while it is in force.
+    revoked_by: str | None = None
+    revoked_at: datetime | None = None
+    revoke_reason: Annotated[str | None, CONTENT] = None
+
+
+class ReResolved(BaseModel):
+    """One mention link a decision on entity addresses resolves differently."""
+
+    # The item whose mention link the decision re-resolves, and its namespace.
+    item: Annotated[str, CONTENT]
+    namespace: str
+    # The entity address the link names.
+    address: Annotated[str, CONTENT]
+    before: EntityResolution
+    after: EntityResolution
+
+
+class PairEvidenceView(BaseModel):
+    # The names of the match keys both ends hold, never their values.
+    shared_keys: list[str] = Field(default_factory=list)
+    # Deterministic name similarity, 0 to 1.
+    name_score: float = 0.0
+    # Items of the namespace that mention both ends; 1000 means 1000 or more.
+    co_mentions: int = 0
+
+
+class PairEndView(BaseModel):
+    """What one end of a suggested pair is."""
+
+    # `record`: a record of the namespace; `mention`: a name-only mention's address.
+    end: Literal["record", "mention"]
+    # A record end: at most 3 of its names, its origin, its partition and its state.
+    names: Annotated[list[str], CONTENT] = Field(default_factory=list, max_length=3)
+    origin: str = ""
+    partition: Annotated[str, CONTENT] = ""
+    state: RecordState | None = None
+    # A mention end: the mention's text, the address of one item the caller can read that
+    # mentions it, and that item's namespace, which may be another namespace the caller
+    # reads; both null when none of the first 3 items read that mention it is readable.
+    text: Annotated[str, CONTENT] = ""
+    example_item: Annotated[str | None, CONTENT] = None
+    example_namespace: str | None = None
+
+
+class SuggestedPair(BaseModel):
+    """Two entity addresses the suggestion pass proposes as one entity."""
+
+    kind: str
+    # The two entity addresses, lesser first: a name-only mention's address or a record's.
+    left: Annotated[str, CONTENT]
+    right: Annotated[str, CONTENT]
+    # What each end is, in the order of `left` and `right`.
+    left_view: PairEndView
+    right_view: PairEndView
+    pair_kind: PairKind
+    evidence: PairEvidenceView
+    # `decided` while a decision in force holds the pair, even one whose commit failed
+    # before it settled the suggestion row.
+    state: SuggestionState
+    opened_at: datetime
+    # Why a dropped pair was dropped: `over_cap` or `outranked`.
+    dropped_reason: str | None = None
+    # With `state: decided`: the decision in force; null when none is, as after a revoke
+    # that failed before it opened the suggestion again, which a revoke by both
+    # addresses finishes.
+    decision: AddressDecisionView | None = None
+
+
+class EntitySuggestionsInput(PerItemInput, AudienceInput):
+    """List a namespace's entity suggestions with their evidence (namespace admin)."""
+
+    org: str
+    namespace: str
+    # Only suggestions of this entity kind.
+    kind: str | None = Field(None, min_length=1, max_length=64)
+    # `open` (default): waiting for a decision; `decided`: settled by a decision, or held
+    # by one in force; `dropped`: over the namespace's cap or outranked.
+    state: SuggestionState = "open"
+    # At most this many pairs, 1 to 200.
+    limit: int = Field(50, ge=1, le=200)
+    # The `next_cursor` of the previous page, sent with the same filters.
+    cursor: str | None = Field(None, max_length=16384)
+
+
+class EntitySuggestionsOutput(Envelope, AudienceEcho):
+    # The page of suggestions in the requested state, oldest first.
+    pairs: list[SuggestedPair] = Field(default_factory=list)
+    # The namespace's open suggestions no decision in force holds (of `kind` when sent).
+    open_total: int = 0
+    # The namespace's dropped suggestions (of `kind` when sent).
+    dropped_total: int = 0
+    # Continues the list, sent with the same filters; null on its last page.
+    next_cursor: str | None = None
+
+
 class EntityDecideInput(PerItemInput, AudienceInput):
-    """Record that two names are the same entity, that they are not, or that a name is
-    not an entity; or revoke such a decision. A dry run comes first and writes nothing."""
+    """Record that two names, or two entity addresses, are the same entity, that they are
+    not, or that a name is not an entity; or revoke such a decision. A dry run comes first
+    and writes nothing."""
 
     org: str
     namespace: str
@@ -122,11 +243,15 @@ class EntityDecideInput(PerItemInput, AudienceInput):
     # cluster of `other`; `not_entity`: `entity` is hidden from every read; `revoke`: a
     # decision in force is undone, named by `decision_id` or by its names.
     decision: Literal["same", "different", "not_entity", "revoke"]
-    # The first name, as stored or as written (it is canonicalised).
-    entity: str = Field("", max_length=512)
-    # The second name of `same` and `different`, and of a revoke by names.
-    other: str = Field("", max_length=512)
-    # `same` only: which name the cluster shows, `entity` or `other` (default `other`).
+    # The first name, as stored or as written (it is canonicalised); or an entity address
+    # (`entity:<kind>/<key>`), with `other` one of the same kind. Bounded by the longest
+    # entity address; a name past its own bound is refused with `name_invalid`.
+    entity: str = Field("", max_length=ENTITY_ADDRESS_CHARS_MAX)
+    # The second name or entity address of `same` and `different`, and of a revoke by
+    # names or addresses.
+    other: str = Field("", max_length=ENTITY_ADDRESS_CHARS_MAX)
+    # `same` only: which name the cluster shows, `entity` or `other` (default `other`); on
+    # a name-only mention and a record, the record.
     keep: str | None = None
     # `revoke` only: the decision to revoke, in place of its names.
     decision_id: str | None = None
@@ -136,9 +261,11 @@ class EntityDecideInput(PerItemInput, AudienceInput):
     # it.
     dry_run: bool = True
     # Record a `same` on two names that look like different identifiers (digit runs,
-    # file paths, URLs, error names), which `identifier_mismatch` refuses without it.
+    # file paths, URLs, error names), which `identifier_mismatch` refuses without it. Not
+    # read for entity addresses.
     allow_identifier_mismatch: bool = False
-    # Decide on a name no write has stored yet (a directory sync).
+    # Decide on a name no write has stored yet (a directory sync). Not read for entity
+    # addresses.
     allow_unknown: bool = False
 
 
@@ -184,12 +311,32 @@ class EntityDecideOutput(AudienceEcho):
     # it passed its cap; each named field is null.
     preview_incomplete: list[PreviewCount] = Field(default_factory=list)
     # What to read before committing: names that look like different identifiers, a name
-    # with no stored rows, two entity types, or clusters too large to read whole.
+    # with no stored rows, two entity types, or clusters too large to read whole; with
+    # entity addresses, a name-only flag sent that addresses do not read.
     warnings: list[
-        Literal["identifier_mismatch", "unknown_name", "type_conflict", "identity_capped"]
+        Literal[
+            "identifier_mismatch",
+            "unknown_name",
+            "type_conflict",
+            "identity_capped",
+            "allow_unknown_ignored",
+            "allow_identifier_mismatch_ignored",
+        ]
     ] = Field(default_factory=list)
     # The nearest stored names of each unknown name, at most 5.
     did_you_mean: Annotated[dict[str, list[str]], CONTENT] = Field(default_factory=dict)
+    # With entity addresses: the decision, as `decision` is for names.
+    address_decision: AddressDecisionView | None = None
+    # With entity addresses: at most 50 mention links the caller can read that the
+    # decision resolves differently, each before and after it.
+    re_resolved: list[ReResolved] | None = None
+    # With entity addresses: the readable mention links among the first 1,001 read that
+    # the decision resolves differently, so a lower bound when the read reached them.
+    re_resolved_total: int | None = None
+    # True when the read reached its 1,001 mention links and the caller can read every one:
+    # more may follow. A read that reached them with a link the caller cannot read leaves
+    # it false, so it tells nothing of those links.
+    re_resolved_capped: bool = False
 
 
 class EntityView(BaseModel):
@@ -270,11 +417,14 @@ class UpgradeSeparated(BaseModel):
 
 class EntityHistoryInput(ReplyResume, PerItemInput, AudienceInput):
     """A name's cluster, the decisions people made and the automatic joins: by name
-    (`entity`), by name prefix (`prefix`) or for the whole namespace."""
+    (`entity`), by name prefix (`prefix`) or for the whole namespace; or the decisions
+    and suggestions of one entity address (`entity`)."""
 
     org: str
     namespace: str
-    # The name whose cluster, decisions and joins to list.
+    # The name whose cluster, decisions and joins to list; or an entity address, whose
+    # decisions and suggestions are listed and which takes only `include_revoked`, `limit`
+    # and `cursor` besides.
     entity: str | None = None
     # The start of a stored name, or of a path segment or word of one, 2 to 64
     # characters, not with `entity`: lists the matching names (`matches`), and narrows
@@ -319,6 +469,11 @@ class EntityHistoryOutput(AudienceEcho):
     upgrade_separated: list[UpgradeSeparated] | None = None
     # `upgrade_separated` entries per gate reason under every filter but `gate_reason`.
     upgrade_separated_counts: dict[str, int] | None = None
+    # With an entity address: its decisions, newest first.
+    address_decisions: list[AddressDecisionView] | None = None
+    # With an entity address, on the first page: the suggestions naming it, for a namespace
+    # admin only; null when the admin check cannot be read, which `degraded` names.
+    address_suggestions: list[SuggestedPair] | None = None
     # Continues each list that has more, sent with the same filters; null when none has,
     # and with `entity` when identity could not be read, where a continuation answers 503
     # `identity_unavailable` and the same cursor resumes later.

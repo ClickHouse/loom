@@ -184,6 +184,35 @@ for (const width of [1400, 375]) {
       });
     }
 
+    test("a fresh read pairs two memories that reached the queue separately", async ({ page }) => {
+      await withRows(page);
+      const a = conflict(0);
+      const b = conflict(1);
+      a.conflict_with = [b.memory_id];
+      b.conflict_with = [a.memory_id];
+      let reads = 0;
+      await page.route("**/v1/conflicts.list", async (r) => {
+        const body = r.request().postDataJSON();
+        if (body.keys_only) return r.fulfill({ json: { rows: [], keys: [] } });
+        if (body.count_only) {
+          return r.fulfill({ json: { rows: [], total: 1, open_conflicts: 1 } });
+        }
+        reads++;
+        return r.fulfill({ json: { rows: body.fresh ? [a, b] : [a], next_before_version: null } });
+      });
+      await open(page, "/admin/review_queue");
+      const refresh = page.getByRole("button", { name: "Refresh conflicts" });
+      await expect(page.getByRole("button", { name: "Keep A in all conflicts" })).toBeVisible();
+      const warning = page.getByText(/queue has no matching flag from B/);
+      await warning.evaluate((node) => node.scrollIntoView({ block: "center" }));
+      await expect(refresh).toBeInViewport({ ratio: 1, timeout: 3000 });
+      expect(await sideways(page)).toBeLessThanOrEqual(0);
+      await refresh.click();
+      await expect(page.getByRole("button", { name: "Keep A", exact: true })).toBeVisible();
+      await expect(refresh).toHaveCount(0);
+      expect(reads).toBe(2);
+    });
+
     // The review queue's list is a section under the decision panel: its count sits by its heading.
     test("/admin/review_queue counts its queue by the heading, axe clean and no sideways scroll", async ({ page }) => {
       await withAdminRows(page);
@@ -273,6 +302,8 @@ for (const width of [375, 1024]) {
         [0, -20],
         [0, 20],
       ]) {
+        // The second card can start below the fold. Selecting a row moves the cards again.
+        await check.evaluate((el) => el.scrollIntoView({ block: "center" }));
         const box = await check.boundingBox();
         if (!box) throw new Error("the checkbox has no box");
         expect(Math.round(box.width)).toBeLessThan(44);

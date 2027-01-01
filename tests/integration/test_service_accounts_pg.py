@@ -166,6 +166,7 @@ _EVERY_FLAG: dict[str, Any] = {
     "require_audience": True,
     "companion_writer": "writer-bot",
     "declares_derivation": True,
+    "isolates_contexts": True,
     "delegation": "consented",
     "public_client": True,
     "client_id_url": "https://bot.example.com/client.json",
@@ -441,11 +442,17 @@ async def test_a_revocation_pass_reads_two_indexes_on_a_million_tokens(admin: An
 async def test_a_bot_replaced_into_another_org_leaves_one_row_its_issuer_finds(
     admin: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    first, second = unique_org("bot-a"), unique_org("bot-b")
+    first, second, third = unique_org("bot-a"), unique_org("bot-b"), unique_org("bot-c")
     name = f"bot-{uuid.uuid4().hex[:8]}"
     bot = _machine(_bot(first, name))
     await machines.save(bot, by="cli:test", active=True)
-    await machines.save({**bot, "org": second}, by="cli:test", active=True)
+    await machines.save({**bot, "org": second}, by="cli:test", active=True, replaces=first)
+    rows = await admin.fetch("SELECT org FROM loom.machine_identities WHERE name = $1", name)
+    assert [r["org"] for r in rows] == [second]
+    # A save that read the name in no org, or in one it has left, deletes nothing.
+    for read in (None, first):
+        with pytest.raises(machines.Moved, match="moved to another org"):
+            await machines.save({**bot, "org": third}, by="cli:test", active=True, replaces=read)
     rows = await admin.fetch("SELECT org FROM loom.machine_identities WHERE name = $1", name)
     assert [r["org"] for r in rows] == [second]
     found = await machines.get(name)
@@ -503,6 +510,7 @@ async def test_a_flagged_bot_reads_back_with_its_flags_after_every_write(
         "require_audience": True,
         "companion_writer": "writer-bot",
         "declares_derivation": True,
+        "isolates_contexts": True,
     }
 
     assert await machines.forget_namespace(org, "docs", ch=ch) == [name]
@@ -626,11 +634,13 @@ async def test_the_split_reads_answer_as_on_main(admin: Any, ch: Any) -> None:
                 "role": "admin",
                 "granted_by": "test",
                 "granted_at": _now(),
+                "expires_at": None,
+                "reason": "",
             }
         ]
     )
     # The list: the caller's own token and the one naming a namespace they administer.
-    listed = await me_service_accounts._listed_postgres(org, [person])
+    listed = await me_service_accounts._listed_postgres(org, [person], [person])
     assert {r["name"] for r in listed} == {"ci", "theirs"}
     # The name-in-use read holds a person whose only standing is an unrevoked token they
     # made, and passes one whose only token is revoked.
@@ -672,7 +682,7 @@ async def test_a_creator_is_folded_as_clickhouse_only_folds_it(admin: Any) -> No
     assert left == ([("docs", 3)], False)
     for spelling, token in (("josé@x.io", small), ("josÉ@x.io", capital)):
         assert await pg_service_accounts.unrevoked_of(org, [spelling]) == [token["sa_subject"]]
-        listed = await pg_service_accounts.listed_for(org, [spelling], 10)
+        listed = await pg_service_accounts.listed_for(org, [spelling], [spelling], 10)
         assert [r["name"] for r in listed] == [token["name"]]
         assert await pg.fetchval(self_signup._HEADS_HELD, org, spelling)
     await pg_service_accounts.revoke(org, "small", revoked_at=_now(), revoked_by="test")

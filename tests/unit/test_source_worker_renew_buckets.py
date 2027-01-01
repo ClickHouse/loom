@@ -4,13 +4,14 @@ namespace run for fifteen minutes of a scripted clock, each the worker package's
 carry when one is due and its `renew` when none is, all sent through the worker's own
 client, which waits out one refusal of an op before it gives up. The reader calls its
 upstream as fast as the share allows, and every 30 s sends a page's `stored`, `put` and
-`commit`. Every request first passes the inbound limiter with its default limits, keyed
-as the transport keys it, and each share is the server's own answer (`TurnBudget`) on
-the in-memory budget store. Four turns are never refused, renew at most once a renewal
-point, and call only under a live hold, at the unknown-limit rate, at a declared rate
-so low that a call is due less than once a share, and while the budget store does not
-answer; eight run the namespace's poll bucket dry, and a refused turn calls nothing until
-a renewal is answered."""
+`commit`, or with batching its `stored`, a put_batch of a full batch, which carries no
+share, and `commit`. Every request first passes the inbound limiter with its default
+limits, keyed as the transport keys it, and each share is the server's own answer
+(`TurnBudget`) on the in-memory budget store. Four turns are never refused, renew at
+most once a renewal point, and call only under a live hold, at the unknown-limit rate, at
+a declared rate so low that a call is due less than once a share, while the budget store
+does not answer, and while each sends a batch a page; eight run the namespace's poll
+bucket dry, and a refused turn calls nothing until a renewal is answered."""
 
 from __future__ import annotations
 
@@ -70,8 +71,16 @@ def worker(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 class _Fleet:
     def __init__(
-        self, budgets: FakeBudgets, worker: SimpleNamespace, declared: Declared | None
+        self,
+        budgets: FakeBudgets,
+        worker: SimpleNamespace,
+        declared: Declared | None,
+        *,
+        batching: bool = False,
     ) -> None:
+        self.batching = batching
+        # The entries the batches carried, and the batches that carried a share's field.
+        self.entries = self.budgeted_batches = 0
         self.clock = ManualClock(t=1000.0)
         self.start = self.clock.t
         self.end = self.start + RUN_S
@@ -112,16 +121,25 @@ class _Fleet:
             refusal = {"code": "RATE_LIMITED", "retry_after_s": wait}
             return self.worker.types.ToolResult(refusal, [], True)
         answer: dict[str, Any] = {"source_id": _SOURCE["source_id"], "status": "ok"}
+        if op == "put_batch":
+            self.entries += len(arguments["entries"])
+            self.budgeted_batches += bool(
+                {"budget_want_rps", "rate_limit_answers"} & set(arguments)
+            )
+            answer = {"results": [{"status": "stored"} for _ in arguments["entries"]]}
         if op == "claim":
             n = len(self.turns) + 1
             claim = f"w1.1.claim-{n}"
             self.turns[claim] = TurnBudget(KEY, f"turn-{n}", self.declared)
             self.asked[claim] = self.clock.t
             ends_in = math.ceil(min(TURN_S, self.end - self.clock.t))
+            # The claim lists `put_batch`, so the turn also keeps the time its last batch
+            # may take, the op's bound or half its reading time: it reads for `ends_in`.
+            last_batch_s = min(ends_in, int(self.worker.client.BATCH_TIMEOUT_S))
             answer = {
                 "status": "claimed",
                 "claim": claim,
-                "turn_ends_in_s": ends_in + self.worker.sync.COMMIT_RESERVE_S,
+                "turn_ends_in_s": ends_in + self.worker.sync.COMMIT_RESERVE_S + last_batch_s,
                 "source": _SOURCE,
                 "server_features": list(WORKER_FEATURES),
             }
@@ -150,7 +168,14 @@ class _Fleet:
                 await asyncio.sleep(e.retry_after_s or 1)
         pacer = sync.Pacer(now=self.clock, sleep=asyncio.sleep, rand=random.Random(n))
         turn = sync._Turn(
-            loom, None, claimed, sync.SyncLimits(), self.clock, pacer, wall=self.clock
+            loom,
+            None,
+            claimed,
+            sync.SyncLimits(),
+            self.clock,
+            pacer,
+            wall=self.clock,
+            sleep=asyncio.sleep,
         )
         holder, scope, seq = self.turns[claimed["claim"]].holder, turn._scope(), 0
         page_at = self.clock.t
@@ -167,7 +192,13 @@ class _Fleet:
                         self.pages += 1
                         page_at, seq = self.clock.t + PAGE_EVERY_S, seq + 1
                         await turn._exchange(loom.stored, {**scope, "after": ""})
-                        await turn._exchange(loom.put, {**scope, "document_id": f"doc-{seq}"})
+                        if self.batching:
+                            for n in range(sync.SyncLimits().batch_entries):
+                                entry = {"document_id": f"doc-{seq}-{n}"}
+                                upload = sync._Upload(entry, 1, "", refresh=False, held=False)
+                                await turn._queue(upload)
+                        else:
+                            await turn._exchange(loom.put, {**scope, "document_id": f"doc-{seq}"})
                         await turn._exchange(loom.commit, {**scope, "seq": seq}, answers=True)
             except sync._Spent:
                 pass
@@ -215,6 +246,23 @@ async def test_concurrent_turns_renew_within_buckets(
         assert fleet.pages >= 4 * (RUN_S // PAGE_EVERY_S) - 4
         # The renewals ride on `renew`: the pages leave long gaps between exchanges.
         assert fleet.sent["renew"] > 5 * fleet.sent["stored"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_concurrent_batching_turns_renew_within_buckets(
+    upstream_budgets: FakeBudgets, worker: SimpleNamespace
+) -> None:
+    """Fails when four turns that each send a full batch a page, which carries no share
+    since its answer can be a replay, are refused by the namespace's buckets, call their
+    upstream without a live share, or renew other than through `renew`."""
+    fleet = _Fleet(upstream_budgets, worker, None, batching=True)
+    await fleet.run(4)
+    print(fleet.report("four batching turns"))
+    assert not fleet.refused and not fleet.stopped
+    assert fleet.unshared == 0 and fleet.budgeted_batches == 0
+    assert fleet.sent["put"] == 0 and fleet.sent["put_batch"] >= 4 * (RUN_S // PAGE_EVERY_S) - 4
+    assert fleet.entries == worker.sync.SyncLimits().batch_entries * fleet.sent["put_batch"]
+    assert fleet.sent["renew"] > 5 * fleet.sent["stored"]
 
 
 @pytest.mark.asyncio(loop_scope="function")

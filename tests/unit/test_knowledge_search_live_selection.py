@@ -155,6 +155,7 @@ async def test_naming_sources_runs_the_leg_with_the_namespaces_the_request_reads
                 "content": "text",
                 "source": {"namespace": "team", "name": "drive"},
                 "source_class": "external",
+                "audience_label": "personal",
             }
         ],
         "sources": [

@@ -4,10 +4,12 @@
 version row; MEMORY_PERSISTED_COLS equals the schema's column list (and the
 append-only mirror's); every loom.memory write in server/ goes through
 `insert_memory_versions` (a raw `ch.insert("loom.memory", …)` site is
-allow-listed here with a reason) and every loom.shared insert reaches its
-builder; a restored row equals its source on every column except
-the identity overrides; a copy carries the source's facets and resets its
-lifecycle. CH-free."""
+allow-listed here with a reason) and every loom.shared and
+loom.memory_embeddings insert reaches its builder; the team move's search
+document, which its caller builds, equals the team row on every column both
+hold; a restored row equals its source on every column except the identity
+overrides; a copy carries the source's facets and resets its lifecycle.
+CH-free."""
 
 from __future__ import annotations
 
@@ -16,7 +18,9 @@ import asyncio
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -100,7 +104,7 @@ def _schema_columns(table: str) -> list[str]:
 def test_memory_persisted_cols_equal_the_schema_and_the_versions_mirror() -> None:
     memory = _schema_columns("loom.memory")
     versions = _schema_columns("loom.memory_versions")
-    assert len(memory) == 73
+    assert len(memory) == 74
     assert set(mr.MEMORY_PERSISTED_COLS) == set(memory), set(mr.MEMORY_PERSISTED_COLS) ^ set(memory)
     assert set(versions) == set(memory), set(versions) ^ set(memory)
     assert len(set(mr.MEMORY_PERSISTED_COLS)) == len(mr.MEMORY_PERSISTED_COLS)
@@ -225,8 +229,16 @@ _EMBEDDING_ALLOW: dict[tuple[str, str], str] = {
         "inserts the documents its caller built (period_digest.build_period_memory_rows, "
         "with build_embedding_row)"
     ),
+    ("server/memory/app/move_to_team.py", "_index"): (
+        "_judged builds the document through copy_ops.search_document (search_document_row) "
+        "and _publish_row hands it to _index"
+    ),
     ("server/memory/app/set_commit.py", "_insert_embedding"): (
         "_insert_row_and_vector inserts the row its caller built with search_document_row"
+    ),
+    ("server/memory/app/set_commit.py", "_insert_stub"): (
+        "set_after_answer._document_stub builds the stub with search_document_row and "
+        "_land_plain_clickhouse hands it over"
     ),
     ("server/memory/app/bulk_set.py", "_insert_batch"): (
         "bulk_set's embed phase builds each row with build_embedding_row into "
@@ -314,6 +326,54 @@ def test_every_embedding_write_reaches_the_embedding_builder() -> None:
     assert not sorted(set(_EMBEDDING_ALLOW) - bypass), "stale allow-list entry"
 
 
+async def test_team_move_indexes_a_complete_search_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The allow entry for `move_to_team._index` is taken on trust by the lint above: the
+    document `_judged` builds and `_index` inserts carries the team row's value of every
+    column both hold, the note's expiry and kept dates among them, so none is served as its
+    default under FINAL."""
+    from server.memory.app import copy_ops, move_to_team
+
+    note = _every_column_row().model_copy(
+        update={"memory_type": "semantic", "sensitivity": "normal"}
+    )
+    to = move_to_team.PrivateReach(
+        home=note.namespace, team="team", person=note.user_id, org=note.org
+    )
+    row = move_to_team._team_row(note, to, "team-key")
+    monkeypatch.setattr(copy_ops, "get_embedder", lambda: SimpleNamespace(dim=2, model_name="test"))
+    monkeypatch.setattr(copy_ops.codes_state, "refuse_width", AsyncMock())
+    monkeypatch.setattr(
+        copy_ops, "document_vectors", AsyncMock(return_value=[[1.0, 0.0], [0.0, 1.0]])
+    )
+    canonical = "22222222-2222-2222-2222-222222222222"
+    duplicate = move_to_team.ConflictResult(
+        verdict="duplicate", peers=[], duplicate_of_id=canonical
+    )
+    monkeypatch.setattr(move_to_team, "row_verdict", AsyncMock(return_value=duplicate))
+    monkeypatch.setattr(move_to_team.pg, "enabled", lambda: False)
+    insert = AsyncMock()
+    monkeypatch.setattr(move_to_team.memory_repo, "insert_embedding_rows", insert)
+    monkeypatch.setattr(move_to_team.after_write, "index_late_rows", lambda *a, **kw: None)
+    config: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+    config.set_result(SimpleNamespace(policy=None))
+
+    _, document, _ = await move_to_team._judged(row, note, config)
+    assert document is not None
+    await move_to_team._index(row, document, ch=_CH())
+
+    insert.assert_awaited_once()
+    [sent] = insert.await_args.args[0]
+    assert set(sent) == set(mr.EMBEDDING_PERSISTED_COLS)
+    both = set(mr.EMBEDDING_PERSISTED_COLS) & set(row)
+    assert {c for c in both if sent[c] != row[c]} == set()
+    assert sent["embedding"] == [1.0, 0.0]
+    assert sent["scope"] == "private"
+    assert (sent["namespace"], sent["memory_key"]) == (to.team, "team-key")
+    assert (sent["status"], row["status"]) == ("duplicate", "duplicate")
+
+
 def test_embedding_persisted_cols_equal_the_schema() -> None:
     cols = _schema_columns("loom.memory_embeddings")
     assert set(mr.EMBEDDING_PERSISTED_COLS) == set(cols), set(mr.EMBEDDING_PERSISTED_COLS) ^ set(
@@ -397,13 +457,17 @@ def _every_column_row() -> mr.MemoryRow:
 
 def test_a_restored_row_equals_its_source_on_every_column_except_the_identity_overrides() -> None:
     from server.identity.app.namespace_snapshot import snapshot_memory_row
-    from server.memory.app.snapshot_rows import RESTORE_IDENTITY_OVERRIDES, restore_rows
+    from server.memory.app.snapshot_rows import (
+        RESTORE_IDENTITY_OVERRIDES,
+        RestoredRow,
+        restore_rows,
+    )
 
     src = _every_column_row()
     source_row = mr.build_memory_version_row(src)  # the loom.memory row as CH would return it
     payload_row = snapshot_memory_row(source_row)
     (restored,) = restore_rows(
-        [payload_row],
+        [RestoredRow.as_sent(payload_row)],
         org="dst-org",
         target_namespace="dst-ns",
         rebind_agent=None,
@@ -425,7 +489,7 @@ def test_a_restored_row_equals_its_source_on_every_column_except_the_identity_ov
 
 def test_an_older_payload_restores_with_the_model_defaults_and_a_fresh_created_at() -> None:
     from server.identity.api.models import _SnapshotMemoryRow
-    from server.memory.app.snapshot_rows import restore_rows
+    from server.memory.app.snapshot_rows import RestoredRow, restore_rows
 
     old = _SnapshotMemoryRow(
         memory_id="44444444-4444-4444-4444-444444444444",
@@ -442,7 +506,12 @@ def test_an_older_payload_restores_with_the_model_defaults_and_a_fresh_created_a
     )
     before = datetime.now(UTC).replace(tzinfo=None)
     (row,) = restore_rows(
-        [old], org="o", target_namespace="n", rebind_agent="b", version_base=1, actor=""
+        [RestoredRow.as_sent(old)],
+        org="o",
+        target_namespace="n",
+        rebind_agent="b",
+        version_base=1,
+        actor="",
     )
     assert row["created_at"] >= before.replace(microsecond=0) and row["agent"] == "b"
     assert row["status"] == "active" and row["sensitivity"] == "" and row["value"] == '"v"'

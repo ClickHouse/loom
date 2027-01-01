@@ -190,17 +190,28 @@ _ORIENTED_BOUND = {"co_occur": ("total", "total_co_occur"), "recency": ("latest"
 
 
 def _oriented_halves(
-    where: Sequence[str], ends: Sequence[str], *, backward: bool, symmetric: bool, extra: str
+    where: Sequence[str],
+    ends: Sequence[str],
+    *,
+    backward: bool,
+    symmetric: bool,
+    extra: str,
+    typed: Sequence[tuple[str, str]] = (),
 ) -> str:
     """The stored rows of an oriented page: the forms `{fwd:Array(String)}` with the ends
     `ends` names as stated, and with `backward` the forms `{bwd:Array(String)}` with those
-    ends swapped, marked `swapped`. `symmetric`: both halves read the forms of a verb that
-    is its own inverse, so the second leaves out the rows the first reads. Each half is
-    `list_sql`'s candidates."""
+    ends swapped, marked `swapped`. `typed` holds an unanchored type set's test of each
+    half, (forward, backward): the set is bound on the end it is served on. `symmetric`:
+    both halves read the forms of a verb that is its own inverse, so the second leaves out
+    the rows the first reads. Each half is `list_sql`'s candidates."""
 
     def reads(forms: str, swapped: int) -> list[str]:
         """The tests, beyond `where`, of the rows the half over `forms` reads."""
-        return [f"relation IN {{{forms}:Array(String)}}", *(_HALF_ENDS[e][swapped] for e in ends)]
+        return [
+            f"relation IN {{{forms}:Array(String)}}",
+            *(_HALF_ENDS[e][swapped] for e in ends),
+            *(pair[swapped] for pair in typed),
+        ]
 
     def half(forms: str, swapped: int) -> str:
         tests = [*where, *reads(forms, swapped)]
@@ -237,6 +248,7 @@ def oriented_list_sql(
     supported: bool = False,
     past: bool = False,
     scan: int = 0,
+    typed: Sequence[tuple[str, str]] = (),
 ) -> str:
     """One page of a `facts.list` over a registered relation: the stored rows of its
     halves (`_oriented_halves`; `where` holds the predicates both share, `ends` the names
@@ -245,7 +257,8 @@ def oriented_list_sql(
     the latest `last_seen` and the strongest tier, `via_inverse` when a swapped row is
     among them, the forms behind it in `stored_relations`, under the relation
     `{shown:String}`. `min_co` tests the merged sum against `{min_co:UInt32}`. At most
-    `{lim:UInt32}` rows, in the order `sort_by` names.
+    `{lim:UInt32}` rows, in the order `sort_by` names. `typed` holds the per-half tests of
+    an unanchored type set (`_oriented_halves`).
 
     `supported`, `past` and `scan` read as `list_sql` reads them. Under the support test
     each stored row is tested and a served row sums the rows that pass, so `source_keys`,
@@ -259,7 +272,9 @@ def oriented_list_sql(
     `loom.entity_triples` is shadowed, and takes the column's name only in the outermost
     SELECT, which aggregates nothing."""
     extra, names = _tested(past=past) if supported else ("", [])
-    halves = _oriented_halves(where, ends, backward=backward, symmetric=symmetric, extra=extra)
+    halves = _oriented_halves(
+        where, ends, backward=backward, symmetric=symmetric, extra=extra, typed=typed
+    )
     order = f"{_LIST_ORDER[sort_by]}, subject, object"
     served = """d_subject AS subject, {shown:String} AS relation, d_object AS object,
            total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier,
@@ -376,6 +391,7 @@ def oriented_statements(
     min_co: bool,
     sort_by: str,
     past: bool,
+    typed: Sequence[tuple[str, str]] = (),
 ) -> tuple[str, str]:
     """(the first read, the read made when the first is short) of an oriented page under
     the support test: the first tests the stored rows of the first `WINDOW` pages of served
@@ -392,6 +408,7 @@ def oriented_statements(
             supported=True,
             past=past,
             scan=scan,
+            typed=typed,
         )
 
     return page(WINDOW), page(0)

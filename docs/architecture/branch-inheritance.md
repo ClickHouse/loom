@@ -21,12 +21,15 @@ The trunk is chosen by who configured it, never by name order
 2. Else, when the repository has operator entries, the operator's entry on `master` or
    `main`. A repository with operator entries takes its trunk only from them: with none
    marked and none on `master` or `main`, it has no trunk, whatever the page added.
-3. Else the registry's entry on `master` or `main` registered first: a repository added
-   from the Repositories page.
+3. Else, for a repository added from the Repositories page, the registry's entry added
+   with `trunk`.
+4. Else the registry's entry on `master` or `main` registered first.
 
 A writer may add any repository's `main` from the page and is the admin of what they add,
 so a registry row is never the trunk of a repository the operator configured, and never
-displaces a registry trunk registered before it. Where a step finds two candidates (two
+displaces a registry trunk registered before it: `code.repo.add` and
+`code.repo.add_branch` refuse `trunk` (`TRUNK_EXISTS`) where the repository has a trunk or
+an operator entry. Where a step finds two candidates (two
 entries marked `trunk`, two operator entries on `master` and `main`, or two registry
 entries on those branches registered in the same second) the repository has no trunk: its
 branches keep their own readers, and `code.repos` names `several_trunks`. A repository

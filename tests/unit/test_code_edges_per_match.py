@@ -27,6 +27,27 @@ def _norm(sql: str) -> str:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ranking",
+    [
+        {"per_match": 2},
+        {"first_paths": ["a.py"]},
+        {"own_first": True},
+        {"caller_revision": "a" * 40, "with_revision": True},
+    ],
+)
+async def test_unordered_read_refuses_ranking_options(ranking: dict[str, Any]) -> None:
+    ch = _StubCH()
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    direction = "callers" if "caller_revision" in ranking else "callees"
+    with pytest.raises(ValueError, match="ranked edges require ordering"):
+        await repo.edges_for_symbols(
+            "o", "n", ["s1"], direction=direction, ordered=False, **ranking
+        )
+    assert ch.calls == []
+
+
+@pytest.mark.asyncio
 async def test_per_match_caps_rows_per_matched_symbol_in_the_directions_column() -> None:
     ch = _StubCH()
     repo = CodeRepo(ch)  # type: ignore[arg-type]

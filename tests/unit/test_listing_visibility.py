@@ -1,13 +1,19 @@
-"""What list, inspect and update show of a chat channel and its item per visibility, and
-which items the catalogue and those answers judge per viewer."""
+"""What list, inspect and update show of a chat channel or a tracker team and its item per
+visibility, and which items the catalogue and those answers judge per viewer."""
 
 from __future__ import annotations
 
 import pytest
 
-from server.knowledge.api.models_sources import KnowledgeSourceChannel
+from server.knowledge.api.models_sources import KnowledgeSourceChannel, KnowledgeSourceTeam
 from server.knowledge.domain.catalog_card import private_item
-from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS, project, project_item
+from server.knowledge.domain.listing_visibility import (
+    NAME_ONLY_FIELDS,
+    TEAM_NAME_ONLY_FIELDS,
+    project,
+    project_item,
+    project_team,
+)
 
 ENTRY = KnowledgeSourceChannel(
     id="G0SEEDED01",
@@ -52,6 +58,29 @@ def test_a_field_added_to_the_entry_later_is_not_shown_by_name_alone() -> None:
 
 def test_name_only_shows_an_item_by_type_and_id() -> None:
     assert project_item(ITEM, "name_only") == {"type": "channel", "id": "G0SEEDED01"}
+
+
+TEAM = KnowledgeSourceTeam(
+    id="t-sec",
+    key="SEC",
+    name="Security",
+    status="ok",
+    private=True,
+    documents=4,
+    listing_state="fresh",
+    acl_state="members_over_limit",
+).model_dump()
+
+
+def test_a_team_by_name_alone_keeps_exactly_the_allowed_fields() -> None:
+    """Fails when an admin the team's copies do not admit is shown their count or how the
+    team's members were read."""
+    shown = project_team(TEAM, "name_only")
+    assert shown is not None and set(shown) == TEAM_NAME_ONLY_FIELDS
+    team = KnowledgeSourceTeam.model_validate(shown)
+    assert (team.name, team.private, team.listing_state) == ("Security", True, "fresh")
+    assert team.documents is None and team.acl_state == ""
+    assert project_team(TEAM, "full") == TEAM and project_team(TEAM, "hidden") is None
 
 
 @pytest.mark.parametrize(

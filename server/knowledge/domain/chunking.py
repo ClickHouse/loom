@@ -238,6 +238,32 @@ def _fit_context(
     return header[:k] + tail if k >= 0 else fit_text(line, counter, cap)[0]
 
 
+def section_header(spec: WindowSpec, path: tuple[str, ...]) -> str:
+    """The header of a window of `spec` under heading path `path`, before it is fitted:
+    `chunk_context` of the spec's title and description and the path. Every chunker and
+    `window_context` take it from here, so a rebuilt window gets the context its write gave
+    it."""
+    return chunk_context(spec.title, spec.description, SEPARATOR.join(path))
+
+
+# A window's context of its heading path and the speakers of its turns (`window_context`).
+WindowContext = Callable[[tuple[str, ...], tuple[str, ...]], str]
+
+
+def window_context(spec: WindowSpec) -> WindowContext:
+    """The context the chunkers give a window of `spec` under a heading path and with the
+    speakers of its turns: its `section_header`, then the line naming the speakers, cut to
+    half a window as `window_plan` cuts it. So a window rebuilt from stored text embeds as
+    its write embedded it. Fitted once per path and speakers."""
+
+    @cache
+    def context(path: tuple[str, ...], speakers: tuple[str, ...]) -> str:
+        header = section_header(spec, path)
+        return _fit_context(header, speakers, spec.counter, spec.budget_tokens)
+
+    return context
+
+
 def _clipped(turns: Sequence[TurnSpan], start: int, end: int) -> list[TurnSpan]:
     """The turns that share a character with `[start, end)`, clipped to it and shifted so
     that `start` is 0."""
@@ -419,13 +445,13 @@ def window_plan(
     """`text` in windows of at most `budget_tokens` by `counter`, each counted with
     `header` before it (cut first to at most half a window, `fit_header`), covering the
     text with no gap. A window's next one starts `stride_share` (0.5 to 1.0) of its length
-    after it, so 1.0 leaves no overlap. A passage of `apart` (sorted, disjoint spans) is
-    windowed on its own. A piece that `turns` (a chat's or a transcript's turn spans,
-    sorted and disjoint) reach is windowed in whole turns (`_turned`), each window's
-    context naming its speakers; `content_class` leaves the windows unchanged. Planning
-    stops at the first window past `max_windows`: a caller that refuses a text for its
-    window count plans no more of it. ValueError for a budget under MIN_WINDOW_TOKENS or a
-    share out of range."""
+    after it, so 1.0 leaves no overlap. `apart`: sorted spans, which may nest or overlap;
+    the text is cut at every span edge and each piece windowed on its own. A piece that
+    `turns` (a chat's or a transcript's turn spans, sorted and disjoint) reach is windowed
+    in whole turns (`_turned`), each window's context naming its speakers; `content_class`
+    leaves the windows unchanged. Planning stops at the first window past `max_windows`: a
+    caller that refuses a text for its window count plans no more of it. ValueError for a
+    budget under MIN_WINDOW_TOKENS or a share out of range."""
     if budget_tokens < MIN_WINDOW_TOKENS:
         raise ValueError(f"a window holds at least {MIN_WINDOW_TOKENS} tokens, not {budget_tokens}")
     if not 0.5 <= stride_share <= 1.0:
@@ -472,7 +498,7 @@ def _windowed(
         stride_share=spec.stride_share,
         apart=[(s - start, e - start) for s, e in apart if s < end and e > start],
         turns=_clipped(turns, start, end),
-        header=chunk_context(spec.title, spec.description, SEPARATOR.join(path)),
+        header=section_header(spec, path),
         max_windows=max_chunks - len(chunks),
     )
     chunks += [
@@ -504,9 +530,10 @@ def chunk_document(
     """Chunk a document: split on headings, then window inside each section by `spec`.
     A document without headings is windowed over its whole text, and so is one of
     headings alone; an empty one is one empty chunk. Loom marker lines are blanked first,
-    offsets kept: they are instructions, not text. `apart`: spans (sorted, apart) the
-    original hid, each chunked on its own and never read for headings
-    (`hidden_text.blank_ranges`): a chunk is wholly inside one or wholly outside all.
+    offsets kept: they are instructions, not text. `apart`: sorted spans to chunk apart
+    (the passages the original hid, the pages a write quoted), which may nest or overlap,
+    never read for headings (`hidden_text.blank_ranges`): the text is cut at every span
+    edge, so a chunk is wholly inside or wholly outside each span.
     `turns`: the text's turn spans, which snap the windows of the sections they reach to
     whole turns (`window_plan`). Chunk indices are dense and in document order, and each
     records where it starts in `content` and on which line. Chunking stops at the first
@@ -537,9 +564,7 @@ def chunk_document(
     if not chunks:  # no headings, or headings and no body: the whole text
         _windowed(chunks, text, (0, len(text)), None, spec, apart, turns, max_chunks, feeds)
     if not chunks:  # empty: one empty chunk, which still carries its context
-        header = fit_header(
-            chunk_context(spec.title, spec.description, ""), spec.counter, spec.budget_tokens
-        )
+        header = fit_header(section_header(spec, ()), spec.counter, spec.budget_tokens)
         tokens = spec.counter.count_tokens(embedding_text(header, text))
         return [Chunk(0, text, context=header, tokens=tokens, content_class=spec.content_class)]
     return chunks
@@ -583,12 +608,15 @@ __all__ = [
     "TextShape",
     "TurnSpan",
     "Window",
+    "WindowContext",
     "WindowSpec",
     "chunk_context",
     "chunk_document",
     "embedding_text",
     "fit_header",
     "outline",
+    "section_header",
     "turn_spans",
+    "window_context",
     "window_plan",
 ]

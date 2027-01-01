@@ -39,7 +39,11 @@ class PersonAlias(BaseModel):
         description="admin: an org admin entered it; directory: the org's directory lists it."
     )
     proved_at: datetime | None = Field(
-        default=None, description="When the person proved it; None while pending."
+        default=None,
+        description=(
+            "When the person proved it, or for a directory alias when the directory last "
+            "listed it; None while pending."
+        ),
     )
 
 
@@ -81,7 +85,11 @@ class AliasConfirmInput(BaseModel):
     provider to sign in with the alias."""
 
     org: str = Field(description="The caller's org.")
-    alias_id: str = Field(min_length=1, max_length=64, description="The pending alias's id.")
+    # The ledger keeps nothing of it: the id is an unkeyed hash of the org, the caller and the
+    # address (`alias_rows.alias_id`), which a reader of the row would test a guess against.
+    alias_id: Annotated[str, LEDGER_HIDDEN] = Field(
+        min_length=1, max_length=64, description="The pending alias's id."
+    )
 
 
 class AliasConfirmOutput(BaseModel):

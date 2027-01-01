@@ -1,10 +1,10 @@
 """Source link profiles (docs/guides/source-profiles.md): the one loader of a source's
 stored profile, its check against the namespace's relation registry and the limits, a
-namespace admin's change under the sources lease, the preview of a change over a stable
-sample of the source's stored items, read as the caller may read them, and the
-profile's reference extractors, facet and strip rules as the derive and the sync run
-them (`compiled_extractors`, `extraction_contributor`, `known_numbers`,
-`compiled_facets`, `strip_of`).
+namespace admin's change under the sources lease, the preview of a change over a sample
+of the source's stored items, read as the caller may read them, and the profile's
+reference extractors, facet and strip rules as the derive and the sync run them
+(`compiled_extractors`, `extraction_contributor`, `known_numbers`, `compiled_facets`,
+`strip_of`).
 
 A profile is stored under the source's registration namespace, never a mirror, as rows
 of the rules table under the source's id, of the kinds `source_profile.RUN_KINDS` names.
@@ -21,6 +21,7 @@ import logging
 from collections import Counter
 from collections.abc import (
     AsyncGenerator,
+    Callable,
     Collection,
     Iterable,
     Iterator,
@@ -29,20 +30,30 @@ from collections.abc import (
     Set,
 )
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Final
 
-from server.auth import machines
+from server.auth import field_access, machines
+from server.core import grant_cache, instances
 from server.core.caller_regex import compile_caller_regex
-from server.core.ch import get_client, query_step_tag, sequential_reads
+from server.core.ch import (
+    current_query_tag,
+    get_client,
+    query_step_tag,
+    query_tag,
+    sequential_reads,
+)
 from server.core.datetimes import utc_now
+from server.core.diagnostics import private_work
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.field_classes import Declaration, check_defined, facet_origin
 from server.core.listed_names import quoted_name
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
+from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.api.models_sources import (
     PreviewBackfill,
     PreviewBlock,
@@ -55,20 +66,29 @@ from server.knowledge.api.models_sources import (
     ProfileAnswer,
     ProfilePreview,
 )
-from server.knowledge.app import anchoring, copy_freshness, facet_dictionaries, source_publication
+from server.knowledge.app import (
+    anchoring,
+    copy_freshness,
+    facet_dictionaries,
+    field_masking,
+    hidden_reads,
+    source_publication,
+)
 from server.knowledge.domain import (
     extraction,
     facets,
     hidden_text,
+    kinds,
     link_checks,
     machine_blocks,
     reference_rules,
+    unfurl,
 )
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.addresses import (
     PERSON_KIND,
-    end_kind,
+    endpoint_token,
     is_person_address,
     strip_mirror,
 )
@@ -89,6 +109,7 @@ from server.knowledge.domain.item_links import (
     LinkAssertion,
     LiveRow,
 )
+from server.knowledge.domain.kinds import github
 from server.knowledge.domain.reference_rules import ReferenceRule
 from server.knowledge.domain.source_profile import (
     BoilerplateRule,
@@ -107,6 +128,7 @@ from server.knowledge.store.documents import DocumentRow
 from server.memory.app.log_once import LogOnce
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import note_document
+from server.memory.domain.provenance import fenced_class
 from server.observability import audit
 from server.observability.metrics import record_extractor_matches
 from server.settings import settings
@@ -148,7 +170,9 @@ _FROM, _TO = "profile:from", "profile:to"
 _STORED_AS: Final = frozenset({"signature_stripped", "range_unchecked", extraction.READ_IN_PART})
 # The sources, by profile digest, whose extractors this build does not run were logged.
 _UNLOADABLE_LOGGED = LogOnce()
-# Each profile's compiled facet patterns and path lookups by the digest of its facet
+# The facet rule digests whose patterns this build cannot compile were logged.
+_FACETS_UNLOADABLE_LOGGED = LogOnce()
+# Each profile's compiled facet patterns and map lookups by the digest of its facet
 # rules of every kind (`facets_digest`); equal profiles share one entry.
 _FACET_COMPILED: TtlCache[str, Mapping[str, Any]] = TtlCache(
     3600, name="knowledge.facets.compiled", maxsize=512
@@ -176,22 +200,34 @@ _KNOWN: TtlCache[tuple[str, str, str, str], int] = TtlCache(
     300, name="knowledge.extractors.known", maxsize=4096
 )
 
-# Each source's stored profile by (org, registration namespace, name), read once a sync
-# pass (`pass_profiles`).
-_PASS: ContextVar[dict[tuple[str, str, str], StoredProfile] | None] = ContextVar(
-    "source_profiles", default=None
-)
+# Each source's stored profile by (org, registration namespace, name), with the source id
+# whose rows it was read from.
+type ProfileMemo = dict[tuple[str, str, str], tuple[str, StoredProfile]]
+# The profiles read once a sync pass or a worker's turn (`pass_profiles`).
+_PASS: ContextVar[ProfileMemo | None] = ContextVar("source_profiles", default=None)
 
 
 @contextlib.contextmanager
-def pass_profiles(memo: dict[tuple[str, str, str], StoredProfile]) -> Iterator[None]:
-    """The block's profile reads, a sync pass's, keep each source's profile in `memo`: a
-    change applied during the pass is read by the next one."""
+def pass_profiles(memo: ProfileMemo) -> Iterator[None]:
+    """The block's profile reads, a sync pass's or a worker turn's puts', keep each
+    source's profile in `memo`: a change applied while one is held is read once a fresh
+    memo is bound."""
     token = _PASS.set(memo)
     try:
         yield
     finally:
         _PASS.reset(token)
+
+
+@contextlib.contextmanager
+def profiles_kept() -> Iterator[None]:
+    """The block's profile reads kept in the bound memo (`pass_profiles`), or in a fresh
+    one when none is bound."""
+    if _PASS.get() is not None:
+        yield
+        return
+    with pass_profiles({}):
+        yield
 
 
 # ---- reading ----
@@ -244,15 +280,19 @@ async def for_sources(
     derive of its items applies and `behind` compares their records with, from the rows
     of the source's own id (`_of`). That id is the one `ids` gives, else the one the name
     is registered under now, read for the keys that hold rows alone. One statement per
-    namespace, memoised in the bound sync pass; a key with no rows of its id reads the
-    defaults. ProfileUnreadable for a row that does not decode, so nothing is derived
-    under it; a failed read raises as the store raised it, so a retry may pass."""
+    namespace, memoised in the bound memo (`pass_profiles`); a key with no rows of its id
+    reads the defaults. A memoised profile serves a key whose id `ids` does not give or
+    gives as the one it was read for. ProfileUnreadable for a row that does not decode,
+    so nothing is derived under it; a failed read raises as the store raised it, so a
+    retry may pass."""
     memo = _PASS.get()
+    given = ids or {}
     found: dict[tuple[str, str], StoredProfile] = {}
     missing: dict[str, list[str]] = {}
     for ns, name in sorted(set(keys)):
-        if memo is not None and (org, ns, name) in memo:
-            found[(ns, name)] = memo[(org, ns, name)]
+        held_id, stored = (memo or {}).get((org, ns, name), ("", None))
+        if stored is not None and given.get((ns, name), held_id) == held_id:
+            found[(ns, name)] = stored
         else:
             missing.setdefault(ns, []).append(name)
     if not missing:
@@ -266,10 +306,65 @@ async def for_sources(
         if unknown := [k for k, rows in held.items() if rows and k not in owners]:
             owners.update(await _registered(org, unknown))
     for k, rows in held.items():
-        found[k] = profiles.decode(_of(rows, owners.get(k, "")))
+        owner = owners.get(k, "")
+        found[k] = profiles.decode(_of(rows, owner))
         if memo is not None:
-            memo[(org, *k)] = found[k]
+            memo[(org, *k)] = (owner, found[k])
     return found
+
+
+@dataclass(frozen=True, slots=True)
+class KindRules:
+    """What a derive applies to an item of a source of one kind: the source's profile with
+    the kind's default rules (`applied`), and the kind's own derive (`derive`; None for a
+    kind without one, and before its gate)."""
+
+    applied: StoredProfile
+    derive: Callable[[DeriveInput], Contribution] | None = None
+
+
+async def kind_gate(kind: str) -> bool | None:
+    """Whether a derive of an item of a source of `kind` applies the kind's default link
+    rules and runs its own derive (`kind_rules`): True for a kind without a gate
+    (`KindSpec.links_gate`) and once every live replica runs it, False while one does
+    not, and None while the fleet cannot be read (`fleet_state_cached`), when nothing of
+    the kind is derived: a derive under either answer would retract the links and aliases
+    the other asserts. A caller reads it once and gives that answer to `kind_rules`."""
+    spec = kinds.spec(kind)
+    if spec is None or not spec.links_gate:
+        return True
+    return await instances.fleet_state_cached(spec.links_gate)
+
+
+async def kind_gates(source_kinds: Iterable[str]) -> dict[str, bool | None]:
+    """The gate of each of `source_kinds` (`kind_gate`), read once a kind."""
+    return {kind: await kind_gate(kind) for kind in set(source_kinds)}
+
+
+def applied_profile(stored: StoredProfile, kind: str, *, links: bool) -> StoredProfile:
+    """`stored` as a derive applies it to an item of a source of `kind`, with the kind's
+    default rules (`KindSpec.default_profile`, `source_profile.with_defaults`): the
+    profile the records' digests are compared with. `links` is the kind's gate
+    (`kind_gate`): without it only the default facet rules apply, and the stored backport
+    rules are left out, so the class digests are those a build before the gate
+    computes."""
+    spec = kinds.spec(kind)
+    if spec is None:
+        return stored
+    if not links and stored.profile.backports:
+        stored = replace(stored, profile=stored.profile.model_copy(update={"backports": []}))
+    return profiles.with_defaults(stored, spec.default_profile, links=links)
+
+
+def kind_rules(stored: StoredProfile, kind: str, *, links: bool) -> KindRules:
+    """The profile a derive applies to an item of a source of `kind` (`applied_profile`)
+    and, with `links`, the kind's own derive (`KindSpec.derive_extra`), built here for
+    that profile, on the event loop, for a wave that derives: a caller that compares
+    digests alone reads `applied_profile`, which builds none."""
+    applied = applied_profile(stored, kind, links=links)
+    spec = kinds.spec(kind)
+    derive = spec.derive_extra(applied.profile) if links and spec and spec.derive_extra else None
+    return KindRules(applied, derive)
 
 
 async def read(src: KnowledgeSource) -> StoredProfile:
@@ -335,18 +430,20 @@ async def _stored(src: KnowledgeSource) -> tuple[list[dict[str, Any]], StoredPro
     try:
         return rows, profiles.decode(_of(rows, src.source_id))
     except profiles.ProfileUnreadable as e:
-        raise unreadable_refusal(e) from e
+        raise unreadable_refusal(e.row) from e
 
 
-def unreadable_refusal(e: profiles.ProfileUnreadable) -> PreconditionFailedError:
+def unreadable_refusal(row: str) -> PreconditionFailedError:
     """The 409 `profile_unreadable`, naming the row, of a change to a source whose stored
     profile row this build cannot decode: a later release wrote it, and only a server of
-    that release reads it."""
+    that release reads it. `row` is `ProfileUnreadable.row`, a rule id or the `trust`
+    kind, never the row's value or the decode error's text, so the refusal is given the
+    id alone and not the exception."""
     return PreconditionFailedError(
-        f"this server cannot read the stored profile row {e.row}; change the source "
+        f"this server cannot read the stored profile row {row}; change the source "
         "from a server of the release that wrote it",
         reason="profile_unreadable",
-        row=e.row,
+        row=row,
     )
 
 
@@ -356,6 +453,10 @@ def unreadable_refusal(e: profiles.ProfileUnreadable) -> PreconditionFailedError
 def _refused(i: int, name: str, reason: str, text: str) -> ValidationError:
     where = f"profile.links[{i}].{name}"
     return ValidationError(f"{where}: {text}", reason=reason, field=where)
+
+
+def _derived_text(name: str) -> str:
+    return f"relation {name} is a derived rule, computed at read and never stored"
 
 
 def _ends(to: str, entity_kind: str | None, reverse: bool) -> tuple[str, str]:
@@ -379,8 +480,9 @@ def validate(p: SourceProfile, index: RelationIndex) -> None:
     rule while `person_edges` is off, an entity kind without `to` entity (or the
     reverse), a rule that names people without `to` person, a template without
     `{value}` exactly once (a person rule takes none), a relation the registry does not
-    hold, has retired, or whose ends do not fit, and a constant attribute the relation
-    does not type. Each a ValidationError with its reason and the field at fault."""
+    hold, has retired, computes at read, keeps for decision lineage, or whose ends do not
+    fit, and a constant attribute the relation does not type. Each a ValidationError with
+    its reason and the field at fault."""
     for i, rule in enumerate(p.links):
         if rule.id in profiles.RESERVED_RULE_IDS:
             raise _refused(i, "id", "rule_id_reserved", f"{rule.id} names links stated in text")
@@ -407,11 +509,14 @@ def validate(p: SourceProfile, index: RelationIndex) -> None:
         n = relations.normalise(index, rule.relation, from_end, to_end, _FROM, _TO)
         if isinstance(n, relations.Refusal):
             if n.reason == "relation_unknown":
-                raise _refused(
-                    i, "relation", n.reason, relations.unknown_text(rule.relation, index)
-                )
+                text = relations.unknown_text(rule.relation, index, writable=True)
+                raise _refused(i, "relation", n.reason, text)
             if n.reason == "relation_retired":
                 raise _refused(i, "relation", n.reason, f"relation {n.detail} is retired")
+            if n.reason == "derived_relation":
+                raise _refused(i, "relation", n.reason, _derived_text(n.detail))
+            if n.reason == "relation_reserved":
+                raise _refused(i, "relation", n.reason, relations.reserved_text(n.detail))
             raise _refused(
                 i,
                 "to",
@@ -434,28 +539,98 @@ async def validate_all(
     p: SourceProfile,
     sent: Set[str] | None = None,
     *,
+    kind: str,
     unread: Collection[str] = (),
+    before: SourceProfile | None = None,
 ) -> None:
-    """The one check of a merged profile, which an apply, a preview and an add run: its
-    field rules, then its extractors and container rule, then its facet rules beside the
-    stored ones of a kind this build does not read (`unread`, by rule id), then its block
-    and strip rules, then what its block and dictionary facet rules read, then its
-    unresolvable schemes, which it leaves in their stored form (`parse_schemes`). `sent`
-    holds the keys a change sends (None on an add, which sends them all): the extractors'
-    own checks run only for a change that sends one of EXTRACTOR_KEYS
-    (`validate_extractors`). The relation registry is read at most once, when a rule
-    checked names a relation (`_names_relations`)."""
+    """The one check of a merged profile of a source of `kind`, which an apply, a preview
+    and an add run: its field rules, then its extractors and container rule, then its
+    facet rules beside the stored ones of a kind this build does not read (`unread`, by
+    rule id), against the stored profile `before` (None for a new source), then its block
+    and strip rules, then the rules a worker's copies never take (`validate_worker_rules`),
+    then its backport rules (`validate_backports`), then what its block
+    and dictionary facet rules read, then its unresolvable schemes, which it leaves in
+    their stored form (`parse_schemes`). `sent` holds the keys a change sends (None on an
+    add, which sends them all): the extractors' own checks run only for a change that
+    sends one of EXTRACTOR_KEYS (`validate_extractors`), and the backport rules' own only
+    for one that sends `backports`. The relation registry is read at most once, when a
+    rule checked names a relation (`_names_relations`)."""
     own = sent is None or not sent.isdisjoint(EXTRACTOR_KEYS)
     specs = profiles.extractor_specs(p.extractors, reference_rules.default_rules())
     index = await load_relations(org, namespace) if _names_relations(p, specs, own=own) else None
     if index is not None and p.links:
         validate(p, index)
     await validate_extractors(p, specs, index, own=own)
-    validate_facets(p, unread=unread)
+    # In a worker thread, as the extractors compile: each pattern costs milliseconds.
+    await asyncio.to_thread(validate_facets, p, unread=unread, before=before)
     validate_blocks(p, index)
     validate_boilerplate(p)
+    validate_worker_rules(p, specs, kind)
+    # In a worker thread, as the facets: a pattern the compile cache does not hold costs
+    # milliseconds.
+    await asyncio.to_thread(validate_backports, p, kind, own=sent is None or "backports" in sent)
     await validate_facet_sources(org, namespace, p)
     p.unresolvable_schemes = list(link_checks.parse_schemes(p.unresolvable_schemes))
+
+
+def validate_worker_rules(p: SourceProfile, specs: Sequence[ExtractorSpec], kind: str) -> None:
+    """Refuse, on a source whose copies a worker uploads (`domain.WORKER_KIND`), the
+    rules only a write of Loom's own sync applies: a worker's put stores the text it sent
+    and chunks it with no key, so a strip rule and an extractor with a key output would
+    never run (`worker_source_rule`, naming the field at fault). A derive of the copy
+    reads every other rule (`item_links_write._worker_profile`)."""
+    if kind != domain.WORKER_KIND:
+        return
+    if p.boilerplate:
+        raise _rule_refused(
+            "profile.boilerplate",
+            "worker_source_rule",
+            "a worker's put stores the text it sent, so its copies take no strip rule",
+        )
+    keyed = {s.rule.id for s in specs if s.emits_keys}
+    for i, e in enumerate(p.extractors):
+        if (rule_id := profiles.entry_id(e)) in keyed:
+            raise _extractor_refused(
+                f"profile.extractors[{i}]",
+                rule_id,
+                "a worker's put keys no chunk, so its copies take no key output",
+                "worker_source_rule",
+            )
+
+
+def validate_backports(p: SourceProfile, kind: str, *, own: bool = True) -> None:
+    """Refuse backport rules on a source of a kind other than `github`
+    (`backports_kind`), and, with `own`, a rule a derive would not run as written
+    (`github.check_backports`, `backport_rule_invalid`, naming the rule's part). Without
+    `own`, for a change that leaves the stored rules as they are, a stored rule is not
+    checked again: one this build cannot compile, as one a later build stored, is held by
+    the derive (`backport_rule_unloadable`) and refuses no change that does not touch it."""
+    if not p.backports:
+        return
+    if kind != github.SPEC.kind:
+        raise ValidationError(
+            "profile.backports: backport rules apply to github sources",
+            reason="backports_kind",
+            field="profile.backports",
+        )
+    if own:
+        github.check_backports(p.backports)
+
+
+def backports_wait(before: SourceProfile, after: SourceProfile) -> bool:
+    """Whether storing `after` over `before` waits for the github kind's gate: it holds
+    backport rules other than those `before` holds. Removing them all asserts no link an
+    earlier build's derive would retract, so it does not wait."""
+    return bool(after.backports) and after.backports != before.backports
+
+
+async def require_backports_open(before: SourceProfile, after: SourceProfile) -> None:
+    """A change of backport rules (`backports_wait`) is stored only once every live
+    replica runs them, the github kind's gate (`KindSpec.links_gate`; 503
+    `rollout_incomplete`): an earlier build's derive asserts none of their links and
+    retracts those this build's derive writes."""
+    if backports_wait(before, after):
+        await machines.require_fleet(get_client(), github.SPEC.links_gate)
 
 
 async def require_schemes_open(p: SourceProfile) -> None:
@@ -488,7 +663,8 @@ def validate_blocks(p: SourceProfile, index: RelationIndex | None) -> None:
     `required` key that is no field (`block_enum_key`, `block_required_key`), and a field
     link whose extractor the profile does not run (`block_extractor_unknown`) or whose
     relation the registry (`index`, read when a field links) does not hold, has retired,
-    or takes no item ends (`relation_unknown`, `relation_retired`,
+    computes at read, keeps for decision lineage or takes no item ends
+    (`relation_unknown`, `relation_retired`, `derived_relation`, `relation_reserved`,
     `profile_endpoint_type`). Each a ValidationError with its reason and the field at
     fault."""
     if len(p.blocks) > profiles.BLOCK_RULES_MAX:
@@ -532,9 +708,13 @@ def validate_blocks(p: SourceProfile, index: RelationIndex | None) -> None:
             if not isinstance(n, relations.Refusal):
                 continue
             if n.reason == "relation_unknown":
-                text, reason = relations.unknown_text(link.relation, index), n.reason
+                text, reason = relations.unknown_text(link.relation, index, writable=True), n.reason
             elif n.reason == "relation_retired":
                 text, reason = f"relation {n.detail} is retired in this namespace", n.reason
+            elif n.reason == "derived_relation":
+                text, reason = _derived_text(n.detail), n.reason
+            elif n.reason == "relation_reserved":
+                text, reason = relations.reserved_text(n.detail), n.reason
             else:
                 text = f"relation {link.relation} takes no {n.detail} end"
                 reason = "profile_endpoint_type"
@@ -631,7 +811,9 @@ async def validate_facet_sources(org: str, namespace: str, p: SourceProfile) -> 
                 )
 
 
-def validate_facets(p: SourceProfile, *, unread: Collection[str] = ()) -> None:
+def validate_facets(
+    p: SourceProfile, *, unread: Collection[str] = (), before: SourceProfile | None = None
+) -> None:
     """Refuse a profile's facet rules this build would not run as written, or that would
     overwrite the stored rules of a kind it does not read (`unread`, by rule id, which an
     apply keeps): more than `knowledge_facet_rules_per_source_max` of them with the
@@ -639,10 +821,22 @@ def validate_facets(p: SourceProfile, *, unread: Collection[str] = ()) -> None:
     without its values (`facet_enum_values`), a derived rule whose input no rule before it
     sets, or only a dictionary rule sets (the names are added after every other rule
     ran), or whose duration does not read two datetime fields (`facet_derived_input`), a
-    pattern RE2 refuses (`facet_pattern`), and a field two rules set with two types
-    (`facet_field_type`). Each a ValidationError with its reason and the field at
-    fault."""
+    pattern RE2 refuses (`facet_pattern`), a field two rules set with two types
+    (`facet_field_type`), a field class the deployment does not define on a rule that
+    names it anew against the stored profile `before` (`field_class_undefined`: a class
+    removed from `field_classes_custom` refuses new uses only) and a field two rules give
+    two classes (`field_class_conflict`). Each a ValidationError with its reason and the
+    field at fault."""
     rules = p.facets
+    stored = {r.id: r.field_class for r in before.facets} if before is not None else {}
+    check_defined(
+        (
+            r.field_class
+            for r in rules
+            if r.field_class is not None and stored.get(r.id) != r.field_class
+        ),
+        field="profile.facets",
+    )
     if (held := len(rules) + len(unread)) > (cap := settings.knowledge_facet_rules_per_source_max):
         beside = f" ({len(unread)} stored of a kind this build does not read)" if unread else ""
         raise ValidationError(
@@ -653,6 +847,7 @@ def validate_facets(p: SourceProfile, *, unread: Collection[str] = ()) -> None:
             limit=cap,
         )
     types: dict[str, str] = {}
+    classed: dict[str, str] = {}  # field -> class
     # field -> type, of the rules so far that a derived rule reads after: neither a
     # derived rule nor a dictionary rule, whose names are added once every rule ran
     set_before: dict[str, str] = {}
@@ -675,6 +870,17 @@ def validate_facets(p: SourceProfile, *, unread: Collection[str] = ()) -> None:
                 f"{where}.type",
                 "facet_field_type",
                 f'facet field "{r.field}" is declared as {was} and {r.type}',
+            )
+        if (
+            r.field_class is not None
+            and (other := classed.setdefault(r.field, r.field_class)) != r.field_class
+        ):
+            raise ValidationError(
+                f'{where}.field_class: facet field "{r.field}" is given the classes {other} '
+                f"and {r.field_class}; a field carries one class",
+                reason="field_class_conflict",
+                field=f"{where}.field_class",
+                classes=sorted({other, r.field_class}),
             )
         rule = r.rule
         if isinstance(rule, facets.DerivedRule):
@@ -734,14 +940,15 @@ async def validate_extractors(
     at most 32 characters (`profile_key_kind`) and naming no kind a source row carries,
     a name a key kind may not take (`profile_key_kind_reserved`), no output naming
     people while `person_edges` is off (`person_edges_off`), and each other output's
-    relation registered and active in `index`, the registry read when an output is no
-    key, with ends that fit (`relation_unknown`, `relation_retired`,
-    `profile_endpoint_type`). Each a ValidationError with its reason, the extractor and
-    the field at fault. Without `own`, for a change that leaves the stored extractors
-    and container as they are, only the checks its other keys can fail run: the ids the
-    field rules take and the people the outputs name. A stored extractor passed when it
-    was stored; checked again, a rule a later build admits or a count past a lowered
-    limit would refuse a change that does not touch it."""
+    relation registered, active and stored in `index`, the registry read when an output
+    is no key, with ends that fit (`relation_unknown`, `relation_retired`,
+    `derived_relation` for a derived rule's name, `relation_reserved` for a decision
+    relation, `profile_endpoint_type`). Each a ValidationError with its reason, the
+    extractor and the field at fault. Without `own`, for a change that leaves the stored
+    extractors and container as they are, only the checks its other keys can fail run:
+    the ids the field rules take and the people the outputs name. A stored extractor
+    passed when it was stored; checked again, a rule a later build admits or a count past
+    a lowered limit would refuse a change that does not touch it."""
     shipped = reference_rules.default_rules()
     at = _positions(p.extractors, {r.id for r in shipped}, own=own)
     fields = {r.id for r in p.links}
@@ -843,7 +1050,8 @@ def _check_rule(
     """Refuse the extractor at `profile.extractors[i]` for a rule that does not compile
     with the container fields `context`, its `field` the refused part's path, a key
     output whose kind is not a key kind (`_check_key_kind`), and any other output whose
-    relation the registry does not hold, has retired, or whose ends do not fit."""
+    relation the registry does not hold, has retired, computes at read as a derived rule
+    or keeps for decision lineage, or whose ends do not fit."""
     rule, where = s.rule, f"profile.extractors[{i}]"
     try:
         reference_rules.compiled_json(s.rule_json, context)
@@ -862,7 +1070,7 @@ def _check_rule(
         # each end typed as the derive types the address it writes; a mention's
         # relation is `mentions`, decided by its entity kind
         name, to, part = (
-            (o.relation, end_kind(rule.address.template), "relation")
+            (o.relation, endpoint_token(rule.address.template), "relation")
             if o.type == "link"
             else (extraction.MENTION_RELATION, f"entity:{o.entity_kind}", "entity_kind")
         )
@@ -871,9 +1079,13 @@ def _check_rule(
         if not isinstance(n, relations.Refusal):
             continue
         if n.reason == "relation_unknown":
-            text, reason = relations.unknown_text(name, index), n.reason
+            text, reason = relations.unknown_text(name, index, writable=True), n.reason
         elif n.reason == "relation_retired":
             text, reason = f"relation {n.detail} is retired in this namespace", n.reason
+        elif n.reason == "derived_relation":
+            text, reason = _derived_text(n.detail), n.reason
+        elif n.reason == "relation_reserved":
+            text, reason = relations.reserved_text(n.detail), n.reason
         else:
             text, reason = f"relation {name} takes no {n.detail} end", "profile_endpoint_type"
         raise _extractor_refused(f"{out}.{part}", rule.id, text, reason, relation=name)
@@ -983,7 +1195,9 @@ def compiled_extractors(p: SourceProfile, *, keys: bool = False) -> Loaded:
     comes from `reference_rules.compiled_json`, the one cache of compiled rules, so its
     bound holds every rule a replica keeps compiled: nothing here outlives the derive or
     preview that asked, and a profile shares each rule with every other that runs it,
-    whatever their trust policies. A rule that cache no longer holds compiles again, so
+    whatever their trust policies. The container rule comes from
+    `extraction.container_of`, whose own cache keeps 64 programs at `PATTERN_MEM_MAX`
+    each beside it. A rule either cache no longer holds compiles again, so
     the derive, the preview and a write call this in a worker thread (both caches are
     thread-safe) and pass the result to the matcher (`DeriveInput.extractors`,
     `.container`). A stored rule this build cannot compile (a later build's, or one an
@@ -1036,33 +1250,46 @@ async def source_extractors(
     return loaded
 
 
-def compiled_facets(stored: StoredProfile, *, source: str = "") -> Mapping[str, Any]:
-    """Each facet rule's pattern compiled and each path map's lookup built
-    (`facets.path_lookup`), by rule id, cached by the digest of the facet rules
-    (`facets_digest`). Read on the event loop and passed to the derive
-    (`DeriveInput.facet_compiled`): the cache is not thread-safe. A stored pattern this
-    build cannot compile is left out, and the rule's values are counted
-    `pattern_unloadable` on each item; logged once per digest, by rule id and never the
-    pattern."""
-    p = stored.profile
-    if not (digest := profiles.facets_digest(p)):
-        return {}
-    if (hit := _FACET_COMPILED.get(digest)) is not None:
-        return hit
+def _compile_facets(p: SourceProfile) -> tuple[dict[str, Any], list[str]]:
+    """Each facet rule's map lookup built (`facets.lookup`) and pattern compiled, by rule
+    id, and the ids of the stored patterns this build cannot compile, left out."""
     out: dict[str, Any] = {}
     skipped: list[str] = []
     for r in p.facets:
-        if isinstance(r.rule, facets.PathMapRule):
-            out[r.id] = facets.path_lookup(r.rule)
+        if (built := facets.lookup(r)) is not None:
+            out[r.id] = built
         elif (pattern := facets.patterned(r)) is not None:
             try:
                 out[r.id] = compile_caller_regex(pattern)
             except ValidationError:
                 skipped.append(r.id)
-    if skipped:
+    return out, skipped
+
+
+async def compiled_facets(
+    stored: StoredProfile, *, org: str, namespace: str, name: str
+) -> Mapping[str, Any]:
+    """Each facet rule's pattern compiled and each map rule's lookup built
+    (`_compile_facets`), by rule id, for the derive or preview of source `name`,
+    registered in `namespace` (`DeriveInput.facet_compiled`). Cached by the digest of the
+    facet rules (`facets_digest`), read and filled on the event loop, since the cache is
+    not thread-safe; a miss compiles in a worker thread, as `compiled_extractors` does,
+    since a profile's patterns cost milliseconds each. A stored pattern this build cannot
+    compile is left out, and the rule's values are counted `pattern_unloadable` on each
+    item; logged once per digest, with the org and source that first met it, by rule id
+    and never the pattern."""
+    p = stored.profile
+    if not (digest := profiles.facets_digest(p)):
+        return {}
+    if (hit := _FACET_COMPILED.get(digest)) is not None:
+        return hit
+    out, skipped = await asyncio.to_thread(_compile_facets, p)
+    if skipped and _FACETS_UNLOADABLE_LOGGED.first(digest):
         log.warning(
-            "source profile facet patterns not loaded: source=%s digest=%s rules=%s",
-            source,
+            "source profile facet patterns not loaded: org=%s source=%s/%s digest=%s rules=%s",
+            org,
+            namespace,
+            name,
             digest,
             ",".join(skipped),
         )
@@ -1253,6 +1480,29 @@ async def require_open() -> None:
         raise item_links_write.not_ready()
 
 
+async def check_classes(
+    org: str, namespace: str, name: str, p: SourceProfile, *, before: SourceProfile | None = None
+) -> bool:
+    """Whether source `name`'s profile `p` declares other field classes than `before`.
+    One that declares a class `before` does not waits until every live replica serves
+    classes (`field_access.require_rollout`), and is refused when another source of the
+    namespace gives the field another class (`field_class_conflict`)."""
+    classes = _declared(namespace, name, p)
+    was = _declared(namespace, name, before) if before is not None else set()
+    if added := sorted(classes - was, key=lambda d: (d.origin, d.cls)):
+        await field_access.require_rollout()
+        await field_masking.check_declarations(org, added, replacing=facet_origin(name))
+    return classes != was
+
+
+def _declared(namespace: str, name: str, p: SourceProfile) -> set[Declaration]:
+    return {
+        Declaration(namespace, r.field, r.field_class, facet_origin(name, r.id))
+        for r in p.facets
+        if r.field_class is not None
+    }
+
+
 async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
     """Store `sent` merged over the source's profile, for a namespace admin, once every
     live replica runs the link writers: under the sources lease, the source read again
@@ -1285,16 +1535,22 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
                 src.namespace,
                 p,
                 sent.model_fields_set,
+                kind=src.kind,
                 unread=before.unread_facet_rules(),
+                before=before.profile,
             )
             stopped = await check_versions(src, before.profile, p)
             digest = profiles.digest(p)
             if digest == profiles.digest(before.profile):
                 return ProfileAnswer(profile_version=before.version, digest=digest, changed=False)
-            # Only a change asks: a declaration an older build kept through a rollback
-            # does not hold back the source's other edits.
+            reclassed = await check_classes(
+                src.org, src.namespace, src.name, p, before=before.profile
+            )
+            # Only a change asks: a declaration or rule stored before, or one an older
+            # build kept through a rollback, does not hold back the source's other edits.
             if p.unresolvable_schemes != before.profile.unresolvable_schemes:
                 await require_schemes_open(p)
+            await require_backports_open(before.profile, p)
             version = before.version + 1
             actor = writer_actor()
             await audit.emit_strict(
@@ -1319,6 +1575,8 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
             # against the profile these rows replace, and is retired here; a later one
             # finds them when it checks (`link_audits._holds_labels`).
             await link_audit_store.retire_versions(src.org, src.namespace, src.name, stopped)
+            if reclassed:  # every process reads the declarations again
+                await grant_cache.changed(src.org, kind=grant_cache.FIELD_CLASSES)
     key_outputs.forget_declared(src.org)
     log.info(
         "source profile applied: source=%s version=%d digest=%s",
@@ -1378,28 +1636,38 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     """What storing `sent` merged over the source's profile would do, with nothing
     written: the rule ids it adds, removes and changes, and the links it would add,
     rewrite (a new authority, trust entry or attributes) and remove on up to
-    PREVIEW_ITEMS stored items the caller may read, drawn in a stable order from twice as
-    many (`sample_source_uris`), with each item's extractor matches, their spans and a
-    little context either side, the keys a write under the change would give its chunks,
-    by the write path's matcher (`key_outputs.key_spans`), the facet values it would add,
-    remove and keep, with the values its facet rules drop, what its strip rules would
-    remove, the machine blocks its block rules read, and whether only a fetch makes the
-    item whole under it. All of it is planned over the text a read serves
+    PREVIEW_ITEMS stored items the caller may read (`_readable`): of a mirrored source
+    the copies the caller's listing of it selects first (`_listed`), of any other source
+    items drawn in a stable order from twice as many (`sample_source_uris`). Each comes
+    with its extractor matches, their spans and a little context either side, the keys a
+    write under the change would give its chunks, by the write path's matcher
+    (`key_outputs.key_spans`), the facet values it would add, remove and keep, with the
+    values its facet rules drop, what its strip rules would remove, the machine blocks
+    its block rules read, and whether only a fetch makes the item whole under it. All of
+    it is planned over the text a read serves
     (`_as_served`), spans being offsets into that text: a passage a read leaves out gives
-    no match, link, key, facet value, strip, block or count. The write derives links over
-    the stored text, so for an item with such a passage the preview may list fewer links
-    than the write adds, and list as removed a stored link only the passage states, which
-    the write keeps; and a match across the place a passage was cut can show a link, key
-    or facet value the write does not give. An item the caller may not read is neither
-    listed nor counted, nor read by a range check, and a stored row this build cannot
-    read refuses the preview (`_stored`), as does an extractor version given to another
-    rule (`check_versions`). Each listed item is noted at the revision read
+    no match, link, key, facet value, strip, block or count. Its links and facet values
+    are those a write's derive gives, which reads the same text
+    (`item_links_write.served_text`), and its keys those a write gives, read over that
+    text with no passage shown (`key_outputs.key_text`). The write reads machine blocks
+    over the stored text, which keeps a block written as an HTML comment though no read
+    serves it, so for an item with one the preview may list fewer block links and facet
+    values than the write gives. An item the caller may not read is neither listed nor
+    counted, nor read by a range check, nor is a mirrored copy that search and listing
+    do not show the caller (`_listed`). Once a chunk is planned the heads of its items
+    are read once, and an item whose head is not the live row its text was read at is
+    neither listed, counted nor receipted. A stored row this build cannot read refuses
+    the preview (`_stored`), as do an extractor version given to another rule
+    (`check_versions`), a fleet the kind's gate cannot read (`kind_gate`, 503
+    `rollout_incomplete`), and a change of backport rules before that gate opens (503,
+    as its apply). Each listed item is noted at the revision read
     (`note_document`), for the receipts of the update op's dry run. A deployment's rules
     read at most `extraction.DEPLOYMENT_SCAN_CHARS` of each item, which bounds the
     preview's scans. The update op's gate admits a writer of the namespace: a writer
     previews what an admin applies."""
-    # Imported here: the link writer and the key outputs module import this module.
-    from server.knowledge.app import item_links_write, key_outputs
+    # Imported here: the link writer and the key outputs module import this module, and
+    # the links read reaches the source access module, whose write path imports it.
+    from server.knowledge.app import item_links_read, item_links_write, key_outputs
 
     with query_step_tag("knowledge.source.profile"):
         _, before = await _stored(src)
@@ -1409,25 +1677,41 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
             src.namespace,
             candidate,
             sent.model_fields_set,
+            kind=src.kind,
             unread=before.unread_facet_rules(),
+            before=before.profile,
         )
         await check_versions(src, before.profile, candidate)
         rules = profiles.rule_changes(before.profile, candidate)
-        stored = StoredProfile(candidate, before.version + 1, unread_facets=before.unread_facets)
-        # Compiled in a worker thread, as the derive compiles them, while `link_edges` is
-        # on or an extractor has a key output, which keys a write either way. A stored
-        # extractor this build does not run, left as it is by the change, holds its links
-        # as the derive does.
-        specs = profiles.extractor_specs(candidate.extractors, reference_rules.default_rules())
+        # As a derive would apply it, the kind's default rules with its own, both under
+        # one read of the kind's gate; none while it cannot be read, as no derive runs.
+        if (links := await kind_gate(src.kind)) is None:
+            raise machines.rollout_refusal()
+        # Before the gate a derive leaves backport rules out, so a change of them would
+        # preview none of their links: refused, as its apply is (`require_backports_open`).
+        if not links and backports_wait(before.profile, candidate):
+            raise machines.rollout_refusal()
+        # a write keys its chunks under the source's own profile (`key_outputs.key_profile`)
+        own = StoredProfile(candidate, before.version + 1, unread_facets=before.unread_facets)
+        # the sent and the stored profile, each as a derive applies it
+        after = kind_rules(own, src.kind, links=links)
+        after_applied = after.applied.profile
+        before_applied = applied_profile(before, src.kind, links=links).profile
+        # The profile's extractors and the kind's, compiled in a worker thread, as the
+        # derive compiles them, while `link_edges` is on or an extractor has a key output,
+        # which keys a write either way. A stored extractor this build does not run, left
+        # as it is by the change, holds its links as the derive does.
+        specs = profiles.extractor_specs(after_applied.extractors, reference_rules.default_rules())
         loaded = (
-            await asyncio.to_thread(compiled_extractors, candidate)
-            if (candidate.link_edges and candidate.extractors) or any(s.emits_keys for s in specs)
+            await asyncio.to_thread(compiled_extractors, after_applied)
+            if (after_applied.link_edges and after_applied.extractors)
+            or any(s.emits_keys for s in specs)
             else NOT_LOADED
         )
         extractors = loaded.compiled
-        linking = candidate.link_edges and any(e.asserts for e in extractors)
+        linking = after_applied.link_edges and any(e.asserts for e in extractors)
         keying = any(e.emits_keys for e in extractors)
-        faceting = bool(candidate.facets or before.profile.facets)
+        faceting = bool(after_applied.facets or before_applied.facets)
         sample = _Sample(
             extracting=linking,
             keying=keying,
@@ -1435,12 +1719,13 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
             stripping=bool(candidate.boilerplate),
             blocking=bool(candidate.blocks),
         )
-        strip = strip_of(stored, source=src.source_id)
+        strip = strip_of(after.applied, source=src.source_id)
         entries = profiles.strip_entries(candidate)
         namespace = await item_links_write.home_of(src)
         checked = await _readable(src, namespace) if namespace else {}
-        # A range check reads the highest number of the items the caller may read, never
-        # the store's, which counts the items hidden from them.
+        # A range check reads the highest number of the items `_readable` keeps, of a
+        # mirrored source the selected copies, never the store's, which counts the items
+        # hidden from the caller.
         known = (
             extraction.highest_numbers(
                 loaded.container, map(item_links_write.owner_address, checked)
@@ -1449,31 +1734,47 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
             else {}
         )
         ext = item_links_write.Extracting(
-            extractors,
+            loaded,
             known,
-            loaded.unloaded_ids,
-            loaded.container,
-            compiled_facets(stored, source=src.source_id),
+            await compiled_facets(
+                after.applied, org=src.org, namespace=src.namespace, name=src.name
+            ),
         )
         async with contextlib.aclosing(_texts(src, namespace, checked)) as chunks:
-            async for rows, cuts in chunks:
+            async for rows, served in chunks:
                 p, keys = await item_links_write.preview_plan(
                     src.namespace,
                     rows,
-                    stored,
+                    after.applied,
                     ext,
+                    kind_derive=after.derive,
                     notes=PREVIEW_MATCHES_PER_ITEM,
-                    beside=key_outputs.rows_matcher(stored, rows) if keying else None,
-                    cuts=cuts,
+                    beside=key_outputs.rows_matcher(own, rows) if keying else None,
+                    served=served,
                 )
                 strips = await _strips(rows, strip)
+                # A write of an item and its derive between the read of its text and the
+                # plan give the plan the stored rows of a row no check read: an item
+                # whose head is not the live row its text was read at is left out.
+                with sequential_reads():
+                    heads = await item_links_read.head_rows(
+                        src.org, [(namespace, r.source_uri) for r in rows]
+                    )
                 for i, (row, o) in enumerate(zip(rows, p.owners, strict=True)):
+                    head = heads.get((namespace, row.source_uri))
+                    if (
+                        head is None
+                        or head["superseded_at"] is not None
+                        or int(head["version"]) != row.version
+                    ):
+                        continue
                     uri = strip_mirror(row.source_uri, row.tags)
                     if sample.add(
                         uri,
                         row.title,
                         o,
                         keys[i] if keying else None,
+                        source_class=fenced_class(row.source_class),
                         stripped=strips[i],
                         refetch=_refetch(row, entries),
                     ):
@@ -1485,26 +1786,22 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
                         )
         answer = sample.answer(rules)
         if namespace and domain.governed(src):
-            answer.backfill = await _backfill(src, namespace, before.profile, candidate)
+            was = item_links_write.applied_digests(before.profile, before_applied)
+            now = item_links_write.applied_digests(candidate, after_applied)
+            answer.backfill = await _backfill(src, namespace, was, now)
     return answer
 
 
 async def _backfill(
-    src: KnowledgeSource,
-    namespace: str,
-    before: profiles.SourceProfile,
-    after: profiles.SourceProfile,
+    src: KnowledgeSource, namespace: str, was: Mapping[str, str], now: Mapping[str, str]
 ) -> PreviewBackfill:
     """What the backfill an apply starts would re-derive: every live copy of the source
-    when a class this build applies digests otherwise under `after`, else none. The
-    copies are counted only for a source shown to every reader of its namespace
+    when a class this build applies digests otherwise in `now` than in `was`, the class
+    digests of the stored and the sent profile (`item_links_write.applied_digests`), else
+    none. The copies are counted only for a source shown to every reader of its namespace
     (`served`), as its other sync counts are: a mirrored source's read 0, since its copies
     are each shown only to the readers its access list admits."""
-    from server.knowledge.app import item_links_write  # it imports this module
-
-    applied = item_links_write.applied_classes()
-    was, now = profiles.class_digests(before, applied), profiles.class_digests(after, applied)
-    classes = sorted({c for c in applied if was.get(c, "") != now.get(c, "")})
+    classes = sorted(c for c, d in now.items() if was[c] != d)
     if not classes or not domain.served(src):
         return PreviewBackfill(classes=classes)
     items = await item_derive_store.live_count(src.org, namespace, domain.copy_tag(src))
@@ -1513,18 +1810,19 @@ async def _backfill(
 
 async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
     """The sampled stored items of the source the caller may read, in the sample's
-    order, each with the version of the row that was checked: those a read of the
-    namespace serves (`copy_freshness.served`), by the one visibility check of a links
-    read (`item_links_read.visible`) over the heads it selects
-    (`item_links_read.head_rows`), an ordinary item by the caller's reach and labels, a
-    mirrored copy by its access list. The answer may rest on every item returned, listed
-    or not (with an extractor a range check reads them all), so it retains the proof of
-    each mirrored copy among them: access that ends before the answer is sent refuses
-    it."""
-    # Imported here: the links read and the proofs reach the source access module, whose
-    # write path imports this one.
+    order, each with the version of the row that was checked. Of a mirrored source, the
+    copies the caller's listing of it selects first (`_listed`). Of any other, those a
+    read of the namespace serves (`copy_freshness.served`) among twice PREVIEW_ITEMS
+    addresses drawn in a stable order under the caller's label scope
+    (`sample_source_uris`), by the one visibility check of a links read
+    (`item_links_read.visible`) over the heads it selects (`item_links_read.head_rows`):
+    the caller's reach and the labels of the head row. None of them is a mirrored copy,
+    so an item that check admits as one is not kept, and no proof is retained."""
+    if src.access == domain.MIRRORED_ACCESS:
+        return await _listed(src, namespace)
+    # Imported here: the links read reaches the source access module, whose write path
+    # imports this one.
     from server.knowledge.app import item_links_read
-    from server.knowledge.app.source_corpus import Proofs
 
     uris = await copy_freshness.served(
         src.org,
@@ -1538,28 +1836,50 @@ async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
     scope = await item_links_read.scope_for(src.org, src.namespace)
     heads = await item_links_read.head_rows(src.org, [(namespace, u) for u in uris])
     seen = await item_links_read.visible(src.org, scope, heads.values())
-    readable = [u for u in uris if (namespace, u) in seen]
-    admitted = tuple(a for u in readable if (a := seen[namespace, u]) is not None)
-    source_publication.retain(Proofs(scope.plan, admitted))
-    checked = {}
-    for u in readable:
-        admission = seen[namespace, u]
-        # A copy's list was checked on the row the plan read, an ordinary item's labels
-        # on its head row.
-        row = admission.document if admission is not None else heads[namespace, u]
-        checked[u] = int(row["version"])
-    return checked
+    return {
+        u: int(heads[namespace, u]["version"])
+        for u in uris
+        if (namespace, u) in seen and seen[namespace, u] is None
+    }
+
+
+async def _listed(src: KnowledgeSource, namespace: str) -> dict[str, int]:
+    """The first PREVIEW_ITEMS copies of the mirrored source `src` its caller's listing
+    of that source selects (`source_listing.select`: the default order, newest written
+    first), those stored in `namespace`, the source's home, in that order, each with the
+    version of the row the selection checked. The selection's own admission decides: a
+    copy is kept when the plan's check of its access list admits the caller, search and
+    listing show it to them and its source confirms it where a recheck is due. None when
+    the plan binds no source for the caller, failed or could not be read. The answer may
+    rest on every copy returned, listed or not (with an extractor a range check reads
+    them all), so it retains one proof over them: a copy written again, or access to one
+    that ends, before the answer is sent refuses it."""
+    # Imported here: the listing and the proofs reach the source access module, whose
+    # write path imports this one.
+    from server.knowledge.app import source_access, source_listing
+    from server.knowledge.app.source_corpus import Proofs
+
+    plan = await source_access.prepare(src.org, [src.namespace])
+    asked = KnowledgeListInput(org=src.org, namespace=src.namespace, limit=PREVIEW_ITEMS)
+    # The selection tags its statements: the dry run's later reads keep their own tag.
+    with query_tag(current_query_tag()), private_work(), sequential_reads():
+        items, _ = await source_listing.select(
+            plan, asked, None, namespaces=[src.namespace], source_id=src.source_id
+        )
+    kept = tuple(i for i in items[:PREVIEW_ITEMS] if i.candidate["namespace"] == namespace)
+    source_publication.retain(Proofs(plan, kept))
+    return {i.candidate["source_uri"]: int(i.document["version"]) for i in kept}
 
 
 async def _texts(
     src: KnowledgeSource, namespace: str, checked: Mapping[str, int]
-) -> AsyncGenerator[tuple[list[DocumentRow], dict[str, tuple[tuple[int, int], ...]]]]:
+) -> AsyncGenerator[tuple[list[DocumentRow], dict[str, hidden_text.Served]]]:
     """The first PREVIEW_ITEMS of `checked` still stored at the version its visibility
-    check read, a chunk at a time, so a preview plans each chunk before it reads the next
-    text, each with the ranges of its stored text a read leaves out, by address, for
-    those that have any (`_as_served`). An item written again since is left out: its new
-    row was not checked. A mirrored copy written again also fails its proof, which
-    refuses the whole answer."""
+    check, or for a mirrored copy the listing's selection, read, a chunk at a time, so a
+    preview plans each chunk before it reads the next text, each with what a read serves
+    of its stored text, by address, for those it cuts ranges out of (`_as_served`). An
+    item written again since is left out: its new row was not checked. A mirrored copy
+    written again also fails its proof, which refuses the whole answer."""
     # served: hidden_text.served — each row is read as a read serves it (`_as_served`)
     kept = 0
     for chunk in batched(checked, _PREVIEW_CHUNK):
@@ -1575,32 +1895,43 @@ async def _texts(
         ]
         if served:
             kept += len(served)
-            yield [r for r, _ in served], {r.source_uri: cut for r, cut in served if cut}
+            yield [r for r, _ in served], {r.source_uri: s for r, s in served if s is not None}
         if kept >= PREVIEW_ITEMS:
             return
 
 
-def _as_served(row: DocumentRow) -> tuple[DocumentRow, tuple[tuple[int, int], ...]]:
-    """`row` with the text a read serves (`hidden_text.served`) and the spans of the
-    passages that text keeps, at their offsets there: a preview's matches, links, keys and
-    counts come from no passage a read leaves out, and its key step still gives no key in
-    a kept passage, as a write gives none. Stored spans that do not verify serve the
-    stored text, as a read does. With it, the ranges of the stored text left out, which
-    carry what else holds offsets into that text, such as a turn map, onto the served
-    one."""
+def _as_served(row: DocumentRow) -> tuple[DocumentRow, hidden_text.Served | None]:
+    """`row` with the text a read serves, counted as a read of the update op
+    (`hidden_reads.served`), and the spans of the passages that text keeps and the
+    sections a source's write quoted (`unfurl.served_json`), at their offsets there: what
+    a write's derive reads of the stored row
+    (`item_links_write.served_text`). A preview's matches, links, keys and counts come
+    from no passage a read leaves out, and its key step still gives no key in a kept
+    passage, as a write gives none. Stored spans that do not verify serve the stored
+    text, as a read does. With it, what the read served, whose `cuts`, the ranges of the
+    stored text left out, carry what else holds offsets into that text, such as a turn
+    map, onto the served one, and give the places no facet value spans
+    (`item_links_write.preview_plan`); None when the read cuts nothing, so the row is its
+    stored one."""
     if not row.hidden_json:
-        return row, ()
-    s = hidden_text.served(row.content, row.hidden_json, row.hidden_visible)
+        return row, None
+    s = hidden_reads.served(
+        row.content, row.hidden_json, row.hidden_visible, op="knowledge.source.update"
+    )
     if not s.omitted:
-        return row, ()
+        return row, None
     kept = [
         hidden_text.HiddenSpan(p.passage_sha256, p.reason, p.place, p.start, p.end)
         for p in s.passages
     ]
-    served = row.model_copy(
-        update={"content": s.text, "hidden_json": hidden_text.spans_json(kept, checked=True)}
+    served_row = row.model_copy(
+        update={
+            "content": s.text,
+            "hidden_json": hidden_text.spans_json(kept, checked=True),
+            "unfurl_json": unfurl.served_json(row, s.text, s.cuts),
+        }
     )
-    return served, s.cuts
+    return served_row, s
 
 
 async def _strips(rows: Sequence[DocumentRow], strip: Strip | None) -> list[list[PreviewStrip]]:
@@ -1690,6 +2021,7 @@ class _Sample:
         o: Owned,
         keyed: KeyRun | None = None,
         *,
+        source_class: str,
         stripped: Sequence[PreviewStrip] = (),
         refetch: bool | None = None,
     ) -> bool:
@@ -1765,6 +2097,7 @@ class _Sample:
             PreviewItem(
                 source_uri=uri,
                 title=title,
+                source_class=source_class,
                 added=added[:PREVIEW_LINKS],
                 changed=changed[:PREVIEW_LINKS],
                 removed=removed[:PREVIEW_LINKS],
@@ -1851,7 +2184,8 @@ def _facets(o: Owned) -> tuple[list[PreviewFacet], dict[str, int], int]:
     added: list[PreviewFacet] = []
     kept: list[PreviewFacet] = []
     for v in res.values:
-        held = facets.FacetKey(v.field, v.value) in o.facets_held
+        live = o.facets_live.get(facets.FacetKey(v.field, v.value))
+        held = live is not None and not live.removed
         (kept if held else added).append(
             PreviewFacet(
                 field=v.field,

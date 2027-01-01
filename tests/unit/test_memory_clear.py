@@ -767,10 +767,10 @@ async def test_a_bounded_clear_under_postgres_tombstones_only_heads_written_befo
     monkeypatch.setattr(pg_publish, "publish", nothing)
     monkeypatch.setattr(lifecycle, "retire_vectors_for_keys", nothing)
     monkeypatch.setattr(lifecycle, "_hear_evidence", nothing)
-    total, _, locked = await lifecycle._tombstone_heads(
+    total, _, locked, protected = await lifecycle._tombstone_heads(
         "o", "n", None, None, bound, None, written_by=by, ch=None
     )
-    assert (total, locked) == (3, 1)
+    assert (total, locked, protected) == (3, 1, 0)
     assert [r["memory_key"] for r in committed] == [
         "before",
         "same_second_before",
@@ -826,7 +826,7 @@ async def test_a_clear_that_tombstones_nothing_announces_nothing(
     from tests.unit.ch_fake import RecordingCH
 
     webhooks._registry._reset_for_tests(
-        {("acme", "chat"): (("wh1", frozenset({"memory.tombstoned"})),)},
+        {("acme", "chat"): (webhooks.Subscription("wh1", frozenset({"memory.tombstoned"})),)},
         read_age_s=0.0,
         due_in_s=float("inf"),
     )
@@ -867,7 +867,7 @@ async def test_clear_announces_what_it_tombstoned_a_page_at_a_time(
         }
 
     webhooks._registry._reset_for_tests(
-        {("acme", "chat"): (("wh1", frozenset({"memory.tombstoned"})),)},
+        {("acme", "chat"): (webhooks.Subscription("wh1", frozenset({"memory.tombstoned"})),)},
         read_age_s=0.0,
         due_in_s=float("inf"),
     )
@@ -899,7 +899,7 @@ async def test_clear_announces_before_the_embeddings_step(monkeypatch: pytest.Mo
     from server.memory.app.handlers import handle_memory_clear
 
     webhooks._registry._reset_for_tests(
-        {("acme", "chat"): (("wh1", frozenset({"memory.tombstoned"})),)},
+        {("acme", "chat"): (webhooks.Subscription("wh1", frozenset({"memory.tombstoned"})),)},
         read_age_s=0.0,
         due_in_s=float("inf"),
     )
@@ -934,7 +934,7 @@ async def test_clear_with_a_failed_announcement_still_clears(
     from server.observability import degradations
 
     webhooks._registry._reset_for_tests(
-        {("acme", "chat"): (("wh1", frozenset({"memory.tombstoned"})),)},
+        {("acme", "chat"): (webhooks.Subscription("wh1", frozenset({"memory.tombstoned"})),)},
         read_age_s=0.0,
         due_in_s=float("inf"),
     )

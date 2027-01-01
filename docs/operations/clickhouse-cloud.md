@@ -9,8 +9,10 @@ surface user. The chart itself is in [Kubernetes](kubernetes.md), the authority 
 
 The overlay `deploy/helm/loom/values-clickhouse-cloud.yaml` layers on the EKS one. It is for
 a deployment on an empty ClickHouse: the authority is chosen at a deployment's first boot,
-and on a ClickHouse that already holds memory the pods refuse to start, as no migration
-moves memory from the ClickHouse authority to Postgres.
+and on a ClickHouse that already holds memory under the ClickHouse authority the pods
+refuse to start. To bring an existing deployment (Loom Lite, the bundled ClickHouse, a
+self-managed one) onto these services, move it first with `loom deployment move`
+([moving a deployment to other stores](deployment-moves.md)).
 
 ## The services
 
@@ -129,10 +131,11 @@ service's `max_connections` leaves for Loom. Raising `webWorkers` needs
   it as the vector index memory budget unless `vector_index_memory_budget_bytes` is set,
   and refuses `hnsw` for a namespace whose graph, counted at its loaded bytes, would not
   fit beside the graphs already served, so the cache bounds how many chunks a service
-  can index. No namespace has an index until its administrator sets the method. The
-  part counts take the service's active parts together, at four times
-  `vector_index_part_budget`, since the service bounds every table's parts as one; no
-  build of this release reads them.
+  can index. No namespace has an index until its administrator sets the method. A new
+  index is placed in the document index table with the fewest active parts under its part
+  budget: `vector_index_part_budget`, or half the `max_parts_in_total` the service holds
+  that table to where that is less, since the service counts its part limit for each table
+  ([index tables](../features/document-vector-search.md#index-tables-and-the-part-budget)).
 
 ## A multi-org deployment
 
@@ -156,10 +159,10 @@ Postgres authority, and there the runner creates the memory tables and the table
 `working_memory` and the rest) with no partition key
 ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)). The index tables keep
 their tenant partitions, one for each namespace whose method is `hnsw`: the vector index
-memory budget bounds how many graphs, and so how many partitions, `chunk_vectors` and
-`memory_vectors` hold. `values-cell.yaml` sets `vector_index_memory_org_share_max: 0.1`,
-so one org's graphs take at most a tenth of that budget and past it only that org's
-builds are held.
+memory budget bounds how many graphs, and so how many partitions, the document graph
+tables (`chunk_vectors` to `chunk_vectors_4`) and `memory_vectors` hold.
+`values-cell.yaml` sets `vector_index_memory_org_share_max: 0.1`, so one org's graphs
+take at most a tenth of that budget and past it only that org's builds are held.
 
 A ClickHouse-only deployment, and a cell whose ClickHouse already held those tables, keep
 their partitions: one an org in the tables that partition by org, and one for each namespace

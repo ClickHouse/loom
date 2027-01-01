@@ -1,13 +1,17 @@
 """The parity harness: `bench/baseline_replay.py` runs the SDK package's replay with no
-ClickHouse and no server import, writes what `loom.parity.replay.run` writes, and the bench
-gates read the replay's thresholds from the SDK."""
+ClickHouse and no server import (the judged phase, imported only when asked, aside), writes
+what `loom.parity.replay.run` writes, and the bench gates read the replay's thresholds from
+the SDK."""
 
 from __future__ import annotations
 
 import argparse
 import ast
 import asyncio
+import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import loom.parity.thresholds
@@ -88,13 +92,29 @@ def _imports(path: Path) -> set[str]:
 
 
 def test_neither_the_harness_nor_the_package_imports_the_server_or_clickhouse() -> None:
-    files = [
-        ROOT / "bench" / "baseline_replay.py",
-        *sorted((ROOT / "sdk/python/loom/parity").glob("*.py")),
-    ]
-    for path in files:
+    harness = ROOT / "bench" / "baseline_replay.py"
+    for path in [harness, *sorted((ROOT / "sdk/python/loom/parity").glob("*.py"))]:
         tops = {name.split(".")[0] for name in _imports(path)}
-        assert not tops & {"server", "clickhouse_connect", "bench"}, path
+        assert not tops & {"server", "clickhouse_connect"}, path
+        assert path == harness or "bench" not in tops, path
+    # The gate flags, and the judged phase, which the harness imports only when asked.
+    bench = {name for name in _imports(harness) if name.split(".")[0] == "bench"}
+    assert bench == {"bench"}
+    tree = ast.parse(harness.read_text())
+    top = {a.name for n in tree.body if isinstance(n, ast.ImportFrom) for a in n.names}
+    assert "baseline_judged" not in top
+
+
+def test_the_harness_loads_no_server_module_without_the_judged_phase() -> None:
+    probe = (
+        "import json, sys; sys.path[:0] = ['.', 'sdk/python']; from bench import baseline_replay; "
+        "print(json.dumps(sorted({m.split('.')[0] for m in sys.modules})))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", probe], cwd=ROOT, capture_output=True, text=True, check=True
+    )
+    loaded = set(json.loads(out.stdout))
+    assert not loaded & {"server", "openai", "anthropic", "clickhouse_connect"}
 
 
 def test_the_bench_gates_read_the_replays_thresholds_from_the_sdk() -> None:

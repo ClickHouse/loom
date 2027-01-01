@@ -1,8 +1,9 @@
 """A source's sync and its retirements keep every document a legal hold covers.
 
 A retirement deletes through `knowledge.delete` or `knowledge.bulk_delete`, which refuse a
-held document; the sync reads the held set once per call so a held document is deferred
-before anything else is asked of it, and unread holds retire nothing.
+held document, and one made at a revision keeps a copy written since; the sync reads the
+held set once per call so a held document is deferred before anything else is asked of
+it, and unread holds retire nothing.
 """
 
 from __future__ import annotations
@@ -36,6 +37,31 @@ def test_retiring_a_held_document_keeps_it(
     retired = source_sync.retire(_source(), "kb://eng/a.md", decided=Decided("lookup"))
     assert asyncio.run(retired) is False
     assert deletes.deleted == []
+
+
+def test_a_retirement_at_a_revision_keeps_a_copy_written_since(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An archive import's undo retires at the revision it read, with no removal record:
+    a delete that finds another revision live removes nothing."""
+    asked: list[int | None] = []
+    events: list[dict[str, Any]] = []
+
+    async def delete(input: Any, *, review_route: str = "") -> Any:
+        asked.append(input.expected_revision)
+        return type("Out", (), {"deleted": input.expected_revision == 3})()
+
+    async def emit(event: str, **kw: Any) -> None:
+        events.append(kw["subject"])
+
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", delete)
+    monkeypatch.setattr(source_sync.audit, "emit", emit)
+    src, uri = _source(), "kb://eng/a.md"
+
+    assert asyncio.run(source_sync.retire(src, uri, decided=None, expected_revision=2)) is False
+    assert asyncio.run(source_sync.retire(src, uri, decided=None, expected_revision=3)) is True
+    assert asked == [2, 3]
+    assert events == [{"source_uri": uri, "source_name": src.name}]
 
 
 def _retire_all_world(
@@ -203,7 +229,7 @@ def test_a_deferred_document_held_by_another_source_tag_is_never_looked_up(
     records.add("kb://eng/held.md", "store_retired")
     heads: list[list[str]] = []
 
-    async def source_tags_of(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+    async def source_tags_of(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
         heads.append(list(uris))
         names = {"kb://eng/held.md": {"weekly", "board"}, "kb://eng/free.md": {"weekly"}}
         return {u: (frozenset(names[u]), "") for u in uris}

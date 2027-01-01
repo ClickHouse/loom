@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads a link table in a tracker binding's spec on Loom's store (`explode_links`,
+-- LINK_TABLES_MIGRATION in server/tracker/domain/store_loom.py). An older build reads such
+-- a spec as one that does not parse and serves nothing of the binding, so
+-- tracker.source.add and tracker.source.set_mapping store one only once every live process
+-- runs this version (machines.fleet_at).

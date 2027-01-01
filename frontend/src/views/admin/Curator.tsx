@@ -1,4 +1,5 @@
-import { useId, useState, type MouseEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Link } from "@clickhouse/click-ui/Link";
 import { ProgressBar } from "@clickhouse/click-ui/ProgressBar";
@@ -6,6 +7,7 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { getMemoryById, isPassRun, listRunsPage, PASS_AGENT } from "../../api";
 import {
   CURATOR_FINDINGS_MAX,
+  consistentOpinion,
   curatorStatus,
   type CuratorBudget,
   type CuratorCorrectionLink,
@@ -19,9 +21,13 @@ import {
   type CuratorStatus,
   type CuratorStewardship,
 } from "../../api/curator";
+import { CopyButton } from "../../components/CopyButton";
+import { isOwnPlace } from "../../lib/namespace";
+import { shellWord } from "../../lib/shellWord";
 import { UnmetSetup, unmetSetup } from "../../components/CuratorSetup";
 import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import { queueReadSignal } from "./queueReadSignal";
 import {
   cutSentence,
   needNewOpinion,
@@ -117,11 +123,13 @@ function servedLine(f: CuratorFinding): string {
   return `${said} to ${readers} in ${fmtInt(f.sessions)} ${f.sessions === 1 ? "session" : "sessions"}`;
 }
 
+const sectionId = (title: string) => `curator-${title.toLowerCase().replaceAll(" ", "-")}`;
+
 /** One section of the report: a titled card, named by its heading. */
 function Card({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
   const id = useId();
   return (
-    <Panel as="section" aria-labelledby={id}>
+    <Panel as="section" id={sectionId(title)} tabIndex={-1} aria-labelledby={id}>
       <SectionHeading label={title} level={2} id={id} actions={actions} />
       {children}
     </Panel>
@@ -250,16 +258,16 @@ const STATES: Record<
   { badge: string; tone: "neutral" | "success" | "info" | "warning" | "danger"; say: (dueAt: string) => string }
 > = {
   off: {
-    badge: "Off",
+    badge: "Schedule off",
     tone: "neutral",
     say: () =>
-      "No scheduled pass reads this namespace. With the mode Findings only, a pass counts what this tab lists and records that it ran; it calls no model. The findings below are computed each time the tab opens, in either mode.",
+      "Only scheduled reviews are off. The findings on this page refresh whenever you open it. In namespace settings, Findings only records regular counts without using a model.",
   },
   deployment_off: {
     badge: "Not running",
     tone: "neutral",
     say: () =>
-      "An operator has not turned the curator on for this deployment, so no scheduled pass runs. The findings below are computed each time the tab opens.",
+      "Scheduled reviews cannot run on this deployment yet. The findings on this page refresh whenever you open it.",
   },
   waiting: { badge: "On", tone: "info", say: (at) => `The first pass is due ${at}.` },
   overdue: {
@@ -349,11 +357,38 @@ function DecidedLine({ proposals }: { proposals: CuratorProposals }) {
   );
 }
 
-/** The proposal queue in counts, with the way to the tab that decides them. Under the
- *  counts: when more are pending than that tab lists at once, and how many hold an opinion
- *  that is no longer served. A server that sends neither fact draws neither line. */
-function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
+function opinionSummary(proposals: CuratorProposals, opinions: CuratorStatus["opinions"]): string {
+  const { pending, with_opinion: current } = proposals;
+  if (!opinions || pending === 0) return "";
+  if (opinions.unavailable === "too_large")
+    return "Too many proposals to count model opinions. You can still review each proposal.";
+  if (opinions.unavailable) return "Model opinions are unavailable. You can still review each proposal.";
+  if (typeof proposals.opinion_withheld !== "number" || typeof current !== "number") return "";
+  if (opinions.items.some((o) => o.earlier_guide || !consistentOpinion(o))) return "";
+  const checked = opinions.items.length;
+  if (current < checked || current + proposals.opinion_withheld > pending) return "";
+  // An earlier server can count a conflicting verdict beyond the visible page.
+  if (current > checked) {
+    if (checked !== CURATOR_FINDINGS_MAX) return "";
+    return `Model opinions cover at least ${fmtInt(checked)} of ${fmtInt(pending)} pending proposals. Check the rest in Proposals.`;
+  }
+  const count = `Model opinions cover ${fmtInt(current)} of ${fmtInt(pending)} pending ${pending === 1 ? "proposal" : "proposals"}.`;
+  return current < pending
+    ? `${count} You can review a proposal without an opinion.`
+    : `${count} Check each source before deciding.`;
+}
+
+function ProposalsCard({
+  proposals,
+  opinions,
+  full,
+}: {
+  proposals: CuratorProposals;
+  opinions: CuratorStatus["opinions"];
+  full: boolean;
+}) {
   const navigate = useStore((s) => s.navigate);
+  const coverage = opinionSummary(proposals, opinions);
   const withheld = needNewOpinion(proposals.opinion_withheld);
   return (
     <Card
@@ -373,13 +408,18 @@ function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
         <Line>{reasonOf(proposals.unavailable)}</Line>
       ) : (
         <div className="space-y-2">
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <div className={full ? "grid grid-cols-2 gap-3 md:grid-cols-4" : "grid grid-cols-2 gap-3"}>
             <Stat label="Pending" value={fmtInt(proposals.pending)} />
             <Stat label="Oldest waiting" value={proposals.pending > 0 ? days(proposals.oldest_days) : "—"} />
-            <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
-            <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+            {full && (
+              <>
+                <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
+                <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+              </>
+            )}
           </div>
-          <DecidedLine proposals={proposals} />
+          {coverage && <Line>{coverage}</Line>}
+          {full && <DecidedLine proposals={proposals} />}
           {proposals.over_scan_cap === true && <Line>{OVER_SCAN_CAP}</Line>}
           {withheld && <Line>{withheld}</Line>}
         </div>
@@ -492,7 +532,7 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
   const last = section.last_reminder;
   return (
     <Card
-      title="Stewardship"
+      title="Owners & review dates"
       actions={
         <Link
           component="button"
@@ -500,7 +540,7 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
           size="sm"
           onClick={() => navigate("admin:review_queue", { query: { tab: "stewardship" } })}
         >
-          Open Stewardship
+          Open Owners & review dates
         </Link>
       }
     >
@@ -983,6 +1023,136 @@ function FindingsCard({
   );
 }
 
+const REVIEW_ACTIONS = {
+  "Needs a second look": "Open a flagged memory or report. Check the evidence before correcting the answer.",
+  "Out of date": "Compare the memory with its linked code or document. Update it if the advice changed.",
+  Proposals: "Review suggested memories. Accept the ones agents should use and reject the rest.",
+  "Drafted answers": "Check each draft against its source before sharing it with agents.",
+  "Owners & review dates": "Check which reviews are due and who can confirm the content is still accurate.",
+  "Startup budget":
+    "The guide or pinned facts exceed the space available at startup. Shorten the guide or unpin less useful facts.",
+  "Worth pinning": "Agents use these memories often. Pin one only if it belongs at the start of every session.",
+  "Pins to remove": "Check whether each pinned memory is still useful. Unpin it to free up space without deleting it.",
+};
+type ActionTitle = keyof typeof REVIEW_ACTIONS;
+type CuratorView = "overview" | "all" | ActionTitle;
+const MODES = [
+  { value: "overview", label: "Overview" },
+  { value: "all", label: "Full report" },
+];
+
+function CurrentFindings({
+  status,
+  selected,
+  onShow,
+}: {
+  status: CuratorStatus;
+  selected: CuratorView;
+  onShow: (title: ActionTitle) => void;
+}) {
+  const { org, namespace } = useIdentity();
+  const command = `loom curator run --org=${shellWord(org)} --namespace=${shellWord(namespace)}`;
+  const actions: { title: ActionTitle; count?: string }[] = [];
+  const add = (title: ActionTitle, n: number, capped = false) => {
+    if (n > 0) actions.push({ title, count: fmtInt(n) + (capped ? "+" : "") });
+  };
+  const { proposals, drafts, stewardship, primer, flagged, stale, pin, unpin } = status;
+  const reports = flagged?.reports;
+  const missing =
+    [proposals, drafts, stewardship, primer, flagged, stale, pin, unpin, reports].some((s) => s?.unavailable) ||
+    !!(
+      status.degraded?.length ||
+      stale?.citing_unavailable ||
+      flagged?.corrections_unavailable ||
+      [flagged, stale, pin, unpin].some((s) => s?.partial)
+    );
+  // Reports can refer to the same memories as flags. Do not add the two counts.
+  const finding = (title: ActionTitle, section?: CuratorFindings | null) => {
+    if (section && !section.unavailable) add(title, section.items.length, section.items.length >= CURATOR_FINDINGS_MAX);
+  };
+  finding("Needs a second look", flagged);
+  if (
+    reports &&
+    (!reports.unavailable || reports.unavailable === "too_large") &&
+    openCount(reports) > 0 &&
+    (!flagged?.items.length || flagged.unavailable)
+  )
+    actions.push({ title: "Needs a second look" });
+  finding("Out of date", stale);
+  if (proposals && !proposals.unavailable) add("Proposals", proposals.pending);
+  if (drafts && !drafts.unavailable) add("Drafted answers", drafts.open);
+  if (stewardship && !stewardship.unavailable) {
+    const n = Object.entries(stewardship.by_state ?? {}).reduce(
+      (sum, [key, count]) => (key === "current" ? sum : sum + count),
+      0,
+    );
+    if (n > 0 || stewardship.nobody_to_act) actions.push({ title: "Owners & review dates" });
+  }
+  // A pin count beyond the scan limit always exceeds the budget.
+  if (primer?.over) actions.push({ title: "Startup budget" });
+  finding("Worth pinning", pin);
+  finding("Pins to remove", unpin);
+  const schedule = status.state && STATES[status.state];
+  return (
+    <div className="space-y-3">
+      <nav aria-label="Current findings">
+        <Panel>
+          <SectionHeading label="What to review" level={2} />
+          {actions.length ? (
+            <ul className="m-0 list-none p-0 divide-y divide-border">
+              {actions.map(({ title, count }) => (
+                <li key={title} className="grid gap-1 py-3 sm:grid-cols-[13rem_1fr] sm:gap-4">
+                  <div>
+                    <Link
+                      component="button"
+                      type="button"
+                      size="sm"
+                      aria-pressed={selected === title}
+                      onClick={() => onShow(title)}
+                    >
+                      {title}
+                      {count ? ` (${count})` : ""}
+                    </Link>
+                  </div>
+                  <Line>{REVIEW_ACTIONS[title]}</Line>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <Line>{missing ? "No findings in the checks that finished." : "No findings to review right now."}</Line>
+          )}
+          {actions.some((a) => a.count?.endsWith("+")) && (
+            <Line>A plus sign means more memories may match than this page can list.</Line>
+          )}
+          {missing && <Line>Some checks were incomplete or unavailable. Open the full report for details.</Line>}
+        </Panel>
+      </nav>
+      {!isOwnPlace(namespace) && selected === "overview" && (
+        <Panel>
+          <SectionHeading label="Preview a team review" level={2} />
+          <Line>
+            Scheduled reviews suggest changes. To check trial results, expiring memories, frequently used facts and
+            unanswered searches together, run this command in a terminal. The preview leaves the team’s data unchanged.
+          </Line>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <code className="break-all text-sm">{command}</code>
+            <CopyButton text={command} label="Copy command" ariaLabel="Copy team review command" className="shrink-0" />
+          </div>
+        </Panel>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {schedule && (
+          <>
+            <span className="text-sm">Scheduled reviews</span>
+            <Badge text={schedule.badge} state={schedule.tone} size="sm" />
+          </>
+        )}
+        <Line>Open Full report for setup requirements, review history and checks with no findings.</Line>
+      </div>
+    </div>
+  );
+}
+
 /** The pins worth removing, with the start of a skill draft from every fact the answer
  *  lists, drawn or not. */
 function PinsToRemoveCard(props: Omit<Parameters<typeof FindingsCard>[0], "title" | "draft">) {
@@ -1017,6 +1187,24 @@ export function CuratorPanel() {
   const listsRuns = useOpReason("run.list", identity.namespace) === null;
   const [newest, setNewest] = useState<PassFacts | null>(null);
   const [status, setStatus] = useState<CuratorStatus | null>(null);
+  const [view, setView] = useState<CuratorView>("overview");
+  const focusSection = useRef<ActionTitle | null>(null);
+  const show = (next: CuratorView) => {
+    if (view === next) return;
+    setAsked(null);
+    setUnopened(null);
+    setView(next);
+    focusSection.current = next === "overview" || next === "all" ? null : next;
+  };
+  useLayoutEffect(() => {
+    const title = focusSection.current;
+    if (!title) return;
+    focusSection.current = null;
+    const target = document.getElementById(sectionId(title));
+    const first = openButtonRows(target)[0]?.[1];
+    (first ?? target)?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "start" });
+  }, [view]);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   // The finding whose key was pressed last, in a new object at each press: its fact's
@@ -1027,20 +1215,28 @@ export function CuratorPanel() {
   // Every finding on the panel is one row list, so the keys are one tab stop (lib/useRowNav).
   // A reported document is a row of that list too. With no row drawn the arrow keys stay
   // the page's.
+  const visible = (title: ActionTitle) => view === "all" || view === title;
+  const hasRows = (section?: CuratorFindings | null) => !section?.unavailable && !!section?.items.length;
   const anyFinding =
-    [status?.flagged, status?.stale, status?.pin, status?.unpin].some((s) => s?.items.length) ||
-    !!status?.flagged?.reports?.documents.length;
+    (visible("Needs a second look") && (hasRows(status?.flagged) || !!status?.flagged?.reports?.documents.length)) ||
+    (visible("Out of date") && hasRows(status?.stale)) ||
+    (visible("Worth pinning") && hasRows(status?.pin)) ||
+    (visible("Pins to remove") && hasRows(status?.unpin));
   const nav = useRowNav({ enabled: !inspectedMemoryKey && anyFinding });
 
   useAbortableEffect(
     (signal, live) => {
       // What is held may be another role's answer, or a failed read's.
       setStatus(null);
+      setView("overview");
       setError(null);
       setAsked(null);
       setUnopened(null);
       if (reason) return;
-      curatorStatus({ org: identity.org, namespace: identity.namespace }, { limit: CURATOR_FINDINGS_MAX, signal })
+      curatorStatus(
+        { org: identity.org, namespace: identity.namespace },
+        { limit: CURATOR_FINDINGS_MAX, signal: queueReadSignal(signal) },
+      )
         .then((r) => live() && setStatus(r))
         .catch((e: unknown) => live() && setError(e));
     },
@@ -1053,7 +1249,12 @@ export function CuratorPanel() {
       if (!reason || !listsRuns) return;
       listRunsPage(
         { org: identity.org, namespace: identity.namespace },
-        { agent: PASS_AGENT, limit: 1, fields: ["run_id", "agent", "status", "started_at", "metadata"], signal },
+        {
+          agent: PASS_AGENT,
+          limit: 1,
+          fields: ["run_id", "agent", "status", "started_at", "metadata"],
+          signal: queueReadSignal(signal),
+        },
       )
         .then((page) => {
           // A caller's run can carry the curator's name: only a pass's id makes a row one.
@@ -1078,17 +1279,31 @@ export function CuratorPanel() {
       const { finding, section } = asked;
       const say = (text: string) => live() && setUnopened({ finding, text });
       // The row is only named here, so a high-sensitivity value is not read.
-      getMemoryById(identity.org, finding.memory_id, { signal, omit_high_value: true })
+      getMemoryById(identity.org, finding.memory_id, { signal: queueReadSignal(signal), omit_high_value: true })
         .then((row) => {
           if (!live()) return;
           // A restored copy keeps the id. The read answers no row for a deleted fact and for
           // a live one whose copy the person also reads, and the copy's row when only the
           // copy holds it: the line names none of them as the cause.
-          if (!row.found || row.namespace !== identity.namespace) say(UNOPENED);
+          if (
+            !row.found ||
+            row.namespace !== identity.namespace ||
+            row.memory_id !== finding.memory_id ||
+            row.memory_key !== finding.memory_key ||
+            !row.agent
+          )
+            say(UNOPENED);
           else {
             // The drawer unfolds the section named here and clears it.
             useStore.setState({ inspectedSection: section });
-            inspect(row.memory_key, { agent: row.agent, userId: row.user_id, sessionId: row.session_id });
+            inspect(row.memory_key, {
+              agent: row.agent,
+              userId: row.user_id,
+              sessionId: row.session_id,
+              namespace: row.namespace,
+              memoryId: row.memory_id,
+              exact: true,
+            });
           }
         })
         .catch((e: unknown) => say(`Couldn't open this fact: ${errorLine(e, { read: true })}`));
@@ -1116,28 +1331,53 @@ export function CuratorPanel() {
   };
   const list = { onOpen: open, unopened };
   return (
-    <div ref={nav} className="space-y-4">
-      <ScheduledPass status={status} />
-      {status.proposals && <ProposalsCard proposals={status.proposals} />}
-      {status.drafts && <DraftedAnswersCard drafts={status.drafts} mirrored={mirroredSource(status)} />}
-      {status.stewardship && <StewardshipCard section={status.stewardship} />}
-      <FindingsCard
-        title="Needs a second look"
-        section={status.flagged}
-        reports={status.flagged?.reports}
-        corrections={{ assist: status.mode === "assist", unread: !!status.flagged?.corrections_unavailable }}
-        onServed={(finding) => open(finding, "served")}
-        {...list}
+    <section ref={nav} aria-label="Curator" className="space-y-4">
+      <ButtonGroup
+        aria-label="Curator view"
+        options={MODES}
+        selected={view === "all" ? "all" : "overview"}
+        onClick={(v) => show(v === "all" ? "all" : "overview")}
       />
-      <FindingsCard
-        title="Out of date"
-        section={status.stale}
-        note={<CitingNote code={status.stale?.citing_unavailable ?? ""} />}
-        {...list}
-      />
-      {status.primer && <PrimerCard primer={status.primer} />}
-      <FindingsCard title="Worth pinning" section={status.pin} {...list} />
-      <PinsToRemoveCard section={status.unpin} {...list} />
-    </div>
+      {view !== "all" && (
+        <CurrentFindings
+          status={status}
+          selected={view}
+          onShow={(title) => show(view === title ? "overview" : title)}
+        />
+      )}
+      {view === "all" && <ScheduledPass status={status} />}
+      {visible("Proposals") && status.proposals && (
+        <ProposalsCard
+          full={view === "all"}
+          proposals={status.proposals}
+          opinions={status.mode === "assist" ? status.opinions : null}
+        />
+      )}
+      {visible("Drafted answers") && status.drafts && (
+        <DraftedAnswersCard drafts={status.drafts} mirrored={mirroredSource(status)} />
+      )}
+      {visible("Owners & review dates") && status.stewardship && <StewardshipCard section={status.stewardship} />}
+      {visible("Needs a second look") && (
+        <FindingsCard
+          title="Needs a second look"
+          section={status.flagged}
+          reports={status.flagged?.reports}
+          corrections={{ assist: status.mode === "assist", unread: !!status.flagged?.corrections_unavailable }}
+          onServed={(finding) => open(finding, "served")}
+          {...list}
+        />
+      )}
+      {visible("Out of date") && (
+        <FindingsCard
+          title="Out of date"
+          section={status.stale}
+          note={<CitingNote code={status.stale?.citing_unavailable ?? ""} />}
+          {...list}
+        />
+      )}
+      {visible("Startup budget") && status.primer && <PrimerCard primer={status.primer} />}
+      {visible("Worth pinning") && <FindingsCard title="Worth pinning" section={status.pin} {...list} />}
+      {visible("Pins to remove") && <PinsToRemoveCard section={status.unpin} {...list} />}
+    </section>
   );
 }

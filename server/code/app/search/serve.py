@@ -6,28 +6,37 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app import history as code_history
+from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.routes import _scoped_route
+from server.code.app.search.shared import fill_page
 from server.code.app.search.state import _model_name, _SearchState
 from server.code.app.search.track import _track
 from server.code.app.spans import code_span
-from server.code.domain.units import CodeUnit, budget_units, remaining_token_budget
+from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.memory.domain.retrieval_calibration import RetrievalCalibration, finalize_abstain
 
 
-async def _abstain_no_hits(
+async def _serve_unfused(
     repo: CodeRepo,
     org: str,
     ns: str,
     st: _SearchState,
     *,
+    top_k: int,
+    bodies: str,
     abstain_threshold: float,
     token_budget: int,
     track_path: str,
     embedder: Any,
 ) -> None:
-    """Nothing fused: abstain, keep what the history route knows, and track
-    the named path when asked (the caller returns the result)."""
+    """Serve history anchors when available. Otherwise abstain on code."""
+    if st.history_units:
+        await _serve_history_anchors(
+            repo, org, ns, st, top_k=top_k, token_budget=token_budget, bodies=bodies
+        )
+        return
+
     result, intent, history_section = st.result, st.intent, st.history_section
     constrained, scope, model = st.constrained, st.scope, st.model
     lex_tokens, idfs, qvec = st.lex_tokens, st.idfs, st.qvec
@@ -36,9 +45,10 @@ async def _abstain_no_hits(
     if intent is not None and history_section:
         # nothing ranked, but the question was about a change: say what
         # the ledger knows even while abstaining on the code
-        history_section = code_history.fit_section_budget(history_section, token_budget)
-        result.tokens_returned = int(history_section.get("tokens", 0))
-        result.history = history_section
+        if bodies not in ("preview", "paths"):
+            history_section = code_history.fit_section_budget(history_section, token_budget)
+            result.tokens_returned = int(history_section.get("tokens", 0))
+            result.history = history_section
         if history_section.get("prs") or history_section.get("items"):
             result.route = f"history_{intent.kind}"
     result.abstain, result.abstain_code, result.abstain_reason = finalize_abstain(
@@ -102,14 +112,22 @@ async def _serve_page(
         if history_section.get("prs") or history_section.get("items"):
             suffix = result.route[len("hybrid") :] if result.route.startswith("hybrid") else ""
             result.route = f"history_{intent.kind}" + suffix
-        history_section = code_history.fit_section_budget(history_section, token_budget)
-        section_tokens = int(history_section.get("tokens", 0))
-        result.history = history_section
+        if bodies not in ("preview", "paths"):
+            history_section = code_history.fit_section_budget(history_section, token_budget)
+            section_tokens = int(history_section.get("tokens", 0))
+            result.history = history_section
     with code_span("search.bodies", route=result.route):
-        result.units, result.tokens_returned = budget_units(
-            ranked[:top_k], remaining_token_budget(token_budget, section_tokens), bodies=bodies
+        await fill_page(
+            repo,
+            org,
+            ns,
+            result,
+            ranked,
+            top_k=top_k,
+            bodies=bodies,
+            token_budget=token_budget,
+            section_tokens=section_tokens,
         )
-        result.tokens_returned += section_tokens
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
     if track_path:
@@ -204,6 +222,9 @@ def _work_explain(work: dict[str, int]) -> str:
     long report read by its prose and the long-question trim, whose `tokens_in` then
     counts the prose."""
     out = ""
+    for method in ("support", "pagerank", "weighted"):
+        if work.get(f"connectivity_{method}"):
+            out += f", connectivity={method}"
     if "frame_definitions" in work:
         out += f", frame_definitions={work['frame_definitions']}"
     if "named_definitions" in work:

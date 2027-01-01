@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.core import pg_registry
-from server.core.naming import SENTINEL, is_anonymous_user, session_spellings
+from server.core.naming import SENTINEL, is_anonymous_user, session_spellings, shadow_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.transcript_rows import (
@@ -70,11 +70,16 @@ ERASING_ORGS_SQL = f"""
 # soft-deleted by namespace.delete (its data stays in place; an unregistered namespace
 # has no directory row and is live), an org with an erasure queued, running or failed
 # and due a retry (its saga deletes what the resolver would write a new version of),
-# and the namespaces in `capped` (over their daily cost cap, read by the worker).
+# the namespaces in `capped` (over their daily cost cap, read by the worker), and a
+# derived shadow's rows: it holds rows of several label sets, whose readers differ, and a
+# cluster is read with no label set, so a row would be judged against another set's. No
+# row there is flagged (`conflicts.mark_peers_conflicted`) or left owed
+# (`conflicts.same_key_mark`).
 _NOT_SKIPPED = f"""(org, namespace) NOT IN (
               SELECT org, namespace FROM loom.namespaces FINAL WHERE NOT active)
           AND org NOT IN ({ERASING_ORGS_SQL})
-          AND (org, namespace) NOT IN {{capped:Array(Tuple(String, String))}}"""
+          AND (org, namespace) NOT IN {{capped:Array(Tuple(String, String))}}
+          AND NOT {shadow_name_sql()}"""
 
 # An owed row older than `max_age` days is no longer read: it stays as it was written.
 # The table is partitioned by month of created_at, so older months are pruned.
@@ -261,8 +266,9 @@ async def stamp_judged(
     mark: datetime = JUDGED_MARK,
     ch: _CHClient | None = None,
 ) -> int:
-    """Stamp the judged write's vector rows `mark` (`JUDGED_MARK`, or `RELEASED_MARK` for a
-    released event; `judged`: a queue row); with `keep_owed`, a row still owed its own
+    """Stamp the judged write's vector rows `mark` (`JUDGED_MARK`, `RELEASED_MARK` for a
+    released event, or `OWED_MARK` for a write checked after its search document went in;
+    `judged`: a queue row or the write's row); with `keep_owed`, a row still owed its own
     turn keeps its mark. Nothing under erasure."""
     ch = ch or _default_client()
     if await under_erasure(str(judged["org"]), ch=ch):
@@ -591,12 +597,17 @@ async def protected_ids(
 # Each row's history, oldest first: (version, holds the asked hash, superseded).
 _HISTORY_SQL = """
         SELECT toString(memory_id) AS memory_id,
-               arraySort(x -> x.1, groupArray((version, held, superseded))) AS run
+               arraySort(x -> x.1, groupArray((version, held, superseded))) AS run,
+               maxIf(version,held AND active AND notEmpty(conflict_with)) AS kept_at,
+               arrayMap(x -> toString(x), arrayIntersect(
+                   argMaxIf(conflict_with, version, held AND active AND notEmpty(conflict_with)),
+                   {ids:Array(UUID)})) AS kept_ids
         FROM (
             SELECT memory_id, version,
                    (toString(memory_id), toString(content_sha256))
                        IN {rows:Array(Tuple(String, String))} AS held,
-                   status = 'superseded' AS superseded
+                   status = 'superseded' AS superseded,
+                   status = 'active' AND requires_review = 0 AS active, conflict_with
             FROM loom.memory_versions
             PREWHERE org = {org:String} AND namespace = {ns:String}
             WHERE memory_id IN {ids:Array(UUID)}
@@ -669,10 +680,12 @@ class Undo(NamedTuple):
 
 class Asserted(NamedTuple):
     """`asserted_versions`' answer: {memory_id: when its current value was asserted, in
-    ns} and the rows' Undos."""
+    ns}, the rows' Undos and the pairs for which both versions have
+    reciprocal links while active."""
 
     asserted: dict[str, int]
     undos: list[Undo]
+    kept: frozenset[tuple[str, str]] = frozenset()
 
 
 def _run_start(run: list[tuple[int, bool, bool]], undo_versions: set[int]) -> int | None:
@@ -726,13 +739,24 @@ async def asserted_versions(
     undone: dict[str, set[int]] = {}
     for u in undos:
         undone.setdefault(u.memory_id, set()).add(u.version)
+    # A settled session can be flagged again against a third record.
+    # Look for the reciprocal active links in both current assertions.
+    active: dict[tuple[str, str], int] = {}
     out: dict[str, int] = {}
     for h in history:
         run = [(int(v), bool(held), bool(sup)) for v, held, sup in h["run"]]
         start = _run_start(run, undone.get(str(h["memory_id"]), set()))
         if start is not None:
-            out[str(h["memory_id"])] = start
-    return Asserted(out, undos)
+            mid = str(h["memory_id"])
+            out[mid] = start
+            for peer in h["kept_ids"]:
+                active[mid, str(peer)] = int(h["kept_at"])
+    kept = frozenset(
+        (a, b)
+        for a, b in active
+        if (b, a) in active and min(active[a, b], active[b, a]) >= max(out[a], out[b])
+    )
+    return Asserted(out, undos, kept)
 
 
 __all__ = [

@@ -201,6 +201,8 @@ export const OUTCOME_WORDS: Record<string, Record<string, string>> = {
     is_a_copy: "Already a copy from another namespace",
     changed: "Changed while the rule ran. The next run looks again.",
     blacklisted: "Blocked by a guardrail of this namespace",
+    label_too_wide: "Its copy's label would name too many namespaces",
+    derived_from_mirror: "Its copy's label would name an access mirror",
     held: "The key here is locked",
   },
 };

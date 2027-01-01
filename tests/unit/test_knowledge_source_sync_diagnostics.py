@@ -40,7 +40,7 @@ def boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return None  # a mirrored turn's rules, holds and list: none here
 
     monkeypatch.setattr(sync, "_opened_gate", no_gate)
-    monkeypatch.setattr(sync, "_source_turn", lease)
+    monkeypatch.setattr(sync, "source_turn", lease)
     monkeypatch.setattr(sync, "_turn_start", start)
     monkeypatch.setattr(sync, "_write_state", state)
     monkeypatch.setattr(sync.pass_context, "note_failure", failure)

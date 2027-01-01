@@ -112,6 +112,7 @@ def _migrate_args(**flags: object) -> argparse.Namespace:
 
 @pytest.fixture
 def postgres_step(monkeypatch: pytest.MonkeyPatch):
+    from server.core import hourly_partitions
     from server.core.schema import pg_migrate
     from server.insights.app import sql_surface_pg
     from server.memory.store import pg_journal
@@ -131,6 +132,9 @@ def postgres_step(monkeypatch: pytest.MonkeyPatch):
     async def start(*, migrating: bool) -> None:
         order.append(f"journal migrating={migrating}")
 
+    async def prepare(table: str) -> None:
+        order.append(f"partitions {table}")
+
     async def point(ch, *, rotate: bool) -> sql_surface_pg.Verdict:
         assert ch is client and rotate
         order.append("pointed")
@@ -139,16 +143,23 @@ def postgres_step(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(pg_profile, "check_recorded_deployment", check)
     monkeypatch.setattr(pg_migrate, "migrate", apply)
     monkeypatch.setattr(pg_journal, "start", start)
+    monkeypatch.setattr(hourly_partitions, "prepare", prepare)
     monkeypatch.setattr(sql_surface_pg, "point", point)
     return client, order
 
 
 def test_the_postgres_step_checks_the_deployment_before_its_files(postgres_step, capsys) -> None:
     """The journal is readied after the files, as a boot that migrates readies it, so a
-    server that boots without migrating finds a delivery's commit time required."""
+    server that boots without migrating finds a delivery's commit time required, and the
+    published document copies' partitions are added after it."""
     client, order = postgres_step
     assert _ch.run_postgres_migrations() == 0
-    assert order == ["checked", "applied", "journal migrating=True"]
+    assert order == [
+        "checked",
+        "applied",
+        "journal migrating=True",
+        "partitions knowledge_published",
+    ]
     assert "Postgres: 1 migration(s) applied" in capsys.readouterr().out
     client.disconnect.assert_awaited_once()
 

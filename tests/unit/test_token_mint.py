@@ -245,10 +245,94 @@ async def test_the_personal_route_takes_and_echoes_a_toolset(
     out = await me.me_personal_tokens_create(request, body)
     assert out["toolset"] == "coding+context" and saved[0]["kind"] == "personal_agent"
     command = out["clients"]["claude-code"]["command"]
-    assert '"https://loom.example/mcp?toolset=coding+context"' in command
+    assert '"https://loom.example/mcp?toolset=coding+context&schema_profile=compact"' in command
     with pytest.raises(HTTPException) as err:
         await me.me_personal_tokens_create(request, {"namespaces": ["a"], "toolset": "nope"})
     assert err.value.status_code == 422 and len(saved) == 1
+
+
+async def _personal(monkeypatch: pytest.MonkeyPatch, caller: AuthInfo, body: dict) -> dict:
+    monkeypatch.setattr("server.auth.bearer.verify_bearer", AsyncMock(return_value=caller))
+    request: Any = SimpleNamespace(headers={"Authorization": "Bearer t"}, state=SimpleNamespace())
+    return await me.me_personal_tokens_create(request, body)
+
+
+@pytest.mark.asyncio
+async def test_a_personal_token_reads_what_its_creator_reads_and_administers_only_by_name(
+    monkeypatch: pytest.MonkeyPatch, grants: dict
+) -> None:
+    """Fails when a "My coding agent" token that names nothing reads less than its
+    creator, or may do more: every namespace they read now and later (`*`) at the
+    sign-in's role, which the gate caps by their live grant on every request, and their
+    live accounts. An admin role is one the person names for a namespace: a leaked or
+    misled default token grants, deletes and erases nothing."""
+    session = _caller(roles=(Role.WRITER,), session_id="sid", first_party=True)
+    grants[("o", "b", "alice")] = Role.ADMIN
+    out = await _personal(monkeypatch, session, {})
+    token = verify_token(out["token"])
+    assert token.namespaces == ("*",) and token.roles == (Role.WRITER,) and not token.ns_roles
+    assert token.creator == "alice" and token.reads_as_creator and token.live_accounts
+    assert out["reads_everything"] and out["roles"] == ["writer"] and out["live_accounts"]
+    # The dashboard's Everything you belong to: where it saves, then `*`.
+    beside = verify_token(
+        (await _personal(monkeypatch, session, {"namespaces": ["a", "*"]}))["token"]
+    )
+    assert beside.namespaces == ("a", "*") and beside.roles == (Role.WRITER,)
+    # Admin where the person administers, when they name it.
+    named = verify_token(
+        (
+            await _personal(
+                monkeypatch, session, {"namespaces": [{"namespace": "b", "role": "admin"}]}
+            )
+        )["token"]
+    )
+    assert named.ns_roles == (("b", "admin"),) and named.live_accounts
+    standard = verify_token((await _setup(monkeypatch, session, {}))["token"])
+    assert standard.namespaces == ("*",) and standard.roles == (Role.WRITER,)
+    assert not standard.reads_as_creator and not standard.live_accounts
+
+
+@pytest.mark.asyncio
+async def test_a_standard_token_a_personal_token_mints_reads_no_live_accounts(
+    monkeypatch: pytest.MonkeyPatch, grants: dict
+) -> None:
+    """A Standard token minted with a personal token as its bearer is an ordinary child:
+    `*` at the personal token's role, reading as no one and running no person leg, even
+    when its body asks for live accounts."""
+    session = _caller(roles=(Role.WRITER,), session_id="sid", first_party=True)
+    personal = verify_token((await _personal(monkeypatch, session, {}))["token"])
+    assert personal.live_accounts
+    for body in ({}, {"live_accounts": True}):
+        out = await _setup(monkeypatch, personal, body)
+        child = verify_token(out["token"])
+        assert child.namespaces == ("*",) and child.roles == (Role.WRITER,)
+        assert child.creator == "alice" and personal.subject in child.parent_subjects
+        assert not child.reads_as_creator and not child.live_accounts
+        assert out["live_accounts"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_personal_token_still_narrows_to_what_its_creator_asks_for(
+    monkeypatch: pytest.MonkeyPatch, grants: dict
+) -> None:
+    session = _caller(roles=(Role.WRITER,), session_id="sid", first_party=True)
+    out = await _personal(
+        monkeypatch,
+        session,
+        {
+            "namespaces": [{"namespace": "a", "role": "viewer"}],
+            "ttl_days": 7,
+            "live_accounts": False,
+        },
+    )
+    token = verify_token(out["token"])
+    assert token.namespaces == ("a",) and token.ns_roles == (("a", "viewer"),)
+    assert not token.live_accounts and out["live_accounts"] is False
+    assert token.expires_at is not None and token.expires_at - time.time() <= 7 * 86400
+    # A list the person names reaches nothing else, whatever they read.
+    grants[("o", "b", "alice")] = Role.ADMIN
+    listed = verify_token((await _personal(monkeypatch, session, {"namespaces": ["a"]}))["token"])
+    assert listed.namespaces == ("a",) and listed.ns_roles == (("a", "writer"),)
 
 
 @pytest.mark.asyncio
@@ -390,6 +474,18 @@ async def test_a_listed_restricted_repository_brings_its_tracker_too(
     assert token.namespaces == ("a", "secret", "tracker-secret")
     assert dict(token.ns_roles)["tracker-secret"] == "viewer"
     assert restricted == [(out["sa_subject"], {"secret": "viewer", "tracker-secret": "viewer"})]
+
+
+@pytest.mark.asyncio
+async def test_a_project_connection_can_omit_its_bound_tracker(
+    monkeypatch: pytest.MonkeyPatch, restricted: list
+) -> None:
+    out = await _setup(
+        monkeypatch, _caller(), {"namespaces": ["a", "secret"], "include_bound_trackers": False}
+    )
+    token = verify_token(out["token"])
+    assert token.namespaces == ("a", "secret")
+    assert restricted == [(out["sa_subject"], {"secret": "viewer"})]
 
 
 @pytest.mark.asyncio

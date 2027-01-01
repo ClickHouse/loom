@@ -1006,7 +1006,7 @@ async def test_a_native_command_chunks_as_the_http_op_does_under_an_override(
         retirement.get_gate().enrolled = True
 
     monkeypatch.setattr(pc, "register_process", _register)
-    for name in ("load_active_configuration", "_retire_until"):
+    for name in ("load_active_configuration", "_retire_until", "retire_dead_on_host"):
         monkeypatch.setattr(pc, name, _noop)
     monkeypatch.setattr(pc, "drain_task_sets", _noop)
     monkeypatch.setattr(pc, "flush_registered_buffers", _noop)

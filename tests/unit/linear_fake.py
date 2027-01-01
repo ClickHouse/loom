@@ -1,7 +1,9 @@
-"""A project tracker's GraphQL API for the team and workspace turn's tests: teams, issues
-with their comments, and the other data sets, answered from memory through a mock
-transport, and its token endpoint, which mints an app's read-only tokens. Every team,
-issue, comment, node and token is made up by the test that adds it."""
+"""A project tracker's GraphQL API for the tests of the team and workspace turn and of a
+fresh read of its copies: teams, issues with their comments and their history, and the
+other data sets,
+answered from memory through a mock transport, and its token endpoint, which mints an
+app's read-only tokens. Every team, issue, comment, node and token is made up by the test
+that adds it."""
 
 from __future__ import annotations
 
@@ -46,6 +48,9 @@ class FakeTracker:
         self.teams: dict[str, dict[str, Any]] = {}
         self.issues: dict[str, dict[str, Any]] = {}
         self.comments: dict[str, list[dict[str, Any]]] = {}  # issue id -> its comments
+        # issue id -> its history nodes, oldest first; the API lists them newest first.
+        self.history: dict[str, list[dict[str, Any]]] = {}
+        self.members: dict[str, list[dict[str, Any]]] = {}  # team id -> its members
         self.sets: dict[str, dict[str, dict[str, Any]]] = {d: {} for d in _ROOTS.values()}
         self.requests: list[dict[str, Any]] = []
         # Answers that override the fake's, by operation name: a response or a callable,
@@ -112,6 +117,27 @@ class FakeTracker:
                 "botActor": None,
             }
         )
+
+    def change(self, issue_n: int, *, minute: int, by: int = 1, **changed: Any) -> None:
+        """One history node of the issue, by `Person <by>`, after its earlier ones; each
+        field it changed in `changed` as the API names it (`fromState`, `toAssignee`)."""
+        nodes = self.history.setdefault(uid(issue_n), [])
+        nodes.append(
+            {
+                "id": uid(8_000_000 + issue_n * 1000 + len(nodes)),
+                "createdAt": at(minute),
+                "actor": {"id": uid(500 + by), "displayName": f"Person {by}", "app": False},
+                "botActor": None,
+                **changed,
+            }
+        )
+
+    def member(self, team_id: str, n: int, *, active: bool = True) -> str:
+        """A member of the team, `person<n>@example.com`; answers the email."""
+        email = f"person{n}@example.com"
+        entry = {"id": uid(3000 + n), "email": email, "active": active}
+        self.members.setdefault(team_id, []).append(entry)
+        return email
 
     def node(self, data_set: str, n: int, *, updated: int, **kw: Any) -> str:
         """A node of `data_set`; `teams`, when given, names the teams that reach it (a
@@ -181,18 +207,44 @@ class FakeTracker:
             return self._page("issues", self._newest(issues), variables)
         if op == "CommentStream":
             return self._page("comments", self._comment_nodes(variables["filter"]), variables)
+        if op == "CommentIds":
+            live = [n for n in self._comment_nodes(variables["filter"]) if not n["archivedAt"]]
+            return self._page("comments", live, variables)
+        if op == "TeamMembers":
+            if variables["id"] not in self.teams:
+                return _not_found()
+            page = self._page("members", self.members.get(variables["id"], []), variables)
+            return self._data({"team": json.loads(page.content)["data"]})
         if op == "IssueComments":
             if variables["id"] not in self.issues:
                 return _not_found()
             comments = self.comments.get(variables["id"], [])
-            page = self._page("comments", comments, variables)
+            issue = json.loads(self._page("comments", comments, variables).content)["data"]
+            if variables.get("history"):
+                newest = list(reversed(self.history.get(variables["id"], [])))
+                first = {"first": variables["first"]}
+                issue |= json.loads(self._page("history", newest, first).content)["data"]
+            return self._data({"issue": issue})
+        if op in ("IssueHistory", "IssueHistoryOldest"):
+            if variables["id"] not in self.issues:
+                return _not_found()
+            newest = list(reversed(self.history.get(variables["id"], [])))
+            if op == "IssueHistoryOldest":
+                info = {"hasNextPage": False, "endCursor": None}
+                page = {"nodes": newest[-int(variables["last"]) :], "pageInfo": info}
+                return self._data({"issue": {"history": page}})
+            page = self._page("history", newest, variables)
             return self._data({"issue": json.loads(page.content)["data"]})
         if op == "IssueIds":
             issues = [i for i in self.issues.values() if i["team"]["id"] == variables["team"]]
             return self._page("issues", issues, variables)
         if op == "IssueState":
             issue = self.issues.get(variables["id"])
-            return _not_found() if issue is None else self._data({"issue": self._live(issue)})
+            if issue is None:
+                return _not_found()
+            newest = self._newest(self.comments.get(issue["id"], []))[:1]
+            latest = {"nodes": [{"updatedAt": c["updatedAt"]} for c in newest]}
+            return self._data({"issue": {**self._live(issue), "comments": latest}})
         if op in ("SetStream", "SetIds"):
             root = re.match(r"\s*(\w+)\(", body["query"].split("{", 1)[1])
             data_set = _ROOTS[root[1]] if root else ""
@@ -203,7 +255,26 @@ class FakeTracker:
             if node is None:
                 return _not_found()
             return self._data({"document": {**node, "content": f"# {node['title']}\n\nBody."}})
+        if op == "DocumentState":
+            node = self.sets["documents"].get(variables["id"])
+            return _not_found() if node is None else self._data({"document": node})
+        if op == "DocumentReach":
+            node = self.sets["documents"].get(variables["id"])
+            return _not_found() if node is None else self._data({"document": self._reach(node)})
         return httpx.Response(400)
+
+    def _reach(self, node: dict[str, Any]) -> dict[str, Any]:
+        """A document as its reach read answers it: its project, when it has one, with the
+        teams that reach it (every team when its node names none), each with its
+        visibility as the team now has it."""
+        project = node.get("project")
+        if not isinstance(project, dict):
+            return node
+        reached = node.get("teams")
+        teams = [t for i, t in self.teams.items() if reached is None or i in reached]
+        nodes = [{"id": t["id"], "visibility": t["visibility"]} for t in teams]
+        page = {"nodes": nodes, "pageInfo": {"hasNextPage": False}}
+        return {**node, "project": {**project, "teams": page}}
 
     def _live(self, issue: dict[str, Any]) -> dict[str, Any]:
         """An issue with its team's visibility as the team now has it."""
@@ -223,13 +294,16 @@ class FakeTracker:
         return _since_matches(issue, {"filter": filter})
 
     def _comment_nodes(self, filter: dict[str, Any]) -> list[dict[str, Any]]:
-        teams = (((filter.get("issue") or {}).get("team") or {}).get("id") or {}).get("in")
+        issue = filter.get("issue") or {}
+        ids = (issue.get("id") or {}).get("in")
+        teams = ((issue.get("team") or {}).get("id") or {}).get("in")
         since = ((filter.get("updatedAt") or {}).get("gt")) or ""
         nodes = [
             {**c, "issue": {"id": issue_id, "team": {"id": self.issues[issue_id]["team"]["id"]}}}
             for issue_id, comments in self.comments.items()
             for c in comments
             if issue_id in self.issues
+            and (ids is None or issue_id in ids)
             and (teams is None or self.issues[issue_id]["team"]["id"] in teams)
             and c["updatedAt"] > since
         ]

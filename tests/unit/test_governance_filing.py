@@ -15,6 +15,11 @@ from server.operations.registry import OPERATIONS_BY_NAME
 
 RULES = {
     **{f"{table}.{name or 'row'}": rule for (table, name), rule in gf.GOVERNED_FIELDS.items()},
+    **{
+        f"{table}.{name or 'row'} where {column} = {value!r}": rule
+        for (table, column, value), rules in gf.ROW_KINDS.items()
+        for name, rule in rules.items()
+    },
     **{f"setting {name}": rule for name, rule in gf.GOVERNED_SETTINGS.items()},
     **{f"override {kind}": rule for kind, (_, rule) in gf.OVERRIDE_LIMITS.items()},
     **{f"quota {unit}": rule for unit, rule in gf.QUOTA_UNIT_RULES.items()},

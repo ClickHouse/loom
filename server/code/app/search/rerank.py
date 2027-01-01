@@ -448,7 +448,9 @@ _CAUSE_SYSTEM = (
 )
 
 
-async def _cause_stage(report: str, ranked: list[CodeUnit], st: _SearchState) -> None:
+async def _cause_stage(
+    report: str, ranked: list[CodeUnit], st: _SearchState, *, omit: bool = False
+) -> None:
     """After the page, for a reply that carries a pick's `high` (the window serves the
     pick's first unit first) and does not abstain: one more call of the pick's model
     states the cause in one sentence (`_cause_sentence`), which the answer carries as
@@ -468,6 +470,10 @@ async def _cause_stage(report: str, ranked: list[CodeUnit], st: _SearchState) ->
     places = [unit for unit in picks[:_CAUSE_PLACES] if unit.body.strip()]
     if not places:
         return  # no call to make, so none for the budget to skip
+    if omit:
+        # A caller asking only for ranked results owes no time to a diagnosis.
+        result.retrieval_work["pick_cause_omitted"] = 1
+        return
     budget = result.budget
     left_ms = None
     if budget is not None:

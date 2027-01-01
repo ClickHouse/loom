@@ -17,7 +17,6 @@ from server.core import org_quota, pg
 from server.core.errors import QuotaExceededError
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_move import MemoryMoveInput
-from server.memory.app import set_commit
 from server.memory.app import write as write_mod
 from server.memory.app.move import handle_memory_move
 from server.settings import settings
@@ -46,15 +45,17 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     store = MemoryStore()
     wire_memory_store(monkeypatch, store)
     _CountingEmbedder.calls = 0
-    for mod in (write_mod, set_commit):
-        monkeypatch.setattr(mod, "get_embedder", lambda: _CountingEmbedder())
+    monkeypatch.setattr(write_mod, "get_embedder", lambda: _CountingEmbedder())
     yield store
     org_quota.reset()
 
 
 async def _set(key: str, value: str) -> None:
+    # Embedded before the answer, as every write under the Postgres authority is.
     await write_mod.handle_memory_set(
-        MemorySetInput(**IDENTITY, memory_key=key, value=value, classify=False)
+        MemorySetInput(
+            **IDENTITY, memory_key=key, value=value, classify=False, wait_for_verdict=True
+        )
     )
 
 

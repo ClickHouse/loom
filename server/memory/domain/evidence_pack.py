@@ -11,6 +11,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
+from server.knowledge.domain.snippet import SNIPPET_MIN
 from server.memory.domain import code_change, served_label, session_change
 from server.memory.domain.context_layout import (
     DISPUTE_READ,
@@ -21,6 +22,8 @@ from server.memory.domain.context_layout import (
     unshown_note,
 )
 from server.memory.domain.cut_mark import cut_mark
+from server.memory.domain.excerpt import query_snippet
+from server.memory.domain.recall import query_tokens
 from server.memory.domain.use_guidance import UseGuidance
 
 
@@ -58,6 +61,8 @@ class EvidenceItem:
     # A line the list skips when it does not fit, instead of ending there: a long note
     # (a session hint) that would otherwise cut every shorter line ranked after it.
     skip_if_unfit: bool = False
+    # Keep the stored decision or constraint intact when fitting query snippets.
+    whole: bool = False
     # The served kind state of the row the item prints (`models_kinds.KindState`), which
     # the answer's use guidance carries; None for a row of no kind. Never printed.
     kind_state: Any = None
@@ -83,6 +88,13 @@ class EvidenceItem:
     # that item in the list, and is printed only when that item is. "" for an item
     # that is ordered by its own score.
     follows: str = ""
+    # For an item that follows another: `text` is its whole line, which its caller
+    # fitted and rendered (another claim of a list of rows, `listed_disputes`). The
+    # line is printed as given, an item of its own with each continuation line
+    # indented, and the list ends it with no `DISPUTE_READ`. It is printed beside an
+    # ordered item of its citation too: a row of a narrower scope stored under the
+    # claim's key is another memory.
+    as_given: bool = False
     # For a disputed definition, the other claims of its own dispute object: of the
     # items that share a citation, the one printed speaks for its own. None otherwise.
     others: OtherDefinitions | None = None
@@ -102,9 +114,10 @@ class EvidenceItem:
     # transcript passage's low-confidence words). Measured with the line: a cut shortens
     # the text, and an item whose share holds them and no text is left out whole.
     after: tuple[str, ...] = ()
-    # The text was copied from outside Loom or read live (`UNTRUSTED_CLASSES`), so the
-    # pack fences the section that prints it (`context_layout.fence_section`). Never
-    # printed.
+    # The line prints copied text: its own is of a class copied from outside Loom or read
+    # live (`UNTRUSTED_CLASSES`), or one of `after` is a check line, which quotes a
+    # meeting's words and keeps no class (`check_flags.check_lines`). The pack fences the
+    # section that prints it (`context_layout.fence_section`). Never printed.
     copied: bool = False
 
 
@@ -149,7 +162,9 @@ def _line(item: EvidenceItem) -> str:
     `after` lines. A label is printed only where it tells the reader something to act on: the
     source unless it is a plain fact, a meeting's or chat's speakers, time, offset and
     link where it has them, and the code state with its commit and day unless the link
-    is fresh (`_state`)."""
+    is fresh (`_state`). An item given as its whole line (`as_given`) is that line."""
+    if item.as_given:
+        return one_item(item.text)
     marker = " conflict=true" if item.conflict else ""
     date = f" date={item.temporal_anchor[:10]}" if item.temporal_anchor else ""
     code = ""
@@ -216,8 +231,54 @@ def _shares(needs: list[int], room: int) -> list[int]:
     return shares
 
 
+def _snippet_shares(
+    items: list[EvidenceItem], calls: list[str], needs: list[int], room: int
+) -> list[int]:
+    """Reserve room for citations, read calls and a short match in rank order.
+
+    Splitting the space evenly first can leave every line too short for its label.
+    Share what remains among the lines that fit.
+    """
+    reserved = [0] * len(items)
+    available = room
+    for i, (item, call) in enumerate(zip(items, calls, strict=True)):
+        if item.whole:
+            if needs[i] <= room:
+                reserved[i] = needs[i]
+                room -= needs[i]
+            continue
+        label = replace(item, text="")
+        marked = replace(label, rest_call=item.rest_call or call)
+        minimum = min(needs[i], _stored(_line(marked)) + SNIPPET_MIN)
+        if minimum <= room or (room == available and _stored(_line(label)) + 3 <= room):
+            reserved[i] = min(minimum, room)
+            room -= reserved[i]
+    extra = [need - used if used else 0 for need, used in zip(needs, reserved, strict=True)]
+    return [used + more for used, more in zip(reserved, _shares(extra, room), strict=True)]
+
+
+def _fit_snippet(item: EvidenceItem, call: str, terms: list[str], share: int) -> EvidenceItem:
+    """Fit a matching window with its existing read call, adding one when there is room."""
+    for rest in dict.fromkeys([item.rest_call or call, item.rest_call]):
+        bare = cut_mark("") if call and not rest else ""
+        line = replace(item, text=bare, rest_call=rest)
+        chars = share - _stored(_line(line))
+        # A call added by the section can give its place to a bare cut mark.
+        if rest and not item.rest_call and chars < min(SNIPPET_MIN, len(item.text)):
+            continue
+        while chars > 2:
+            line = replace(line, text=query_snippet(item.text, terms, chars) + bare)
+            over = _stored(_line(line)) - share
+            if over <= 0:
+                return line
+            # Escaping can cost more than the entire raw window. Try a smaller
+            # window before giving up the line.
+            chars -= min(over, chars // 2)
+    return replace(item, text="")
+
+
 def cut_to_fit(
-    items: list[EvidenceItem], calls: list[str], *, char_budget: int
+    items: list[EvidenceItem], calls: list[str], *, char_budget: int, query: str = ""
 ) -> list[EvidenceItem]:
     """`items` as `pack_evidence` prints a line for each of them inside `char_budget`.
     A line is measured as its section stores it (`_stored`), as `pack_evidence` fits it.
@@ -227,7 +288,9 @@ def cut_to_fit(
     is "" or its mark leaves the share no text: the label names the record. A line inside
     its share gains no mark. An item whose share holds no text beside its label and the
     bare mark has an empty text, which `pack_evidence` leaves out. What a line says of a
-    replaced decision (`names_lead`) takes no room, so its text is cut where it is without."""
+    replaced decision (`names_lead`) takes no room, so its text is cut where it is without.
+    With a query, fit a matching snippet in the share."""
+    terms = query_tokens(query)
     leads = [item.names_lead for item in items]
     # A line break that ends a line prints nothing (`one_item`), so the texts are
     # measured without the space they end with.
@@ -237,9 +300,15 @@ def cut_to_fit(
     # Each opening sentence and each line but the last ends with the newline that joins it.
     room = char_budget - sum(len(sentence) + 1 for sentence in said) - max(0, len(items) - 1)
     fitted: list[EvidenceItem] = []
-    for item, call, need, share in zip(items, calls, needs, _shares(needs, room), strict=True):
+    shares = _snippet_shares(items, calls, needs, room) if query else _shares(needs, room)
+    for item, call, need, share in zip(items, calls, needs, shares, strict=True):
         if need <= share:
             fitted.append(item)
+            continue
+        if query:
+            fitted.append(
+                replace(item, text="") if item.whole else _fit_snippet(item, call, terms, share)
+            )
             continue
         for rest_call in dict.fromkeys([item.rest_call or call, ""]):
             marked = replace(item, rest_call=rest_call)
@@ -263,7 +332,8 @@ def _in_print_order(
     `max_per_group` ahead of the rest; and, by the citation they follow, the items
     printed after another's line (`EvidenceItem.follows`), one a citation too. Of the
     items that share a citation one is printed, and only the items given after that
-    one follow it: another row of its key has its own dispute."""
+    one follow it: another row of its key has its own dispute. An item its caller
+    rendered (`as_given`) follows whatever its citation, since its caller chose it."""
     deduped: list[EvidenceItem] = []
     seen_citations: set[str] = set()
     for item in sorted(items, key=lambda i: -float(i.score or 0.0)):
@@ -284,7 +354,7 @@ def _in_print_order(
             and id(after) in printed
             and after.citation == item.follows
             and item.text.strip()
-            and item.citation not in seen_citations
+            and (item.as_given or item.citation not in seen_citations)
         ):
             seen_citations.add(item.citation)
             followers.setdefault(item.follows, []).append(item)
@@ -333,8 +403,9 @@ class _Lines:
         it (`_stored`): with the sentences it opens with, the room of each
         `DISPUTE_UNSHOWN` it would owe, and the room of `DISPUTE_READ` while it owes
         one and no line names that read, but without what the lines say of a replaced
-        decision (`names_room`). The first following item kept names the read."""
-        names_read = bool(item.follows) and not self.read_named
+        decision (`names_room`). The first following item kept names the read, unless
+        its caller rendered its line (`as_given`)."""
+        names_read = bool(item.follows) and not item.as_given and not self.read_named
         line = _line(item) + (DISPUTE_READ if names_read else "")
         said = _opening(
             [*self.served, _state(item)],
@@ -390,12 +461,13 @@ def pack_evidence(
     An item that `follows` another is outside the sort and the group cap: it is printed
     directly after that item's line when that line was kept, inside the budget, and one
     that does not fit is skipped without ending the list. The first one printed ends
-    with `DISPUTE_READ`. An ordered item marked `skip_if_unfit` that does not fit is
-    skipped too; any other ends the list. A kept definition that carries its other claims
-    (`EvidenceItem.others`) ends with `DISPUTE_UNSHOWN` when one of them is not printed
-    or its dispute object is incomplete, and the first such line names the read before
-    the note when no following item was printed. The room of the note and of that read
-    is counted from when the line is fitted.
+    with `DISPUTE_READ`, unless its caller rendered its line (`EvidenceItem.as_given`)
+    and so named that read itself. An ordered item marked `skip_if_unfit` that does not
+    fit is skipped too; any other ends the list. A kept definition that carries its
+    other claims (`EvidenceItem.others`) ends with `DISPUTE_UNSHOWN` when one of them is
+    not printed or its dispute object is incomplete, and the first such line names the
+    read before the note when no following item was printed. The room of the note and
+    of that read is counted from when the line is fitted.
     """
 
     if char_budget <= 0 or not items:

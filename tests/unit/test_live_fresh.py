@@ -39,9 +39,15 @@ from server.knowledge.app import (
 from server.knowledge.app.read_item import ItemRead, ReaderEntry, ReadOptions, ReadUnavailable
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.kinds import linear as linear_kind
 from server.knowledge.domain.source_profile import BoilerplateRule, SourceProfile, StoredProfile
 from server.knowledge.domain.source_rules import parse_rule
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+    source_tag,
+)
 from server.knowledge.store import discussion_turns
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import source_controls as controls_store
@@ -55,7 +61,9 @@ from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.live.registrations import reach
+from tests.unit._group_read import answered
 from tests.unit.connected_account_fake import Account, connect
+from tests.unit.linear_fake import ORG_ID, FakeTracker, at
 from tests.unit.slack_fake import TEAM, TOKEN, FakeSlack
 from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -553,6 +561,102 @@ async def test_a_thread_asks_its_sync_only_when_the_sync_would_fetch_it_again(
     assert asked == [("chat", False)]
 
 
+# --- a tracker issue and a tracker document are read at their addresses ------------------
+
+PROJECT = "0f3c2b1a-1111-4222-8333-444455556666"
+
+
+def _tracker_copy(uri: str, upstream_id: str, revision: str, **metadata: str) -> FreshItem:
+    """The tracker source's copy at `uri`, with `metadata` beside the keys every copy
+    holds, named from its document row as a read names it (`fresh.item_of`)."""
+    row = {
+        "namespace": "team",
+        "source_uri": uri,
+        "actor": SYNC_WORKER_ACTOR,
+        "tags": [source_tag("tracker")],
+        "metadata": {
+            "source_kind": "linear",
+            "source_name": "tracker",
+            "source_revision": revision,
+            "ingested_from": upstream_id,
+            **metadata,
+        },
+        "content_sha256": sha256_text("stored text"),
+    }
+    item = fresh.item_of("acme", "team", row)
+    assert item is not None
+    return item
+
+
+@pytest.fixture
+def tracker(monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource]) -> FakeTracker:
+    """A tracker whose public team `ENG` a shared source reads."""
+    fake = FakeTracker().install(monkeypatch)
+    team = fake.team(1, "ENG")
+    registry["tracker"] = _source("tracker", kind="linear", items=[{"type": "team", "id": team}])
+    return fake
+
+
+async def test_a_tracker_issue_is_read_again_at_its_address(
+    tracker: FakeTracker, asked: list[tuple[str, bool]], rows: list[dict[str, Any]]
+) -> None:
+    """An issue's copy reads present and unchanged at its revision, in one request; a
+    comment posted since, which moves no issue time, reads changed and asks the sync."""
+    issue = tracker.issue(7, next(iter(tracker.teams)), updated=10)
+    # Written when the issue had no comment.
+    address = linear_kind.address(ORG_ID, "issue", issue)
+    item = _tracker_copy(address, issue, at(10), source_commented_at="")
+    got = await _verify(item)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.revision, got.permalink) == (
+        "present",
+        False,
+        at(10),
+        tracker.issues[issue]["url"],
+    )
+    assert [r["op"] for r in tracker.requests] == ["IssueState"]
+    assert asked == []
+    [row] = rows
+    assert row["subject"]["locators"] == [item.source_uri]
+    tracker.comment(7, 1, updated=20)
+    got = await _verify(item)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.revision) == ("present", True, at(20))
+    assert asked == [("tracker", False)]
+
+
+async def test_a_deleted_tracker_issue_reads_gone(
+    tracker: FakeTracker, asked: list[tuple[str, bool]]
+) -> None:
+    """The tracker no longer finds it: `gone`, as a deleted document reads."""
+    issue = tracker.issue(7, next(iter(tracker.teams)), updated=10)
+    item = _tracker_copy(linear_kind.address(ORG_ID, "issue", issue), issue, at(10))
+    del tracker.issues[issue]
+    got = await _verify(item)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.status, got.changed) == ("gone", "deleted", True)
+    assert asked == [("tracker", False)]
+
+
+async def test_a_tracker_document_is_read_by_its_own_state(
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[str, KnowledgeSource],
+    asked: list[tuple[str, bool]],
+) -> None:
+    """A project document's copy at its own link reads through the document's state."""
+    tracker = FakeTracker().install(monkeypatch)
+    registry["tracker"] = _source(
+        "tracker", kind="linear", items=[{"type": "project", "id": PROJECT}]
+    )
+    link = "https://tracker.example.com/acme/document/plan-1c2d"
+    doc = tracker.node("documents", 1, updated=10, url=link, project={"id": PROJECT}, trashed=False)
+    got = await _verify(_tracker_copy(link, doc, at(10)))
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.permalink) == ("present", False, link)
+    assert [r["op"] for r in tracker.requests] == ["DocumentReach"]
+    assert asked == []
+
+
 async def test_a_sync_request_skips_a_source_recreated_meanwhile(
     upstream: _Upstream, registry: dict[str, KnowledgeSource], asked: list[tuple[str, bool]]
 ) -> None:
@@ -988,6 +1092,57 @@ async def test_a_connected_source_reads_for_its_owner_only(
     assert "locators" not in rows[-1]["subject"]
 
 
+async def test_a_connected_source_reads_for_its_owners_personal_agent_token(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream: _Upstream,
+    connected: KnowledgeSource,
+) -> None:
+    """Fails when the owner's personal agent token signed with `live_accounts` cannot
+    re-read a copy of their connected source, or when one without the claim can."""
+
+    async def standing(*args: Any, **kw: Any) -> None:
+        return None
+
+    async def canonical_subject(org: str, subject: str, **kw: Any) -> str:
+        return subject
+
+    monkeypatch.setattr(connected_accounts, "_standing", standing)
+    monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical_subject)
+    owner = "alice@example.com"
+
+    async def read_as(live: bool) -> Fresh | FreshUnavailable:
+        auth = AuthInfo(
+            subject="sa:laptop-ab12cd",
+            org="acme",
+            namespaces=("*",),
+            roles=(Role.ADMIN,),
+            is_service_account=True,
+            creator=owner,
+            reads_as_creator=True,
+            live_accounts=live,
+            issued_at=int(time.time()),
+        )
+        token = context.current_auth_var.set(auth)
+        try:
+            with request_work.bind(request_work.begin()):
+                return await _verify(
+                    _mirrored_item(),
+                    subject=auth.subject,
+                    person="",
+                    acting_bot="laptop-ab12cd",
+                    reader=owner,
+                    signed_in_subject="",
+                    live_creator=owner if live else "",
+                )
+        finally:
+            context.current_auth_var.reset(token)
+
+    assert await read_as(False) == FreshUnavailable(reason="not_permitted")
+    assert upstream.calls == 0
+    got = await read_as(True)
+    assert isinstance(got, Fresh) and got.state == "present"
+
+
 async def test_a_paused_connected_source_reads_not_permitted_to_anyone_but_its_owner(
     upstream: _Upstream, registry: dict[str, KnowledgeSource], connected: KnowledgeSource
 ) -> None:
@@ -1067,13 +1222,19 @@ async def test_a_connected_source_under_an_audience_reads_not_permitted(
 
 @pytest.mark.parametrize(
     ("reason", "expected"),
-    [("owner", "not_permitted"), ("identity", "not_permitted"), ("budget", "unavailable")],
+    [
+        ("owner", "not_permitted"),
+        ("identity", "not_permitted"),
+        ("audience", "not_permitted"),
+        ("budget", "unavailable"),
+    ],
 )
 def test_a_skipped_leg_reads_not_permitted_only_for_whom_it_reads_as(
     reason: str, expected: FreshUnavailableReason
 ) -> None:
-    """A leg the broker skips with `owner` or `identity` reads `not_permitted`, which no
-    retry changes; a leg skipped for any other reason reads `unavailable`."""
+    """A leg the broker skips with `owner`, `identity` or `audience` reads
+    `not_permitted`, which no retry changes; a leg skipped for any other reason reads
+    `unavailable`."""
     skipped = LegResult(
         id=f"fresh:{KIND}",
         namespace="team",
@@ -1088,7 +1249,7 @@ def test_a_skipped_leg_reads_not_permitted_only_for_whom_it_reads_as(
         bytes=0,
         locators=(),
     )
-    assert fresh._unavailable(skipped) == FreshUnavailable(reason=expected)
+    assert fresh.unavailable_of(skipped) == FreshUnavailable(reason=expected)
 
 
 @pytest.mark.parametrize(
@@ -1250,10 +1411,12 @@ def drive(monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource])
             raise identity
         return identity
 
-    async def group_members(org: str, groups: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
+    async def group_members(
+        org: str, groups: list[tuple[str, str, str]], emails: frozenset[str]
+    ) -> list[dict[str, Any]]:
         if isinstance(world["groups"], Exception):
             raise world["groups"]
-        return world["groups"]
+        return answered(world["groups"], emails)
 
     monkeypatch.setattr(gdrive, "parse_service_account", lambda credential: object())
     monkeypatch.setattr(gdrive, "access_token", access_token)

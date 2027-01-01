@@ -31,6 +31,8 @@ from server.clients._vendor import (
 from server.core.upstream_budget import Declared
 
 _API_URL = "https://api.notion.com/v1"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = _API_URL
 # The API version the request and response shapes here follow.
 API_VERSION = "2026-03-11"
 # not a setting: the upstream's average of three requests a second per integration, one at
@@ -53,6 +55,12 @@ _MEETING_SECTIONS = ("summary", "notes", "transcript")
 def valid_id(value: str) -> bool:
     """Whether `value` is an id in the store's dashed form, safe in a request path."""
     return bool(_ID_RE.fullmatch(value))
+
+
+def ends_turn(e: VendorError) -> bool:
+    """A rate limit or a refused token: every request with the token would meet it, so it
+    stops a sync turn, not one page."""
+    return isinstance(e, RateLimited) or e.status == 401
 
 
 def _valid_stamp(stamp: str) -> bool:
@@ -171,6 +179,17 @@ async def search(
         body["start_cursor"] = cursor
     data = await _call("POST", "/search", token, f"search {object_type}", body=body)
     return _result_page(data, object_type)
+
+
+async def users(token: Credential, *, cursor: str = "") -> ResultPage:
+    """One page of the workspace's users, people and bots, from `cursor` ('' for the first
+    page). A person's `person.email` is answered only to an integration that may read
+    users' emails; one that may read no user information is refused."""
+    params: dict[str, Any] = {"page_size": _PAGE_SIZE}
+    if cursor:
+        params["start_cursor"] = cursor
+    data = await _call("GET", "/users", token, "users", params=params)
+    return _result_page(data, "user")
 
 
 def _incomplete(data: dict[str, Any]) -> bool:
@@ -363,6 +382,7 @@ def title_of(obj: dict[str, Any]) -> str:
 __all__ = [
     "API_VERSION",
     "DOCUMENTED",
+    "ORIGIN",
     "CredentialRefused",
     "NotFound",
     "RateLimited",
@@ -373,6 +393,7 @@ __all__ = [
     "data_source",
     "data_source_ids",
     "database",
+    "ends_turn",
     "first_pages",
     "page",
     "page_blocks",
@@ -380,6 +401,7 @@ __all__ = [
     "query_window",
     "search",
     "title_of",
+    "users",
     "valid_id",
     "valid_token",
 ]

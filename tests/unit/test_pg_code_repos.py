@@ -18,10 +18,11 @@ from typing import Any
 import pytest
 
 from server import boot
+from server.auth import oauth_store
 from server.code.app.index import repo_registry
 from server.code.domain import inheritance
 from server.code.store.index import CodeRepo
-from server.core import mode_steps, pg, pg_code_repos, pg_mirrors
+from server.core import audit_keys, mode_steps, pg, pg_code_repos, pg_mirrors
 from server.core.errors import ValidationError
 from server.erasure.store import steps_pg
 
@@ -66,33 +67,60 @@ def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:
     assert "PRIMARY KEY (org, namespace)" in MIGRATION.read_text()
 
 
-def _looped(tree: ast.AST, module: Any) -> dict[str, list[Any]]:
-    """Each name a `for` statement binds over the values of a dict of its module (`for _,
-    step in TABLE.values()`), and every value it takes."""
-    out: dict[str, list[Any]] = {}
-    for loop in ast.walk(tree):
-        if not isinstance(loop, ast.For | ast.AsyncFor) or not isinstance(loop.iter, ast.Call):
-            continue
-        func = loop.iter.func
-        if not (isinstance(func, ast.Attribute) and func.attr == "values"):
-            continue
-        table = getattr(module, func.value.id, None) if isinstance(func.value, ast.Name) else None
-        if not isinstance(table, dict):
-            continue
-        if isinstance(loop.target, ast.Name):
-            out[loop.target.id] = list(table.values())
-        elif isinstance(loop.target, ast.Tuple):
-            for i, target in enumerate(loop.target.elts):
-                if isinstance(target, ast.Name):
-                    out[target.id] = [v[i] for v in table.values()]
-    return out
+def _step_value(node: ast.expr, module: Any, imported: dict[str, str]) -> str:
+    if isinstance(node, ast.Constant):
+        value = node.value
+    elif isinstance(node, ast.Name):
+        value = getattr(module, node.id)
+    else:
+        assert isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name), (
+            f"{module.__name__}:{node.lineno}: pass a step name this test can resolve"
+        )
+        value = getattr(importlib.import_module(imported[node.value.id]), node.attr)
+    assert isinstance(value, str)
+    return value
+
+
+def _looped(
+    tree: ast.AST, arg: ast.Name, module: Any, imported: dict[str, str]
+) -> list[str] | None:
+    """Resolve the gate's loop variable only in the loop that binds it."""
+    loops = [node for node in ast.walk(tree) if isinstance(node, ast.For | ast.AsyncFor)]
+    for loop in reversed(loops):
+        if isinstance(loop.target, ast.Tuple):
+            targets = loop.target.elts
+        else:
+            targets = [loop.target]
+        for i, target in enumerate(targets):
+            if not isinstance(target, ast.Name) or target.id != arg.id or arg not in ast.walk(loop):
+                continue
+            unpack = isinstance(loop.target, ast.Tuple)
+            where = f"{module.__name__}:{loop.lineno}"
+            if isinstance(loop.iter, ast.Tuple):
+                values = []
+                for row in loop.iter.elts:
+                    if unpack:
+                        assert isinstance(row, ast.Tuple), f"{where}: write each row as a tuple"
+                        row = row.elts[i]
+                    values.append(_step_value(row, module, imported))
+                return values
+            func = loop.iter.func if isinstance(loop.iter, ast.Call) else None
+            assert (
+                isinstance(func, ast.Attribute)
+                and func.attr == "values"
+                and isinstance(func.value, ast.Name)
+            ), f"{where}: loop over a tuple written in place or a module dict's .values()"
+            table = getattr(module, func.value.id)
+            assert isinstance(table, dict), f"{where}: {func.value.id} is not a dict"
+            return [v[i] if unpack else v for v in table.values()]
+    return None
 
 
 def _gated_steps() -> dict[str, list[str]]:
     """Each `mode_steps.ready(...)` and `mode_steps.require_passed(...)` call under server/,
     by `<path>:<line>`, and the step names its argument resolves to: a constant, a name of
-    its module, a name of a module it imports, or each value a loop over a table of its
-    module binds."""
+    its module, a name of a module it imports, or each value bound by a loop over a tuple
+    or a module dictionary."""
     found = {}
     for path in sorted((ROOT / "server").rglob("*.py")):
         text = path.read_text()
@@ -106,7 +134,6 @@ def _gated_steps() -> dict[str, list[str]]:
             if isinstance(node, ast.ImportFrom)
             for alias in node.names
         }
-        looped = _looped(tree, module)
         for call in ast.walk(tree):
             if not isinstance(call, ast.Call):
                 continue
@@ -119,17 +146,10 @@ def _gated_steps() -> dict[str, list[str]]:
             ):
                 continue
             (arg,) = call.args
-            if isinstance(arg, ast.Constant):
-                values = [arg.value]
-            elif isinstance(arg, ast.Name) and arg.id in looped:
-                values = looped[arg.id]
-            elif isinstance(arg, ast.Name):
-                values = [getattr(module, arg.id)]
-            else:
-                assert isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name), (
-                    f"{path}:{call.lineno}: pass a step name this test can resolve"
-                )
-                values = [getattr(importlib.import_module(imported[arg.value.id]), arg.attr)]
+            values = _looped(tree, arg, module, imported) if isinstance(arg, ast.Name) else None
+            if values is None:
+                values = [_step_value(arg, module, imported)]
+            assert values, f"{path}:{call.lineno}: no step names found"
             found[f"{path.relative_to(ROOT)}:{call.lineno}"] = values
     return found
 
@@ -142,6 +162,10 @@ def test_every_gate_names_a_step_the_first_boot_runs() -> None:
         site: step for site, steps in gated.items() for step in steps if step not in boot.MODE_STEPS
     }
     assert unknown == {}
+    # Every row of the reseal's loop: were only the first resolved, `oauth_store.STEP` is a
+    # boot step and `unknown == {}` above would still pass.
+    copies = [oauth_store.STEP, boot.COPY_PROVIDERS, pg_code_repos.STEP, audit_keys.STEP]
+    assert copies in [steps for site, steps in gated.items() if "secrets.py" in site]
     # The in-use check's gate reads each step from the table of the heads it reads.
     assert any(
         steps == [pg_code_repos.STEP] and "steps_pg" in site for site, steps in gated.items()

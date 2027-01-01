@@ -23,8 +23,9 @@ from server.auth import agents, claim_codes, machines
 from server.auth.context import current_auth
 from server.core.errors import LoomServerError, classified, handler_failure_detail
 from server.core.naming import is_mirror_name
-from server.identity.api.models_grants import GrantsCreateOutput, GrantsShareAgentInput
+from server.identity.api.models_grants import GrantsShareAgentInput
 from server.identity.app import agent_shares
+from server.identity.app.grants import Granted
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceCheckInput,
@@ -37,7 +38,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import conformance, mirrors
+from server.knowledge.app import conformance, mirrors, worker_spec
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
@@ -52,6 +53,7 @@ from server.knowledge.domain.assigned_source import (
     assigned_uri,
     decode_assigned_source,
     encode_assigned_source,
+    with_options,
 )
 from server.knowledge.domain.mcp_worker_source import (
     WorkerSourceRefused,
@@ -71,7 +73,7 @@ from server.observability.budget_shape import current_budget_shape, note_budget_
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
-from tests.unit.principals import acting_as, principal
+from tests.unit.principals import acting_as, over_http, principal
 
 _CREATED = datetime(2026, 1, 2, 3, 4, 5)
 ORG = "acme"
@@ -156,6 +158,8 @@ class _Registry:
         self.turn_busy = False
         # The sync state by source name, as written or seeded.
         self.states: dict[str, dict[str, str]] = {}
+        # The name of each live source read.
+        self.source_reads: list[str] = []
 
     def put(
         self, source_id: str, *document_ids: str, actor: str = domain.SYNC_WORKER_ACTOR
@@ -194,6 +198,7 @@ class _Registry:
         return any(domain.is_assigned(row) and row.active for row in self.rows.values())
 
     async def get_source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        self.source_reads.append(name)
         row = self.rows.get(name)
         return row if row is not None and row.active else None
 
@@ -298,6 +303,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
 
     monkeypatch.setattr(assigned, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
+    monkeypatch.setattr(worker_spec, "store", fake)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "_require_no_erasure", no_erasure)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
@@ -313,6 +319,8 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     monkeypatch.setattr("server.knowledge.app.source_push.retire", no_push)
     # No source has a card unless a test gives it one.
     monkeypatch.setattr(catalog_store, "read_cards", no_cards)
+    # A new mirrored assignment needs mirrored sources on (`sources.mirror_refusal`).
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     return fake
 
 
@@ -381,6 +389,9 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "access",
     # A bool: whether search shows org-wide and link-shared copies.
     "discover_org_wide",
+    # A bool and an entity kind's name, at most 32 characters of [a-z0-9_].
+    "identity_stream",
+    "identity_kind",
     # At most 64 characters, compared with the hash the server computes and never stored.
     "preview_sha256",
     # The contract an admin sets on the source's card, never in its config: a rung name and
@@ -396,7 +407,21 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     # Who reads the answer, which every content read takes: everyone, public, group:<id>
     # or user:<person>, any other text refused 422 (`reach.parse_audience`); never stored.
     "audience",
+    # A webhook id the namespace's registry must hold, stored on the card, and a bool.
+    "owner_webhook",
+    "derived",
+    # A mail source's: a closed choice of one word, email addresses each refused unless
+    # it is one, a person admin's statements of a mailbox's purpose and owning team, and
+    # a bool, all stored on the card.
+    "shape",
+    "mailboxes",
+    "mailbox_attestations",
+    "mailbox_credential_ack",
+    # A bool: whether decisions are mined from the copies, stored in the source's controls.
+    "mine_decisions",
 }
+# A bool may name the credential it acknowledges: it cannot carry one.
+_NAMED_BOOLS = {"mailbox_credential_ack"}
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]
 
@@ -410,6 +435,9 @@ def test_no_registration_field_can_carry_an_endpoint_a_tool_name_or_a_credential
     assert set(op.input_model.model_fields) == _INPUT_FIELDS
     assert set(AssignedItem.model_fields) == {"id"}
     for name in _CONFIG_FIELDS | _INPUT_FIELDS:
+        if name in _NAMED_BOOLS:
+            assert op.input_model.model_fields[name].annotation == bool | None
+            continue
         assert not _FORBIDDEN.search(name), name
     assert AssignedSourceConfig.model_config["extra"] == "forbid"
     assert AssignedItem.model_config["extra"] == "forbid"
@@ -569,6 +597,23 @@ def test_an_unchanged_assignment_writes_no_row(registry: _Registry) -> None:
         registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified("cd" * 32))}
 
 
+def test_an_assignment_never_writes_the_controls_that_hold_its_mining_switch(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later assignment of a source rewrites its controls row: the mining
+    switch a namespace administrator turned on lives there (`mining.switch_of`), while
+    every assignment rewrites the registration row's options."""
+    from server.knowledge.store import source_controls as controls_store
+
+    async def refuse(*_: Any, **__: Any) -> None:
+        raise AssertionError("an assignment wrote the source's controls")
+
+    monkeypatch.setattr(controls_store, "insert_controls", refuse)
+    _assign()
+    changed = _assign(generation=2, max_documents=10)
+    assert changed.changed and len(registry.written) == 2
+
+
 def _qualified(digest: str) -> dict[str, Any]:
     """A sync state whose record holds a live report of the revision `digest`."""
     report = {
@@ -641,6 +686,70 @@ def test_only_the_registrant_changes_an_assignment(
         f"source 'notes' is managed by {HOST}; only that subject changes it"
     )
     assert len(registry.written) == 1
+
+
+@pytest.mark.parametrize("between", ["rebound", "removed"])
+def test_an_mcp_call_keeps_the_digest_the_source_holds_under_the_lease(
+    registry: _Registry, between: str
+) -> None:
+    """Fails when an MCP call that MCP's person check admitted on the digest it read
+    writes after a person rebound or removed the source, which puts back the digest the
+    person moved away from or binds a new source, or when the same call over HTTP, a
+    person's, is refused."""
+    _assign()
+    moved = "cd" * 32
+    agent_change = _body(items=[{"id": "page-1"}])
+    # The person's rebind approves a revision whose qualification is recorded.
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified(moved))}
+
+    async def race() -> None:
+        with _as(HOST), over_http(False):
+            assert await assigned.assign_person_fields(agent_change) == ()
+            # The person's change lands between the check and the agent's handler.
+            if between == "rebound":
+                with over_http():
+                    rebind = _body(profile_digest=moved)
+                    await assigned.handle_knowledge_source_worker_assign(rebind)
+            else:
+                del registry.rows["notes"]
+            await assigned.handle_knowledge_source_worker_assign(agent_change)
+
+    with pytest.raises(LoomServerError) as refused:
+        asyncio.run(race())
+    detail = refused.value.to_detail()
+    assert (detail["code"], detail["fields"]) == ("OP_NOT_ON_MCP", ["profile_digest"])
+    if between == "rebound":
+        assert decode_assigned_source(registry.rows["notes"])[0].profile_digest == moved
+        assert len(registry.written) == 2
+    else:
+        assert "notes" not in registry.rows and len(registry.written) == 1
+
+    async def person() -> Any:
+        with _as(HOST), over_http():
+            return await assigned.handle_knowledge_source_worker_assign(agent_change)
+
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified(DIGEST))}
+    assert asyncio.run(person()).changed
+    assert decode_assigned_source(registry.rows["notes"])[0].profile_digest == DIGEST
+
+
+def test_a_served_mcp_assignment_reads_the_source_once_under_the_lease(
+    registry: _Registry,
+) -> None:
+    """Fails when an MCP assignment that keeps its digest reads the source it changes
+    more than once under the lease: the binding check's read is the one the plan uses."""
+    _assign()
+    change = _body(items=[{"id": "page-1"}])
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified(DIGEST))}
+
+    async def call() -> Any:
+        with _as(HOST), over_http(False):
+            assert await assigned.assign_person_fields(change) == ()
+            registry.source_reads.clear()
+            return await assigned.handle_knowledge_source_worker_assign(change)
+
+    assert asyncio.run(call()).changed
+    assert registry.source_reads == ["notes"]
 
 
 def _set_paused(paused: bool, caller: Any) -> Any:
@@ -826,6 +935,25 @@ def test_every_source_op_but_list_inspect_remove_and_sync_now_refuses_an_assigne
         decode_assigned_source(gone)
 
 
+def test_inspect_answers_the_identity_options_the_assignment_stored(registry: _Registry) -> None:
+    """Fails when `knowledge.source.inspect` does not answer whether the source streams
+    identities and the entity kind its users are recorded as, or answers a kind for a
+    source that streams none."""
+
+    async def inspect() -> Any:
+        with acting_as(principal("viewer", subject="sa:reader", namespaces=(HOME,))):
+            return await source_ops.handle_knowledge_source_inspect(
+                KnowledgeSourceInspectInput(org=ORG, namespace=HOME, name="notes")
+            )
+
+    _assign()
+    shown = asyncio.run(inspect())
+    assert (shown.identity_stream, shown.identity_kind) == (False, "")
+    _assign(identity_stream=True, identity_kind="member")
+    shown = asyncio.run(inspect())
+    assert (shown.identity_stream, shown.identity_kind) == (True, "member")
+
+
 def test_assignment_waits_for_the_fleet(registry: _Registry) -> None:
     """Fails when an assignment is written beside a process without the `worker_subject`
     column, or when its refusal does not say the rollout holds it back: the reason is how
@@ -920,15 +1048,9 @@ def test_a_row_rewritten_without_the_column_is_not_assigned() -> None:
 def test_an_agent_share_is_refused_while_an_assigned_source_is_active(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def create_grant(input: Any, may_replace: Any = None) -> GrantsCreateOutput:
+    async def store_grant(input: Any, may_replace: Any = None) -> Granted:
         registry.granted.append(input.subject)
-        return GrantsCreateOutput(
-            org=input.org,
-            namespace=input.namespace,
-            subject=input.subject,
-            role=input.role,
-            granted_at=_CREATED,
-        )
+        return Granted(_CREATED, input.subject, [], None)
 
     async def unrestricted(org: str, namespace: str) -> bool:
         return False
@@ -939,7 +1061,7 @@ def test_an_agent_share_is_refused_while_an_assigned_source_is_active(
     async def nothing_granted(org: str, subject: str) -> dict[str, str]:
         return {}
 
-    monkeypatch.setattr(agent_shares, "create_grant", create_grant)
+    monkeypatch.setattr(agent_shares, "store_grant", store_grant)
     monkeypatch.setattr("server.auth.authz.may_be_restricted", unrestricted)
     monkeypatch.setattr(agent_shares.machines, "get", no_machine)
     monkeypatch.setattr(agent_shares.agents, "granted", nothing_granted)
@@ -1192,6 +1314,36 @@ def test_a_name_is_refused_while_its_retirement_is_pending(registry: _Registry) 
     assert registry.rows["notes"].active and registry.rows["notes"].source_id == again.source_id
 
 
+def test_a_removed_org_identity_sources_name_waits_for_its_evidence_retirement(
+    registry: _Registry,
+) -> None:
+    """Fails when a new source takes the name of a removed org identity source whose row
+    still holds the designation: the new row would hide it from the retirement pass, and
+    the removed directory's aliases and people would never be retired."""
+    _assign(identity_stream=True)
+    _remove()
+    registry.queue.clear()
+    registry.rows["notes"] = with_options(registry.rows["notes"], org_identity=True)
+    assert _refusal() == (409, "SOURCE_RETIRING")
+    registry.rows["notes"] = with_options(registry.rows["notes"], org_identity=False)
+    assert _assign().created is True
+
+
+def test_the_org_identity_source_keeps_its_identity_stream_on(registry: _Registry) -> None:
+    """Fails when an assignment turns the identity stream off on the org's designated
+    source, which would leave it designated with no turn to keep the org's memberships
+    within their bound."""
+    _assign(identity_stream=True)
+    registry.rows["notes"] = with_options(registry.rows["notes"], org_identity=True)
+    with pytest.raises(LoomServerError) as refused:
+        _assign(identity_stream=False)
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"]) == (422, "org_identity_source")
+    # An assignment that leaves the stream as it is keeps the designation.
+    _assign(generation=2)
+    assert registry.written[-1].org_identity and registry.written[-1].identity_stream
+
+
 def test_a_source_added_again_under_a_name_owns_no_old_copy(registry: _Registry) -> None:
     first = _assign().source_id
     registry.put(first, "page-1", "page-2")
@@ -1288,6 +1440,45 @@ def test_a_members_own_document_at_a_look_alike_address_is_not_retired(
     assert pages == [copies]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+def test_a_source_s_documents_count_an_email_thread_once(tmp_path: Path) -> None:
+    """Fails when the count of a source's documents counts an email thread's later
+    parts, or leaves out a first part, a copy of another item type with a `part`, or
+    counts the copy at the address it is told to leave out."""
+    ch = KeptCH(tmp_path, ddl("documents"))
+    mine = "11111111-2222-4333-8444-555555555555"
+    thread = {"source_item_type": "email_thread"}
+    rows = [
+        ("conv-1", {**thread, "part": 0, "parts": 3}),
+        ("conv-1#part-1", {**thread, "part": 1}),
+        ("conv-1#part-2", {**thread, "part": 2}),
+        ("page-1", {}),
+        ("sheet-1", {"source_item_type": "sheet", "part": 2}),
+        ("probe", {}),
+    ]
+    for document_id, metadata in rows:
+        asyncio.run(
+            ch.execute(
+                "INSERT INTO loom.documents (org, namespace, source_uri, content, metadata, "
+                "version, actor) SELECT {org:String}, {ns:String}, {uri:String}, 'text', "
+                "{metadata:String}, 1, {actor:String}",
+                {
+                    "org": ORG,
+                    "ns": HOME,
+                    "uri": assigned_uri(mine, document_id),
+                    "metadata": json.dumps(metadata),
+                    "actor": domain.SYNC_WORKER_ACTOR,
+                },
+            )
+        )
+    probe = assigned_uri(mine, "probe")
+    assert asyncio.run(source_store.count_assigned_copies(ORG, HOME, mine, ch=ch)) == 6
+    counted = source_store.count_assigned_documents_by_partition(
+        ORG, HOME, mine, besides=probe, limit=10, ch=ch
+    )
+    assert asyncio.run(counted) == (3, {"": 3})
+
+
 def _preview(**changes: Any) -> Any:
     async def call() -> Any:
         body = KnowledgeSourceWorkerAssignPreviewInput(**_body(**changes).model_dump())
@@ -1320,6 +1511,38 @@ def test_a_mirrored_assignment_waits_for_every_process_to_store_lists(
         assert (refused.value.status_code, refused.value.to_detail()["code"]) == (503, "OVERLOADED")
     assert len(registry.written) == written
     assert registry.queue == {}
+
+
+def test_a_new_mirrored_assignment_or_a_switch_to_one_needs_mirrored_sources(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored assignment, its preview, or a switch of a namespace source to
+    `access: mirrored` is taken with mirrored sources off, or a mirrored assignment sent
+    again, which keeps its worker's turns, is refused."""
+
+    def refused(call: Any, name: str) -> dict[str, Any]:
+        with pytest.raises(LoomServerError) as caught:
+            call(name=name, access="mirrored")
+        assert caught.value.status_code == 422
+        return caught.value.to_detail()
+
+    assert _assign(access="mirrored").created is True
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    assert _assign(access="mirrored").changed is False
+    assert _preview(access="mirrored").access_rule.reader_policy == (
+        domain.POLICY_SOURCE_PERMISSION_CHECKED
+    )
+    written = len(registry.written)
+    for call in (_assign, _preview):
+        detail = refused(call, "other")
+        assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "mirrored_sources_off")
+        assert "knowledge_mirrored_sources_enabled" in detail["message"]
+    assert _assign(name="plain").created is True
+    for call in (_assign, _preview):
+        detail = refused(call, "plain")
+        assert detail["reason"] == "mirrored_sources_off"
+    assert len(registry.written) == written + 1
+    assert registry.rows["plain"].access == domain.NAMESPACE_ACCESS
 
 
 def test_a_mirrored_assignment_names_the_rollout_beside_a_process_without_the_subject_column(

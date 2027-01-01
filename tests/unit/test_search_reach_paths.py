@@ -37,10 +37,10 @@ RESOLVERS: dict[str, frozenset[str]] = {
             "AudienceCut",
         }
     ),
-    # what the bound reach narrowed, and the audience a next call names again: no
-    # namespace is resolved
+    # what the bound reach narrowed and how many namespaces it withheld for their label,
+    # and the audience a next call names again: no namespace is resolved
     "server.auth.reach": frozenset(
-        {"audience_cut", "narrowed", "withheld_namespaces", "sent_argument"}
+        {"audience_cut", "narrowed", "withheld_namespaces", "withheld_counts", "sent_argument"}
     ),
     # the collection tree, whose members a search reads through `readable_subset`
     "server.auth.sharing": frozenset({"tree", "is_collection"}),

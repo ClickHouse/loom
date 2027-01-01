@@ -27,7 +27,6 @@ from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import (
     _MCP_ATOMIC_OPS,
     _MCP_CODE_CORE_OPS,
-    _MCP_CONTEXT_OPS,
     _MCP_CORE_OPS,
     _MCP_HIDDEN_OPS,
     MCP_ASSISTANT_OPS,
@@ -222,6 +221,34 @@ def test_the_copy_rules_page_calls_the_four_ops_it_gives_no_reason_to_be_off():
         assert name not in NOT_IN_DASHBOARD, name
 
 
+def test_the_worker_profiles_dialog_calls_the_two_ops_it_gives_no_reason_to_be_off():
+    """The Sources section's Worker profiles dialog reads the provisioned profiles and
+    sends an approval or its revoke (frontend/src/api/knowledgeSources.ts). Fails when
+    either op still names a reason for having no dashboard control, or when the dialog no
+    longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    for name in ("knowledge.source.worker_profiles", "knowledge.source.worker_approve"):
+        assert "dashboard" in op_reach(name), name
+        assert name not in NOT_IN_DASHBOARD, name
+
+
+def test_the_worker_account_controls_call_the_three_ops_they_give_no_reason_to_be_off():
+    """The Worker accounts dialog enrolls an operator's connection, and a team source's row
+    menu links and unlinks an account (frontend/src/api/knowledgeSources.ts). Fails when
+    one of the three ops still names a reason for having no dashboard control, or when no
+    control calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    for name in (
+        "knowledge.source.worker_enroll",
+        "knowledge.source.worker_link",
+        "knowledge.source.worker_unlink",
+    ):
+        assert "dashboard" in op_reach(name), name
+        assert name not in NOT_IN_DASHBOARD, name
+
+
 def test_manifest_finds_the_known_reach_paths():
     # SDK wrapper: sdk/python/loom/memory.py posts /v1/memory.pin
     assert "sdk_method" in op_reach("memory.pin")
@@ -364,6 +391,9 @@ def test_every_catalogue_says_all_exactly_when_the_all_listing_lists_the_op():
 
 
 def test_catalogue_facets_are_additive_and_json_shaped():
+    # The fixed read rosters, as their listings carry them
+    context = {t["name"] for t in _listing("context", True)}
+    recall = {t["name"] for t in _listing("recall", True)}
     for op in ALL_OPERATIONS:
         f = catalogue_facets(op)
         assert set(f) == {"maturity", "reach", "toolsets"}
@@ -372,7 +402,7 @@ def test_catalogue_facets_are_additive_and_json_shaped():
         # a hidden op is on none but the assistant roster; `all` only when the all
         # listing carries it
         assert f["toolsets"] == sorted(f["toolsets"])
-        # `tasks` is the task inbox plane's own roster
+        # `tasks` is the task inbox plane's own roster; `recall` is the known-key reader's
         assert set(f["toolsets"]) <= {
             "all",
             "assistant",
@@ -380,6 +410,7 @@ def test_catalogue_facets_are_additive_and_json_shaped():
             "coding",
             "context",
             "core",
+            "recall",
             "tracker",
             "tasks",
         }
@@ -388,7 +419,8 @@ def test_catalogue_facets_are_additive_and_json_shaped():
         assert ("all" in f["toolsets"]) == listed_under_all(op)
         assert ("core" in f["toolsets"]) == ("mcp_core" in op.reach)
         assert ("atomic" in f["toolsets"]) == ("mcp_atomic" in op.reach)
-        assert ("context" in f["toolsets"]) == (op.name in _MCP_CONTEXT_OPS)
+        assert ("context" in f["toolsets"]) == (op.mcp_tool_name in context), op.name
+        assert ("recall" in f["toolsets"]) == (op.mcp_tool_name in recall), op.name
         json.dumps(f)
 
 

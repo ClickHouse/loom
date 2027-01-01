@@ -25,7 +25,6 @@ import {
   type Coverage,
   type FacetFieldCounts,
   type Identity,
-  type ReadCoverage,
   type ReadCoverageLeg,
   type KnowledgeHit,
   type KnowledgeLive,
@@ -37,7 +36,7 @@ import {
   searchKnowledgeLive,
 } from "../api";
 import { type NewReportSearch, searchReference } from "../api/reports";
-import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
+import { NOT_ANSWERED, pastCoverage, SINCE } from "../lib/pastTimeWords";
 import { Alert } from "../components/ui/Alert";
 import { AuthorityBadge, CreatedAt, RerankScore } from "../components/ReadEvidence";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -76,7 +75,7 @@ import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { usePlaceSources } from "../lib/usePlaceSources";
 import { useRowNav } from "../lib/useRowNav";
 import { MAYBE_DELETED } from "./DocumentAtTime";
-import { facetFieldsOf, facetTypes, LibraryFacets, useCountedFields } from "./LibraryFacets";
+import { facetTypes, LibraryFacets, personGroupingRefusal, useCountedFields, useFacetFields } from "./LibraryFacets";
 import { PassageFilterRow, passageFiltersSent, usePassageFilters } from "./LibraryPassageFilters";
 import { LiveSourcePicker, LiveSourceResults } from "./LiveSourcePicker";
 
@@ -154,16 +153,20 @@ const METHOD_LABELS = [
   ["brute_force", "Brute force"],
 ] as const;
 
-// Why a search ranked an indexed namespace by brute force, for each word the server sends.
-// A word a later server sends has none and is not shown.
+// Why a search ranked a namespace by brute force rather than by its method, for each word
+// the server sends. A word a later server sends has none and is not shown.
 const SKIP_WORDS = new Map([
   ["building", "index building"],
   ["merging", "index merging"],
   ["filtered", "filtered search"],
+  ["permission", "label removals"],
   ["page_size", "large page"],
+  ["version_resolved", "past record time"],
   ["requested", "brute force requested"],
   ["unverified", "index not verified"],
   ["failed", "index failed"],
+  ["cold", "index not loaded"],
+  ["below_min_size", "below graph minimum"],
 ]);
 
 // What ranks a search's lexical leg: a namespace's stored term counts, or its chunks'
@@ -173,10 +176,10 @@ const LEXICAL_LABELS = [
   ["text", "Text"],
 ] as const;
 
-/** What ranked the vector leg of the search on screen, and why any indexed namespace was
- *  scanned (in a search of several places, with the place), then what ranked its lexical
- *  leg; "" for a search with neither leg and for a server that does not say. Engine detail:
- *  the count holds it behind a tip, for whoever asks. */
+/** What ranked the vector leg of the search on screen, and why any namespace was scanned
+ *  rather than ranked by its method (in a search of several places, with the place), then
+ *  what ranked its lexical leg; "" for a search with neither leg and for a server that does
+ *  not say. Engine detail: the count holds it behind a tip, for whoever asks. */
 function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: string) => string): string {
   const ranked = found.vector_methods ?? [];
   const methods = METHOD_LABELS.filter(([method]) => ranked.includes(method)).map(([, label]) => label);
@@ -219,11 +222,6 @@ function shortName(uri: string): string {
       .split("/")
       .pop() || uri
   );
-}
-
-/** The block a search at a record time answers; null for any other. */
-function pastCoverage(coverage: Coverage | ReadCoverage | null | undefined): Coverage | null {
-  return coverage && "clock" in coverage ? coverage : null;
 }
 
 /** Where an imported copy is from and how old its text is at most: its source, and
@@ -360,7 +358,7 @@ export function LibraryPassages({
   // source picker; a search at a record time takes neither, so it is not read for one.
   const filters = usePassageFilters();
   const placeSources = usePlaceSources(org, home, !!knownAsOf);
-  const facetFields = useMemo(() => facetFieldsOf(placeSources.read), [placeSources.read]);
+  const facetFields = useFacetFields(org, home, placeSources.read);
   const counting = useCountedFields(facetFields, `${org}\n${home}`);
   const types = useMemo(() => facetTypes(facetFields), [facetFields]);
   const sent = passageFiltersSent(filters.state, tags, !!knownAsOf, { counted: counting.counted, types });
@@ -560,6 +558,10 @@ export function LibraryPassages({
         if (most > asked.topK) void search(q, most);
         return;
       }
+      // A namespace read denies person grouping: the fields counted change, and the filter
+      // row's change searches once more without them.
+      const personRefusal = personGroupingRefusal(e);
+      if (personRefusal && counting.personRefused(personRefusal)) return;
       // A report names a response, and the last one failed.
       dropUnfound();
       // The hits it would have replaced stay (a failed Show more, say).
@@ -837,6 +839,7 @@ export function LibraryPassages({
             leg={answer?.counted?.leg ?? null}
             searching={busy && !paging && !!want.current}
             onRetry={() => void search(want.current ?? "", TOP_K)}
+            personOff={counting.personOff}
           />
         )}
         {!knownAsOf && (

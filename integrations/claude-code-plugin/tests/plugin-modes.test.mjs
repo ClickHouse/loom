@@ -21,13 +21,22 @@ import {
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
-import { LISTED, runSession } from "./mode-session.mjs";
+import { LISTED, runSession as scriptedSession } from "./mode-session.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const hookScripts = fs
   .readdirSync(path.join(root, "hooks"))
   .filter((f) => /^loom-[a-z-]+\.mjs$/.test(f))
   .map((f) => f.replace(/\.mjs$/, ""));
+
+// At the default 3 s a slow machine's start gives up on its pack, and the prompt then asks
+// `namespace.try_ontology`. The stub answers every request, so these requests get a minute.
+const BOUNDS = {
+  LOOM_HOOK_TIMEOUT_MS: "60000",
+  LOOM_PROMPT_PACK_TIMEOUT_MS: "60000",
+  LOOM_PROMPT_PACK_PICK_TIMEOUT_MS: "60000",
+};
+const runSession = ({ env, ...session } = {}) => scriptedSession({ ...session, env: { ...BOUNDS, ...env } });
 
 /** The planes a hook script names in its `planeEnabled("<plane>")` checks. */
 function declared(script) {
@@ -323,7 +332,7 @@ test("in a checkout no index holds, a session at the default sends the code requ
     const { consumer, repos, ...rest } = JSON.parse(raw);
     assert.match(consumer, /^claude-code-/);
     assert.deepEqual(repos, ["github.com/example/app"]);
-    assert.deepEqual(rest, {});
+    assert.deepEqual(rest, { include_per_item: "own" });
   }
   for (const s of [auto, off, on]) assert.equal(s.promptContext, "");
   // Zero requests to the code index carry the prompt's text, at any setting.

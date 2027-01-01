@@ -48,7 +48,7 @@ from server.core import (
 from server.core.background import retrieve_task
 from server.core.ch_errors import error_line
 from server.core.error_summary import error_summary
-from server.core.errors import LoomServerError, OverloadedError, ValidationError
+from server.core.errors import BACKEND_NOT_NOW, LoomServerError, OverloadedError, ValidationError
 from server.core.tenant_pool import TenantPool, no_reserve
 from server.settings import settings
 
@@ -153,6 +153,12 @@ class PgPoolBusyError(OverloadedError):
 class PgSessionBusyError(OverloadedError):
     """503 OVERLOADED: every dedicated Postgres session of its class in this process
     stayed open for as long as the task may wait (`acquire_wait_s`)."""
+
+
+# A store that cannot answer now, so a later try may: `BACKEND_NOT_NOW` (ClickHouse down or
+# past a statement's deadline, a busy pool, the Postgres busy errors above among them) or
+# Postgres not answering. Not in server.core.errors, which this module imports.
+STORE_NOT_NOW = (*BACKEND_NOT_NOW, PostgresUnavailableError)
 
 
 # not a setting: the connections a web process opens beside pg_pool_max_size for the pool's
@@ -274,6 +280,11 @@ def answer_request() -> None:
     _answering.set(True)
 
 
+def answering() -> bool:
+    """Whether the current context answers a request (`answer_request`)."""
+    return _answering.get()
+
+
 def leave_request(ctx: contextvars.Context) -> contextvars.Context:
     """`ctx` for a task that outlives its request: background waits, no reservation, and
     no place of a latch proof or the heartbeat, so a task started inside one takes a
@@ -317,6 +328,17 @@ def _pool_places() -> TenantPool:
             _pool_size, reserve=lambda _size: _reserved_now(), floor=2
         )
     return places
+
+
+def pool_has_room(places: int) -> bool:
+    """Whether `places` more pooled connections are free on this loop with no request
+    waiting for one, or the pool has no bound. For optional work beside a request's own
+    reads, which starts only then, as `ch.pool_has_room` says of a ClickHouse slot. The
+    tenant reserve is not counted as free: optional work leaves it to the orgs it is
+    kept for."""
+    pool = _pool_places()
+    size, reserve, _floor = pool.bounds()
+    return not size or (pool.waiters == 0 and pool.in_use + places <= size - reserve)
 
 
 def latch_proof_place() -> AbstractAsyncContextManager[None]:
@@ -783,9 +805,9 @@ def idle_across_ch_read_ms() -> int:
     return idle_across_ch_ms(reads=1)
 
 
-def idle_across_ch_ms(*, reads: int = 0, writes: int = 0) -> int:
-    """How long a transaction may sit idle while `reads` ClickHouse reads and `writes`
-    inserts run one after another: every attempt the client makes of each
+def idle_across_ch_ms(*, reads: int = 0, writes: int = 0, ddls: int = 0) -> int:
+    """How long a transaction may sit idle while `reads` ClickHouse reads, `writes` inserts
+    and `ddls` DDL statements run one after another: every attempt the client makes of each
     (`ch_replica_bound_retries` more after the first, each up to its class's timeout) and
     10 s for its reconnects, never below the pool's own limit; 0 (none) when a class they
     use is unbounded. A process that stops mid-transaction then releases its locks within
@@ -794,7 +816,7 @@ def idle_across_ch_ms(*, reads: int = 0, writes: int = 0) -> int:
 
     attempts = 1 + settings.ch_replica_bound_retries
     total_s = 0.0
-    for cls, calls in (("read", reads), ("write", writes)):
+    for cls, calls in (("read", reads), ("write", writes), ("ddl", ddls)):
         if not calls:
             continue
         timeout_s = class_timeout_s(cls)
@@ -941,6 +963,7 @@ def _raise_if_unavailable(
     if isinstance(e, LoomServerError):
         return  # already the answer, a refusal raised in the block included
     _raise_if_tenancy_refused(e)
+    _raise_if_org_moving(e)
     if lost or is_outage(e):
         raise PostgresUnavailableError(
             "the commit's answer was lost" if outcome_unknown else "Postgres did not answer",
@@ -973,6 +996,26 @@ def _raise_if_tenancy_refused(e: BaseException) -> None:
             "this cell's Postgres refused a write from a session without the tenancy "
             "marker; see loom doctor, or run with LOOM_CELL set"
         ) from None
+
+
+# The SQLSTATE of `tenancy_fence`, which refuses a write of an org a move has fenced
+# (schemas/pg_migrations/192_org_move.sql).
+ORG_MOVING_SQLSTATE = "LT002"
+
+
+def _raise_if_org_moving(e: BaseException) -> None:
+    """503 ORG_MOVING for a write `tenancy_fence` refused, from the JSON its DETAIL holds."""
+    if getattr(e, "sqlstate", None) != ORG_MOVING_SQLSTATE:
+        return
+    from server.core.errors import OrgMovingError
+
+    try:
+        detail = json.loads(getattr(e, "detail", None) or "{}")
+    except ValueError:
+        detail = {}
+    if not isinstance(detail, dict):
+        detail = {}
+    raise OrgMovingError(str(detail.get("org") or ""), str(detail.get("state") or "")) from None
 
 
 # The setting that marks a session as one that ran the tenancy check: the WHEN of the org
@@ -1446,19 +1489,20 @@ async def _close(conn: Any) -> None:
 # not a setting: an idle lock session lives as long as an idle pooled connection does
 _LOCK_IDLE_LIFETIME_S = 300.0
 # not a setting: one round trip on a live backend, so it trips only on a dead reused session
-_LOCK_FIRST_STATEMENT_TIMEOUT_S = 1.0
+_LOCK_SETUP_TIMEOUT_S = 1.0
 
 
 class LockSession:
-    """A session for a source write's advisory lock (`lock_session`). `first_timeout_s`
-    bounds its first statement. The caller sets `dirty` while its own lock statements run: a
-    session cut off in them may hold a lock, so its release terminates it."""
+    """A session for a source write's advisory lock (`lock_session`). `setup_timeout_s`
+    bounds each statement that sets its timeouts. The caller sets `dirty` while its own lock
+    statements run: a session cut off in them may hold a lock, so its release terminates
+    it."""
 
     def __init__(self, conn: Any, *, reused: bool) -> None:
         self.conn = conn
         self.reused = reused
-        self.first_timeout_s = (
-            _LOCK_FIRST_STATEMENT_TIMEOUT_S if reused else settings.pg_statement_timeout_ms / 1000
+        self.setup_timeout_s = (
+            _LOCK_SETUP_TIMEOUT_S if reused else settings.pg_statement_timeout_ms / 1000
         )
         self.dirty = False
         self.stacked = False

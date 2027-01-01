@@ -44,8 +44,9 @@ log = logging.getLogger(__name__)
 
 async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
     """The registry row of `namespace`, active or not, read as of every write
-    that landed (a concurrent first sign-in may have just written it)."""
-    from server.core.ch import own_write_reads
+    that landed (a concurrent first sign-in may have just written it). A decision
+    statement: `free_name` takes a name it answers None for."""
+    from server.core.ch import decision_reads, own_write_reads
 
     if pg.enabled():
         head = await pg_registry.row(org, namespace, ("active", "contact_email", "password_hash"))
@@ -56,7 +57,7 @@ async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
             "contact_email": head["contact_email"],
             "sso": not head["password_hash"],
         }
-    with own_write_reads():
+    with own_write_reads(), decision_reads():
         row = await get_client().query_one(
             """
             SELECT active, toString(contact_email) AS contact_email, password_hash = '' AS sso
@@ -72,8 +73,9 @@ async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
 async def accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
     """Every registry row in `org` whose contact is `ident`, active or not
     (deleted ones keep it; a released one has it cleared), read as of every
-    write that landed."""
-    from server.core.ch import own_write_reads
+    write that landed. A decision statement: a sign-in admits, finishes or provisions an
+    account by what it answers."""
+    from server.core.ch import decision_reads, own_write_reads
 
     if pg.enabled():
         rows = await pg_registry.select(
@@ -92,7 +94,7 @@ async def accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
             }
             for r in rows
         ]
-    with own_write_reads():
+    with own_write_reads(), decision_reads():
         rows = await get_client().query_all(
             """
             SELECT namespace, toString(owner_email) AS owner, active, tags,
@@ -127,8 +129,9 @@ async def _finish_provisioning(org: str, accounts: list[dict[str, Any]]) -> None
 
 
 async def _ever_granted(org: str, account: dict[str, Any]) -> bool:
-    """Whether any grant row, live, revoked or pending, names the owner."""
-    from server.core.ch import own_write_reads
+    """Whether any grant row, live, revoked or pending, names the owner. A decision
+    statement: the owner grant is written when it answers False."""
+    from server.core.ch import decision_reads, own_write_reads
 
     if pg.enabled():
         return await pg_grants.exists(
@@ -138,7 +141,7 @@ async def _ever_granted(org: str, account: dict[str, Any]) -> bool:
             account["owner"],
         )
 
-    with own_write_reads():
+    with own_write_reads(), decision_reads():
         row = await get_client().query_one(
             """
             SELECT 1 AS x FROM loom.namespace_grants
@@ -245,7 +248,12 @@ async def jit_provision_for_email(
             )
     except (login.SignInUnavailable, OrgSuspendedError, OrgNotFoundError):
         raise
-    except Exception as e:  # a read or write that failed or ran out of time: retryable
+    except pg.STORE_NOT_NOW as e:  # retryable, an expected outage: one line, no traceback
+        log.warning(
+            "oidc jit: sign-up of %r in %s unavailable: %s: %s", ident, org, type(e).__name__, e
+        )
+        raise login.SignInUnavailable from e
+    except Exception as e:  # anything else is unexpected: keep the traceback
         log.error("oidc jit: sign-up of %r in %s failed: %s", ident, org, e, exc_info=True)
         raise login.SignInUnavailable from e
 
@@ -276,7 +284,12 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
         await _finish_provisioning(org, await accounts_naming(org, ident))
     except (OrgSuspendedError, OrgNotFoundError):
         raise
-    except Exception as e:  # a read or write that failed or ran out of time: retryable
+    except pg.STORE_NOT_NOW as e:
+        log.warning(
+            "oidc jit: finishing %r in %s unavailable: %s: %s", ident, org, type(e).__name__, e
+        )
+        raise login.SignInUnavailable from e
+    except Exception as e:  # anything else is unexpected: keep the traceback
         log.error("oidc jit: finishing %r in %s failed: %s", ident, org, e, exc_info=True)
         raise login.SignInUnavailable from e
 

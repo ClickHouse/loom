@@ -37,7 +37,7 @@ from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.store import Identity, MemoryRow, history, pg_memory, reads
 from server.operations.base import Role
 from tests.unit.memory_rows import CONTENT_KEY, sealed
-from tests.unit.memory_store import MemoryStore
+from tests.unit.memory_store import MemoryStore, pair_read_from
 
 Read = Callable[[Identity], Awaitable[MemoryRow | None]]
 
@@ -202,6 +202,7 @@ def source_read(monkeypatch: pytest.MonkeyPatch, table: MemoryStore) -> Any:
         return False
 
     monkeypatch.setattr(memory_repo, "get_by_key", _get)
+    pair_read_from(monkeypatch, _get)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     monkeypatch.setattr(handlers, "get_client", lambda: object())
     monkeypatch.setattr("server.auth.authz.may_be_restricted", _plain)
@@ -305,7 +306,8 @@ async def test_the_evidence_fallback_under_one_agent_reads_no_other_agents_row(
 
 class _Versions:
     """loom.memory_versions for a history listing: every version equal to each bound
-    `column = {param:String}` of the statement, newest first."""
+    `column = {param:String}` of the statement, newest first and without its value, and
+    then the values of the versions the second statement names (`vs`)."""
 
     def __init__(self, store: MemoryStore) -> None:
         self.store = store
@@ -313,7 +315,14 @@ class _Versions:
     async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
         binds = set(re.findall(r"(\w+) = \{(\w+):String\}", sql))
         rows = [r for r in self.store.versions if all(r[c] == params[p] for c, p in binds)]
-        return sorted(rows, key=lambda r: -int(r["version"]))
+        if "vs" in params:
+            return [
+                {k: r[k] for k in ("memory_id", "version", "value")}
+                for r in rows
+                if int(r["version"]) in params["vs"]
+            ]
+        listed = [{k: v for k, v in r.items() if k != "value"} for r in rows]
+        return sorted(listed, key=lambda r: -int(r["version"]))
 
 
 @pytest.mark.asyncio
@@ -335,6 +344,7 @@ async def test_a_history_under_any_agent_lists_the_named_users_revisions(
     wild = Identity(org="o", namespace="A", agent="*", user_id=user_id, session_id=session_id)
     listed = await history.list_history(wild, "k", scope=WHOLE_NAMESPACE, ch=_Versions(table))
     assert [v.user_id for v in listed] == writers
+    assert [v.value for v in listed] == [f"{w}'s note" for w in writers]
 
 
 @pytest.mark.asyncio
@@ -505,7 +515,14 @@ async def test_a_no_user_delete_in_no_session_hints_the_user_in_any_session(
         strong.append(kw.get("strong", False))
         return await read(identity, memory_key, **kw)
 
+    pair = memory_repo.live_heads_of_key
+
+    async def _pair(identity: Identity, memory_key: str, **kw: Any) -> list[MemoryRow]:
+        strong.append(kw.get("strong", False))
+        return await pair(identity, memory_key, **kw)
+
     monkeypatch.setattr(memory_repo, "get_by_key", _read)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", _pair)
     out = await handlers.handle_memory_delete(
         MemoryDeleteInput(org="o", namespace="A", agent="*", session_id=session_id, memory_key="k")
     )

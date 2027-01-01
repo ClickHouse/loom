@@ -77,6 +77,7 @@ _VALUES: dict[str, Any] = {
     "fetch.media_type": "text/markdown",
     "fetch.follow_ups": [_FOLLOW_UP],
     "fetch.tombstone": {"path": "$.archived", "equals": [True]},
+    "fetch.thread": {"shape": "issue_thread", "title_path": "$.title", "body_path": "$.body"},
     "list.created_path": "$.created",
     "list.author_path": "$.owner.name",
     "list.date_format": "epoch_s",
@@ -97,6 +98,13 @@ _VALUES: dict[str, Any] = {
     "pacing": {"requests_per_second": 2.5, "concurrency": 2},
     "conformance": {"words": ["listing"]},
     "fields": {"keep": ["body", "id", "title"], "redact": {"title": "mask"}},
+    "api_version": {"value": "2026-01", "server_info": True},
+    "mailboxes": {
+        "addresses": ["help@example.com"],
+        "call": _tool(_FETCH_SHA, address={"$value": "mailbox"}),
+        "type_path": "$.kind",
+        "types": {"team_shared": "shared"},
+    },
 }
 _HTTP_FETCH = {"path": ["pages", {"$value": "document_id"}], "headers": {"accept": "text/plain"}}
 _HTTP_LIST = {
@@ -121,8 +129,37 @@ def _with_http(raw: dict[str, Any], owner: str, http: dict[str, Any]) -> dict[st
     return raw
 
 
+# A value for each key of a live operation that version 2 adds, other than its default.
+_LIVE_OP_VALUES: dict[str, Any] = {
+    "live_ops[].kind": "status",
+    "live_ops[].credential_mode": "none",
+    "live_ops[].columns": [{"name": "title", "path": "$.title"}],
+    "live_ops[].item": {"id": "title", "title": "title"},
+    "live_ops[].max_rows": 20,
+    "live_ops[].max_result_bytes": 65_536,
+}
+
+
 def test_the_values_name_every_key_version_2_adds() -> None:
-    assert {*_VALUES, "fetch.http", "list.http"} == set(V2_DEFAULTS)
+    assert {*_VALUES, *_LIVE_OP_VALUES, "fetch.http", "list.http"} == set(V2_DEFAULTS)
+
+
+@pytest.mark.parametrize("dotted", sorted(_LIVE_OP_VALUES))
+def test_a_live_operation_key_moves_the_digest_only_off_its_default(dotted: str) -> None:
+    """Fails when a mapping whose live operations predate a key changes its digest
+    once the key's default is written out, or keeps it under another value."""
+    key = dotted.removeprefix("live_ops[].")
+    # An item names columns, so its operation has them.
+    columns = {"columns": _LIVE_OP_VALUES["live_ops[].columns"]} if key == "item" else {}
+
+    def with_op(**keys: Any) -> Mapping:
+        raw = json_fetch(v2())
+        raw["live_ops"] = [_LIVE_OP | columns | keys]
+        return _load(raw)
+
+    plain = digest(with_op())
+    assert digest(with_op(**{key: V2_DEFAULTS[dotted]})) == plain
+    assert digest(with_op(**{key: _LIVE_OP_VALUES[dotted]})) != plain
 
 
 @pytest.mark.parametrize("dotted", sorted(_VALUES))
@@ -130,8 +167,10 @@ def test_each_version_2_key_loads(dotted: str) -> None:
     """Fails when a key version 2 adds is refused under version 2, or loads without
     changing the digest."""
     plain = json_fetch(v2())
-    mapping = _load(_set(copy.deepcopy(plain), dotted, _VALUES[dotted]))
-    assert digest(mapping) != digest(_load(plain))
+    raw = _set(copy.deepcopy(plain), dotted, _VALUES[dotted])
+    if dotted == "fetch.thread":
+        del raw["fetch"]["text_path"]  # a thread's body is its text
+    assert digest(_load(raw)) != digest(_load(plain))
 
 
 @pytest.mark.parametrize(("owner", "http"), [("fetch", _HTTP_FETCH), ("list", _HTTP_LIST)])

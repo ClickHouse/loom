@@ -14,7 +14,16 @@ caller's view, and
 names the row, and the handler finds the row's namespace and checks it
 (`row_in_scope`, or `row_reach` on each namespace a consent names);
 `memory.apply_everywhere` and `memory.verify` read their `namespace` only with
-a key, and `decision.review` names a decision by id alone. The transport's
+a key, and `decision.review` names a decision by id alone.
+`assistant.feedback.submit` names an answer's run by id: the stored answer row
+admits its asker and its audience, and the handler checks any other caller on
+the answer's home namespace and on every namespace it read.
+`assistant.feedback.close` names a label by its run and labeler: the handler
+admits an admin of the answer's home namespace. `memory.publish_request` names
+a kept row by id: the handler finds the row's namespace as the caller reads it
+and serves the row's person alone. `memory.publish_decline` names a
+publication request by id: the handler declines only an open request that
+names the caller, a writer of its target. The transport's
 gate must not answer a scoped (ns_roles) token IDENTITY_INCOMPLETE before the
 handler runs — these are the ops the MCP core
 roster hands a conflict-resolution flow (`loom_memory_update_by_id`). A
@@ -35,7 +44,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.auth.authz import check_authorized, scope_flags
+from server.auth.authz import check_authorized, gate_flags
 from server.auth.jwt import AuthInfo, mint_token
 from server.core.errors import IdentityIncompleteError
 from server.memory import store as memory_repo
@@ -50,6 +59,8 @@ from tests.unit.principals import acting_as
 _OWN = "11111111-1111-1111-1111-111111111111"
 _FOREIGN = "22222222-2222-2222-2222-222222222222"
 _ROW_SCOPED = [
+    "assistant.feedback.close",
+    "assistant.feedback.submit",
     "audit.list",
     "audit.reads",
     "blacklist.remove",
@@ -64,12 +75,15 @@ _ROW_SCOPED = [
     "erasure.list",
     "erasure.status",
     "extraction_policy.get",
+    "knowledge.source.presenter_set",
     "knowledge.source.worker.claim",
     "live.query",
     "memory.apply_everywhere",
     "memory.get_by_id",
     "memory.instructions_plan",
     "memory.instructions_sync",
+    "memory.publish_decline",
+    "memory.publish_request",
     "memory.redact",
     "memory.update_by_id",
     "memory.verify",
@@ -113,6 +127,10 @@ _REPO_DECIDES = {"code.catch_up", "code.why"}
 # the `namespace` it names, which only its handler resolves and authorizes at writer. A
 # scoped token shows the transport no namespace for the trunk.
 _REPO_DRAFTS = {"code.draft_doc", "code.draft_targets"}
+# Row-scoped ops whose `namespace` narrows what the handler offers beside a `name`, and
+# which a transport may fill from the caller's session: the handler offers only rows of a
+# namespace the caller holds the op's role on, so the op skips the transport's check.
+_NAME_NARROWS = {"knowledge.source.worker.claim"}
 
 
 def _op(name: str):  # type: ignore[no-untyped-def]
@@ -213,6 +231,9 @@ def test_exactly_the_id_addressed_ops_are_row_scoped() -> None:
             assert op.skip_namespace_authz and op.read_only, name
         elif name in _REPO_DRAFTS:
             assert "repo" in op.input_model.model_fields and op.skip_namespace_authz, name
+        elif name in _NAME_NARROWS:
+            assert {"name", "namespace"} <= op.input_model.model_fields.keys(), name
+            assert op.skip_namespace_authz and not op.read_only, name
         else:
             assert "namespace" not in op.input_model.model_fields, name
         assert not op.deployment_scoped, name
@@ -242,6 +263,17 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # `row_in_scope` admits at admin, unless the caller reads the org by its org-wide view;
     # `delegation.revoke` admits a namespace's admin where `row_reach` admits a namespace the
     # consent names.
+    # An answer label names its run by id; `readable_answer` admits the run's asker and its
+    # audience from the stored answer row, and any other caller only where `row_in_scope`
+    # admits the answer's home namespace and every namespace it read at viewer. A close
+    # admits only where `row_in_scope` admits the answer's home namespace at admin.
+    # A publication request names a kept row by id; `_own_kept_row` reads it in the
+    # namespace `namespace_for_id` admits at viewer and answers only the row's person. A
+    # decline names a request by id and closes only one `named_requests` lists: an open
+    # request naming the caller, kept while `still_holds` passes, which asks
+    # `row_in_scope` for writer on the request's target (`disclosure.writes_target`).
+    # A present to an observed source admits the caller only where `row_in_scope` admits
+    # the source's collection at viewer, and a stop touches only the caller's own row.
     gates = (
         "row_in_scope",
         "_authorize_status_read",
@@ -255,6 +287,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "reach.admits",
         "bot_view.view_for",
         "row_reach",
+        "named_requests",
     )
     # audit.reads authorizes where it builds the scope its pages read,
     # memory.apply_everywhere where it resolves the head it revises,
@@ -262,17 +295,27 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # erasure.status in the function their handler runs inside `repositories_read_once`,
     # a worker claim in the function its handler runs before it lists the server's
     # protocol words, credentials.list in the view each row is shown through,
-    # delegation.revoke in the function that tells who the caller revokes as, and
-    # memory.get_by_id in the handler its op calls for the code state.
+    # delegation.revoke in the function that tells who the caller revokes as,
+    # memory.get_by_id in the handler its op calls for the code state,
+    # memory.instructions_plan in the function its handler runs under the per-item ceiling,
+    # assistant.feedback.submit in the function that reads the run's answer row, and
+    # memory.publish_request in the function that reads the row as the caller does.
+    from server.assistant.app import feedback
     from server.erasure.app import handlers as erasure_handlers
     from server.identity.app import credentials, delegation
     from server.insights.app import reads
     from server.knowledge.app import source_worker_turns
     from server.live.app import query as live_query
-    from server.memory.app import apply_everywhere, decision_review
+    from server.memory.app import (
+        apply_everywhere,
+        decision_review,
+        instructions_plan,
+        publish_requests,
+    )
     from server.memory.app import handlers as memory_handlers
 
     gated_in = {
+        "assistant.feedback.submit": feedback.readable_answer,
         "audit.reads": reads.reads_scope,
         "memory.apply_everywhere": apply_everywhere._resolve,
         "decision.review": decision_review._reviewed_row,
@@ -283,6 +326,8 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "credentials.list": credentials._Views.of,
         "delegation.revoke": delegation._revoker,
         "memory.get_by_id": memory_handlers.handle_memory_get_by_id,
+        "memory.instructions_plan": instructions_plan._instructions_plan,
+        "memory.publish_request": publish_requests._own_kept_row,
     }
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))
@@ -320,7 +365,7 @@ def test_the_gate_admits_a_scoped_token_to_a_listing_that_scopes_itself(name: st
     """Fails when the listing lacks the flag: each of the three calls is then answered
     `IdentityIncompleteError`, which is no `PermissionError`."""
     op = _op(name)
-    flags = scope_flags(op)
+    flags = gate_flags(op)
     asyncio.run(check_authorized(_scoped("viewer"), op.required_role, org="dev", **flags))
     with pytest.raises(PermissionError):
         asyncio.run(
@@ -580,10 +625,10 @@ def test_the_gate_admits_a_delegated_scoped_token_only_while_its_creator_is_acti
     creator: dict[str, Any], name: str
 ) -> None:
     op = _op(name)
-    asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
+    asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **gate_flags(op)))
     creator["active"] = False
     with pytest.raises(PermissionError, match="is not active in 'dev'$"):
-        asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
+        asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **gate_flags(op)))
 
 
 @pytest.mark.parametrize(
@@ -699,7 +744,7 @@ def updates(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     seen: list[str] = []
 
-    async def _write(input: Any, existing: MemoryRow, ch: Any, *, op: str) -> Any:
+    async def _write(input: Any, existing: MemoryRow, ch: Any, *, op: str, relabel: Any) -> Any:
         seen.append(existing.namespace)
         return MemoryUpdateByIdOutput(updated=True, memory_id=existing.memory_id)
 

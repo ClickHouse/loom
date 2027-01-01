@@ -261,3 +261,31 @@ async def test_a_window_and_the_phrase_turns_ride_the_vector_statement() -> None
     assert "(thread_id, msg_id) IN {keys:Array(Tuple(String, String))}" in sql
     assert params["keys"] == [("t-1", "m-7")]
     assert "thread_id NOT IN ('', '-')" in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("readable", [True, False])
+async def test_a_read_of_the_derived_shadow_asks_for_its_precision(
+    monkeypatch: pytest.MonkeyPatch, readable: bool
+) -> None:
+    """The statement reads the namespace's derived shadow beside it only where the
+    request may read a label set there, and only then is it ranked at the precision of
+    the shadow's own method (`class_index.nearest(shadow=...)`)."""
+    from server.core import label_scope
+    from server.core.naming import shadow_of
+    from server.core.vectors.index import class_index
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        sets = {shadow_of("ns"): (7,)} if readable else {}
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), shadows=sets)
+
+    asked: list[bool] = []
+
+    async def nearest(*args: Any, shadow: bool, **kwargs: Any) -> list[dict[str, Any]]:
+        asked.append(shadow)
+        return []
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(class_index, "nearest", nearest)
+    await vector_search(_q(), ch=StubCH())
+    assert asked == [readable]

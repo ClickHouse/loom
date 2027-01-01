@@ -60,6 +60,45 @@ def test_parse_ref_refuses_sentinel(sid: str) -> None:
     assert issubclass(NoSession, ValueError)
 
 
+@pytest.mark.parametrize("turn", ["4294967296", "4294967290", "1000000000"])
+def test_parse_ref_refuses_a_turn_no_window_read_can_name(turn: str) -> None:
+    """Fails when a ref's turn is any run of digits: the turn and the window read around it
+    are numbers of an `Array(UInt32)` parameter, so a turn past that type, or within a
+    window of its end, would fail in the statement where a ref that names no turn is
+    refused."""
+    with pytest.raises(ValueError, match="a number from 1"):
+        parse_ref(f"session:t-1#{turn}")
+    assert parse_ref("session:t-1#999999999").turn == 999_999_999
+
+
+def test_the_wire_refuses_a_ref_whose_turn_no_window_read_can_name() -> None:
+    """Fails when `conversation.get` or `conversation.delete` takes a ref whose turn has
+    more digits than a turn: the model's check is the parser, so the call is refused as a
+    malformed ref before a statement reads the turn."""
+    from pydantic import ValidationError
+
+    from server.knowledge.api.models_conversations import (
+        ConversationDeleteInput,
+        ConversationGetInput,
+    )
+
+    who = {"org": "o", "namespace": "n", "agent": "*"}
+    for model, more in (
+        (ConversationGetInput, {}),
+        (ConversationDeleteInput, {"confirm_thread_id": "t-1"}),
+    ):
+        assert model(**who, ref="session:t-1#999999999", **more).ref == "session:t-1#999999999"
+        with pytest.raises(ValidationError):
+            model(**who, ref="session:t-1#1000000000", **more)
+
+
+def test_parse_ref_refuses_a_turn_that_is_not_ascii_digits() -> None:
+    """Fails when the turn is read with `str.isdigit` alone, which passes digits `int`
+    refuses: the error would be `int`'s own, not the parser's."""
+    with pytest.raises(ValueError, match="a number from 1"):
+        parse_ref("session:t-1#\u00b2")
+
+
 def test_parse_ref_refuses_a_session_id_past_the_bound() -> None:
     with pytest.raises(ValueError, match="too long"):
         parse_ref(format_ref("x" * 257, 1))
@@ -176,7 +215,7 @@ def test_a_wire_hit_prints_the_line_its_hit_prints() -> None:
         _hit("a", 3, said="assistant", by="bob", namespace="team", title='The "retry" ]x'),
     ]
     for hit in hits:
-        wire = _wire_hit(hit, home="ns", deletable=False).model_dump()
+        wire = _wire_hit(hit, home="ns", deletable=False, recorded=True).model_dump()
         assert turn_line_from_wire(wire, home="ns") == turn_line(hit, home="ns")
 
 

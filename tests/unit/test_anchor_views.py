@@ -428,7 +428,7 @@ def _list_row(uri: str) -> DocumentListRow:
         "namespace": "docs",
         "source_uri": uri,
         "title": "T",
-        "source_class": "",
+        "source_class": "asserted",
         "tags": [],
         "ingested_at": T0,
         "superseded_at": None,
@@ -460,7 +460,7 @@ async def test_a_list_row_carries_a_warning_count_whatever_fields_names(
         facts = document_reads.ListFacts(parsed)
         return [r.model_dump() for r in document_reads.list_entries(page, input, facts)]
 
-    bare = {"namespace": "docs", "title": "T"}
+    bare = {"namespace": "docs", "title": "T", "source_class": "asserted"}
     assert await listed(["title"]) == [
         {**bare, "source_uri": "warned", "anchor_warnings": 2},
         {**bare, "source_uri": "clean"},

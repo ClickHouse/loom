@@ -24,6 +24,8 @@ pytestmark = pytest.mark.usefixtures("ch_target_required")
 _MIGRATION = MIGRATIONS_DIR / "170_agent_spend_hourly.sql"
 _COLUMNS = ["ts", "ingested_at", "org", "namespace", "agent", "user_id", "session_id"]
 _COLUMNS += ["operation", "request_id", "latency_ms", "upstream_cost_usd"]
+# Where an absorb takes a copied ledger row (`consolidate_ch.RESET`).
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def _private(sql: str, db: str) -> str:
@@ -207,6 +209,16 @@ def test_a_part_the_mark_passed_is_measured_as_missed_spend(ch_client: Any) -> N
         _refresh(ch_client, db)
         assert ch_client.query(missed_sql).result_rows[0][0] == 2
         assert _spend(ch_client, db, "n") == (1.0, 0.0, 0.0)
+        # An absorbed org's hour, copied with its ledger row at the epoch: each org is
+        # compared apart, so its spend hides no miss of another org in that hour.
+        _insert(ch_client, f"{db}.agent_events", [(stamped, _EPOCH, "p", "n", "", "x", 8)])
+        ch_client.command(
+            f"INSERT INTO {db}.agent_spend_hourly (org, namespace, scope, user_id, operation, "
+            "hour, cost_usd, ingested_hwm) VALUES ('p', 'n', 'n', '', 'x', {hour:DateTime}, 8, "
+            "{at:DateTime64(3)})",
+            parameters={"hour": stamped.replace(minute=0, second=0, microsecond=0), "at": stamped},
+        )
+        assert ch_client.query(missed_sql).result_rows[0][0] == 2
     finally:
         ch_client.command(f"DROP DATABASE IF EXISTS {db} SYNC")
 
@@ -304,7 +316,7 @@ async def test_a_user_erasure_removes_the_users_rollup_rows_and_keeps_the_namesp
     _insert(ch_client, "loom.agent_events", [(now, at, org, "n", "alice", "memory.ask", 1)])
     ch_client.command("SYSTEM REFRESH VIEW loom.agent_spend_hourly_refresh")
     started = time.monotonic()
-    await steps_memory.scrub_events_by_user(org, "alice", ["alice"], ch=ch)
+    await steps_memory.scrub_events_by_user(org, "alice", ["alice"], ["alice"], ch=ch)
     assert time.monotonic() - started < 30
     # n == 2 shows the refresh folded the event; a fold after the scrub would have left
     # an `<erased>` u row, so u == 0 shows it folded under alice and the step removed it.

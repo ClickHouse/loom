@@ -36,8 +36,15 @@ export interface CreateTokenOptions {
    *  `NotAppliedError` whose `answer` holds the token. */
   toolset?: string;
   /** A "My coding agent" token that acts as you, made from a sign-in session (a token from
-   *  elsewhere is refused). */
+   *  elsewhere is refused). With `"*"` it reads and writes where you do, and administers
+   *  nothing unless you are an org or platform admin; to let it administer a namespace,
+   *  pass a list without `"*"` that names it with `role: "admin"`. */
   personal?: boolean;
+  /** Whether a `personal` token searches your connected accounts live as you; default: on.
+   *  Only a `personal` token takes it: on any other it throws a `TypeError` before anything
+   *  is sent. On, an answer that does not echo it `true` throws `NotAppliedError` as for
+   *  `toolset`. */
+  liveAccounts?: boolean;
 }
 
 /** One MCP client's setup for a new token. */
@@ -76,6 +83,9 @@ export interface TokenCreated {
   /** The listing the setups mount, as the server names the `toolset` asked for; `null` when
    *  none was asked. */
   toolset?: string | null;
+  /** Whether the token searches your connected accounts live as you: only a `personal`
+   *  token does; absent from a server a release behind, whose token never does. */
+  live_accounts?: boolean;
   mcp_url: string;
   /** Each supported MCP client's setup, by client id. */
   clients: Record<string, TokenClientSetup>;
@@ -133,6 +143,9 @@ export class AccountClient {
     options: CreateTokenOptions = {},
     opts?: CallOptions,
   ): Promise<TokenCreated> {
+    if (options.liveAccounts !== undefined && !options.personal) {
+      throw new TypeError("createToken: liveAccounts applies to a personal token only");
+    }
     const body: Record<string, unknown> = {
       namespaces,
       ttl_days: options.ttlDays === undefined ? 90 : options.ttlDays,
@@ -141,12 +154,17 @@ export class AccountClient {
     if (options.role !== undefined) body.role = options.role;
     if (options.savesTo !== undefined) body.saves_to = options.savesTo;
     if (options.toolset !== undefined) body.toolset = options.toolset;
+    // Sent either way, so an answer that drops it says the token reads none.
+    if (options.personal) body.live_accounts = options.liveAccounts !== false;
     const route = options.personal ? "me/personal_tokens.create" : "me/service_accounts.create";
     const answer = await this.transport.post<TokenCreated>(route, body, opts);
-    // A server a release behind mints the token and leaves `toolset` out: the token stands,
-    // and the error hands it back.
-    if (options.toolset !== undefined && answer.toolset == null) {
-      throw notAppliedError("token create", ["toolset"], true, { answer: { ...answer } });
+    // A server a release behind mints the token and leaves `toolset` and `live_accounts`
+    // out: the token stands, and the error hands it back.
+    const missing: string[] = [];
+    if (options.toolset !== undefined && answer.toolset == null) missing.push("toolset");
+    if (body.live_accounts === true && answer.live_accounts !== true) missing.push("live_accounts");
+    if (missing.length > 0) {
+      throw notAppliedError("token create", missing, true, { answer: { ...answer } });
     }
     return answer;
   }

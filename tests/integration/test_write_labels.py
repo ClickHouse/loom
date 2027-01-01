@@ -1,10 +1,11 @@
 """A write's label from the run records, grants and label state in a real ClickHouse
 (`server.memory.app.labels.label_for_write`): a run the writer may not cite is refused in
-one body whatever the reason, a companion writer cites its bot's run, a mirror or too many
-namespaces refuse the write, what everyone in the org reads leaves the label and its
-width, a run that read nothing declares content from outside Loom, a cited item adds its
-namespace and a missing one nothing, and a person's write is stored unlabelled and reads
-back whole."""
+one body whatever the reason, a companion writer cites its bot's run and its write carries
+the run's reads, a mirror refuses a write that stores no content, too many namespaces
+refuse the write, what everyone in the org reads leaves the label and its width, the
+writer's own cited run that read nothing declares content from outside Loom, a cited item
+adds its namespace and a missing one nothing, and a person's write is stored unlabelled
+and reads back whole."""
 
 from __future__ import annotations
 
@@ -16,10 +17,11 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
+from server.auth import machines, namespace_labels
 from server.core import ch
 from server.core.datetimes import naive_utc_now
 from server.core.errors import DerivationUnknownError, DerivedFromMirrorError, LabelTooWideError
+from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, Evidence, LabelSet, compute, principal_of
 from server.observability import run_context
@@ -30,12 +32,24 @@ pytestmark = pytest.mark.asyncio
 X = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 Y = principal_of(Claims("sa:y", token_id="jti-y", is_service_account=True))
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
-EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental")
+# Read as storing no content: a content write's per-item outcome has its own cases
+# (`tests/unit/test_per_item_write.py`).
+EXPERIMENTAL = SimpleNamespace(
+    name="knowledge.upsert",
+    maturity="experimental",
+    input_model=KnowledgeUpsertInput,
+    stores_content=False,
+    per_item_only=False,
+)
 MIRROR = "acl-0123456789abcdef01234567"
 
 
 async def _no_machine(name: str, **_: Any) -> None:
     return None
+
+
+async def _ready() -> bool:
+    return True
 
 
 @pytest.fixture
@@ -74,7 +88,8 @@ async def test_a_run_the_writer_may_not_cite_has_one_answer(client: Any) -> None
     await run_reads.begin(org, "y0", Y)
     old = run_reads._row(org, "run:x9", "begin", "", 0, "", X, run_reads.Ident(actor="sa:x"))
     old["first_read_at"] = naive_utc_now() - timedelta(days=31)
-    await run_reads.store.insert([old])
+    # As it is: the store stamps `first_read_at` when it writes a record.
+    await client.insert("loom.run_reads", [old])
     bodies = []
     for run in ("never-begun", "o0", "x9", "y0"):
         with pytest.raises(DerivationUnknownError) as e:
@@ -96,9 +111,10 @@ async def test_a_companion_writer_cites_its_bots_run(
     await run_reads.begin(org, "x0", X)
     await _read(org, "run:x0", X, "r1")
     assert (await run_reads.cited(org, "x0", Y)).entries == frozenset({"r1#0"})
-    with pytest.raises(LabelTooWideError) as e:
-        await _label(org, Y, run="x0")
-    assert e.value.extra["cause"] == "unstored" and e.value.extra["namespaces"] == ["r1"]
+    monkeypatch.setattr(namespace_labels, "label_writes_ready", _ready)
+    monkeypatch.setattr(namespace_labels, "removals_ready", _ready)
+    got = await _label(org, Y, run="x0")
+    assert (got.entries, got.names, got.derived_from_run) == (("r1#0",), ("r1",), "x0")
 
 
 async def test_a_cited_own_run_that_read_nothing_is_external(client: Any) -> None:
@@ -108,7 +124,7 @@ async def test_a_cited_own_run_that_read_nothing_is_external(client: Any) -> Non
     assert (got.declaration, got.entries, got.checked) == ("external", (), True)
 
 
-async def test_a_mirror_read_refuses_the_write(client: Any) -> None:
+async def test_a_mirror_read_refuses_a_write_that_stores_no_content(client: Any) -> None:
     org = unique_org("labels")
     await _read(org, "tok:jti-x::", X, "r1", MIRROR)
     with pytest.raises(DerivedFromMirrorError) as e:
@@ -156,6 +172,8 @@ async def _granted_to_everyone(org: str, names: list[str]) -> None:
                 "granted_at": now,
                 "granted_by": "user:admin@example.com",
                 "revoked_at": None,
+                "expires_at": None,
+                "reason": "",
                 "version": time.time_ns(),
             }
             for n in names
@@ -163,7 +181,9 @@ async def _granted_to_everyone(org: str, names: list[str]) -> None:
     )
 
 
-async def test_reads_everyone_in_the_org_reaches_leave_the_label(client: Any) -> None:
+async def test_reads_everyone_in_the_org_reaches_leave_the_label(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     org = unique_org("labels")
     everyone = [f"col-all{i:02}" for i in range(10)]
     restricted = [f"r{i:02}" for i in range(10)]
@@ -174,15 +194,15 @@ async def test_reads_everyone_in_the_org_reaches_leave_the_label(client: Any) ->
     read = Evidence(
         token_run=tuple(f"{n}#0" for n in (*everyone, *restricted)), token_recorded=True
     )
-    got = compute(read, facts, "bot", "service_account", max_namespaces=16)
+    got = compute(read, facts, "bot", "service_account", max_namespaces=16, family=X.family)
     assert isinstance(got, LabelSet)
     assert got.entries == tuple(f"{n}#0" for n in restricted)
     assert got.reach_removed == tuple(f"{n}#0:everyone" for n in everyone)
-    # Twenty reads, ten of them inside the width: refused only because nothing labelled
-    # is stored yet.
-    with pytest.raises(LabelTooWideError) as e:
-        await _label(org, X)
-    assert (e.value.extra["cause"], e.value.extra["namespaces"]) == ("unstored", restricted)
+    # Twenty reads, ten of them inside the width: the write is labelled with those ten.
+    monkeypatch.setattr(namespace_labels, "label_writes_ready", _ready)
+    monkeypatch.setattr(namespace_labels, "removals_ready", _ready)
+    stored = await _label(org, X)
+    assert (stored.entries, stored.reach_removed) == (got.entries, got.reach_removed)
 
 
 async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
@@ -197,7 +217,7 @@ async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
     org = unique_org("labels")
     await _read(org, "tok:jti-p::", PERSON, *(f"repo{i:02}" for i in range(20)))
     ctx = labels.WriteContext(org, "c", OPERATIONS_BY_NAME["memory.set"], None, PERSON, "")
-    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *_: ctx))
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *_, **__: ctx))
     body = MemorySetInput(
         org=org,
         namespace="c",
@@ -212,7 +232,7 @@ async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
         source_resource_id="ticket-7",
     )
     out = await write.handle_memory_set_op(body)
-    assert (out.label_checked, out.label_unchecked_reason) == (True, "")
+    assert out.label_checked is True
     identity = memory_repo.Identity(
         org=org, namespace="c", agent="a", user_id="u1", session_id="s1"
     )
@@ -224,7 +244,9 @@ async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
     assert (row.input_namespaces, row.label_set_id, row.reach_removed) == ([], 0, [])
 
 
-async def test_a_cited_item_adds_its_namespace_and_a_missing_one_nothing(client: Any) -> None:
+async def test_a_cited_item_adds_its_namespace_and_a_missing_one_nothing(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from server.knowledge.store import documents as documents_repo
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import write
@@ -248,9 +270,9 @@ async def test_a_cited_item_adds_its_namespace_and_a_missing_one_nothing(client:
     await documents_repo.insert_many([page], admission=admitting(page), over={"a.md": 0})
     cited = ("memory:r1/k", "memory:r1/gone", "knowledge:r2/a.md", "knowledge:r2/gone.md")
     ctx = labels.WriteContext(org, "c", EXPERIMENTAL, None, X, "")
-    with pytest.raises(LabelTooWideError) as e:
-        await labels.label_for_write(ctx, labels.Declared(tuple(map(labels.parse_ref, cited))))
-    assert (e.value.extra["cause"], e.value.extra["namespaces"]) == ("unstored", ["r1", "r2"])
+    monkeypatch.setattr(namespace_labels, "label_writes_ready", _ready)
+    got = await labels.label_for_write(ctx, labels.Declared(tuple(map(labels.parse_ref, cited))))
+    assert got.entries == ("r1#0", "r2#0")
     missing = labels.Declared((labels.parse_ref("memory:r1/gone"),))
     got = await labels.label_for_write(ctx, missing)
     assert (got.entries, got.declaration) == ((), "external")

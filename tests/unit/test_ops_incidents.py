@@ -1,7 +1,8 @@
 """ops.incidents: the current incidents from readiness, provider health, worker streaks
-and the org's request failures, beside the org's failing document sources and its Slack
-sources with a channel waiting too long for its notice; a failed read is named in
-`degraded`, never a 500."""
+and the org's request failures, beside the org's failing document sources, its sources
+whose archive import failed (to the namespace's admins), its Slack sources with a
+channel waiting too long for its notice and its entity catalogue partitions the removal
+guard holds; a failed read is named in `degraded`, never a 500."""
 
 from __future__ import annotations
 
@@ -23,6 +24,13 @@ from server.core.principals import personal_name
 from server.insights.api.models_ops import OpsIncidentsInput, OpsIncidentsOutput
 from server.insights.app import incidents
 from server.insights.app.incidents import handle_ops_incidents
+from server.knowledge.api.models_vector_search import VectorSearchReportEntry
+from server.knowledge.app import archive_import, source_controls
+from server.knowledge.domain.entity_catalog import CatalogState, HeldPartition, PartitionState
+from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.vector_search_option import NO_RECOMMENDATION
+from server.knowledge.store import archive_imports, entity_catalog_state
+from server.knowledge.store import sources as sources_store
 from server.observability import degradations, provider_health
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -58,10 +66,14 @@ ORG_WIDE = _token(roles=(Role.ORG_ADMIN,))
 PING = "SELECT 1 AS one"
 UP = [{"one": 1}]
 
-# The two sources reads of the sync states: the failing sources, and the sources whose
-# oldest followed channel waits for its notice.
+# The three sources reads of the sync states: the failing sources, the sources whose
+# oldest followed channel waits for its notice, and the worker sources that hold a
+# partition's absent documents.
 FAILING_READ = "AS failing"
 NOTICE_READ = "follow_pending_oldest"
+# The read of the entity catalogue states that hold a partition, on the same table.
+HELD_READ = "JSONLength(detail, 'held')"
+PARTITIONS_READ = "'held_partitions') AS held"
 
 
 @pytest.fixture(autouse=True)
@@ -79,6 +91,11 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     # The org's limits' usage: none counted, no repository.
     monkeypatch.setattr(org_quota, "counted_usages", AsyncMock(return_value={}))
     monkeypatch.setattr(repo_registry, "active_counts", AsyncMock(return_value={}))
+    # The org's failed archive imports: none.
+    monkeypatch.setattr(archive_imports, "failing", AsyncMock(return_value=[]))
+    # No vector scope listed by the threshold watch (its own cases below and in
+    # tests/unit/test_vector_method_watch.py).
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=[]))
     org_quota.reset()
     provider_health.reset()
     degradations.begin()
@@ -116,13 +133,23 @@ def mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str
 
 
 def _ch(
-    monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=(), sources=(), waiting=(), contract=()
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    workers=(),
+    sli=(),
+    sources=(),
+    waiting=(),
+    contract=(),
+    held=(),
+    partitions=(),
 ) -> RecordingCH:
     ch = (
         RecordingCH()
         .on("loom.worker_status", list(workers))
         .on("sli_minute", list(sli))
         .on(NOTICE_READ, list(waiting))
+        .on(HELD_READ, list(held))
+        .on(PARTITIONS_READ, list(partitions))
         .on("loom.code_index_state", list(sources))
         .on("loom.knowledge_source_stats", contract if callable(contract) else list(contract))
         .on(PING, UP)
@@ -392,6 +419,91 @@ async def test_a_provider_failure_older_than_the_window_is_not_current(monkeypat
     assert out.incidents == []
 
 
+def _scope(namespace: str, state: str = "over", **kw: Any) -> VectorSearchReportEntry:
+    """One memory scope the threshold watch lists, past its threshold by default."""
+    return VectorSearchReportEntry.model_validate(
+        {
+            "org": "acme",
+            "namespace": namespace,
+            "vector_class": "memory",
+            "scope": "shared",
+            "scope_kind": "memory",
+            "configured": "codes_first",
+            "serving": "codes_first",
+            "threshold_state": state,
+            "not_helping": False,
+            "share": 1.05,
+            "binding": "vector_rows",
+            "scan_cpu_share": 0.1,
+            "scope_vectors": 1_123_500,
+            "projected_p95_ms": 262.5,
+            "cpu_ms_per_search": 525.0,
+            "rate_source": "ledger",
+            "recommended": ["hnsw"],
+            "flags": ["method_threshold_passed"],
+            "evaluated_at": "2026-01-01T00:00:00Z",
+        }
+        | kw
+    )
+
+
+@pytest.mark.asyncio
+async def test_listed_vector_scopes_are_one_incident_per_kind_and_severity(monkeypatch) -> None:
+    """However many scopes the watch lists, they take at most three incidents, so worker
+    incidents still fit under the cap: each names the scope with the most scan CPU and how
+    many more share it."""
+    _ch(monkeypatch)
+    hurt = {"not_helping": True, "binding": "filtered_share", "filtered_share": 0.8}
+    scopes = [
+        *(_scope(f"over-{i:02}", scan_cpu_share=i / 100) for i in range(25)),
+        _scope("near", "report", share=0.85, recommended=[]),
+        _scope("filtered", "clear", recommended=["codes_first"], **hurt),
+    ]
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=scopes))
+    out = await _incidents()
+    assert [(i.kind, i.severity, i.subject) for i in out.incidents] == [
+        ("vector_method_threshold", "error", "over-24/memory/shared"),
+        ("vector_method_not_helping", "warn", "filtered/memory/shared"),
+        ("vector_method_threshold", "warn", "near/memory/shared"),
+    ]
+    over, filtered, near = (i.detail for i in out.incidents)
+    assert over == "105% of the codes_first row threshold; recommended: hnsw (24 more scopes)"
+    assert filtered.endswith("which the graph does not serve; recommended: codes_first")
+    assert near.endswith(NO_RECOMMENDATION["other"])
+    # A viewer over every namespace does not read the org whole, so reads none, nor
+    # the advice in them.
+    incidents._cache.clear()
+    out = await _incidents(auth=_token())
+    assert out.incidents == []
+
+
+@pytest.mark.asyncio
+async def test_a_listed_vector_scope_is_an_incident_and_a_failed_read_is_named(
+    monkeypatch,
+) -> None:
+    _ch(monkeypatch)
+    scope = _scope("team")
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=[scope]))
+    out = await _incidents()
+    assert out.status == "degraded"
+    assert [(i.kind, i.subject, i.severity) for i in out.incidents] == [
+        ("vector_method_threshold", "team/memory/shared", "error")
+    ]
+    incidents._cache.clear()
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(side_effect=RuntimeError("x")))
+    out = await _incidents()
+    assert (out.status, out.incidents) == ("ok", [])
+    assert [n.split(" (")[0] for n in degradations.current()] == [
+        "ops.incidents: vector_methods_unread"
+    ]
+    # A caller that does not read the org whole reads none of them.
+    incidents._cache.clear()
+    degradations.begin()
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=[scope]))
+    out = await _incidents(org="*")
+    assert out.incidents == []
+
+
 @pytest.mark.asyncio
 async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypatch) -> None:
     def _down(sql, params):
@@ -400,7 +512,7 @@ async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypa
     readiness.register("migrations", lambda: readiness.result(False, "pending: 200_x.sql"))
     down = RecordingCH().on("loom.worker_status", _down).on("sli_minute", _down)
     down.on("loom.code_index_state", _down).on("loom.knowledge_source_stats", _down)
-    down.on(NOTICE_READ, _down).on(PING, _down).install(monkeypatch)
+    down.on(NOTICE_READ, _down).on(PARTITIONS_READ, _down).on(PING, _down).install(monkeypatch)
 
     out = await _incidents()
 
@@ -730,6 +842,55 @@ async def test_the_callers_org_failing_sources_are_listed_and_never_degrade_stat
     assert degradations.current() == []
 
 
+def _held(namespace: str, key: str, **since: str) -> dict[str, Any]:
+    """The state row of the catalogue `key` holding each partition of `since` (name ->
+    first held at), each at 3 rows of an accepted 10."""
+    state = CatalogState(
+        state="held",
+        partitions={p: PartitionState(rows=10, baseline=10) for p in since},
+        held={p: HeldPartition(proposed=3, first_held_at=at) for p, at in since.items()},
+    )
+    return {
+        "namespace": namespace,
+        "state_key": f"entity_catalog:{key}",
+        "detail": state.model_dump_json(),
+    }
+
+
+@pytest.mark.asyncio
+async def test_held_catalogue_partitions_are_counted_the_longest_held_first(monkeypatch) -> None:
+    """A partition the removal guard holds waits for the org's own namespace admin:
+    `sources` counts every one and names the longest held, and `status` stays Loom's
+    own health."""
+    hours = {f"p{h}": f"2026-12-17T{h:02d}:00:00.000Z" for h in range(10, 15)}
+    ch = _ch(
+        monkeypatch,
+        held=[
+            _held("team", "inventory:services", **hours),
+            _held("ops", "directory:accounts", **{"": "2026-12-16T08:00:00.000Z"}),
+        ],
+    )
+
+    out = await _incidents()
+
+    assert (out.status, out.incidents) == ("ok", [])
+    assert (out.sources.read, out.sources.catalogues_held) == ("read", 6)
+    assert [
+        (h.namespace, h.source_name, h.operation, h.held_since, h.accepted_rows, h.proposed_rows)
+        for h in out.sources.catalogues_held_sample
+    ] == [
+        ("ops", "directory", "accounts", "2026-12-16T08:00:00.000Z", 10, 3),
+        *(("team", "inventory", "services", hours[f"p{h}"], 10, 3) for h in range(10, 14)),
+    ]
+    # A partition is a value of the upstream's rows: only the live source's page names it.
+    assert all("p1" not in h.model_dump_json() for h in out.sources.catalogues_held_sample)
+    assert len(out.sources.catalogues_held_sample) == incidents.MAX_SOURCE_SAMPLE
+    (read,) = ch.statements(HELD_READ)
+    assert read.params["org"] == "acme"  # the caller's org, never another
+    assert read.params["limit"] == entity_catalog_state.HELD_SCAN_MAX
+    assert degradations.current() == []
+
+
 @pytest.mark.asyncio
 async def test_no_failing_source_reads_zero(monkeypatch) -> None:
     _ch(monkeypatch)
@@ -737,6 +898,50 @@ async def test_no_failing_source_reads_zero(monkeypatch) -> None:
     out = await _incidents()
 
     assert (out.sources.read, out.sources.failing, out.sources.sample) == ("read", 0, [])
+
+
+# Two worker sources' held partitions as the partitions read answers them: each state's
+# `held_partitions` map, and how many partitions every listed state holds.
+_PARTITIONS = [
+    {
+        "namespace": "team",
+        "source_name": "tickets",
+        "held": '{"eu-west": {"absent": 30, "copies": 40}, "": {"absent": 21, "copies": 60}}',
+        "partitions": 3,
+    },
+    {
+        "namespace": "ops",
+        "source_name": "rows",
+        "held": '{"us-east": {"absent": 25, "copies": 30}}',
+        "partitions": 3,
+    },
+]
+
+
+@pytest.mark.asyncio
+async def test_held_partitions_are_listed_and_never_degrade_status(monkeypatch) -> None:
+    """Fails when the partitions the absent-share guard holds are not counted and named
+    by source and partition, or when they make `status` anything but Loom's own health:
+    accepting a partition's loss is the org's to decide."""
+    ch = _ch(monkeypatch, partitions=_PARTITIONS)
+
+    out = await _incidents()
+
+    assert (out.status, out.incidents) == ("ok", [])
+    assert out.sources.read == "read" and out.sources.partitions_held == 3
+    assert [
+        (h.namespace, h.name, h.partition, h.absent, h.copies)
+        for h in out.sources.partitions_held_sample
+    ] == [
+        ("team", "tickets", "", 21, 60),
+        ("team", "tickets", "eu-west", 30, 40),
+        ("ops", "rows", "us-east", 25, 30),
+    ]
+    (read,) = ch.statements(PARTITIONS_READ)
+    assert read.params["org"] == "acme" and read.params["limit"] == incidents.MAX_SOURCE_SAMPLE
+    # Only a source a worker subject serves holds a partition.
+    assert "credential_mode = 'worker'" in read.sql
+    assert degradations.current() == []
 
 
 @pytest.mark.asyncio
@@ -750,6 +955,200 @@ async def test_each_org_reads_its_own_sources_once_per_ttl(monkeypatch) -> None:
     assert [s.params["org"] for s in ch.statements(FAILING_READ)] == ["acme", "other"]
     assert [s.params["org"] for s in ch.statements(NOTICE_READ)] == ["acme", "other"]
     assert other.sources.failing == 7  # the route answers every org alike here
+
+
+SID = "11111111-2222-4333-8444-555555555555"
+# What the failed imports' statement answers: the org's sources whose import failed.
+_IMPORTS = [
+    {"namespace": "team", "name": "chat", "source_id": SID},
+    {"namespace": "ops", "name": "alerts", "source_id": SID},
+]
+
+
+def _imports(
+    monkeypatch: pytest.MonkeyPatch,
+    admin_of: set[str],
+    rows: list[dict[str, str]] | None = None,
+    registered: dict[tuple[str, str], str] | None = None,
+    inactive: frozenset[str] = frozenset(),
+) -> AsyncMock:
+    """The org's failed imports, the sources registered now (each row's own by default),
+    the namespaces deactivated and those the caller administers; the store read."""
+    read = AsyncMock(return_value=list(_IMPORTS if rows is None else rows))
+    monkeypatch.setattr(archive_imports, "failing", read)
+    held = (
+        registered
+        if registered is not None
+        else {(r["namespace"], r["name"]): SID for r in _IMPORTS}
+    )
+
+    async def selectable_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+        return [
+            KnowledgeSource(org=org, namespace=ns, name=name, kind="slack", source_id=sid)
+            for (ns, name), sid in held.items()
+            if ns in namespaces
+        ]
+
+    async def is_admin(org: str, namespace: str) -> bool:
+        return namespace in admin_of
+
+    async def inactive_namespaces(pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+        return {(org, ns) for org, ns in pairs if ns in inactive}
+
+    registry = AsyncMock(side_effect=selectable_sources_in)
+    monkeypatch.setattr(sources_store, "selectable_sources_in", registry)
+    monkeypatch.setattr(sources_store, "inactive_namespaces", inactive_namespaces)
+    monkeypatch.setattr(source_controls, "is_admin", is_admin)
+    return read
+
+
+@pytest.mark.asyncio
+async def test_a_failed_import_is_listed_to_its_namespace_s_admins_after_the_sync_failures(
+    monkeypatch,
+) -> None:
+    _ch(monkeypatch, sources=_FAILING)
+    read = _imports(monkeypatch, admin_of={"team"})
+
+    out = await _incidents()
+
+    assert (out.status, out.incidents) == ("ok", [])
+    assert out.sources.read == "read" and out.sources.failing == 8
+    assert [(s.namespace, s.name, s.status) for s in out.sources.sample] == [
+        ("team", "decks", "credential_invalid"),
+        ("ops", "runbooks", "failed"),
+        ("team", "chat", "archive_import_failed"),
+    ]
+    read.assert_awaited_once_with("acme", limit=archive_import.FAILING_READ)
+    assert degradations.current() == []
+
+
+@pytest.mark.asyncio
+async def test_a_caller_that_administers_no_namespace_of_a_failed_import_sees_none(
+    monkeypatch,
+) -> None:
+    _ch(monkeypatch, sources=_FAILING)
+    _imports(monkeypatch, admin_of=set())
+
+    out = await _incidents()
+
+    assert out.sources.failing == 7
+    assert {s.status for s in out.sources.sample} == {"credential_invalid", "failed"}
+
+
+@pytest.mark.asyncio
+async def test_callers_of_one_reach_each_see_the_imports_of_their_own_namespaces(
+    monkeypatch,
+) -> None:
+    _ch(monkeypatch, sources=_FAILING)
+    admin_of = {"team"}
+    read = _imports(monkeypatch, admin_of)
+
+    first = await _incidents()
+    admin_of.clear()
+    admin_of.add("ops")
+    second = await _incidents()
+
+    # The sync failures are one cached read, the imports' read too; the filter is each
+    # caller's own.
+    assert [s.name for s in first.sources.sample][2:] == ["chat"]
+    assert [s.name for s in second.sources.sample][2:] == ["alerts"]
+    assert read.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_removed_or_replaced_source_raises_no_import_incident(monkeypatch) -> None:
+    _ch(monkeypatch)
+    registered = {("team", "chat"): "99999999-2222-4333-8444-555555555555"}  # added again
+    _imports(monkeypatch, admin_of={"team", "ops"}, registered=registered)
+    registry = sources_store.selectable_sources_in
+    assert isinstance(registry, AsyncMock)
+
+    out = await _incidents()
+
+    assert (out.sources.failing, out.sources.sample) == (0, [])
+    # One registry read for every failed import's namespace, under either authority.
+    registry.assert_awaited_once_with("acme", ["ops", "team"])
+
+
+@pytest.mark.asyncio
+async def test_a_deactivated_namespace_s_failed_import_raises_no_incident(monkeypatch) -> None:
+    _ch(monkeypatch)
+    _imports(monkeypatch, admin_of={"team", "ops"}, inactive=frozenset({"ops"}))
+
+    out = await _incidents()
+
+    assert [(s.namespace, s.name) for s in out.sources.sample] == [("team", "chat")]
+    assert out.sources.failing == 1
+
+
+@pytest.mark.asyncio
+async def test_import_failures_count_past_a_full_sample(monkeypatch) -> None:
+    full = [{**_FAILING[0], "source_name": f"decks-{i}", "failing": 9} for i in range(5)]
+    _ch(monkeypatch, sources=full)
+    _imports(monkeypatch, admin_of={"team", "ops"})
+
+    out = await _incidents()
+
+    assert out.sources.failing == 11 and len(out.sources.sample) == incidents.MAX_SOURCE_SAMPLE
+    assert {s.status for s in out.sources.sample} == {"credential_invalid"}
+
+
+@pytest.mark.asyncio
+async def test_an_unread_import_list_is_named_in_degraded_and_the_sync_failures_answer(
+    monkeypatch,
+) -> None:
+    _ch(monkeypatch, sources=_FAILING)
+    read = _imports(monkeypatch, admin_of={"team"})
+    read.side_effect = server_error("Connection refused", code=210)
+
+    out = await _incidents()
+
+    assert (out.sources.read, out.sources.failing, len(out.sources.sample)) == ("read", 7, 2)
+    assert [n.split(" (")[0] for n in degradations.current()] == [
+        "ops.incidents: archive_imports_unread"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_import_read_serves_its_polls_until_its_ttl_ends(monkeypatch) -> None:
+    _ch(monkeypatch, sources=_FAILING)
+    read = _imports(monkeypatch, admin_of={"team"})
+    read.side_effect = server_error("Connection refused", code=210)
+
+    for _ in range(3):
+        degradations.begin()
+        out = await _incidents()
+        assert (out.sources.failing, len(out.sources.sample)) == (7, 2)
+        assert [n.split(" (")[0] for n in degradations.current()] == [
+            "ops.incidents: archive_imports_unread"
+        ]
+
+    assert read.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_unread_sync_failures_take_no_import_failure(monkeypatch) -> None:
+    def _down(sql, params):
+        raise server_error("Connection refused", code=210)
+
+    ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", [])
+    ch.on("loom.code_index_state", _down).on("loom.knowledge_source_stats", [])
+    ch.on(PING, UP).install(monkeypatch)
+    _imports(monkeypatch, admin_of={"team"})
+
+    out = await _incidents()
+
+    assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
+
+
+@pytest.mark.asyncio
+async def test_a_member_reads_no_import_failure(monkeypatch) -> None:
+    _ch(monkeypatch, sources=_FAILING)
+    read = _imports(monkeypatch, admin_of={"team"})
+
+    out = await _incidents(auth=_token())
+
+    assert out.sources.read == "not_permitted" and read.await_count == 0
 
 
 _WAITING = [
@@ -980,6 +1379,7 @@ async def test_each_read_carries_the_readiness_bound_to_clickhouse(monkeypatch) 
         .on("loom.worker_status", _at("workers", []))
         .on("sli_minute", _at("requests", []))
     )
+    ch.on(HELD_READ, _at("sources", [])).on(PARTITIONS_READ, _at("sources", []))
     ch.on("loom.code_index_state", _at("sources", _FAILING)).on(PING, _at("ping", UP))
     ch.on("loom.knowledge_source_stats", _at("contract", []))
     ch.install(monkeypatch)
@@ -1014,8 +1414,8 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
         return _FAILING
 
     ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", []).on(NOTICE_READ, [])
-    ch.on("loom.code_index_state", _sources).on("loom.knowledge_source_stats", [])
-    ch.on(PING, UP).install(monkeypatch)
+    ch.on(HELD_READ, []).on(PARTITIONS_READ, []).on("loom.code_index_state", _sources)
+    ch.on("loom.knowledge_source_stats", []).on(PING, UP).install(monkeypatch)
 
     for step in (0, 6, 50, 11, 6, 53, 1):
         clock.advance(step)

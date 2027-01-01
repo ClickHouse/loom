@@ -1,5 +1,6 @@
 """The token-introspection routes: the JWKS an RS256 verifier reads and
-`/v1/whoami`. Characterized on a bare app with only these routes attached."""
+`/v1/whoami`. Characterized on a bare app with only these routes and Loom's error handler
+attached."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ import logging
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
+import jwt as pyjwt
 import pytest
 from fastapi import FastAPI
 from starlette.testclient import TestClient
@@ -15,6 +17,7 @@ from starlette.testclient import TestClient
 import server.auth.revocation as rev
 from server.auth import keyring, routes
 from server.auth.jwt import AuthUnavailable, RevocationUnavailable, mint_token
+from server.core.errors import register_exception_handler
 from server.settings import settings
 from tests import end_user_issuer
 from tests.unit.delegation_tokens import CONSENT, delegation_token
@@ -22,6 +25,7 @@ from tests.unit.delegation_tokens import CONSENT, delegation_token
 
 def _client() -> TestClient:
     app = FastAPI()
+    register_exception_handler(app)
     routes.attach(app)
     return TestClient(app)
 
@@ -126,7 +130,7 @@ def test_whoami_with_a_bad_token_is_a_200_with_the_reason() -> None:
     "wait",
     [
         RevocationUnavailable("revocation list not loaded"),
-        AuthUnavailable("provisioning cannot be checked yet", reason="provisioning"),
+        AuthUnavailable("provisioning cannot be checked yet"),
     ],
     ids=["revocation", "provisioning"],
 )
@@ -158,6 +162,25 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
     assert (body["effective_subject"], body["impersonated_by"]) == ("alice", "")
     assert (body["act"], body["acting_for_mode"]) == ("", "own")
     assert body["audience"] is None
+
+
+def test_whoami_echoes_an_exp_and_an_iat_that_are_not_whole_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whoami answers 500 for a token the verifier accepts with an `exp` and an
+    `iat` that are not whole seconds: the verifier takes any JSON number for both."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    minted = mint_token(
+        subject="alice", org="o", namespaces=["n"], roles=["writer"], ttl_seconds=3600
+    )
+    claims = pyjwt.decode(minted, options={"verify_signature": False})
+    claims["iat"] -= 0.5
+    claims["exp"] += 0.5
+    key = keyring.signing_key()
+    token = pyjwt.encode(claims, key.secret, algorithm=key.algorithm, headers={"kid": key.kid})
+    r = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["iat"], r.json()["exp"]) == (claims["iat"], claims["exp"])
 
 
 def test_whoami_echoes_the_audience_a_content_read_would_answer_for(
@@ -199,6 +222,8 @@ _WHOAMI_KEYS = {
     "sender_constrained",
     "audience",
     "write_labels",
+    "declassifies",
+    "publication_requests",
     "private_notes",
 }
 
@@ -218,8 +243,9 @@ def test_whoami_reports_the_fleets_bot_flags_and_a_bot_tokens_own(
     person = mint_token(subject="alice", org="o", namespaces=["n"], roles=["writer"])
     body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {person}"}).json()
     assert body["bot_flags"] == "pending" and "flags" not in body
-    # No build labels a write yet.
-    assert body["write_labels"] == "pending"
+    # No build labels a write yet, and an org whose label state cannot be read has nothing
+    # to review.
+    assert body["write_labels"] == "pending" and body["declassifies"] is False
     claim = {"grants_only": True, "grants_only_max_role": "writer"}
     for flags in (None, claim):
         token = mint_token(
@@ -250,6 +276,7 @@ def test_whoami_refuses_a_bot_token_whose_flags_this_server_does_not_enforce(
     assert r.status_code == 503 and r.headers["Retry-After"] == "30"
     detail = r.json()["detail"]
     assert (detail["code"], detail["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
+    assert detail["retry_after_s"] == 30  # the wait, for the reason's step
 
 
 class _Counter:
@@ -368,27 +395,42 @@ def test_whoami_describes_a_strict_bots_call_for_a_person(
 def test_whoami_names_a_delegation_tokens_bot_and_consent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when whoami leaves out the bot a delegation token reads as the person for, or
-    the consent it reads under, or reports the bot as acting for the person under the
-    header's field."""
-    from server.auth import authz, consent
+    """Fails when whoami leaves out the bot a delegation token reads as the person for, the
+    consent it reads under or the kind of client the bot's row says it is, or reports the
+    bot as acting for the person under the header's field."""
+    from server.auth import authz, bot_flags, consent
+    from server.core.errors import BackendUnavailableError
 
     monkeypatch.setattr(rev, "_loaded", True)
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(authz, "bot_ended", AsyncMock(return_value=False))
     monkeypatch.setattr(consent, "creator_account_active", AsyncMock(return_value=True))
+    row = AsyncMock(return_value=bot_flags.NO_FLAGS)
+    monkeypatch.setattr(bot_flags, "for_subject", row)
     token = delegation_token(org="o", ns_roles={"n": "viewer"})
     body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
     assert (body["subject"], body["act"], body["delegation_id"]) == ("ada", "sa:helpdesk", CONSENT)
+    assert body["client_kind"] == "confidential"
     assert body["acting_for_mode"] == "delegated"
     assert (body["effective_subject"], body["impersonated_by"]) == ("ada", "")
     assert body["ceiling"] == [{"namespace": "n", "role": "viewer"}]
     # A token minted with no consent end answers none, and no renewal link.
     assert body["consent_expires_at"] is None and "renewal_link" not in body
+    row.assert_awaited_with("o", "helpdesk")
+    row.return_value = bot_flags.BotFlags(
+        public_client=True, client_id_url="https://notes.example.com/client.json"
+    )
+    public = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert public.json()["client_kind"] == "public"
+    # An unread row answers the read's own 503, as a content read under an audience does.
+    row.side_effect = BackendUnavailableError("registry away", operation="bots")
+    unread = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert unread.status_code == 503, unread.text
+    assert unread.json()["detail"]["code"] == "BACKEND_UNAVAILABLE"
     person = mint_token(subject="ada", org="o", namespaces=["n"], roles=["viewer"])
     alone = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {person}"}).json()
     assert (alone["act"], alone["acting_for_mode"]) == ("", "own")
-    assert "delegation_id" not in alone
+    assert "delegation_id" not in alone and "client_kind" not in alone
     assert "consent_expires_at" not in alone
 
 
@@ -401,13 +443,14 @@ def test_whoami_says_when_a_delegation_tokens_consent_ends_and_offers_renewal_in
     import time
     from urllib.parse import parse_qs, urlsplit
 
-    from server.auth import authz, consent
+    from server.auth import authz, bot_flags, consent
     from server.core.datetimes import iso_utc_ms
 
     monkeypatch.setattr(rev, "_loaded", True)
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(settings, "oauth_issuer", "https://loom.example.com")
     monkeypatch.setattr(authz, "bot_ended", AsyncMock(return_value=False))
+    monkeypatch.setattr(bot_flags, "for_subject", AsyncMock(return_value=bot_flags.NO_FLAGS))
     monkeypatch.setattr(consent, "creator_account_active", AsyncMock(return_value=True))
     cid, now = "e" * 32, int(time.time())
     ends = now + left_days * 86400

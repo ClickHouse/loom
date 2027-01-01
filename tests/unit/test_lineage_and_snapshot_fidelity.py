@@ -6,7 +6,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from server.core.label_scope import HEAD_COLUMNS
 from server.identity.api.models import _SnapshotMemoryRow
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,19 +50,28 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
     """The snapshot SELECT and the restore row are both derived
     from MEMORY_PERSISTED_COLS, so every column the payload model carries is
     read and written back — the attestation set included."""
-    from server.memory.app.snapshot_rows import SNAPSHOT_COLUMNS, SNAPSHOT_SELECT, restore_rows
+    from server.memory.app.snapshot_rows import (
+        SNAPSHOT_COLUMNS,
+        SNAPSHOT_SELECT,
+        RestoredRow,
+        restore_rows,
+    )
     from server.memory.store import MEMORY_PERSISTED_COLS
 
     selected = set(SNAPSHOT_COLUMNS)
     assert ATTESTATION <= selected, sorted(ATTESTATION - selected)
     # capture provenance is never restored: it holds only for a write this deployment
-    # verified; neither is the idempotency key of the write that made a version
-    capture = {"capture_origin", "capture_sha256", "client_op_id"}
-    # nor is a label, which the payload has no field for: a labelled row refuses the snapshot
-    label = set(HEAD_COLUMNS)
-    assert (
-        selected == set(MEMORY_PERSISTED_COLS) - {"org", "namespace", "memory_id"} - capture - label
-    )
+    # verified; neither is the idempotency key of the write that made a version, nor a
+    # label's set id (computed from its entries again) or the run its write cited
+    capture = {
+        "capture_origin",
+        "capture_sha256",
+        "capture_demote_days",
+        "client_op_id",
+        "label_set_id",
+        "derived_from_run",
+    }
+    assert selected == set(MEMORY_PERSISTED_COLS) - {"org", "namespace", "memory_id"} - capture
     # a snapshot reads live rows only, so the payload has no tombstoned_at
     payload_fields = set(_SnapshotMemoryRow.model_fields) | {"tombstoned_at"}
     assert payload_fields >= selected, sorted(selected - payload_fields)
@@ -90,7 +98,7 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
         tags=["t"],
     )
     (out,) = restore_rows(
-        [row],
+        [RestoredRow.as_sent(row)],
         org="o",
         target_namespace="n",
         rebind_agent=None,
@@ -100,6 +108,7 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
     assert set(out) == set(MEMORY_PERSISTED_COLS)
     for col in ("verified_by", "verified_sha256", "grounding", "evidence", "valid_at"):
         assert out[col] == getattr(row, col), col
+    assert out["capture_demote_days"] is None
     assert out["content_sha256"] == "ab" * 32 and out["tags"] == ["t"] and out["version"] == 7
 
 
@@ -107,7 +116,7 @@ def test_a_restored_row_drops_a_copy_rules_marker() -> None:
     """Fails when a snapshot payload writes the trace only a copy rule's run stamps, so a
     restored proposal names a rule that proposed nothing. A caller's trace and the row's
     lineage are restored as the payload has them."""
-    from server.memory.app.snapshot_rows import restore_rows
+    from server.memory.app.snapshot_rows import RestoredRow, restore_rows
 
     def restored(trace: str) -> tuple[str, str, str]:
         row = _SnapshotMemoryRow(
@@ -126,7 +135,7 @@ def test_a_restored_row_drops_a_copy_rules_marker() -> None:
             cross_promoted_from_namespace="finance",
         )
         (out,) = restore_rows(
-            [row],
+            [RestoredRow.as_sent(row)],
             org="o",
             target_namespace="n",
             rebind_agent=None,
@@ -144,7 +153,7 @@ def test_a_restored_set_aside_decision_carries_the_set_aside_trace() -> None:
     so the upstream rule reads no state for a row every read labels set aside. A decision
     not set aside, and a set-aside row of a kind whose state is always read, keep the
     payload's trace."""
-    from server.memory.app.snapshot_rows import restore_rows
+    from server.memory.app.snapshot_rows import RestoredRow, restore_rows
     from server.memory.domain.delete_marks import SET_ASIDE_TRACE
 
     aside = ["decision", "set-aside:priority", "set-aside-on:2026-12-15"]
@@ -165,7 +174,7 @@ def test_a_restored_set_aside_decision_carries_the_set_aside_trace() -> None:
             tags=tags,
         )
         (out,) = restore_rows(
-            [row],
+            [RestoredRow.as_sent(row)],
             org="o",
             target_namespace="n",
             rebind_agent=None,

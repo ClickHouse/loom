@@ -26,7 +26,7 @@ from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import combinations
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from pydantic import ConfigDict, Field
 
@@ -50,6 +50,7 @@ from server.knowledge.domain.addresses import (
     parse_entity,
 )
 from server.knowledge.domain.discussion import normalize_name
+from server.live.domain.model import NAME_PATTERN, OPERATION_PATTERN
 from server.memory.domain.entity_blocking import name_keys
 
 # schemas/migrations/325_entity_records.sql: no record or spec is written until every live
@@ -58,10 +59,24 @@ ENTITY_RECORDS_MIGRATION: Final = 325
 # schemas/migrations/379_entity_pairs.sql: no suggestion or decision on an entity address is
 # written until every live replica runs it.
 ENTITY_PAIRS_MIGRATION: Final = 379
+# schemas/migrations/391_entity_person_erasure.sql: no record of a person kind is written
+# until every live replica runs it, and so erases a person's entity rows.
+ENTITY_PERSON_MIGRATION: Final = 391
 # not a setting: a verified key held by more records is a shared address, not one identity
 VERIFIED_HOLDERS_MAX: Final = 8
 # The owner of an alias a decision on an entity address writes: `decision:<id>`.
 DECISION_OWNER: Final = "decision:"
+# A stored record, `(namespace, kind, key)`: the records table's sort key after the org.
+RecordRef = tuple[str, str, str]
+# What a person erasure finds the person's entity rows by, in SQL; its plan, its deletes and
+# the user census bind these texts alone, so the three never drift. A record or pair row
+# holding a person key of one of `{contact_keys}`; a record written under `{uid}`; and the
+# namespaces a confirmation reaches. The user id branch keeps the records table under the
+# rule every user census follows, a row filed under the user's id is theirs, though
+# `put_records` files a record under none.
+PERSON_KEYS_SQL: Final = "hasAny(person_keys, {contact_keys:Array(String)})"
+USER_RECORD_SQL: Final = "user_id = {uid:String}"
+REACH_SQL: Final = "namespace IN {reach:Array(String)}"
 FIELD_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _FIELD: Final = f"^{FIELD_NAME.pattern}$"
 # Each bounds one record's row; the writer checks a built record against them again.
@@ -99,6 +114,32 @@ class TieRule(ClosedModel):
     window_s: int = Field(default=0, ge=0, le=86_400)
 
 
+class LiveBinding(ClosedModel):
+    """The approved live operation that reads a record's current state, called with the
+    record's key as one parameter. A read carries it as a call to make; only a fetch with
+    `fresh` runs it (`server.knowledge.app.entity_fresh`)."""
+
+    # A live source's name in the kind's namespace.
+    registration: str = Field(pattern=NAME_PATTERN)
+    operation: str = Field(pattern=OPERATION_PATTERN)
+    # The operation's parameter the record's key is passed as.
+    key_param: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+
+
+@dataclass(frozen=True, slots=True)
+class LiveCall:
+    """A record's live binding as a call: the operation of `registration` in the record's
+    namespace, with the record's key as its key parameter."""
+
+    registration: str
+    operation: str
+    params: Mapping[str, str]
+
+
+def live_call(binding: LiveBinding, key: str) -> LiveCall:
+    return LiveCall(binding.registration, binding.operation, {binding.key_param: key})
+
+
 class EntitySpec(ClosedModel):
     """An entity kind's identity spec: what a record of the kind holds and how it
     matches."""
@@ -120,6 +161,9 @@ class EntitySpec(ClosedModel):
     suggest_min_score: float = Field(default=0.8, ge=0.5, le=1.0)
     # The kind's records are people: a person's erasure reaches them.
     person: bool = False
+    # The live operation that reads a record's current state; None: none. A register whose
+    # spec leaves it out keeps the stored one, and null clears it.
+    live: LiveBinding | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,7 +252,8 @@ def validate_spec(spec: EntitySpec) -> list[SpecRefusal]:
 
 def stored_spec(raw: str) -> EntitySpec | None:
     """The spec an ontology row stores: None for '' and for one this build cannot read.
-    A field a later build added is ignored, in a match key and the tie rule too."""
+    A field a later build added is ignored, in a match key, the tie rule and the live
+    binding too."""
     if not raw:
         return None
     try:
@@ -219,6 +264,8 @@ def stored_spec(raw: str) -> EntitySpec | None:
             doc["match_keys"] = [_known(MatchKeySpec, m) for m in doc["match_keys"]]
         if "tie_rule" in doc:
             doc["tie_rule"] = _known(TieRule, doc["tie_rule"])
+        if "live" in doc:
+            doc["live"] = _known(LiveBinding, doc["live"])
         return EntitySpec.model_validate(doc)
     except ValueError:  # broken JSON, or a spec the models refuse
         return None
@@ -237,6 +284,15 @@ def address_of(kind: str, key: str) -> str:
     return entity_address(kind, key)
 
 
+def record_key(kind: str, key: str) -> str | None:
+    """`key` as a record of `kind` stores it, its address's own form (a person's
+    case-folded); None for one no record can hold."""
+    try:
+        return address_of(kind, key).removeprefix(f"{ENTITY_SCHEME}{kind}/")
+    except ValueError:
+        return None
+
+
 def parse_address(address: str) -> EntityRef | None:
     """The kind and key of an entity address in its canonical form; None for any other
     address, or one no entity address can be."""
@@ -246,22 +302,10 @@ def parse_address(address: str) -> EntityRef | None:
         return None
 
 
-# What a build answers an `entity:` value of `entity.decide` or `entity.history`: it decides
-# on stored names only, and no fleet wait clears that.
-ADDRESS_DECISIONS_UNSUPPORTED: Final = (
-    "this build does not decide on entity addresses; that needs every replica upgraded to "
-    "a release with entity address decisions"
-)
-
-
-def refuse_entity_addresses(**values: str | None) -> None:
-    """ValidationError (`entity_address_unsupported`, the field) for an entity address
-    among `values`, the name fields of an entity decision or history read."""
-    for name, value in values.items():
-        if value and value.lstrip()[: len(ENTITY_SCHEME)].lower() == ENTITY_SCHEME:
-            raise ValidationError(
-                ADDRESS_DECISIONS_UNSUPPORTED, reason="entity_address_unsupported", field=name
-            )
+def names_entity_address(value: str | None) -> bool:
+    """Whether a name field of an entity decision or history read holds an entity address
+    (`entity:` in any case), which those ops decide on or list apart from stored names."""
+    return value is not None and value.lstrip()[: len(ENTITY_SCHEME)].lower() == ENTITY_SCHEME
 
 
 class RecordRefused(ValueError):
@@ -326,11 +370,10 @@ def record_input(
         raise RecordRefused("key_invalid", "key")
     if contains_contact(k):
         raise RecordRefused("contact_in_clear", "key")
-    try:
-        own = address_of(kind, k)
-    except ValueError:
-        raise RecordRefused("key_invalid", "key") from None
-    k = own.removeprefix(f"{ENTITY_SCHEME}{kind}/")  # as its address holds it: a person's folded
+    stored = record_key(kind, k)
+    if stored is None:
+        raise RecordRefused("key_invalid", "key")
+    k, own = stored, address_of(kind, stored)  # as its address holds it
     if _key_matcher(spec.key_pattern).fullmatch(k) is None:
         raise RecordRefused("key_invalid", "key")
     if len(partition) > PARTITION_CHARS_MAX:
@@ -546,10 +589,18 @@ class EntityRecord:
     last_seen: datetime
     version: int
     person_keys: tuple[str, ...] = ()
+    # The writer's class (`server.memory.domain.provenance`): `imported` for a
+    # catalogue's records, `external` for an identity stream's; '' on a suggestion
+    # pool's read, which leaves it unread.
+    source_class: str = ""
 
     @property
     def address(self) -> str:
         return address_of(self.kind, self.key)
+
+    @property
+    def ref(self) -> RecordRef:
+        return (self.namespace, self.kind, self.key)
 
 
 def pair_ends(a: str, b: str) -> tuple[str, str]:
@@ -559,8 +610,18 @@ def pair_ends(a: str, b: str) -> tuple[str, str]:
     return (x, y) if x <= y else (y, x)
 
 
+class HasOrigin(Protocol):
+    """A record as `verified_join` judges it: its address and the origin that owns it."""
+
+    @property
+    def address(self) -> str: ...
+
+    @property
+    def origin(self) -> str: ...
+
+
 def verified_join(
-    holders: Sequence[EntityRecord], differents: Collection[tuple[str, str]] = ()
+    holders: Sequence[HasOrigin], differents: Collection[tuple[str, str]] = ()
 ) -> bool:
     """Whether the holders of one verified key in one namespace and kind are one
     identity: 2 to VERIFIED_HOLDERS_MAX of them, each from a different origin, with no

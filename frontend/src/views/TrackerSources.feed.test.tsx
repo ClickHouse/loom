@@ -118,3 +118,38 @@ describe("a tracker's Settings: the answer templates it provides", () => {
     }
   });
 });
+
+describe("a tracker's Settings: the store it reads", () => {
+  afterEach(cleanup);
+
+  const loom: Partial<TrackerSource> = {
+    store: "loom",
+    mode: "loom",
+    host: "",
+    port: 0,
+    database: "",
+    freshness: {},
+    store_spec: { read_namespaces: ["team"] },
+  };
+
+  it("on Loom's store names it, with no host or database row when it keeps none", () => {
+    const group = mount(loom);
+    expect(valueOf(group, "store")).toHaveTextContent("Loom's store · reads team");
+    expect(within(group).queryByText("host", { selector: "dt" })).toBeNull();
+    expect(within(group).queryByText("database", { selector: "dt" })).toBeNull();
+  });
+
+  it("names the external database it keeps for switching back, with its host and database rows", () => {
+    const group = mount({ ...loom, host: "db.example.com", port: 8443, database: "team_db" });
+    expect(valueOf(group, "store")).toHaveTextContent(
+      "Loom's store · reads team · keeps team_db on db.example.com for switching back",
+    );
+    expect(valueOf(group, "database")).toHaveTextContent("team_db");
+  });
+
+  it("an external tracker reads as before", () => {
+    const group = mount({ database: "team_db" });
+    expect(valueOf(group, "store")).toHaveTextContent("Loom's views");
+    expect(valueOf(group, "database")).toHaveTextContent("team_db");
+  });
+});

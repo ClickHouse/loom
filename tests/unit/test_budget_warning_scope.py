@@ -14,7 +14,7 @@ import pytest
 from starlette.requests import Request
 
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
-from server.tasks.api.models_task import TaskUpdatesInput
+from server.tasks.api.models_task import SEQ_MAX, TaskUpdatesInput
 from server.tasks.app import common, reads, watch_routes
 from server.tasks.store import repo
 from tests.unit.principals import acting_as, principal
@@ -94,6 +94,9 @@ def event_sql(monkeypatch: pytest.MonkeyPatch) -> Iterator[EventSQL]:
         AsyncMock(return_value={"org": "acme", "inbox": "warnings", "owner_namespace": "shop"}),
     )
     monkeypatch.setattr(common, "_in_scope", AsyncMock(return_value=True))
+    # No task of these events carries a labelled line, so a cursor read with auth on
+    # leaves none of their events out.
+    monkeypatch.setattr(repo, "task_line_sets", AsyncMock(return_value={}))
     yield ch
     ch.db.close()
 
@@ -116,6 +119,20 @@ async def test_pinned_updates_hide_other_users_and_namespace_warnings(event_sql:
     assert [event.seq for event in out.events] == [3]
     assert out.events[0].patch == {"user_id": "alice", "spent_24h_usd": 3.0}
     assert out.next_seq == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cursor", [SEQ_MAX + 1, 2**64], ids=["signed", "unsigned"])
+async def test_a_cursor_past_the_largest_seq_reads_no_event(event_sql: EventSQL, cursor: int):
+    """Fails when `task.updates` hands its store a cursor past `SEQ_MAX`, where no event
+    is after the cursor: this file's stand-in refuses a value a signed 64-bit integer
+    cannot hold, the second as the first. The second is past an unsigned 64-bit cursor
+    too: the op takes a cursor of any size and answers it back as `next_seq`, as for
+    any read with no event."""
+    event_sql.add(1)
+    with acting_as(principal("viewer")):
+        out = await updates(since_seq=cursor)
+    assert out.events == [] and out.next_seq == cursor
 
 
 @pytest.mark.asyncio
@@ -189,7 +206,8 @@ async def test_pinned_watch_filters_warning_payloads(
     )
 
     async def one_page(*, read, **_):
-        for row in await read(0):
+        rows, _ = await read(0)
+        for row in rows:
             yield watch_routes.frame_event(row)
 
     monkeypatch.setattr(watch_routes, "event_stream", one_page)

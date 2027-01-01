@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import inspect
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -42,8 +43,21 @@ def test_an_unneeded_scope_in_the_manifest_is_named() -> None:
 
 
 def test_a_declared_method_the_code_never_calls_is_named() -> None:
-    methods = {**METHODS, "chat.update": Method("bot", frozenset({"chat:write"}))}
-    assert problems(manifest(), methods) == ["declared but never called: chat.update"]
+    methods = {**METHODS, "chat.scheduleMessage": Method("bot", frozenset({"chat:write"}))}
+    assert problems(manifest(), methods) == ["declared but never called: chat.scheduleMessage"]
+
+
+def test_a_call_that_names_its_method_by_a_value_fails_the_check(tmp_path: Path) -> None:
+    """Fails when the check passes over a call whose method it cannot read, whose scopes
+    the manifest would then never be held to."""
+    (tmp_path / "reads.py").write_text(
+        "async def read(web, thread_key):\n"
+        '    method = "conversations.replies" if thread_key else "conversations.history"\n'
+        '    return await web.call(method, channel="C1")\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="reads.py:3"):
+        scopes.called_methods(tmp_path)
 
 
 def test_a_called_method_left_undeclared_is_named() -> None:
@@ -60,14 +74,43 @@ def test_the_events_and_socket_mode_match_the_code() -> None:
     listed = manifest()
     listed["settings"]["event_subscriptions"]["bot_events"].append("reaction_added")
     listed["settings"]["socket_mode_enabled"] = False
+    read = sorted(scopes.EVENTS)
+    assert read == [
+        "agent_session_stopped",
+        "app_home_opened",
+        "app_mention",
+        "assistant_thread_started",
+        "message.im",
+    ]
     assert problems(listed) == [
-        "manifest events differ: ['app_mention', 'message.im', 'reaction_added'] "
-        "!= ['app_mention', 'message.im']",
+        f"manifest events differ: {sorted([*read, 'reaction_added'])} != {read}",
         "socket mode off while apps.connections.open is called",
     ]
+
+
+def test_the_home_tab_and_the_agent_view_are_on() -> None:
+    features = manifest()["features"]
+    assert features["app_home"]["home_tab_enabled"] is True
+    assert features["assistant_view"]["assistant_description"]
+    assert scopes.EVENTS["assistant_thread_started"] == {"assistant:write"}
+    assert METHODS["assistant.threads.setSuggestedPrompts"].scopes == {"assistant:write"}
+    assert METHODS["views.publish"].scopes == frozenset()
+
+
+def test_the_stop_button_needs_interactivity() -> None:
+    listed = manifest()
+    listed["settings"]["interactivity"]["is_enabled"] = False
+    assert problems(listed) == ["interactivity off while the app posts buttons"]
 
 
 def test_the_check_has_no_exemption_list() -> None:
     source = inspect.getsource(scopes)
     for word in ("EXEMPT", "ALLOW", "IGNORE", "SKIP"):
         assert word not in source.upper()
+
+
+def test_the_chart_files_need_files_write_and_the_dialog_no_scope() -> None:
+    for method in ("files.getUploadURLExternal", "files.completeUploadExternal", "files.delete"):
+        assert METHODS[method].scopes == frozenset({"files:write"})
+    assert METHODS["views.open"].scopes == frozenset()
+    assert "files:write" in manifest()["oauth_config"]["scopes"]["bot"]

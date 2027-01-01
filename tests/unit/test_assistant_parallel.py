@@ -20,7 +20,7 @@ from server.llm import agent as model
 from server.observability import provider_budget
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from tests.unit._assistant_script import ScriptedModel, Turn
+from tests.unit._assistant_script import ScriptedModel, Turn, passing_check, unlabelled
 from tests.unit.clock_fake import ManualClock, idle_time
 
 ABSTAIN = "Nothing stored in Loom answers this."
@@ -119,7 +119,7 @@ def _answer(
     scripted = ScriptedModel([Turn(calls=calls), ABSTAIN])
     monkeypatch.setattr(runtime, "_afford", afford)
     monkeypatch.setattr(model, "model_for", lambda *_: scripted)
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
 
     async def scenario() -> Ran:
         loop = asyncio.get_running_loop()
@@ -137,6 +137,7 @@ def _answer(
                     [{"role": "user", "content": "hi"}],
                     state,
                     reader_digest="reader",
+                    check=passing_check,
                 ):
                     frames.append(frame)
             except LoomServerError as e:
@@ -233,6 +234,7 @@ def test_an_answers_statements_run_one_at_a_time_beside_its_other_calls(
     """`insights.query` refuses a statement past its org's slots as a rate limit, which
     ends the answer: three statements of one turn run in turn, a search runs beside them,
     and a statement waiting for its turn holds no slot of the limit."""
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     upstream = Upstream(slots={INSIGHTS: settings.ch_analysis_max_concurrent_per_org})
     calls = [(INSIGHTS, {"sql": query}) for query in DELAYS] + [_call("memory.search", "delta")]
     ran = _answer(monkeypatch, calls, upstream, assistant_parallel_tool_calls=limit)

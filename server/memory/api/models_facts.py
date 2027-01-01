@@ -32,15 +32,24 @@ def _named(relations: list[str]) -> list[str]:
 # memo key all read this one list.
 Relations = Annotated[list[str], AfterValidator(_named)]
 
+# An entity type a filter names, by its name or an alias, as a register stores one.
+TypeName = Annotated[str, Field(min_length=1, max_length=200)]
 
-# A fact's or an edge's registered-name fields are left out of the wire at their
-# defaults, so a namespace with no registered verb answers without them.
-def _via_inverse() -> Any:
+
+# A fact's or an edge's registered-name fields, and `facts.related`'s `truncated`, are left
+# out of the wire at their defaults, so a namespace with no registered verb, and a read
+# with no type filter, answer without them.
+def _when_true() -> Any:
     return Field(default=False, exclude_if=lambda value: not value)
 
 
 def _unless_set() -> Any:
     return Field(default=None, exclude_if=lambda value: value is None)
+
+
+# A neighbour's or a node's type, served only under a type filter.
+def _typed() -> Any:
+    return Field(default="", exclude_if=lambda value: not value)
 
 
 # ============================================================
@@ -89,6 +98,10 @@ class FactsListInput(ReplyResume, PerItemInput, AudienceInput):
     provenance: list[Literal["extracted", "inferred", "facet"]] | None = Field(
         default=None, fail_fast=True
     )
+    # Only facts whose subject's entity type is this type or a subtype; a name or an alias.
+    subject_type: TypeName | None = None
+    # Only facts whose object's entity type is this type or a subtype; a name or an alias.
+    object_type: TypeName | None = None
 
 
 class SourceRef(BaseModel):
@@ -134,7 +147,7 @@ class FactRow(BaseModel):
     not_current_reason: Annotated[str | None, CONTENT] = None
     # True when some fact behind this row is stored the other way, under the relation's
     # inverse.
-    via_inverse: bool = _via_inverse()
+    via_inverse: bool = _when_true()
     # On a via_inverse row: the registered relation name its facts are stored under, read
     # the other way.
     read_from: str | None = _unless_set()
@@ -155,7 +168,9 @@ class FactsListOutput(OmitsEmptyIdentity, AudienceEcho):
     # candidates with fewer than `limit` found: filter by a name for the exact list.
     # Also true when triples naming a name a person hides filled the page on its third
     # read, at four times `limit`. Rows of one fact stored both ways are merged into one,
-    # so a truncated page may hold fewer than `limit` rows: raise limit.
+    # so a truncated page may hold fewer than `limit` rows: raise limit. Also true when
+    # the type filter's label budget ran out (add subject, object or entity, or name a
+    # narrower type).
     truncated: bool = False
     # One entry for each asked name the namespace's identity widened to more stored
     # names or hides; omitted when there is none.
@@ -182,6 +197,9 @@ class FactsRelatedInput(ReplyResume, PerItemInput, AudienceInput):
     # Only triples whose interval holds this time, as `facts.list` reads `as_of`;
     # `None` keeps the triples a live memory states now.
     as_of: datetime | None = None
+    # Only neighbours whose entity type is this type or a subtype; each neighbour then
+    # carries entity_type.
+    neighbor_type: TypeName | None = None
 
 
 class _RelatedEntity(BaseModel):
@@ -191,6 +209,8 @@ class _RelatedEntity(BaseModel):
     # subject, `subject` where it is the object, `both` for a neighbour on both sides. A
     # relation stored under its verb's inverse counts as its verb reads it, the other way.
     role: Literal["subject", "object", "both"]
+    # With neighbor_type: the neighbour's entity type, as FactRow.subject_type reads one.
+    entity_type: str = _typed()
 
 
 class FactsRelatedOutput(OmitsEmptyIdentity, AudienceEcho):
@@ -202,6 +222,10 @@ class FactsRelatedOutput(OmitsEmptyIdentity, AudienceEcho):
     # Neighbours of `entity` over any relation a live memory states, by summed
     # `co_occur` descending.
     related: list[_RelatedEntity]
+    # True when neighbours naming a name a person hides, or of another type than
+    # neighbor_type, filled the list on its third read, at four times `top_k`, and when
+    # the type filter's label budget ran out (name a narrower type); omitted when false.
+    truncated: bool = _when_true()
     # One entry for each asked name the namespace's identity widened to more stored
     # names or hides; omitted when there is none.
     identity: list[IdentityEntry] | None = None
@@ -291,6 +315,9 @@ class FactsTraverseInput(ReplyResume, PerItemInput, AudienceInput):
     # stored under the inverse are walked with their ends swapped. Walks facts recorded in
     # memories, not code imports: for code use code.impact or code.callers.
     closure: Literal["out", "in"] | None = None
+    # Only walk through nodes whose entity type is one of these or a subtype; the seed is
+    # exempt.
+    node_types: list[TypeName] | None = Field(default=None, max_length=8, fail_fast=True)
 
 
 class _PathEdge(BaseModel):
@@ -305,7 +332,7 @@ class _PathEdge(BaseModel):
     valid_to: datetime | None = None
     # True when some fact behind the edge is stored the other way, under the relation's
     # inverse: its `direction` is the one the relation asked reads.
-    via_inverse: bool = _via_inverse()
+    via_inverse: bool = _when_true()
     # On a via_inverse edge: the registered relation name its facts are stored under.
     read_from: str | None = _unless_set()
     # The verb as stored, when it is not the stored form of `relation`.
@@ -334,7 +361,7 @@ class _TraversalNode(BaseModel):
     via_direction: str = ""  # typed walk only: "out" | "in" relative to the parent
     # Typed walk only: true when some fact behind that edge is stored the other way, under
     # the relation's inverse; `via_direction` is the one `via_relation` reads.
-    via_inverse: bool = _via_inverse()
+    via_inverse: bool = _when_true()
     # On a via_inverse node: the registered relation name the edge's facts are stored under.
     read_from: str | None = _unless_set()
     # Typed walk only: the edge's verb as stored, when it is not the stored form of
@@ -352,6 +379,8 @@ class _TraversalNode(BaseModel):
     # Community of the node in the latest entity_communities pass; None when the worker
     # has not run or the entity is unclustered.
     community_id: int | None = None
+    # With node_types: the node's entity type, as FactRow.subject_type reads one.
+    entity_type: str = _typed()
     # The chain of nodes that reached this node, each named by its `entity`, this one
     # last. It starts at the stored name of the seed its first edge is stored on, which
     # may not be `seed`; hop == len(path) - 1. Lets a reader draw the walk as a tree
@@ -369,7 +398,8 @@ class FactsTraverseOutput(OmitsEmptyIdentity, AudienceEcho):
     # Community of the seed in the latest community pass; `None` when unclustered.
     seed_community_id: int | None = None
     nodes: list[_TraversalNode]  # ordered by hop ASC, then cumulative_weight DESC
-    # True when `max_nodes` cut the walk short.
+    # True when `max_nodes` cut the walk short, and when the node_types filter's label
+    # budget ran out before a frontier was labelled (name narrower types).
     truncated: bool = False
     # Entities the hub policy reported but did not expand,
     # in the order the walk met them; empty when the policy is off or no
@@ -450,8 +480,10 @@ class FactsPathOutput(OmitsEmptyIdentity, AudienceEcho):
 
 
 class FactsExpireByAdapterInput(BaseModel):
-    """Tombstone graph-level triples emitted by a specific extractor
-    (e.g. a buggy adapter) without touching the parent memories.
+    """Delete for good one extractor adapter's triples, leaving the memories they came from.
+
+    Their links to those memories go too. The rows are removed (`ALTER TABLE ... DELETE`),
+    not tombstoned: this clears the output of a faulty adapter.
     """
 
     org: str

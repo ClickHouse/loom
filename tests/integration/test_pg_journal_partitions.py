@@ -27,7 +27,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg, settings_overrides
+from server.core import hourly_partitions, pg, settings_overrides
 from server.erasure.store import org_scope
 from server.memory.store import pg_journal
 from server.memory.workers import pg_journal_partitions
@@ -87,7 +87,7 @@ async def _past(conn: Any, hours_ago: int) -> tuple[str, datetime]:
     hour = (await conn.fetchval("SELECT now()") - timedelta(hours=hours_ago)).replace(
         minute=0, second=0, microsecond=0
     )
-    name = pg_journal.partition_name(hour)
+    name = hourly_partitions.partition_name(pg_journal.TABLE, hour)
     await conn.execute(
         f"CREATE TABLE loom.{name} PARTITION OF loom.memory_journal "
         f"FOR VALUES FROM ('{hour.isoformat()}') TO ('{(hour + timedelta(hours=1)).isoformat()}')"
@@ -105,7 +105,10 @@ async def test_a_pass_keeps_48_hours_ahead_and_drops_the_partitions_past_the_hor
     assert await pg_journal_partitions.run_pass() == {"added": 49, "dropped": 2, "refused": 0}
     now = await conn.fetchval("SELECT now()")
     found = await _partitions(conn)
-    wanted = {pg_journal.partition_name(h) for h in pg_journal.hours_ahead(now)}
+    wanted = {
+        hourly_partitions.partition_name(pg_journal.TABLE, h)
+        for h in hourly_partitions.hours_ahead(now)
+    }
     assert set(found) == wanted | {last_hour}
     for name in (empty, written):
         assert await conn.fetchval("SELECT to_regclass($1)", f"loom.{name}") is None
@@ -114,7 +117,7 @@ async def test_a_pass_keeps_48_hours_ahead_and_drops_the_partitions_past_the_hor
     for name in wanted:
         assert found[name] == ["autovacuum_vacuum_insert_threshold=-1"], name
     # The journal's keys reach each partition with the attach.
-    first = pg_journal.partition_name(now)
+    first = hourly_partitions.partition_name(pg_journal.TABLE, now)
     indexes = await conn.fetch(
         "SELECT pg_get_indexdef(indexrelid) AS d FROM pg_index WHERE indrelid = $1::regclass",
         f"loom.{first}",
@@ -534,7 +537,7 @@ async def test_a_purge_behind_a_marked_revisions_carry_forward_deletes_the_copy(
 
 async def _carry_late(carry: Any, name: str) -> None:
     """The late carry's statements, as the drop runs them, in a transaction left open."""
-    end = pg_journal.hour_of(name) + timedelta(hours=1)
+    end = hourly_partitions.hour_of(name) + timedelta(hours=1)
     await carry.execute("BEGIN")
     await carry.execute(pg_journal._lock_late(name), timedelta(hours=1), end)
     await carry.execute(pg_journal._carry_late(name), timedelta(hours=1), end)
@@ -899,7 +902,7 @@ async def test_the_late_carry_copies_a_row_once(conn: Any) -> None:
     name, at = await _past(conn, 3)
     await _row(conn, f"'{at.isoformat()}'", seq=5)
     await conn.execute("UPDATE loom.memory_journal SET delivered_at = now() WHERE seq = 5")
-    end = pg_journal.hour_of(name) + timedelta(hours=1)
+    end = hourly_partitions.hour_of(name) + timedelta(hours=1)
     for _ in range(2):
         await conn.execute(pg_journal._carry_late(name), timedelta(hours=1), end)
     # The row and its one copy.
@@ -910,7 +913,7 @@ async def test_a_table_left_out_of_the_journal_is_attached_again(conn: Any) -> N
     """An hour ahead whose table was detached gets it back; a past one is dropped."""
     assert (await pg_journal_partitions.run_pass())["added"] == 49
     now = await conn.fetchval("SELECT now()")
-    ahead = pg_journal.partition_name(now + timedelta(hours=5))
+    ahead = hourly_partitions.partition_name(pg_journal.TABLE, now + timedelta(hours=5))
     written, at = await _past(conn, 30)
     await _row(conn, f"'{at.isoformat()}'")
     for name in (ahead, written):
@@ -963,8 +966,8 @@ async def test_a_pending_detach_is_finished_before_an_older_partition_is_detache
         await reader.fetchval("SELECT count(*) FROM loom.memory_journal")
         assert await pg_journal_partitions.run_pass() == {"added": 0, "dropped": 0, "refused": 1}
         # Attached beside the open snapshot, which a CREATE TABLE ... PARTITION OF waits on.
-        hour = pg_journal.hour_of(newer) - timedelta(hours=1)
-        older = pg_journal.partition_name(hour)
+        hour = hourly_partitions.hour_of(newer) - timedelta(hours=1)
+        older = hourly_partitions.partition_name(pg_journal.TABLE, hour)
         await conn.execute(
             f"CREATE TABLE loom.{older} (LIKE loom.memory_journal INCLUDING DEFAULTS)"
         )
@@ -991,7 +994,9 @@ async def test_a_partition_is_added_beside_an_open_write_and_waits_out_a_held_lo
 
     assert (await pg_journal_partitions.run_pass())["added"] == 49
     now = await conn.fetchval("SELECT now()")
-    last = pg_journal.partition_name(pg_journal.hours_ahead(now)[-1])
+    last = hourly_partitions.partition_name(
+        pg_journal.TABLE, hourly_partitions.hours_ahead(now)[-1]
+    )
     await conn.execute(f"DROP TABLE loom.{last}")
     writer = await asyncpg.connect(settings.pg_dsn)
     try:
@@ -1027,7 +1032,10 @@ async def test_two_passes_at_once_leave_each_partition_once(conn: Any) -> None:
     now = await conn.fetchval("SELECT now()")
     found = await _partitions(conn)
     assert len(found) == 49
-    assert set(found) >= {pg_journal.partition_name(h) for h in pg_journal.hours_ahead(now)[:-1]}
+    assert set(found) >= {
+        hourly_partitions.partition_name(pg_journal.TABLE, h)
+        for h in hourly_partitions.hours_ahead(now)[:-1]
+    }
     assert not set(empty) & set(found)
 
 
@@ -1192,7 +1200,9 @@ async def test_migration_137_points_the_older_builds_deliveries_then_empties_the
             (copied_at, partition), *more = await c.fetch(
                 "SELECT DISTINCT committed_at, tableoid::regclass::text FROM loom.memory_journal"
             )
-            assert not more and partition.split(".")[-1] == pg_journal.partition_name(copied_at)
+            assert not more and partition.split(".")[-1] == hourly_partitions.partition_name(
+                pg_journal.TABLE, copied_at
+            )
             deliveries = {
                 int(r["seq"]): (int(r["targets"]), r["copied"])
                 for r in await c.fetch(

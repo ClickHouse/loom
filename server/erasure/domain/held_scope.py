@@ -68,8 +68,9 @@ class DocFilter:
     # Chunks of (namespace, sha): under `exclude` the erasable originals of held
     # namespaces, under `include` exactly the filter's originals: its documents', or with
     # no document a page of a user's erasable originals. The filter of a user's release
-    # runner holds each original its documents name but those a document still held or
-    # another document of the user's names (`steps_held._filter_of`).
+    # runner holds each original its documents name but those a document still held,
+    # another document of the user's or a write of the user's not yet stored as a
+    # document version names (`steps_held._filter_of`, `steps_held.release_keys`).
     blobs: tuple[tuple[tuple[str, str], ...], ...] = ()
     # (namespace, source_uri): Postgres, bucket keys and anchor cursors; every include
     # filter carries its documents.
@@ -148,7 +149,8 @@ class HeldScope:
     # Namespaces of the scope with an active hold, and in a replay after a ClickHouse
     # restore those of the heads its erasure covered (`steps_held.covered_heads`).
     namespaces: tuple[str, ...]
-    # (mirror, namespace) of each mirror of `namespaces`, which its namespace's holds keep
+    # (copy, namespace) of each mirror or derived shadow of `namespaces`, which its
+    # namespace's holds keep
     mirrors: tuple[tuple[str, str], ...] = ()
     # (namespace, source_uri, source_name) of the held documents of the scope: those with
     # a row in it, and for a user's scope also those that name an original of the user's

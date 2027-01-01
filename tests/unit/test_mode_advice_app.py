@@ -87,7 +87,7 @@ def _standing(choice: Rung | None, data_sets: Iterable[str] = ("documents",)) ->
     caps = capabilities_from(held, report, DIGEST)
     sets = tuple(DataSet(n, held) for n in data_sets)
     terms = Terms("allowed")
-    flags = {"team_namespace": False, "permissioned": False}
+    flags = modes.ModeFlags(team_namespace=False, access="namespace")
     contract = Contract(
         version=2,
         engine="native",
@@ -533,8 +533,9 @@ def test_due_namespaces_go_oldest_first_and_none_starts_past_the_stop(
 def _legs(
     monkeypatch: pytest.MonkeyPatch, advice: mode_advice.Tally, *, failing: Collection[str] = ()
 ) -> list[tuple[str, float | None]]:
-    """The governance pass's legs stubbed, each noting a failure when `failing` names it;
-    the legs run, in order, with the stop each was given."""
+    """The governance pass's legs stubbed, each noting a failure when `failing` names it
+    (the floor count raises, as its read does, and the pass notes it); the legs run, in
+    order, with the stop each was given."""
     order: list[tuple[str, float | None]] = []
 
     def leg(name: str, answer: Any) -> Any:
@@ -547,6 +548,12 @@ def _legs(
         return run
 
     async def none_overdue(**_: Any) -> int:
+        return 0
+
+    async def floor(*, stop_at: float) -> int:
+        order.append(("floor", stop_at))
+        if "floor" in failing:
+            raise RuntimeError("floor")
         return 0
 
     monkeypatch.setattr(source_governance, "time", SimpleNamespace(monotonic=lambda: 1000.0))
@@ -577,6 +584,7 @@ def _legs(
         "optout_leg",
         leg("optout", source_governance.attribution_optout.LegTally()),
     )
+    monkeypatch.setattr(source_governance.link_audits, "below_floor_count", floor)
     monkeypatch.setattr(mode_advice, "run_pass", leg("advice", advice))
     return order
 
@@ -593,6 +601,7 @@ def test_the_governance_pass_runs_the_advice_leg_last_with_its_own_stop(
         "release",
         "catalog",
         "optout",
+        "floor",
         "advice",
     ]
     # Four statement deadlines in turn and a margin before the pass's end.
@@ -601,13 +610,23 @@ def test_the_governance_pass_runs_the_advice_leg_last_with_its_own_stop(
 
 
 @pytest.mark.parametrize(
-    ("failing", "skips"), [({"advice"}, True), ({"sources", "advice"}, False), (set(), False)]
+    ("failing", "skips"),
+    [
+        ({"advice"}, True),
+        ({"floor"}, True),
+        ({"floor", "advice"}, True),
+        ({"sources", "advice"}, False),
+        ({"sources", "floor"}, False),
+        ({"optout"}, False),
+        (set(), False),
+    ],
 )
-def test_a_pass_whose_only_failures_are_the_advice_legs_waits_the_interval(
+def test_a_pass_whose_only_failures_are_the_floor_and_advice_legs_waits_the_interval(
     monkeypatch: pytest.MonkeyPatch, failing: set[str], skips: bool
 ) -> None:
-    """A failed advice namespace is due again a day later: no sooner pass repeats the
-    other legs for it, while another leg's failure keeps the sooner retry."""
+    """A failed advice namespace is due again a day later and the floor leg's gauge keeps
+    its last count until it ages out: no sooner pass repeats the other legs for either,
+    while any other leg's failure keeps the sooner retry."""
     _legs(monkeypatch, mode_advice.Tally(), failing=failing)
 
     async def run() -> pass_context.PassContext:

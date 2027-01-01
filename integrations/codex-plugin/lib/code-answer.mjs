@@ -1,14 +1,21 @@
-// What a hook reads of a Loom code tool's call: the op the tool names, the answer's
-// body and the files it points at.
+// What a hook reads of a code question to Loom: the op it asks, with its arguments, the
+// answer's body and the files it points at.
 
 import { isErrorEvent } from "./after-tool.mjs";
 import { isLoomTool, resultObjects } from "./mentor-hint.mjs";
 
-/** The op of a Loom code tool, whatever the client's prefix (`code.symbol` for
- *  `mcp__…__loom_code_symbol`), "" for any other tool. */
-export function codeOp(toolName) {
-  const name = isLoomTool(toolName) && /(?:^|__)loom_code_([a-z_]+)$/.exec(toolName);
-  return name ? `code.${name[1]}` : "";
+/** The code op a tool call asks, and the arguments it gives that op: a Loom code tool's
+ *  own, whatever the client's prefix (`code.symbol` for `mcp__…__loom_code_symbol`), or
+ *  the ones a `loom_op` call names, read as the server reads them (`route`,
+ *  server/transport/mcp_op.py). null for any other call. */
+export function codeCall({ tool_name, tool_input: given }) {
+  const tool = isLoomTool(tool_name) && /(?:^|__)loom_(op|code_[a-z_]+)$/.exec(tool_name)?.[1];
+  if (!tool) return null;
+  const [asked, input] = tool === "op" ? [given?.op, given?.arguments || {}] : [tool, given || {}];
+  const name = typeof asked === "string" && /^code[._]([a-z_.]+)$/.exec(asked.trim())?.[1];
+  if (!name || typeof input !== "object" || Array.isArray(input)) return null;
+  const op = `code.${name}`;
+  return { op, input };
 }
 
 /** The body of a tool's answer, out of the MCP result that carries it; null for an
@@ -47,13 +54,14 @@ export function codeResponsePaths(body, { max = 50 } = {}) {
   take(body.impacted_symbols); // impact
   take(body.touched_symbols);
   take(body.matches); // grep
-  take(body.files); // grep by file
+  take(body.files); // grep by file, rename_plan
   take(body.related?.matches);
   take(body.related?.definitions);
   take(body.related?.dependencies);
   take(body.evidence); // verify
   take(body.hops); // path_guards
   take(body.frames); // trace (resolved frames)
+  take(body.node_index); // diagram
   take(rows(body.paths).map((path) => ({ path }))); // history (plain strings)
   take(body.examples); // examples
   take(rows(body.tests).filter((row) => row?.lines)); // tests_for (`closest` rows show no line)
@@ -64,17 +72,18 @@ export function codeResponsePaths(body, { max = 50 } = {}) {
   for (const entry of rows(body.lead)) take(entry?.callers?.top);
   // symbol: the lines that name it, all of them or the first few
   take(body.uses?.top ?? body.uses);
-  // symbol, and edit_context for each name: what is shown beside the definitions
+  // symbol, and edit_context for each name: what is shown beside the definitions, and, as in
+  // callers, impact and verify, where a function is registered
   for (const about of [body, ...rows(body.edit_targets)]) {
     take(about?.candidates);
     take(about?.hierarchy?.supertypes);
     take(about?.hierarchy?.subtypes);
     take(about?.documented_in);
+    take(about?.registrations);
   }
   take(body.read_sources); // edit_context: members read for it, and where it reads them
   for (const source of rows(body.read_sources)) take(source?.sites);
-  // callers / callees: where a function is registered, and the sites that may call it
-  take(body.registrations);
+  // callers / callees: the sites that may call it
   for (const group of rows(body.candidate_sites?.groups)) take(group?.sites);
   return [...out].slice(0, max);
 }

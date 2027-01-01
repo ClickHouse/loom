@@ -39,18 +39,24 @@ class _Capture:
 
 
 def test_a_refresh_target_is_found_under_any_database_name() -> None:
-    from server.code.app.index import retire
+    from server.core.vectors import code_tables
 
     # Written for a SQL string literal; ClickHouse's regex sees it unescaped.
-    pattern = re.compile(retire._REFRESH_TARGET.replace("\\\\", "\\"))
+    table, database = (
+        re.compile(p.replace("\\\\", "\\"))
+        for p in (code_tables._REFRESH_TARGET_TABLE, code_tables._REFRESH_TARGET_DB)
+    )
     head = "CREATE MATERIALIZED VIEW `acme-loom`.v REFRESH EVERY 1 HOUR TO "
-    for target, name in (
-        ("`acme-loom`.code_x", "code_x"),
-        ("acme.code_y", "code_y"),
-        ("loom.code_z", "code_z"),
+    for target, db, name in (
+        ("`acme-loom`.code_x", "acme-loom", "code_x"),
+        ("acme.code_y", "acme", "code_y"),
+        ("loom.code_z", "loom", "code_z"),
     ):
-        m = pattern.search(f"{head}{target} (`a` String) AS SELECT 1")
+        query = f"{head}{target} (`a` String) AS SELECT 1"
+        m = table.search(query)
         assert m is not None and m.group(1) == name
+        m = database.search(query)
+        assert m is not None and m.group(1) == db
 
 
 def test_running_work_checks_match_the_qualified_statements() -> None:

@@ -2,6 +2,7 @@
 import type { BaseMemoryService, SearchMemoryRequest, SearchMemoryResponse, Session } from "@google/adk";
 import type { Agent } from "../agent.js";
 import { LoomError } from "../errors.js";
+import { warnLeftOut } from "../per-item.js";
 import { hasIdentityWhitespace } from "../whitespace.js";
 
 export interface LoomMemoryServiceOptions {
@@ -11,13 +12,20 @@ export interface LoomMemoryServiceOptions {
   topK?: number;
   /** Exclude abstaining and below-floor memory hits. Default true. */
   honourAbstain?: boolean;
-  /** Queue fact extraction rather than wait for it. Default true. */
+  /**
+   * Queue fact extraction rather than wait for it. Default true. A session drawn from
+   * restricted items is extracted in the request whatever this says, so its save waits.
+   */
   defer?: boolean;
 }
 
 /**
- * ADK 2.5's BaseMemoryService. Sessions become extracted facts; search returns the
- * user's memories and the app namespace's documents. The service adds no store.
+ * ADK's BaseMemoryService. Sessions become extracted facts; search returns the
+ * user's memories and the app namespace's documents. The service adds no store. Both
+ * searches are reads the client makes on its own (`Agent.automaticRead`), whether ADK
+ * preloads memory or the model asks for it, and send the client's `automaticPerItem`; a
+ * document search that left out per-item documents the caller may read warns once per
+ * process (`LoomPerItemWarning`).
  */
 export class LoomMemoryService implements BaseMemoryService {
   private readonly topK: number;
@@ -75,13 +83,11 @@ export class LoomMemoryService implements BaseMemoryService {
   async searchMemory(request: SearchMemoryRequest): Promise<SearchMemoryResponse> {
     this.check(request.appName, request.userId);
     if (!request.query.trim()) return { memories: [] };
-    const found = await this.agent.recall(request.query, {
-      userId: request.userId,
-      top_k: this.topK,
-      namespace_scope: "this",
-      bodies: "full",
-      explain: false,
-    });
+    const found = await this.agent.automaticRead(
+      "memory.search",
+      { query: request.query, top_k: this.topK, namespace_scope: "this", bodies: "full", explain: false },
+      { userId: request.userId },
+    );
     const honourAbstain = this.opts.honourAbstain ?? true;
     const hits =
       honourAbstain && found.abstain ? [] : found.results.filter((hit) => !(honourAbstain && hit.below_threshold));
@@ -94,11 +100,12 @@ export class LoomMemoryService implements BaseMemoryService {
       ...(hit.valid_at ? { timestamp: hit.valid_at } : {}),
     }));
     if (memories.length < this.topK) {
-      const knowledge = await this.agent.call("knowledge.search", {
+      const knowledge = await this.agent.automaticRead("knowledge.search", {
         query: request.query,
         top_k: Math.min(100, this.topK - memories.length),
         namespace_scope: "this",
       });
+      warnLeftOut(this, knowledge, this.agent.client.transport.log);
       return {
         memories: [
           ...memories,

@@ -91,7 +91,9 @@ export const MemoryStepRow = memo(function MemoryStepRow({
   return (
     <ListRow active={open}>
       <StepHead rowKey={rowKey} ts={read.ts} start={start} icon="clock" open={open} onToggle={onToggle}>
-        <span className="max-w-3/4 shrink-0 truncate text-sm font-semibold">{withCode(triggerText(read))}</span>
+        <span className="text-sm font-semibold break-words sm:max-w-3/4 sm:shrink-0 sm:truncate">
+          {withCode(triggerText(read))}
+        </span>
         <span className="min-w-0 truncate font-mono text-xs">{items.map((m) => m.memory_key).join(", ")}</span>
       </StepHead>
       <div className="list-row-control mt-1 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">

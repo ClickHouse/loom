@@ -26,6 +26,7 @@ from server.knowledge.domain.source_bindings import (
     MERGED_KIND,
     SERVED_OR_MIRRORED_SLACK_ROW,
     SERVED_ROW,
+    SERVED_WORKER_ROW,
     WIRE_KIND,
     WORKER_ASSIGNMENT,
     WORKER_HISTORY,
@@ -33,6 +34,7 @@ from server.knowledge.domain.source_bindings import (
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    NO_ACCESS_KEY,
     PAUSED,
     PAUSED_ONLY,
     READS_AS,
@@ -71,6 +73,8 @@ COLUMNS = (
     "pending_delete",
     "created_at",
     "updated_at",
+    "tier",
+    "tier_override",
     "version",
 )
 _TYPED = {
@@ -161,15 +165,35 @@ async def in_namespaces(
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
 
 
+# The columns a list of sources reads (`sources._INDEX_COLUMNS`): no secret, config, item
+# or option.
+_LISTED = (
+    "org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+    "credential_mode, created_at"
+)
+
+
+async def with_access(org: str, access: str) -> list[dict[str, Any]]:
+    """The org's active rows stored with `access`, by namespace and name, with the columns
+    `sources.active_with_access` reads."""
+    if not _held(org, access):
+        return []
+    found = await pg.fetch(
+        f"SELECT {_LISTED} FROM {TABLE} WHERE org = $1 AND active AND access = $2 "
+        "ORDER BY namespace, name",
+        org,
+        access,
+    )
+    return [_row(r) for r in found]
+
+
 async def index_rows(org: str) -> list[dict[str, Any]]:
     """The org's active rows, by namespace and name, with the columns
     `sources.index_sources_of` reads."""
     if not _held(org):
         return []
     found = await pg.fetch(
-        "SELECT org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
-        f"credential_mode, created_at FROM {TABLE} WHERE org = $1 AND active "
-        "ORDER BY namespace, name",
+        f"SELECT {_LISTED} FROM {TABLE} WHERE org = $1 AND active ORDER BY namespace, name",
         org,
     )
     return [_row(r) for r in found]
@@ -308,19 +332,36 @@ async def configs(org: str, namespace: str) -> list[str]:
     return [str(r["config_json"]) for r in found]
 
 
+# Every active source of the kind bound as $2, `LIMIT $3`: each source's head of
+# `loom.cursors` (consumer $1) by its name and source id, so a head written for an earlier
+# registration of the name is left out, as the sync worker leaves it.
+_ACTIVE_HEADS = (
+    f" FROM {TABLE} s JOIN loom.cursors c ON c.org = s.org"
+    " AND c.consumer = $1 AND c.namespace = s.namespace AND c.scope = s.name"
+    " AND c.source_id = s.source_id::text WHERE s.active AND s.source_kind = $2 LIMIT $3"
+)
+# A page store id pass's `due_by` as the writer's `json.dumps` spells it in `detail`; no
+# other key of the sync state has the name.
+_DUE_BY = '"due_by": "([^"]*)"'
+
+
 async def slack_follow_details(consumer: str, *, limit: int) -> list[str]:
-    """The sync state `detail` of every active Slack source, `limit` at most: each
-    source's head of `loom.cursors` by its name and source id, so a head written for an
-    earlier registration of the name is left out, as the sync worker leaves it."""
+    """The sync state `detail` of every active Slack source, `limit` at most."""
+    found = await pg.fetch(f"SELECT c.detail{_ACTIVE_HEADS}", consumer, "slack", limit)
+    return [str(r["detail"]) for r in found]
+
+
+async def unshare_due_bys(consumer: str, *, limit: int) -> list[str]:
+    """When each active `notion` source passes its unshare bound, `limit` at most; '' for
+    one whose sync state holds no id pass. Only the time is read: a workspace source's
+    `detail` runs to megabytes, and jsonb may refuse it whole (`_notice_waiting`)."""
     found = await pg.fetch(
-        f"SELECT c.detail FROM {TABLE} s JOIN loom.cursors c ON c.org = s.org"
-        " AND c.consumer = $1 AND c.namespace = s.namespace AND c.scope = s.name"
-        " AND c.source_id = s.source_id::text WHERE s.active AND s.source_kind = 'slack'"
-        " LIMIT $2",
+        f"SELECT substring(c.detail FROM '{_DUE_BY}') AS due_by{_ACTIVE_HEADS}",
         consumer,
+        "notion",
         limit,
     )
-    return [str(r["detail"]) for r in found]
+    return [str(r["due_by"] or "") for r in found]
 
 
 async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]:
@@ -410,7 +451,8 @@ async def kinds_of(
     if not (held or wanted) or not _held(org):
         return []
     found = await pg.fetch(
-        f"SELECT namespace, name, source_id::text AS source_id, kind FROM {TABLE} "
+        f"SELECT namespace, name, source_id::text AS source_id, {MERGED_KIND} AS merged_kind "
+        f"FROM {TABLE} "
         "WHERE org = $1 AND ((namespace, name) IN (SELECT * FROM unnest($2::text[], $3::text[])) "
         "OR source_id::text = ANY($4::text[]))",
         org,
@@ -419,8 +461,17 @@ async def kinds_of(
         wanted,
     )
     return [
-        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["kind"])) for r in found
+        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["merged_kind"]))
+        for r in found
     ]
+
+
+async def by_ids(org: str, source_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """Every column of the rows that hold one of `source_ids`, by namespace and name."""
+    ids = _names(source_ids)
+    if not ids or not _held(org):
+        return []
+    return await rows("org = $1 AND source_id::text = ANY($2::text[])", org, ids)
 
 
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
@@ -616,8 +667,8 @@ async def assigned_across(org: str, subject: str, *, limit: int) -> list[dict[st
     if not _held(org, subject):
         return []
     found = await pg.fetch(
-        "SELECT namespace, name, version, config_json, source_id::text AS source_id, access "
-        f"FROM {TABLE} WHERE org = $1 AND {ASSIGNED} AND worker_subject = $2 "
+        "SELECT namespace, name, version, config_json, source_id::text AS source_id, access, "
+        f"options_json FROM {TABLE} WHERE org = $1 AND {ASSIGNED} AND worker_subject = $2 "
         "ORDER BY namespace, name LIMIT $3",
         org,
         subject,
@@ -826,14 +877,20 @@ _RECHECK_AFTER = (
     "AND pg_input_is_valid(options_json::json ->> 'recheck_after_s', 'bigint') "
     "THEN (options_json::json ->> 'recheck_after_s')::bigint END END, 0) AS recheck_after_s"
 )
+# The stored value of a row's `group_evidence` option as JSON text, '' for none.
+_EVIDENCE = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN (options_json::jsonb -> 'group_evidence')::text END, '') AS group_evidence"
+)
 
 
 async def mirrored_registrations(
     org: str, namespaces: Sequence[str], *, mappings: bool = False
 ) -> list[dict[str, Any]]:
     """The active mirrored rows of `namespaces`: the native ones and every worker row, with
-    its kinds, config, worker subject, `discover_org_wide` and `recheck_after_s`, which
-    the caller filters (`source_access`), and with `mappings` its stored options."""
+    its kinds, config, worker subject, `discover_org_wide`, `recheck_after_s` and
+    `group_evidence`, which the caller filters (`source_access`), and with `mappings` its
+    stored options."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
@@ -841,7 +898,7 @@ async def mirrored_registrations(
         "SELECT namespace, name, kind, source_kind, credential_mode, source_id::text AS "
         "source_id, owner_subject, worker_subject, config_json, "
         f"{'options_json, ' if mappings else ''}{_DISCOVERS}, "
-        f"{_RECHECK_AFTER} FROM {TABLE} WHERE org = $1 "
+        f"{_RECHECK_AFTER}, {_EVIDENCE} FROM {TABLE} WHERE org = $1 "
         "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,
@@ -850,12 +907,10 @@ async def mirrored_registrations(
     return [dict(r) for r in found]
 
 
-def _served(scope: str, *, mirrored_slack: bool = False) -> str:
-    """The org's sources every reader of their namespace sees, each with its sync head
-    (`sources._SERVED_STATES`, `_WAITING_STATES`): the registry's filters, `scope` and
-    the namespace heads, inside. `mirrored_slack` also admits a shared mirrored Slack
-    source (`SERVED_OR_MIRRORED_SLACK_ROW`)."""
-    served = SERVED_OR_MIRRORED_SLACK_ROW if mirrored_slack else SERVED_ROW
+def _served(scope: str, served: str = SERVED_ROW) -> str:
+    """The org's sources whose registry row `served` matches (`sources._served_states`),
+    each with its sync head: the registry's filters, `scope` and the namespace heads,
+    inside."""
     return f"""
 FROM (
     SELECT org, namespace, name, source_id::text AS source_id FROM {TABLE} k
@@ -878,13 +933,13 @@ def _failing(scope: str) -> str:
     """The served sources whose last turn failed (`sources._failing_sources_sql`): the sync
     heads' status outside `_served`, and the items the turns could not read. `detail` is
     JSON text jsonb may refuse whole (`_notice_waiting`), so only the list of names under
-    `no_access` is cast: the writer's `json.dumps` spells it `"no_access": [...]`, and an
+    NO_ACCESS_KEY is cast: the writer's `json.dumps` spells it `"no_access": [...]`, and an
     item's name holds no bracket."""
     return f"""
 SELECT s.namespace, s.name, c.status,
        coalesce(
            ARRAY(SELECT jsonb_array_elements_text(
-               substring(c.detail FROM '"no_access": (\\[[^]]*\\])')::jsonb
+               substring(c.detail FROM '"{NO_ACCESS_KEY}": (\\[[^]]*\\])')::jsonb
            )),
            '{{}}'::text[]
        ) AS no_access,
@@ -906,7 +961,7 @@ SELECT s.namespace, s.name,
        coalesce(o.oldest ->> 'id', '') AS channel_id,
        coalesce(o.oldest ->> 'name', '') AS channel_name,
        o.oldest ->> 'since' AS waiting_since,
-       count(*) OVER () AS waiting{_served(scope, mirrored_slack=True)}
+       count(*) OVER () AS waiting{_served(scope, SERVED_OR_MIRRORED_SLACK_ROW)}
 CROSS JOIN LATERAL (
     SELECT substring(c.detail FROM '"follow_pending_oldest": ([{{][^{{}}]*[}}])')::jsonb AS oldest
 ) o
@@ -916,14 +971,27 @@ LIMIT $4
 """
 
 
-def _readable(readable: Mapping[str, Any] | None) -> tuple[str, list[Any]]:
-    """The scope term on the registry and its two parameters, after the statement's four,
-    that leave out the collections the caller cannot read ({col_prefix, col_readable},
-    `collection_clause`); none for a caller that reads every one."""
+# The served worker sources whose sync head may hold a partition's absences
+# (`sources._held_partitions_sql`), in namespace and name order. Each head's `detail` is
+# read whole and judged in Python, its turn's end stamp too: it is JSON text that jsonb
+# may refuse (an upstream string's NUL or lone surrogate escape), and the writer's
+# `json.dumps` spells a map that holds a group as `"held_partitions": {"`.
+def _held_partitions(scope: str) -> str:
+    return f"""
+SELECT s.namespace, s.name, c.detail{_served(scope, SERVED_WORKER_ROW)}
+WHERE strpos(c.detail, '"held_partitions": {{"') > 0
+ORDER BY s.namespace, s.name
+"""
+
+
+def _readable(readable: Mapping[str, Any] | None, *, after: int = 4) -> tuple[str, list[Any]]:
+    """The scope term on the registry and its two parameters, after the statement's
+    `after`, that leave out the collections the caller cannot read ({col_prefix,
+    col_readable}, `collection_clause`); none for a caller that reads every one."""
     if readable is None:
         return "", []
     return (
-        " AND (NOT starts_with(namespace, $5) OR namespace = ANY($6::text[]))",
+        f" AND (NOT starts_with(namespace, ${after + 1}) OR namespace = ANY(${after + 2}::text[]))",
         [str(readable["col_prefix"]), _names(readable["col_readable"])],
     )
 
@@ -980,6 +1048,19 @@ async def notice_waiting_sources(
         }
         for r in found
     ]
+
+
+async def held_partition_sources(
+    org: str, consumer: str, *, readable: Mapping[str, Any] | None
+) -> list[tuple[str, str, str]]:
+    """One statement over the registry, the namespace heads and the sync heads: the
+    (namespace, name, detail) of each served worker source whose head names a held
+    partition, in namespace and name order, `readable` as `failing_sources` takes it."""
+    if not _held(org):
+        return []
+    scope, extra = _readable(readable, after=2)
+    found = await pg.fetch(_held_partitions(scope), org, consumer, *extra)
+    return [(str(r["namespace"]), str(r["name"]), str(r["detail"])) for r in found]
 
 
 _GAP_ABOVE = f"""

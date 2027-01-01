@@ -978,9 +978,9 @@ def test_the_entity_extractor_names_each_rows_org(metered, monkeypatch, caplog) 
     async def under_cap(pairs: Any) -> dict[Any, bool]:
         return dict.fromkeys(pairs, False)
 
-    async def extract(value: str) -> list[str]:
+    async def extract(value: str) -> ee.Named:
         await _model_call(seen)
-        return ["alice"]
+        return ee.Named(["alice"], {})
 
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
     monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
@@ -1033,7 +1033,9 @@ def test_the_profile_fold_names_the_identitys_org(metered, monkeypatch, caplog) 
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return [{"memory_id": "m1", "value": "prefers tea", "since": "2026-01-01"}]
+            # A plain fact, with the namespace and label columns its read selects.
+            label = {"namespace": "ns", "label_set_id": 0, "reach_removed": []}
+            return [{"memory_id": "m1", "value": "prefers tea", "since": "2026-01-01", **label}]
 
     written: list[str] = []
 

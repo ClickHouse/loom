@@ -30,7 +30,10 @@ class StubCH:
             return self._candidates
         if "IN {keys:Array(Tuple(String, String, String))}" in sql:
             return [self._title_row] if self._title_row else []
-        return self._turns
+        # Each turn with the namespace and label columns its read selects: a plain turn.
+        return [
+            {"namespace": "ns", "label_set_id": 0, "reach_removed": [], **t} for t in self._turns
+        ]
 
     async def query_one(self, sql, params=None):
         raise AssertionError("no per-thread point read")

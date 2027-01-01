@@ -9,7 +9,7 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -24,6 +24,8 @@ from server.insights.app import provider_reset as reset
 from server.insights.app import provider_runtime as runtime
 from server.observability.problems import HealthState, collect_problems
 
+# The parent a root configuration row names.
+_ROOT = str(UUID(int=0))
 _ENV = ("openai", "text-embedding-3-large", 3072, "", False)
 
 
@@ -112,13 +114,23 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     runtime.embedder.reset()
 
 
-def _commit(store: dict[str, Any], setup: ProviderSetupInput, version: int = 100) -> str:
-    """A configuration committed (by another replica) and stored."""
+def _commit(
+    store: dict[str, Any], setup: ProviderSetupInput, version: int = 100, parent: str = _ROOT
+) -> str:
+    """A configuration committed (by another replica) and stored, after `parent` (a root
+    row names the nil id, as the store does)."""
     envelope = f"committed-{version}"
     store["envelopes"][envelope] = setup
     config_id = str(uuid4())
     store["rows"].insert(
-        0, {"config_id": config_id, "state": "active", "version": version, "envelope": envelope}
+        0,
+        {
+            "config_id": config_id,
+            "state": "active",
+            "version": version,
+            "envelope": envelope,
+            "parent_id": parent,
+        },
     )
     return config_id
 
@@ -333,8 +345,6 @@ async def test_a_restart_with_a_refusal_committed_and_its_replacement_queued(
 async def test_a_drain_for_a_row_the_load_missed_raises_once_then_the_next_refresh_hands_over(
     store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from uuid import UUID
-
     from server.insights.app import provider_barrier
 
     monkeypatch.setattr(provider_barrier, "get_model_work_gate", lambda: store["gate"])
@@ -358,13 +368,10 @@ def _logged(caplog: pytest.LogCaptureFixture, logger: str) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == logger]
 
 
-def test_a_live_setting_that_changes_the_reason_logs_the_refusal_again(
-    store: dict[str, Any], caplog: pytest.LogCaptureFixture
-) -> None:
-    """Each refresh pass runs the gateway check again on the refused routes. One reason
-    is logged once; a live setting that changes it (here the local model server's host
-    allowed, so the refusal moves on to the gateway) logs the new reason once."""
-    setup = ProviderSetupInput.model_validate(
+def _local_llm() -> ProviderSetupInput:
+    """A setup whose local model server is off the gateway, over plain HTTP: refused for
+    its host until LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED lists it, then for the gateway."""
+    return ProviderSetupInput.model_validate(
         {
             "llm": {
                 "provider": "local",
@@ -378,17 +385,64 @@ def test_a_live_setting_that_changes_the_reason_logs_the_refusal_again(
             },
         }
     )
+
+
+_HOST_ALLOWED = '{"models.example": "a lab server"}'
+
+
+def test_a_live_setting_that_changes_the_reason_logs_the_refusal_again(
+    store: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Each refresh pass runs the gateway check again on the refused routes. One reason
+    is logged once; a live setting that changes it (here the local model server's host
+    allowed, so the refusal moves on to the gateway) logs the new reason once."""
+    setup = _local_llm()
     caplog.set_level(logging.ERROR, logger=runtime.log.name)
     assert runtime._refuse(setup, False, "c") and runtime._refuse(setup, False, "c")
     (first,) = _logged(caplog, runtime.log.name)
     assert first.endswith("list the local LLM host in LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED")
-    store["settings"].model_endpoint_insecure_allowed = '{"models.example": "a lab server"}'
+    store["settings"].model_endpoint_insecure_allowed = _HOST_ALLOWED
     assert runtime._refuse(setup, False, "c") and runtime._refuse(setup, False, "c")
     assert _logged(caplog, runtime.log.name) == [
         first,
         "saved model configuration not applied: LOOM_INFERENCE_GATEWAY_REQUIRED needs the "
         "saved local LLM base URL at a host in LOOM_INFERENCE_GATEWAY_HOSTS, not models.example",
     ]
+
+
+@pytest.mark.parametrize("ended_by", ["reset", "accepted"])
+@pytest.mark.asyncio
+async def test_a_refusal_committed_again_after_its_end_is_logged_again(
+    store: dict[str, Any], caplog: pytest.LogCaptureFixture, ended_by: str
+) -> None:
+    """Refresh passes over a refused configuration log its reason once, and the reason a
+    live setting changes it to once. A reset to the environment, or a configuration the
+    check accepts, ends the refusal, so the same configuration committed again logs its
+    reason again. Fails when the reason this process last logged outlives what ended it,
+    which leaves the second refusal unlogged."""
+    caplog.set_level(logging.ERROR, logger=runtime.log.name)
+    refused = _commit(store, _local_llm())
+    for _ in range(2):
+        await runtime.load_active_configuration()
+    store["settings"].model_endpoint_insecure_allowed = _HOST_ALLOWED
+    for _ in range(2):
+        await runtime.load_active_configuration()
+    first, second = _logged(caplog, runtime.log.name)
+    assert first.endswith("list the local LLM host in LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED")
+    assert second.endswith("in LOOM_INFERENCE_GATEWAY_HOSTS, not models.example")
+    if ended_by == "reset":
+        await _reset_without_rebuild(store)
+    else:
+        _commit(store, _setup("compatible", "https://gateway.example/v1"), 101, parent=refused)
+        for _ in range(2):  # the second refresh resumes once the first has drained
+            await runtime.load_active_configuration()
+        assert runtime.refused_configuration() == "" and not store["gate"].closed
+    assert _logged(caplog, runtime.log.name) == [first, second]
+    _commit(store, _local_llm(), version=10**20)
+    for _ in range(2):
+        await runtime.load_active_configuration()
+    assert _logged(caplog, runtime.log.name) == [first, second, second]
+    assert store["gate"].closed and runtime.refused_configuration()
 
 
 def test_the_boot_log_names_the_host_off_the_gateway(

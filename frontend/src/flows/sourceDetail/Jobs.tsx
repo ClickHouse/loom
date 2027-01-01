@@ -1,8 +1,11 @@
 import { useEffect, useId, useState } from "react";
+import type { Identity } from "../../api";
 import { setSourceDerivation } from "../../api/knowledgeSources";
 import { Alert } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { importsHistory } from "../../lib/archiveImport";
 import { humanizeError } from "../../lib/errorWords";
+import type { KnowledgeSourceDetail } from "../../lib/knowledgeSources";
 import {
   DERIVATION_CANCEL_HELP,
   derivationCancelled,
@@ -10,27 +13,65 @@ import {
   derivationRunning,
   type SourceDerivation,
 } from "../../lib/sourceDerivation";
+import { ArchiveImportJob } from "./ArchiveImportJob";
 
 /** What the Jobs section says while the source has no import or retry to show. */
 export const JOBS_EMPTY = "No imports or retries for this source yet.";
+/** A server from before history imports answers no job list. */
+export const IMPORTS_NOT_REPORTED = "This server does not report history imports yet. Try again after the upgrade.";
 
-/** A source's jobs: the backfill a change of its link profile started, which the place's
- *  administrator cancels while it runs and resumes once cancelled. Each change is sent
- *  once and shows the backfill as the server answers it; a refusal shows its words. Empty
- *  while no backfill runs or waits on a resume. */
+/** A source's imports and retries: the backfill a change of its link profile started, while
+ *  it runs or waits on a resume, and a chat source's history imports, drawn only when it has
+ *  one; the empty line only while no part of the section shows anything. */
 export function Jobs({
-  org,
-  namespace,
+  place,
+  detail,
+  reload,
+  onChanged,
+  onDerivation,
+}: {
+  place: Pick<Identity, "org" | "namespace">;
+  detail: KnowledgeSourceDetail;
+  /** Reads the details again. */
+  reload: () => void;
+  /** The server took a history import's stop or undo. */
+  onChanged: () => void;
+  /** The server took a backfill's cancel or resume. */
+  onDerivation: (derivation: SourceDerivation) => void;
+}) {
+  const backfill = derivationRunning(detail.derivation) || derivationCancelled(detail.derivation);
+  const jobs = importsHistory(detail.kind) ? detail.archive_imports : [];
+  if (!backfill && jobs?.length === 0) return <p className="text-sm text-text-muted">{JOBS_EMPTY}</p>;
+  return (
+    <div className="space-y-4">
+      {backfill && (
+        <Backfill place={place} name={detail.name} derivation={detail.derivation} onChanged={onDerivation} />
+      )}
+      {jobs === undefined ? (
+        <p className="text-sm text-text-muted">{IMPORTS_NOT_REPORTED}</p>
+      ) : (
+        jobs.length > 0 && (
+          <ArchiveImportJob place={place} source={detail.name} jobs={jobs} reload={reload} onChanged={onChanged} />
+        )
+      )}
+    </div>
+  );
+}
+
+/** The backfill a change of the source's link profile started, which the place's
+ *  administrator cancels while it runs and resumes once cancelled. Each change is sent
+ *  once and shows the backfill as the server answers it; a refusal shows its words. */
+function Backfill({
+  place,
   name,
   derivation,
   onChanged,
 }: {
-  org: string;
-  namespace: string;
+  place: Pick<Identity, "org" | "namespace">;
   name: string;
   derivation?: SourceDerivation | null;
   /** The server took a cancel or a resume. */
-  onChanged?: (derivation: SourceDerivation) => void;
+  onChanged: (derivation: SourceDerivation) => void;
 }) {
   const [shown, setShown] = useState(derivation);
   const [busy, setBusy] = useState(false);
@@ -39,15 +80,15 @@ export function Jobs({
   useEffect(() => setShown(derivation), [derivation]);
   const running = derivationRunning(shown);
   const cancelled = derivationCancelled(shown);
-  if (!shown || (!running && !cancelled)) return <p className="text-sm text-text-muted">{JOBS_EMPTY}</p>;
+  if (!shown || (!running && !cancelled)) return null;
   const action = running ? "cancel" : "resume";
   const send = async () => {
     setBusy(true);
     setError(null);
     try {
-      const answer = await setSourceDerivation({ org, namespace }, name, action);
+      const answer = await setSourceDerivation(place, name, action);
       setShown(answer);
-      onChanged?.(answer);
+      onChanged(answer);
     } catch (e) {
       setError(e);
     } finally {

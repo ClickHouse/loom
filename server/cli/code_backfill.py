@@ -462,11 +462,21 @@ async def _backfill(args: argparse.Namespace) -> int:
     # The run's `--workers` processes close on this stack once the run returns, its records
     # written, as one process retires after its command returns; the refresh lease the run
     # takes is released after them.
+    rc: int | None = None
     try:
         async with contextlib.AsyncExitStack() as stack:
-            return await _backfill_run(args, stack)
+            rc = await _backfill_run(args, stack)
+            return rc
     except leases.LeaseLost as e:
-        return _refresh_lease_lost(e)
+        if rc is None:
+            return _refresh_lease_lost(e)
+        # Lost while the workers retired, each exiting 0 or interrupted
+        # (`code_backfill_workers.opened` fails the run otherwise): the run's own writes
+        # have landed, and those of each worker that exited 0.
+        print(
+            f"the lease {e} was lost after the run's last write: its exit stands", file=sys.stderr
+        )
+        return rc
 
 
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:

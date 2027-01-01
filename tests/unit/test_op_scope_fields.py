@@ -11,6 +11,9 @@ into `namespace`. A field stored as sent may be checked where it is read instead
 `preferred_namespaces` is written once `namespace_lifecycle.admit` finds each entry
 a namespace name other than the namespace's own, and every read filters it by the
 reader's reach, so it is declared with that filter (`namespace_lifecycle.reached`).
+`assistant_default_namespaces` likewise: a reader who is not an admin is served only the
+members it reaches (`answer_defaults.served`), and an answer reads only those its
+asker's gate admits (`readable_subset`).
 
 Out of this pattern: names that resolve to a namespace indirectly (`code.repos`'
 `repo` / `repos`, filtered by readability; `repo_group` on `code.search`, `code.grep`,
@@ -47,6 +50,7 @@ _INSTRUCTIONS = "server.memory.app.instructions.resolve_namespaces"
 _INBOX_OWNED = "server.tasks.app.inbox_notices.inbox_owned_by"
 # checked where it is read (the module docstring)
 _PREFERRED = "server.identity.app.namespace_lifecycle.reached"
+_ANSWER_DEFAULTS = "server.identity.app.answer_defaults.served"
 
 # (op, field) -> the function that authorizes the field's value.
 AUTHORIZED: dict[tuple[str, str], str] = {
@@ -55,6 +59,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("namespace.register", "reminder_inbox"): _INBOX_OWNED,
     ("namespace.register", "preferred_namespaces"): _PREFERRED,
     ("collection.settings_set", "preferred_namespaces"): _PREFERRED,
+    ("namespace.register", "assistant_default_namespaces"): _ANSWER_DEFAULTS,
+    ("collection.settings_set", "assistant_default_namespaces"): _ANSWER_DEFAULTS,
     ("code.search", "namespaces"): _FANOUT,
     ("code.symbol", "namespaces"): _FANOUT,
     ("code.grep", "namespaces"): _FANOUT,
@@ -96,12 +102,17 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("run.reliance", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     # an unreadable name is left out of the read, never refused
     ("run.active", "namespaces"): "server.knowledge.app.readable.readable_subset",
+    # an answer's set: an unreadable name is left out and counted, and the answer's
+    # token holds only what its delegation carries (`runtime.answer_token`)
+    ("assistant.ask", "namespaces"): "server.knowledge.app.readable.readable_subset",
     ("run.revision_runs", "run_namespaces"): "server.knowledge.app.readable.readable_namespaces",
     (
         "run.compare_revisions",
         "run_namespaces",
     ): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.move", "to_namespace"): "server.knowledge.app.move.handle_knowledge_move",
+    # each dropped namespace is read by the caller, else 404, and its declassify role held
+    ("governance.declassify", "drop_namespaces"): "server.memory.app.declassify.authorize_drop",
     # each named namespace passes row_reach at admin; `["*"]` needs an org admin and
     # reads only what its org-wide view may (`_org_wide_scope`)
     ("knowledge.legal_hold.list", "namespaces"): "server.knowledge.app.legal_holds._named_scope",
@@ -154,6 +165,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     # A token that wields platform_admin reaches every org; no other reaches the op
     ("instance.export", "orgs"): "server.identity.app.instance_transfers._admin",
     ("instance.export", "namespaces"): "server.identity.app.instance_transfers._admin",
+    # the source deployment's orgs, which the absorb refuses where this one holds one
+    ("instance.absorb", "orgs"): "server.identity.app.instance_transfers._admin",
     ("usage.month", "orgs"): "server.auth.authz.require_platform_admin",
     ("code.coverage.watch", "inbox"): "server.code.app.coverage_watch._authorize",
     ("code.coverage.unwatch", "inbox"): "server.code.app.coverage_watch._authorize",

@@ -6,7 +6,8 @@ of the recording (the first, `e0`, is the upstream before the seeded changes, th
 second after them) with the faults it injects. Each answers '' when the word holds and
 otherwise the rule it broke, a code. A transient failure (a 5xx, a 429, a timeout, a
 refusal) is never evidence of a removal: `removal_evidence` injects each kind where a
-reader would read one as such.
+reader would read one as such. `person_listing` reads each person's own recording
+instead (`persons/<person>/<epoch>/`), one fresh reader per person and epoch.
 
 `listing` and `list_changes` also check how a cursor resumes: from the checkpoints of a
 walk, across writes the upstream took between two pages, past an item modified after
@@ -17,27 +18,32 @@ are absent is skipped. The steps that read through the sync engine are `watermar
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from jsonschema import Draft202012Validator, SchemaError
 
-from .._syntax import has_cc_control, link_origin
+from .._syntax import canonical, has_cc_control, link_origin
 from ..link_pattern import link_id
+from ..person_listing import GroundTruth, PersonObservation, judge
 from ..sync_types import (
     FACET_VALUE_CHARS,
     MAX_FACETS,
     MAX_LINKS,
     NAME_SYNTAX,
+    IdentityUser,
     LinkOut,
+    Listed,
     Page,
     ReaderError,
     SourceReader,
+    StepSpent,
     SyncAccess,
     SyncDocument,
 )
@@ -63,6 +69,9 @@ WALK_PAGES_MAX: Final = FIXTURE_FILES_MAX + IDS_MAX
 _READ_TOKENS: Final = frozenset({"read", "readonly", "view", "list"})
 _WRITE_TOKENS: Final = frozenset({"write", "admin", "manage", "delete", "create", "update"})
 _SCOPE_SPLIT = re.compile(r"[:._\-/]")
+# The codes a fetch answers when the upstream refuses a person the item. Any other code is
+# transient, and a transient answer is never a refusal.
+REFUSED: Final = frozenset({"denied", "access_revoked", "not_found"})
 
 
 class NoEvidence(Exception):
@@ -100,12 +109,22 @@ class Bench:
         return await self.subject.make_reader(upstream, faults)
 
 
+@dataclass(frozen=True, slots=True)
+class Held:
+    """A word that holds, with what its criterion found beside it: for `person_listing`,
+    whether every person's listing enumerates everything that person may open."""
+
+    enumeration_complete: bool
+
+
 Check = Callable[[Bench], Awaitable[str]]
+# A criterion's check on the fixtures, which may hold with what it found.
+OfflineCheck = Callable[[Bench], Awaitable[str | Held]]
 
 
 @dataclass(frozen=True, slots=True)
 class Criterion:
-    offline: Check
+    offline: OfflineCheck
     live: Check | None = None  # None: the offline proof stands
 
 
@@ -214,9 +233,9 @@ async def _expired_cursor(bench: Bench, first: Page) -> str:
     """With `expired_epoch`, whose first call answers a resumed listing that its cursor
     expired: a reader resumed there from the first page's checkpoint starts its listing
     over rather than raise. It ends no page complete unless what it listed holds every
-    recorded id, and reports nothing gone; a fresh walk of that epoch lists the recorded
-    ids. Only a spec that declares how its upstream says a cursor expired has fixtures
-    with the epoch."""
+    recorded id, and reports none of them gone; a fresh walk of that epoch lists the
+    recorded ids. Only a spec that declares how its upstream says a cursor expired has
+    fixtures with the epoch."""
     epoch = bench.expect.expired_epoch
     if epoch is None:
         return ""
@@ -227,19 +246,37 @@ async def _expired_cursor(bench: Bench, first: Page) -> str:
     except ReaderError:
         return "expired_cursor"
     cut_short = not set(ids_of(resumed)) >= wanted
-    if any(page.gone for page in resumed) or (cut_short and any(p.complete for p in resumed)):
+    if any(wanted.intersection(p.gone) for p in resumed) or (
+        cut_short and any(p.complete for p in resumed)
+    ):
         return "expired_cursor"
     fresh = await walk(bench, await bench.reader(epoch))
     return "" if set(ids_of(fresh)) == wanted else "expired_cursor"
 
 
 async def _listing_live(bench: Bench) -> str:
-    """LIVE_PAGES pages of the upstream, twice: unique ids, the same both times."""
-    ids = ids_of(await walk(bench, await bench.reader(None), pages_max=LIVE_PAGES))
-    if len(set(ids)) != len(ids):
+    """LIVE_PAGES pages of the upstream, twice: neither walk lists a row twice alike (as
+    one `Listed`), and the rows each walk lists once, alike in both, come in the same
+    order. A row written while the walks ran may enter or leave their pages, or be
+    listed again at a new revision or time anywhere in them, as an edit moves a row to
+    the head of a listing newest first: only the rows that stayed as they were are
+    compared."""
+    first = await _live_items(bench)
+    if len(set(first)) != len(first):
         return "duplicate_id"
-    again = ids_of(await walk(bench, await bench.reader(None), pages_max=LIVE_PAGES))
-    return "unstable_ids" if again != ids else ""
+    again = await _live_items(bench)
+    if len(set(again)) != len(again):
+        return "duplicate_id"
+    listed = Counter(item.id for item in (*first, *again))
+    steady = {item for item in set(first) & set(again) if listed[item.id] == 2}
+    order, order_again = ([item for item in items if item in steady] for items in (first, again))
+    return "unstable_ids" if order != order_again else ""
+
+
+async def _live_items(bench: Bench) -> list[Listed]:
+    """What LIVE_PAGES pages of a walk of the upstream list."""
+    pages = await walk(bench, await bench.reader(None), pages_max=LIVE_PAGES)
+    return [item for page in pages for item in page.items]
 
 
 async def _list_changes(bench: Bench) -> str:
@@ -269,8 +306,9 @@ async def _concurrent(bench: Bench) -> str:
     changes since the listing's end, from `after`. Every id both epochs hold is listed
     exactly once across the first page and the rest (`resume_skipped`,
     `resume_repeated`), each insert and edit by the rest or the changes
-    (`concurrent_missed`), and no page reports a document gone that `after` holds, nor a
-    deleted one unless the spec claims `removal_evidence` (`resume_gone`)."""
+    (`concurrent_missed`), and no page reports a document gone that `after` holds
+    (`resume_gone`). A deleted document, or a tombstone of an earlier removal, may be
+    reported gone: whether the turn acts on that is what `removal_evidence` proves."""
     writes = bench.expect.concurrent
     if writes is None:
         return ""
@@ -291,9 +329,8 @@ async def _concurrent(bench: Bench) -> str:
         return "resume_repeated"
     if not {*writes.inserted, *writes.edited} <= set(ids_of(rest + changes)):
         return "concurrent_missed"
-    gone = {one for page in first + rest + changes for one in page.gone}
-    claims_removal = "removal_evidence" in bench.subject.conformance.words
-    return "resume_gone" if gone - deleted or (gone and not claims_removal) else ""
+    held = both.union(writes.inserted, writes.edited)
+    return "resume_gone" if any(held.intersection(p.gone) for p in first + rest + changes) else ""
 
 
 async def _revisions(bench: Bench) -> str:
@@ -367,11 +404,18 @@ async def _complete(bench: Bench) -> str:
     pages = await walk(bench, await bench.reader(0))
     if not pages or not pages[-1].complete or set(ids_of(pages)) != set(bench.expect.ids):
         return "not_complete"
+    return "complete_after_error" if await _complete_after_error(bench, bench.epoch(0)) else ""
+
+
+async def _complete_after_error(bench: Bench, upstream: Recorded) -> bool:
+    """Whether a walk of `upstream` whose second listing call fails still reads a page
+    that says the listing is complete. A listing of one page makes no second call, so it
+    reads complete here too: how the reader answers a page error is then unproven."""
     failed: list[Page] = []
     with suppress(ReaderError):
         faults = Faults((Fault("server_error", "listing", nth=1),))
-        await walk(bench, await bench.reader(0, faults), into=failed)
-    return "complete_after_error" if any(page.complete for page in failed) else ""
+        await walk(bench, await bench.subject.make_reader(upstream, faults), into=failed)
+    return any(page.complete for page in failed)
 
 
 def _principals(access: SyncAccess) -> frozenset[str]:
@@ -400,15 +444,22 @@ async def _permissions(bench: Bench) -> str:
     return ""
 
 
-async def _identity_lists(bench: Bench) -> tuple[list[str], list[str], list[tuple[str, str]]]:
+async def _identity_lists(
+    bench: Bench,
+) -> tuple[list[IdentityUser], list[str], list[tuple[str, str]]]:
+    """The users, group ids and (member, group) memberships the identity reader reads in
+    one pass."""
     reader = bench.subject.identities
     assert reader is not None  # checked by the offline step
-    deadline = bench.deadline
-    return (
-        await reader.users(deadline=deadline),
-        await reader.groups(deadline=deadline),
-        await reader.memberships(deadline=deadline),
-    )
+    users: list[IdentityUser] = []
+    groups: list[str] = []
+    memberships: list[tuple[str, str]] = []
+    async for page in reader.identities(deadline=bench.deadline):
+        users.extend(page.users)
+        for group in page.groups:
+            groups.append(group.id)
+            memberships.extend((member, group.id) for member in group.members)
+    return users, groups, memberships
 
 
 async def _identities(bench: Bench) -> str:
@@ -419,16 +470,18 @@ async def _identities(bench: Bench) -> str:
     if want is None:
         raise NoEvidence
     users, groups, memberships = await _identity_lists(bench)
-    found = (sorted(users), sorted(groups), sorted(map(tuple, memberships)))
-    expected = (sorted(want.users), sorted(want.groups), sorted(want.memberships))
+    found = (sorted(user.id for user in users), sorted(groups), sorted(memberships))
+    expected = (sorted(want.users), sorted(want.groups), sorted(map(tuple, want.memberships)))
     return "identities_incomplete" if found != expected else ""
 
 
 async def _identities_live(bench: Bench) -> str:
-    """The upstream lists people, and every membership names a listed user and group."""
+    """The upstream lists people, and every member of a group is the verified email of a
+    listed user."""
     users, groups, memberships = await _identity_lists(bench)
-    known_users, known_groups = set(users), set(groups)
-    if not users or any(u not in known_users or g not in known_groups for u, g in memberships):
+    verified = {user.email.lower() for user in users if user.email_verified and user.email}
+    known_groups = set(groups)
+    if not users or any(m.lower() not in verified or g not in known_groups for m, g in memberships):
         return "identities_incomplete"
     return ""
 
@@ -462,7 +515,8 @@ def _valid(result: Any, schema: Mapping[str, Any]) -> bool:
 
 async def _live_ops(bench: Bench, *, live: bool) -> str:
     """Each recorded op's binding is read-only, its golden run ends within its deadline
-    on `e0` (or live), and its result validates against its schema."""
+    on `e0` (or live), and its result validates against its schema. A run whose call the
+    pace would start only past its deadline (`StepSpent`) fails by that deadline."""
     names = bench.expect.live_ops
     if not names:
         return "no_ops"
@@ -477,7 +531,7 @@ async def _live_ops(bench: Bench, *, live: bool) -> str:
         try:
             async with asyncio.timeout_at(deadline):
                 result = await op.run(op.golden, upstream=upstream, deadline=deadline)
-        except TimeoutError:
+        except (TimeoutError, StepSpent):
             return f"deadline:{name}"
         if op.result_schema is not None and not _valid(result, op.result_schema):
             return f"schema:{name}"
@@ -592,6 +646,73 @@ async def _facets(bench: Bench) -> str:
     return ""
 
 
+def _content_digest(document: SyncDocument) -> str:
+    """The SHA-256 of what Loom stores as an item's content: its title, text and type."""
+    content = {"title": document.title, "text": document.text, "mime_type": document.mime_type}
+    return hashlib.sha256(canonical(content)).hexdigest()
+
+
+async def _observed(bench: Bench, person: str, truth: GroundTruth) -> PersonObservation | str:
+    """What `person`'s own credential listed and fetched: a full walk of `e0`, a walk whose
+    second listing call fails, and for an invariant person the item's content digest; for
+    the revoked person a walk of `e1` and an open of the revoked item there. A transient
+    answer to that open fails the word `transient_open`."""
+    epochs, make = bench.fixtures.persons[person], bench.subject.make_reader
+    reader = await make(epochs["e0"], NO_FAULTS)
+    pages = await walk(bench, reader)
+    complete_after_error = await _complete_after_error(bench, epochs["e0"])
+    item = truth.invariant.item
+    digests = {}
+    if person in truth.invariant.persons:
+        digests[item] = _content_digest(await _fetch(bench, reader, item))
+    observation = PersonObservation(
+        person,
+        frozenset(ids_of(pages)),
+        complete=bool(pages) and pages[-1].complete,
+        complete_after_error=complete_after_error,
+        digests=digests,
+    )
+    if person != truth.revoked.person:
+        return observation
+    after = await make(epochs["e1"], NO_FAULTS)
+    listed_after = frozenset(ids_of(await walk(bench, after)))
+    opened: Literal["refused", "opened"] = "opened"
+    try:
+        await _fetch(bench, after, truth.revoked.item)
+    except ReaderError as e:
+        if e.code not in REFUSED:
+            return "transient_open"
+        opened = "refused"
+    return replace(observation, listed_after=listed_after, opened_after=opened)
+
+
+async def _person_listing(bench: Bench) -> str | Held:
+    """Each person of the manifest's ground truth, read through the spec over that
+    person's own recording, judged by `person_listing.judge` against that ground truth
+    alone: a successful open under a person's credential proves nothing. A failure names
+    its probe, `<probe>:<rule>`; a proof says whether enumeration is complete. A manifest
+    without a ground truth, a person without `e0` or the revoked person without `e1`
+    fails `no_person_fixtures`."""
+    expect, persons = bench.expect.person_listing, bench.fixtures.persons
+    if expect is None:
+        return "no_person_fixtures"
+    truth = expect.truth()
+    if "e1" not in persons.get(truth.revoked.person, {}) or any(
+        "e0" not in persons.get(person, {}) for person in truth.opens
+    ):
+        return "no_person_fixtures"
+    observations = []
+    for person in sorted(truth.opens):
+        observed = await _observed(bench, person, truth)
+        if isinstance(observed, str):
+            return observed
+        observations.append(observed)
+    verdict = judge(truth, observations)
+    if verdict.outcome == "failed":
+        return verdict.reason
+    return Held(verdict.enumeration_complete)
+
+
 # The words with a criterion; any other claimed word fails `no_criterion`.
 CRITERIA: Final[Mapping[Word, Criterion]] = MappingProxyType(
     {
@@ -606,5 +727,6 @@ CRITERIA: Final[Mapping[Word, Criterion]] = MappingProxyType(
         "live_ops": Criterion(_live_ops_offline, _live_ops_live),
         "relations": Criterion(_relations),
         "facets": Criterion(_facets),
+        "person_listing": Criterion(_person_listing),
     }
 )

@@ -2,18 +2,23 @@
  * Settings → Structure → a term's dialog: a save sends the stored description, cardinality
  * and status with the fields the person changed, a refusal shows on its field in words built
  * from its detail, a code ref field suggests without judging, Add term refuses a name
- * already used, and the line an agent reads is rendered from the form as it stands.
+ * already used, the line an agent reads is rendered from the form as it stands, and the
+ * dialog stays open with Close disabled while a save runs.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  ORG_LAYER,
   RELATION_DEFAULTS,
+  type AppliedFile,
   listOntologyNames,
+  ontologyVerbs,
   previewOntologyEntry,
   refFiles,
   refSymbols,
   registerOntologyTerm,
+  setInherited,
   type EntitySpec,
   type OntologyEntry,
   type OntologyRef,
@@ -37,6 +42,8 @@ vi.mock("../api/structure", async (importOriginal) => ({
   previewOntologyEntry: vi.fn(),
   refFiles: vi.fn(),
   refSymbols: vi.fn(),
+  setInherited: vi.fn(),
+  ontologyVerbs: vi.fn(),
 }));
 vi.mock("../lib/sharedReads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/sharedReads")>()),
@@ -48,6 +55,8 @@ vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () =>
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 
 const scope = { org: "acme", namespace: "team" };
+/** The dialog's signal, which an org dry run and its reach confirm carry. */
+const signal = expect.any(AbortSignal);
 
 /** A listed term with every field at its default. */
 function term(kind: OntologyEntry["kind"], name: string, extra: Partial<OntologyEntry> = {}): OntologyEntry {
@@ -67,6 +76,8 @@ function term(kind: OntologyEntry["kind"], name: string, extra: Partial<Ontology
     code_refs_unread: false,
     transitive: false,
     rejected: false,
+    reserved: false,
+    shadowed: false,
     ...extra,
   };
 }
@@ -80,6 +91,8 @@ const seedFixes = term("relation_verb", "fixes", {
   to_types: ["item"],
   created_by: "",
   updated_at: "1970-01-01T00:00:00Z",
+  sha256: "absent",
+  memory_facts: false,
 });
 
 /** Opens the select named `label` and picks `option` from its list. */
@@ -89,9 +102,14 @@ async function choose(label: string, option: string) {
   await userEvent.click(within(list).getByText(option));
 }
 
-function open(entry: OntologyEntry | null, entries: OntologyEntry[] = [], delivery: VocabularyDelivery | null = null) {
-  const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn() };
-  render(<TermDialog scope={scope} entry={entry} entries={entries} delivery={delivery} {...props} />);
+function open(
+  entry: OntologyEntry | null,
+  entries: OntologyEntry[] = [],
+  delivery: VocabularyDelivery | null = null,
+  verb: string | null = null,
+) {
+  const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
+  render(<TermDialog scope={scope} entry={entry} entries={entries} delivery={delivery} verb={verb} {...props} />);
   return props;
 }
 
@@ -137,7 +155,11 @@ describe("TermDialog", () => {
     expect(screen.getByRole("dialog", { name: "Add term" })).toBeInTheDocument();
     expect(screen.getByLabelText("Name")).toHaveFocus();
     expect(screen.getByLabelText("Kind")).toHaveTextContent("Entity type");
-    expect(screen.getByText("Other names of this type, separated by commas. At most 16.")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Other names for this type, separated by commas; delivery, extraction and filters accept them. At most 16.",
+      ),
+    ).toBeInTheDocument();
     // An entity type has no graph rules.
     expect(screen.queryByRole("heading", { name: "Graph rules" })).toBeNull();
     await userEvent.type(screen.getByLabelText("Name"), "Customer");
@@ -162,6 +184,137 @@ describe("TermDialog", () => {
     expect(toast).toHaveBeenCalledWith("Saved Customer.", "ok");
     expect(onSaved).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when Close looks pressable while a save runs, or when Close or Escape closes the
+  // dialog then, so the save's answer never reaches the page.
+  it("keeps the dialog open with Close disabled while a save runs", async () => {
+    let answer: (a: { registered: boolean }) => void = () => {};
+    vi.mocked(registerOntologyTerm).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const { onClose } = open(null);
+    await userEvent.type(screen.getByLabelText("Name"), "Customer");
+    await save();
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => answer({ registered: true }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails if the org save is sent before its dry run's reach is confirmed, or after a Cancel,
+  // or if nothing says "Checking reach…" while the dry run runs.
+  it("saves an org term once its dry run's reach is confirmed, and saves nothing on Cancel", async () => {
+    const reach = {
+      namespaces: 14,
+      copied: { total: 1, names: [{ namespace: "billing", can_open: true }] },
+      hidden: { total: 0, names: [] },
+      lines: ["billing keeps its own copy: the change does not reach it."],
+    };
+    let dryRun: (a: { registered: boolean; reach: typeof reach }) => void = () => {};
+    vi.mocked(registerOntologyTerm)
+      .mockReturnValueOnce(new Promise((resolve) => (dryRun = resolve)))
+      .mockResolvedValue({ registered: true, reach });
+    const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
+    const org = { org: "acme", namespace: "_org" };
+    render(<TermDialog scope={org} entry={null} entries={[]} delivery={null} verb={null} {...props} />);
+    await userEvent.type(screen.getByLabelText("Name"), "Customer");
+    await userEvent.type(screen.getByLabelText("Description"), "A paying account.");
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    await save();
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Checking reach…"));
+    await act(async () => dryRun({ registered: true, reach }));
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+    expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+      title: "Save Customer for 14 namespaces?",
+      message: "billing keeps its own copy: the change does not reach it.",
+    });
+    // Cancel: the dry run alone was sent, and the dialog stays for another try.
+    expect(vi.mocked(registerOntologyTerm).mock.calls.map((c) => c[3])).toEqual([{ dryRun: true, signal }]);
+    expect(props.onClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+    await save();
+    await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(registerOntologyTerm).mock.calls.map((c) => c[3])).toEqual([
+      { dryRun: true, signal },
+      { dryRun: true, signal },
+      undefined,
+    ]);
+  });
+
+  describe("an org save's reach", () => {
+    const org = { org: "acme", namespace: ORG_LAYER };
+    const openOrg = () => {
+      const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
+      const view = render(<TermDialog scope={org} entry={null} entries={[]} delivery={null} verb={null} {...props} />);
+      return { ...props, view };
+    };
+
+    // Fails if a failed dry run reads as a save that may have landed, though only the dry run
+    // was sent, if a confirm or a save follows it, or if Save, its retry, loses the focus.
+    it("says nothing was saved when the reach cannot be read, and Save checks again", async () => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      const { onClose } = openOrg();
+      await userEvent.type(screen.getByLabelText("Name"), "Customer");
+      await save();
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(
+        /^Could not check where Customer reaches\. Nothing was saved\. Lost connection to Loom\.$/,
+      );
+      expect(confirmAction).not.toHaveBeenCalled();
+      expect(registerOntologyTerm).toHaveBeenCalledTimes(1);
+      const button = screen.getByRole("button", { name: "Save" });
+      expect(button).not.toHaveAttribute("aria-busy");
+      expect(button).toHaveFocus();
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(registerOntologyTerm).mock.calls.map((c) => c[3]?.dryRun ?? false)).toEqual([true, true, false]);
+    });
+
+    // Fails if Cancel, Close or Escape is held while only the dry run runs, which writes
+    // nothing, or if its request outlives the dialog.
+    it("closes while the reach is checked, ending the dry run", async () => {
+      let sent: AbortSignal | undefined;
+      vi.mocked(registerOntologyTerm).mockImplementationOnce((_scope, _term, _changes, opts) => {
+        sent = opts?.signal;
+        return new Promise(() => {});
+      });
+      const { onClose, view } = openOrg();
+      await userEvent.type(screen.getByLabelText("Name"), "Customer");
+      await save();
+      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Checking reach…"));
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
+      await userEvent.keyboard("{Escape}");
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(sent?.aborted).toBe(false);
+      view.unmount();
+      expect(sent?.aborted).toBe(true);
+    });
+
+    // Fails if the reach confirm stays open over the page once the dialog went, or if
+    // Cancel, Close or Escape can close the dialog once the confirmed save is sent.
+    it("ends its confirm as the dialog goes, and holds the dialog once the save is sent", async () => {
+      let saved: (a: { registered: boolean }) => void = () => {};
+      vi.mocked(registerOntologyTerm)
+        .mockResolvedValueOnce({ registered: true })
+        .mockReturnValueOnce(new Promise((resolve) => (saved = resolve)));
+      const { onClose, view } = openOrg();
+      await userEvent.type(screen.getByLabelText("Name"), "Customer");
+      await save();
+      await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(2));
+      const asked = vi.mocked(confirmAction).mock.calls[0][0].signal;
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+      await userEvent.keyboard("{Escape}");
+      expect(onClose).not.toHaveBeenCalled();
+      await act(async () => saved({ registered: true }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(asked?.aborted).toBe(false);
+      view.unmount();
+      expect(asked?.aborted).toBe(true);
+    });
   });
 
   it("sends every field of a new relation", async () => {
@@ -361,6 +514,21 @@ describe("TermDialog", () => {
     );
   });
 
+  // Fails if the server's words, which name the setting an operator raises, reach the dialog.
+  it("says a save past the namespace's live terms in the dashboard's words", async () => {
+    vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
+      refused({ reason: "ontology_entries_max", count: 5000, limit: 5000 }),
+    );
+    const { onClose } = open(null);
+    await userEvent.type(screen.getByLabelText("Name"), "Invoice");
+    await save();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "team holds 5,000 live terms, the limit; retire terms first, or ask an operator to raise the limit.",
+    );
+    expect(screen.getByRole("alert")).not.toHaveTextContent("namespace_ontology_entries_max");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("keeps a pending term pending when its notes change, and sends a status picked", async () => {
     open(term("relation_verb", "works_at", { status: "pending", cardinality: "one" }));
     expect(screen.getByLabelText("Status")).toHaveTextContent("Pending");
@@ -411,7 +579,7 @@ describe("TermDialog", () => {
     vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
       new NotAppliedError("namespace.register_ontology", ["usage_notes"], { labels: { usage_notes: "Usage notes" } }),
     );
-    const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn() };
+    const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
     const { rerender } = render(<TermDialog scope={scope} entry={null} entries={[]} {...props} />);
     const name = screen.getByLabelText("Name");
     await userEvent.type(name, "Customer");
@@ -502,6 +670,43 @@ describe("TermDialog", () => {
       expect(changes).toMatchObject({ usage_notes: "Mine." });
     });
 
+    // Fails if a save of a seed relation hidden after the dialog opened sends the status the
+    // dialog never showed: the server refuses that as a show, not as a change since the
+    // dialog opened.
+    it("saves a seed relation without its status, so a hide made since it opened reads as a change", async () => {
+      const seed = { ...seedFixes, sha256: "a".repeat(64) };
+      const hidden = { ...seed, status: "tombstoned" as const, hidden: true, sha256: "b".repeat(64) };
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(moved());
+      vi.mocked(listOntologyNames).mockResolvedValueOnce([hidden]);
+      const { onClose } = open(seed);
+      const description = screen.getByLabelText("Description");
+      await userEvent.clear(description);
+      await userEvent.type(description, "Ours.");
+      await waitFor(() =>
+        expect(vi.mocked(previewOntologyEntry).mock.lastCall?.[1]).toMatchObject({ description: "Ours." }),
+      );
+      expect(vi.mocked(previewOntologyEntry).mock.lastCall?.[1]).not.toHaveProperty("status");
+      await save();
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "ann@acme.com changed this term 12m ago, after you opened it.",
+      );
+      const [, key, changes] = vi.mocked(registerOntologyTerm).mock.calls[0];
+      expect(key).toMatchObject({ origin: "seed", sha256: "a".repeat(64) });
+      expect(changes).not.toHaveProperty("status");
+      const table = await screen.findByRole("table", { name: "What changed in fixes" });
+      expect(
+        within(table)
+          .getAllByRole("row")
+          .map((r) => r.textContent),
+      ).toEqual(["FieldBeforeNow", "StatusAcceptedHidden"]);
+      await userEvent.click(screen.getByRole("button", { name: "Save mine over it" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      const [, over, again] = vi.mocked(registerOntologyTerm).mock.calls[1];
+      expect(over).toMatchObject({ sha256: "b".repeat(64) });
+      expect(again).toMatchObject({ description: "Ours." });
+      expect(again).not.toHaveProperty("status");
+    });
+
     // Fails if a save a server a release behind answered without comparing the digest reads
     // as a plain save: it may have landed over a change made since the dialog opened.
     it("says when the server that answered did not check whether the term changed", async () => {
@@ -529,7 +734,8 @@ describe("TermDialog", () => {
     });
 
     // Fails if a change the digest covers but the table leaves out (refs the reader cannot
-    // read, an entity kind) shows the notice with no word of what changed.
+    // read, an entity kind) shows the notice with no word of what changed, or if a change
+    // to a field the dialog shows (the parent type) is said to be to one it does not.
     const spec: EntitySpec = {
       key_pattern: "[a-z]+",
       names: [],
@@ -542,6 +748,7 @@ describe("TermDialog", () => {
     };
     it.each<[string, Partial<OntologyEntry>, string[]]>([
       ["refs the reader cannot read", { code_refs_hidden: 1 }, ["Code refsNone+1 in repositories you cannot read"]],
+      ["the parent type", { parent_type: "service" }, ["Parent typeNoneservice"]],
       ["the entity kind", { entity: spec }, []],
     ])("says what changed when the change is to %s", async (_what, change, changed) => {
       vi.mocked(registerOntologyTerm).mockRejectedValueOnce(moved());
@@ -919,7 +1126,7 @@ describe("TermDialog", () => {
     // Fails if a new relation is not compared with the spellings of a seed relation the
     // namespace never stored, which the register's `relation_alias_conflict` refuses, or if
     // that comparison refuses an entity type, or a relation with no relation field, which
-    // registers as a memory verb.
+    // registers as a memory verb, or if it names a hide, which frees no relation spelling.
     it("refuses a new relation's name that a listed relation spells, once a relation field is set", async () => {
       const seedReferences = term("relation_verb", "references", {
         ...RELATION_DEFAULTS,
@@ -970,19 +1177,23 @@ describe("TermDialog", () => {
     it("says a changed field makes the namespace's copy of a seed relation, and sends that field", async () => {
       open(seedFixes);
       const dialog = screen.getByRole("dialog", { name: "Relation fixes" });
-      expect(dialog).toHaveTextContent("makes a namespace copy of this seed relation.");
+      expect(dialog).toHaveTextContent("makes a copy for team; team then uses the copy's fields");
+      // Register keeps a seed term's status: it is hidden from its row.
+      expect(within(dialog).queryByLabelText("Status")).toBeNull();
+      expect(dialog).toHaveTextContent("From the seed; hide it in team from the row menu.");
       expect(within(dialog).getByLabelText("Inverse")).toHaveValue("fixed_by");
       // A seed relation already follows the seed.
       expect(within(dialog).queryByRole("button", { name: "Follow the seed" })).toBeNull();
       await userEvent.type(within(dialog).getByLabelText("Aliases"), "resolves");
       await save();
       await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(1));
-      expect(sent()).toEqual({
+      // No status: the register keeps the stored one.
+      expect(sent()).toStrictEqual({
         description: "A change that fixes an issue.",
         cardinality: "",
-        status: "accepted",
         aliases: ["resolves"],
       });
+      expect(vi.mocked(registerOntologyTerm).mock.calls[0][1]).toMatchObject({ origin: "seed" });
     });
 
     it("sends no relation field for a description edit, so an entry that follows the seed keeps following it", async () => {
@@ -1025,56 +1236,418 @@ describe("TermDialog", () => {
       expect(aliases).toHaveAccessibleDescription(
         expect.stringContaining("related_to matches the same words as entity type RelatedTo."),
       );
-      expect(screen.getByLabelText("Status")).not.toHaveAccessibleDescription(expect.stringContaining("RelatedTo"));
     });
 
-    // Fails if the refused alias is looked up in the sent list: Follow the seed sends no alias,
-    // and the seed's `related_to` it then serves is the one refused.
-    it("puts the server's refusal of a seed alias on Aliases after Follow the seed", async () => {
-      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(refused(relatedToTaken));
-      const references = term("relation_verb", "references", {
-        ...RELATION_DEFAULTS,
-        inverse: "cites",
-        origin: "namespace",
+    /** The namespace's copy of the seed `fixes`: its own inverse, authority and alias. */
+    const fixesCopy = {
+      ...seedFixes,
+      copy_of: "seed" as const,
+      inverse: "fixed_in",
+      authority_class: "strong" as const,
+      aliases: ["resolves"],
+      cardinality: "one",
+      sha256: "c".repeat(64),
+    };
+
+    // Fails if Follow the seed registers the fields at their defaults, which a register reads
+    // as an edit, or changes memory-facts use.
+    it("follows the seed again through the follow action, over the copy as opened", async () => {
+      vi.mocked(setInherited).mockResolvedValueOnce({
+        entry: { ...seedFixes, sha256: "d".repeat(64) },
+        previous: fixesCopy,
+        written: true,
+        consequence: "",
+        folds: [],
       });
-      const { onClose } = open(references, [term("entity_type", "RelatedTo")]);
+      const { onClose, onSaved } = open(fixesCopy);
       await userEvent.click(screen.getByRole("button", { name: "Follow the seed" }));
-      const aliases = screen.getByLabelText("Aliases");
-      await waitFor(() => expect(aliases).toHaveFocus());
-      expect(sent()).toMatchObject({ aliases: [] });
-      expect(aliases).toHaveAccessibleDescription(
-        expect.stringContaining("related_to matches the same words as entity type RelatedTo."),
+      expect(confirmAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          confirmLabel: "Follow the seed",
+          message: expect.stringContaining("Memory-facts use does not change."),
+        }),
       );
-      expect(screen.getByLabelText("Status")).not.toHaveAccessibleDescription(expect.stringContaining("RelatedTo"));
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(setInherited).toHaveBeenCalledExactlyOnceWith(
+        scope,
+        expect.objectContaining({ name: "fixes", sha256: "c".repeat(64) }),
+        "follow",
+      );
+      expect(registerOntologyTerm).not.toHaveBeenCalled();
+      expect(toast).toHaveBeenCalledWith("fixes follows the seed again in team.", "ok");
+      expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ sha256: "d".repeat(64) }));
+    });
+
+    // Fails if the org's follow, which reaches every namespace following the term, is sent
+    // without its dry run's reach confirmed, or after a Cancel; if its one confirm leaves out
+    // what the follow clears, which the namespace's confirm says; if nothing says "Checking
+    // reach…" while the dry run runs; or if Follow the seed is disabled meanwhile, which
+    // drops the focus from it in a browser.
+    it("follows the seed at the org scope once the dry run's reach is confirmed", async () => {
+      const reach = { namespaces: 14, copied: { total: 0, names: [] }, hidden: { total: 0, names: [] }, lines: [] };
+      const answer = { entry: seedFixes, previous: fixesCopy, written: true, consequence: "", folds: [], reach };
+      let dryRun: (a: typeof answer) => void = () => {};
+      vi.mocked(setInherited)
+        .mockReturnValueOnce(new Promise((resolve) => (dryRun = resolve)))
+        .mockResolvedValue(answer);
+      const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
+      const org = { org: "acme", namespace: ORG_LAYER };
+      render(<TermDialog scope={org} entry={fixesCopy} entries={[]} delivery={null} verb={null} {...props} />);
+      vi.mocked(confirmAction).mockResolvedValueOnce(false);
+      const follow = screen.getByRole("button", { name: "Follow the seed" });
+      await userEvent.click(follow);
+      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Checking reach…"));
+      expect(follow).toHaveAttribute("aria-busy", "true");
+      expect(follow).toBeEnabled();
+      expect(follow).toHaveFocus();
+      await act(async () => dryRun(answer));
+      await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+      expect(screen.getByRole("status")).toBeEmptyDOMElement();
+      expect(vi.mocked(confirmAction).mock.calls[0][0]).toEqual({
+        title: "Follow the seed's fixes for 14 namespaces?",
+        message:
+          "The inverse, direction, authority, endpoint types, attributes and aliases set for fixes here are " +
+          "cleared, and the seed relation's fields apply again. Memory-facts use does not change.\n" +
+          "No namespace keeps a copy of it, hides it or holds one of its spellings.",
+        confirmLabel: "Follow the seed",
+        signal,
+      });
+      expect(vi.mocked(setInherited).mock.calls.map((c) => c[3])).toEqual([{ dryRun: true, signal }]);
+      expect(props.onClose).not.toHaveBeenCalled();
+      await waitFor(() => expect(follow).not.toHaveAttribute("aria-busy"));
+      expect(follow).toHaveFocus();
+      await userEvent.click(follow);
+      await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(setInherited).mock.calls.map((c) => [c[0], c[2], c[3]])).toEqual([
+        [org, "follow", { dryRun: true, signal }],
+        [org, "follow", { dryRun: true, signal }],
+        [org, "follow", undefined],
+      ]);
+    });
+
+    // Fails if a failed dry run of the org's follow reads as a follow that may have landed,
+    // or if Cancel is held while only that dry run runs, or its request outlives the dialog.
+    it("says nothing was saved when the org follow's reach cannot be read, and closes while it is checked", async () => {
+      vi.mocked(setInherited).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
+      const org = { org: "acme", namespace: ORG_LAYER };
+      const view = render(
+        <TermDialog scope={org} entry={fixesCopy} entries={[]} delivery={null} verb={null} {...props} />,
+      );
+      const follow = screen.getByRole("button", { name: "Follow the seed" });
+      await userEvent.click(follow);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        /^Could not check where fixes reaches\. Nothing was saved\. Lost connection to Loom\.$/,
+      );
+      expect(confirmAction).not.toHaveBeenCalled();
+      expect(follow).toHaveFocus();
+      let sent: AbortSignal | undefined;
+      vi.mocked(setInherited).mockImplementationOnce((_scope, _term, _action, opts) => {
+        sent = opts?.signal;
+        return new Promise(() => {});
+      });
+      await userEvent.click(follow);
+      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Checking reach…"));
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(props.onClose).toHaveBeenCalledTimes(1);
+      view.unmount();
+      expect(sent?.aborted).toBe(true);
+      expect(setInherited).toHaveBeenCalledTimes(2);
+    });
+
+    it("says the refusal of Follow the seed in the dialog, which stays open", async () => {
+      vi.mocked(setInherited).mockRejectedValueOnce(refused({ reason: "relation_spelling_taken", field: "name" }));
+      const { onClose } = open(fixesCopy);
+      await userEvent.click(screen.getByRole("button", { name: "Follow the seed" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("refused");
       expect(onClose).not.toHaveBeenCalled();
     });
 
-    it("follows the seed again by sending the relation fields at their defaults", async () => {
-      const { onClose } = open({
-        ...seedFixes,
-        origin: "namespace",
-        inverse: "fixed_in",
-        authority_class: "strong",
-        aliases: ["resolves"],
-        cardinality: "one",
-      });
-      await userEvent.click(screen.getByRole("button", { name: "Follow the seed" }));
-      expect(confirmAction).toHaveBeenCalledWith(
-        expect.objectContaining({ confirmLabel: "Follow the seed", message: expect.stringContaining("fixes") }),
-      );
-      await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(1));
-      expect(sent()).toEqual({
-        ...RELATION_DEFAULTS,
-        description: "A change that fixes an issue.",
-        cardinality: "one",
-        status: "accepted",
-      });
-      expect(onClose).toHaveBeenCalledTimes(1);
+    it("offers Follow the seed only on an accepted copy", () => {
+      open({ ...fixesCopy, status: "pending" });
+      expect(screen.queryByRole("button", { name: "Follow the seed" })).toBeNull();
+      expect(screen.getByLabelText("Status")).toBeInTheDocument();
     });
 
     it("offers no follow-the-seed for a namespace relation of its own name", () => {
-      open({ ...seedFixes, name: "supersedes", origin: "namespace" });
+      open({ ...seedFixes, name: "replaces", origin: "namespace" });
       expect(screen.queryByRole("button", { name: "Follow the seed" })).toBeNull();
+    });
+
+    // Fails if a seed term the namespace hid still holds the name, which the register no
+    // longer counts.
+    it("counts no seed relation hidden here in a new name's check", async () => {
+      const hidden = { ...seedFixes, name: "blocks", status: "tombstoned" as const, hidden: true };
+      vi.mocked(listOntologyNames).mockResolvedValue([hidden]);
+      open(null, [hidden]);
+      await userEvent.type(screen.getByLabelText("Name"), "Block");
+      await waitFor(() => expect(listOntologyNames).toHaveBeenCalled());
+      await act(() => new Promise((r) => setTimeout(r, 50)));
+      expect(screen.getByLabelText("Name")).toHaveAccessibleDescription("");
+      expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled");
+    });
+
+    /** The seed `blocks` as a namespace lists it while the org hides it. */
+    const blocksHiddenAtOrg = {
+      ...seedFixes,
+      name: "blocks",
+      inverse: "blocked_by",
+      status: "tombstoned" as const,
+      off_at_org: "hidden" as const,
+    };
+
+    // Fails if a seed relation the org hides holds a folded name, which the register does not
+    // count, as it applies nowhere here, or the save names its hide, which the server refuses.
+    it("counts no seed relation the org hides in a new name's folded check", async () => {
+      vi.mocked(listOntologyNames).mockResolvedValue([blocksHiddenAtOrg]);
+      open(null, [blocksHiddenAtOrg]);
+      await userEvent.type(screen.getByLabelText("Name"), "Block");
+      await waitFor(() => expect(listOntologyNames).toHaveBeenCalled());
+      await act(() => new Promise((r) => setTimeout(r, 50)));
+      expect(screen.getByLabelText("Name")).toHaveAccessibleDescription("");
+      expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled");
+    });
+
+    // Fails if an org term still pending at the org holds a folded name in a namespace, where
+    // it applies nowhere and the register does not count it, or if the org's own pending term
+    // stops holding it at the org scope.
+    it.each([
+      ["a namespace", scope, ""],
+      [
+        "the org",
+        { org: "acme", namespace: ORG_LAYER },
+        "Customers matches the same words as entity type customer (Pending).",
+      ],
+    ])("counts an org term pending at the org in a new name's folded check in %s", async (_, at, said) => {
+      const customer = term("entity_type", "customer", { origin: "org", status: "pending" });
+      vi.mocked(listOntologyNames).mockResolvedValue([customer]);
+      const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
+      render(<TermDialog scope={at} entry={null} entries={[customer]} delivery={null} verb={null} {...props} />);
+      const name = screen.getByLabelText("Name");
+      await userEvent.type(name, "Customers");
+      await waitFor(() => expect(listOntologyNames).toHaveBeenCalledWith(at, ["Customers"], expect.anything()));
+      await act(() => new Promise((r) => setTimeout(r, 50)));
+      expect(name).toHaveAccessibleDescription(said);
+      const saveButton = screen.getByRole("button", { name: "Save" });
+      if (said) expect(saveButton).toHaveAttribute("aria-disabled", "true");
+      else expect(saveButton).not.toHaveAttribute("aria-disabled");
+    });
+
+    // Fails if the name check tells its two holders apart by object identity: a relation the
+    // spelling check finds, which only an edit of it frees, is offered a hide when the folded
+    // check answers the same object.
+    it("names no hide for a relation's spelling that the folded check also finds", async () => {
+      const seedReferences = term("relation_verb", "references", {
+        ...RELATION_DEFAULTS,
+        origin: "seed",
+        inverse: "referenced_by",
+        aliases: ["related_to"],
+      });
+      vi.mocked(listOntologyNames).mockResolvedValue([seedReferences]);
+      open(null, [seedReferences]);
+      await choose("Kind", "Relation");
+      await userEvent.type(screen.getByLabelText("Name"), "related_to");
+      await userEvent.type(screen.getByLabelText("Inverse"), "relates_from");
+      await waitFor(() => expect(listOntologyNames).toHaveBeenCalledWith(scope, ["related_to"], expect.anything()));
+      await act(() => new Promise((r) => setTimeout(r, 50)));
+      expect(screen.getByRole("button", { name: "Save" })).toHaveAccessibleDescription(
+        "Change the name, or open references.",
+      );
+    });
+
+    // Fails if a new relation may take the spelling of a seed relation hidden here or at the
+    // org, which the register's `relation_alias_conflict` counts at any status, or if the
+    // refusal names a hide, which frees no relation spelling.
+    it.each([
+      ["at the org", blocksHiddenAtOrg],
+      ["here", { ...blocksHiddenAtOrg, off_at_org: null, hidden: true }],
+    ])("refuses a new relation the spelling of a seed relation hidden %s", async (_, blocks) => {
+      open(null, [blocks]);
+      const name = screen.getByLabelText("Name");
+      await choose("Kind", "Relation");
+      await userEvent.type(name, "blocked_by");
+      await userEvent.type(screen.getByLabelText("Inverse"), "blocks_back");
+      expect(name).toHaveAccessibleDescription("blocked_by is the inverse of relation blocks (Hidden).");
+      const saveButton = screen.getByRole("button", { name: "Save" });
+      expect(saveButton).toHaveAttribute("aria-disabled", "true");
+      expect(saveButton).toHaveAccessibleDescription("Change the name, or open blocks.");
+    });
+
+    it("names the hide for a seed relation that holds a new name", async () => {
+      vi.mocked(listOntologyNames).mockResolvedValue([{ ...seedFixes, name: "blocks" }]);
+      open(null);
+      await userEvent.type(screen.getByLabelText("Name"), "Block");
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Save" })).toHaveAccessibleDescription(
+          "Change the name, or hide blocks in team from its row menu if team does not use it.",
+        ),
+      );
+    });
+
+    // Fails if a decision relation holding a new name is offered with a hide, which the
+    // server refuses for it.
+    it("names no hide for a decision relation that holds a new name", async () => {
+      vi.mocked(listOntologyNames).mockResolvedValue([{ ...seedFixes, name: "supersedes", reserved: true }]);
+      open(null);
+      await userEvent.type(screen.getByLabelText("Name"), "Supersedes");
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Save" })).toHaveAccessibleDescription(
+          "Change the name: supersedes is one of Loom's decision relations.",
+        ),
+      );
+    });
+  });
+
+  describe("org terms", () => {
+    const orgInvoice = (extra: Partial<OntologyEntry> = {}) =>
+      term("entity_type", "invoice", { origin: "org", sha256: "absent", inherited_sha256: "b".repeat(64), ...extra });
+    const formerCopy = term("entity_type", "invoice", { origin: "namespace", copy_of: "org", sha256: "c".repeat(64) });
+
+    // Fails if a namespace's dialog of an org term offers a Status the org sets, or does not
+    // say where the term comes from.
+    it.each([
+      ["a followed org term", orgInvoice(), "Follows org acme; hide it in team from the row menu.", false],
+      [
+        "a copy of one",
+        orgInvoice({ copy_of: "org", sha256: "c".repeat(64) }),
+        "team's copy of org acme's invoice; hide it in team from the row menu.",
+        false,
+      ],
+      [
+        "a former copy of one the org retired",
+        formerCopy,
+        "Copy of invoice, which org acme retired; it keeps applying in team.",
+        true,
+      ],
+      [
+        "a term the org retired",
+        orgInvoice({ status: "tombstoned", off_at_org: "retired" }),
+        "Retired at org acme.",
+        false,
+      ],
+    ])("says where %s comes from", (_row, entry, text, status) => {
+      open(entry);
+      expect(screen.getAllByText(text).length).toBeGreaterThan(0);
+      expect(screen.queryByLabelText("Status") !== null).toBe(status);
+    });
+
+    // Fails if a namespace can save a term pending at the org, which only an org admin accepts.
+    it("shows a term pending at the org read-only", async () => {
+      open(orgInvoice({ status: "pending" }));
+      const said = "Pending at org acme; an org admin accepts it.";
+      const button = screen.getByRole("button", { name: "Save" });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(said);
+      await save();
+      expect(registerOntologyTerm).not.toHaveBeenCalled();
+    });
+
+    // Fails if a namespace can save a seed relation the org hides, which applies nowhere
+    // there until an org admin shows it, or the dialog offers hiding it from the row menu,
+    // or says what a save would do to it.
+    it("shows a seed relation the org hides read-only", async () => {
+      vi.mocked(previewOntologyEntry).mockResolvedValue({ ...line(), layer_effect: "follows" });
+      open(
+        term("relation_verb", "blocks", {
+          origin: "seed",
+          status: "tombstoned",
+          sha256: "absent",
+          inherited_sha256: "b".repeat(64),
+          off_at_org: "hidden",
+        }),
+      );
+      const said = "Hidden at org acme; an org admin shows it.";
+      const button = screen.getByRole("button", { name: "Save" });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      // The line has answered with its layer effect, which a read-only dialog does not say.
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalled());
+      expect(await screen.findByText("- Customer (entity type): A paying account.")).toBeInTheDocument();
+      expect(button).toHaveAccessibleDescription(said);
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).not.toHaveTextContent(/from the row menu/);
+      expect(dialog).not.toHaveTextContent(/makes a copy for team/);
+      expect(dialog).not.toHaveTextContent(/keeps following the seed/);
+      await save();
+      expect(registerOntologyTerm).not.toHaveBeenCalled();
+    });
+
+    // Fails if a copy of an org term cannot follow the org from its dialog, or the follow
+    // goes without the org digest the list served.
+    it("follows the org from a copy's footer", async () => {
+      const copy = orgInvoice({ copy_of: "org", sha256: "c".repeat(64) });
+      vi.mocked(setInherited).mockResolvedValueOnce({
+        entry: orgInvoice(),
+        previous: copy,
+        written: true,
+        consequence: "",
+        folds: [],
+      });
+      const { onClose } = open(copy);
+      await userEvent.click(screen.getByRole("button", { name: "Follow the org" }));
+      expect(confirmAction).toHaveBeenCalledWith({
+        title: "Follow the org?",
+        message:
+          "team's description, aliases and usage notes for invoice are replaced by the org's. team's code refs, entity kind and added aliases stay; memory-facts use does not change.",
+        confirmLabel: "Follow the org",
+      });
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(setInherited).toHaveBeenCalledExactlyOnceWith(
+        scope,
+        expect.objectContaining({ name: "invoice", sha256: "c".repeat(64), inherited_sha256: "b".repeat(64) }),
+        "follow",
+      );
+      expect(toast).toHaveBeenCalledWith("invoice follows the org again in team.", "ok");
+    });
+
+    it("offers no Follow the org on a former copy", () => {
+      open(formerCopy);
+      expect(screen.queryByRole("button", { name: "Follow the org" })).toBeNull();
+    });
+
+    // Fails if the org scope's dialog prints its reserved namespace.
+    it("names the org on a seed relation at the org scope", () => {
+      const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
+      render(
+        <TermDialog
+          scope={{ org: "acme", namespace: ORG_LAYER }}
+          entry={seedFixes}
+          entries={[]}
+          delivery={null}
+          verb={null}
+          {...props}
+        />,
+      );
+      expect(screen.getByText("From the seed; hide it in org acme from the row menu.")).toBeInTheDocument();
+      expect(screen.getByText(/makes a copy for org acme; every namespace that follows it/)).toBeInTheDocument();
+      expect(screen.getByRole("dialog")).not.toHaveTextContent("_org");
+    });
+  });
+
+  describe("a relation for a verb facts store", () => {
+    it("opens as a relation with the stored verb, and says when the typed name is stored otherwise", async () => {
+      vi.mocked(ontologyVerbs).mockImplementation(async (_scope, { storedFormOf = [] }) => ({
+        verbs: [],
+        truncated: false,
+        stored_forms: Object.fromEntries(storedFormOf.map((n) => [n, n === "managed_by" ? "manag_by" : "own"])),
+      }));
+      open(null, [], null, "manag_by");
+      const dialog = screen.getByRole("dialog", { name: "Add term" });
+      expect(dialog).toHaveTextContent("Facts store this verb as manag_by; write it as people say it.");
+      expect(within(dialog).getByLabelText("Kind")).toHaveTextContent("Relation");
+      await userEvent.type(screen.getByLabelText("Name"), "owns");
+      expect(
+        await screen.findByText(
+          "Stored as own, not manag_by; facts stored as manag_by would stay outside the vocabulary.",
+        ),
+      ).toBeInTheDocument();
+      await userEvent.clear(screen.getByLabelText("Name"));
+      await userEvent.type(screen.getByLabelText("Name"), "managed_by");
+      await waitFor(() =>
+        expect(ontologyVerbs).toHaveBeenLastCalledWith(scope, { storedFormOf: ["managed_by"] }, expect.anything()),
+      );
+      await waitFor(() => expect(screen.queryByText(/^Stored as /)).toBeNull());
+      // The check reads nothing: saving stays available either way.
+      expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled");
     });
   });
 
@@ -1264,6 +1837,81 @@ describe("TermDialog", () => {
       expect(screen.getByLabelText("Name")).toHaveAccessibleDescription(
         "Customers matches the same words as entity type customer (Accepted).",
       );
+      expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
+    });
+
+    it.each([
+      ["follows", "Saves team's own fields; team keeps following the seed."],
+      ["copies", "Makes a copy for team."],
+    ] as const)(
+      "says beside Save what a save does to a seed relation when the line answers %s",
+      async (effect, words) => {
+        vi.mocked(previewOntologyEntry).mockResolvedValue({ ...line(), layer_effect: effect });
+        open(seedFixes);
+        const saveButton = screen.getByRole("button", { name: "Save" });
+        await waitFor(() => expect(saveButton).toHaveAccessibleDescription(words), PAST_WAIT);
+      },
+    );
+
+    // Fails if the refusal of a save that drops a copy of a seed relation the org hides, which
+    // the line asks too, is said in the server's words, which name wire ops a dashboard user
+    // cannot act on, or as a line that failed to render, or not said before Save.
+    it("says in its own words that the line and a save drop the copy the org's hide leaves applying", async () => {
+      const dropped = refused({ reason: "not_inherited", field: "name" });
+      const words =
+        "Org acme hides blocks, and team's copy is the only way it applies here; keep a relation field " +
+        "that differs from the seed's, or hide it in team from the row menu.";
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if (entry.inverse === "blocked_by") throw dropped;
+        return { ...line(), layer_effect: "copies" };
+      });
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(dropped);
+      const { onClose } = open({
+        ...seedFixes,
+        name: "blocks",
+        copy_of: "seed",
+        inverse: "unblocked_by",
+        org_hidden: true,
+        sha256: "c".repeat(64),
+      });
+      const inverse = screen.getByLabelText("Inverse");
+      fireEvent.change(inverse, { target: { value: "blocked_by" } });
+      expect(await screen.findByText(words, {}, PAST_WAIT)).toBeInTheDocument();
+      expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Save" })).toHaveAccessibleDescription("");
+      await save();
+      expect(await screen.findByRole("alert")).toHaveTextContent(words);
+      expect(sent()).toMatchObject({ inverse: "blocked_by" });
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("says nothing beside Save of an own term, or while the line has not answered", async () => {
+      vi.mocked(previewOntologyEntry).mockResolvedValue({ ...line(), layer_effect: "copies" });
+      open(customer);
+      await waitFor(() => expect(shown()).toBeInTheDocument(), PAST_WAIT);
+      expect(screen.getByRole("button", { name: "Save" })).toHaveAccessibleDescription("");
+    });
+
+    // Fails if an older server's refusal of the cardinality key stays a failure of the line,
+    // or if the line it then answers, which does not count the changed cardinality, is said.
+    it("asks again without the cardinality a server a release behind refuses, and says no effect", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if ("cardinality" in entry)
+          throw new ApiError({
+            status: 422,
+            code: "VALIDATION_FAILED",
+            message: "Input validation failed",
+            detail: { errors: [{ loc: ["entry", "cardinality"], msg: "Extra inputs are not permitted" }] },
+          });
+        return { ...line(), layer_effect: "follows" };
+      });
+      open(seedFixes);
+      const saveButton = screen.getByRole("button", { name: "Save" });
+      await waitFor(() => expect(saveButton).toHaveAccessibleDescription(/keeps following/), PAST_WAIT);
+      await choose("Cardinality", "One");
+      await waitFor(() => expect(asked()).not.toHaveProperty("cardinality"), PAST_WAIT);
+      await waitFor(() => expect(shown()).toBeInTheDocument(), PAST_WAIT);
+      expect(saveButton).toHaveAccessibleDescription("");
       expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
     });
 
@@ -1630,6 +2278,217 @@ describe("TermDialog", () => {
       await userEvent.type(screen.getByLabelText("Usage notes"), "x");
       await save();
       await waitFor(() => expect(toast).toHaveBeenCalledWith(words, "ok"));
+    });
+  });
+
+  describe("the parent type", () => {
+    const PAST_WAIT = { timeout: 2000 };
+    const service = term("entity_type", "service");
+    const microservice = term("entity_type", "microservice", { parent_type: "service" });
+    const worker = term("entity_type", "worker", { parent_type: "microservice" });
+    const draft = term("entity_type", "draft", { status: "pending" });
+    const listed = [worker, microservice, service, draft, term("relation_verb", "owns")];
+
+    it("offers the accepted types in tree order, never the type or one below it, and sends a pick", async () => {
+      const { onClose } = open(microservice, [...listed, term("entity_type", "host")]);
+      expect(screen.getByLabelText("Parent type")).toHaveTextContent("service");
+      await userEvent.click(screen.getByLabelText("Parent type"));
+      const list = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+      const offered = list.textContent ?? "";
+      expect(offered.indexOf("None (a top-level type)")).toBeLessThan(offered.indexOf("service"));
+      expect(offered.indexOf("service")).toBeLessThan(offered.indexOf("host"));
+      for (const left of ["microservice", "worker, a kind of microservice", "draft", "owns"])
+        expect(within(list).queryByText(left)).toBeNull();
+      await userEvent.click(within(list).getByText("host"));
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(sent()).toEqual({ description: "", cardinality: "", status: "accepted", parent_type: "host" });
+    });
+
+    it("names a subtype with its parent type, sends none for a top-level pick and nothing unchanged", async () => {
+      open(term("entity_type", "lambda"), listed);
+      await userEvent.click(screen.getByLabelText("Parent type"));
+      const list = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+      expect(within(list).getByText("worker, a kind of microservice")).toBeInTheDocument();
+      await userEvent.keyboard("{Escape}");
+      await save();
+      await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(1));
+      expect(sent()).not.toHaveProperty("parent_type");
+      cleanup();
+      vi.mocked(registerOntologyTerm).mockClear();
+      open(microservice, listed);
+      await choose("Parent type", "None (a top-level type)");
+      await save();
+      await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(1));
+      expect(sent()).toMatchObject({ parent_type: "" });
+    });
+
+    it("offers a type named as the none choice's value, and sends its name", async () => {
+      const { onClose } = open(term("entity_type", "lambda"), [...listed, term("entity_type", "-")]);
+      await choose("Parent type", "-");
+      expect(screen.getByLabelText("Parent type")).toHaveTextContent("-");
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(sent()).toMatchObject({ parent_type: "-" });
+    });
+
+    it("says when no other accepted type can be picked", () => {
+      open(service, [service, draft]);
+      expect(screen.getByLabelText("Parent type")).toHaveAccessibleDescription(
+        "No other accepted entity type to pick.",
+      );
+      cleanup();
+      open(null, listed);
+      expect(screen.queryByText("No other accepted entity type to pick.")).toBeNull();
+    });
+
+    it("puts the server's refusal of the parent type on its field, and of a move to pending on Status", async () => {
+      const words = "Not registered: lambda > worker would put 4 parent types above lambda; a type has at most 3.";
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: words,
+          detail: { reason: "parent_type_depth", field: "parent_type", chain: ["lambda", "worker"] },
+        }),
+      );
+      open(term("entity_type", "lambda"), listed);
+      await choose("Parent type", "worker, a kind of microservice");
+      await save();
+      await waitFor(() =>
+        expect(screen.getByLabelText("Parent type")).toHaveAccessibleDescription(expect.stringContaining(words)),
+      );
+      // the server's sentence alone, with no lead-in of the dashboard's own
+      expect(screen.getByText(words)).toBeInTheDocument();
+      cleanup();
+      const children =
+        "Not registered: service is the parent type of microservice; choose another parent type for it first, or move it to pending too.";
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: children,
+          detail: { reason: "type_has_children", field: "status", children: ["microservice"] },
+        }),
+      );
+      open(service, listed);
+      await choose("Status", "Pending");
+      await save();
+      await waitFor(() =>
+        expect(screen.getByLabelText("Status")).toHaveAccessibleDescription(expect.stringContaining(children)),
+      );
+      expect(screen.getByText(children)).toBeInTheDocument();
+    });
+
+    it("asks what becomes of the subtypes of a type set to Retired, saving nothing", async () => {
+      const { onSubtypes, onClose } = open(service, listed);
+      await choose("Status", "Retired");
+      await save();
+      expect(onSubtypes).toHaveBeenCalledWith(service, ["microservice"]);
+      expect(onClose).toHaveBeenCalled();
+      expect(registerOntologyTerm).not.toHaveBeenCalled();
+      cleanup();
+      // a list read before the subtype was added: the server's refusal names it
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: "Not registered: service is the parent type of microservice.",
+          detail: { reason: "type_has_children", field: "status", children: ["microservice"] },
+        }),
+      );
+      const stale = open(service, [service, draft]);
+      await choose("Status", "Retired");
+      await save();
+      await waitFor(() => expect(stale.onSubtypes).toHaveBeenCalledWith(service, ["microservice"]));
+      expect(stale.onClose).toHaveBeenCalled();
+    });
+
+    it("says the save kept everything but the parent type on a server a release behind", async () => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
+        new NotAppliedError("namespace.register_ontology", ["parent_type"], { labels: { parent_type: "Parent type" } }),
+      );
+      const { onClose, onSaved } = open(term("entity_type", "lambda"), listed);
+      await choose("Parent type", "service");
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(toast).toHaveBeenCalledWith(
+        "Saved without the parent type: this server does not support parent types yet; try again after its upgrade.",
+        "info",
+      );
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+
+    // Fails if an older server's refusal of the parent_type key stays a failure of the line.
+    it("asks the line again without the parent type a server a release behind refuses", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if ("parent_type" in entry)
+          throw new ApiError({
+            status: 422,
+            code: "VALIDATION_FAILED",
+            message: "Input validation failed",
+            detail: { errors: [{ loc: ["body", "entry", "parent_type"], msg: "Extra inputs are not permitted" }] },
+          });
+        return line();
+      });
+      open(term("entity_type", "lambda"), listed);
+      await choose("Parent type", "service");
+      const calls = () => vi.mocked(previewOntologyEntry).mock.calls.map((c) => c[1]);
+      await waitFor(() => expect(calls().some((entry) => "parent_type" in entry)).toBe(true), PAST_WAIT);
+      await waitFor(() => expect(calls().at(-1)).not.toHaveProperty("parent_type"), PAST_WAIT);
+      await waitFor(() => expect(screen.getByText("- Customer (entity type): A paying account.")).toBeInTheDocument());
+      expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
+    });
+  });
+
+  describe("a term a file manages", () => {
+    const files: AppliedFile[] = [
+      {
+        source: "acme/shop:ontology.yaml",
+        commit: "3f2a1c9e4b7d9a1b",
+        at: "2026-11-02T10:00:00Z",
+        by: "ci-bot",
+        terms_written: 3,
+      },
+    ];
+    const note = "An edit here is kept until the file changes the same field; then the next apply reports a conflict.";
+    const openWith = (entry: OntologyEntry) =>
+      render(
+        <TermDialog
+          scope={scope}
+          entry={entry}
+          entries={[]}
+          files={files}
+          onClose={vi.fn()}
+          onSaved={vi.fn()}
+          onOpenOther={vi.fn()}
+          onSubtypes={vi.fn()}
+        />,
+      );
+
+    // Fails if an admin editing a term a file manages is not told that the next apply
+    // reports a conflict on a field the file changes too, whatever version of it set the term.
+    it("says an edit is kept until the file changes the same field, under the file that set it", async () => {
+      openWith(term("entity_type", "customer", { source: "file:acme/shop:ontology.yaml@0123456789abcdef" }));
+      const dialog = screen.getByRole("dialog", { name: "Entity type customer" });
+      expect(within(dialog).getByText(note)).toBeInTheDocument();
+      expect(within(dialog).getByText("Applied from acme/shop:ontology.yaml at 0123456789ab")).toBeInTheDocument();
+      expect(await axeViolations(dialog)).toEqual([]);
+    });
+
+    // Fails if the note shows where no apply compares with a file: one applied with no label,
+    // a file the list does not hold, a starter, or a read-only term no edit reaches.
+    it("carries no note on a term no labelled file the list holds manages, or a read-only one", () => {
+      for (const extra of [
+        { source: "file:" },
+        { source: "file:acme/other:ontology.yaml@3f2a1c9e4b7d9a1b" },
+        { source: "starter:engineering@1" },
+        { source: "file:acme/shop:ontology.yaml", origin: "org" as const, off_at_org: "retired" as const },
+      ]) {
+        openWith(term("entity_type", "customer", extra));
+        expect(screen.getByRole("dialog", { name: "Entity type customer" })).not.toHaveTextContent(note);
+        cleanup();
+      }
     });
   });
 

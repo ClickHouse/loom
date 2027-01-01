@@ -19,7 +19,7 @@ from server.core import label_scope
 from server.core.datetimes import parse_iso_dt
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.memory.domain.fact_scope import lineage_sql
+from server.memory.domain.fact_scope import branch_tag_sql, lineage_sql
 
 # A live session or branch row of a namespace.
 _LIVE_SCOPED = (
@@ -32,11 +32,12 @@ _LIVE_SCOPED = (
 SCOPED_LINES_LIMIT: Final = 1000
 
 # `{scope}` is the request's read scope (`scope_and`); `session_id` is read as stored, as
-# the runs read matches it.
+# the runs read matches it. `branch_tag` is the tag a branch row's merge is read for
+# (`fact_scope.branch_tag`).
 _SCOPED_LINES_SQL = f"""
     SELECT {lineage_sql()} AS lineage, session_id,
            arrayFirst(t -> startsWith(t, 'repo:'), tags) AS repo_tag,
-           arrayFirst(t -> startsWith(t, 'branch:'), tags) AS branch_tag,
+           {branch_tag_sql()} AS branch_tag,
            has(tags, 'scope:session') AS is_session
     FROM loom.memory FINAL
     WHERE org = {{org:String}} AND /*label*/ AND {_LIVE_SCOPED}{{scope}}
@@ -93,7 +94,7 @@ class ScopedLine:
     lineage: str
     session: str  # as the rows store it
     repo_tag: str  # 'repo:<10 hex>', '' when the row has none
-    branch_tag: str  # 'branch:<b>', '' when the row has none
+    branch_tag: str  # 'branch:<b>' (`fact_scope.branch_tag`), '' when the row has none
     is_session: bool
 
 

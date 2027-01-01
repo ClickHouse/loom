@@ -58,10 +58,11 @@ _RUN_SCOPED_OPS = frozenset({"conversation.update", "session.brief_save"})
 # and only once the run's row is written (`row_written`). They stay labelled on the ledger.
 _RUN_READ_OPS = frozenset({"knowledge.reports.submit"})
 # Reads the session run labels although their input carries no `run_id` of the caller's:
-# every op of that kind that writes a read receipt. A receipt is filed under the label of
-# its request and cannot take one later, so one written without it joins no run. The
-# `run_id` of `run.get` names the run it reads, and its receipts take the label. An
-# assistant call of `knowledge.search` is filed under its answer instead.
+# every op of that kind that writes a read receipt or a citation credit. A receipt or a
+# credit is filed under the label of its request and cannot take one later, so one written
+# without it joins no run. The `run_id` of `run.get` names the run it reads, and its
+# receipts take the label. An assistant call of `knowledge.search` is filed under its
+# answer instead.
 _LABELLED_READS = frozenset(
     {
         "run.get",
@@ -70,6 +71,7 @@ _LABELLED_READS = frozenset(
         "knowledge.get",
         "knowledge.list",
         "knowledge.grep",
+        "knowledge.citations.check",
         "memory.get_by_id",
         "procedure.match",
         "memory.for_file",

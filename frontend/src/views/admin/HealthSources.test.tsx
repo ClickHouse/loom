@@ -14,8 +14,15 @@ import { listLiveSources, LIVE_SOURCES_MAX, type LiveSourceRow } from "../../api
 import { toast, toastError } from "../../components/Toast";
 import { ListTime } from "../../components/ui/ListTime";
 import { ApiError } from "../../lib/errors";
-import type { KnowledgeSource, KnowledgeSourceRate } from "../../lib/knowledgeSources";
+import { Coverage } from "../../flows/sourceDetail/Coverage";
+import type {
+  KnowledgeSource,
+  KnowledgeSourceDetail,
+  KnowledgeSourceProgress,
+  KnowledgeSourceRate,
+} from "../../lib/knowledgeSources";
 import { listTime, listTimeTitle } from "../../lib/format";
+import { sourceColumns } from "../../lib/sourceColumns";
 import { LIVE_COLUMNS, outcomeSummary, outcomeWord, STATE_WORDS, SYNCED_COLUMNS } from "../../lib/sourceHealthWords";
 import { useStore } from "../../lib/state";
 import { administered } from "./administered";
@@ -189,6 +196,55 @@ const entry = (
     ...over,
   }) as unknown as KnowledgeSource;
 
+// A full listing on its way: a backfill, which has not yet completed a listing.
+const backfill: KnowledgeSourceProgress = {
+  engine: "table",
+  scope: "all",
+  pages_listed: 2,
+  documents_done: 40,
+  documents_total_estimate: 120_000,
+  rate_per_hour: 1210,
+  items_done: null,
+  items_total: null,
+  listing_started_at: ago(3600_000),
+  listing_ended_at: "",
+};
+// A source whose copies only some readers read, as anyone but a platform admin sees it:
+// its Progress reads a dash, whatever count it carries.
+const admitted: KnowledgeSourceProgress = { engine: "native", scope: "admitted", documents_done: 7 };
+const FIRST_COMPLETE = ago(30 * 86_400_000);
+// A list entry's sync block as far as the Library row reads it.
+const listedSync = (first_full_at: string) => ({ first_full_at, documents_seen: 40, unconverted_reasons: {} });
+
+/** The Library row's Progress text and the Coverage line of a source's details, for the
+ *  `knowledge.source.list` entry `s`: the words the tab's Progress cell must equal. */
+function libraryProgress(s: KnowledgeSource): { row: string; coverage: string } {
+  const row = sourceColumns(s).find((c) => c.key === "progress")?.text ?? "";
+  const caller = { subject: undefined, admin: false, writer: false, platformAdmin: false, closed: false };
+  const channels = {
+    busy: null,
+    expired: false,
+    headingId: "channels",
+    rowRef: () => {},
+    onReadAgain: () => {},
+    onRemove: () => {},
+  };
+  const { container, unmount } = render(
+    <Coverage
+      org="acme"
+      namespace="team-a"
+      detail={s as KnowledgeSourceDetail}
+      caller={caller}
+      hidden
+      channels={channels}
+      onWaitingChanged={() => {}}
+    />,
+  );
+  const coverage = within(container).getByText("Progress", { selector: "dt" }).nextElementSibling?.textContent ?? "";
+  unmount();
+  return { row, coverage };
+}
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -242,6 +298,8 @@ describe("HealthSources for an org admin", () => {
       "Google Drive",
       STATE_WORDS.current,
       expect.stringContaining(listTime(ago(10 * 60_000))),
+      "—",
+      "—",
       "2h 0m / 3h 0m",
       "0.83 req/s",
       "—",
@@ -250,16 +308,16 @@ describe("HealthSources for an org admin", () => {
     const faq = cells(await rowOf("Synced sources", "faq"));
     expect(faq[3]).toContain(STATE_WORDS.behind);
     expect(faq[4]).toContain("never");
-    expect(faq[5]).toBe("— / 3h 0m · past its bound");
+    expect(faq[7]).toBe("— / 3h 0m · past its bound");
     // A pause's end reads as the same list time the Library and the source's Overview draw.
     const { container } = render(<ListTime time={until} quiet />);
-    expect(faq[6]).toBe(`Paused until ${container.textContent}`);
-    expect(faq.slice(7)).toEqual(["—", "—"]);
+    expect(faq[8]).toBe(`Paused until ${container.textContent}`);
+    expect(faq.slice(9)).toEqual(["—", "—"]);
     const notes = cells(await rowOf("Synced sources", "notes"));
     expect(notes[3]).toContain(STATE_WORDS.paused);
-    expect(notes[5]).toBe("—");
-    expect(notes[6]).toContain("Throttled · 7 in 24 h");
-    expect(notes[7]).toBe("5 queued");
+    expect(notes[7]).toBe("—");
+    expect(notes[8]).toContain("Throttled · 7 in 24 h");
+    expect(notes[9]).toBe("5 queued");
 
     const warehouse = cells(await rowOf("Live sources", "warehouse"));
     expect(warehouse).toEqual(["team-a", "warehouse", "clickhouse", "Closed", "searched 12"]);
@@ -340,6 +398,79 @@ describe("HealthSources for an org admin", () => {
     expect(cells(await rowOf("Synced sources", "failing"))[3]).toBe(`${STATE_WORDS.not_syncing}http_500`);
     // An older server's row carries no status: its detail line stays.
     expect(cells(await rowOf("Synced sources", "older"))[3]).toBe(`${STATE_WORDS.not_syncing}http_502`);
+  });
+
+  // Fails when a source behind through one container does not name it as the State cell's
+  // last line, when a tracker project reads as a bare id or costs a call of its own, or when a
+  // row with none gets a line.
+  it("names the channel, project or repository behind longest under the state's other lines", async () => {
+    const until = ahead(3600_000);
+    answer(() =>
+      page({
+        sources: [
+          synced({ name: "chat", kind: "slack", state: "behind", lagging_container: "design" }),
+          synced({
+            name: "tracker",
+            kind: "linear",
+            state: "behind",
+            detail: "listing: a container could not be read",
+            lagging_container: "0b6d7a52",
+          }),
+          synced({
+            name: "issues",
+            kind: "github",
+            state: "paused",
+            status: "rate_limited",
+            detail: "rate_limited",
+            rate: rate({ state: "paused", paused_until: until }),
+            lagging_container: "acme/api",
+          }),
+          synced({ name: "handbook", lagging_container: "" }),
+        ],
+      }),
+    );
+    render(<HealthSources />);
+    expect(cells(await rowOf("Synced sources", "chat"))[3]).toBe(`${STATE_WORDS.behind}Behind: design`);
+    const tracker = cells(await rowOf("Synced sources", "tracker"))[3];
+    expect(tracker).toBe(`${STATE_WORDS.behind}listing: a container could not be readBehind: project 0b6d7a52`);
+    const issues = cells(await rowOf("Synced sources", "issues"))[3];
+    expect(issues).toContain("Rate limited");
+    expect(issues.endsWith("Behind: acme/api")).toBe(true);
+    expect(cells(await rowOf("Synced sources", "handbook"))[3]).toBe(STATE_WORDS.current);
+    expect(orgCalls("synced")).toHaveLength(1);
+  });
+
+  // The upstream API is turned off between two polls: the next refresh's State cell reads
+  // not syncing, the badge and the admin action.
+  it("shows a source whose upstream API was turned off within one refresh, with the admin action", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const action = "Ask an admin of the upstream account to turn the API back on.";
+    let off = false;
+    answer(() =>
+      page({
+        sources: [
+          off
+            ? synced({
+                name: "docs",
+                state: "not_syncing",
+                status: "upstream_disabled",
+                detail: "the upstream API is turned off (accessnotconfigured)",
+                disabled: { reason: "accessnotconfigured", action, at: ago(60_000) },
+              })
+            : synced({ name: "docs", status: "ok" }),
+        ],
+      }),
+    );
+    render(<HealthSources />);
+    expect(cells(await rowOf("Synced sources", "docs"))[3]).toBe(STATE_WORDS.current);
+    off = true;
+    await tick();
+    await waitFor(async () =>
+      expect(cells(await rowOf("Synced sources", "docs"))[3]).toBe(
+        `${STATE_WORDS.not_syncing}Upstream API turned off${action}`,
+      ),
+    );
+    expect(orgCalls("synced")).toHaveLength(2);
   });
 
   it("pages with Next and Previous, each reading its own cursor", async () => {
@@ -746,13 +877,87 @@ describe("HealthSources for an org admin", () => {
   });
 });
 
+describe("Health → Sources listing columns", () => {
+  beforeEach(asOrgAdmin);
+
+  // Fails when the Progress cell words a listing otherwise than the Library row and the
+  // source's Coverage line, drops the write rate, shows a first complete listing before
+  // one ended, or when an older server's row, which sends neither field, or a source shown
+  // `admitted` shows anything but dashes.
+  it("words each row's progress as the Library does, with its first complete listing", async () => {
+    answer(() =>
+      page({
+        sources: [
+          synced({ name: "orders", kind: "mcp", first_full_at: "", progress: backfill }),
+          synced({ name: "handbook", first_full_at: FIRST_COMPLETE, progress: { ...backfill, engine: "native" } }),
+          synced({ name: "private", first_full_at: "", progress: admitted }),
+          synced({ name: "older" }),
+        ],
+      }),
+    );
+    render(<HealthSources />);
+    const columns = [...SYNCED_COLUMNS];
+    const [first, progress] = [columns.indexOf("First complete"), columns.indexOf("Progress")];
+    const orders = cells(await rowOf("Synced sources", "orders"));
+    const library = libraryProgress(entry("orders", listedSync(""), null, { progress: backfill }));
+    expect(orders[progress]).toBe("40 of ~120,000 documents, 2 pages so far · 1,210/h");
+    expect(orders[progress]).toBe(library.row);
+    expect(orders[progress]).toBe(library.coverage);
+    expect(orders[first]).toBe("—");
+    const handbook = cells(await rowOf("Synced sources", "handbook"));
+    expect(handbook[first]).toContain(listTime(FIRST_COMPLETE));
+    const { container } = render(<ListTime time={FIRST_COMPLETE} quiet />);
+    expect(handbook[first]).toBe(container.textContent);
+    expect(cells(await rowOf("Synced sources", "private"))[progress]).toBe("—");
+    const older = cells(await rowOf("Synced sources", "older"));
+    expect([older[first], older[progress]]).toEqual(["—", "—"]);
+  });
+
+  // Fails when a namespace admin's tab, which reads each namespace's list, loses the
+  // listing the list's entry carries in its sync block and its progress.
+  it("reads a namespace admin's row's progress and first complete listing from the list's entry", async () => {
+    asNamespaceAdmin(["team-a"]);
+    const listed = entry("orders", listedSync(""), null, { progress: backfill });
+    vi.mocked(listKnowledgeSources).mockResolvedValue({
+      sources: [listed, entry("handbook", listedSync(FIRST_COMPLETE), null, { progress: admitted })],
+      enabled: true,
+    });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    const columns = [...SYNCED_COLUMNS];
+    const [first, progress] = [columns.indexOf("First complete"), columns.indexOf("Progress")];
+    const orders = cells(await rowOf("Synced sources", "orders"));
+    expect([orders[first], orders[progress]]).toEqual(["—", libraryProgress(listed).row]);
+    const handbook = cells(await rowOf("Synced sources", "handbook"));
+    expect(handbook[first]).toContain(listTime(FIRST_COMPLETE));
+    expect(handbook[progress]).toBe("—");
+    expect(listOrgSources).not.toHaveBeenCalled();
+  });
+});
+
 describe("HealthSources for a namespace admin", () => {
   it("lists the active namespaces the caller administers, sorted", () => {
     const whoami = { authenticated: true as const, subject: "n@example.com", org: "acme", roles: ["USER"] };
     const mine = [grant("zeta"), grant("alpha"), { ...grant("pending"), status: "pending" as const }];
     mine.push({ ...grant("viewed"), role: "viewer" });
-    expect(administered(whoami, mine)).toEqual(["alpha", "zeta"]);
-    expect(administered(whoami, null)).toEqual([]);
+    expect(administered(whoami, mine, "acme")).toEqual(["alpha", "zeta"]);
+    expect(administered(whoami, null, "acme")).toEqual([]);
+  });
+
+  // An org or platform admin's own reach covers no repository: its sources are read only
+  // by a maintainer.
+  it("counts a repository by the repository's own role, never by an admin's reach alone", () => {
+    const own = { authenticated: true as const, subject: "o@example.com", org: "acme", roles: ["ORG_ADMIN"] };
+    const whoami = { ...own, reads_org: true };
+    const mine = Object.assign(
+      [
+        { ...grant("team"), role: "viewer" as const },
+        { ...grant("code-read"), role: "viewer" as const, kind: "code" as const },
+        { ...grant("code-kept"), kind: "code" as const },
+      ],
+      { token_roles_read: true },
+    );
+    expect(administered(whoami, mine, "acme")).toEqual(["code-kept", "team"]);
   });
 
   // Fails when the poll reads every namespace Show more loaded, or none past the first page.
@@ -865,12 +1070,21 @@ describe("HealthSources for a namespace admin", () => {
     const failing = cells(await rowOf("Synced sources", "failing"));
     expect(failing[3]).toBe(`${STATE_WORDS.behind}http_403`);
     expect(failing[4]).toContain(listTime(last));
-    expect(failing[5]).toBe("4h 0m / 3h 0m · past its bound");
-    expect(failing[6]).toBe("5 req/s");
-    expect(failing[7]).toBe("2 queued");
+    expect(failing[7]).toBe("4h 0m / 3h 0m · past its bound");
+    expect(failing[8]).toBe("5 req/s");
+    expect(failing[9]).toBe("2 queued");
     const probeTime = render(<ListTime time={probed} quiet />).container.textContent;
-    expect(failing[8]).toBe(`Skipped: rate limit could not be checked · ${probeTime}`);
-    expect(cells(await rowOf("Synced sources", "unsynced")).slice(3)).toEqual(["—", "never", "—", "—", "—", "—"]);
+    expect(failing[10]).toBe(`Skipped: rate limit could not be checked · ${probeTime}`);
+    expect(cells(await rowOf("Synced sources", "unsynced")).slice(3)).toEqual([
+      "—",
+      "never",
+      "—",
+      "—",
+      "—",
+      "—",
+      "—",
+      "—",
+    ]);
     expect(cells(await rowOf("Live sources", "warehouse"))).toEqual(["team-a", "warehouse", "clickhouse", "—", "—"]);
     expect(cells(await rowOf("Live sources", "events")).slice(3)).toEqual(["Half open", outcomeSummary(outcomes)]);
     expect(screen.queryByText(/live legs at once/)).toBeNull();
@@ -937,6 +1151,29 @@ describe("HealthSources for a namespace admin", () => {
     expect(budget).toContain("Waiting to sync");
     expect(budget).not.toContain("upstream_budget_unavailable");
     expect(cells(await rowOf("Synced sources", "failing"))[3]).toBe("—http_500");
+  });
+
+  it("names a namespace entry's channel or project behind longest after its detail line", async () => {
+    asNamespaceAdmin(["team-a"]);
+    const failed = "listing: a container could not be read";
+    vi.mocked(listKnowledgeSources).mockResolvedValue({
+      sources: [
+        entry("chat", { health: "behind", error: failed, containers_total: 2, lagging_container: "design" }, null, {
+          kind: "slack",
+        }),
+        entry("tracker", { health: "behind", containers_total: 1, lagging_container: "0b6d7a52" }, null, {
+          kind: "linear",
+        }),
+        entry("handbook", { health: "current", lagging_container: "" }),
+      ],
+      enabled: true,
+    });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    expect(cells(await rowOf("Synced sources", "chat"))[3]).toBe(`${STATE_WORDS.behind}${failed}Behind: design`);
+    const tracker = cells(await rowOf("Synced sources", "tracker"))[3];
+    expect(tracker).toBe(`${STATE_WORDS.behind}Behind: project 0b6d7a52`);
+    expect(cells(await rowOf("Synced sources", "handbook"))[3]).toBe(STATE_WORDS.current);
   });
 
   // Fails when a namespace past the live list's page drops its other sources without a word.

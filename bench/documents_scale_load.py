@@ -3,6 +3,7 @@ the loaded corpus, open loop, with bursts, while another namespace runs at its p
 back-fill writes beside it. Each consumer class sends under its own token, and the
 deployment's rate limits stay in force: the harness never raises them.
 
+Set `LOOM_CH_ANALYSIS_ENABLED=true` on the dedicated test server for the insights calls.
 The mix (`MIX`) is 60% search (half of it filtered by source or date, a fifth literal),
 15% fetch, 10% catalogue, 5% insights, 5% assistant answers and 5% live reads. Arrivals
 take entries in shuffled blocks of 100, each block holding every entry's exact share,
@@ -20,6 +21,15 @@ for its token refuses the setup instead. A run is withheld too when its sends st
 more than 5% below the schedule in any segment, when it reaches `--spend-cap-usd` or
 cannot read its spend, and against a server with auth off. Searches rerank as the
 deployment does, so the bars include its reranker.
+
+With `--restart-command` the run restarts a ClickHouse replica under the load: the
+command, `{replica}` replaced by `--restart-replica`, runs once `--restart-at` seconds
+into the main schedule and must exit 0 once the replica answers again. The searches the
+main schedule starts in the `RESTART_WINDOW_S` from then are the `restart` row, their
+p95 held to `RESTART_P95_MS`, with the share whose answer names a namespace `cold`: a
+search a graph could not serve because a replica has not loaded it since it started. A
+command that fails, that runs past `RESTART_WINDOW_S` (it is then stopped), or that the
+run stopped before, withholds the row.
 
 Every row ends with a verdict (`bench._gate.VERDICTS`). An entry's bars are judged on its
 answered calls in the sustained segments, each quantile by its confidence interval, and
@@ -41,15 +51,19 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import bisect
 import json
 import math
 import os
 import random
+import shlex
+import signal
+import statistics
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
-from contextlib import nullcontext
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from contextlib import nullcontext, suppress
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, Literal, get_args
@@ -99,6 +113,13 @@ LINK_SEEDS: Final = 200  # the documents of `a` a link walk starts from
 LIVE_SOURCE: Final = "bench-live"
 FACET_TEAMS: Final = 50  # values of the facet a count filters on
 BACKFILL_BATCH: Final = 50
+# The mix's design rates and in-flight cap: searches a second sustained and in a burst,
+# on the peak namespace, back-filled documents an hour, and requests in flight a stream.
+SEARCH_RATE: Final = 3.0
+BURST_RATE: Final = 10.0
+PEAK_RATE: Final = 3.0
+BACKFILL_DOCS_PER_HOUR: Final = 100_000
+MAX_IN_FLIGHT: Final = 512
 ERROR_SHARE: Final = 0.01  # a row whose non-429 errors pass this share of its calls fails
 SPEND_POLL_S: Final = 30.0
 REQUEST_TIMEOUT_S: Final = 130.0
@@ -129,6 +150,9 @@ CLASS_NAMESPACES: Final[dict[ConsumerClass, tuple[str, ...]]] = {
 MCP_OPS: Final = {"loom_search": "search.query", "loom_fetch": "knowledge.get"}
 STREAM_OPS: Final = {"peak": "search.query", "backfill": ds.BULK_ADD}
 AUTH_OFF: Final = "auth is off: consumer-class tiers are not exercised"
+# The restart step: the seconds after the restart whose searches the `restart` row judges
+# (their p95 is held to `RESTART_P95_MS`).
+RESTART_WINDOW_S: Final = 600.0
 
 
 class SetupRefused(Exception):
@@ -407,6 +431,8 @@ MIX: Final[tuple[MixEntry, ...]] = (
     ),
 )
 MIX_BY_NAME: Final = {e.name: e for e in MIX}
+# The p95 the restart step's searches are held to: a plain search's bar.
+RESTART_P95_MS: Final = float(MIX_BY_NAME["search.plain"].p95_ms or 0)
 
 
 def slots(entries: Sequence[MixEntry], arrivals: int, rng: random.Random) -> list[int]:
@@ -676,7 +702,9 @@ async def probe(run: LoadRun, consumers: Consumers, entries: Sequence[MixEntry])
 @dataclass(frozen=True)
 class Call:
     """One request sent: its entry (or side stream), class, schedule segment, outcome
-    and time; an answer's run id, and whether it was refused for a token bound."""
+    and time; an answer's run id, whether it was refused for a token bound, when it was
+    due in the main schedule (seconds from its start), and whether a search's answer
+    names a namespace `cold` (`named_cold`, read in the restart step's window alone)."""
 
     entry: str
     consumer: str
@@ -685,6 +713,17 @@ class Call:
     ms: float
     run_id: str = ""
     bound: bool = False
+    due: float = 0.0
+    cold: bool = False
+
+
+def named_cold(held: Any) -> bool:
+    """Whether a search's answer names a namespace in `vector_index_skipped` with reason
+    `cold`: its graph was not read since a replica has not loaded it, and its fallback
+    answered. `search.query` nests the search's answer under `knowledge`."""
+    answer = _answer(held)
+    skipped = _at(answer, "knowledge.vector_index_skipped") or []
+    return any(isinstance(s, dict) and s.get("reason") == "cold" for s in skipped)
 
 
 def bound_refusal(held: Any) -> bool:
@@ -710,12 +749,39 @@ class Driven:
     spend_unread: str = ""
     started: float = 0.0
     ended: float = 0.0
+    # The restart command's exit status and seconds; None while it has not run, and
+    # with `restart_stopped`, once it ran past `RESTART_WINDOW_S` and was stopped.
+    restart_exit: int | None = None
+    restart_s: float = 0.0
+    restart_stopped: bool = False
+
+
+@dataclass(frozen=True)
+class Restart:
+    """The restart step: `command`, `{replica}` replaced by `replica`, run `at` seconds
+    into the main schedule."""
+
+    command: str
+    replica: str
+    at: float
+
+    def window(self, due: float) -> bool:
+        """Whether a send due `due` seconds into the schedule falls in the
+        `RESTART_WINDOW_S` from the restart."""
+        return self.at <= due < self.at + RESTART_WINDOW_S
+
+
+def hook_shell(command: str, replica: str) -> str:
+    """The shell command a restart hook runs for `replica`: `command` with each
+    `{replica}` replaced by the name, shell-quoted, so the name is one word whatever it
+    holds. The class run's hook takes the same form."""
+    return command.replace("{replica}", shlex.quote(replica))
 
 
 @dataclass(frozen=True)
 class Plan:
     """The run's schedules: the main one's segments and the built entries, the side
-    streams' rates, the spend cap and the in-flight cap."""
+    streams' rates, the spend cap, the in-flight cap and the restart step, if any."""
 
     parts: tuple[Segment, ...]
     entries: tuple[MixEntry, ...]
@@ -723,6 +789,7 @@ class Plan:
     backfill_docs_per_s: float
     spend_cap_usd: float
     max_in_flight: int
+    restart: Restart | None = None
 
 
 def spent_since(ch: Any, start: float) -> float:
@@ -759,11 +826,37 @@ async def poll_spend(
             stop.set()
 
 
+async def restart_replica(restart: Restart, driven: Driven, stop: asyncio.Event) -> None:
+    """Run the restart step's command `restart.at` seconds from now, the main schedule's
+    start, unless the run stops first; record its exit status and how long it ran. A
+    command still running `RESTART_WINDOW_S` later is stopped with every process it
+    started, so the run still ends and writes its report."""
+    try:
+        await asyncio.wait_for(stop.wait(), restart.at)
+        return
+    except TimeoutError:
+        pass
+    t = time.perf_counter()
+    # A process group of its own, which the stop ends whole.
+    proc = await asyncio.create_subprocess_shell(
+        hook_shell(restart.command, restart.replica), start_new_session=True
+    )
+    try:
+        driven.restart_exit = await asyncio.wait_for(proc.wait(), RESTART_WINDOW_S)
+    except TimeoutError:
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
+        driven.restart_stopped = True
+    driven.restart_s = time.perf_counter() - t
+
+
 async def drive(run: LoadRun, plan: Plan, consumers: Consumers, rng: random.Random) -> Driven:
     """The main schedule, the peak namespace's searches and the back-fill (on the `sync`
     client), started together, each with at most `plan.max_in_flight` sends in flight,
-    and the spend poller beside them. The schedule's and the peak's bodies are drawn
-    before the start and the back-fill's in threads, so drawing one delays no send."""
+    and the spend poller and the restart step beside them. The schedule's and the peak's
+    bodies are drawn before the start and the back-fill's in threads, so drawing one
+    delays no send."""
     parts = plan.parts
     span = parts[-1].end
     every = schedule([(s.seconds, s.rate) for s in parts])
@@ -792,7 +885,14 @@ async def drive(run: LoadRun, plan: Plan, consumers: Consumers, rng: random.Rand
         if entry.op == "assistant.ask" and held is not None:
             run_id = str(_answer(held).get("run_id") or "") if outcome == "ok" else ""
             bound = outcome != "ok" and bound_refusal(held)
-        driven.calls.append(Call(entry.name, entry.consumer, segment, outcome, ms, run_id, bound))
+        # An answer is parsed for its skipped namespaces only in the restart's window.
+        restart = plan.restart
+        cold = bool(
+            restart and restart.window(due) and entry.group == "search" and outcome == "ok"
+        ) and named_cold(held)
+        driven.calls.append(
+            Call(entry.name, entry.consumer, segment, outcome, ms, run_id, bound, due, cold)
+        )
 
     async def send_peak(i: int) -> None:
         t = time.perf_counter()
@@ -807,6 +907,9 @@ async def drive(run: LoadRun, plan: Plan, consumers: Consumers, rng: random.Rand
 
     cap = plan.max_in_flight
     poller = asyncio.create_task(poll_spend(run, plan, driven, stop, done))
+    restarting = (
+        asyncio.create_task(restart_replica(plan.restart, driven, stop)) if plan.restart else None
+    )
     try:
         loops = await asyncio.gather(
             open_loop_at([t for t, _e in main], cap, send_main, span_s=span, stop=stop),
@@ -825,6 +928,10 @@ async def drive(run: LoadRun, plan: Plan, consumers: Consumers, rng: random.Rand
     finally:
         done.set()
         await poller
+        if restarting is not None:
+            # A step whose time the schedule did not reach does not run after it.
+            stop.set()
+            await restarting
     driven.ended = time.time()
     driven.loops = dict(zip(("main", "peak", "backfill"), loops, strict=True))
     return driven
@@ -969,6 +1076,44 @@ def group_row(name: RunRow, reports: Sequence[EntryReport]) -> dict[str, Any]:
     return _row(verdict, "; ".join(named), entries=[r.name for r in rows])
 
 
+def restart_row(restart: Restart, driven: Driven) -> dict[str, Any]:
+    """The restart step's row: the searches the main schedule started in the
+    `RESTART_WINDOW_S` from the restart, their p95 judged against `RESTART_P95_MS` by
+    `bar_verdict`, and the share whose answer names a namespace `cold`. More than
+    `ERROR_SHARE` of them failing other than by a 429 fails it; a command that failed,
+    that ran past the window or that the run stopped before withholds it."""
+    figures: dict[str, Any] = {"replica": restart.replica, "at_s": restart.at}
+    if driven.restart_exit is None and not driven.restart_stopped:
+        return _row("withheld", "the run stopped before the restart", **figures)
+    figures["command_s"] = round(driven.restart_s, 1)
+    if driven.restart_stopped:
+        reason = f"the restart command ran past {RESTART_WINDOW_S:g} s and was stopped"
+        return _row("withheld", reason, **figures)
+    if driven.restart_exit:
+        return _row("withheld", f"the restart command exited {driven.restart_exit}", **figures)
+    searches = [
+        c
+        for c in driven.calls
+        if c.entry in MIX_BY_NAME
+        and MIX_BY_NAME[c.entry].group == "search"
+        and restart.window(c.due)
+    ]
+    ok = [c.ms for c in searches if c.outcome == "ok"]
+    judged = bar_verdict(ok, 0.95, RESTART_P95_MS)
+    verdict, reason = worst([judged[0]]), judged[1]
+    errors = sum(_is_error(c.outcome) for c in searches)
+    if searches and errors > ERROR_SHARE * len(searches):
+        verdict, reason = "fail", f"errors {errors / len(searches):.1%}"
+    cold = sum(c.cold for c in searches)
+    figures |= {
+        "calls": len(searches),
+        "ok": len(ok),
+        "p95_ms": _ms(ok, 0.95),
+        "cold_share": round(cold / len(ok), 3) if ok else None,
+    }
+    return _row(verdict, reason, **figures)
+
+
 def answer_tokens(ch: Any, run_ids: Sequence[str]) -> tuple[dict[str, int], int]:
     """Each replayed answer's run's tokens, and the event ledger's refusals for a token
     bound among those runs."""
@@ -1019,6 +1164,8 @@ def judge(
         "answers": answers_row(calls, tokens, logged_refusals, "assistant.ask" not in unbuilt),
         **{name: group_row(name, reports) for name in GROUP_ROWS},
     }
+    if plan.restart:
+        rows["restart"] = restart_row(plan.restart, driven)
     withheld_by = []
     if driven.spend_cap_at is not None:
         withheld_by.append(f"spend cap reached at ${driven.spend_cap_at:.2f}")
@@ -1205,13 +1352,16 @@ def limits_record(applied: Sequence[LimitRow]) -> Any:
     }
 
 
-def mirror_reader(run: LoadRun, mirror_rows: int) -> tuple[Any, cf.Reader] | str:
+def mirror_reader(
+    run: LoadRun, mirror_rows: int, spec: cf.CorpusSpec | None = None
+) -> tuple[Any, cf.Reader] | str:
     """The grouped mirror the permissioned search reads, installed unless an earlier run
     left it, and its reader of a tenth, whose directory row and the mirror's listing are
-    written: or why the mirror cannot be served. The listing is written here, before the
-    probe, since `Listing` refreshes it in a thread of its own that the probe would race:
-    a mirror with no listing, or one older than the server's stale bound, admits no
-    reader."""
+    written: or why the mirror cannot be served. The mirror holds the rows of `spec`, a
+    staged corpus of the server's model, or by default the permissioned leg's generated
+    corpus. The listing is written here, before the probe, since `Listing` refreshes it
+    in a thread of its own that the probe would race: a mirror with no listing, or one
+    older than the server's stale bound, admits no reader."""
     from bench.documents_scale_remedy import (
         install_mirror,
         refresh_listing,
@@ -1222,9 +1372,10 @@ def mirror_reader(run: LoadRun, mirror_rows: int) -> tuple[Any, cf.Reader] | str
 
     if refused := served_store(run.docs):
         return refused
-    # The permissioned leg's own generated corpus, so a mirror it left is read as it is.
-    spec = cf.random_corpus(EMBED_MODEL, EMBED_DIM, mirror_rows, ds.Permissioned().queries)
-    cf.stage(run.docs.ch, spec)
+    if spec is None:
+        # The permissioned leg's own generated corpus, so a mirror it left is read as it is.
+        spec = cf.random_corpus(EMBED_MODEL, EMBED_DIM, mirror_rows, ds.Permissioned().queries)
+        cf.stage(run.docs.ch, spec)
     mirror = install_mirror(run.docs.ch, MIRROR_KIND, mirror_rows, spec)
     reader = next(r for r in cf.layout(MIRROR_KIND)[1] if r.name == MIRROR_READER)
     write_principals(run.docs.ch, mirror, [reader])
@@ -1254,17 +1405,14 @@ def run_load(args: argparse.Namespace) -> int:
     )
     if short := short_schedule(parts, args.search_rate):
         raise SetupRefused(short)
+    restart = restart_step(args)
     shape = ds.SIZES[args.size]
     out = args.out or f"bench/out/documents_scale/load-mix-{shape.name}.json"
     result: dict[str, Any] = {"size": shape.name, "server": ds.free_server(base_url)}
     result["host"] = {"cores": os.cpu_count(), "load_1m": round(os.getloadavg()[0], 1)}
 
     def keep(path: str, value: Any) -> None:
-        section, _, name = path.partition(".")
-        if name:
-            result.setdefault(section, {})[name] = value
-        else:
-            result[section] = value
+        place(result, path, value)
         _save(out, result)
         if isinstance(value, dict) and "verdict" in value and "reason" in value:
             _print_row(path, value)
@@ -1294,6 +1442,7 @@ def run_load(args: argparse.Namespace) -> int:
         args.backfill_docs_per_hour / 3600,
         args.spend_cap_usd,
         args.max_in_flight,
+        restart,
     )
     check_tokens(base_url, headers)
     ds.serves_loaded_store(base_url, headers["bot"])
@@ -1309,13 +1458,57 @@ def run_load(args: argparse.Namespace) -> int:
     return {"pass": 0, "withheld": 3}.get(verdict, 1)
 
 
+def place(result: dict[str, Any], path: str, value: Any) -> None:
+    """`value` at `path` of the report: `section.name`, or a section of its own."""
+    section, _, name = path.partition(".")
+    if name:
+        result.setdefault(section, {})[name] = value
+    else:
+        result[section] = value
+
+
+def in_flight_median(calls: Sequence[Call], span_s: float) -> int:
+    """The median, over each second of the main schedule's `span_s`, of its calls in
+    flight then: each from its due time for as long as it took."""
+    main = [c for c in calls if c.segment not in ("peak", "backfill")]
+    starts = sorted(c.due for c in main)
+    ends = sorted(c.due + c.ms / 1000 for c in main)
+    counts = [
+        bisect.bisect_right(starts, t) - bisect.bisect_right(ends, t)
+        for t in range(math.ceil(span_s))
+    ]
+    return statistics.median_low(counts) if counts else 0
+
+
+async def run_mix[T](
+    run: LoadRun,
+    plan: Plan,
+    mirrored: tuple[Any, cf.Reader] | str,
+    extra: Callable[[], Awaitable[T]],
+) -> tuple[dict[str, Any], T]:
+    """The mix at `plan`, probed, driven and judged as `run_load` does, with `extra` (a
+    leg's own stream) started beside its schedule: the mix's report and what `extra`
+    returned. The leg sizes `plan`'s schedule to its stream, so the stream runs under
+    the mix from start to end."""
+    report: dict[str, Any] = {}
+    got: list[T] = []
+
+    async def beside() -> None:
+        got.append(await extra())
+
+    await _measure(run, plan, mirrored, lambda path, value: place(report, path, value), beside)
+    return report, got[0]
+
+
 async def _measure(
     run: LoadRun,
     plan: Plan,
     mirrored: tuple[Any, cf.Reader] | str,
     keep: Callable[[str, Any], None],
+    extra: Callable[[], Awaitable[None]] | None = None,
 ) -> Verdict:
-    """Probe, drive and judge, with the mirror's listing kept fresh throughout."""
+    """Probe, drive and judge, with the mirror's listing kept fresh throughout and
+    `extra` running beside the schedule."""
     from bench.documents_scale_remedy import Listing
 
     listing = nullcontext() if isinstance(mirrored, str) else Listing(mirrored[0], [mirrored[1]])
@@ -1327,7 +1520,11 @@ async def _measure(
                 unbuilt["search.permissioned"] = mirrored
             keep("not_built", unbuilt)
             built = tuple(e for e in MIX if e.name not in unbuilt)
-            driven = await drive(run, replace(plan, entries=built), consumers, run.docs.rng)
+            mix = drive(run, replace(plan, entries=built), consumers, run.docs.rng)
+            if extra is None:
+                driven = await mix
+            else:
+                driven, _ = await asyncio.gather(mix, extra())
     ch = run.docs.ch
     flush_logs(ch, log="query_log")
     calls_by_op = Counter(
@@ -1342,8 +1539,25 @@ async def _measure(
         },
     )
     keep("spend", {"usd": round(driven.spent_usd, 2), "cap_usd": plan.spend_cap_usd})
+    keep("in_flight_median", in_flight_median(driven.calls, plan.parts[-1].end))
     tokens, logged = answer_tokens(ch, [c.run_id for c in driven.calls if c.run_id])
     return judge(plan, driven, unbuilt, tokens, logged, keep)
+
+
+def restart_step(args: argparse.Namespace) -> Restart | None:
+    """The restart step `--restart-command` asks for, or None. A command with no replica,
+    or a restart whose `RESTART_WINDOW_S` ends past `--sustain-s`, refuses the setup."""
+    if not args.restart_command:
+        return None
+    if not args.restart_replica:
+        raise SetupRefused("--restart-command needs --restart-replica")
+    at = args.restart_at
+    if at < 0 or at + RESTART_WINDOW_S > args.sustain_s:
+        raise SetupRefused(
+            f"the restart at {at:g} s needs {RESTART_WINDOW_S:g} s of --sustain-s "
+            f"{args.sustain_s:g} after it"
+        )
+    return Restart(args.restart_command, args.restart_replica, at)
 
 
 def _offsets(text: str) -> list[float]:
@@ -1371,8 +1585,12 @@ def parser() -> argparse.ArgumentParser:
         required=True,
         help="the provider spend at which no further request starts",
     )
-    p.add_argument("--search-rate", type=float, default=3.0, help="searches a second, sustained")
-    p.add_argument("--burst-rate", type=float, default=10.0, help="searches a second in a burst")
+    p.add_argument(
+        "--search-rate", type=float, default=SEARCH_RATE, help="searches a second, sustained"
+    )
+    p.add_argument(
+        "--burst-rate", type=float, default=BURST_RATE, help="searches a second in a burst"
+    )
     p.add_argument(
         "--sustain-s",
         type=float,
@@ -1385,10 +1603,16 @@ def parser() -> argparse.ArgumentParser:
         "--bursts", type=_offsets, default=[600.0, 1200.0], help="each burst's start offset (s)"
     )
     p.add_argument(
-        "--peak-rate", type=float, default=3.0, help="searches a second on the peak namespace"
+        "--peak-rate",
+        type=float,
+        default=PEAK_RATE,
+        help="searches a second on the peak namespace",
     )
     p.add_argument(
-        "--backfill-docs-per-hour", type=float, default=100_000, help="the back-fill's rate"
+        "--backfill-docs-per-hour",
+        type=float,
+        default=BACKFILL_DOCS_PER_HOUR,
+        help="the back-fill's rate",
     )
     p.add_argument("--questions", type=Path, help="JSONL of {question, history?} to replay")
     p.add_argument(
@@ -1400,9 +1624,22 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--max-in-flight",
         type=int,
-        default=512,
+        default=MAX_IN_FLIGHT,
         help="requests in flight in each stream: the main schedule, the peak searches and "
         "the back-fill; a send due while that many run is skipped and counted",
+    )
+    p.add_argument(
+        "--restart-command",
+        help="a shell command that restarts one ClickHouse replica, with {replica} for its "
+        f"name, and exits 0 once the replica answers again, within {RESTART_WINDOW_S:g} s "
+        "or it is stopped; run once at --restart-at",
+    )
+    p.add_argument("--restart-replica", help="the replica --restart-command restarts")
+    p.add_argument(
+        "--restart-at",
+        type=float,
+        default=1500.0,
+        help="the seconds into the main schedule the replica restarts at",
     )
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--env", default=".env")

@@ -9,7 +9,8 @@
  *   `lg/users/alice/prefs`, tagged `lg:users` and `lg:users/alice` (one tag per
  *   prefix) plus the adapter's own tags.
  * - A JSON object is stored as the memory value; any other value is wrapped as
- *   `{ value }`.
+ *   `{ value }`. A put refused because the agent's run read nothing in Loom and
+ *   it declares nothing goes once more with `labels: []`, as from outside Loom.
  *
  * - `search` with a `query` ranks the bound agent's rows (`score` is the hit's
  *   `similarity`) and then reads their values in one `memory.bulk_get`; without
@@ -22,7 +23,12 @@
  * `listNamespaces` page through `memory.list` until they have what was asked
  * for or the keys run out.
  *
- * Identity and isolation come from the Loom `Agent`.
+ * Identity and isolation come from the Loom `Agent`. Every read (`get`, `search`,
+ * `listNamespaces`) is one the client makes on its own (`Agent.automaticRead`), which sends
+ * the client's `automaticPerItem` (`per-item.ts`): an item that carries per-item content,
+ * one Loom kept or labelled, comes back at `true`, and at `"own"` when the client's token
+ * wrote it. A put Loom kept where the store does not read it back, in another namespace or
+ * anywhere at `false`, warns with a `LoomKeptWriteWarning`.
  *
  *     const store = new LoomStore(new Datapack("acme", "support", { baseUrl, apiKey }).agent("assistant"));
  *     const graph = builder.compile({ store });
@@ -46,8 +52,10 @@ import {
   type SearchItem,
 } from "@langchain/langgraph-checkpoint";
 import type { Agent, Body } from "../agent.js";
+import { warnKept } from "../per-item.js";
 import { boundProtection, requireAutomaticAllowed, responseRoots, SessionCapture } from "../session-protection.js";
 import type { CallOptions } from "../transport.js";
+import { writeFromOutside } from "./outside.js";
 
 /** A `PutOperation` with the TTL, in minutes, that `BaseStore.put()` cannot carry. */
 export interface LoomPutOperation extends PutOperation {
@@ -302,6 +310,7 @@ export class LoomStore extends BaseStore {
           tags: [...this.tags, ...tagsFor(op.namespace)],
           // index: false keeps the row without ranking it, as in LangGraph's contract.
           memory_type: op.index === false ? "episodic" : "semantic",
+          wait_for_verdict: true, // a search right after the put finds the item
           ...(seconds === undefined ? {} : { ttl_seconds: seconds }),
         },
       };
@@ -332,7 +341,7 @@ export class LoomStore extends BaseStore {
   private async run(step: Step, scope: Scope): Promise<Item | SearchItem[] | string[][] | null> {
     let result: Item | SearchItem[] | string[][] | null = null;
     if (step.kind === "get") {
-      const out = await this.agent.call(
+      const out = await this.agent.automaticRead(
         "memory.get",
         { memory_key: memoryKeyFor(step.namespace, step.key) },
         {},
@@ -350,7 +359,9 @@ export class LoomStore extends BaseStore {
     } else if (step.kind === "delete") {
       await this.agent.call("memory.delete", { memory_key: step.memoryKey }, {}, scope);
     } else if (step.kind === "set") {
-      await this.agent.call("memory.set", step.body, {}, scope);
+      const answer = await writeFromOutside(step.body, (body) => this.agent.call("memory.set", body, {}, scope));
+      const { automaticPerItem, log } = this.agent.client.transport;
+      warnKept(this, answer, this.agent.namespace, automaticPerItem, log);
     } else if (step.kind === "search") {
       result = await this.runSearch(step, scope);
     } else {
@@ -364,7 +375,7 @@ export class LoomStore extends BaseStore {
   // The store's memory keys under `prefix`, one `memory.list` page at a time.
   private async *keyPages(prefix: string, tags: string[], scope: Scope): AsyncGenerator<string[]> {
     for (let offset = 0; ; ) {
-      const page = await this.agent.call(
+      const page = await this.agent.automaticRead(
         "memory.list",
         { prefix, ...(tags.length ? { tags } : {}), limit: LIST_PAGE, offset, fields: ["memory_key", "expires_at"] },
         {},
@@ -383,7 +394,7 @@ export class LoomStore extends BaseStore {
   // in the order given; one bulk read for all of them.
   private async items(found: Found[], filter: Filter | undefined, scope: Scope): Promise<SearchItem[]> {
     if (!found.length) return [];
-    const { results = {} } = await this.agent.call(
+    const { results = {} } = await this.agent.automaticRead(
       "memory.bulk_get",
       { memory_keys: found.map((f) => f.memoryKey) },
       {},
@@ -419,7 +430,7 @@ export class LoomStore extends BaseStore {
       });
     const tags = tagsFor(prefix).slice(-1);
     if (query) {
-      const { results } = await this.agent.call(
+      const { results } = await this.agent.automaticRead(
         "memory.search",
         {
           query,

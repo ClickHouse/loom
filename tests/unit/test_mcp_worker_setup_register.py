@@ -23,7 +23,7 @@ from server.auth.jwt import AuthInfo
 from server.core import leases, request_work, rmt_carry
 from server.core.errors import ErasureRunningError, OverloadedError, ValidationError
 from server.erasure.store import ledger
-from server.identity.domain.read_scope import NARROW_REFUSED_OPS
+from server.identity.domain.read_scope import honours_read_scope
 from server.knowledge.api.models_worker_setup import (
     WorkerPreviewInput,
     WorkerPreviewOutput,
@@ -70,6 +70,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     source_id_tag,
 )
+from server.knowledge.store import revocation_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.pg_mcp_worker_approvals import (
     LIVE,
@@ -882,6 +883,21 @@ async def test_a_replacement_plans_the_next_generation_under_the_held_id(
 
 
 @pytest.mark.asyncio
+async def test_a_replacement_keeps_the_held_tier(setup, monkeypatch) -> None:
+    """Fails when a replacement, which encodes the row from its plan, drops the tier a
+    namespace admin set and so lets a held source sync."""
+    first = await setup.register(await setup.preview())
+    override = '{"reason":"kept for a drill"}'
+    _held(setup, monkeypatch, tier="staging", tier_override=override)
+    selection = [_SELECTION[1], _THIRD]
+    previewed = await setup.preview(replaces=str(first.source_id), selection=selection)
+    result = await setup.register(previewed, replaces=str(first.source_id), selection=selection)
+    assert result.status == "ok", result
+    row = setup.inserted[-1]
+    assert (row["tier"], row["tier_override"]) == ("staging", override)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "held",
     [
@@ -1006,7 +1022,7 @@ def test_the_setup_ops_need_a_writer_with_a_whole_namespace_token() -> None:
     # Not idempotent: no cached answer replays evidence the proof gave earlier.
     assert not preview_op.idempotent and not preview_op.audit
     assert not register_op.idempotent and register_op.audit
-    assert {preview_op.name, register_op.name} <= NARROW_REFUSED_OPS
+    assert not honours_read_scope(preview_op.name) and not honours_read_scope(register_op.name)
     assert preview_op.maturity == register_op.maturity == "experimental"
 
 
@@ -1086,6 +1102,8 @@ def registry(setup, monkeypatch, tmp_path):
         monkeypatch.setattr(source_ops, name, check)
     monkeypatch.setattr(source_store, "_default_client", lambda: ch)
     monkeypatch.setattr(ledger, "_default_client", lambda: ch)
+    # A removed source's purge entry, read when its documents keep its name.
+    monkeypatch.setattr(revocation_queue, "_default_client", lambda: ch)
     return ch
 
 

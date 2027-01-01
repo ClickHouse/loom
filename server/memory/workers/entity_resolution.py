@@ -6,9 +6,10 @@ The pass is `server.memory.app.entity_suggest_pass`
 that hold an entity kind from where the last stopped (its cursor on `loom.worker_status`)
 until the last one, or until less than NAMESPACE_BUDGET_SECONDS is left of the pass
 deadline: a long walk ends behind with its outcome recorded, before the supervisor would
-cut it. A walk that ends behind, or leaves a namespace a full window, is followed by the
-next after `knowledge_entity_resolution_behind_interval_seconds`. It writes nothing until
-every live replica runs the build that holds the suggestion table."""
+cut it. A namespace left a full window is passed again while the pass has time. A walk
+that ends behind, or still leaves a namespace a full window, is followed by the next after
+`knowledge_entity_resolution_behind_interval_seconds`. It writes nothing until every live
+replica runs the build that holds the suggestion table."""
 
 from __future__ import annotations
 

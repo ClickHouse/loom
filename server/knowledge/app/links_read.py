@@ -18,7 +18,7 @@ import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Literal, cast
+from typing import Literal, NamedTuple, cast
 
 from server.core import ch_params
 from server.core.error_summary import error_summary
@@ -154,16 +154,30 @@ def _served(edge: LinkRow, readable: set[Address], titles: Mapping[Address, str]
 
 async def titles(org: str, targets: Sequence[Address]) -> dict[Address, str]:
     """The live documents among `targets`, each with its title (`titled`)."""
-    return {address: title for address, (title, _) in (await titled(org, targets)).items()}
+    return {address: read.title for address, read in (await titled(org, targets)).items()}
 
 
-async def titled(org: str, targets: Sequence[Address]) -> dict[Address, tuple[str, int]]:
-    """The live documents among `targets`, each with its title and the revision of the
-    row it was read from, a read per form field's worth."""
+class Titled(NamedTuple):
+    """A live document's title, the revision of the row it was read from and that row's
+    class as stored."""
+
+    title: str
+    revision: int
+    source_class: str
+
+
+async def titled(org: str, targets: Sequence[Address]) -> dict[Address, Titled]:
+    """The live documents among `targets`, each with its title, the revision of the row
+    it was read from and its class, a read per form field's worth."""
     rows = [
         r for part in ch_params.chunks(targets) for r in await documents.page_documents(org, part)
     ]
-    return {(r["namespace"], r["source_uri"]): (r["title"], int(r["revision"])) for r in rows}
+    return {
+        (r["namespace"], r["source_uri"]): Titled(
+            r["title"], int(r["revision"]), str(r.get("source_class") or "")
+        )
+        for r in rows
+    }
 
 
 def _of_kind(rows: Sequence[LinkRow], kind: Kind) -> list[LinkRow]:

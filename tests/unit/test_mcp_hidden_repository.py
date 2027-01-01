@@ -660,7 +660,7 @@ def _no_creator_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.auth import authz
 
     monkeypatch.setattr(authz, "_check_creator", AsyncMock())
-    monkeypatch.setattr(authz, "_creator_grant", AsyncMock(return_value=None))
+    monkeypatch.setattr(authz, "creator_grant", AsyncMock(return_value=None))
 
 
 TOKENS = {

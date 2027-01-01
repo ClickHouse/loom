@@ -11,30 +11,22 @@ from server.core import pg
 from server.core.schema import migrate as mig
 from server.core.schema import mode_views
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, SURFACE_SOURCES, VIEWER, ddl, schema_view
 
 NAME = "sql_v1_conversations"
-SOURCES = ("sql_surface_scope", "sql_surface_restricted")
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
 
-def _schema_view(name: str) -> str:
-    """The view as schema.sql has it, under the user running the statement."""
-    schema = (ROOT / "schemas" / "schema.sql").read_text()
-    head = f"CREATE VIEW IF NOT EXISTS loom.{name}\n"
-    return mig.definer_rewrite(head + schema.split(head, 1)[1].split(";\n", 1)[0])
-
-
 def _clickhouse_only_view() -> str:
-    return _schema_view(NAME)
+    return schema_view(NAME)
 
 
 # What the variant reads: its two tables, and the SQL surface's sources with the
 # ClickHouse-only tables they read.
 TABLES = [
-    *(ddl(t) for t in mode_views.MODE_VIEWS[NAME].reads if t not in SOURCES),
+    *(ddl(t) for t in mode_views.MODE_VIEWS[NAME].reads if t not in SURFACE_SOURCES),
     *(ddl(t) for t in ("sql_access", "namespaces", "code_repos")),
-    *(_schema_view(v) for v in SOURCES),
+    *(schema_view(v) for v in SURFACE_SOURCES),
 ]
 
 
@@ -74,8 +66,7 @@ def test_the_variant_leaves_out_tombstoned_turns_and_shows_the_saver() -> None:
         [
             *TABLES,
             mode_views.statement(NAME),
-            "CREATE VIEW loom.viewer DEFINER = CURRENT_USER SQL SECURITY DEFINER "
-            "AS SELECT currentUser() AS user_name",
+            VIEWER,
             "INSERT INTO loom.sql_access (user_name, org, namespace, granted) "
             "SELECT user_name, 'o', 'n', true FROM loom.viewer",
             "INSERT INTO loom.conversations (org, namespace, agent, user_id, thread_id, "
@@ -148,7 +139,7 @@ def runner(monkeypatch, tmp_path):
     def statements(ch, f, **kw) -> None:
         state.ran.append(f.name)
 
-    def record(ch, name, checksum) -> None:
+    def record(ch, name, checksum, **_) -> None:
         state.ran.append(f"record {name}")
 
     def acquire(ch):

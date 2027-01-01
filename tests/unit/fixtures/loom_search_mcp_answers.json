@@ -85,7 +85,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -118,7 +119,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -236,7 +274,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -269,7 +308,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -389,7 +465,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -422,7 +499,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -544,7 +658,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -566,7 +681,8 @@
         "said": "user",
         "ts": "2026-07-14 11:07",
         "title": "Where to go",
-        "content_excerpt": "which location are you on?"
+        "content_excerpt": "which location are you on?",
+        "audience_label": "personal"
        },
        {
         "ref": "session:9c01#1",
@@ -575,9 +691,46 @@
         "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread",
-        "namespace": "team"
+        "namespace": "team",
+        "audience_label": "personal"
        }
       ]
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -698,7 +851,8 @@
         "source_uri": "loom://runbooks/freeze",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -730,7 +884,44 @@
         "by": "bob",
         "content_excerpt": "the other thread"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -858,7 +1049,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -891,7 +1083,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -1010,7 +1239,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -1043,7 +1273,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -1193,7 +1460,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -1226,7 +1494,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 4
      }
     }
    },
@@ -1445,6 +1750,15 @@
       "error": "boom",
       "results": []
      }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [],
+      "audience_labels": [],
+      "machine_authored": false,
+      "items": [],
+      "unlabelled": 3
+     }
     }
    },
    "asked": {
@@ -1563,7 +1877,8 @@
         "content": "The freeze starts two days\nbefore the cut.",
         "namespace": "team",
         "similarity": 0.52,
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -1596,7 +1911,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -1703,7 +2055,8 @@
         "agent": "pr-bot",
         "source": "fact"
        }
-      ]
+      ],
+      "audience_label": "unknown"
      },
      "knowledge": {
       "results": [
@@ -1715,7 +2068,8 @@
         "tags": [
          "kind:runbook"
         ],
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -1749,7 +2103,65 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "pr/7",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "pr/7",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "fp/ttl",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 1
      }
     }
    },
@@ -1856,7 +2268,8 @@
         "agent": "pr-bot",
         "source": "fact"
        }
-      ]
+      ],
+      "audience_label": "unknown"
      },
      "knowledge": {
       "results": [
@@ -1868,7 +2281,8 @@
         "tags": [
          "kind:runbook"
         ],
-        "section": "Release > Freeze"
+        "section": "Release > Freeze",
+        "source_class": "asserted"
        }
       ]
      },
@@ -1902,7 +2316,65 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "pr/7",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "pr/7",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "fp/ttl",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 1
      }
     }
    },
@@ -2011,6 +2483,15 @@
      "conversations": {
       "results": [],
       "skipped": "sections"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [],
+      "audience_labels": [],
+      "machine_authored": false,
+      "items": [],
+      "unlabelled": 2
      }
     }
    },
@@ -2153,7 +2634,36 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },

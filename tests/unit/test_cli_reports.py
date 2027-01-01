@@ -437,6 +437,19 @@ def test_show_prints_the_report_with_its_words_and_its_version(
     assert json.loads(out) == {"found": True, "report": about_a_row}
 
 
+def test_a_report_distinguishes_unnamed_and_unavailable_writers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server([_report()]))
+    for agent, label in (("", "''"), ("-", "-")):
+        server.reports[RID] = _report(target_agent=agent, target_user_id="-", target_session_id="-")
+        code, out, _ = _run(capsys, "show", RID)
+        assert code == 0 and f"(agent {label})" in out
+    server.reports[RID] = _report(target_readable=False, problem="")
+    code, out, _ = _run(capsys, "show", RID)
+    assert code == 0 and "(agent " not in out
+
+
 def test_show_says_when_the_words_are_withheld_and_when_the_target_changed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -750,6 +763,7 @@ def _removal(report_id: str = RID, **more: Any) -> dict[str, Any]:
         "target_kind": "document",
         "target_key": "zoom://acme/abc",
         "target_version": 0,
+        "removal_item": "meeting",
         "problem": "",
         "remove_what": "item",
         **more,
@@ -808,8 +822,8 @@ def test_request_removal_needs_one_target_and_says_one_line_for_an_unreadable_on
     code, out, err = _run(capsys, "request-removal", "--document", "zoom://a", "--remove", "item")
     assert (code, out) == (1, "")
     assert err == (
-        "loom reports request-removal: no meeting, thread or decision you can read has this"
-        " address or id\n"
+        "loom reports request-removal: no meeting, thread, page or decision you can read has"
+        " this address or id\n"
     )
 
 
@@ -951,10 +965,46 @@ def test_list_lists_removal_requests_and_file_files_none(
             {
                 "state": "resolved",
                 "target_key": "slack://T1/C1/1700000000.000100",
+                "removal_item": "",
                 "resolution_action": {"kind": "excluded"},
             },
             [
                 "  asks to remove  the thread",
+                "  action          Done: out of search and agents (excluded, restorable)",
+            ],
+        ),
+        # An issue is a thread, as the server says of its document.
+        (
+            {
+                "state": "taken",
+                "target_key": "https://tracker.example.com/acme/billing/issues/12",
+                "removal_item": "chat",
+                "resolution_action": {"kind": "deleted_for_good"},
+            },
+            ["  asks to remove  the thread", "  action          Being removed (deleted for good)"],
+        ),
+        # A page that names who wrote its blocks is a page.
+        (
+            {
+                "state": "resolved",
+                "target_key": "https://wiki.example.com/acme/Launch-plan-0123456789abcdef",
+                "removal_item": "page",
+                "resolution_action": {"kind": "excluded"},
+            },
+            [
+                "  asks to remove  the page",
+                "  action          Done: out of search and agents (excluded, restorable)",
+            ],
+        ),
+        # A document the server no longer stores, outside Slack, may be either.
+        (
+            {
+                "state": "resolved",
+                "removal_item": "",
+                "resolution_action": {"kind": "excluded"},
+            },
+            [
+                "  asks to remove  the meeting or thread",
                 "  action          Done: out of search and agents (excluded, restorable)",
             ],
         ),
@@ -965,6 +1015,18 @@ def test_list_lists_removal_requests_and_file_files_none(
                 "resolution_action": {"kind": "speaker_erasure", "ref": "3f1c"},
             },
             ["  asks to remove  my words", "  action          Being removed by erasure 3f1c"],
+        ),
+        (
+            {
+                "state": "resolved",
+                "remove_what": "my_words",
+                "resolution_action": {"kind": "speaker_erasure", "ref": "3f1c"},
+            },
+            [
+                "  asks to remove  my words",
+                "  action          Done: removed by erasure 3f1c. Copies a legal hold keeps in"
+                " the namespaces this erasure covered are removed when the hold is released.",
+            ],
         ),
         (
             {
@@ -992,6 +1054,16 @@ def test_show_prints_what_a_removal_request_asks_and_what_was_done(
     assert code == 0 and shown[at:] == [*lines, ""]
 
 
+def test_the_hold_copies_clause_reads_the_same_in_loom_reports_and_on_the_dashboard() -> None:
+    """Fails when the requester's line of a request a person erasure resolved says what
+    happens to the copies a legal hold keeps in other words in `loom reports` than on the
+    dashboard."""
+    root = Path(__file__).resolve().parents[2]
+    words = (root / "frontend/src/lib/reportWords.ts").read_text(encoding="utf-8")
+    shown = re.search(r'export const HOLD_COPIES_CLAUSE =\s*"([^"]+)"', words)
+    assert shown is not None and shown.group(1) == cli_reports.HOLD_COPIES_CLAUSE
+
+
 def test_show_gives_an_admin_the_requesters_email_and_the_cited_document(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1003,6 +1075,7 @@ def test_show_gives_an_admin_the_requesters_email_and_the_cited_document(
         problem="Please.",
         requester_email="ana@acme.com",
         cited_document="slack://T1/C1/1700000000.000100",
+        removal_item="chat",
     )
     _wired(monkeypatch, tmp_path, _Server([asked]))
     code, out, _ = _run(capsys, "show", RID)

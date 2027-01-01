@@ -212,6 +212,25 @@ async def listed(org: str, group_id: str, members: Sequence[str]) -> list[str]:
     return [str(r["member"]) for r in found]
 
 
+async def members_of(org: str, group_ids: Sequence[str]) -> dict[str, list[str]]:
+    """The members of each live group of `group_ids` in `org`, sorted, in one statement on
+    the members' key; a deleted or absent group, or one with none, is left out. An id
+    Postgres cannot store names no group, so it is not sent."""
+    ids = sorted({g for g in group_ids if not pg.unstorable(g)})
+    if not ids:
+        return {}
+    found = await pg.fetch_rows(
+        "SELECT m.group_id, array_agg(m.member ORDER BY m.member) AS members"
+        " FROM loom.principal_group_members m"
+        " JOIN loom.principal_groups g ON g.org = m.org AND g.group_id = m.group_id"
+        " WHERE m.org = $1 AND m.group_id = ANY($2::text[]) AND NOT g.deleted"
+        " GROUP BY m.group_id",
+        org,
+        ids,
+    )
+    return {str(r["group_id"]): [str(m) for m in r["members"]] for r in found}
+
+
 async def groups_with_members(org: str) -> list[str]:
     """The ids of the live groups of `org` that list a member, one row a group."""
     found = await pg.fetch_rows(

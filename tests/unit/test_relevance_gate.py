@@ -427,6 +427,7 @@ async def test_deep_first_answer_that_says_not_recorded_is_read_again_over_turns
         {"premise_system": "P."},
         search_input=SimpleNamespace(org="o", namespace="n", agent="a", user_id=None),
         answer="The memories do not record how long The Nightingale took.",
+        held_out=True,
     )
     assert second.startswith("Three weeks") and n == 1
     assert (
@@ -443,5 +444,6 @@ async def test_deep_first_answer_that_says_not_recorded_is_read_again_over_turns
         {},
         search_input=SimpleNamespace(),
         answer="Three weeks.",
+        held_out=True,
     )
     assert second == "" and n == 0

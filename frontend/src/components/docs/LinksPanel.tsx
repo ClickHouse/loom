@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -9,6 +9,7 @@ import {
   type DocumentLinks,
   documentLinks,
   type LinkDirection,
+  type LinkEdge,
   type LinkGraph,
   type LinkNode,
   moreLinks,
@@ -18,10 +19,13 @@ import {
 import { docsText } from "../../lib/docsText";
 import { ApiError } from "../../lib/errors";
 import { errorLine, refusalLine } from "../../lib/errorWords";
+import { type Finding, findingsOf } from "../../lib/findings";
 import { useAbortableEffect } from "../../lib/hooks";
 import {
   DEFAULT_CONTROLS,
+  type DerivedState,
   depthClampLine,
+  derivedState,
   edgeWords,
   graphCutLine,
   hopGroups,
@@ -32,14 +36,18 @@ import {
   mergePage,
   nodeCutLine,
   nodeStateWord,
+  opensInLibrary,
   relationsSeen,
   rowKey,
+  storedLinks,
 } from "../../lib/itemLinks";
 import { notSupportedLine } from "../../lib/notApplied";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
-import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
+import { drawnRows, MORE_SHOWN, type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
 import { ChoiceGroup, Loading } from "../ui";
 import { BusyButton } from "../ui/BusyButton";
+import { DerivedLinks } from "./DerivedLinks";
+import { FindingConfirm } from "./FindingConfirm";
 import { FoldedPanel } from "./FoldedPanel";
 
 export interface LinksPanelProps {
@@ -50,9 +58,9 @@ export interface LinksPanelProps {
 }
 
 /** The document's links, read on first open: strong links one hop away until the reader
- *  asks for two hops, a direction, some relations or the leads too. Every role that
- *  reads the document reads its links; the server leaves out each link the reader cannot
- *  read, uncounted. */
+ *  asks for two hops, a direction, some relations, the leads too or the derived links,
+ *  which list apart. Every role that reads the document reads its links; the server leaves
+ *  out each link the reader cannot read, uncounted. */
 export function LinksPanel(props: LinksPanelProps) {
   return (
     <FoldedPanel name="item_links" label={docsText("ui.item_links.heading")}>
@@ -61,19 +69,27 @@ export function LinksPanel(props: LinksPanelProps) {
   );
 }
 
-/** A links answer as the section shows it: its graph and what the server applied otherwise
- *  than asked, a document missing or out of reach, or a server a release behind, which
- *  ignores `links`: a read it cannot serve, never an empty one. */
-type Served = { graph: LinkGraph; applied: AppliedOption[] };
+/** A links answer as the section shows it: its stored links, what the server applied
+ *  otherwise than asked and, for a read that asked for them, its derived links; a document
+ *  missing or out of reach; or a server a release behind, which ignores `links`: a read it
+ *  cannot serve, never an empty one. */
+type Served = { graph: LinkGraph; applied: AppliedOption[]; derived?: DerivedState };
 type Shown = Served | "missing" | "unsupported";
 type Read = Shown | { error: unknown } | undefined;
 
-function shown(a: DocumentLinks): Shown {
+/** `a` as shown to a read of `c`. A page a cut's `next` serves carries no derived link, so
+ *  the first read's stay. */
+function shown(a: DocumentLinks, c?: LinksControls): Shown {
   if (!a.found) return "missing";
-  return a.graph && !a.ignored.includes("links") ? { graph: a.graph, applied: a.applied } : "unsupported";
+  if (!a.graph || a.ignored.includes("links")) return "unsupported";
+  const derived = c?.derived ? derivedState(a.graph, a.ignored, c.relations.length > 0) : undefined;
+  return { graph: storedLinks(a.graph), applied: a.applied, derived };
 }
 
 const isServed = (r: Read): r is Served => typeof r === "object" && "graph" in r;
+
+/** Whether `a` and `b` read the same links. */
+const sameLinks = (a: LinksControls, b: LinksControls) => JSON.stringify(linksBody(a)) === JSON.stringify(linksBody(b));
 
 function shownLine(s: "missing" | "unsupported"): string {
   return s === "missing" ? docsText("ui.item_links.missing") : notSupportedLine("links");
@@ -87,15 +103,14 @@ const relationRefused = (e: unknown) =>
 /** A node's cut, or the graph's, to read on from: the node's address, absent for the graph's. */
 type OnMore = (next: NextCall, at?: string) => void;
 
-/** The link rows drawn in `root`, each with the control that takes the focus: its first
- *  button, else the row. */
-const drawnRows = (root: HTMLElement | null): Array<[string, HTMLElement]> =>
-  [...(root?.querySelectorAll<HTMLElement>("li[data-link]") ?? [])].map((li) => [
-    li.dataset.link ?? "",
-    li.querySelector<HTMLElement>("button") ?? li,
-  ]);
+/** After a finding's Confirm on the row `key`: the links read again, under `notice`. */
+type OnConfirmed = (key: string, notice: string) => void;
 
-const HOP_ROWS: ShowMoreRows<LinkRow> = { key: rowKey, rows: drawnRows };
+/** The stored link rows drawn in `root`. A derived row is marked apart, so a page of stored
+ *  links never gives it the focus. */
+const linkRows = (root: HTMLElement | null) => drawnRows(root, "data-link");
+
+const HOP_ROWS: ShowMoreRows<LinkRow> = { key: rowKey, rows: linkRows };
 
 const DEPTHS = [
   { value: "1", label: docsText("ui.item_links.step_one") },
@@ -113,17 +128,28 @@ const IDLE = { busy: false, line: "" };
 const muted = "m-0 text-xs text-text-muted";
 
 function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
-  const { org } = place;
+  const { org, namespace } = place;
   const [controls, setControls] = useState<LinksControls>(DEFAULT_CONTROLS);
   const [attempt, setAttempt] = useState(0);
+  // The read shown, which stays while the next one runs (`reading`), marked busy.
   const [read, setRead] = useState<Read>();
+  const [reading, setReading] = useState(true);
   // The relation filter's choices: those of the last read that filtered none, so a
   // filter costs no read of its own.
   const [seen, setSeen] = useState<string[]>([]);
   // The relations of the last read served, and the server's words for a filter it refused.
   const served = useRef<string[]>([]);
   const [refused, setRefused] = useState("");
+  // The controls of the links listed, null while none are: a refused filter that goes
+  // back to them is answered by the list shown (`restored`), with no read of its own.
+  const listed = useRef<LinksControls | null>(null);
+  const restored = useRef<LinksControls | null>(null);
   const [paging, setPaging] = useState(IDLE);
+  // The line a finding's Confirm leaves over the links it read again, and the row it was
+  // pressed on, which takes the focus back once that read lands.
+  const [notice, setNotice] = useState("");
+  const noticeLine = useRef<HTMLParagraphElement | null>(null);
+  const confirmedRow = useRef("");
   // The signal of the read shown, which aborts a page of it when another read replaces it.
   const readSignal = useRef<AbortSignal | null>(null);
   const listBox = useRef<HTMLDivElement | null>(null);
@@ -133,19 +159,26 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
   const markShown = useLastPageFocus({
     loading: paging.busy,
     more: false,
-    rows: () => drawnRows(listBox.current),
+    rows: () => linkRows(listBox.current),
     fallback: () => null,
   });
   useAbortableEffect(
     async (signal, live) => {
       readSignal.current = signal;
-      setRead(undefined);
       setPaging(IDLE);
+      if (controls === restored.current) {
+        restored.current = null;
+        setReading(false);
+        return;
+      }
+      setReading(true);
       try {
-        const answer = shown(await documentLinks(place, sourceUri, linksBody(controls), signal));
+        const answer = shown(await documentLinks(place, sourceUri, linksBody(controls), signal), controls);
         if (!live()) return;
         setRead(answer);
+        setReading(false);
         served.current = controls.relations;
+        listed.current = typeof answer === "string" ? null : controls;
         if (controls.relations.length === 0 && typeof answer !== "string") setSeen(relationsSeen(answer.graph));
       } catch (error) {
         if (!live()) return;
@@ -153,15 +186,19 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
           // The filter goes back to the relations last served, or to none when those are
           // refused too, and the server's words show beside the relations.
           const added = controls.relations.some((r) => !served.current.includes(r));
+          const back = { ...controls, relations: added ? served.current : [] };
+          if (listed.current && sameLinks(back, listed.current)) restored.current = back;
           setRefused(refusalLine(error));
-          setControls({ ...controls, relations: added ? served.current : [] });
+          setControls(back);
         } else {
           // A 404 is a document missing or outside the reader's reach, alike.
           setRead(error instanceof ApiError && error.status === 404 ? "missing" : { error });
+          setReading(false);
+          listed.current = null;
         }
       }
     },
-    [place.org, place.namespace, sourceUri, controls, attempt],
+    [org, namespace, sourceUri, controls, attempt],
   );
 
   // One page at a time: every Show more is busy while one is read. Stable, so the
@@ -169,10 +206,10 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
   const showMore = useCallback(
     async (next: NextCall, at?: string) => {
       const signal = readSignal.current ?? undefined;
-      markShown(drawnRows(listBox.current).map(([key]) => key));
+      markShown(linkRows(listBox.current).map(([key]) => key));
       setPaging({ busy: true, line: "" });
       try {
-        const page = shown(await moreLinks(org, next, signal));
+        const page = shown(await moreLinks({ org, namespace }, next, signal));
         if (signal?.aborted) return;
         if (typeof page === "string") {
           setPaging({ busy: false, line: shownLine(page) });
@@ -184,13 +221,32 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
         if (!signal?.aborted) setPaging({ busy: false, line: errorLine(error, { read: true }) });
       }
     },
-    [org, markShown],
+    [org, namespace, markShown],
   );
+
+  const reread = useCallback<OnConfirmed>((key, line) => {
+    confirmedRow.current = key;
+    setNotice(line);
+    setAttempt((n) => n + 1);
+  }, []);
+  // The read a Confirm started has landed: the button that held the focus went with the
+  // list it replaced. The confirmed row takes it when the read draws it again. A finding
+  // that moved to another item, or a row of a page the read did not repeat, is not drawn:
+  // the section's line takes it then, else the list.
+  useEffect(() => {
+    const confirmed = confirmedRow.current;
+    if (!confirmed || read === undefined) return;
+    confirmedRow.current = "";
+    const row = linkRows(listBox.current).find(([key]) => key === confirmed)?.[1];
+    (row ?? noticeLine.current ?? listBox.current)?.focus();
+  }, [read]);
 
   if (typeof read === "string") return <p className={muted}>{shownLine(read)}</p>;
 
   let body: ReactNode;
-  if (read === undefined) body = <Loading label={docsText("ui.item_links.heading")} className="h-12" />;
+  // A Retry replaces its error with the loader; a list stays while the next read runs.
+  if (read === undefined || (reading && "error" in read))
+    body = <Loading label={docsText("ui.item_links.heading")} className="h-12" />;
   else if ("error" in read)
     body = (
       <div className="flex flex-wrap items-center gap-2">
@@ -202,15 +258,22 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
     );
   else
     body = (
-      <LinkList
-        graph={read.graph}
-        applied={read.applied}
-        leads={controls.leads}
-        pageNs={place.namespace}
-        onOpen={onOpen}
-        busy={paging.busy}
-        onMore={showMore}
-      />
+      <>
+        <LinkList
+          graph={read.graph}
+          applied={read.applied}
+          leads={controls.leads}
+          derived={read.derived !== undefined}
+          pageNs={place.namespace}
+          org={org}
+          onOpen={onOpen}
+          // A page read while the next read runs would land in the list that replaces it.
+          busy={paging.busy || reading}
+          onMore={showMore}
+          onConfirmed={reread}
+        />
+        {read.derived && <DerivedLinks state={read.derived} pageNs={place.namespace} onOpen={onOpen} />}
+      </>
     );
   return (
     <div className="space-y-3 text-xs">
@@ -220,10 +283,17 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
         refused={refused}
         onChange={(c) => {
           setRefused("");
+          setNotice("");
+          confirmedRow.current = "";
           setControls(c);
         }}
       />
-      <div ref={listBox} className="space-y-3">
+      {notice && (
+        <p ref={noticeLine} role="alert" tabIndex={-1} className={`${muted} outline-none`}>
+          {notice}
+        </p>
+      )}
+      <div ref={listBox} tabIndex={-1} aria-busy={reading || undefined} className="space-y-3 outline-none">
         {body}
       </div>
       {paging.line && <p className="m-0 text-xs text-danger">{paging.line}</p>}
@@ -243,7 +313,7 @@ function Controls({
   refused: string;
   onChange: (c: LinksControls) => void;
 }) {
-  const relationsId = useId();
+  const derivedHintId = useId();
   const set = (patch: Partial<LinksControls>) => onChange({ ...controls, ...patch });
   const offered = [...new Set([...seen, ...controls.relations])].sort((a, b) => a.localeCompare(b));
   return (
@@ -268,11 +338,20 @@ function Controls({
         checked={controls.leads}
         onCheckedChange={(on) => set({ leads: on === true })}
       />
+      <div className="max-w-xs">
+        <Checkbox
+          label={docsText("ui.item_links.derived.label")}
+          checked={controls.derived}
+          onCheckedChange={(on) => set({ derived: on === true })}
+          aria-describedby={derivedHintId}
+        />
+        <p id={derivedHintId} className="m-0 mt-0.5 ml-6 text-xs text-text-muted">
+          {docsText("ui.item_links.derived.hint")}
+        </p>
+      </div>
       {offered.length > 0 && (
-        <fieldset aria-labelledby={relationsId} className="m-0 min-w-0 border-0 p-0">
-          <legend id={relationsId} className="mb-1 p-0 text-xs font-medium text-text">
-            {docsText("ui.item_links.relations")}
-          </legend>
+        <fieldset className="m-0 min-w-0 border-0 p-0">
+          <legend className="mb-1 p-0 text-xs font-medium text-text">{docsText("ui.item_links.relations")}</legend>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             {offered.map((r) => (
               <Checkbox
@@ -336,20 +415,32 @@ function NodeCut({ node, of, busy, onMore }: { node: LinkNode; of?: string; busy
   );
 }
 
+/** The line of a read with no stored link to list. */
+function emptyLine(leads: boolean, derived: boolean): string {
+  if (derived) return docsText(leads ? "ui.item_links.empty_stored_all" : "ui.item_links.empty_stored_strong");
+  return docsText(leads ? "ui.item_links.empty_all" : "ui.item_links.empty_strong");
+}
+
 interface LinkListProps {
   graph: LinkGraph;
   applied: readonly AppliedOption[];
   leads: boolean;
+  /** The derived links list below: Depth and Direction narrow the stored links alone, so an
+   *  empty read says it is the stored links there are none of. */
+  derived: boolean;
   pageNs: string;
+  org: string;
   onOpen?: OpenDocument;
   busy: boolean;
   onMore: OnMore;
+  onConfirmed: OnConfirmed;
 }
 
-function LinkList({ graph, applied, leads, pageNs, onOpen, busy, onMore }: LinkListProps) {
+function LinkList({ graph, applied, leads, derived, pageNs, org, onOpen, busy, onMore, onConfirmed }: LinkListProps) {
   const cutId = useId();
   // With the graph, so a row keeps its props while a page is read.
   const groups = useMemo(() => hopGroups(graph, pageNs), [graph, pageNs]);
+  const findings = useMemo(() => findingsOf(graph), [graph]);
   const clamp = depthClampLine(applied);
   const graphCut = graph.cut;
   return (
@@ -360,11 +451,19 @@ function LinkList({ graph, applied, leads, pageNs, onOpen, busy, onMore }: LinkL
         .map((n) => (
           <NodeCut key={n.address} node={n} busy={busy} onMore={onMore} />
         ))}
-      {groups.length === 0 && (
-        <p className={muted}>{docsText(leads ? "ui.item_links.empty_all" : "ui.item_links.empty_strong")}</p>
-      )}
+      {groups.length === 0 && <p className={muted}>{emptyLine(leads, derived)}</p>}
       {groups.map(({ hop, rows }) => (
-        <HopList key={hop} hop={hop} rows={rows} onOpen={onOpen} busy={busy} onMore={onMore} />
+        <HopList
+          key={hop}
+          hop={hop}
+          rows={rows}
+          findings={findings}
+          org={org}
+          onOpen={onOpen}
+          busy={busy}
+          onMore={onMore}
+          onConfirmed={onConfirmed}
+        />
       ))}
       {graphCut && (
         <div className="flex flex-wrap items-center gap-2">
@@ -382,15 +481,21 @@ function LinkList({ graph, applied, leads, pageNs, onOpen, busy, onMore }: LinkL
 function HopList({
   hop,
   rows,
+  findings,
+  org,
   onOpen,
   busy,
   onMore,
+  onConfirmed,
 }: {
   hop: number;
   rows: LinkRow[];
+  findings: ReadonlyMap<LinkEdge, Finding>;
+  org: string;
   onOpen?: OpenDocument;
   busy: boolean;
   onMore: OnMore;
+  onConfirmed: OnConfirmed;
 }) {
   const headingId = useId();
   const { shown, list, moreLabel, showMore } = useShowMore(rows, MORE_SHOWN, HOP_ROWS);
@@ -404,10 +509,13 @@ function HopList({
           <LinkItem
             key={rowKey(row)}
             row={row}
+            finding={findings.get(row.edge)}
+            org={org}
             onOpen={onOpen}
             // Only a row that shows its node's cut has a Show more to mark busy.
             busy={busy && row.first && row.node.cut !== undefined}
             onMore={onMore}
+            onConfirmed={onConfirmed}
           />
         ))}
       </ul>
@@ -424,24 +532,29 @@ function HopList({
 // row renders again only when a page changes the graph or its own cut's page is read.
 const LinkItem = memo(function LinkItem({
   row,
+  finding,
+  org,
   onOpen,
   busy,
   onMore,
+  onConfirmed,
 }: {
   row: LinkRow;
+  /** The agent's finding the row's link is, if it is one. */
+  finding?: Finding;
+  org: string;
   onOpen?: OpenDocument;
   busy: boolean;
   onMore: OnMore;
+  onConfirmed: OnConfirmed;
 }) {
   const { edge, node, name, first } = row;
   const nameId = useId();
-  // An entity has no namespace to open it in, and a deleted item is not in the Library.
-  const openable = !!node.namespace && (node.state === "live" || node.state === "revised");
   const state = nodeStateWord(node);
   return (
     <li data-link={rowKey(row)} tabIndex={-1} className="space-y-1 py-1">
       <div className="flex flex-wrap items-center gap-2">
-        {onOpen && openable ? (
+        {onOpen && opensInLibrary(node) ? (
           <Link
             id={nameId}
             component="button"
@@ -463,6 +576,14 @@ const LinkItem = memo(function LinkItem({
         {edgeWords(edge)}
         {node.moved_from && ` · ${docsText("ui.item_links.moved_from", { address: node.moved_from })}`}
       </p>
+      {finding && (
+        <FindingConfirm
+          org={org}
+          finding={finding}
+          describedBy={nameId}
+          onConfirmed={(notice) => onConfirmed(rowKey(row), notice)}
+        />
+      )}
       {first && <NodeCut node={node} of={nameId} busy={busy} onMore={onMore} />}
     </li>
   );

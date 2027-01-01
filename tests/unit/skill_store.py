@@ -43,6 +43,7 @@ from server.core.errors import OverloadedError
 from server.identity.api.models_skills import SkillFile, SkillForkInput, SkillSaveInput
 from server.identity.app import (
     namespace_membership,
+    skill_decide,
     skill_delete,
     skill_evidence,
     skill_from_memories,
@@ -488,7 +489,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
         finally:
             store.claimed = False
 
-    async def admits(self: authz.CachedGate, namespace: str, role: Role) -> bool:
+    async def verdict(self: authz.CachedGate, namespace: str, role: Role, **_: Any) -> bool:
         return namespace in self.auth.namespaces and any(r >= role for r in self.auth.roles)
 
     async def row_in_scope(org: str, namespace: str, role: Role = Role.VIEWER, **_: Any) -> bool:
@@ -573,9 +574,10 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     monkeypatch.setattr(skill_delete.audit, "emit_strict", emit_strict)
     monkeypatch.setattr(skill_save.machines, "fleet_at", fleet_at)
     monkeypatch.setattr(skill_save, "get_client", lambda: None)
+    monkeypatch.setattr(skill_decide, "get_client", lambda: None)
     monkeypatch.setattr(skill_save, "kind_map", kind_map)
     monkeypatch.setattr(skill_save.leases, "holding", holding)
-    monkeypatch.setattr(authz.CachedGate, "admits", admits)
+    monkeypatch.setattr(authz.CachedGate, "verdict", verdict)  # `admits` asks it too
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(skills, "namespaces_to_search", to_search)
     monkeypatch.setattr(

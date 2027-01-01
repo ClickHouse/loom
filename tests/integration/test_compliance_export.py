@@ -58,8 +58,9 @@ _RECEIPT_COLUMNS = [
 # How long the server may take to read the key `audit_key` made: past one keyring refresh.
 KEY_WAIT_S = 90.0
 Mint = Callable[..., str]
-# The org of `org_shape`, made once per server: `mint_test_token` and `ch_client` are
-# function-scoped.
+# The org of `org_shape`, made once per server (`mint_test_token` and `ch_client` are
+# function-scoped): its names and its admins' subjects, never a token. The files that
+# share it run in random order in a session longer than a token's ten minutes.
 _SHAPES: dict[str, dict[str, str]] = {}
 
 
@@ -149,6 +150,11 @@ def test_the_default_plan_names_every_section_and_its_pack_verifies(
         "audit",
         "reads_summary",
         "erasures",
+        "grants",
+        "bots",
+        "credentials",
+        "governance",
+        "residency",
         "canaries",
     ]
     assert plan["role"] == "org_admin" and plan["scope"] == "caller_reach"
@@ -168,6 +174,11 @@ def test_the_default_plan_names_every_section_and_its_pack_verifies(
             "audit.jsonl",
             "reads_summary.jsonl",
             "erasures.jsonl",
+            "grants.jsonl",
+            "bots.jsonl",
+            "credentials.jsonl",
+            "governance.jsonl",
+            "residency.jsonl",
             "canaries.jsonl",
             "manifest.json",
             "manifest.sig",
@@ -282,25 +293,40 @@ def _receipt(namespace: str, n: int, **values: Any) -> list[Any]:
 def org_shape(control_plane_url: str, ch_client: Any, mint_test_token: Mint) -> dict[str, str]:
     """An org whose admin holds only a viewer grant on collection c1, which another admin
     made; c1 and an ordinary namespace each hold read receipts of the last minutes, and a
-    mirror and a code store one private receipt each."""
-    if control_plane_url in _SHAPES:
-        return _SHAPES[control_plane_url]
+    mirror and a code store one private receipt each. The org is made once per server;
+    each test gets a fresh token of its admin (`org_admin`) and of a platform admin
+    (`platform`)."""
+    if control_plane_url not in _SHAPES:
+        _SHAPES[control_plane_url] = _made_shape(control_plane_url, ch_client, mint_test_token)
+    shape = _SHAPES[control_plane_url]
+    return {
+        **shape,
+        "org_admin": mint_test_token(
+            org=SHAPE_ORG, roles=["org_admin"], subject=shape["admin_subject"]
+        ),
+        "platform": mint_test_token(
+            org=SHAPE_ORG, roles=["platform_admin"], subject=shape["platform_subject"]
+        ),
+    }
+
+
+def _made_shape(control_plane_url: str, ch_client: Any, mint_test_token: Mint) -> dict[str, str]:
+    """The org of `org_shape`, made: its collection c1, its namespace `team` and the
+    subjects of its admin and of its platform admin."""
     tag = uuid.uuid4().hex[:6]
-    admin = f"shape-admin-{tag}"
     shape = {
         "c1": f"col-c1-{tag}",
         "team": f"team-{tag}",
-        "org_admin": mint_test_token(org=SHAPE_ORG, roles=["org_admin"], subject=admin),
-        "platform": mint_test_token(
-            org=SHAPE_ORG, roles=["platform_admin"], subject=f"shape-platform-{tag}"
-        ),
+        "admin_subject": f"shape-admin-{tag}",
+        "platform_subject": f"shape-platform-{tag}",
     }
     owner = mint_test_token(
         org=SHAPE_ORG, roles=["writer", "admin", "org_admin"], subject=f"shape-owner-{tag}"
     )
+    viewer = {"namespace": shape["c1"], "subject": shape["admin_subject"], "role": "viewer"}
     for op, body in (
         ("collection.create", {"namespace": shape["c1"]}),
-        ("grants.create", {"namespace": shape["c1"], "subject": admin, "role": "viewer"}),
+        ("grants.create", viewer),
     ):
         made = _post(control_plane_url, owner, f"/v1/{op}", {"org": SHAPE_ORG, **body})
         assert made.status_code == 200, (op, made.text)
@@ -316,7 +342,6 @@ def org_shape(control_plane_url: str, ch_client: Any, mint_test_token: Mint) -> 
     mirror, code_store = f"acl-{uuid.uuid4().hex[:24]}", f"crs-{uuid.uuid4().hex[:24]}"
     private = [_receipt(mirror, 5, leg="live"), _receipt(code_store, 6)]
     ch_client.insert("loom.read_receipts_private", private, column_names=_RECEIPT_COLUMNS)
-    _SHAPES[control_plane_url] = shape
     return shape
 
 

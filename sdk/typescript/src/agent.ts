@@ -16,7 +16,8 @@
  *
  *     const pack = new Datapack("acme", "support", { baseUrl, apiKey });
  *     const bot = pack.agent("assistant");
- *     await bot.remember("user_seat_pref", "Prefers an aisle seat", { userId: "u1" });
+ *     // waits until a search finds the new key
+ *     await bot.remember("user_seat_pref", "Prefers an aisle seat", { userId: "u1", wait_for_verdict: true });
  *     const hits = await bot.recall("seat preference", { userId: "u1" });
  *     const answer = await bot.ask("which seat should I book?", { userId: "u1" });
  */
@@ -28,6 +29,7 @@ import { LoomClient, type LoomClientOptions, type OpInput, type OpOutput } from 
 import { Delegation } from "./delegation.js";
 import { LoomError } from "./errors.js";
 import { OP_BY_NAME, type OpName } from "./generated/ops.js";
+import { automaticReadOf } from "./per-item.js";
 import { blockFor, searchRequest } from "./pointers.js";
 import { Publication, type PublicationOptions, publishedOnly } from "./publication.js";
 import { envVar, HEADER_TEXT, scriptName } from "./runtime.js";
@@ -58,6 +60,9 @@ type IdentityFields = {
 /** Everything of an op's input except the identity the Agent fills in. */
 export type Body<K extends OpName> = Omit<OpInput<K>, keyof IdentityFields> &
   Partial<Pick<OpInput<K>, Extract<keyof OpInput<K>, "agent">>>;
+
+/** The ops whose input takes `include_per_item`: the reads `Agent.automaticRead` can send. */
+export type PerItemOp = { [K in OpName]: "include_per_item" extends keyof OpInput<K> ? K : never }[OpName];
 
 /** The options of an `Agent` beside its client's. */
 export interface AgentOptions {
@@ -265,6 +270,18 @@ export class Agent {
     const input = { ...this.identity(ids), ...(body as object) } as OpInput<K>;
     const runId = opts?.runId ?? scope.runId;
     return this.client.call(name, input, this.callOptions(runId === undefined ? opts : { ...opts, runId }));
+  }
+
+  /**
+   * `call` for a read this client makes on its own rather than one a person asked for: a
+   * framework's recall callback or retriever. The body carries `include_per_item` set to the
+   * client's `automaticPerItem` (a value in `body` is replaced) and the request carries
+   * `X-Loom-Read: automatic`, so the server holds the read to what an automatic read may
+   * serve. `per-item.ts` says what each setting serves.
+   */
+  automaticRead<K extends PerItemOp>(name: K, body: Body<K>, scope: Scope = {}, opts?: CallOptions) {
+    const read = automaticReadOf(body, this.client.transport.automaticPerItem, opts);
+    return this.call(name, read.body, scope, read.opts);
   }
 
   // ---- the memory verbs an agent loop uses -----------------------------------

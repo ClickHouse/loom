@@ -138,3 +138,38 @@ def test_callback_requires_organization_before_tenancy_or_delivery(
     assert client().post(missing_org, content=b"signal").status_code == 422
     callback_env.assert_not_awaited()
     receive.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("refusal", "status", "body"),
+    [
+        (DeliveryRefused("unverifiable delivery", status=401), 401, b'{"code":"PUSH_UNVERIFIED"}'),
+        (DeliveryRefused("unverifiable delivery"), 403, b""),
+        (DeliveryRefused("push is disabled"), 403, b""),
+    ],
+)
+def test_a_refused_delivery_answers_its_status(
+    monkeypatch: pytest.MonkeyPatch, refusal: DeliveryRefused, status: int, body: bytes
+) -> None:
+    """401 with a code for a Standard Webhooks setup, whose sender reads it as a failed
+    signature; 403 with no body for a provider scheme and before a setup is read."""
+    monkeypatch.setattr(routes, "receive", AsyncMock(side_effect=refusal))
+    response = client().post(URL, content=b"signal")
+    assert (response.status_code, response.content) == (status, body)
+
+
+def test_a_duplicate_check_that_cannot_run_answers_a_retryable_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unavailable = push.HintStoreUnavailable("the duplicate check could not run")
+    monkeypatch.setattr(routes, "receive", AsyncMock(side_effect=unavailable))
+    response = client().post(URL, content=b"signal")
+    assert response.status_code == 503 and response.headers["Retry-After"] == "1"
+    assert response.content == b""
+
+
+def test_a_duplicate_is_acknowledged_with_an_empty_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    # `receive` returns without a request for a replayed id: the sender stops resending.
+    monkeypatch.setattr(routes, "receive", AsyncMock(return_value=None))
+    response = client().post(URL, content=b"signal")
+    assert (response.status_code, response.content) == (200, b"")

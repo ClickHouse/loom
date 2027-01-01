@@ -1,7 +1,13 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listCredentials } from "../../api/credentials";
-import { checkLiveSource, type LiveOperationRow, type LiveSourceRow } from "../../api/live";
+import {
+  checkLiveSource,
+  confirmLiveCatalogue,
+  type LiveCatalogueState,
+  type LiveOperationRow,
+  type LiveSourceRow,
+} from "../../api/live";
 import { ApiError } from "../../lib/errors";
 import { CHECKING, MAY_HAVE_FINISHED } from "../../lib/liveSources";
 import { orgCapLine } from "../../lib/sourceHealthWords";
@@ -12,6 +18,7 @@ import { LiveSourceDetail } from "./LiveSourceDetail";
 vi.mock("../../api/live", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/live")>()),
   checkLiveSource: vi.fn(),
+  confirmLiveCatalogue: vi.fn(),
 }));
 vi.mock("../../api/credentials", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/credentials")>()),
@@ -19,6 +26,7 @@ vi.mock("../../api/credentials", async (importOriginal) => ({
 }));
 
 const check = vi.mocked(checkLiveSource);
+const confirmCatalogue = vi.mocked(confirmLiveCatalogue);
 const credentials = vi.mocked(listCredentials);
 const ID = { org: "acme", namespace: "team" };
 const DIGEST = "cd".repeat(32);
@@ -39,6 +47,23 @@ const op = (over: Partial<LiveOperationRow> = {}): LiveOperationRow => ({
   probe_state: "ok",
   probed_at: null,
   probe_reason: "",
+  ...over,
+});
+
+const catalogue = (over: Partial<LiveCatalogueState> = {}): LiveCatalogueState => ({
+  operation: "accounts",
+  entity_kind: "instance",
+  state: "fresh",
+  rows: 1200,
+  last_accepted_at: "2026-12-01T10:00:00Z",
+  last_run_at: "2026-12-01T10:00:00Z",
+  failures: 0,
+  partitions: [],
+  last_error: "",
+  last_error_text: "",
+  dropped: {},
+  columns: null,
+  partition_column: "",
   ...over,
 });
 
@@ -141,6 +166,48 @@ describe("a live source's detail", () => {
     );
     expect(second.querySelector("time")).not.toBeNull();
     expect(third).toHaveTextContent("not probed yet");
+  });
+
+  // Fails when an operation's table hides whose credential its calls read with, or its
+  // parameters, beside the source worker and the live profile a mapped source names.
+  it("shows each mapped operation's mode and parameters", () => {
+    detail(
+      liveRow({
+        name: "status",
+        engine: "mapped",
+        host: "",
+        login: "",
+        objects: [],
+        worker_id: "83d061b4-2542-4db7-adc0-4b81b3280c08",
+        profile_digest: DIGEST,
+        operations: [
+          op({
+            id: "service_status",
+            address: "live:team/status/service_status",
+            kind: "get",
+            credential_mode: "service",
+            params: [{ name: "id", type: "string", required: true, max_length: 64 }],
+          }),
+          op({
+            id: "my_tickets",
+            address: "live:team/status/my_tickets",
+            credential_mode: "connected",
+            attested: true,
+            params: [{ name: "query", type: "string", required: true }],
+          }),
+        ],
+      }),
+    );
+    expect(screen.getByText("83d061b4-2542-4db7-adc0-4b81b3280c08")).toBeInTheDocument();
+    expect(screen.getByText(DIGEST.slice(0, 12))).toHaveAttribute("title", DIGEST);
+    expect(screen.queryByText("Tables")).toBeNull();
+    const ops = screen.getByRole("table", { name: "Operations of status" });
+    expect(within(ops).getByRole("columnheader", { name: "Reads as" })).toBeInTheDocument();
+    const [service, person] = within(ops).getAllByRole("row").slice(1);
+    expect(service).toHaveTextContent("The source's service credential");
+    expect(service).toHaveTextContent("id: string, required, at most 64 chars");
+    expect(person).toHaveTextContent("Each person's own account; POST attested as a read");
+    expect(person).toHaveTextContent("query: string, required");
   });
 
   // Fails when a check item's subject is shown only for a failing item, or a pass or a
@@ -280,6 +347,139 @@ describe("a live source's detail", () => {
     expect(health).toHaveTextContent("Opened at");
     expect(health).not.toHaveTextContent(orgCapLine(4));
     expect(health).not.toHaveTextContent(/in flight/i);
+  });
+});
+
+describe("a live source's entity catalogues", () => {
+  it("shows one chip per catalogue in its state's words", () => {
+    const states = ["awaiting_approval", "first_run", "fresh", "held", "stale", "removed"];
+    detail(liveRow({ catalogues: states.map((state) => catalogue({ operation: `op_${state}`, state })) }));
+    const list = screen.getByRole("list", { name: "Catalogues of events" });
+    for (const words of ["Awaiting approval", "First run pending", "Fresh", "Held", "Stale", "Removed"]) {
+      expect(within(list).getByText(words)).toBeInTheDocument();
+    }
+  });
+
+  // Fails when an admin reads a bare failure code, or no line of what the catalogue reads.
+  it("shows an admin what a catalogue reads, its partitions, its failure and what it left out", () => {
+    detail(
+      liveRow({
+        catalogues: [
+          catalogue({
+            state: "stale",
+            failures: 2,
+            columns: { key: "id", names: ["name"], aliases: [], match_keys: {}, attributes: { region: "region" } },
+            partition_column: "region",
+            partitions: [{ name: "north", rows: 1200, accepted_at: "2026-12-01T10:00:00Z" }],
+            last_error: "row_cap",
+            last_error_text: "The operation returned too many rows.",
+            dropped: { duplicate_key: 3 },
+          }),
+          catalogue({
+            operation: "teams",
+            columns: { key: "id", names: [], aliases: [], match_keys: {}, attributes: {} },
+          }),
+        ],
+      }),
+    );
+    const list = screen.getByRole("list", { name: "Catalogues of events" });
+    expect(
+      within(list).getByText("Key id · names name · attributes region=region · partition column region"),
+    ).toBeInTheDocument();
+    expect(within(list).getByText("Key id · no names · no attributes · one partition")).toBeInTheDocument();
+    expect(list).toHaveTextContent("Partitions: north 1,200");
+    expect(list).toHaveTextContent("2 failed runs in a row");
+    expect(within(list).getByText("The operation returned too many rows.")).toBeInTheDocument();
+    expect(list).not.toHaveTextContent("row_cap");
+    expect(list).toHaveTextContent("Left out: repeated keys 3");
+    expect(list).not.toHaveTextContent("duplicate_key");
+  });
+
+  it("shows a viewer the chip, the records and the last accepted time only", () => {
+    detail(
+      liveRow({
+        checks: null,
+        catalogues: [
+          catalogue({
+            columns: { key: "id", names: [], aliases: [], match_keys: {}, attributes: {} },
+            last_error_text: "The run failed.",
+            dropped: { duplicate_key: 3 },
+          }),
+        ],
+      }),
+      { admin: false },
+    );
+    const list = screen.getByRole("list", { name: "Catalogues of events" });
+    expect(within(list).getByText("Fresh")).toBeInTheDocument();
+    expect(list).toHaveTextContent("1,200 records, last accepted");
+    expect(list).not.toHaveTextContent("Key id");
+    expect(list).not.toHaveTextContent("The run failed.");
+    expect(list).not.toHaveTextContent("Left out");
+  });
+
+  const HELD = { accepted: 100, proposed: 30, first_held_at: "2026-12-01T11:00:00Z", agreeing_runs: 2 };
+  const heldCatalogue = () =>
+    catalogue({
+      state: "held",
+      partition_column: "region",
+      partitions: [
+        // Fewer records stored than the count the partition is held against.
+        { name: "eu", rows: 97, accepted_at: "2026-12-01T10:00:00Z", held: HELD },
+        { name: "us", rows: 150, accepted_at: "2026-12-01T10:00:00Z", held: null },
+      ],
+    });
+
+  // Fails when a held partition is not listed with its counts, or offers no Confirm.
+  it("lists an admin's held partitions with their counts and a Confirm each", () => {
+    detail(liveRow({ catalogues: [heldCatalogue()] }));
+    const [held, ...others] = within(screen.getByRole("list", { name: "Held partitions of accounts" })).getAllByRole(
+      "listitem",
+    );
+    expect(others).toEqual([]);
+    expect(held).toHaveTextContent("Held eu: 100 accepted, 30 proposed, since");
+    expect(held).toHaveTextContent("2 agreeing runs");
+    expect(within(held).getByRole("button", { name: "Confirm" })).toBeInTheDocument();
+  });
+
+  // Fails when Confirm does not open the dialog on the partition's dry run, or its outcome
+  // is not shown once the dialog closes.
+  it("opens the confirmation on the partition's dry run and shows its outcome", async () => {
+    const preview = {
+      source_name: "events",
+      operation: "accounts",
+      partition: "eu",
+      accepted_rows: 100,
+      proposed_rows: 30,
+      would_retire: 70,
+      preview_sha256: "ab".repeat(32),
+      confirmed: false,
+      refresh_requested: false,
+    };
+    confirmCatalogue.mockReset();
+    confirmCatalogue.mockResolvedValueOnce(preview);
+    confirmCatalogue.mockResolvedValueOnce({ ...preview, confirmed: true, refresh_requested: true });
+    const { reload } = detail(liveRow({ catalogues: [heldCatalogue()] }));
+    const held = screen.getByRole("list", { name: "Held partitions of accounts" });
+    await userEvent.click(within(held).getByRole("button", { name: "Confirm" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("about 70 records")).toBeInTheDocument();
+    expect(confirmCatalogue.mock.calls[0].slice(0, 5)).toEqual([ID, "events", "accounts", "eu", ""]);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(confirmCatalogue.mock.calls[1].slice(0, 5)).toEqual([ID, "events", "accounts", "eu", "ab".repeat(32)]);
+    expect(reload).toHaveBeenCalled();
+    expect(screen.getByText(/Confirmed: the catalogue refreshes/)).toBeInTheDocument();
+  });
+
+  it("shows a viewer no held partition", () => {
+    detail(liveRow({ checks: null, catalogues: [heldCatalogue()] }), { admin: false });
+    expect(screen.queryByRole("list", { name: "Held partitions of accounts" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+  });
+
+  it("draws no section for a source without catalogues", () => {
+    detail(liveRow());
+    expect(screen.queryByRole("heading", { name: "Catalogues" })).toBeNull();
   });
 });
 

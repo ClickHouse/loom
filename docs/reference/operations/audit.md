@@ -23,6 +23,7 @@ Query the audit log (tamper-evident per-row hashes).
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | None: every namespace the caller may read; naming one it cannot read gives an empty page. |
 | `event_type` | `str \| None` | `None` | exact match |
+| `resolver_memory_ids` | `list[str] \| None` | `None` | Only conflict resolver rows whose judged memory is one of these IDs, up to 500. |
 | `actor` | `list[str] \| None` | `None` | Only rows whose actor is exactly one of these (a subject, or `human:<subject>` or `process:<subject>` on a memory write's row), at most 20; unset: every actor. |
 | `since` | `datetime \| None` | `None` | only rows ts >= since |
 | `until` | `datetime \| None` | `None` | only rows ts < until |
@@ -59,6 +60,7 @@ List the read receipts of the namespaces the caller administers, a page at a tim
 | `source_id` | `str \| None` | `None` | Only the items of this source. |
 | `item` | `ItemFilter \| None` | `None` | Only the receipts of one item. |
 | `request_id` | `str \| None` | `None` | Only the receipts of one request. |
+| `run` | `str \| None` | `None` | Only the receipts of one run. |
 | `since` | `datetime \| None` | `None` | The window's start, inclusive; unset: 24 hours before `until`. |
 | `until` | `datetime \| None` | `None` | The window's end, exclusive; unset: now. |
 | `limit` | `int` | `50` | At most this many receipts a page, newest first; 1 to 500. |
@@ -66,10 +68,10 @@ List the read receipts of the namespaces the caller administers, a page at a tim
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `coverage` | `Coverage \| None` |  |
+| `coverage` | `Coverage \| None` | What the read covered and what it may leave out. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked. |
-| `truncated` | `bool` |  |
-| `cut` | `Cut \| None` |  |
+| `truncated` | `bool` | True when the answer was shortened. |
+| `cut` | `Cut \| None` | Where the answer was cut, and the call that reads the rest. |
 | `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
 | `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |

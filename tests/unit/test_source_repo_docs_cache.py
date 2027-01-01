@@ -35,7 +35,15 @@ def world(monkeypatch):
         assert request.namespaces == ("code-kj",) and plan.org == "acme"
         title = "Ordinary title" if not state.marked else "Current private title"
         rows = (
-            [SimpleNamespace(source_uri="gdrive:file", title=title, description="Description")]
+            [
+                SimpleNamespace(
+                    namespace="code-kj",
+                    source_uri="gdrive:file",
+                    title=title,
+                    description="Description",
+                    _receipt=None,
+                )
+            ]
             if not state.marked or (state.allowed and not state.unread)
             else []
         )
@@ -202,3 +210,23 @@ async def test_permission_expiry_during_timeout_cleanup_returns_the_complete_ord
     )
     assert results[0].lost and results[0].proofs is None and proof.invalid
     assert len(repo_docs._LIST_CACHE) == 0
+
+
+async def test_the_shared_listing_is_kept_unmasked_and_masked_on_every_serve(world, monkeypatch):
+    from server.knowledge.app import field_masking
+
+    served = []
+
+    async def mask_texts(org, rows, surface):
+        served.append((org, [key for key, _ in rows], surface))
+        return [[t.replace("Ordinary", "masked") for t in texts] for _, texts in rows]
+
+    monkeypatch.setattr(field_masking, "mask_texts", mask_texts)
+    world.marked = False
+    first = await repo_docs.list_repo_docs("acme", "code-kj")
+    again = await repo_docs.list_repo_docs("acme", "code-kj")
+    assert first.docs[0]["title"] == again.docs[0]["title"] == "masked title"
+    key = ("acme", "code-kj", repo_docs.DOCS_SECTION_MAX_DOCS)
+    (kept,) = repo_docs._LIST_CACHE.get(key)
+    assert kept["title"] == "Ordinary title"
+    assert served == [("acme", [("code-kj", "gdrive:file")], "list")] * 2

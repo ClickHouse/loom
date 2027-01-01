@@ -177,17 +177,20 @@ async def test_an_ordinary_document_names_no_origin_and_reads_nothing(
     assert reads.state_reads == [] and reads.source_reads == []
 
 
+@pytest.mark.parametrize("stored", ["imported", "", "mirrored"])
 async def test_a_repository_file_names_its_repository_and_reads_no_grade(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, stored: str
 ) -> None:
     """Fails when a repository's file names another origin than its search hit, gets a
     grade, or costs a sync state, live source or grade read: no source is named for a
-    repository."""
+    repository. A file whose row stores no class, or one Loom does not know, names the
+    origin its hit names, which reads the row as `imported`."""
     reads = Reads([], {})
     card = _graded(monkeypatch, reads, "primary")
     uri = f"{repo_documents.ADDRESS_ROOT}r1:docs/adr.md"
     page = page_row("team", uri, "ADR", {}, actor=REPO_DOCUMENTS_ACTOR)
-    out = await _read(_document({**page, "tags": [repo_documents.KIND_TAG]}))
+    row = _document({**page, "tags": [repo_documents.KIND_TAG], "source_class": stored})
+    out = await _read(row)
     assert out.synced_from == SyncedFrom(name="repo:r1", kind="repo_file")
     assert out.authority == "unrated"
     card.assert_not_called()

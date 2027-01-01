@@ -19,6 +19,7 @@ const FIELDS: [keyof OntologyEntry, DocsTextKey][] = [
   ["description", "ui.structure.description"],
   ["usage_notes", "ui.structure.notes"],
   ["aliases", "ui.structure.aliases"],
+  ["parent_type", "ui.structure.parent_type"],
   ["code_refs", "ui.structure.refs"],
   ["cardinality", "ui.structure.relation_cardinality"],
   ["transitive", "ui.structure.transitive"],

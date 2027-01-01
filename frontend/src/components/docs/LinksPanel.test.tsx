@@ -1,6 +1,6 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { LinkEdge, LinkGraph, LinkNode } from "../../api/knowledge";
+import type { DerivedEdge, LinkEdge, LinkGraph, LinkNode } from "../../api/knowledge";
 import { axeViolations } from "../../test/axe";
 import { renderAsRoles } from "../../test/renderAsRoles";
 import { cleanup, render, screen, within } from "../../test/rtl";
@@ -90,6 +90,18 @@ const rows = (root: HTMLElement = document.body) =>
     .queryAllByRole("listitem")
     .map((li) => li.textContent ?? "");
 
+/** Picks `value` in Direction. Click UI's Select items carry no option role; they are
+ *  addressed by value. */
+async function pickDirection(value: "out" | "in") {
+  await userEvent.click(screen.getByRole("button", { name: /^Direction/ }));
+  const item = await vi.waitFor(() => {
+    const found = document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
+    expect(found).not.toBeNull();
+    return found as HTMLElement;
+  });
+  await userEvent.click(item);
+}
+
 /** The row that names `name`. */
 const rowOf = (name: string) =>
   screen.getAllByRole("listitem").find((li) => li.textContent?.startsWith(name)) as HTMLElement;
@@ -101,14 +113,14 @@ describe("LinksPanel", () => {
     vi.unstubAllGlobals();
   });
 
-  it("reads no links until it is opened, then the default view with `links: {}` and one line of text", async () => {
+  it("reads no links until it is opened, then the default view with `links: {}` and the graph alone", async () => {
     const fetchMock = stubGet(byAuthority);
     render(<LinksPanel place={PLACE} sourceUri={URI} />);
     expect(linkReads(fetchMock)).toEqual([]);
     await openLinks();
     await screen.findByText("Batch price lookups");
     expect(linkReads(fetchMock)).toEqual([
-      { org: "acme", namespace: "team", source_uri: URI, links: {}, lines: { start: 1, end: 1 } },
+      { include_per_item: true, org: "acme", namespace: "team", source_uri: URI, links: {}, fields: ["source_uri"] },
     ]);
   });
 
@@ -164,7 +176,10 @@ describe("LinksPanel", () => {
   });
 
   it("shows a node's cut at a limit and reads on with its `next` as given, the focus going to the row it added; a hub is not expanded", async () => {
-    const more = { op: "knowledge.get", arguments: { namespace: "team", source_uri: URI, links: { cursor: "c1" } } };
+    const more = {
+      op: "knowledge.get",
+      arguments: { namespace: "team", source_uri: URI, links: { cursor: "c1" }, fields: ["source_uri"] },
+    };
     const hubNext = {
       op: "knowledge.get",
       arguments: { namespace: "team", source_uri: "big.md", links: { depth: 1 } },
@@ -196,7 +211,7 @@ describe("LinksPanel", () => {
     expect(showMore).toHaveAccessibleDescription("More links");
     await userEvent.click(showMore);
     await screen.findByText("Cart spec");
-    expect(linkReads(fetchMock).at(-1)).toEqual({ ...more.arguments, org: "acme", lines: { start: 1, end: 1 } });
+    expect(linkReads(fetchMock).at(-1)).toEqual({ ...more.arguments, include_per_item: true, org: "acme" });
     expect(rows()).toHaveLength(2);
     expect(screen.queryByText("More links")).toBeNull();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
@@ -226,7 +241,7 @@ describe("LinksPanel", () => {
   it("reads on past the node cap from the graph's `next`, the focus on Show more until its cut is gone", async () => {
     const call = (cursor: string) => ({
       op: "knowledge.get",
-      arguments: { namespace: "team", source_uri: URI, links: { cursor }, fields: ["source_uri", "graph"] },
+      arguments: { namespace: "team", source_uri: URI, links: { cursor }, fields: ["source_uri"] },
     });
     const capped = (next: string) => ({ truncated: true, cut: { reason: "nodes" as const, next: call(next) } });
     const first = graphOf([node("a.md", "Alpha")], [edge("a.md", "references")], capped("n1"));
@@ -242,7 +257,7 @@ describe("LinksPanel", () => {
     expect(showMore).toHaveAccessibleDescription("Stopped at the node limit.");
     await userEvent.click(showMore);
     await screen.findByText("Beta");
-    expect(linkReads(fetchMock).at(-1)).toEqual({ ...call("n1").arguments, org: "acme", lines: { start: 1, end: 1 } });
+    expect(linkReads(fetchMock).at(-1)).toEqual({ ...call("n1").arguments, include_per_item: true, org: "acme" });
     // The page left a cut: its Show more stays, and keeps the focus.
     expect(showMore).toHaveFocus();
     await userEvent.click(showMore);
@@ -313,9 +328,14 @@ describe("LinksPanel", () => {
     await vi.waitFor(() => expect(rows()).toHaveLength(1));
     await userEvent.click(screen.getByRole("checkbox", { name: "backported_as" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("relation backported_as is not registered here");
-    // The filter goes back to the relations last served, and the list stays.
-    await vi.waitFor(() => expect(linkReads(fetchMock).at(-1)?.links).toEqual({ relations: ["fixed_by"] }));
-    await vi.waitFor(() => expect(rows()).toEqual(["Batch price lookupsfixed_by · incoming"]));
+    // The filter goes back to the relations last served, whose list stayed: no read again.
+    expect(rows()).toEqual(["Batch price lookupsfixed_by · incoming"]);
+    await vi.waitFor(() => expect(rowOf("Batch price lookups").closest("[aria-busy]")).toBeNull());
+    expect(linkReads(fetchMock).map((b) => b.links)).toEqual([
+      {},
+      { relations: ["fixed_by"] },
+      { relations: ["fixed_by", "backported_as"] },
+    ]);
     expect(screen.getByRole("checkbox", { name: "fixed_by" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "backported_as" })).not.toBeChecked();
     // The next change of the controls clears the words.
@@ -324,19 +344,36 @@ describe("LinksPanel", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("keeps the links listed, marked busy, while a change of the controls is read", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Body;
+        if (body.links?.authority === "all") await held;
+        return json(byAuthority(body));
+      }),
+    );
+    render(<LinksPanel place={PLACE} sourceUri={URI} />);
+    await openLinks();
+    await screen.findByText("Cart spec");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Show leads" }));
+    await vi.waitFor(() => expect(rowOf("Cart spec").closest("[aria-busy]")).not.toBeNull());
+    expect(rows()).toHaveLength(2);
+    release();
+    expect(await screen.findByText("Standup notes")).toBeInTheDocument();
+    expect(rowOf("Cart spec").closest("[aria-busy]")).toBeNull();
+  });
+
   it("reads the direction picked", async () => {
     const fetchMock = stubGet(byAuthority);
     render(<LinksPanel place={PLACE} sourceUri={URI} />);
     await openLinks();
     await screen.findByText("Cart spec");
-    await userEvent.click(screen.getByRole("button", { name: /^Direction/ }));
-    // Click UI's Select items carry no option role; they are addressed by value.
-    const outgoing = await vi.waitFor(() => {
-      const item = document.querySelector<HTMLElement>('[cui-select-item][data-value="out"]');
-      expect(item).not.toBeNull();
-      return item as HTMLElement;
-    });
-    await userEvent.click(outgoing);
+    await pickDirection("out");
     await vi.waitFor(() => expect(linkReads(fetchMock).at(-1)?.links).toEqual({ direction: "out" }));
   });
 
@@ -377,9 +414,193 @@ describe("LinksPanel", () => {
         await view.findByText("Cart spec");
         expect(view.getByRole("radio", { name: "2 steps" })).toBeInTheDocument();
         expect(view.getByRole("checkbox", { name: "Show leads" })).toBeInTheDocument();
+        expect(view.getByRole("checkbox", { name: "Include derived" })).toBeInTheDocument();
         expect(rows()).toHaveLength(2);
         localStorage.clear();
       },
     );
+  });
+  describe("Include derived", () => {
+    const derived = (to: string, via: string[], branches: string[]): DerivedEdge => ({
+      ...edge(to, "fix_lines", { basis: "inferred", asserters: [], hop: via.length + 1 }),
+      derived: true,
+      via,
+      projected: { target_branch: branches },
+    });
+    const FIX = derived("changes/7.md", [], ["main"]);
+    // Its path passes a lead, so a read with the leads is served it as one.
+    const BACKPORT: DerivedEdge = { ...derived("changes/8.md", ["changes/7.md"], ["release-2.3"]), authority: "lead" };
+    // Two stored links and two derived ones, which a read asking for them adds.
+    const WITH_DERIVED: LinkGraph = {
+      ...STRONG,
+      nodes: [...STRONG.nodes, node("changes/8.md", "Batch price lookups for release 2.3", { hop: 2 })],
+      edges: [...STRONG.edges, FIX, BACKPORT],
+      derived_warnings: [],
+    };
+    const byDerived = (body: Body) => answer(body.links?.derived === true ? WITH_DERIVED : STRONG);
+    const includeDerived = () => userEvent.click(screen.getByRole("checkbox", { name: "Include derived" }));
+    const derivedRegion = () => screen.findByRole("region", { name: "Derived" });
+
+    it("is off by default and sends no `derived`; turned on, it reads again with `derived: true` and the other options unchanged", async () => {
+      const fetchMock = stubGet(byDerived);
+      render(<LinksPanel place={PLACE} sourceUri={URI} />);
+      await openLinks();
+      await screen.findByText("Cart spec");
+      expect(screen.getByRole("checkbox", { name: "Include derived" })).not.toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "Include derived" })).toHaveAccessibleDescription(
+        "Links computed at read from this namespace's rules. Nothing is stored.",
+      );
+      expect(linkReads(fetchMock).at(-1)?.links).toEqual({});
+      expect(screen.queryByRole("region", { name: "Derived" })).toBeNull();
+      await userEvent.click(screen.getByRole("checkbox", { name: "Show leads" }));
+      await includeDerived();
+      await derivedRegion();
+      expect(linkReads(fetchMock).at(-1)?.links).toEqual({ authority: "all", derived: true });
+      await includeDerived();
+      await vi.waitFor(() => expect(screen.queryByRole("region", { name: "Derived" })).toBeNull());
+      expect(linkReads(fetchMock).at(-1)?.links).toEqual({ authority: "all" });
+    });
+
+    it("lists the stored links once, and the derived ones apart, field for field as the fetch answers them", async () => {
+      stubGet(byDerived);
+      const { container } = render(<LinksPanel place={PLACE} sourceUri={URI} onOpen={vi.fn()} />);
+      await openLinks();
+      await screen.findByText("Cart spec");
+      await userEvent.click(screen.getByRole("checkbox", { name: "Show leads" }));
+      await includeDerived();
+      const region = await derivedRegion();
+      expect(rows(region)).toEqual([
+        "fix_lines→Batch price lookupstarget_branch: main",
+        "fix_lines→Batch price lookups for release 2.3via Batch price lookupstarget_branch: release-2.3",
+      ]);
+      // Computed, not asserted: a derived lead carries no Lead badge.
+      expect(within(region).queryByText("Lead")).toBeNull();
+      const stored = rows().filter((r) => !rows(region).includes(r));
+      expect(stored).toEqual(["Batch price lookupsfixed_by · incoming", "Cart specreferences · outgoing"]);
+      // The relations offered are those of the stored links: a rule's name is not one.
+      expect(screen.queryByRole("checkbox", { name: "fix_lines" })).toBeNull();
+      expect(await axeViolations(container)).toEqual([]);
+    });
+
+    it.each([
+      ["the stored link it added", [node("specs/pay.md", "Payment spec")], "Payment spec"],
+      ["the last stored link shown when it adds none the reader can read", [], "Cart spec"],
+    ])(
+      "keeps the first read's derived links while a cut's page merges, the focus going to %s",
+      async (_, added: LinkNode[], focused) => {
+        const next = {
+          op: "knowledge.get",
+          arguments: { namespace: "team", source_uri: URI, links: { cursor: "n1" }, fields: ["source_uri", "graph"] },
+        };
+        const first = { ...WITH_DERIVED, truncated: true, cut: { reason: "nodes" as const, next } };
+        // A page carries no derived link: the server derives them on a read's first page.
+        const page = graphOf(
+          added,
+          added.map((n) => edge(n.address, "references")),
+          { derived_warnings: [] },
+        );
+        stubGet((body) => (body.links?.cursor ? answer(page) : answer(body.links?.derived ? first : STRONG)));
+        render(<LinksPanel place={PLACE} sourceUri={URI} onOpen={vi.fn()} />);
+        await openLinks();
+        await screen.findByText("Cart spec");
+        await includeDerived();
+        const derivedRows = rows(await derivedRegion());
+        expect(derivedRows).toHaveLength(2);
+        await userEvent.click(screen.getByRole("button", { name: "Show more" }));
+        await vi.waitFor(() => expect(screen.queryByText("Stopped at the node limit.")).toBeNull());
+        // The hops list stored links alone, and the first read's derived links stay as they were.
+        expect(rows()).toEqual([
+          "Batch price lookupsfixed_by · incoming",
+          "Cart specreferences · outgoing",
+          ...added.map((n) => `${n.title}references · outgoing`),
+          ...derivedRows,
+        ]);
+        expect(rows(screen.getByRole("region", { name: "Derived" }))).toEqual(derivedRows);
+        // The page removed the Show more that held the focus: a stored row takes it, never a derived one.
+        expect(screen.getByRole("button", { name: focused })).toHaveFocus();
+        expect(document.activeElement?.closest("li")).toHaveAttribute("data-link");
+      },
+    );
+
+    it.each([
+      ["the strong links", false, "No strong stored links."],
+      ["the leads too", true, "No stored links."],
+    ])(
+      "reading %s in a direction no stored link takes, says there are no stored links beside the derived ones",
+      async (_, leads, line) => {
+        // A rule follows the direction each step of its path names: Direction narrows the stored links alone.
+        const fetchMock = stubGet((body) =>
+          body.links?.direction === "in" ? answer({ ...WITH_DERIVED, edges: [FIX, BACKPORT] }) : byDerived(body),
+        );
+        render(<LinksPanel place={PLACE} sourceUri={URI} />);
+        await openLinks();
+        await screen.findByText("Cart spec");
+        if (leads) await userEvent.click(screen.getByRole("checkbox", { name: "Show leads" }));
+        await includeDerived();
+        await derivedRegion();
+        await pickDirection("in");
+        expect(await screen.findByText(line)).toBeInTheDocument();
+        expect(screen.queryByText(leads ? "No links." : "No strong links.")).toBeNull();
+        expect(rows(screen.getByRole("region", { name: "Derived" }))).toHaveLength(2);
+        expect(linkReads(fetchMock).at(-1)?.links).toMatchObject({ direction: "in", derived: true });
+      },
+    );
+
+    it("says a relation filter chose the rules when a filtered read finds no derived link, never that there are none", async () => {
+      // As the server answers: a filter naming only stored relations applies no rule.
+      const fetchMock = stubGet((body) =>
+        body.links?.relations ? answer({ ...STRONG, derived_warnings: [] }) : byDerived(body),
+      );
+      render(<LinksPanel place={PLACE} sourceUri={URI} />);
+      await openLinks();
+      await screen.findByText("Cart spec");
+      await includeDerived();
+      await screen.findByText("Batch price lookups for release 2.3");
+      await userEvent.click(screen.getByRole("checkbox", { name: "fixed_by" }));
+      const line = await screen.findByText(
+        "Derived links come only from the rules the Relations filter names. Clear it to apply every rule.",
+      );
+      const region = screen.getByRole("region", { name: "Derived" });
+      expect(region).toContainElement(line);
+      expect(region.textContent).not.toContain("No derived links.");
+      expect(linkReads(fetchMock).at(-1)?.links).toEqual({ relations: ["fixed_by"], derived: true });
+    });
+
+    it("words a rule's warning beside the derived links", async () => {
+      const warnings = [
+        { rule: "fix_lines", reason: "relation_retired", relation: "backport" },
+        { rule: "fix_scope", reason: "a_later_reason", relation: "" },
+      ];
+      stubGet((body) => answer(body.links?.derived ? { ...STRONG, derived_warnings: warnings } : STRONG));
+      render(<LinksPanel place={PLACE} sourceUri={URI} />);
+      await openLinks();
+      await screen.findByText("Cart spec");
+      await includeDerived();
+      const region = await derivedRegion();
+      expect(
+        within(region).getByText("fix_lines answers nothing: its relation backport was retired."),
+      ).toBeInTheDocument();
+      expect(within(region).getByText("a_later_reason").parentElement).toHaveTextContent(
+        "fix_scope answered fewer links than it could: a_later_reason",
+      );
+      expect(within(region).queryByText("No derived links.")).toBeNull();
+    });
+
+    it.each([
+      ["names `links.derived` as ignored", { ignored_args: ["links.derived"] }],
+      ["has no warnings list", {}],
+    ])("says derived links were not applied when the answer %s, and still lists the stored links", async (_, over) => {
+      stubGet((body) => answer(STRONG, body.links?.derived ? over : {}));
+      render(<LinksPanel place={PLACE} sourceUri={URI} />);
+      await openLinks();
+      await screen.findByText("Cart spec");
+      await includeDerived();
+      const region = await derivedRegion();
+      expect(within(region).getByRole("status")).toHaveTextContent(
+        "Not applied by this server: derived links. Try again after the upgrade.",
+      );
+      expect(region.textContent).not.toMatch(/links\.derived|\{then\}|No derived links\./);
+      expect(rows()).toHaveLength(2);
+    });
   });
 });

@@ -24,11 +24,13 @@ import pytest
 from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
 from server.core.ttl_cache import TtlCache
+from server.identity.domain.relations import RelationDef
 from server.knowledge.app import facet_dictionaries, item_links_write, source_profile, source_sync
 from server.knowledge.domain import facets as facet_rules
 from server.knowledge.domain import hidden_text, machine_blocks
 from server.knowledge.domain import item_links as links_domain
 from server.knowledge.domain import source_profile as profiles
+from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.domain.item_links import LinkTally
 from server.knowledge.domain.source_profile import SourceProfile
@@ -117,8 +119,15 @@ def _refused(p: SourceProfile) -> ValidationError:
     return e.value
 
 
+# A derived rule over `references`, and a relation whose far end is a person.
+AFFECTS = RelationDef(
+    "affects", derived=to_json(DerivedRule("affects", (Step("references", "out"),)))
+)
+OWNED_BY = RelationDef("owned_by", to_types=("entity:person",))
+
+
 def _relations() -> Any:
-    return relation_world(retired=("superseded_by",))
+    return relation_world(retired=("replaced_by",), extra=(AFFECTS, OWNED_BY))
 
 
 def test_a_valid_block_rule_passes() -> None:
@@ -141,8 +150,23 @@ def test_a_valid_block_rule_passes() -> None:
             "profile.blocks[0].fields.r.relation",
         ),
         (
-            {"fields": {"r": {"type": "keyword", "link": {"relation": "superseded_by", "extractor": "ticket_refs"}}}},
+            {"fields": {"r": {"type": "keyword", "link": {"relation": "replaced_by", "extractor": "ticket_refs"}}}},
             "relation_retired",
+            "profile.blocks[0].fields.r.relation",
+        ),
+        (
+            {"fields": {"r": {"type": "keyword", "link": {"relation": "supersedes", "extractor": "ticket_refs"}}}},
+            "relation_reserved",
+            "profile.blocks[0].fields.r.relation",
+        ),
+        (
+            {"fields": {"r": {"type": "keyword", "link": {"relation": "affects", "extractor": "ticket_refs"}}}},
+            "derived_relation",
+            "profile.blocks[0].fields.r.relation",
+        ),
+        (
+            {"fields": {"r": {"type": "keyword", "link": {"relation": "owned_by", "extractor": "ticket_refs"}}}},
+            "profile_endpoint_type",
             "profile.blocks[0].fields.r.relation",
         ),
     ],
@@ -153,6 +177,27 @@ def test_a_block_rule_this_build_would_not_read_as_written_is_refused(
     rule = {**VERDICT, "required": [], **change}
     e = _refused(_profile(extractors=[TICKET], blocks=[rule]))
     assert (e.extra["reason"], e.extra["field"]) == (reason, field)
+
+
+def test_a_block_field_linking_by_a_derived_rule_says_it_is_computed_at_read() -> None:
+    link = {"relation": "affects", "extractor": "ticket_refs"}
+    rule = {**VERDICT, "required": [], "fields": {"r": {"type": "keyword", "link": link}}}
+    e = _refused(_profile(extractors=[TICKET], blocks=[rule]))
+    assert e.message == (
+        "profile.blocks[0].fields.r.relation: block verdict field r: relation affects is a "
+        "derived rule, computed at read and never stored"
+    )
+
+
+def test_a_block_field_linking_by_a_decision_relation_names_the_block_and_field() -> None:
+    link = {"relation": "supersedes", "extractor": "ticket_refs"}
+    rule = {**VERDICT, "required": [], "fields": {"r": {"type": "keyword", "link": link}}}
+    e = _refused(_profile(extractors=[TICKET], blocks=[rule]))
+    assert e.message == (
+        "profile.blocks[0].fields.r.relation: block verdict field r: relation supersedes is "
+        "written only by Loom, from decision lineage; use another relation, registered under "
+        "a name of your own"
+    )
 
 
 def test_a_marker_another_block_rule_takes_in_any_case_is_refused() -> None:
@@ -448,6 +493,53 @@ async def test_a_derive_writes_a_listed_authors_block_facet_and_its_links(
     # the later block wins: the comment one
     assert links.live_facet_values(ISSUE) == {"outcome": ["wontfix"]}
     assert tally.block_issues == []
+
+
+async def test_a_derive_reads_a_comment_block_a_read_leaves_out(
+    links: Store, no_turns: list[Any]
+) -> None:
+    """The screen marks an HTML comment hidden, so a read leaves it out, and the derive's
+    links and other facet rules read the text without it. The block rules read the
+    stored text, where a block written as a comment is read all the same: the comment
+    block wins, and its facet's span is its place in the stored text."""
+    trust = [{"id": "verdicts", "rule": "block:verdict", "author": "Ada Admin"}]
+    p = _profile(extractors=[TICKET], blocks=[VERDICT], facets=[OUTCOME], trust=trust)
+    _store_profile(links, p)
+    comment = "<!-- verdict outcome: wontfix -->"
+    at = TEXT.index(comment)
+    span = hidden_text.HiddenSpan(
+        hidden_text.passage_sha256(comment), "markup_comment", "", at, at + len(comment)
+    )
+    row = _item("Ada Admin").model_copy(
+        update={"hidden_json": hidden_text.spans_json([span], checked=True), "hidden_checked": 1}
+    )
+    await item_links_write.on_wave([stored(row)])
+    assert links.live_facet_values(ISSUE) == {"outcome": ["wontfix"]}
+    [written] = [json.loads(f["explain"]) for f in links.facets if f["field"] == "outcome"]
+    start, end = written["span"]
+    assert start == at and "outcome: wontfix" in TEXT[start:end]
+
+
+async def test_a_derive_reads_no_comment_block_inside_hidden_text(
+    links: Store, no_turns: list[Any]
+) -> None:
+    """A defect: a block written as an HTML comment was read whatever passage held it,
+    so one inside a vanish run, which a person reading the document never sees, gave its
+    facet value and links. The comment there is not read: the fenced block's value holds."""
+    trust = [{"id": "verdicts", "rule": "block:verdict", "author": "Ada Admin"}]
+    p = _profile(extractors=[TICKET], blocks=[VERDICT], facets=[OUTCOME], trust=trust)
+    _store_profile(links, p)
+    comment = "<!-- verdict outcome: wontfix -->"
+    at = TEXT.index(comment)
+    run = TEXT[at - 2 : at + len(comment)]  # the run opens on the line before
+    span = hidden_text.HiddenSpan(
+        hidden_text.passage_sha256(run), "vanish", "", at - 2, at + len(comment)
+    )
+    row = _item("Ada Admin").model_copy(
+        update={"hidden_json": hidden_text.spans_json([span], checked=True), "hidden_checked": 1}
+    )
+    await item_links_write.on_wave([stored(row)])
+    assert links.live_facet_values(ISSUE) == {"outcome": ["fixed"]}
 
 
 async def test_a_block_holding_a_lone_surrogate_reads_as_the_stored_text_does(

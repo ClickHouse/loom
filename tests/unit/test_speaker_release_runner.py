@@ -16,6 +16,7 @@ a document deleted as its rewrite ran reported done with its deleted head kept.
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import re
 from collections.abc import Awaitable, Callable, Sequence
@@ -42,6 +43,8 @@ from tests.unit.speaker_world import BEN, DEMO, NS, ORG, SHIP, World
 PLANNING = "zoom://acme/meetings/planning"
 STANDUP = "zoom://acme/meetings/standup"
 ENTRY = speaker_entries.entry_id_of(sw.ERASURE_ID, NS)
+# The hold read by address itself, kept before the world stands it in.
+_HELD_DOCUMENTS = legal_holds.held_documents
 
 
 @pytest.fixture
@@ -154,6 +157,21 @@ async def test_a_released_headless_document_has_its_decisions_purged_first(
         assert left == [PLANNING]
         assert f"purge_headless:{PLANNING}" not in world.calls
         assert (NS, PLANNING) in world.versions
+
+
+async def test_a_decision_only_an_earlier_version_quotes_stays_at_the_release(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The release judges a decision on the released document alone and changes no
+    decision it keeps: one whose current version does not quote the person there is never
+    purged for an earlier version's quote."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    d = dataclasses.replace(sw.decision("k1", PLANNING), quoting=False, quoted=frozenset({"r1"}))
+    world.quoting[PLANNING] = [d]
+    world.stored_keys.add(d.key)
+    assert await _release(world, PLANNING) == []
+    assert world.purged_keys == []
 
 
 async def test_a_removed_entry_erases_nothing(
@@ -278,16 +296,23 @@ async def test_a_second_conflict_leaves_that_document_and_erases_the_other(
 
 
 def _written_as_the_rewrite_runs(
-    world: World, monkeypatch: pytest.MonkeyPatch, read: Any, written: Any
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    read: Any,
+    written: Any,
+    hold: tuple[int, ...] = (),
 ) -> None:
     """The first rewrite of `read` answers a conflict: its source writes `written` at the
-    address as that rewrite runs."""
+    address as that rewrite runs, and with `hold` a hold of those numbers is placed on the
+    address then."""
     rewrite = speaker_documents.rewrite_document
 
     async def written_since(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
         if d == read:
             world.below_head(world.live.pop((NS, PLANNING)))
             world.add(written)
+            if hold:
+                world.holds[(NS, PLANNING)] = hold
             return Rewritten(False, True, d.row.revision, 0, 0, False)
         return await rewrite(org, ns, d, *args, **kw)
 
@@ -329,6 +354,26 @@ async def test_a_head_written_as_the_rewrite_ran_that_a_hold_covers_waits(
     assert loads_at_each_read == [1, 2]
     # The page's read is handed the held set it read; the second try reads its own.
     assert handed_a_set == [True, False]
+
+
+async def test_a_head_written_as_the_rewrite_ran_under_a_hold_placed_since_waits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second try asks for the holds as they are once it has loaded the head: a hold
+    placed on the document after the page's read is in the answer, and the document is
+    left waiting, unwritten, with the row below its head kept."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    first = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
+    world.add(first)
+    # The hold read by address itself: a held set handed to it holds only what that set read.
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+    written = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], revision=3)
+    _written_as_the_rewrite_runs(world, monkeypatch, first, written, hold=(7,))
+    assert await _release(world, PLANNING) == [PLANNING]
+    assert world.rewritten == []
+    assert SHIP in world.head(PLANNING).text
+    assert world.below[(NS, PLANNING)] == 1
+    assert not [c for c in world.calls if c.startswith("purge_below:") and PLANNING in c]
 
 
 async def test_a_head_written_as_the_rewrite_ran_with_nothing_to_change_that_a_hold_covers_waits(
@@ -551,3 +596,35 @@ async def test_document_residue_flags_a_returned_turn_and_a_row_below_the_head(
     assert await residue(ORG, NS, se, [PLANNING, STANDUP], removed, mirror=False) == {PLANNING}
     world.below[(NS, STANDUP)] = 1
     assert await residue(ORG, NS, se, [STANDUP], {}, mirror=False) == {STANDUP}
+
+
+# Fails when the release finishes a held document whose head ClickHouse does not hold at
+# its version: neither load answers a row of it, so it is judged purged whole, the keys
+# its row names and every row of the `erased` document are purged and its row is done,
+# while that head holds the person's turns. Its row waits and nothing of it is purged.
+async def test_a_released_document_whose_head_clickhouse_does_not_hold_waits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    world.add(sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    world.below_head(sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)]))
+    erased = speaker_items.dumps({"rev": 0, "deleted": False})
+    world.item_store[(sw.ERASURE_ID, "erased", NS, PLANNING)] = erased
+    key = sw.decision("k1", PLANNING).key
+    world.stored_keys.add(key)
+    rows = world.rows([PLANNING, STANDUP], ENTRY)
+    rows[0]["decision_keys"] = [key_text(key)]
+    asked: list[tuple[str, list[str]]] = []
+
+    async def unpublished(org: str, ns: str, uris: Sequence[str]) -> list[str]:
+        asked.append((ns, list(uris)))
+        return [PLANNING]
+
+    monkeypatch.setattr(speaker_documents, "unpublished_heads", unpublished)
+    run = await hold_waits._run_groups(ORG, NS, {("speaker", sw.ERASURE_ID): rows}, None)
+    assert world.purged_keys == [] and key in world.stored_keys
+    assert f"purge_headless:{PLANNING}" not in world.calls
+    assert (NS, PLANNING) in world.versions and world.below[(NS, PLANNING)] == 1
+    assert run.left and dict(run.finished) == {"speaker": [rows[1]]}
+    assert world.rewritten == [STANDUP]
+    assert asked == [(NS, [PLANNING, STANDUP])]
