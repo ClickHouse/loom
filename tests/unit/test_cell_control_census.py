@@ -593,6 +593,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "UPDATE", "{_CORRECTIONS}"): 1,
         ("_head_page", "UPDATE", "{heads}"): 1,
         ("_rewrite_commits", "UPDATE", "{journal}"): 1,
+        # The writer of a delivery and of a delivery marker (`_WRITER_ROWS`).
+        ("_rewrite_writers_sql", "UPDATE", "{table}"): 1,
         ("_delete_run_rows", "DELETE FROM", "{table}"): 1,
         ("", "DELETE FROM", "{table}"): 1,
     },

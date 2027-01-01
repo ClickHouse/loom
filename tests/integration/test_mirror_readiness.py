@@ -64,7 +64,7 @@ def test_a_red_prerequisite_keeps_mirrors_off_and_every_surface_names_it(
     names it. The fleet is read as current, since this process sends no heartbeat."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from server.cli import doctor
-    from server.core import instances
+    from server.core import ch, instances
     from server.core.errors import PreconditionFailedError
     from server.insights.app import settings_changes
     from server.insights.app.admin_models import SettingsListInput
@@ -84,6 +84,9 @@ def test_a_red_prerequisite_keeps_mirrors_off_and_every_surface_names_it(
     lowest_live(monkeypatch, instances.schema_version())
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     monkeypatch.setattr(mirror_readiness, "_kept", (0.0, False))
+    # The doctor is a process of its own, which runs its own event loop: another test may have
+    # left this process's client connected on the session's loop.
+    monkeypatch.setattr(ch, "_ch", ch.CHClient())
 
     async def surfaces() -> tuple[Any, ...]:
         with pytest.raises(PreconditionFailedError) as refused:

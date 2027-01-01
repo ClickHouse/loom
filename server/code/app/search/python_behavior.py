@@ -284,6 +284,7 @@ async def place_python_behavior(
         reason = "generated_method"
     if not await binds_helper(repo, org, ns, st, owner, public, "" if method else name, helpers):
         return ranked
+    st.body_group = tuple(ranked[i].unit_id for i in selected)
     st.result.score_explanation_extra = reason
     return [
         ranked[j].model_copy(update={"score": ranked[i].score})

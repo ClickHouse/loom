@@ -4179,15 +4179,17 @@ class KnowledgeSettings(BaseModel):
     # Batch log rows a content shard's restore reads at once while it replays a namespace
     # (docs/architecture/content-shards.md#restore), shared by its writer buckets as
     # content_restore_page_bytes is: each bucket holds the rows it read until their batches
-    # are decided. One row is one batch, whose size no setting bounds. Read at each
-    # namespace; the default is an estimate.
+    # are decided. One row is one batch, whose size no setting bounds. Each namespace the
+    # restore brings back at once (knowledge_content_recount_now_concurrency) reads its own.
+    # Read at each namespace; the default is an estimate.
     content_restore_page_rows: Annotated[int, LIVE] = Field(default=100, ge=1, le=100_000)
     # Logged payload bytes a content shard's restore reads at once while it replays a
     # namespace, shared by its writer buckets, and holds of the batches it decided before it
     # inserts what the shard lacks of them; a read or a page passes this by at most one
     # batch. Beside these it holds one parsed batch a writer bucket waiting for its turn and
     # the heads of the batches whose outcome no record names; a parsed batch takes several
-    # times its payload. Read at each namespace; the default is an estimate.
+    # times its payload. Each namespace the restore brings back at once holds its own. Read
+    # at each namespace; the default is an estimate.
     content_restore_page_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1)
     # Queue rows a content shard's restore reads at once, with their heads, vectors and
     # parked rows, while it deletes the rows of a namespace the drain has nothing to send
@@ -4689,6 +4691,14 @@ class KnowledgeSettings(BaseModel):
     # range's statement also reads the namespace's live heads, so fewer, larger ranges read
     # fewer heads (docs/architecture/content-shards.md#the-daily-recount).
     knowledge_content_recount_range_postings: Annotated[int, LIVE] = Field(default=50_000_000, ge=1)
+    # Statements a content restore runs at once across its namespaces, and term ranges a
+    # split's or a cutover's recount reads at once. In a restore, a namespace's steps hold
+    # one slot, and during its term_df recount each of its term ranges holds one instead. At
+    # most LOOM_CH_POOL_MAXSIZE unless it is 0, and 1 runs them one after another. The
+    # restore's times assume writer replicas of 2 × 32 vCPU for the run: on unscaled ones
+    # its recount takes about 5 hours and slows the shard's other writes
+    # (docs/architecture/content-shards.md#restore).
+    knowledge_content_recount_now_concurrency: int = Field(default=8, ge=1, le=64)
     # Seconds one recount pass may run. A step's statements get half of what is left after
     # the settle wait, and a term read in slices is read within one step: at about 2M
     # postings a second, the default's 1,650 s read the corpus postings of a namespace of
