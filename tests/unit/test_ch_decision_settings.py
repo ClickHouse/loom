@@ -341,7 +341,8 @@ from server.memory.domain import refusals as refusal_domain
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_split import Part, SplitPlan
 from server.memory.domain.lineage import AUTHOR_UNREAD, EXTRACTOR_WRITER, LineageEdge
-from server.memory.domain.rollback import RollbackAction
+from server.memory.domain.past_time import list_served_statuses
+from server.memory.domain.rollback import RollbackAction, RollbackPlan
 from server.memory.domain.search_types import RowKey
 from server.memory.store import (
     Identity,
@@ -3667,7 +3668,9 @@ async def _past_time_hidden_heads(client: _SettingsRecorder) -> None:
             up_to=None,
             since_s=0,
             margin_s=60,
-            listed=past_time_store.Listed(None, None, now),
+            listed=past_time_store.Listed(
+                None, None, now, list_served_statuses(), stated_dates_only=False
+            ),
             ch=client,  # type: ignore[arg-type]
         )
     assert len(client.sent) == 1
@@ -3994,6 +3997,52 @@ async def _rollback_heads(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("server.memory.store.fetch_version_rows", versions)
         await namespace_rollback._reinstated("acme", "team", [action], ch=client)
+
+
+async def _rollback_plan(client: _SettingsRecorder) -> None:
+    """A rollback's read of each key's version as of the instant, which decides what is
+    put back as the key's head."""
+    await namespace_rollback.change_rows(
+        "acme",
+        "team",
+        5,
+        memory_keys=None,
+        limit=10,
+        retention_days=None,
+        now=naive_utc_now(),
+        ch=client,
+    )
+
+
+async def _rollback_label_notes(client: _SettingsRecorder) -> None:
+    """A rollback's read of the labels of the versions that come into its caller's reads
+    past the bound, which the request's audit rows are kept under."""
+    await namespace_rollback.note_seen(
+        "acme",
+        "team~derived",
+        RollbackPlan(seen_reinstate=1),
+        memory_keys=["deploy_day"],
+        version_at=5,
+        retention_days=None,
+        now=naive_utc_now(),
+        ch=client,
+    )
+
+
+async def _rollback_seen_notes(client: _SettingsRecorder) -> None:
+    """A rollback's read of the versions that come into its caller's reads within the
+    bound, whose labels the request's audit rows are kept under."""
+    seen = RollbackAction("a", "-", "-", "deploy_day", "reinstate", 0, 1)
+    await namespace_rollback.note_seen(
+        "acme",
+        "team~derived",
+        RollbackPlan(seen=[seen], seen_reinstate=1),
+        memory_keys=["deploy_day"],
+        version_at=5,
+        retention_days=None,
+        now=naive_utc_now(),
+        ch=client,
+    )
 
 
 async def _viewer_compute(client: _SettingsRecorder) -> None:
@@ -4358,6 +4407,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "stored apart link recheck in the target": _stored_apart_target_recheck,
     # What a rollback puts back over, and whose links it retires.
     "rollback heads": _rollback_heads,
+    # Which version a rollback puts back: the one an `anonymize` expiry wrote, where one did.
+    "rollback plan": _rollback_plan,
+    # Which labels a rollback's audit rows are kept under, for the versions past its bound.
+    "rollback label notes": _rollback_label_notes,
+    # The same for the versions within its bound, read by identity.
+    "rollback seen notes": _rollback_seen_notes,
     # What a copy rule's copy replaces, and whose links it retires.
     "copy heads": lambda c: copy_ops.copy_heads(
         [("acme", n, "-", "-", "-", "k") for n in ("team", "team~derived")], ch=c

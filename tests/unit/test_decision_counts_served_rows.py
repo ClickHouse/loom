@@ -20,8 +20,8 @@ address, which no restore of it brings back.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -38,7 +38,7 @@ from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.knowledge.app.document_state import RemovalEvent
 from server.knowledge.store import documents
-from server.memory.app import decision_lineage
+from server.memory.app import decision_lineage, decision_review
 from server.memory.app.decision_lineage import RestorableCounts
 from server.memory.store import decision_sources
 from server.transport.http import server_timing_header
@@ -186,7 +186,10 @@ async def test_a_restore_restores_counts_and_notes_only_the_decisions_the_caller
     assert await decision_lineage.restore_for_document("o", "docs", "a.md") == (1, 0, 0)
     assert fake.restored == ["decision:seen"]
     assert fake.audited == [("ns", [M1])]
-    assert [ids for ids, _kw in fake.written] == [[M1]]
+    assert [(ids, kw["state"], kw.get("kept_by", "")) for ids, kw in fake.written] == [
+        ([M1], "retired", "document"),
+        ([M1], "live", ""),
+    ]
     assert noted == []
 
 
@@ -496,9 +499,6 @@ def _stored_decision(key: str, memory_id: str, **over: Any) -> dict[str, Any]:
 def restoring(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
     """memory.restore's database on clickhouse-local, with the key's lease, its
     announcement, its graph reopen and its audit row left out."""
-    from collections.abc import AsyncIterator
-    from contextlib import asynccontextmanager
-
     from server.memory.app import restore, triple_projections, webhooks
     from server.memory.store import key_write_lock
     from tests.unit import clickhouse_local
@@ -561,8 +561,12 @@ async def test_memory_restore_serves_no_hidden_decision_so_the_restore_leaves_it
         return [e for e in edges if e.source_uri in uris]
 
     async def set_edge_state(found: Any, **kw: Any) -> int:
-        written.extend(e.memory_id for e in found)
+        written.extend(f"{e.memory_id}:{kw['state']}" for e in found)
         return len(found)
+
+    @asynccontextmanager
+    async def review_lease(org: str, memory_id: str, **kw: Any) -> AsyncIterator[None]:
+        yield
 
     async def in_scope(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
         return True
@@ -576,6 +580,7 @@ async def test_memory_restore_serves_no_hidden_decision_so_the_restore_leaves_it
     monkeypatch.setattr(restore, "handle_memory_restore", handle)
     monkeypatch.setattr(decision_sources, "edges_of_documents", edges_of_documents)
     monkeypatch.setattr(decision_sources, "set_edge_state", set_edge_state)
+    monkeypatch.setattr(decision_review, "review_lease", review_lease)
     monkeypatch.setattr(decision_lineage, "row_in_scope", in_scope)
     monkeypatch.setattr(decision_lineage.records, "live_writer_record", no_writer)
     monkeypatch.setattr(decision_lineage.audit, "emit_many", emit_many)
@@ -592,7 +597,7 @@ async def test_memory_restore_serves_no_hidden_decision_so_the_restore_leaves_it
             )
             assert not (await real(hidden)).restored
     assert asked == ["decision:seen"]
-    assert (written, audited) == ([M1], [("ns", [M1])])
+    assert (written, audited) == ([f"{M1}:retired", f"{M1}:live"], [("ns", [M1])])
     keys = [("ns", decision_lineage.EXTRACTOR_AGENT, "-", "-", r["memory_key"]) for r in stored]
     after = await decision_lineage._heads("o", keys, include_tombstoned=True)
     live = {k[4] for k, row in after.items() if row.tombstoned_at is None}

@@ -35,6 +35,7 @@ from typing import Any, Final, NamedTuple
 from server.core import naming, request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_rederive import PENDING as REDERIVE_PENDING
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_ROWS_SQL, SUPPORTING_STATES
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, Version
 from server.memory.domain.set_chunk_session import set_chunk_session_id
@@ -92,12 +93,15 @@ ORDER BY version
 LIMIT {{lim:UInt32}}"""
 # The extractor's keys of `keys` that hold, under either of the namespace's names
 # ({names}), a version a redaction stamped, read without FINAL: any row a mutation stamped
-# shows the redaction ran.
+# shows the redaction ran. A version an `anonymize` expiry wrote carries its marker reason
+# and deletes no change request, so it counts only once a redaction scrubbed its value,
+# which keeps that reason (`expire_reasons.redacted_reason`).
 _REDACTED: Final = f"""
 SELECT DISTINCT memory_key
 FROM loom.memory_versions
 WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}} AND {EXTRACTOR_ROWS_SQL}
   AND memory_key IN {{keys:Array(String)}} AND redacted_at IS NOT NULL
+  AND NOT (startsWith(redaction_reason, {{anonymized:String}}) AND value != {{scrubbed:String}})
 LIMIT {{lim:UInt32}}"""
 # The keys of `keys` whose target namespace ({to}) holds, at the key of `to_keys` in the
 # same place, a live or kept edge under a memory id the source namespace's edges of the key
@@ -335,7 +339,8 @@ async def redacted_keys(
     org: str, namespace: str, keys: Collection[str], *, ch: _CHClient | None = None
 ) -> set[str]:
     """The extractor's keys of `keys` in `namespace` that hold, under either of the
-    namespace's names, a version a redaction stamped, at any time. A version's
+    namespace's names, a version a redaction stamped, at any time; a version an
+    `anonymize` expiry stamped counts only once a redaction scrubbed it. A version's
     `redacted_at` is when its redaction began: `memory.redact` stamps the versions it
     scrubs, then runs its other deletes, and deletes the key's change requests last
     (`curation.redact_version`), so no time it stores bounds when a request went."""
@@ -346,6 +351,8 @@ async def redacted_keys(
         "org": org,
         "names": naming.key_names(namespace),
         "keys": wanted,
+        "anonymized": ANONYMIZED_REASON,
+        "scrubbed": REDACTED_VALUE,
         "lim": len(wanted),
     }
     rows = await (ch or _default_client()).query_all(_REDACTED, params)

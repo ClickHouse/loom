@@ -2150,7 +2150,10 @@ completed and listed at least one document, so a listing that failed or came bac
 removes nothing. A turn that ends with `access_revoked` retires every copy of the
 source once its last commit is recorded, the observed ones among them, so legal holds
 that cannot be read delay neither the commit nor its `revoked` status.
-`knowledge.source.list` shows how many copies the last turn retired as `sync.removed`.
+`knowledge.source.list` shows how many copies the last turn retired as `sync.removed`; of
+a source with namespace access it answers 0, with `counts_withheld: true`, to a caller
+whose labels may hide a document of the namespace, as the turn counted every copy it
+retired.
 
 A full turn that would retire more than a share of the source holds the retirement. When
 the listing no longer names more than `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of the
@@ -3057,12 +3060,14 @@ least `viewer`.
 
 When a full listing of a source shown to every reader of its namespace completes, Loom
 reads the fields its copies carry, the copies that listing left, without holding up the
-listing. A field an example relies on that none of them carries is missing and flags the
-card. An incremental turn reads only what changed, so it changes no verdict, and a field
-only a few copies carry is not missing. A `github` source lists each repository whole at
-its own times, so its fields are read after a turn that ends one of those listings, once
-every repository has had one. A mirrored source's fields are not read, since they would
-come from its mirror.
+listing. Every reader of the namespace is shown the same fields, so a copy under a
+removal entry, which a reader who lacks the entry is not served, adds none. A field an
+example relies on that none of them carries is missing and flags the card. An incremental
+turn reads only what changed, so it changes no verdict, and a field only a few copies
+carry is not missing. A `github` source lists each repository whole at its own times, so
+its fields are read after a turn that ends one of those listings, once every repository
+has had one. A mirrored source's fields are not read, since they would come from its
+mirror.
 
 `knowledge.catalog` with the `probe` part answers the card's `examples`, the last run in
 `probe` (`ran_at`, `failing`, `hit_at_1`, and each example's `outcome`, `card_rank` and
@@ -3184,6 +3189,21 @@ it to choose where to search.
   whose budget store or ledger did not answer; the answer's `degraded` list then names
   `rate_unread` or `cost_unread`. A word's `reason`, why it is unproven, is shown to a
   namespace admin and is `''` for any other reader.
+- A source whose copies live in the namespace (a source with a shared connection, a source
+  worker's registration, or a source assigned to a worker subject with namespace access)
+  has its copies counted whole, a copy under a removal entry included, and its spend books
+  every copy's writes. To a caller whose labels may hide a document of the namespace, or
+  could not be read, its card answers `documents` and `cost_30d` null, each item's
+  `documents`, `oldest_at` and `newest_at` null, `progress` with no figure, and
+  `mode_advice` with no `signals` and no `demote_live` move, which reads the spend and the
+  reads of the copies, and says so with `counts_withheld: true`. The flag is set only when
+  the request fills a part that reads such a figure (`items` or `mode_advice`, both filled
+  by default, `progress`, or `cost_30d` to a namespace admin) and left out otherwise
+  ([counts over every document](../architecture/labels.md#counts-over-every-document)).
+  The Catalogue shows such a card's documents as "Withheld: your labels may hide
+  documents of this namespace, or could not be read.", and `loom sources catalog` prints
+  `documents withheld`, in place of the dash of a source whose copies were not counted
+  yet.
 - `mode_advice` holds the moves of a data set's mode that its reads, live legs and spend
   over a window advise, computed once a day
   ([mode advice](../architecture/source-contract.md#mode-advice)), with `computed_at` the
@@ -3194,8 +3214,9 @@ it to choose where to search.
   `modes`, sending `to.days` as `kind_options.rolling_days`
   ([the admin's choice](../architecture/source-contract.md#the-admins-choice)). Either call
   clears the move, and nothing moves a mode on its own. Only a namespace admin reads a
-  move's figures (`signals`, which include spend), and `applicable` is true for a caller who
-  may set the mode. It is null when no move applies now.
+  move's figures (`signals`, which include spend), and none where the card's counts are
+  withheld (`counts_withheld`), and `applicable` is true for a caller who may set the mode.
+  It is null when no move applies now.
 - An item answers its key, name, follow state, confirmation, listing state, description
   and tags, its copies' count and date range, and `content_state` (`behind` past the
   content bound). A chat channel's `tags` end with the `channel:<name>` facet its copies
@@ -5304,7 +5325,10 @@ Health → Sources shows **Retry failed** on a source with failed items to a nam
 admin, one entry per class. A mirrored source keeps its
 failed items under its mirror, and its `sync` shows no counts (`failed_counts` is null),
 so its row has no **Retry failed**: `sync_now` with `retry` re-queues its items, and the
-answer's `requeued` is null, as its counts would describe what the mirror holds.
+answer's `requeued` is null, as its counts would describe what the mirror holds. For a
+source with a shared connection `requeued` is null too, with the request recorded, to an
+administrator whose labels may hide a document of the namespace: the failed items count
+every document the turns tried.
 
 For a worker source the command adds what becomes of its stored copies ("Stored copies
 are kept."), from the answer's `copies`; with `--accept-absent` it prints "An assigned
@@ -5770,22 +5794,25 @@ turn; a second refusal stops the pass as a failure does.
 A pass spends one search request for each 100 pages the search returns. The rate check
 counts one lookup for each 100 pages the source stores (a pass looks up as many as 4 for
 each 100), and two passes a bound must fit in a quarter of the source's rate budget: its
-declared `default` rate, else the store's published one (about 2.9 requests a second).
-The search returns every page the integration shares, so a source whose items are a few
-pages or databases of a large workspace lists far more pages than it stores; the last
-pass's count of them is what the budget is checked against. A pass due
-runs in the source's next sync turn, which can end `knowledge_source_sync_interval_seconds`
-plus twice `knowledge_source_sync_max_pass_seconds` after the turn before it started: one
-turn may start its sync pass and the next end its own. So no bound below twice that holds:
-4,200 seconds (70 minutes) at the defaults. An add or update that sets a bound below the
+declared `default` rate, else the store's published one (about 2.9 requests a second). The
+search returns every page the integration shares, so a source whose items are a few pages
+or databases of a large workspace lists far more pages than it stores; the last pass's
+count of them is what the budget is checked against. A pass due runs in the source's next
+sync turn, which can end `knowledge_source_sync_interval_seconds` plus twice
+`knowledge_source_sync_max_pass_seconds` after the turn before it started: one turn may
+start its sync pass and the next end its own. So no bound below twice that holds: 4,200
+seconds (70 minutes) at the defaults. An add or update that sets a bound below the
 smallest the source holds is refused with 422 `VALIDATION_FAILED`, reason
 `cadence_unmeetable`, whose `detail.smallest_s` is that smallest bound, rounded up to a
 minute: 5,340 seconds for 100,000 pages at 3 requests a second, and whose `detail.binds`
 says what sets it, `turns` or `rate`. A source that grows past its bound after it is set
-keeps its bound, and its passes run as often as the turns and the budget let them. An add
-or update that sends the option answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
-`retry_after_s` 30) until every Loom process runs the build that holds the bound
-([rolling upgrades](../architecture/rolling-upgrades.md)).
+keeps its bound, and its passes run as often as the turns and the budget let them. So an
+update by an administrator whose labels may hide a document of the namespace, or could
+not be read, is refused only a bound below the turns' floor, with `binds` `turns`, and any
+larger bound is accepted, since the smallest bound the rate sets counts every page the
+source stores. An add or update that sends the option answers 503 `OVERLOADED`
+(`reason: "rollout_incomplete"`, `retry_after_s` 30) until every Loom process runs the
+build that holds the bound ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 `knowledge.source.list` and `.inspect` answer the pass as `sync.unshare`: the `bound_s`,
 when the last pass ended (`last_pass_at`) and its age (`pass_age_s`), the page ids its
@@ -5825,9 +5852,11 @@ legal hold keeps back, as `listing` with no count or digest.
 the last 30 days, counted by mechanism and cause, each with its newest time, and its
 newest listing decision (when, the pass, the listing's item count and digest, the profile
 digest, how many documents it retired). For a source whose copies live in a mirror, no
-caller is answered them. `loom knowledge source inspect` prints them as a
-block, each digest cut to its first 8 characters, and the dashboard's source details show
-them under **Retirements**:
+caller is answered them, and for any other source, whatever its kind, no administrator
+whose labels may hide a document of the namespace, or could not be read, who is answered
+`counts_withheld: true` instead: each counts every document the source's turns retired or
+listed. `loom knowledge source inspect` prints them as a block, each digest cut to its
+first 8 characters, and the dashboard's source details show them under **Retirements**:
 
 ```text
 retirements (30 days):
@@ -6497,25 +6526,28 @@ whose sync block the caller is shown, and null to every other caller: its switch
 whether it is rolling (`rolling`, left out when it is not), the containers it mines
 (`select`, each value with the name the source's items show for it), its exclusions, its
 daily budget and whether that is the deployment's, its quiet period and, while its switch
-is on, what it spent in the current UTC day, the documents queued for
-the next day's budget and pending, and whether its stored documents are still being
-found (`discovering`); a source whose switch is off answers 0 and false for them, and
-costs no read. A Slack source that mines also answers `pending_notice` while some of its
-read channels wait for a notice that says a language model reads them: how many
-(`count`), their ids (`channels`, each listed in the source's `channels` with status
-`mining_pending_notice`) and the SHA-256 of the source's `notice`, the one to post in
-each, which a confirmation sends as `expected_notice_sha256`; it is left out when none
-waits. Of those sources, one whose documents are never mined answers `not_mined`, the
-sentence that says why: a client reads it first, since the view's other fields are left
-at their zero values. A failed read of the spend or of the discovery state leaves its
-figures at 0 and names `mining_unread` in `degraded`. A failed read of the mail sources'
-cards leaves the `origin` and `default_reason` of a source assigned to a worker subject
-empty, since its card's shape decides its origin, and names `mining_unread`, or
-`mailboxes_unread` to a namespace administrator. A switch sent to a source assigned to a
-worker subject, by `knowledge.source.update` or a later `knowledge.source.worker_assign`,
-stores `set_by_admin` with it, and one the source holds already writes nothing and keeps
-its reason. A native source's switch lives apart from its mining options, so an update of
-it stores no reason: a default whose value the switch no longer has reads `set_by_admin`.
+is on, what it spent in the current UTC day, the documents queued for the next day's
+budget and pending, and whether its stored documents are still being found
+(`discovering`); a source whose switch is off answers 0 and false for them, and costs no
+read, and so does a source with a shared connection or assigned to a worker subject with
+namespace access to a caller whose labels may hide a row of its namespace, whose `sync`
+shows no mining counts either, with `counts_withheld: true`. A Slack source that mines
+also answers `pending_notice` while some of its read channels wait for a notice that says
+a language model reads them: how many (`count`), their ids (`channels`, each listed in the
+source's `channels` with status `mining_pending_notice`) and the SHA-256 of the source's
+`notice`, the one to post in each, which a confirmation sends as `expected_notice_sha256`;
+it is left out when none waits. Of those sources, one whose documents are never mined
+answers `not_mined`, the sentence that says why: a client reads it first, since the view's
+other fields are left at their zero values. A failed read of the spend or of the discovery
+state leaves its figures at 0 and names `mining_unread` in `degraded`. A failed read of
+the mail sources' cards leaves the `origin` and `default_reason` of a source assigned to a
+worker subject empty, since its card's shape decides its origin, and names
+`mining_unread`, or `mailboxes_unread` to a namespace administrator. A switch sent to a
+source assigned to a worker subject, by `knowledge.source.update` or a later
+`knowledge.source.worker_assign`, stores `set_by_admin` with it, and one the source holds
+already writes nothing and keeps its reason. A native source's switch lives apart from its
+mining options, so an update of it stores no reason: a default whose value the switch no
+longer has reads `set_by_admin`.
 
 `loom knowledge source inspect` prints the view in the lines the source card shows,
 from one set of cases both read (`sdk/testdata/mining_view_lines.json`):
@@ -6527,6 +6559,11 @@ Daily budget: $25 (deployment default)
 Spent today (UTC): $3.10
 Quiet period: 6 h (deployment default)
 ```
+
+Where the source's counts were withheld (`counts_withheld`), the day's spend and the
+queue, which read 0, are left out, and while its switch is on one line takes the place of
+the documents waiting: "Mining counts and today's spend are not shown: your labels may
+hide documents of this namespace."
 
 The source card (Library → Sources → a source's details → **Content** → **Decision
 mining**, which the place's administrator sees) shows the same lines. A namespace
@@ -6719,7 +6756,13 @@ out of time after a late start gets the most of that pass's read time. A documen
 started with less than a minute of read time left. A document retired, or held by
 another writer since, is not mined.
 
-A source's `sync` in `list` and `inspect` shows what its last turn did:
+A source's `sync` in `list` and `inspect` shows what its last turn did. A source with a
+shared connection counts over every document it lists, a document under a label's removal
+entry included, so to a caller whose labels may hide a row of its namespace its `sync`
+answers every count 0 or null, `error` empty and no held file, block issue or container,
+with `counts_withheld: true`. When it was asked for and synced, its status and why, its
+probe, health, holds, pause and revocation stay: they tell whether a turn failed, not what
+it counted ([counts over every document](../architecture/labels.md#counts-over-every-document)):
 
 | Field                              | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -7060,7 +7103,9 @@ A document source's row holds:
   this list shows as a state: coverage never reads the budget, and the card shows the
   pause only in its `rate`.
 - `detail`: its last turn's error as the namespace's readers are shown it, empty for a
-  source whose details they are not shown.
+  source whose details they are not shown, and for a source with a shared connection
+  where the caller's labels may hide a row of its namespace, whose `failed_counts`,
+  `progress` counts and `lagging_container` are left out too.
 - `rate`: its upstream budget, as [a source's upstream rate](#a-sources-upstream-rate)
   describes it, shown only where the caller administers the namespace: elsewhere it is
   null, as `knowledge.source.list` shows a namespace's readers no rate. A connected
@@ -13168,7 +13213,9 @@ namespace it may read, and not left out by its label) and leaves the others reti
 whose row the caller is served that stay retired: `replaced` (a newer row or another
 writer's took the key, or a person deleted, blacklisted or redacted its text since) and
 `expired` (retired more than 14 days ago). A decision whose restore failed counts in
-neither, and the answer notes the degradation `decisions_deferred`. The
+neither, and the answer notes the degradation `decisions_deferred`. A decision a person
+already restored with `memory.restore` is left as it is and counts in neither; one a
+restore of another of its documents brought back counts as restored. The
 `decision_cascade` worker's next pass restores a decision the restore left retired, one
 the caller is not served or whose restore failed, only if the pass runs within 14 days
 of the decision's retirement and `decision_cascade_enabled` is on: a restore in the

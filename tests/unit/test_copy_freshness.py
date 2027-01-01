@@ -730,14 +730,16 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     together, or when the unchecked `_common_where` is named anywhere but in `_held_where`,
     in the mirrored search's two statements, whose copies are each judged by the age of
     their own access list (`ReadPlan.current`), in `cut_where`, the scope of the read that
-    counts the namespaces an audience cut, in `_label_nearest`, which counts the shadow
-    rows it withheld for their label, in `_asker_labelled`, which counts those labelled with
-    a namespace of an answer's cut, and in `_copy_where`, the same scope over the copy
-    rows, which `_scanned` leaves the withheld documents out of as it does the chunks' and
-    `_cut_scan` does not. The three counts' scans of `loom.chunks` (`_nearest_ranked` ranks for
-    the one of the rows labelled with an answer's cut) go through `_nearest_keys`, which
-    answers keys and distances alone and which nothing else calls: they serve no row
-    and count each whatever the state of its copies. A leg added later cannot read without the check."""
+    counts the namespaces an audience cut, in `_label_withheld`, which ranks for each
+    leg's count the shadow rows it withheld for their label, in `_asker_labelled`, which
+    counts those labelled with a namespace of an answer's cut, and in `_copy_where`, the
+    same scope over the copy rows, which `_scanned` leaves the withheld documents out of as
+    it does the chunks' and `_cut_scan` does not. The counts' scans of `loom.chunks`, that
+    of the namespaces an audience cut (`_cut_scan`) and those of the shadow rows withheld
+    for their label or labelled with a namespace of an answer's cut (`_nearest_ranked`),
+    go through `_nearest_keys`, which answers keys and distances alone and which nothing
+    else calls: they serve no row and count each whatever the state of its copies. A leg
+    added later cannot read without the check."""
     # A function nested in another is read as part of it.
     functions = {
         node.name: node
@@ -758,7 +760,7 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     }
     assert reading == {"_scanned", "_nearest_keys"}
     counts = {name for name, node in functions.items() if "_nearest_keys" in _called(node)}
-    assert counts == {"_cut_scan", "_label_nearest", "_nearest_ranked"}
+    assert counts == {"_cut_scan", "_nearest_ranked"}
     assert "cut_where" in _called(functions["_cut_scan"])
     for name in reading - {"_nearest_keys"}:
         called = _called(functions[name])
@@ -787,7 +789,7 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
             "_held_where",
             "cut_where",
             "_copy_where",
-            "_label_nearest",
+            "_label_withheld",
             "_asker_labelled",
         },
         "knowledge/app/source_search.py": {"_statement", "rows"},

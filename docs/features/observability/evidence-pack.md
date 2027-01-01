@@ -175,7 +175,9 @@ The plan and the stream refuse the same way:
   `admin.users`' count of users times the grants per user on its first page, `bots` the
   org's bots, `credentials` its first page, and `governance` one row a namespace in scope.
   The `audit` count takes only the rows whose subject carries no labels (`row_labels`),
-  which every reader of their namespace is served. Each adds to the 235 bytes the mean
+  which every reader of their namespace is served, and names no `review_rule`, which a
+  per-item decision's review row names and which, with no item entry, no reader is
+  served. Each adds to the 235 bytes the mean
   length of the subjects among them that every reader is served as stored. The rows whose
   subject a reader can be served cut, such as an erasure's, which carries its counts, or a
   copy's, which names its source, count at that mean and add none of their stored length.

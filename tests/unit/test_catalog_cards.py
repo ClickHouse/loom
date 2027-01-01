@@ -18,7 +18,7 @@ import pytest
 from server.auth import reach
 from server.auth.jwt import AuthInfo
 from server.code.domain import units
-from server.core import cursor_envelope, gcra
+from server.core import cursor_envelope, gcra, request_work
 from server.core.errors import (
     BackendUnavailableError,
     CursorFiltersChangedError,
@@ -48,6 +48,7 @@ from server.knowledge.app import (
     composites,
     conformance,
     lifecycle,
+    served_counts,
     sync_health,
 )
 from server.knowledge.app.catalog_sets import SetsRead
@@ -72,6 +73,7 @@ from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.test_composite_cards import _row as composite_row
+from tests.unit.test_source_counts_served import _install
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG, NS, OTHER = "acme", "support", "finance"
@@ -2307,6 +2309,237 @@ def test_a_card_carries_its_progress_only_when_fields_names_it(
     assert (card.progress.engine, card.progress.documents_done) == (card.engine, 9)
 
 
+@pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
+def test_a_shared_source_s_card_progress_follows_the_caller_s_labels(
+    world: _World, monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """A shared source's listing counts every document once, a hidden one's included.
+    Fails when the catalogue answers a caller whose labels may hide a document of the
+    namespace the listing's figures, or keeps the request's store figures, or does not
+    answer them to one served every row."""
+    listing = {"started_at": "2026-03-02T11:00:00+00:00", "base_pages": 2, "base_done": 2}
+    world.states[(NS, "chat")] = {"listing": listing | {"total_estimate": 2}}
+    _install(monkeypatch, partial=partial)
+    work = request_work.RequestWork()
+
+    async def ask() -> KnowledgeCatalogOutput:
+        with request_work.bind(work):
+            return await catalog.handle_catalog(
+                KnowledgeCatalogInput(org=ORG, namespace=NS, fields=["progress"])
+            )
+
+    progress = _card(asyncio.run(ask()), "chat").progress
+    assert progress is not None
+    assert (progress.scope, progress.documents_done) == (
+        ("admitted", None) if partial else ("all", 2)
+    )
+    assert work.store_parts_withheld == partial
+
+
+@pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
+def test_a_shared_source_s_card_counts_its_copies_only_where_every_row_is_served(
+    monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """A shared source's count rows count every copy, a hidden one's included. Fails when
+    the catalogue answers a caller whose labels may hide a document of the namespace a
+    count or date that tells the world with a hidden copy in channel a from the one
+    without it, on the card or on a channel, does not mark the card withheld, or keeps the
+    request's store figures; or does not answer them to one served every row. The
+    mirrored source beside it is counted by its own access either way."""
+    _install(monkeypatch, partial=partial)
+    answers = []
+    for hidden in (False, True):
+        # The hidden copy: one more in channel a, older than the channel's others.
+        stats = [*_stats(), *([_count(SHARED, NS, "channel:a", 1, days=30)] if hidden else [])]
+        _World({NS: [SHARED, PRIVATE]}, stats, admitted=frozenset({M_LIST})).install(monkeypatch)
+        work = request_work.RequestWork()
+
+        async def ask(work: request_work.RequestWork = work) -> KnowledgeCatalogOutput:
+            with request_work.bind(work):
+                return await catalog.handle_catalog(KnowledgeCatalogInput(org=ORG, namespace=NS))
+
+        out = asyncio.run(ask())
+        chat, private = _card(out, "chat"), _card(out, "private")
+        items = sorted((i.key, i.documents, i.oldest_at, i.newest_at) for i in chat.items)
+        answers.append((chat.documents, items, chat.counts_withheld, private.documents))
+        assert work.store_parts_withheld == partial
+    if partial:
+        assert answers[0] == answers[1]
+        assert answers[0][:3] == (None, [(k, None, None, None) for k, *_ in answers[0][1]], True)
+    else:
+        assert answers[0][0] == 12 and answers[1][0] == 13
+        assert not answers[0][2] and not answers[1][2]
+    assert [a[3] for a in answers] == [4, 4]
+
+
+def _assigned() -> KnowledgeSource:
+    """A source assigned to a worker subject with namespace access, whose copies carry
+    their uploads' labels."""
+    config = AssignedSourceConfig(
+        version=1,
+        reader="sitemap",
+        ref="docs-1",
+        generation=1,
+        profile_digest="ab" * 32,
+        selection="listed",
+        changed_since=False,
+        max_documents=100,
+        paused=False,
+    )
+    return encode_assigned_source(
+        org=ORG,
+        namespace=NS,
+        name="docs",
+        source_id="22222222-2222-4333-8444-555555555555",
+        worker_subject="sa:worker",
+        registrant="sa:control",
+        access=NAMESPACE_ACCESS,
+        config=config,
+        items=(AssignedItem(id="site"),),
+    )
+
+
+# A source worker's registration: its copies live in the namespace, counted under ''.
+REGISTRATION = _source("wiki", kind="mcp", credential_mode="worker")
+
+
+@pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
+@pytest.mark.parametrize("kind", ["shared", "registration", "assigned"])
+def test_a_namespace_source_s_card_counts_its_copies_and_spend_only_where_every_row_is_served(
+    monkeypatch: pytest.MonkeyPatch, partial: bool, kind: str
+) -> None:
+    """The count rows of any source whose copies live in the namespace count every copy, a
+    hidden one's included, and the ledger books every copy's writes to it: a source with a
+    shared connection, a source worker's registration, or a source assigned to a worker
+    subject with namespace access. Fails when the catalogue answers an admin whose labels
+    may hide a document of the namespace the card's documents, its progress's documents or
+    its spend that tell the world with a hidden copy, and one more booked ledger row, from
+    the one without it, does not mark the card withheld, or keeps the request's store
+    figures; or does not answer them to one served every row. The mirrored source beside
+    it keeps its spend either way."""
+    from server.core import instances
+
+    async def fleet_at(migration: int) -> bool:
+        return False
+
+    _install(monkeypatch, partial=partial)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at)
+    src = {"shared": FOLDERS, "registration": REGISTRATION, "assigned": _assigned()}[kind]
+    fields: list[Any] = ["items", "cost_30d", "progress"]
+    answers = []
+    for hidden in (0, 1):
+        world = _World({NS: [src, PRIVATE]}, [_count(src, NS, "", 5 + hidden), _clocks(src, NS)])
+        world.admin = {NS}
+        world.costs = {src.source_id: (0.3 + 0.01 * hidden, 0.05), PRIVATE.source_id: (0.01, 0.0)}
+        world.install(monkeypatch)
+        work = request_work.RequestWork()
+
+        async def ask(work: request_work.RequestWork = work) -> KnowledgeCatalogOutput:
+            with request_work.bind(work):
+                body = KnowledgeCatalogInput(org=ORG, namespace=NS, fields=fields)
+                return await catalog.handle_catalog(body)
+
+        out = asyncio.run(ask())
+        card, private = _card(out, src.name), _card(out, "private")
+        progress = card.progress
+        assert progress is not None and private.cost_30d is not None
+        answers.append((card.documents, card.counts_withheld, card.cost_30d, progress.scope))
+        assert work.store_parts_withheld == partial
+    if partial:
+        assert answers == [(None, True, None, "admitted")] * 2
+    else:
+        assert [(a[0], a[1]) for a in answers] == [(5, False), (6, False)]
+        assert answers[0][2] != answers[1][2]
+
+
+@pytest.mark.parametrize(
+    ("sources", "asked"),
+    [([PRIVATE], []), ([SHARED, PRIVATE], [NS])],
+    ids=["mirrored_only", "with_a_shared_source"],
+)
+def test_the_catalogue_asks_the_label_scope_only_of_a_namespace_with_a_shared_source(
+    monkeypatch: pytest.MonkeyPatch, sources: list[KnowledgeSource], asked: list[str]
+) -> None:
+    """Fails when a catalogue read of a namespace whose sources are all mirrored reads its
+    label scope for their progress, which no label decision of it withholds, or when one
+    of a namespace with a shared source does not."""
+    _World({NS: sources}, _stats()).install(monkeypatch)
+    seen: list[str] = []
+
+    async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
+        seen.append(namespace)
+        return True
+
+    monkeypatch.setattr(served_counts, "counts_whole", counts_whole)
+    _ask(fields=["progress"])
+    assert seen == asked
+
+
+@pytest.mark.parametrize(
+    ("fields", "admin", "decided"),
+    [
+        (["clocks"], True, False),
+        (["mode"], True, False),
+        (["cost_30d"], False, False),
+        (["cost_30d"], True, True),
+        (["items"], False, True),
+        (["progress"], False, True),
+        (["mode_advice"], False, True),
+    ],
+)
+def test_the_catalogue_decides_a_namespace_s_counts_only_for_a_part_that_reads_them(
+    monkeypatch: pytest.MonkeyPatch, fields: list[Any], admin: bool, decided: bool
+) -> None:
+    """Fails when a catalogue read whose `fields` names no part that reads a figure over
+    every copy of a shared source (the items' counts, the progress, the mode advice, or the
+    spend to a namespace admin) loads the label scope or marks a card `counts_withheld`;
+    or when one that names such a part does not."""
+    world = _World({NS: [SHARED, PRIVATE]}, _stats())
+    world.admin = {NS} if admin else set()
+    world.install(monkeypatch)
+    seen: list[str] = []
+
+    async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
+        seen.append(namespace)
+        return False
+
+    monkeypatch.setattr(served_counts, "counts_whole", counts_whole)
+    out = _ask(fields=fields)
+    assert seen == ([NS] if decided else [])
+    assert _card(out, "chat").counts_withheld is decided
+    assert _card(out, "private").counts_withheld is False
+    shown = _card(out, "chat").model_dump(mode="json")
+    assert ("counts_withheld" in shown) is decided
+
+
+@pytest.mark.parametrize("counted", [True, False], ids=["every_row", "labels_may_hide"])
+def test_a_withheld_namespace_reads_no_count_or_spend_of_its_shared_sources(
+    monkeypatch: pytest.MonkeyPatch, counted: bool
+) -> None:
+    """Fails when the catalogue reads the count generation or the ledger rows of a shared
+    source whose figures the decision withholds, reads it buys nothing with; or when a
+    caller served every row is not read them. The mirrored source beside it is read
+    either way."""
+    world = _World({NS: [SHARED, PRIVATE]}, _stats())
+    world.admin = {NS}
+    world.costs = {SHARED.source_id: (0.3, 0.05), PRIVATE.source_id: (0.01, 0.0)}
+    world.install(monkeypatch)
+
+    async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
+        return counted
+
+    monkeypatch.setattr(served_counts, "counts_whole", counts_whole)
+    out = _ask(fields=["items", "cost_30d"])
+    home = [kinds for nss, kinds in world.stats_reads if nss == [NS] and kinds != ("clocks",)]
+    assert home == [("count", "item") if counted else ("item",)]
+    priced = sorted(i for table, ids in world.cost_reads if table == "home" for i in ids)
+    assert priced == sorted(
+        [SHARED.source_id, PRIVATE.source_id] if counted else [PRIVATE.source_id]
+    )
+    assert (_card(out, "chat").cost_30d is not None) is counted
+    assert _card(out, "private").cost_30d is not None
+
+
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
 def test_an_assigned_source_s_card_counts_its_listing_only_where_labels_hide_no_document(
     world: _World, monkeypatch: pytest.MonkeyPatch, hidden: bool
@@ -2319,29 +2552,7 @@ def test_an_assigned_source_s_card_counts_its_listing_only_where_labels_hide_no_
     from server.core.label_scope import LabelScope
     from server.knowledge.domain import source_passes as passes
 
-    config = AssignedSourceConfig(
-        version=1,
-        reader="sitemap",
-        ref="docs-1",
-        generation=1,
-        profile_digest="ab" * 32,
-        selection="listed",
-        changed_since=False,
-        max_documents=100,
-        paused=False,
-    )
-    worker = encode_assigned_source(
-        org=ORG,
-        namespace=NS,
-        name="docs",
-        source_id="22222222-2222-4333-8444-555555555555",
-        worker_subject="sa:worker",
-        registrant="sa:control",
-        access=NAMESPACE_ACCESS,
-        config=config,
-        items=(AssignedItem(id="site"),),
-    )
-    world.sources[NS] = [SHARED, worker]
+    world.sources[NS] = [SHARED, _assigned()]
     listing = passes.ListingProgress((NOW - timedelta(hours=1)).isoformat(), "", None, 40, 120)
     world.states[(NS, "docs")] = {passes.LISTING: listing.stored()}
     unheld = {NS: ("ops#1:everyone",)} if hidden else {}
