@@ -3065,12 +3065,17 @@ class BackendUnavailableError(LoomServerError):
     near its deadline: the message names the erasure, whose receipt erasure.status reads,
     and the release after it did not run. It answers `reason: "removal_unfinished"` when
     another of its steps did not finish: whether the caller reads one of the person's own
-    namespaces could not be read, its erasure failed or refused before it answered (with the
-    refusal's own wait, or 1 s), or the release of one of those namespaces, the second
-    revocation of their grants or read of their namespaces, or the revocation after the
-    releases did not finish; the message names the namespace to release and the revocation a
-    platform admin runs where either is needed. Send the removal again, for each spelling
-    the message names when it names them; each step repeats harmlessly.
+    namespaces could not be read or an erasure failed before it answered (the erasure of
+    those namespaces on a refusal too; a `user_id` erasure's refusal goes out as it is),
+    each with the cause's own wait or 1 s, or the release of one of those namespaces, the
+    second revocation of their grants or read of their namespaces, or the revocation after
+    the releases did not finish; the message names the namespace to release and the
+    revocation a platform admin runs where either is needed, and the 503 of an erasure
+    keeps the cause's `operation` and `outcome_unknown`. Send the removal again, for each
+    spelling the message names when it names them; each step repeats harmlessly. Once its
+    steps started, the body carries `erasure_ids` and `released`, what completed before it
+    stopped. A dry run whose check of the caller's reads could not be read answers it with
+    no reason, `retryable`, since it changed nothing.
 
     A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
