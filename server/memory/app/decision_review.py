@@ -1102,7 +1102,8 @@ async def _reviewed_row(org: str, memory_id: str) -> tuple[MemoryRow, str]:
     person's kept version, which keeps the id beside it, is never reviewed in its place
     (`live_head_by_id` with `shared`), so a review lands on the row the review queue
     serves and its records count for that row. A per-item decision's key and item are kept
-    for the review's audit row (`_note_per_item_audit`)."""
+    for the review's audit row (`_note_per_item_audit`) and, once admitted, ride the call's
+    access rows under the collection (`decision_mirror.note_admitted_item`)."""
     ns = await namespace_for_id(org, memory_id, Role.VIEWER, strong=True)
     collection = ""
     if ns is None and (found := await decision_mirror.collection_of_id(org, memory_id)):
@@ -1116,6 +1117,10 @@ async def _reviewed_row(org: str, memory_id: str) -> tuple[MemoryRow, str]:
         )
     if row is None or (collection and not item):
         raise _not_found(memory_id)
+    if collection:
+        decision_mirror.note_admitted_item(
+            org, collection, row.namespace, row.memory_key, item, row
+        )
     refuse_wildcard_row(row.namespace)
     if collection:
         _note_per_item_audit(row, collection, item)

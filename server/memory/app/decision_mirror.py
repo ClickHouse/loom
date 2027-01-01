@@ -70,7 +70,7 @@ from datetime import datetime
 from typing import Any, Final, Protocol
 
 from server.auth import namespace_labels, reach
-from server.core import per_item_scope, request_work
+from server.core import audit_label, per_item_scope, request_work
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError
@@ -793,7 +793,15 @@ async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
     (`id_namespace.read_holders`). None for any other id, and for every refusal, so a
     caller answers as for an id no namespace holds. Its reads are private work, as the
     caller's read of the row in the mirror is until it admits the row (`admitted_item`):
-    an id no namespace holds reads none of them."""
+    an id no namespace holds reads none of them.
+
+    Before its viewer check, the access rows the call leaves under each such collection
+    are given an entry no reader's scope admits (`request_work.note_access_item`,
+    `audit_label.unread_entry`), which the caller's handler replaces with the item's once
+    the list of the item admits the caller (`note_admitted_item`): the
+    `namespace.restricted_access` and `namespace.platform_access` rows of a call refused or
+    failed before then are listed to no reader, since the collection was reached through a
+    row its readers may not read."""
     from server.memory.app.id_namespace import one_reached_holder, read_holders
 
     with private_work():
@@ -801,9 +809,31 @@ async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
             collection = await collection_of(org, mirror)
             if collection == mirror or await item_mirror(org, collection) != mirror:
                 continue
+            unread = {audit_label.FIELD: [audit_label.unread_entry(collection)]}
+            request_work.note_access_item(org, collection, unread)
             if await one_reached_holder(org, [collection], Role.VIEWER):
                 return collection, mirror
     return None
+
+
+def note_admitted_item(
+    org: str, collection: str, mirror: str, memory_key: str, item: str, row: object = None
+) -> None:
+    """Note, once the list of `item` admits the caller, what the access rows a call by the
+    id of the per-item decision at `memory_key` in `mirror` leaves under `collection` carry
+    (`request_work.note_access_item`, in place of `collection_of_id`'s): the decision's key
+    and the entry of the item it governs from by the keyed hash of its address, beside the
+    decision's own label where the call read its head as `row` (`audit_label.per_item_field`),
+    so the `namespace.restricted_access` and `namespace.platform_access` rows are listed only
+    to a reader the decision is served to, as its `memory.sensitive_read` row is, whatever
+    the call answers after."""
+    digest = item_hmac(mirror, item)
+    labels = (
+        audit_label.per_item_field(row, collection, mirror, digest)
+        if row is not None
+        else {audit_label.FIELD: [audit_label.item_entry(collection, mirror, digest)]}
+    )
+    request_work.note_access_item(org, collection, {"memory_key": memory_key, **labels})
 
 
 @dataclass(frozen=True)
@@ -920,6 +950,7 @@ __all__ = [
     "item_mirrors",
     "leg_size",
     "mirror_for_key",
+    "note_admitted_item",
     "read_leg",
     "read_on",
     "read_on_size",
