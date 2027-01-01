@@ -36456,7 +36456,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_wire_float.py` checks N's side; the mixed-version gate does not
       check this rule.
 
-1373. **A page of `knowledge.list` with `deleted_only` reads on past the documents removed
+1374. **A page of `knowledge.list` with `deleted_only` reads on past the documents removed
       for privacy, and its cursor stands at a row it shows** (no migration, no setting, no
       stored form, no wire field; `deleted_documents.list_deleted`). N reads on past those
       documents until a page holds `limit` rows or the list ends (`filled_pages.filled`),
