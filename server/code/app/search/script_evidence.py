@@ -86,11 +86,12 @@ def _target(ranked: list[CodeUnit], query: str) -> int | None:
 
 
 def _production(u: CodeUnit) -> bool:
+    return u.kind == "function" and _production_path(u.path)
+
+
+def _production_path(path: str) -> bool:
     return (
-        u.kind == "function"
-        and u.path.endswith(_SCRIPT)
-        and not _noise_path(u.path, prose=True)
-        and not is_test_unit_path(u.path)
+        path.endswith(_SCRIPT) and not _noise_path(path, prose=True) and not is_test_unit_path(path)
     )
 
 

@@ -166,6 +166,28 @@ async def test_a_missing_or_ambiguous_closure_keeps_the_page() -> None:
         assert await place_related(_state(named=True), rows, _TOOL_QUERY, []) is rows
 
 
+@pytest.mark.parametrize("target", ["makeTool", "createTools"])
+@pytest.mark.parametrize("kind", ["function", "other"])
+async def test_a_write_elsewhere_in_the_module_can_replace_either_binding(
+    target: str,
+    kind: str,
+) -> None:
+    rows = _tools(path="src/menu.js")
+    extra = _unit(
+        "replace",
+        f"{target} = (task, report) => event => task(event);",
+        path=rows[0].path,
+        start=10,
+    )
+    extra.kind = kind
+    if kind == "other":
+        extra.symbol = ""
+    rows[1] = extra
+    st = _state(named=True)
+    assert await place_related(st, rows, _TOOL_QUERY, []) is rows
+    assert not st.body_group
+
+
 @pytest.mark.parametrize("duplicate", ["makeTool", "createTools"])
 @pytest.mark.parametrize("hidden", [False, True])
 async def test_a_numbered_declaration_can_replace_a_factory_or_its_helper(
@@ -231,6 +253,7 @@ async def test_an_overwritten_property_cannot_take_the_space_of_the_interface(
 ) -> None:
     rows, first = _canvas(_METHOD.replace("{ refreshView }", "{ refreshView" + following + " }"))
     rows[0].path = "src/types.ts"
+    first[0].body = first[0].body.replace("true;", "true; // Used by refreshView.")
     tail = [
         _unit(f"item{i}", "function item() {}", path="lib/other.ts")
         for i in range(_POOL_KEEP - len(rows))
@@ -276,6 +299,19 @@ async def test_an_overwritten_property_cannot_take_the_space_of_the_interface(
     assert state.result.units[0].elided is prefer
     assert state.result.units[1].elided is not prefer
     assert state.result.tokens_returned <= cap
+
+
+@pytest.mark.parametrize("kind", ["other", "class_skeleton"])
+async def test_a_second_object_can_bind_the_requested_method(kind: str) -> None:
+    rows, first = _canvas()
+    obj = _unit("canvas", "export const canvas: Canvas = { refreshView: paint };")
+    obj.kind = kind
+    if kind == "other":
+        obj.symbol = ""
+    rows.append(obj)
+    st = _state()
+    assert await place_related(st, rows, _VIEW_QUERY, first) is rows
+    assert not st.body_group
 
 
 @pytest.mark.parametrize("typed", [False, True])

@@ -14,6 +14,7 @@ from server.code.app.search.script_evidence import (
     _MAX_UNITS,
     _code,
     _production,
+    _production_path,
     parse_script,
 )
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
@@ -104,9 +105,10 @@ def _function(unit: CodeUnit, duplicates: list[CodeUnit]) -> _Function | None:
     ):
         return None
     file = ParsedFile(path=unit.path, lang=_grammar_for(unit.path), tree=tree, source=source)
-    return _Function(
-        _children(node.child_by_field_name("body")), ScriptCalls(file), parts[0].start_line
-    )
+    calls = ScriptCalls(file)
+    if calls._occurrences(name.text) != [name]:
+        return None
+    return _Function(_children(node.child_by_field_name("body")), calls, parts[0].start_line)
 
 
 def _populates(factory: _Function, name: str) -> bool:
@@ -180,7 +182,16 @@ def _method(factory: _Function, unit: CodeUnit, owner: str, method: str) -> bool
     )
 
 
-def _callbacks(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
+def _may_replace(unit: CodeUnit, *names: str) -> bool:
+    # Fragments can start or end inside a statement. A write and a
+    # reference in one fragment are enough to leave the order alone.
+    body = unit.body
+    if len(body) > _MAX_BODY or "\\u" in body or re.search(r"\b(?:eval|with)\s*\(", body):
+        return True
+    return any(name in body for name in names) and bool(re.search(r"=|\+\+|--|\bfor\s*\(", body))
+
+
+def _callbacks(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> tuple[int, ...]:
     from server.code.app.search.function_question import named_function
 
     root = ranked[0]
@@ -220,6 +231,11 @@ def _callbacks(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
         not _production(unit)
         or unit.symbol != root.symbol.rpartition("::")[0] + "::" + helper
         or not (unit.end_line < root.start_line or unit.start_line > root.end_line)
+        or _may_replace(unit, target)
+        or any(
+            u.path == root.path and u is not unit and _may_replace(u, target, helper)
+            for u in [*ranked[1:], *duplicates]
+        )
     ):
         return ()
     return (0, matches[0])
@@ -255,20 +271,18 @@ def _nested(
     # Another factory can expose an arrow, object method or property under
     # the same name. Its spelling alone makes the receiver uncertain.
     spelling = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
-    for unit in [*ranked, *duplicates]:
-        if unit is impl or unit.kind != "function":
+    for unit in [*ranked[2:], *duplicates]:
+        if unit.path == impl.path and unnumbered(unit.symbol) == impl.symbol:
+            if unit.symbol != impl.symbol or unit.kind != "function":
+                return None
+            # The parser checks all chunks of the selected factory together.
             continue
         if (
-            unit.path == impl.path
-            and unit.symbol != impl.symbol
-            and unnumbered(unit.symbol) == impl.symbol
-        ):
+            bare_name(unnumbered(unit.symbol)) == name
+            or (name in unit.body and spelling.search(unit.body))
+            or (owner in unit.body and _may_replace(unit, owner))
+        ) and _production_path(unit.path):
             return None
-        if bare_name(unnumbered(unit.symbol)) == name or (
-            name in unit.body and spelling.search(unit.body)
-        ):
-            if _production(unit):
-                return None
     return owner, name
 
 
@@ -295,7 +309,7 @@ async def select_factory(
     if st.definition_rows:
         if str(st.definition_rows[0]["chunk_id"]) != ranked[0].unit_id:
             return ()
-        selected = _callbacks(ranked, query)
+        selected = _callbacks(ranked, query, duplicates)
         # A pair can supply the answer only if both functions are served whole.
         if any(
             u.path == ranked[i].path and unnumbered(u.symbol) == ranked[i].symbol
