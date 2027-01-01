@@ -201,8 +201,7 @@ def place_python_operations(
     query = " ".join(query.split())
     if not _eligible(st, ranked, query, fixed=_FIRST_PAGE):
         return ranked
-    if not (selected := select_operations(ranked, query, duplicates)):
-        return ranked
+    selected = select_operations(ranked, query, duplicates)
     from server.code.app.search.function_question import group_subject
 
     # "My reader r calls r.seek()" supplies an input to the question.
@@ -211,6 +210,21 @@ def place_python_operations(
         r"\1 runs ",
         query,
     )
+    if not selected:
+        budget = st.result.budget
+        if (
+            "with " not in query
+            or len(st.definition_rows) != 1
+            or (budget is not None and not budget.left_ms())
+        ):
+            return ranked
+        from server.code.app.search.python_context_manager import select_context_manager
+
+        resolved = str(st.definition_rows[0]["chunk_id"])
+        context = select_context_manager(ranked, query, duplicates, resolved)
+        if not context or (budget is not None and not budget.left_ms()):
+            return ranked
+        selected, subject = context
     if not group_subject(subject, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in selected)):
         return ranked
     ids = {str(r["chunk_id"]) for r in st.definition_rows}
