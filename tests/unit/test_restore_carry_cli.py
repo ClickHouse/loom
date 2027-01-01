@@ -5260,11 +5260,13 @@ def test_a_person_erasure_s_scrub_deleted_the_records_that_state_its_text_alone(
     `memory.redact` refuses from a caller, and no `memory.redact` row ends it: the export
     says it kept R1, and the apply, over a copy that holds a record of each, takes the one
     that states A and leaves the one stamped with the version alone, on every path that
-    judges records. Another redaction of v10 takes both."""
+    judges records. So does a source removal's scrub of a version it purged. Another
+    redaction of v10 takes both."""
     import server.memory.store as memory_repo
     from server.memory.app import curation
     from server.memory.domain.redaction_lineage import (
         ERASURE_SCRUB_REASON,
+        SOURCE_REMOVAL_SCRUB_REASON,
         RecordStamp,
         Version,
     )
@@ -5315,7 +5317,86 @@ def test_a_person_erasure_s_scrub_deleted_the_records_that_state_its_text_alone(
         ]
 
     assert taken(f"{ERASURE_SCRUB_REASON}|human:t") == [{"stating"}] * 4
+    assert taken(f"{SOURCE_REMOVAL_SCRUB_REASON}|human:t") == [{"stating"}] * 4
     assert taken("pii|human:t") == [{"emptied", "stating"}] * 4
+
+
+def test_a_redaction_under_the_shadow_ties_a_record_by_its_text_alone() -> None:
+    """Every typed record is stored under the target, whose versions tie it by stamp and
+    text. A version stored under the derived shadow is none of them: its redaction deleted
+    the record that states its text and no version of the target's, and left the one stamped
+    beside a version of the target."""
+    from server.memory.domain.redaction_lineage import RecordStamp, Version
+
+    history = [Version(10, _decision_sha("B"))]
+    records = [
+        RecordStamp("shadow's", 11, _decision("A"), "decision"),
+        RecordStamp("target's", 12, _decision("B"), "decision"),
+    ]
+    entry = _redaction(AFTER) | {"version": 10, "sha": _decision_sha("A")}
+
+    def tied(namespace: str) -> list[str]:
+        e = entry | {"namespace": namespace}
+        return restore_carry._tied_records(e, history, [10], records, live=None)
+
+    assert tied("n~derived") == ["shadow's"]
+    assert tied("n") == ["target's"]
+
+
+def test_a_redaction_whose_mark_deleted_the_key_kept_no_head_s_record() -> None:
+    """A `memory.redact` call that may have stopped judged the records as the key stood at
+    its mark: with a tombstone as its newest version the key had no head, so the record of
+    the redacted version's text went, which a live head of that text would have kept."""
+    from server.memory.domain.redaction_lineage import RecordStamp, Version
+
+    sha = _decision_sha("A")
+    records = [RecordStamp("r1", 11, _decision("A"), "decision")]
+    entry = _redaction(AFTER) | {"version": 10, "sha": sha, "ended_at": ""}
+    first = Version(10, sha, redacted=True)
+    for tombstoned, kept in ((True, []), (False, ["r1"])):
+        history = [first, Version(20, sha, tombstoned=tombstoned)]
+        assert restore_carry._kept_records(records, ["decision"], history, entry) == kept
+
+
+def test_an_expiry_s_mark_names_no_redaction_call() -> None:
+    """The mark of an `anonymize` expiry is no call's reason and actor: the rows the carried
+    call scrubs beside the expired one store neither."""
+    from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+
+    assert restore_carry._reason_mark({"redaction_reason": "leak|human:t"}) == "leak|human:t"
+    for mark in (ANONYMIZED_REASON, f"{ANONYMIZED_REASON}:2027-01-01|worker"):
+        assert restore_carry._reason_mark({"redaction_reason": mark}) == "|"
+
+
+def test_a_carried_redaction_s_requests_go_under_both_names_of_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`memory.redact` deletes the change requests on its key under the target and the
+    derived shadow, whichever name the version is stored under: so does the carry, by the
+    redaction's time and less those the store kept, which the dry run only counts."""
+    from server.memory.app import curation
+    from server.memory.store import change_requests
+
+    asked: list[tuple[str, list[str], Any, datetime, Any]] = []
+
+    async def held(org: str, names: Any, keys: Any, *, through: Any, kept: Any, ch: Any) -> bool:
+        asked.append(("held", list(names), keys, through, kept))
+        return True
+
+    async def purge(org: str, names: Any, keys: Any, *, through: Any, kept: Any, ch: Any) -> None:
+        asked.append(("purge", list(names), keys, through, kept))
+
+    monkeypatch.setattr(change_requests, "held_on_keys", held)
+    monkeypatch.setattr(change_requests, "purge_keys", purge)
+    through = datetime(2026, 1, 1)
+    of = [("a", "u", "-", "k")], through, None
+    for namespace in ("n", "n~derived"):
+        for apply in (False, True):
+            asked.clear()
+            key = ("o", namespace, "a", "u", "-", "k")
+            assert asyncio.run(curation.purge_change_requests(key, apply=apply, through=through))
+            ops = ["held", "purge"] if apply else ["held"]
+            assert asked == [(op, ["n", "n~derived"], *of) for op in ops]
 
 
 def test_a_dry_run_takes_what_a_held_version_s_call_would(
@@ -8806,34 +8887,56 @@ def test_the_rows_derived_from_a_shadow_s_key_are_read_where_its_delete_left_the
         if table in c.sql
     }
     assert asked == {
-        "loom.memory_records": [("n", "k"), ("n~derived", "k")],
+        "loom.memory_records": [("n", "k")],
         "loom.procedure_runs": [("n", "k")],
         "ARRAY JOIN": [("n", "src:k"), ("n~derived", "src:k")],
     }
 
 
-def test_a_carried_delete_closes_a_sweep_s_records_under_the_row_s_own_name() -> None:
-    """A delete closes a kind's records under the key's target and a blacklist sweep under
-    the name its row is stored under (`tombstone_cascade_by_ids`): the carry of a row under
-    a derived shadow closes each by its own, and of any other row as one, the later bound of
-    each schema."""
+@pytest.mark.parametrize("namespace", ["n", "n~derived"])
+@pytest.mark.parametrize("cleared", [True, False])
+def test_a_carried_delete_closes_a_sweep_s_records_under_the_key_s_target(
+    monkeypatch: pytest.MonkeyPatch, namespace: str, cleared: bool
+) -> None:
+    """A delete and a blacklist sweep close a kind's records under the key's target,
+    whichever name the row is stored under (`tombstone_cascade_by_ids`): so does the carry
+    of either, each schema once, below the last that removed a row of it, whether clears and
+    sweeps alone removed the key (`cleared`) or a delete did too."""
+    import server.memory.store as memory_repo
     from server.memory.app import handlers
     from server.memory.domain.record_kinds import KINDS
+    from server.memory.store.rows import MemoryRow
 
     at = datetime(2026, 1, 1)
-    decision, requirement = KINDS["decision"].schema, KINDS["requirement"].schema
-    types = {"decision": Removed(7, at)}
+    closed: list[tuple[str, str, int]] = []
+
+    async def close(org: str, name: str, key: str, writer: Any, **kw: Any) -> int:
+        closed.append((name, kw["schema"], kw["version"]))
+        return 0
+
+    async def nothing(*a: Any, **kw: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(memory_repo, "close_writer_records", close)
+    monkeypatch.setattr(memory_repo, "tombstone_embeddings_for_key", nothing)
+    monkeypatch.setattr(handlers, "_retire_searched", nothing)
+    writer = {"agent": "a", "user_id": "u", "session_id": "-"}
+    row = MemoryRow.model_construct(
+        org="o", namespace=namespace, **writer, memory_key="k", memory_type="decision"
+    )
+    types = {} if cleared else {"decision": Removed(7, at)}
     swept = {"decision": Removed(9, at), "requirement": Removed(8, at)}
-
-    def bounds(namespace: str) -> list[tuple[str, int, bool]]:
-        row = SimpleNamespace(namespace=namespace)
-        return handlers._record_bounds(row, {"decision"}, 10, types, swept)
-
-    assert bounds("n") == sorted([(decision, 9, False), (requirement, 8, False)])
-    assert bounds("n~derived") == [
-        (decision, 7, False),
-        *sorted([(decision, 9, True), (requirement, 8, True)]),
-    ]
+    if cleared:
+        carry = handlers._carried_retire(
+            row, version=10, trace=None, before=at, types=types, cleared=True, swept=swept
+        )
+    else:
+        carry = handlers._retire_followers(
+            row, version=10, op="memory.delete", carried=(10, at), types=types, swept=swept
+        )
+    asyncio.run(carry)
+    schemas = {KINDS["decision"].schema: 9, KINDS["requirement"].schema: 8}
+    assert sorted(closed) == sorted(("n", schema, below) for schema, below in schemas.items())
 
 
 def test_a_delete_call_proves_its_tombstone_under_the_derived_shadow() -> None:

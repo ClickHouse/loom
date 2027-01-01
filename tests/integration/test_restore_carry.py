@@ -4893,11 +4893,11 @@ async def test_a_carried_sweep_of_a_decision_in_the_shadow_closes_what_the_store
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A blacklist sweep closes the records of a swept row's kind under the name the row
-    is stored under (`tombstone_cascade_by_ids`), while a decision's record is written
-    under the namespace. A decision whose row is held under the derived shadow alone is
-    swept after the backup: the apply tombstones the row and leaves the record as the
-    store's sweep left it."""
+    """A blacklist sweep closes the records of a swept row's kind under the key's target
+    (`tombstone_cascade_by_ids`), where a decision's record is written whichever name its
+    row is stored under. A decision whose row is held under the derived shadow alone is
+    swept after the backup: the apply tombstones the row and closes the record, as the
+    store's sweep did."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -4946,7 +4946,7 @@ async def test_a_carried_sweep_of_a_decision_in_the_shadow_closes_what_the_store
     ended = datetime.now(UTC)
     swept = await o.call("blacklist.add", {"pattern": own, "reason": "r", "sweep": True})
     assert _live_names(ch_client, o.org, key) == [], swept  # the store's sweep took the row
-    kept = _count(ch_client, active, o.org, k=key)  # and closed no record under the target
+    assert _count(ch_client, active, o.org, k=key) == 0  # and closed its record
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
@@ -4961,7 +4961,7 @@ async def test_a_carried_sweep_of_a_decision_in_the_shadow_closes_what_the_store
         out = capsys.readouterr().out
         assert rc == 0, out
         assert _live_names(ch_client, o.org, key) == ([] if apply else [f"{o.ns}~derived"]), out
-        assert _count(ch_client, active, o.org, k=key) == (kept if apply else 1), out
+        assert _count(ch_client, active, o.org, k=key) == (0 if apply else 1), out
 
 
 @pytest.mark.parametrize("held", ["the store's tombstone", "no row"])

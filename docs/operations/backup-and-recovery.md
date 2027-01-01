@@ -2618,16 +2618,15 @@ its person's user, which the call need not name, so the audit row of the `memory
 that removed it proves it by the tombstone's version, agent and session, as the row the
 call answered with or as the kept one it removed beside it.
 
-A blacklist sweep closes the records of a swept
-row's kind under the name the row is stored under, and so does its carry: a swept row
-under the shadow leaves the record under the target, as the store's sweep left it. A
-`memory.delete` that served the caller no version tombstoned each one it did not serve,
-with neither a refusal nor a call that names it: the file holds none of them, and the
-copy serves such a version again to a reader of its label. List those deletes before
-stopping the deployment: `audit.list` with `event_type` `memory.delete` and `since` the
-backup's start names each call, and a row whose `tombstoned` is false one that served
-none; once the deployment serves, delete each such key again with a token that reads its
-labelled version.
+A blacklist sweep closes the records of a swept row's kind under the key's target,
+whichever name the row is stored under, and so does its carry. A `memory.delete` that
+served the caller no version tombstoned each one it did not serve, with neither a
+refusal nor a call that names it: the file holds none of them, and the copy serves such
+a version again to a reader of its label. List those deletes before stopping the
+deployment: `audit.list` with `event_type` `memory.delete` and `since` the backup's
+start names each call, and a row whose `tombstoned` is false one that served none; once
+the deployment serves, delete each such key again with a token that reads its labelled
+version.
 
 A revocation that would leave a namespace no admin whose grant does not expire is refused
 when its other lasting admin was granted after the backup: start the server with its
@@ -2666,9 +2665,11 @@ again, it issues only what the copy still lacks. The erasure's receipt, from `er
 of the restored copy.
 
 The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
-removals, the lower role or the expiry to come of a grant changed since, copy rules and webhooks removed since, token revocations, signing keys or bots,
-and nothing written after the backup: the restore loses those writes, and they are not
-carried.
+removals, the lower role or the expiry to come of a grant changed since, copy rules and
+webhooks removed since, token revocations, signing keys or bots, an organization's
+[public grants switch](../features/namespaces-and-sharing.md#public-grants) turned off
+since, which the copy turns on again, and nothing written after the backup: the restore
+loses those writes, and they are not carried.
 
 A file exported from a restored copy holds what the copy holds. A delete the apply
 skipped, the copy holding no such key or holding it deleted already, is not in it, and
