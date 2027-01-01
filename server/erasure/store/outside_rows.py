@@ -19,7 +19,7 @@ from typing import Any, Final
 
 from server.core.ch import decision_settings, sequential_reads
 from server.core.datetimes import naive_utc_now_ms
-from server.core.naming import mirror_name_sql
+from server.core.naming import SHADOW_SUFFIX, mirror_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import delete_scoped
 from server.erasure.store.predicates import NS_EQ, OUTSIDE_ROW_USER
@@ -40,13 +40,16 @@ _READ: Final = (
 _LISTABLE: Final = " AND per_item = 0 AND NOT " + mirror_name_sql()
 
 
-# A recorded row's place in what a preview lists and counts: a decision's row key with
-# the name it was recorded under replaced by its namespace, so a decision recorded before
-# and after a labelled write moved it into the derived shadow is one row (the namespace
-# names hold no character JSON escapes); any other row's own key.
+# A recorded row's place in what a preview lists and counts: a decision recorded under
+# the derived shadow's name has its row key without the shadow's suffix, so a decision
+# recorded before and after a labelled write moved it there is one row; any other row
+# has its own key. JSON escapes a name one character at a time and a quote inside it as
+# `\"`, so the first suffix followed by a closing quote ends the first part, and the
+# text left is the namespace's key as `speaker_items.key_text` writes it, whatever the
+# name's alphabet.
 _LISTED_KEY: Final = (
-    "if(kind = 'decision', replaceOne(row_key, concat('[', JSONExtractRaw(row_key, 1)),"
-    " concat('[', toJSONString(namespace))), row_key)"
+    "if(kind = 'decision' AND JSONExtractString(row_key, 1) = concat(namespace,"
+    f" '{SHADOW_SUFFIX}'), replaceOne(row_key, '{SHADOW_SUFFIX}\", ', '\", '), row_key)"
 )
 
 

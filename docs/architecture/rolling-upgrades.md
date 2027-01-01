@@ -36288,7 +36288,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `test_a_later_confirmation_purges_a_decision_recorded_under_the_shadows_name`),
       `tests/unit/test_outside_rows.py`
       (`test_a_preview_lists_a_decision_stored_in_the_shadow_only_where_its_label_reads`,
-      `test_a_decision_recorded_under_both_names_is_listed_and_counted_once`),
+      `test_a_decision_recorded_under_both_names_is_listed_and_counted_once`,
+      `test_a_decision_under_a_name_whose_key_text_escapes_is_listed_once_at_its_key`),
       `tests/unit/test_decision_cascade_legs.py`
       (`test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_name`) and
       `tests/unit/test_decision_purge.py`

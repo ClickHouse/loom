@@ -6,7 +6,7 @@ deletes its rows, a user erasure deletes those whose key names the user and the 
 counts none left, a preview lists the rows where its caller administers (a shadow row
 only where it reads every namespace of each label the row was left under, a decision
 stored in the shadow alike, read past the ones it may not list, a decision recorded under
-both names once) and counts the rest, and a later confirmation over the stored rows
+both names once, whatever its name's alphabet) and counts the rest, and a later confirmation over the stored rows
 purges a decision whose source a rewrite emptied, on the runs recorded.
 
 A defect these fail on: a column a mark drops or a read misbinds, a judged row that keeps
@@ -438,6 +438,27 @@ async def test_a_decision_recorded_under_both_names_is_listed_and_counted_once(
     readable.clear()
     hidden = await speaker_outside.preview(ORG, person, ["ops"], may_admin)
     assert [r.key for r in hidden.rows] == ["demo-monday"] and hidden.more == 1
+
+
+async def test_a_decision_under_a_name_whose_key_text_escapes_is_listed_once_at_its_key(
+    ch: KeptCH,
+) -> None:
+    """An existing namespace may have a name of another alphabet, which a key's JSON
+    escapes: its decision recorded under it and under its shadow is counted and listed
+    once, by the shadow's key and label set, at the key text the namespace's record has;
+    an agent whose name ends as a shadow's does is not read as one. Fails when the listed
+    key is built by encoding the name again."""
+    ns = "Team/\u00dcn\u00ef"
+    here = key_text((ns, EXTRACTOR_AGENT, "-", "-", "ship"))
+    apart = key_text((f"{ns}~derived", EXTRACTOR_AGENT, "-", "-", "ship"))
+    odd = key_text((ns, "bot~derived", "-", "-", "ship"))
+    await outside_rows.record(ORG, E1, [_left(ns, here), _left(ns, odd)], ANA, ch=ch)
+    await outside_rows.record(ORG, E2, [replace(_left(ns, apart), label_set_id=7)], ANA, ch=ch)
+    assert await outside_rows.counts(ORG, [ns], ANA, ch=ch) == {ns: 2}
+    rows = await outside_rows.listed(ORG, [ns], ANA, kinds=["decision"], limit=10, ch=ch)
+    assert sorted((r.row_key, r.label_set_ids, r.cursor) for r in rows) == sorted(
+        [(apart, (7,), here), (odd, (0,), odd)]
+    )
 
 
 async def test_rows_the_caller_may_not_list_take_no_place_in_the_list(
