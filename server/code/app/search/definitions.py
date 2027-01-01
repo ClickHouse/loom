@@ -513,8 +513,11 @@ def _java_methods(
         path = str(row["path"])
         if row.get("kind") == "function" and path.endswith(".java"):
             found[name] = None if name in found else (path, str(row["qualified_name"]))
-    for name, key in found.items():
-        methods[name] = key if counts[name] < _SYMBOLS_PER_NAME else None
+    for name, count in counts.items():
+        if count >= _SYMBOLS_PER_NAME:
+            methods[name] = None
+        elif name in found:
+            methods[name] = found[name]
 
 
 def literal_definitions(literals: list[str], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

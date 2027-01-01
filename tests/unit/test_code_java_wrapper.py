@@ -465,11 +465,14 @@ async def test_a_named_class_can_hide_a_factory_signature(setup: str, signature:
     assert not state.body_group
 
 
-@pytest.mark.parametrize("collision", ["none", "other", "limit", "missing"])
+@pytest.mark.parametrize("collision", ["none", "other", "limit", "foreign_limit", "missing"])
 async def test_only_a_unique_lookup_can_clear_an_opaque_outline(collision: str) -> None:
     rows, st = _rows(), _state(1, 2)
-    rows[1].body = "class InputKey {\n @Deprecated\n # … body elided …\n}\n"
-    assert not select_java_wrapper(rows, _QUERY, [])
+    if collision == "foreign_limit":
+        assert select_java_wrapper(rows, _QUERY, []) == (7, 5)
+    else:
+        rows[1].body = "class InputKey {\n @Deprecated\n # … body elided …\n}\n"
+        assert not select_java_wrapper(rows, _QUERY, [])
     method = dict(
         name="buffered", qualified_name=rows[7].symbol, path=rows[7].path, kind="function"
     )
@@ -478,6 +481,8 @@ async def test_only_a_unique_lookup_can_clear_an_opaque_outline(collision: str) 
         names = [method, other]
     elif collision == "limit":
         names = [method, *[dict(other, path=f"other{i}.py") for i in range(_SYMBOLS_PER_NAME - 1)]]
+    elif collision == "foreign_limit":
+        names = [dict(other, path=f"other{i}.py") for i in range(_SYMBOLS_PER_NAME)]
     else:
         names = [] if collision == "missing" else [method]
     repo = AsyncMock()
