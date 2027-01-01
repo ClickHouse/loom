@@ -438,18 +438,49 @@ async def redact_other_name(
     (`insert_versions_over_heads`), so the caller's next call redacts it."""
     if not found:
         return Redaction(left=False, refused=0)
-    with pipeline_actor(CASCADE_ACTOR):
-        out = await _redact_versions(
-            org,
-            other_name((org, *key))[1:],
-            found,
-            reason=SOURCE_REMOVAL_SCRUB_REASON,
-            redacted_by=CASCADE_ACTOR,
-        )
+    out = await _redact_found(org, other_name((org, *key))[1:], found)
     left = await stating_under_other_name(
         org, key, texts, scrubbed=scrubbed, keeping=keeping, written_by=written_by
     )
     return Redaction(left=bool(left) or out.unresolved > 0, refused=out.refused)
+
+
+async def stating_under_own_name(
+    org: str, key: MemoryKey, *, keeping: Collection[str], written_by: Collection[str]
+) -> dict[int, str]:
+    """The memory versions of the extractor's decision `key` under the namespace's name,
+    not redacted, whose text one of the actors `written_by` wrote under either name of the
+    key, and none of `keeping`, each with its content hash (`store.versions_stating`): what
+    the extractor wrote of a row the lineage worker keeps there, where a move stored it
+    back from the derived shadow (`decision_residue`), in one read."""
+    return await store.versions_stating(org, key, (), keeping=keeping, written_by=written_by)
+
+
+async def redact_own_name(
+    org: str,
+    key: MemoryKey,
+    *,
+    found: Mapping[int, str],
+    keeping: Collection[str],
+    written_by: Collection[str],
+) -> Redaction:
+    """The memory versions `found` of the extractor's decision `key` under the namespace's
+    name, the caller's read of `stating_under_own_name`, redacted as `redact_other_name`
+    redacts them under the other name, then read again: whether a version is left."""
+    if not found:
+        return Redaction(left=False, refused=0)
+    out = await _redact_found(org, key, found)
+    left = await stating_under_own_name(org, key, keeping=keeping, written_by=written_by)
+    return Redaction(left=bool(left) or out.unresolved > 0, refused=out.refused)
+
+
+async def _redact_found(org: str, at: MemoryKey, found: Mapping[int, str]) -> _Redacted:
+    """The memory versions `found` of the decision at `at` redacted for the removal of
+    their source (`_redact_versions`), by the cascade."""
+    with pipeline_actor(CASCADE_ACTOR):
+        return await _redact_versions(
+            org, at, found, reason=SOURCE_REMOVAL_SCRUB_REASON, redacted_by=CASCADE_ACTOR
+        )
 
 
 async def mutations_running() -> bool:

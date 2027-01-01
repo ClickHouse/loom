@@ -38929,8 +38929,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       first. Where the head there is a move's tombstone, N reads the key's row under the
       namespace's name, one statement a page: a row holding the tombstone's memory id
       lives on there, with no edge that stands, and N judges that row by the same rules,
-      taking it with the decision under both names; with no such row, a purge took the
-      name after the move, and the tombstone is taken as a delete's. Each head it takes is
+      its author read from the shadow first, taking it with the decision under both
+      names, and where it keeps it under a privacy cause, redacting the extractor's texts
+      from its history under both names; with no such row, a purge took the name after
+      the move, and the tombstone is taken as a delete's. Each head it takes is
       audited `deleted` under its row's label and counted in the pass's `deleted`. N's
       cascade and expiry, where they keep the row a person stands behind there and purge
       the namespace's name alone (rule 1437), write a restore the row's own `kept` edge

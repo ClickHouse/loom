@@ -29,13 +29,15 @@ Each residue key is judged as the cascade judges a decision's row in the shadow,
 head read at the version the page read (a head at another version, written since or not in
 the history yet, leaves the key for a later turn). Where that head is a move's tombstone
 (`labels.left_by_a_move`) and the namespace's name holds a row with its memory id, the
-memory lives on there, and that row is judged; where the name holds none, a purge took it
-there after the move, and the tombstone is judged as a delete's. A served row a person or
-a process stands behind (`decision_lineage.frozen_by`, or a restore its purge marked)
-stays, unless a provider's terms or the orphaned purge took the decision, and under a
-privacy cause its history loses the texts the extractor wrote there, its own text kept as
-decided and as proposed; a served row whose author is not read waits, since the frozen
-rule is never guessed; any other row, a tombstone a delete left or history alone, is
+memory lives on there, and that row is judged in place of the tombstone, its author read
+from the shadow first, where its versions before the move are; where the name holds none,
+a purge took it there after the move, and the tombstone is judged as a delete's. A served
+row a person or a process stands behind (`decision_lineage.frozen_by`, or a restore its
+purge marked) stays, unless a provider's terms or the orphaned purge took the decision,
+and under a privacy cause its history loses the texts the extractor wrote, in the shadow
+and, for a row living on, under the namespace's name too, its own text kept as decided
+and as proposed; a served row whose author is not read waits, since the frozen rule is
+never guessed; any other row, a tombstone a delete left or history alone, is
 purged there with every version and copy (`decision_purge.purge_other_name`), and a row
 living on under the namespace's name with the key's rows under both names
 (`decision_purge.purge_keys`), over the version of the row the pass judged, so a write
@@ -54,12 +56,13 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core import audit_label
 from server.core.ch import decision_reads
+from server.core.naming import shadow_of
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.memory.app import decision_cascade_acts, decision_lineage, decision_purge
 from server.memory.domain.labels import left_by_a_move
@@ -202,6 +205,7 @@ async def sweep(
         kept=judged.kept,
         taken={k: judged.causes[k] for k in judged.taken},
         counts=counts,
+        here=judged.here,
     )
     left = prepared.left or judged.left
     for group in _groups(prepared.ready, judged):
@@ -226,12 +230,12 @@ async def _judge(
     org: str, namespace: str, residues: Mapping[str, Residue], versions: Mapping[str, int]
 ) -> _Page:
     """The residue keys' heads in the shadow, read once, and the authors of the served
-    rows judged whose purge marked no restore, each key judged (`_judged`) over a head at
-    the version the page read, or none. A head at another version (a write since the
-    page's read, or one whose history has not reached `loom.memory_versions` yet) leaves
-    its key for a later turn. A key whose head there is a move's tombstone is judged by its
-    row under the namespace's name where the memory lives on there (`_living_on`), and
-    otherwise as a tombstone a delete left."""
+    rows judged whose purge marked no restore (`_authors`), each key judged (`_judged`)
+    over a head at the version the page read, or none. A head at another version (a write
+    since the page's read, or one whose history has not reached `loom.memory_versions`
+    yet) leaves its key for a later turn. A key whose head there is a move's tombstone is
+    judged by its row under the namespace's name where the memory lives on there
+    (`_living_on`), and otherwise as a tombstone a delete left."""
     idents = {k: _ident(org, namespace, k) for k in residues}
     read = await decision_purge.rows_under_other_name(list(idents.values()))
     there = {k: read[i] for k, i in idents.items() if i in read}
@@ -241,10 +245,12 @@ async def _judge(
         org, namespace, {k: row for k, row in there.items() if left_by_a_move(row)}
     )
     heads = there | here
-    served = [
-        row for k, row in heads.items() if decision_lineage.served(row) and not residues[k].restored
-    ]
-    authors = await decision_lineage.content_authors_of(org, namespace, served) if served else {}
+    served = {
+        k: row
+        for k, row in heads.items()
+        if decision_lineage.served(row) and not residues[k].restored
+    }
+    authors = await _authors(org, namespace, served, here)
     page = _Page(
         {k: r.cause for k, r in residues.items()}, heads, frozenset(here), left=bool(rewritten)
     )
@@ -259,14 +265,35 @@ async def _judge(
     return page
 
 
+async def _authors(
+    org: str, namespace: str, served: Mapping[str, MemoryRow], here: Collection[str]
+) -> dict[str, str]:
+    """memory_key → the author of each served row's content
+    (`decision_lineage.content_authors_of`): for a row in the shadow, read under the
+    namespace's name first, and for a row of `here`, under the shadow first, where its
+    versions before the move are. The move's own version under the namespace's name names
+    the last writer before the move (a pinner, a copier) and is read only for a text first
+    written there."""
+    there = [row for k, row in served.items() if k not in here]
+    moved = [row for k, row in served.items() if k in here]
+    authors: dict[str, str] = {}
+    if there:
+        authors |= await decision_lineage.content_authors_of(org, namespace, there)
+    if moved:
+        authors |= await decision_lineage.content_authors_of(org, shadow_of(namespace), moved)
+    return authors
+
+
 async def _living_on(
     org: str, namespace: str, moves: Mapping[str, MemoryRow]
 ) -> dict[str, MemoryRow]:
-    """The row under the namespace's name, tombstoned or not, of each key of `moves`
-    (whose head in the shadow is a move's tombstone, `labels.left_by_a_move`) that holds
-    that tombstone's memory id: a keyed write, a copy, a restore or a declassify stored the
-    memory there, where it lives on. A key whose name holds no such row was purged there
-    after the move, and its tombstone in the shadow is a delete's."""
+    """The newest row under the namespace's name of each key of `moves` (whose head in the
+    shadow is a move's tombstone, `labels.left_by_a_move`) that holds that tombstone's
+    memory id: a keyed write, a copy, a restore or a declassify stored the memory there,
+    where it lives on, and the pass judges that row in place of the tombstone. A row there
+    that is tombstoned is not served, so its key goes, with its rows under both names. A
+    key whose name holds no such row was purged there after the move, and its tombstone in
+    the shadow is a delete's."""
     found = await _heads_here(org, namespace, list(moves))
     return {k: row for k, row in found.items() if str(row.memory_id) == str(moves[k].memory_id)}
 
@@ -339,17 +366,15 @@ async def _audit_taken(
     org: str, namespace: str, headed: list[str], page: _Page, pass_id: str, counts: Counter[str]
 ) -> None:
     """Each key of `headed` (those whose row the pass judged) whose row is gone when read
-    again under the name that held it, audited `deleted` and counted in the pass's
-    `deleted`: a row the purge left stays unaudited for the turn that takes it."""
+    again under the name that held it, or for a key living on under the namespace's name,
+    under neither name, audited `deleted` and counted in the pass's `deleted`: a row the
+    purge left stays unaudited for the turn that takes it, so a key is audited once."""
     if not headed:
         return
+    there = await decision_purge.rows_under_other_name([_ident(org, namespace, k) for k in headed])
+    still = {ident[5] for ident in there}
     if headed[0] in page.here:
-        still = set(await _heads_here(org, namespace, headed))
-    else:
-        there = await decision_purge.rows_under_other_name(
-            [_ident(org, namespace, k) for k in headed]
-        )
-        still = {ident[5] for ident in there}
+        still |= set(await _heads_here(org, namespace, headed))
     subjects = [
         _subject(org, namespace, page.heads[k], page.causes[k], pass_id)
         for k in headed
