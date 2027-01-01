@@ -281,6 +281,19 @@ async def test_an_inner_closing_brace_cannot_prove_the_trait_default_is_inherite
     assert not st.body_group
 
 
+@pytest.mark.parametrize("keep_type", [True, False])
+async def test_a_trait_call_can_name_a_different_receiver_that_inherits_a_default(
+    keep_type: bool,
+) -> None:
+    rows = _delay_calls()
+    if not keep_type:
+        rows = [u for u in rows if not u.symbol.endswith("::Pair")]
+    st = _state()
+    query = "I use beacons::Pulse::delay. I call Pulse::signal on a Pair. What happens?"
+    assert (await _order(st, rows, query))[:5] == rows[:5]
+    assert not st.body_group
+
+
 @pytest.mark.parametrize("evidence", ["method", "outline", "both", "structure"])
 async def test_a_bare_call_on_another_named_type_does_not_select_the_adapter(evidence: str) -> None:
     rows = _delay_calls()

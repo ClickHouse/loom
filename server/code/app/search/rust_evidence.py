@@ -893,7 +893,9 @@ def _adapters(
     selected = {entry.unit_id} if entry in ranked[:_FIRST_PAGE] else set()
     words = set(re.findall(r"\b\w+\b", prose))
     for i, parts in enumerate(names[1:], 1):
-        if len(parts) == 1 and _other_receiver(hits, words, shape.owner, trait, parts[-1]):
+        # A trait qualifies the method, but does not fix the receiver.
+        role = parts[0] if len(parts) == 2 else trait
+        if _other_receiver(hits, words, shape.owner, role, parts[-1]):
             return None
         default = pool.one(f"{trait}::{parts[-1]}", first.path)
         method = _adapter_member(pool, shape, trait, parts, default)
