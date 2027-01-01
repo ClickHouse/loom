@@ -146,6 +146,10 @@ Claude Code prints when the session ends. Agent time is Harbor's native agent
 execution interval. End-to-end time also includes setup, artifact transfer, hidden
 verification and index audits. Explicit test commands can be counted from shell
 calls; commands that hide tests inside scripts are not classified as test runs.
+Session transcripts supply the text the Loom plugin's hooks added per hook event,
+with the memory keys and files it named; an attempt with no Loom tool call and no
+such text is no Loom use. A Loom attempt without the plugin is a failed treatment,
+not a result, and two in a row stop the run.
 
 The trusted controller retains the dataset's evaluator and reference patches.
 Runtime outputs and task tokens belong outside version control. The resource

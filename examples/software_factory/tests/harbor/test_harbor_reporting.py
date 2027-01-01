@@ -356,6 +356,60 @@ class HarborReporting(unittest.TestCase):
         self.assertIs(charts["blind_judge"], False)
         self.assertNotIn("judge_fixed", [metric["key"] for metric in charts["metrics"]])
 
+    def test_loom_engagement_is_reported_per_arm_and_per_attempt(self):
+        cohort = ("baseline", "loom-scip", "loom-scip-memory")
+        self.build(cohort)
+        self.add(27)
+        context = [
+            {
+                "event": "PostToolUse",
+                "chars": 40,
+                "memory_keys": ["flask-memory/project/pitfall/a"],
+                "code_paths": ["src/flask/app.py"],
+            }
+        ]
+        for entry in self.entries:
+            result = entry["result"]
+            loom = result["arm"] != "baseline"
+            result.update(
+                loom_tool_calls=0,
+                loom_hook_chars=40 if result["arm"] == "loom-scip" else 0,
+                loom_hook_context=context if result["arm"] == "loom-scip" else [],
+                no_loom_use=result["arm"] != "loom-scip",
+                failed_treatment=loom and entry["order"] == 2,
+            )
+        report = generate_reports(self.protocol, self.entries)
+        arms = report["primary_arms"]
+        self.assertEqual(arms["loom-scip"]["loom_hook_chars"], 360)
+        self.assertEqual(arms["loom-scip-memory"]["no_loom_use"], 9)
+        self.assertEqual(arms["loom-scip-memory"]["failed_treatments"], 1)
+        comparison = (self.root / "reports/COMPARISON.md").read_text()
+        self.assertIn("## Loom engagement", comparison)
+        self.assertIn("| Loom + SCIP | 0 | 360 | 0 | 0 |", comparison)
+        self.assertIn(
+            "1 Loom + SCIP + historical memory attempt(s) ran without the Loom plugin: "
+            "failed treatments, not results.",
+            comparison,
+        )
+        self.assertIn(
+            "Loom + SCIP + historical memory used no Loom in any attempt, so it says nothing "
+            "about Loom, whatever its reward.",
+            comparison,
+        )
+        self.assertNotIn("No Loom used no Loom", comparison)
+        pages = self.root / "reports/attempts"
+        page = (pages / "attempt-01.md").read_text()
+        self.assertIn("### Hook-added Loom context", page)
+        self.assertIn(
+            "| PostToolUse | 40 | `flask-memory/project/pitfall/a` | `src/flask/app.py` |", page
+        )
+        self.assertIn("Hook-added Loom context: none.", (pages / "attempt-00.md").read_text())
+        self.assertIn("a failed treatment, not a result", (pages / "attempt-02.md").read_text())
+        charts = read(self.root / "reports/charts.json")
+        self.assertIn("loom_hook_chars", [metric["key"] for metric in charts["metrics"]])
+        failed = [row["order"] for row in charts["attempts"] if row["failed_treatment"]]
+        self.assertEqual(failed, [2])
+
     def test_partial_reports_keep_expected_counts_and_null_cells(self):
         self.add(4)
         report = generate_reports(self.protocol, self.entries)

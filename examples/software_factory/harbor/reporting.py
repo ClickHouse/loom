@@ -423,6 +423,9 @@ def _summary(slots, observed):
         "agent_test_requests": _known_sum(records, "agent_test_requests"),
         "agent_test_runs": _known_sum(records, "agent_test_runs"),
         "loom_tool_calls": _known_sum(records, "loom_tool_calls"),
+        "loom_hook_chars": _known_sum(records, "loom_hook_chars"),
+        "no_loom_use": sum(r.get("no_loom_use") is True for r in records),
+        "failed_treatments": sum(r.get("failed_treatment") is True for r in records),
         "memory_rows_written": _known_sum(records, "memory_rows_written"),
         "full_suite_regressions": _known_sum(records, "full_suite_regressions"),
         "judge_fixed": _known_sum(records, "judge_fixed"),
@@ -464,6 +467,51 @@ def _table(arms):
             f"| {_number(info['mean_end_to_end_s'])} |"
         )
     return "\n".join(lines) + "\n"
+
+
+def _engagement_table(arms):
+    """Each arm's Loom use: tool calls and the context the plugin's hooks added."""
+    lines = [
+        "| Arm | Loom tool calls | Hook-added Loom text (characters) "
+        "| Attempts with no Loom use | Failed treatments |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    notes = []
+    for arm, info in arms.items():
+        lines.append(
+            f"| {PRIMARY[arm].label} | {_number(info['loom_tool_calls'], 0)} "
+            f"| {_number(info['loom_hook_chars'], 0)} | {info['no_loom_use']} "
+            f"| {info['failed_treatments']} |"
+        )
+        if PRIMARY[arm].mode == "baseline":
+            continue
+        if info["failed_treatments"]:
+            notes.append(
+                f"{info['failed_treatments']} {PRIMARY[arm].label} attempt(s) ran without the "
+                "Loom plugin: failed treatments, not results."
+            )
+        if info["observed"] and info["no_loom_use"] == info["observed"]:
+            notes.append(
+                f"{PRIMARY[arm].label} used no Loom in any attempt, so it says nothing about "
+                "Loom, whatever its reward."
+            )
+    return "\n".join(lines) + "\n" + "".join(f"\n{note}\n" for note in notes)
+
+
+def _hook_context_section(record):
+    """What the plugin's hooks added to one attempt: each injection's event, size, and
+    the memory keys and code paths it named."""
+    found = record.get("loom_hook_context")
+    if found is None:
+        return "Hook-added Loom context: unknown (no session transcript).\n\n"
+    if not found:
+        return "Hook-added Loom context: none.\n\n"
+    lines = ["| Hook event | Characters | Memory keys | Code paths |", "| --- | ---: | --- | --- |"]
+    for item in found:
+        keys = ", ".join(f"`{key}`" for key in item["memory_keys"]) or "—"
+        paths = ", ".join(f"`{path}`" for path in item["code_paths"]) or "—"
+        lines.append(f"| {item['event']} | {item['chars']} | {keys} | {paths} |")
+    return "### Hook-added Loom context\n\n" + "\n".join(lines) + "\n\n"
 
 
 def generate_reports(
@@ -626,6 +674,11 @@ def _generate(
                     "Loom provider cost (USD) "
                     f"{_number(record.get('loom_provider_cost_usd'), 7)}.\n\n"
                 )
+                if record.get("failed_treatment") is True:
+                    text += (
+                        "This Loom attempt ran without the Loom plugin: a failed treatment, "
+                        "not a result.\n\n"
+                    )
                 if record.get("budget_stopped") is True:
                     text += (
                         "The per-attempt budget cap ended this session; its session token totals "
@@ -635,6 +688,7 @@ def _generate(
                     " · ".join(f"[{key}]({value})" for key, value in item["links"].items()) + "\n"
                 )
                 text += _trace_table(record)
+                text += _hook_context_section(record)
                 text += model_responses
             else:
                 text += "No measured result yet. Cost, time and success remain unknown.\n"
@@ -772,6 +826,7 @@ def _generate(
     if not report["blind_judge"]:
         text += "The blind judge was off: hidden tests alone grade the attempts.\n\n"
     text += _table(primary) + "\n"
+    text += "## Loom engagement\n\n" + _engagement_table(primary) + "\n"
     text += " · ".join(f"[{key}]({value})" for key, value in links.items())
     for family, cohort in cohort_reports.items():
         if family != cohorts["default"]:

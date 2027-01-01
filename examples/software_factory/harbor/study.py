@@ -520,6 +520,13 @@ def result_record(slot: dict, raw: dict, folder: Path, *, task_kind: str, model_
         **observed,
     }
     result["model_selected_loom_requests"] = result.get("loom_tool_calls")
+    # A Loom attempt that ran without the plugin tested no treatment: it is reported as a
+    # failed treatment, never as a result.
+    result["failed_treatment"] = (
+        agent == "claude-code"
+        and slot["mode"] != "baseline"
+        and result.get("loom_plugin_loaded") is not True
+    )
     if slot["mode"] == "baseline" or agent == "oracle":
         if result.get("loom_tool_calls") not in (0, None):
             raise PermissionError("No-Loom or qualification agent called Loom")
@@ -610,6 +617,9 @@ def arm_summary(records: list[dict]) -> dict:
         "mean_end_to_end_s": fmean(r["end_to_end_s"] for r in records) if records else None,
         "generation_cost_usd": sum(costs) if records and None not in costs else None,
         "model_selected_loom_calls": known_total(records, "model_selected_loom_requests"),
+        "failed_treatments": sum(r.get("failed_treatment") is True for r in records),
+        "no_loom_use": sum(r.get("no_loom_use") is True for r in records),
+        "loom_hook_chars": known_total(records, "loom_hook_chars"),
         **{
             key: known_total(records, key)
             for key in (
@@ -633,6 +643,35 @@ def arm_summary(records: list[dict]) -> dict:
         },
         "unknown_loom_counts": sum(r.get("loom_physical_requests") is None for r in records),
     }
+
+
+TREATMENT_STOP = "Two Loom attempts in a row ran without the plugin"
+
+
+class TreatmentFailed(RuntimeError):
+    """The live run ends once two Loom attempts in a row ran without the plugin: the
+    harness, not the task, is failing."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def failed_in_a_row(entries: list[dict]) -> int:
+    """The Loom attempts at the end of the live export that were failed treatments, in a
+    row. A baseline attempt between them neither counts nor resets the count."""
+    misses = 0
+    for entry in sorted(entries, key=lambda entry: entry["order"]):
+        result = entry["result"]
+        if result["mode"] != "baseline":
+            misses = misses + 1 if result.get("failed_treatment") is True else 0
+    return misses
+
+
+def check_treatment(output: Path) -> None:
+    """Before each live attempt and cache wait: stop after two failed treatments in a row."""
+    if failed_in_a_row(read(output / "live-attempts.json")) >= 2:
+        raise TreatmentFailed(TREATMENT_STOP)
 
 
 def write_attempts(path: Path, protocol: dict, entries: list[dict]) -> None:
@@ -659,6 +698,12 @@ def write_attempts(path: Path, protocol: dict, entries: list[dict]) -> None:
         "agent_test_runs",
         "tool_total_requests",
         "loom_tool_calls",
+        "loom_plugin_loaded",
+        "loom_primer_delivered",
+        "loom_hook_injections",
+        "loom_hook_chars",
+        "no_loom_use",
+        "failed_treatment",
         "memory_rows_written",
         "full_suite_regressions",
         "judge_fixed",
@@ -803,7 +848,8 @@ async def run(
     publish=None,
 ):
     """Run one job's trials. In the live job, `spend_check` runs before each attempt and
-    blind judgment and may stop the run; `publish` runs at the start and after each."""
+    blind judgment and may stop the run, as two failed treatments in a row do; `publish`
+    runs at the start and after each."""
     protocol = read(protocol_path)
     verify(protocol)
     output = Path(protocol["output_root"])
@@ -841,6 +887,8 @@ async def run(
             meter.set_phase(f"{kind}:{order}")
         if spend_check:
             spend_check()
+        if kind == "live":
+            check_treatment(output)
         if not next_orders or order != next_orders.pop(0):
             raise PermissionError("Harbor changed the frozen trial order")
         scopes = selected_scopes(protocol, protocol["schedule"][order]) if kind == "live" else []
@@ -928,6 +976,7 @@ async def run(
             if spend_check:
                 # Stop before waiting out the cache for an attempt the cap refuses.
                 spend_check()
+            check_treatment(output)
             entry = next(
                 row for row in read(output / "live-attempts.json") if row["order"] == order
             )

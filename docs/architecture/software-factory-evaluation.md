@@ -140,6 +140,23 @@ cache usage in native prompt totals; reporting does not add cache tokens twice.
 Explicit test commands are observable in shell calls; tests hidden inside scripts
 are not classified as test runs.
 
+Each attempt also reports what the plugin's hooks added to its session, from the
+session transcripts Harbor keeps under `agent/sessions`. Claude Code records a hook's
+JSON `additionalContext` on any event, and plain output at SessionStart and
+UserPromptSubmit, where it adds that output to the context; plain output of a tool
+hook never reaches the model and is not counted. Per hook event the attempt reports
+the injections and their characters, and for each injection the memory keys its item
+lines cite and the repository files it names. The transcripts hold no token count per
+injection, and none is estimated. An attempt with no Loom tool call and no hook-added
+text is no Loom use; a Loom arm whose every attempt is no Loom use is reported as
+uninformative about Loom, whatever its reward.
+
+A Loom attempt that ran without the plugin is a failed treatment, not a result. The
+paired analysis lists it apart and computes no contrast while one stands. Before the
+next attempt, and before a cache wait, the live run stops once two Loom attempts in a
+row were failed treatments, with baseline attempts between them not counted; it exits
+with status 3 and the reason, as a spend stop does, and does not resume.
+
 Authenticated attempt subjects attribute Loom provider events and persisted
 memory versions. Initialization and refusal events retain their native scope
 semantics and cost. Initialization events do not stand in for selected tool

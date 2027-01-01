@@ -58,6 +58,7 @@ def _metrics(result: dict) -> dict:
         key: _number(result.get(key), integer=True)
         for key in (
             "tool_total_requests",
+            "loom_hook_chars",
             "agent_test_runs",
             "agent_test_requests",
             "automatic_final_test_runs",
@@ -211,6 +212,19 @@ def _memory_target(right, records, contrast):
     }
 
 
+def _engagement(arm: str, results: list[dict]) -> dict:
+    """How much an arm's attempts used Loom. A Loom arm whose every attempt used none,
+    by tools or hook context, says nothing about Loom, whatever its reward."""
+    uses = [result.get("no_loom_use") for result in results]
+    return {
+        "no_loom_use": sum(use is True for use in uses),
+        "unknown_loom_use": sum(use is None for use in uses),
+        "uninformative_about_loom": PRIMARY[arm].mode != "baseline"
+        and bool(uses)
+        and all(use is True for use in uses),
+    }
+
+
 def analyze(schedule: dict, entries: list[dict], *, seed=741, resamples=2000) -> dict:
     """Use every scheduled attempt, equal task weights and task-level resampling.
 
@@ -246,15 +260,20 @@ def analyze(schedule: dict, entries: list[dict], *, seed=741, resamples=2000) ->
         observed[order], metrics[order] = result, value
     if len(identity) > 1:
         raise ValueError("Provider or task kind changed within the controlled cohort")
-    missing = sorted(set(range(len(rows))) - set(observed))
+    # A Loom attempt that ran without the plugin tested no treatment: it is no result.
+    failed = sorted(order for order, result in observed.items() if result.get("failed_treatment"))
+    for order in failed:
+        del observed[order], metrics[order]
+    missing = sorted(set(range(len(rows))) - set(observed) - set(failed))
     pilot = rows[0].get("pilot") is True
     mode = "pilot" if pilot else "full"
     report = {
         "schema_version": 1,
         "schedule_sha256": digest(rows),
         "results_sha256": digest(entries),
-        "complete": not missing,
+        "complete": not missing and not failed,
         "missing_orders": missing,
+        "failed_treatment_orders": failed,
         "benchmark_claims": False,
         "provenance_verified": False,
         "declared_input": dict(
@@ -288,6 +307,8 @@ def analyze(schedule: dict, entries: list[dict], *, seed=741, resamples=2000) ->
             "observed": len(present),
             "resolved": successes,
             "statuses": dict(Counter(observed[i]["status"] for i in present)),
+            "failed_treatments": sum(i in failed for i in slots),
+            **_engagement(arm, [observed[i] for i in present]),
             "claude_cost_usd": total,
             "mean_claude_cost_usd": total / len(slots) if total is not None else None,
             "cost_per_success_usd": total / successes if total is not None and successes else None,
@@ -295,10 +316,12 @@ def analyze(schedule: dict, entries: list[dict], *, seed=741, resamples=2000) ->
         }
     costs = [value["generation_cost_usd"] for value in metrics.values()]
     report["cohort_claude_cost_usd"] = (
-        math.fsum(costs) if not missing and None not in costs else None
+        math.fsum(costs) if not missing and not failed and None not in costs else None
     )
-    verified = not missing and all(
-        result.get("harbor_reward_valid") is True for result in observed.values()
+    verified = (
+        not missing
+        and not failed
+        and all(result.get("harbor_reward_valid") is True for result in observed.values())
     )
     targets = report["observed_targets"] = {
         "relative_reduction_target": EFFICIENCY_TARGET,
@@ -306,7 +329,7 @@ def analyze(schedule: dict, entries: list[dict], *, seed=741, resamples=2000) ->
         "efficiency_vs_no_loom": {},
         "memory_vs_code_index": {},
     }
-    if missing:
+    if missing or failed:
         return report  # Missing attempts are visible; no partial-cohort selection.
     lookup = {(r["task_id"], r["repeat"], r["arm"]): metrics[r["order"]] for r in rows}
     repeats = sorted({row["repeat"] for row in rows})

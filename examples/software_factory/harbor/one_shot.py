@@ -559,13 +559,14 @@ def main():
 
     signal.signal(signal.SIGTERM, interrupted)
     from .corrections import CorrectionsStopped
+    from .study import TreatmentFailed
 
     reason = None
     try:
         try:
             print(json.dumps(execute(args), indent=2))
         # A stop in a Harbor hook arrives inside the job's exception groups.
-        except* SpendCapReached as stops:
+        except* (SpendCapReached, TreatmentFailed) as stops:
             stop = stops
             while isinstance(stop, BaseExceptionGroup):
                 stop = stop.exceptions[0]

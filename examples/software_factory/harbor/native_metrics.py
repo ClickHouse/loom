@@ -11,6 +11,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from .engagement import engagement
 from .native_trace import BUDGET_STOP, summarize
 from .runtime import write
 
@@ -295,6 +296,11 @@ def measurements(raw: dict, trial: Path) -> dict:
     first_write = first_cache["cache_write_tokens"]
     cost_source = extra.get("cost_source", "claude-code-reported")
     cost = number(metrics.get("total_cost_usd")) if cost_source == "claude-code-reported" else None
+    loom_calls = (
+        sum(count for name, count in counts.items() if is_loom_tool(name))
+        if counts is not None
+        else None
+    )
     return {
         **initialization(trial),
         **trace["metrics"],
@@ -317,9 +323,8 @@ def measurements(raw: dict, trial: Path) -> dict:
         "first_prompt_input_tokens": first_input,
         "first_uncached_input_tokens": number(first_provider.get("input_tokens")),
         "tool_total_requests": len(calls) if calls is not None else None,
-        "loom_tool_calls": sum(count for name, count in counts.items() if is_loom_tool(name))
-        if counts is not None
-        else None,
+        "loom_tool_calls": loom_calls,
+        **engagement(trial, loom_calls),
         "tool_counts": dict(counts) if counts is not None else None,
         "agent_test_runs": test_commands if calls is not None else None,
         "agent_test_runs_basis": (

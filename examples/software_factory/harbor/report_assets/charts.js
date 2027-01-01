@@ -406,6 +406,7 @@ function render() {
     "This includes unmatched attempts; the comparison table uses matched attempts only. Setup and judging are separate.";
   attemptsTable(rows);
   const stopped = data.attempts.filter((row) => row.budget_stopped === true).length;
+  const failed = data.attempts.filter((row) => row.failed_treatment === true).length;
   const group = data.cohorts.groups[byId("cohort").value];
   byId("study-disclosure").textContent = [
     data.study_role ? `Study role: ${data.study_role}.` : "",
@@ -417,6 +418,7 @@ function render() {
       ? `Each coding session had a per-attempt budget cap of ${data.attempt_budget_usd} USD.`
       : "",
     stopped ? `The per-attempt budget cap ended ${stopped} coding session(s).` : "",
+    failed ? `${failed} Loom attempt(s) ran without the Loom plugin: failed treatments, not results.` : "",
     ...Object.values(data.memory_treatment || {}),
     `${group.task_ids.length} distinct issues; repeats are not additional issues.`,
   ]

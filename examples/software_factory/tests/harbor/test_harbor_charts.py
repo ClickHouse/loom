@@ -90,6 +90,7 @@ class HarborCharts(unittest.TestCase):
                 "Agent time",
                 "Test runs by the agent",
                 "Loom tool calls",
+                "Hook-added Loom characters",
                 "Loom body characters",
                 "Loom line-match characters",
                 "Loom grep context characters",
