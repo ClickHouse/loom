@@ -54,11 +54,13 @@ def _rows() -> tuple[list[CodeUnit], list[CodeUnit]]:
     ]
 
 
-def _place(rows: list[CodeUnit], hidden: list[CodeUnit], query: str = _QUERY) -> list[CodeUnit]:
+async def _place(
+    rows: list[CodeUnit], hidden: list[CodeUnit], query: str = _QUERY
+) -> list[CodeUnit]:
     st = _SearchState(
         CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
     )
-    return place_related(st, rows, query, hidden)
+    return await place_related(st, rows, query, hidden)
 
 
 def test_a_cyclic_chain_cannot_take_two_slots_for_the_same_method() -> None:
@@ -66,25 +68,25 @@ def test_a_cyclic_chain_cannot_take_two_slots_for_the_same_method() -> None:
     assert _order(rows, (5, 6, 5), _QUERY, 1) == []
 
 
-def test_a_decorator_can_store_a_callback_in_a_composite() -> None:
+async def test_a_decorator_can_store_a_callback_in_a_composite() -> None:
     rows, hidden = _rows()
-    assert _place(rows, hidden) == [rows[0], *rows[5:], *rows[1:5]]
+    assert await _place(rows, hidden) == [rows[0], *rows[5:], *rows[1:5]]
 
 
-def test_a_decorator_can_store_just_the_function() -> None:
+async def test_a_decorator_can_store_just_the_function() -> None:
     rows, hidden = _rows()
     rows[5].body = rows[5].body.replace("compose(self._check, callback)", "callback")
-    assert _place(rows, hidden) == [rows[0], rows[5], *rows[1:5], *rows[6:]]
+    assert await _place(rows, hidden) == [rows[0], rows[5], *rows[1:5], *rows[6:]]
 
 
-def test_a_composite_cannot_return_to_the_decorator_method() -> None:
+async def test_a_composite_cannot_return_to_the_decorator_method() -> None:
     rows, hidden = _rows()
     rows[5] = _row("Setting::__call__", 31, rows[5].body.replace("def check(", "def __call__("))
     rows[6].body = rows[6].body.replace("Check(fns)", "Setting(fns)")
     for index, row in enumerate(rows):
         row.score = 1 / (1 + index)
     query = _QUERY.replace("@width.check", "@width.__call__")
-    assert _place(rows, hidden, query) is rows
+    assert await _place(rows, hidden, query) is rows
 
 
 @pytest.mark.parametrize(
@@ -98,23 +100,23 @@ def test_a_composite_cannot_return_to_the_decorator_method() -> None:
         ("from .model import build\nbuild = replacement", False),
     ],
 )
-def test_visible_imports_must_agree_with_the_factory(declaration: str, valid: bool) -> None:
+async def test_visible_imports_must_agree_with_the_factory(declaration: str, valid: bool) -> None:
     rows, hidden = _rows()
     header = _row("", 1, declaration, module="api")
     header.unit_id = "api-header"
     header.kind, header.symbol = "file_header", ""
     rows.append(header)
-    assert (_place(rows, hidden) is not rows) == valid
+    assert (await _place(rows, hidden) is not rows) == valid
 
 
-def test_a_sibling_package_cannot_import_the_name_from_another_module() -> None:
+async def test_a_sibling_package_cannot_import_the_name_from_another_module() -> None:
     rows, hidden = _rows()
     exports = _row("", 1, "from forms.api import describe\nfrom another import (\n    option,\n)")
     exports.unit_id = "public-api"
     exports.path = "src/public/__init__.py"
     exports.kind, exports.symbol = "other", ""
     rows.append(exports)
-    assert _place(rows, hidden, _QUERY.replace("forms.", "public.")) is rows
+    assert await _place(rows, hidden, _QUERY.replace("forms.", "public.")) is rows
 
 
 @pytest.mark.parametrize(
@@ -125,20 +127,20 @@ def test_a_sibling_package_cannot_import_the_name_from_another_module() -> None:
         ("__getattribute__", "def __getattribute__(self, name): return other"),
     ],
 )
-def test_a_visible_instance_override_hides_the_decorator(hook: str, body: str) -> None:
+async def test_a_visible_instance_override_hides_the_decorator(hook: str, body: str) -> None:
     rows, hidden = _rows()
     rows.append(_row(f"Setting::{hook}", 28, "    " + body))
-    assert _place(rows, hidden) is rows
+    assert await _place(rows, hidden) is rows
 
 
-def test_nested_arguments_can_belong_to_a_direct_factory_call() -> None:
+async def test_nested_arguments_can_belong_to_a_direct_factory_call() -> None:
     rows, hidden = _rows()
     query = _QUERY.replace("small)", "small(')'))")
-    assert _place(rows, hidden, query)[1:4] == rows[5:]
+    assert (await _place(rows, hidden, query))[1:4] == rows[5:]
 
 
 @pytest.mark.parametrize("replacement", [False, True])
-def test_a_keyword_inside_a_class_call_is_not_a_method_assignment(replacement: bool) -> None:
+async def test_a_keyword_inside_a_class_call_is_not_a_method_assignment(replacement: bool) -> None:
     rows, hidden = _rows()
     outline = _row(
         "Setting",
@@ -149,17 +151,17 @@ def test_a_keyword_inside_a_class_call_is_not_a_method_assignment(replacement: b
     outline.kind = "class_skeleton"
     outline.end_line = 38
     rows.append(outline)
-    assert (_place(rows, hidden) is rows) == replacement
+    assert (await _place(rows, hidden) is rows) == replacement
 
 
 @pytest.mark.parametrize("declaration", ["I declare", "I set"])
-def test_the_leading_factory_can_forward_from_a_generation_module(declaration: str) -> None:
+async def test_the_leading_factory_can_forward_from_a_generation_module(declaration: str) -> None:
     rows, hidden = _rows()
     for u in (rows[0], *hidden):
         u.path = "src/forms/layout_gen.py"
         u.symbol = "src.forms.layout_gen::option"
     query = _QUERY.replace("I set", declaration)
-    assert _place(rows, hidden, query)[1:4] == rows[5:]
+    assert (await _place(rows, hidden, query))[1:4] == rows[5:]
 
 
 @pytest.mark.parametrize(
@@ -183,9 +185,9 @@ def test_the_leading_factory_can_forward_from_a_generation_module(declaration: s
         "I set width = forms.option(). width = another(). What does @width.check do?",
     ],
 )
-def test_only_the_assigned_object_can_supply_a_decorator(query: str) -> None:
+async def test_only_the_assigned_object_can_supply_a_decorator(query: str) -> None:
     rows, hidden = _rows()
-    assert _place(rows, hidden, query) is rows
+    assert await _place(rows, hidden, query) is rows
 
 
 @pytest.mark.parametrize(
@@ -210,7 +212,7 @@ def test_only_the_assigned_object_can_supply_a_decorator(query: str) -> None:
         "overloaded",
     ],
 )
-def test_a_partial_or_ambiguous_return_path_keeps_the_original_order(case: str) -> None:
+async def test_a_partial_or_ambiguous_return_path_keeps_the_original_order(case: str) -> None:
     rows, hidden = _rows()
     if case == "gap":
         hidden[0].start_line += 1
@@ -248,4 +250,4 @@ def test_a_partial_or_ambiguous_return_path_keeps_the_original_order(case: str) 
         rows[5].symbol = "src.forms.model::Unrelated::check"
     if case == "overloaded":
         rows.append(_row("Setting::check#2", 60, rows[5].body))
-    assert _place(rows, hidden) is rows
+    assert await _place(rows, hidden) is rows
