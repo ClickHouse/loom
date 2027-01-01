@@ -4150,8 +4150,8 @@ class KnowledgeSettings(BaseModel):
     # a pass rewrites a shard's masked rows out of its parts
     # (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose
     # PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to
-    # 720 hours. At most 672 hours, two days short of the 30-day TTL of the masking runs'
-    # keys that the daily step reads once an interval. Read at each look.
+    # 720 hours. The setting takes at most 672 hours, two days short of the 30-day TTL of
+    # the masking runs' keys that the daily step reads once an interval. Read at each look.
     content_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=672)
     # The PB of source whose plaintext parts the compaction pass rewrites in a day: an org
     # past it takes a bound of its PB ÷ this many days, so no org rewrites more each day.

@@ -1236,24 +1236,47 @@ async def test_a_run_sends_the_daily_deletes_first_whatever_the_writer_replicas(
     assert "mask_handed" not in [c[0] for c in calls] and _rewrite_marked(compaction)
 
 
-async def test_a_daily_step_that_fails_leaves_the_rest_of_the_run_to_go_on(
+async def test_a_daily_step_that_fails_fails_the_shard_once_the_rest_of_its_run_went_on(
     shard: _Shard, compaction: _Compaction, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the daily step's failure skips a later step of the shard's run, whose
-    bounds do not wait on posting deletes, or fails the shard, which a look would run
-    again."""
+    bounds do not wait on posting deletes, or leaves the shard out of the failed ones, so
+    no look runs the step again and its runs wait a whole interval more for the next
+    pass, by when the TTL can have taken their keys."""
+    started = NOW - timedelta(minutes=30)
+    last_step = started - timedelta(hours=24)
+    _shard_marks(shard, rewrite=_DUE, space=NOW - timedelta(days=30), postings=last_step)
+    fails = True
 
-    async def mask_postings(_c: Any, _now: datetime) -> int:
-        raise TimeoutError("the delete ran out of time")
+    async def mask_postings(_c: Any, now: datetime) -> int:
+        compaction.calls.append(("mask_postings",))
+        if fails:
+            raise RuntimeError("memory limit exceeded")
+        _shard_marks(shard, postings=now)
+        return 1
+
+    async def serving_shards() -> list[int]:
+        return [5]
+
+    async def bounds(shards: Any) -> dict[int, int]:
+        return dict.fromkeys(shards, 24)
 
     monkeypatch.setattr(cc, "mask_postings", mask_postings)
-    _shard_marks(shard, rewrite=_DUE, space=NOW - timedelta(days=30))
-    result = await _compacted(5, 24)
+    monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(cc, "_bounds", bounds)
+    result = await cc.run()
     names = [c[0] for c in compaction.calls]
     for step in ("erased_in", "unreferenced_now", "forget_done_waits", "rewrite_patched"):
         assert step in names, step
     assert names[-1] == "forced_merge" and _rewrite_marked(compaction)
-    assert result.daily_runs == 0 and not result.failed
+    assert (result.daily_runs, result.shards, result.failed) == (0, 0, [5])
+    # The next look runs the step again, before the rewrite statements.
+    fails = False
+    compaction.calls.clear()
+    result = await cc.retry(result.failed, result.deferred, started)
+    names = [c[0] for c in compaction.calls]
+    assert (result.daily_runs, result.shards, result.failed) == (1, 1, [])
+    assert names.index("mask_postings") < names.index("rewrite_patched")
 
 
 async def test_a_look_runs_the_daily_step_of_a_failed_shard_whose_pass_did_not(

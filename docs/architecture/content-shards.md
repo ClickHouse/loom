@@ -2220,24 +2220,27 @@ row with it, and writes the shard's `postings` mark in `pass_marks` (org and nam
 failed delete drops nothing: the next step names the same runs. A handed run's keys stay for
 the table's 30-day TTL, and the runs handed just after a step wait for the next, due one
 `content_compaction_interval_hours` later, so the setting takes at most 672 hours, which
-leaves that step two days to go through. On a shard whose step fails for longer, the TTL
-takes the keys of the runs handed before then, and the postings and pairs of their versions
-stay, refused by the head check, until their namespace is dropped.
+leaves that step two days to go through: a step that fails runs again at the compaction
+worker's next look, or the masking pass's next run with reclaim off, until one goes
+through. On a shard whose step fails for longer, or one the compaction worker's cursor has
+no room for, which waits for the next pass, the TTL takes the keys of the runs handed
+before then, and the postings and pairs of their versions stay, refused by the head check,
+until their namespace is dropped.
 
 The compaction pass runs the step first on each shard, so the same run's rewrite takes what
 it deleted once the shard's bound is due ([the compaction pass](#the-compaction-pass)). It
 waits for no writer replica: its bound is an erasure's, as the hourly deletes' is. A step
-that fails is logged and leaves its runs to the next pass's, and the shard's run goes on: no
-other step's bound waits on a posting delete. A look that runs a failed shard again runs the
-step only if none went through on the shard since the pass started, as when the pass failed
-the shard before its step. With `erasure_reclaim_enabled` off no compaction pass runs, and
-the masking pass runs the step on a shard after the shard's run, whether or not that run
-went through, once its `postings` mark is `content_compaction_interval_hours` old, and never
-while reclaim is on. A version's postings and pairs so go within one compaction interval of
-the run that staged it, and leave storage at that compaction run's rewrite, within the
-shard's bound. A dropped namespace's postings and pairs go in the hourly run with its other
-rows: an org deletion on a pooled shard and a move's source drop wait for the `dropped` row
-the run writes.
+that fails is logged and the shard's run goes on, since no other step's bound waits on a
+posting delete, then fails the shard after its last step, so the worker's next look runs the
+shard again. A look that runs a failed shard again runs the step only if none went through
+on the shard since the pass started. With `erasure_reclaim_enabled` off no compaction pass
+runs, and the masking pass runs the step on a shard after the shard's run, whether or not
+that run went through, once its `postings` mark is `content_compaction_interval_hours` old,
+and never while reclaim is on. A version's postings and pairs so go within one compaction
+interval of the run that staged it, and leave storage at that compaction run's rewrite,
+within the shard's bound. A dropped namespace's postings and pairs go in the hourly run with
+its other rows: an org deletion on a pooled shard and a move's source drop wait for the
+`dropped` row the run writes.
 
 A restore of a deleted version writes its postings and pairs again, as it writes its chunk
 terms. One that lands before the daily step has deleted the version's own leaves them beside

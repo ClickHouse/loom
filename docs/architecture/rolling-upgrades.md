@@ -38638,8 +38638,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (the masking pass does with `erasure_reclaim_enabled` off), deletes the handed runs'
       keys from both tables and drops their partitions. N takes
       `content_compaction_interval_hours` up to 672, down from 720, so that the step reads a
-      handed run's keys before the table's 30-day TTL drops them: a deployment that sets
-      more lowers it before N starts, since N refuses the higher value. Neither a mixed
+      handed run's keys before the table's 30-day TTL drops them. A deployment that sets
+      more in its environment or settings file lowers it before N starts, since N refuses to
+      start with it; N logs and ignores a higher override stored with `loom settings set`
+      until it is lowered or reset, and runs at the value it started with. Neither a mixed
       fleet nor a rollback needs a step, because no N-1 process meets a posting N handed
       over: a content shard holds documents only from the content tier's cutover on ([the
       cutover copy](content-shards.md#the-cutover-copy)), before which no op, worker or CLI

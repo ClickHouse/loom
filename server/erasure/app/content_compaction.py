@@ -7,9 +7,9 @@ service, first runs the masking pass's daily step (`content_masking.mask_posting
 postings and pairs of the ended versions the hourly runs handed over leave, so step 6 of the
 same run rewrites them out of their parts when the shard's bound is due. The step waits for
 no writer replica: its bound is an erasure's, as the hourly deletes' is. One that fails
-leaves its runs to the next pass's and the run goes on. A look that runs a failed shard
-again runs the step only if none went through since the pass started, as when the pass
-failed the shard before its step. Then, over the namespaces the masking pass works on:
+fails the shard once the run's other steps went through, so the worker's next look runs
+the shard again. A look that runs a failed shard again runs the step only if none went
+through since the pass started. Then, over the namespaces the masking pass works on:
 
 1. Each slice with a version erased since its `compaction` watermark, up to the earliest
    head time a masking run of the namespace can still stage from
@@ -195,7 +195,7 @@ async def compact_shard(
     before then."""
     ch.set_query_tag("content_compaction")
     c = await content_directory.writer_client(shard_id)
-    await _daily_step(c, shard_id, result, since)
+    daily_error = await _daily_step(c, shard_id, result, since)
     # Read after the daily step, whose deletes can run long: the bound is judged by it.
     now = await store.now(c)
     found = await placements(c, shard_id)
@@ -226,24 +226,27 @@ async def compact_shard(
         if await _space(c, replicas, result):
             await store.write_marks(c, [store.shard_mark_row(SPACE, now)])
     result.merged += await vector_codes_merge.forced_merge(shard_id, found.active)
+    if daily_error is not None:
+        # The next look runs a failed shard again, so the step gets another try within
+        # minutes rather than at the next pass.
+        raise daily_error
 
 
 async def _daily_step(
     c: ch.ContentShardClient, shard_id: int, result: Result, since: datetime | None
-) -> None:
+) -> Exception | None:
     """The masking pass's daily step on shard `shard_id`, with `since` only if its last one
-    went through before then: one that fails leaves its runs to the next pass's, and none
-    of the run's other steps waits on it."""
+    went through before then. Returns what a step that failed raised, which the run raises
+    after its other steps: none of them waits on it."""
     try:
         # The pass's start is the worker's clock and the mark the shard's: a shard clock
         # behind it can run the step twice in a pass, the second with little to delete.
         if since is None or await last_daily_step(c) < since:
             result.daily_runs += await mask_postings(c, await store.now(c))
     except Exception as e:  # noqa: BLE001 — every other step must still meet its bound
-        log.warning(
-            "content compaction: shard %d's daily step left for the next pass: %s", shard_id, e
-        )
-        pass_context.note_failure(e, f"content shard {shard_id} daily step")
+        log.warning("content compaction: shard %d's daily step failed: %s", shard_id, e)
+        return e
+    return None
 
 
 async def rewrite_shard(shard_id: int, result: Result, ends: datetime) -> None:
