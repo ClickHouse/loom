@@ -26,7 +26,8 @@ from datetime import datetime
 from typing import Final, Literal, NamedTuple, cast
 
 from server.auth.authz import row_in_scope
-from server.auth.fail_closed import keeping_unverified
+from server.auth.fail_closed import keeping_unverified, noting_unverified_private
+from server.core import request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
@@ -34,6 +35,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.app import decisions as svc
 from server.memory.app import upstream
+from server.memory.app.id_namespace import apart_blocks
 from server.memory.domain.decision_digest import claims_digest, outcome_digest
 from server.memory.domain.decision_schema import Stage, is_decision_key
 from server.memory.domain.upstream import (
@@ -62,6 +64,8 @@ FINGERPRINT_HEX: Final = 16  # not a setting: hex of a key's version fingerprint
 ELSEWHERE_MAX: Final = 3  # not a setting: the other namespaces a bare key's hint names
 _HINT_CANDIDATES: Final = 10  # not a setting: the holders a hint checks per key
 _HINT_KEYS_AT_ONCE: Final = 4  # not a setting: the keys a hint checks concurrently
+# The name the hint passes of a request keep their copies of its memos under.
+_HINTS: Final = "decision_targets.hints"
 
 
 @dataclass(frozen=True, slots=True)
@@ -520,29 +524,78 @@ async def namespace_hints(
     caller's read scope (`scope`, else the request's; one that does not resolve hints
     nothing), in name order; () for a key with none. The write answer asks it for its
     writer, a document read for its reader, so a hint never names a namespace the person
-    shown it cannot read."""
+    shown it cannot read.
+
+    The candidates are the namespaces of the org holding an active record at the key
+    (`records.namespaces_holding`), those the caller cannot reach or whose rows lie outside
+    its read scope among them, and each is checked and read in turn. So what the pass
+    reads, the reach checks, label scopes and reads that follow included, grows with
+    records the caller cannot read, and inside a request it runs apart from it, as the
+    lookup of an id's holders does (`id_namespace.apart_blocks`, without `scopes`): none of
+    its statements counts in the request's figures, it reads and fills copies of the
+    request's memos, of those bound to its principal and of its collection limits, so no
+    later read of the request skips a statement for what it learned or fails on a read
+    that failed there, and nothing its scopes let in, count or leave out reaches the run's
+    record or the answer's per-item entry. What its checks note for the caller stays the
+    request's. The reach check the callers pass (`decision_mark_reads.reads_namespace`)
+    counts a grant it could not read as no and marks nothing, so a namespace the caller
+    cannot reach marks nothing; a check the org-wide scope or the scope of a holder the
+    caller reaches could not verify marks the request answered unverified once the pass
+    ends (`fail_closed.noting_unverified_private`). A failed read fails the pass.
+
+    Once the pass ends, the run's record takes what each namespace a hint names rests on,
+    as a read of those rows notes them (`_note_named`): each live row in scope that named
+    it, with its label columns, a derived shadow's row with its label set. A namespace
+    checked and not named notes nothing, as a hidden row answers like a missing one."""
     wanted = sorted({k for k in keys if is_decision_key(k)})
     reader = _caller_scope(scope)
     if reader is None or not wanted:
         return dict.fromkeys(wanted, ())
 
-    async def hint(key: str) -> tuple[str, ...]:
+    async def hint(key: str) -> list[_Named]:
         # One more than the candidates checked: `home_ns` may be among them.
         held = await records.namespaces_holding(org, key, limit=_HINT_CANDIDATES + 1)
         holders = [ns for ns in held if ns != home_ns]
-        found: list[str] = []
+        found: list[_Named] = []
         for ns in holders[:_HINT_CANDIDATES]:
             if not await may_read_ns(ns):
                 continue
-            rows = await records.decision_rows_in_scope(org, ns, [key], scope=reader)
-            if any(r.live for r in rows.get(key, ())):
-                found.append(ns)
+            rows = await records.decision_rows_in_scope(org, ns, [key], scope=reader, labelled=True)
+            if live := tuple(r for r in rows.get(key, ()) if r.live):
+                found.append(_Named(ns, live))
                 if len(found) == ELSEWHERE_MAX:
                     break
-        return tuple(found)
+        return found
 
-    hints = await bounded_gather(_HINT_KEYS_AT_ONCE, (hint(k) for k in wanted))
-    return dict(zip(wanted, hints, strict=True))
+    hints = await noting_unverified_private(
+        bounded_gather(_HINT_KEYS_AT_ONCE, (hint(k) for k in wanted)),
+        *apart_blocks(scopes=False, shared=_HINTS),
+    )
+    for named in hints:
+        for holder in named:
+            _note_named(holder)
+    return {k: tuple(h.namespace for h in named) for k, named in zip(wanted, hints, strict=True)}
+
+
+class _Named(NamedTuple):
+    """A namespace a hint names, with its live rows at the key in the caller's read scope
+    (`records.decision_rows_in_scope`, `labelled`): what made the hint name it. The
+    records the lookup found it by are not among them: that lookup applies neither the
+    read scope nor liveness."""
+
+    namespace: str
+    rows: tuple[ScopedRow, ...]
+
+
+def _note_named(holder: _Named) -> None:
+    """Note on the run's record what a hint naming `holder` rests on, as a read of those
+    rows notes them, beside the rows the reply notes (`request_work.note_served_aside`):
+    each live row with its label columns, its target the named namespace, a derived
+    shadow's row with its label set."""
+    for r in holder.rows:
+        request_work.note_served_aside(
+            r.namespace, label_set_id=r.label_set_id, reach_removed=r.reach_removed
+        )
 
 
 async def changed_since(

@@ -134,22 +134,26 @@ async def _lookup_scope(org: str) -> label_scope.LabelScope:
     return await label_scope.scope(org, None)
 
 
-def _apart_blocks(*, scopes: bool) -> tuple[AbstractContextManager[object], ...]:
-    """The blocks the lookup of an id's holders runs in. What it reads follows rows the
-    caller may not read: every namespace's heads of the id, the label scope of each
-    namespace found holding it, a derived shadow's target's among them, and the reach
-    check of each holder, a namespace the caller cannot reach among them. So inside a
-    request its statements count in none of the request's figures
-    (`ch.uncounted_in_request`), and it reads and fills copies of the request's memos and
-    of those bound to its principal, which every lookup of the request shares
-    (`request_work.memos_apart`, `context.request_memos_apart`): a label scope, a gate
-    check, an item load or the publication requests a scope it builds read makes no later
-    read of the request skip a statement, and the item rows its scopes load are charged to
-    the copies' bound. It notes no shadow its scopes let in on the run's record
-    (`request_work.uncollected`), and nothing its scopes count or leave out reaches the
-    answer's per-item entry, while the collection limits their item checks read stay in a
-    copy of the request's (`per_item_scope.bound` with `carries` False and
-    `limits_apart`).
+def apart_blocks(
+    *, scopes: bool, shared: str = _LOOKUP
+) -> tuple[AbstractContextManager[object], ...]:
+    """The blocks the lookup of an id's holders runs in, with the copies of the request's
+    memos kept under `shared`. A bare decision key's namespace hints run in them too, under
+    a name of their own (`decision_targets.namespace_hints`), as what they read follows the
+    namespaces an org-wide read found. What the lookup reads follows rows the caller may
+    not read: every namespace's heads of the id, the label scope of each namespace found
+    holding it, a derived shadow's target's among them, and the reach check of each holder,
+    a namespace the caller cannot reach among them. So inside a request its statements
+    count in none of the request's figures (`ch.uncounted_in_request`), and it reads and
+    fills copies of the request's memos and of those bound to its principal, which every
+    block of the request under `shared` shares (`request_work.memos_apart`,
+    `context.request_memos_apart`): a label scope, a gate check, an item load or the
+    publication requests a scope it builds read makes no later read of the request skip a
+    statement, and the item rows its scopes load are charged to the copies' bound. It notes
+    no shadow its scopes let in on the run's record (`request_work.uncollected`), and
+    nothing its scopes count or leave out reaches the answer's per-item entry, while the
+    collection limits their item checks read stay in a copy of the request's
+    (`per_item_scope.bound` with `carries` False and `limits_apart`).
 
     With `scopes`, for the read of the heads, whose label scopes are built for holders the
     caller may not reach, nothing those builds note stays on the request either: no check
@@ -168,8 +172,8 @@ def _apart_blocks(*, scopes: bool) -> tuple[AbstractContextManager[object], ...]
     from server.observability import degradations
 
     blocks: tuple[AbstractContextManager[object], ...] = (
-        uncounted_in_request(memos_apart=_LOOKUP),
-        request_memos_apart(_LOOKUP),
+        uncounted_in_request(memos_apart=shared),
+        request_memos_apart(shared),
         request_work.uncollected(),
         per_item_scope.bound(per_item_scope.current(), carries=False, limits_apart=True),
     )
@@ -186,7 +190,7 @@ def _apart_blocks(*, scopes: bool) -> tuple[AbstractContextManager[object], ...]
 
 
 async def _apart_read[T](read: Coroutine[Any, Any, T]) -> T:
-    """`read`, a read of the heads of ids across the org, inside `_apart_blocks` with
+    """`read`, a read of the heads of ids across the org, inside `apart_blocks` with
     `scopes`. A check it could not verify marks nothing, neither the request nor an
     enclosing `fail_closed.noting_unverified`: the scopes it builds are those of holders
     the caller may not reach, so a mark would follow them, and the scope the request reads
@@ -195,7 +199,7 @@ async def _apart_read[T](read: Coroutine[Any, Any, T]) -> T:
     from server.auth.fail_closed import noting_unverified
 
     with ExitStack() as blocks:
-        for block in _apart_blocks(scopes=True):
+        for block in apart_blocks(scopes=True):
             blocks.enter_context(block)
         answer, _ = await noting_unverified(read, apart=True)
     return answer
@@ -295,14 +299,14 @@ async def _holders_verdicts(org: str, holders: Sequence[str], role: Role) -> dic
     it follows rows the caller may not read, a copy restored into a namespace it cannot
     reach, and the check of such a namespace reads what the check of a reached one does not
     (its grant rows). So the checks run apart from the request, as the lookup that found
-    the holders does (`_apart_blocks`), and a check that answered as if refused because a
+    the holders does (`apart_blocks`), and a check that answered as if refused because a
     read it needed failed marks the request answered unverified once they end, as it would
     there (`fail_closed.noting_unverified_private`). What a check notes of the caller's
     handler checks and of its platform grants stays the request's."""
     from server.auth.fail_closed import noting_unverified_private
 
     return await noting_unverified_private(
-        _verdicts(org, holders, role), *_apart_blocks(scopes=False)
+        _verdicts(org, holders, role), *apart_blocks(scopes=False)
     )
 
 

@@ -1325,7 +1325,10 @@ def rows_apart() -> Iterator[RowsNoted]:
     the other notes `Served` holds, `audit_label.note`) in what it yields rather than for
     the request, in this task and the tasks it starts, whether or not a request is bound:
     for a read whose answer several requests take, each of which notes the rows for
-    itself (`note_rows`). A mark of a read of a mirror (`mark_mirrored`) is kept there as
+    itself (`note_rows`), and for a read started before its request knows whether its
+    answer serves the row it reads, whose notes are noted only once it does
+    (`document_reads._marks_apart`): what its label scopes let in included
+    (`note_admitted`). A mark of a read of a mirror (`mark_mirrored`) is kept there as
     well as made on the request, whose later reads turn private on it."""
     kept = RowsNoted()
     served, apart = _served.set(kept.served), _rows_apart.set(kept)

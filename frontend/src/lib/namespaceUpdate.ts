@@ -11,11 +11,11 @@ import { RANK, allows } from "./canCall";
 import {
   adminEverywhere,
   adminOn,
+  administersOrg,
   checkingRoles,
   claimIn,
   hasAdminClaim,
   hasOrgAdminClaim,
-  hasOwnReach,
   isNamespaceAdmin,
   rolePerRow,
   rowRole,
@@ -146,16 +146,6 @@ export function holdsAdminGrant(
   return claimDecides(whoami, grant) && held === "admin";
 }
 
-/** An org admin's own token of `org` that holds org_admin itself (`authz.org_reach`): the
- *  gate admits it to the ops that administer access (`grants.*`) on every namespace of its
- *  org but a personal collection, a repository included (`authz._administers_access`), and
- *  to no other admin op where its reach does not cover the namespace. whoami does not tell a
- *  `*` claim on a token its principal does not use itself from that reach: the server
- *  refuses it. */
-export function administersAccess(whoami: WhoAmI | null, org: string): boolean {
-  return hasOwnReach(whoami) && whoami?.org === org && !!whoami.roles?.some((r) => r.toLowerCase() === "org_admin");
-}
-
 /** A flat admin claim with no grant row of its subject in the namespace's list (`grant`:
  *  none, or list_mine's claim-only `jwt` row): the claim alone decides its role there. An
  *  active or pending row of any role caps it, so a role list_mine read before that row
@@ -182,18 +172,21 @@ export function claimGap(
   return claimDecides(whoami, grant) ? roleGap(read, whoami, namespace, name, approver) : null;
 }
 
-/** An org admin of `org` on a server with auth on (`org_admin.own_authority`). */
-export function canChangeOrgAdmins(whoami: WhoAmI | null, org: string): boolean {
-  return !!whoami?.authenticated && whoami.org === org && hasOrgAdminClaim(whoami);
+/** Whether `whoami` is an org admin's own token of `org` on a server with auth on, as whoami
+ *  answers it (`org_reach`, `authz.org_reach`): never a platform admin's, nor a scoped,
+ *  delegated or acting-for token or a third-party client's session. org.owner.set,
+ *  org.platform_grants, grants.create of a platform grant, an org admin's org.delete and the
+ *  ops that change who administers the org or belongs to it (`org_admin.own_authority`)
+ *  require it. */
+export function holdsOrgAdmin(whoami: WhoAmI | null, org: string): boolean {
+  return !!whoami?.authenticated && whoami.org === org && !!whoami.org_reach;
 }
 
-/** Whether `whoami` is an org admin's own token of `org`, which org.owner.set,
- *  org.platform_grants, grants.create of a platform grant and an org admin's org.delete
- *  require (`authz.org_reach`). It reads the minted `roles`; a scoped or delegated token
- *  never passes. */
-export function holdsOrgAdmin(whoami: WhoAmI | null, org: string): boolean {
-  if (!whoami?.authenticated || whoami.org !== org || whoami.delegated || whoami.ns_roles) return false;
-  return (whoami.roles ?? []).some((r) => r.toLowerCase() === "org_admin");
+/** The org-wide view of `org` (`authz.org_reach`): `holdsOrgAdmin` with sign-in on, and the
+ *  single user with sign-in off, where the server checks no caller. */
+export function orgWideAdmin(whoami: WhoAmI | null, org: string): boolean {
+  if (!whoami) return false;
+  return whoami.authenticated ? holdsOrgAdmin(whoami, org) : administersOrg(whoami);
 }
 
 /** Whether the caller may write the namespace's guide: a known writer or admin, never a

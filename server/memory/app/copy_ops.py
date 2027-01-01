@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.core import label_scope, naming, pg, pg_lease
+from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.hashing import served_row_value
@@ -59,7 +60,7 @@ if TYPE_CHECKING:
     from server.core.label_scope import LabelScope
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.domain.labels import LabelSet, Pair
-    from server.memory.store import MemoryRow
+    from server.memory.store import IdentityKey, MemoryRow
 
 # What a copy into another namespace resets: the row is a new memory there,
 # so its lifecycle, usage, lock and expiry start over, and it holds no capture
@@ -234,6 +235,18 @@ async def _write_copy(
     return published
 
 
+async def copy_heads(keys: Sequence[IdentityKey], *, ch: Any) -> dict[IdentityKey, MemoryRow]:
+    """The heads at a copy's identity under both names, a deleted one too, read with
+    sequential consistency and the decision settings: they decide what the copy replaces
+    and whose links it retires."""
+    import server.memory.store as memory_repo
+
+    with decision_reads():
+        return await memory_repo.memory_rows_by_identity_keys(
+            keys, ch=ch, sequential=True, include_tombstoned=True
+        )
+
+
 class Proposed(NamedTuple):
     """What a copy rule's call did with one candidate, an evaluation or a write
     (`copy_one`): its outcome, and the source's copy it was judged beside
@@ -287,9 +300,14 @@ async def copy_one(
     (`labels.supersede_unserved`), so the run sends and counts what it does with no such
     version; a run with no caller supersedes it as its own work. A label that cannot be
     stored, or that stores a kind's or a decision's row apart, refuses before the
-    destination is read. A lock on a row the copy would replace answers `refused` with
-    `held` beside that row. The destination's blacklist and the fences of the insert funnel
-    refuse by raising."""
+    destination is read. A copy stored in the shadow over a deleted head, a head of another
+    id, or a live head under a label that leaves out an entry, a removal or an item of the
+    head's, or with its copy's id from the other name over no head there and wider than
+    every live head of that id at another identity, or than none (`labels.landings_wider`),
+    has its id's links to the turns stored there retired before its insert and again once
+    it was sent. A lock on a row the copy would replace answers `refused` with `held` beside
+    that row. The destination's blacklist, a retirement that fails before the insert and the
+    fences of the insert funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -319,9 +337,7 @@ async def copy_one(
     store = labels.store_namespace(namespace, label)
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
     keys = [(src.org, n, "-", "-", "-", src.memory_key) for n in (store, other_name)]
-    heads = await memory_repo.memory_rows_by_identity_keys(
-        keys, ch=ch, sequential=True, include_tombstoned=True
-    )
+    heads = await copy_heads(keys, ch=ch)
     head, other = heads.get(keys[0]), heads.get(keys[1])
     at_key = [h.model_dump() for h in (head, other) if h is not None]
     copy = deciding_copy(src, at_key)
@@ -360,9 +376,23 @@ async def copy_one(
         origin=origin,
         label=labels.label_columns(label),
     )
-    # `exact`: the key is held to the head read, under the fences every memory insert
-    # takes (a deleted value's refusal, an unfinished erasure, the review fence).
-    await memory_repo.insert_versions_over_heads([row], [head], ch=ch, exact=True)
+    # A copy that replaces a version in the shadow under a label admitting more readers
+    # would serve the turns that version's links name to them (`labels.links_retired`);
+    # one that carries its copy's id from the other name onto no head there is judged by
+    # the live heads of that id under its key at other identities, or retires with none,
+    # which the request may not be served, so they are read as private work. A fresh id
+    # has no link.
+    shadowed = False
+    if naming.is_shadow(store) and (head is not None or replaced is not None):
+        with labels.privately(True):
+            (shadowed,) = await labels.landings_wider([(head, row)], ch=ch)
+    wider = [row] if shadowed else []
+    async with labels.links_retired(wider, op="memory.copy_rule.run", ch=ch) as landing:
+        # `exact`: the key is held to the head read, under the fences every memory insert
+        # takes (a deleted value's refusal, an unfinished erasure, the review fence).
+        await memory_repo.insert_versions_over_heads(
+            [row], [head], ch=ch, exact=True, on_send=landing.send, on_commit=landing.confirm
+        )
     superseded = _superseded(label, other)
     if superseded and label_scope.admits(other, await label_scope.scope(src.org, [namespace])):
         await labels.supersede_other_name(superseded, "memory.copy_rule.run")
