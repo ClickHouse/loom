@@ -1571,7 +1571,8 @@ def _cloud(
     """The Cloud API: `failing` services answer 500, `undeletable` ones answer 500 to a
     delete, and `primary` refuses its delete while another service of the warehouse is
     not yet gone. A deleted service reads `terminating` `terminating` times, then is not
-    found, as is a service `states` does not hold."""
+    found, as is a service `states` does not hold. A service's endpoints are at its id's
+    host, public and private link."""
     gone_after: dict[str, int] = {}
 
     def gone(service: str) -> bool:
@@ -1597,7 +1598,11 @@ def _cloud(
                 return httpx.Response(200, json={"result": {"state": "terminating"}})
             left = states[service]
             state = left.pop(0) if len(left) > 1 else left[0]
-            return httpx.Response(200, json={"result": {"state": state}})
+            endpoints = [
+                {"protocol": "https", "host": f"{service}.us-east-1.aws.cloud", "port": 8443},
+                {"protocol": "nativesecure", "host": f"{service}.vpce.cloud", "port": 9440},
+            ]
+            return httpx.Response(200, json={"result": {"state": state, "endpoints": endpoints}})
         if service in undeletable:
             return httpx.Response(500, json={"error": "down"})
         if service == primary and any(not gone(s) for s in states if s != service):
@@ -1710,21 +1715,50 @@ async def test_a_service_the_api_no_longer_finds_is_gone_and_not_deleted(
 
 
 @pytest.mark.usefixtures("cloud_key")
-async def test_each_service_is_read_and_one_the_api_does_not_find_refuses_the_run() -> None:
+async def test_each_service_is_read_and_must_be_the_runs_writer_or_search() -> None:
     seen: list[tuple[str, str]] = []
-    transport = _cloud({"svc-w": ["running"], "svc-s": ["running"]}, {"svc-down"}, seen)
+    running = {"svc-w": ["running"], "svc-s": ["running"], "svc-prod": ["running"]}
+    transport = _cloud(running, {"svc-down"}, seen)
+    # The writer at its public host, the search service at its private link host.
+    writer, search = "svc-w.us-east-1.aws.cloud:8443", "svc-s.vpce.cloud:9440"
 
-    assert await hosted.service_refusal("org-1", ["svc-w", "svc-s"], transport) is None
+    async def refusal(*services: str) -> str | None:
+        return await hosted.service_refusal("org-1", services, writer, search, transport)
+
+    assert await refusal("svc-w", "svc-s") is None
     # Read only: nothing is stopped or deleted.
     assert seen == [("GET", "svc-w"), ("GET", "svc-s")]
 
     # A mistyped id, which a drop would take for gone while the service meant runs on.
-    assert await hosted.service_refusal("org-1", ["svc-w-typo", "svc-s"], transport) == (
+    assert await refusal("svc-w-typo", "svc-s") == (
         "the Cloud API finds no service svc-w-typo in org-1: --service"
     )
-    found = await hosted.service_refusal("org-1", ["svc-w", "svc-down"], transport)
+    found = await refusal("svc-w", "svc-down")
     assert found is not None
     assert found.startswith("the Cloud API did not read service svc-down: HTTPStatusError")
+    # Another service of the org, which a drop would delete while the run's runs on.
+    assert await refusal("svc-prod", "svc-s") == (
+        f"service svc-prod is not --writer {writer}'s: --service names the insert service "
+        "first, then the search service"
+    )
+    assert await refusal("svc-w", "svc-prod") == (
+        f"service svc-prod is not --search {search}'s: --service names the insert service "
+        "first, then the search service"
+    )
+    # The search service first, which the delete order would take for the insert service.
+    assert (await refusal("svc-s", "svc-w") or "").startswith("service svc-s is not --writer")
+    # A service left out, or one more, is refused before any read.
+    del seen[:]
+    want = (
+        "--service names each service the run uses, 2 here: the insert service (--writer's) "
+        "first, then the search service (--search's)"
+    )
+    assert await refusal("svc-w") == want
+    assert await refusal("svc-w", "svc-s", "svc-prod") == want
+    assert seen == []
+    # A writer that also serves the searches is the run's one service.
+    found = await hosted.service_refusal("org-1", ["svc-w"], writer, writer, transport)
+    assert found is None
 
 
 @pytest.mark.usefixtures("cloud_key")

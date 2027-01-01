@@ -780,7 +780,9 @@ def _refused(args: argparse.Namespace) -> str | None:
         why = hosted.refusal(args)
         # Last, as it reads each service from the Cloud API.
         if why is None:
-            why = asyncio.run(hosted.service_refusal(args.cloud_org, args.service))
+            why = asyncio.run(
+                hosted.service_refusal(args.cloud_org, args.service, args.writer, args.search)
+            )
     return why
 
 
@@ -1136,7 +1138,8 @@ def parser() -> argparse.ArgumentParser:
         action=_Services,
         type=_service,
         help="ID=USD: a service id dropped on exit, and its price an hour within --hourly-usd; "
-        "the warehouse's first service, the insert service, is named first",
+        "the insert service, --writer's and the warehouse's first, is named first, then "
+        "--search's",
     )
     h.add_argument("--peak-rate", type=float, help="H2: searches a second at the 3x peak")
     h.add_argument("--peak-seconds", type=float, default=600.0, help="H2: each mix's pass")

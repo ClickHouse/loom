@@ -2622,13 +2622,17 @@ service, named first, and the key in `LOOM_LADDER_CLOUD_KEY_ID` and
 `LOOM_LADDER_CLOUD_KEY_SECRET`), the hourly price its spend is logged at (`--hourly-usd`, at
 least the services' prices), the spend at which it stops and drops its services
 (`--spend-cap-usd`, the last item below) and, for the filtered leg, the model file
-(`--model`). Its last check reads each `--service` from the Cloud API and refuses one the
-API does not find, as a drop takes such a service for gone. It also refuses until rung `L`
-passes: `--rung-l` names each of rung `L`'s results files and `--rung-l-section NAME=FILE`
-each section read whole, which are judged with `--model` as `judge --rung L` judges its
-`--results` and `--section`. It refuses without `--model`, and names each gate that fails
-with its failing checks and their details. A fault rung `L` can find costs nothing there and
-hosted days here.
+(`--model`). Its last check reads each `--service` from the Cloud API and refuses the run
+unless the first is the service at `--writer`'s host and the second the one at `--search`'s,
+each matched by the host's first DNS label, which a private link host shares; a run whose
+`--writer` also serves the searches names that one service. A drop deletes the ids named and
+takes one the API does not find for gone: a mistyped id would be taken for gone, and another
+service's would be deleted, while a service the run used ran on. It also refuses until rung
+`L` passes: `--rung-l` names each of rung `L`'s results files and
+`--rung-l-section NAME=FILE` each section read whole, which are judged with `--model` as
+`judge --rung L` judges its `--results` and `--section`. It refuses without `--model`, and
+names each gate that fails with its failing checks and their details. A fault rung `L` can
+find costs nothing there and hosted days here.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \

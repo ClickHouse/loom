@@ -526,22 +526,25 @@ def test_judge_merges_results_files_and_exits_on_the_rungs_verdict(tmp_path, mon
     assert cli.main(["judge", *paths]) == 1  # no model: the lines it gives fail
 
 
-def _cloud_finds(monkeypatch: pytest.MonkeyPatch, found: set[str]) -> list[str]:
-    """The Cloud API a run reads its services from, finding those in `found`; the ids it
-    was asked for."""
+def _cloud_finds(monkeypatch: pytest.MonkeyPatch, found: dict[str, str]) -> list[str]:
+    """The Cloud API a run reads its services from, finding those in `found`, each with
+    its endpoint's host; the ids it was asked for."""
     read: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         service = request.url.path.rsplit("/", 1)[-1]
         read.append(service)
-        return httpx.Response(200 if service in found else 404, json={})
+        if service not in found:
+            return httpx.Response(404, json={})
+        endpoints = [{"protocol": "https", "host": found[service], "port": 8443}]
+        return httpx.Response(200, json={"result": {"endpoints": endpoints}})
 
     refusal = functools.partial(hosted.service_refusal, transport=httpx.MockTransport(handler))
     monkeypatch.setattr(hosted, "service_refusal", refusal)
     return read
 
 
-def test_a_hosted_run_is_refused_on_a_service_the_cloud_api_does_not_find(
+def test_a_hosted_run_is_refused_on_an_id_the_cloud_api_does_not_find_or_of_another_service(
     tmp_path, capsys, monkeypatch
 ) -> None:
     def no_run(*args: Any, **kwargs: Any) -> None:
@@ -551,7 +554,7 @@ def test_a_hosted_run_is_refused_on_a_service_the_cloud_api_does_not_find(
         monkeypatch.setenv(name, "key")
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(hosted, "rung", no_run)
-    read = _cloud_finds(monkeypatch, {"svc-w", "svc-s"})
+    read = _cloud_finds(monkeypatch, {"svc-w": "w.cloud", "svc-s": "s.cloud", "svc-p": "p.cloud"})
     out = tmp_path / "h1.json"
     model = tmp_path / "model.json"
     model.write_text(json.dumps({**passing_model(), "narrowest_draws": 40}))
@@ -570,6 +573,14 @@ def test_a_hosted_run_is_refused_on_a_service_the_cloud_api_does_not_find(
     assert read == ["svc-w-typo"]
     assert not out.exists()
 
+    # Another service of the org: a drop would delete it, and --writer's would run on.
+    other = [a.replace("svc-w-typo", "svc-p") for a in argv]
+    assert cli.main(other) == 2
+
+    assert "service svc-p is not --writer w:1's" in capsys.readouterr().err
+    assert read == ["svc-w-typo", "svc-p"]
+    assert not out.exists()
+
 
 def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     tmp_path, monkeypatch
@@ -577,7 +588,7 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     for name in hosted.CLOUD_KEY:
         monkeypatch.setenv(name, "key")
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    read = _cloud_finds(monkeypatch, {"s"})
+    read = _cloud_finds(monkeypatch, {"svc-w": "w.cloud", "svc-s": "s.cloud"})
     records = np.zeros((2, 2, 3), dtype=np.float32)
     out = tmp_path / "h1.json"
     model = tmp_path / "model.json"
@@ -591,7 +602,7 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
 
     async def rung(args: Any, save: Any, keep: Any, *, earlier: Any, points: Any) -> Any:
         assert gates.Model.read(args.model).narrowest_draws == 40
-        assert read[-1:] == ["s"]  # the service was read before the run
+        assert read == ["svc-w", "svc-s"]  # the services were read before the run
         if args.resume:
             resumed.append((earlier, points))
             return earlier
@@ -609,14 +620,15 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     monkeypatch.setattr(hosted, "rung", rung)
     argv = [
         *("run", "--rung", "H1", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
-        *("--approve-spend", "--cloud-org", "o", "--service", "s=9", "--hourly-usd", "9"),
-        *("--spend-cap-usd", "500"),
+        *("--approve-spend", "--cloud-org", "o", "--service", "svc-w=5", "--service", "svc-s=4"),
+        *("--hourly-usd", "9", "--spend-cap-usd", "500"),
         *("--texts", texts, "--model", str(model), "--rung-l", rung_l),
     ]
 
     assert cli.main(argv) == 0
 
-    assert read == ["s"]
+    assert read == ["svc-w", "svc-s"]
+    read.clear()
     assert json.loads(out.read_text())["spend"] == [
         {"what": "rung H1", "hours": 1.0, "dollars": 9.0}
     ]
@@ -628,8 +640,10 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     )
     assert np.array_equal(point.records, records)
 
-    # A resumed run starts from the results and the points the run it resumes saved.
+    # A resumed run reads its services again, and starts from the results and the points
+    # the run it resumes saved.
     assert cli.main([*argv, "--resume"]) == 0
+    assert read == ["svc-w", "svc-s"]
     [(earlier, found)] = resumed
     assert earlier == json.loads(out.read_text())
     assert [(p.n, m) for p, m in found] == [(1e5, meta)]
@@ -1085,7 +1099,7 @@ def test_h1_is_refused_on_a_file_missing_or_malformed_and_names_it(
 def test_rung_ls_results_are_judged_before_h1_starts_and_never_before_h2(
     tmp_path, monkeypatch
 ) -> None:
-    async def found(org: str, services: list[str]) -> None:
+    async def found(*_: Any) -> None:
         return None
 
     monkeypatch.setattr(gates.Need, "held", lambda self: True)
