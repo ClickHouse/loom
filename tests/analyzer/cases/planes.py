@@ -2112,6 +2112,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.allowlisted_peers(ORG, NS, "k1", ch=ch)
     await C.pair_still_held(ORG, NS, "k1", "0" * 64, "k2", "1" * 64, ch=ch)
     await C.list_conflicted(ORG, NS, before_version=5 if f else None, ch=ch, scope=WHOLE_NAMESPACE)
+    # A page cut inside a version goes on after its last row among that version's rows.
+    after = ("a", "-", "-", "k1", NS)
+    await C.list_conflicted(ORG, NS, before_version=5, after=after, ch=ch, scope=WHOLE_NAMESPACE)
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
     await memory_reads.derived_sources(ORG, NS, _UUID, "k1", limit=65, ch=ch)
@@ -4277,7 +4280,10 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     keys with the default kinds, then the unconfirmed kind with every filter and a cursor,
     its counts alone, the open decisions of departed owners and those whose owner their
     item's list does not admit; then S-Q2's marked keys, with and without a key and a
-    cursor."""
+    cursor, and under the Postgres authority, where it reads no status of `loom.memory`."""
+    from unittest import mock
+
+    from server.core import pg
     from server.memory.domain.review_state import DEFAULT_KINDS
     from server.memory.store import review_queue as store
 
@@ -4313,6 +4319,8 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
     await store.marked_keys(ORG, NS, memory_key="decision:k1", after=marked_after, limit=25, ch=ch)
+    with mock.patch.object(pg, "enabled", return_value=True):
+        await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
 
 
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:

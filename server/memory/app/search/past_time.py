@@ -269,6 +269,7 @@ async def _legs(
     as_of = store.as_of_set(
         search,
         instants.record_ns,
+        world=instants.world,
         scope=request_scope(),
         label=label,
         since_s=started_s,

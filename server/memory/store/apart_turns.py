@@ -35,6 +35,7 @@ from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now_seconds, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.lineage import MemoryKey
+from server.memory.domain.link_rows import TIE_TO_LIVE
 from server.memory.store.conflict_resolver import under_erasure
 from server.memory.store.redaction import CHUNKS_PURGE, Scrub
 
@@ -96,17 +97,19 @@ _COPYING = f"""
 # The live links of memories stored in a shadow, by key and id, each as its latest version
 # holds it, with the time that version was written. Liveness is the latest version's:
 # `argMax` skips NULL values, so `argMax(tombstoned_at, ...)` would read a link written
-# again after its tombstone as gone, and no retirement would take it.
-_LIVE_LINKS = """
+# again after its tombstone as gone, and no retirement would take it. A live row and a
+# tombstone of one second read as live (`TIE_TO_LIVE`): a tie read as the tombstone would
+# leave the link unretired, and a merge that keeps the live row would then serve it.
+_LIVE_LINKS = f"""
     SELECT memory_key AS key, toString(memory_id) AS mid, toString(evidence_id) AS eid,
            argMax(support_type, created_at) AS support_type,
            argMax(char_start, created_at) AS char_start,
            argMax(char_end, created_at) AS char_end,
            max(created_at) AS at,
-           argMax(tombstoned_at IS NULL, created_at) AS live
+           argMax(tombstoned_at IS NULL, {TIE_TO_LIVE}) AS live
     FROM loom.memory_belief_sources
-    WHERE org = {org:String} AND namespace = {ns:String}
-      AND (memory_key, memory_id) IN {rows:Array(Tuple(String, UUID))}
+    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+      AND (memory_key, memory_id) IN {{rows:Array(Tuple(String, UUID))}}
     GROUP BY memory_key, memory_id, evidence_id
     HAVING live
 """

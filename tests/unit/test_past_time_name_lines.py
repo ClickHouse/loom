@@ -336,6 +336,7 @@ async def test_a_search_ranks_the_version_that_stands(
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
         ),
         V4 + 1,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=label,
         since_s=0,
@@ -375,6 +376,7 @@ async def test_a_search_ranks_no_version_of_a_name_whose_head_the_reader_may_not
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
         ),
         V3 + 1,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=READER,
         since_s=0,
@@ -580,6 +582,7 @@ async def test_a_search_leaves_out_a_key_as_a_read_by_key_reads_it_deleted_since
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
         ),
         at + 1,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=READER,
         since_s=0,
@@ -941,6 +944,7 @@ async def test_a_search_reads_a_retirement_overtaken_by_the_bound_as_a_read_by_k
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
         ),
         at + 1,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=HOLDER,
         since_s=0,
@@ -1050,6 +1054,7 @@ async def test_a_search_keeps_a_key_whose_pick_depends_on_unmerged_rows(
             query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=("episodic",)
         ),
         V3,
+        world=None,
         scope=WHOLE_NAMESPACE,
         label=HOLDER,
         since_s=0,
@@ -1071,7 +1076,7 @@ async def test_a_reader_of_no_shadow_sends_no_turns(served_by: Any) -> None:
         await _get(ch, label, served_by, V4)
         await _changed(ch, V1, V4)
         as_of = past_time_search.as_of_set(
-            search, V4, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
+            search, V4, world=None, scope=WHOLE_NAMESPACE, label=label, since_s=0, margin_s=0
         )
         statements = [*ch.sent, as_of.sql]
         assert [any("turns_every" in sql for sql in statements)] == [sent]
