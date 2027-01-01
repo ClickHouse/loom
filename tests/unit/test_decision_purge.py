@@ -924,6 +924,21 @@ async def test_a_moves_purge_with_a_content_send_left_checks_and_deletes_nothing
     assert fenced.index("sends@fence") < fenced.index("asks@fence") < fenced.index("rows@fence")
 
 
+async def test_a_key_the_named_ids_leave_out_counts_its_own(world: _World) -> None:
+    """`asks_of` names the memory ids whose requests count for the keys it names. Fails when
+    a key it leaves out counts none, which would run that key's deletes over a request the
+    other store lacks: such a key counts the ids it holds."""
+    world.asks_left = {"m-b"}
+    ids = {"decision:a": {"m-a"}, "decision:b": {"m-b"}}
+    of = {"decision:a": {"m-a", "m-0"}}
+    with pytest.raises(app.AsksLeft) as left:
+        await app._asks_held(ORG, "team", "docs", ids, since={}, of=of)
+    assert left.value.ids == {"decision:b": frozenset({"m-b"})}
+    assert world.asks_read == [
+        ("team", "docs", ["m-0", "m-a", "m-b"], {"m-0": 0, "m-a": 0, "m-b": 0})
+    ]
+
+
 async def test_each_keys_change_requests_count_from_its_own_stamp(world: _World) -> None:
     """A carry raises the stamp of each key it carried and no other's. Fails when the check
     before a move's deletes counts a key's requests from another key's stamp, which could

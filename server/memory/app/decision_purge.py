@@ -314,13 +314,13 @@ async def purge_keys(
     copy or raised once a carry of the key landed; 0 for a key it leaves out, for every
     one), else AsksLeft names the keys it lacks one of (`_asks_held`): the one a decision
     move carries the keys to, or, for the removal of a move's copy, the one the decision
-    stays in. `asks_of`: the memory ids whose requests count for each key, in place of
-    those it holds (those for None): a copy's decision's every id, at a key that also holds
-    other decisions' leftovers or whose copy holds only some of its ids, so a carry that
-    raises the decision's stamp stands for each id a later key counts from it. `with_ids`:
-    memory ids the caller found at each key beyond those its versions and head hold, as
-    records and edges keep them once a retention window took the versions
-    (`_purge_group`). Answers the keys confirmed."""
+    stays in. `asks_of`: the memory ids whose requests count for each key it names, in place
+    of those the key holds (a key it leaves out counts its own): a copy's decision's every
+    id, at a key that also holds other decisions' leftovers or whose copy holds only some of
+    its ids, so a carry that raises the decision's stamp stands for each id a later key
+    counts from it. `with_ids`: memory ids the caller found at each key beyond those its
+    versions and head hold, as records and edges keep them once a retention window took the
+    versions (`_purge_group`). Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     confirmed: list[MemoryKey] = []
@@ -1006,19 +1006,19 @@ async def _asks_held(
     since: Mapping[str, int],
     of: Mapping[str, Collection[str]] | None = None,
 ) -> None:
-    """AsksLeft naming each key whose `ids`, or the ids `of` names for it in their place,
-    hold a change request in `namespace`, written at a version newer than the key's stamp in
-    `since` (0 for one it leaves out; an id two keys hold counts from the lower), that
-    `held_in` holds at no version as new (`change_requests.not_held_in`). One written
-    before the stamp was there for the copy or carry that drew it, and `held_in` lacks it
-    only where a write there deleted it since. Read last before the ClickHouse deletes,
-    which take a key's requests by memory id: under ClickHouse alone inside the fence that
-    holds a request's write back, and under Postgres, where a request is a content send
-    that takes no fence, once the wait for the namespace's content sends found none left;
-    a group that finds one left runs neither and answers unconfirmed, for the next call to
-    wait again."""
+    """AsksLeft naming each key whose `ids`, or the ids `of` names for it in their place (a
+    key `of` leaves out counts its own), hold a change request in `namespace`, written at a
+    version newer than the key's stamp in `since` (0 for one it leaves out; an id two keys
+    hold counts from the lower), that `held_in` holds at no version as new
+    (`change_requests.not_held_in`). One written before the stamp was there for the copy or
+    carry that drew it, and `held_in` lacks it only where a write there deleted it since.
+    Read last before the ClickHouse deletes, which take a key's requests by memory id: under
+    ClickHouse alone inside the fence that holds a request's write back, and under Postgres,
+    where a request is a content send that takes no fence, once the wait for the namespace's
+    content sends found none left; a group that finds one left runs neither and answers
+    unconfirmed, for the next call to wait again."""
     if of is not None:
-        ids = {k: set(of.get(k, ())) for k in ids}
+        ids = {k: set(of.get(k, held)) for k, held in ids.items()}
     every: dict[str, int] = {}
     for key, held in ids.items():
         stamp = since.get(key, 0)

@@ -1502,11 +1502,13 @@ async def _keep_stamps(
     """Store the move's stamp `since` for each decision of `memory_ids` (key -> memory id)
     in the control state before its copy, until its purge is confirmed, its copy removed or
     its key found gone (`_drop_stamps`), for a later call that finishes either with it
-    (`_finish_gone`, `_remove_strays`): under Postgres the purge deletes the source's head
-    before it checks the change requests, so a carry that failed leaves a key whose next
-    call finds no head there, and a removal left unconfirmed leaves a copy a later widening
-    removes, neither of which draws a stamp of its own. The keys whose stamp is stored, in
-    order; one whose stamp is not is not copied."""
+    (`_finish_gone`, `_remove_strays`). A narrowing that clears a decision's copies reads it
+    once (`copies_of`) for each of its `purge_left` and `remove_moved` calls, and deletes it
+    only once every copy is clear (`drop_move_stamp`). Under Postgres the purge deletes the
+    source's head before it checks the change requests, so a carry that failed leaves a key
+    whose next call finds no head there, and a removal left unconfirmed leaves a copy a
+    later widening removes, neither of which draws a stamp of its own. The keys whose stamp
+    is stored, in order; one whose stamp is not is not copied."""
     body = {"from": from_store, "since": since}
 
     async def decide(_: control_state.Versioned | None) -> control_state.Change[None]:
@@ -1599,7 +1601,7 @@ async def _purge(
     must hold a key's change requests before its deletes run, at the key `renamed` names
     (`moved_to` for None): for a purge that drops the key's links, the one the decision
     whose copy it removes stays in. `asks_of`: the memory ids whose requests count for each
-    key in place of those it holds (those for None): every id of the decision whose copies a
+    key it names in place of those the key holds: every id of the decision whose copies a
     caller clears (`CopiesOf`). A key whose change requests written since its stamp that
     store lacks, such as an ask filed after the copy or on it, is purged only once they are
     carried there (`_carry_asks`), which raises its stamp; for a key with none, as a later
@@ -2294,9 +2296,9 @@ __all__ = [
     "MoveCounts",
     "Moved",
     "Widened",
+    "copies_of",
     "drop_move_stamp",
     "dry_run",
-    "copies_of",
     "extractor_heads",
     "mine_again",
     "move",
