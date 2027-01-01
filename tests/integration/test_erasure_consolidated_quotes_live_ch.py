@@ -546,6 +546,14 @@ async def test_a_statement_a_step_sends_again_is_a_command_of_its_own_on_the_liv
     assert len(commands) == 2 and all(done for _, done in commands), commands
     texts = [text for text, _ in commands]
     assert texts[0] != texts[1]
-    # each command holds its tag on both sides of the tautology
-    (first,), (second,) = (set(re.findall(r"'(erasure:[^']+)'", text)) for text in texts)
+    # Each command carries the saga mark and the tag of this send, each in an equality.
+    mark = f"erasure:erasure-{org}:"
+    sends = []
+    for text in texts:
+        tags = re.findall(r"'(erasure:[^']+)'", text)
+        assert tags.count(mark) == 2, text
+        send, repeated = [tag for tag in tags if tag != mark]
+        assert send == repeated and re.fullmatch(re.escape(mark) + r"[0-9a-f]{96}", send), text
+        sends.append(send)
+    first, second = sends
     assert first != second and first[:-32] == second[:-32]
