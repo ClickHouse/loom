@@ -1,11 +1,11 @@
-"""`memory.backlinks`' `evidence_count` counts the live links of the live memories at the key
-that the caller is served: of each identity of the key, under the namespace and each shadow
-set the caller reads, the memory of its newest version while the caller's label condition
-admits that version and it is no tombstone. A shadow memory's links are read under the
-shadow and under the target, where the earlier versions of a memory revised under a label
-keep theirs. `loom.memory_belief_sources` has no identity or label column, so a link of
-another row of the key that the caller is not served adds nothing. The other reads of the
-answer are stubbed; the count runs on clickhouse-local."""
+"""`memory.backlinks`' `evidence_count` counts the distinct turns named by the live links of
+the live memories at the key the caller is served: of each identity of the key, under the
+namespace and each shadow set the caller reads, the memory of its newest version while the
+caller's label condition admits that version and it is no tombstone. A shadow memory's
+links are read under the shadow and under the target, where the earlier versions of a
+memory revised under a label keep theirs. `loom.memory_belief_sources` has no identity or
+label column, so a link of another row of the key that the caller is not served adds
+nothing. The other reads of the answer are stubbed; the count runs on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -144,7 +144,7 @@ async def test_rows_of_the_key_the_caller_is_not_served_change_no_count(
 REQUEST = RequestedRow(HOME_LABELLED, READ, "b" * 64, NS)
 # The caller's labels, and the links of `home` it is served: the shadow's set read on any
 # row, the same beside the request, read on the rows the caller wrote alone, read on the rows
-# another writer wrote alone, and no set of the shadow.
+# another writer wrote alone, the request alone, and no set of the shadow.
 FORMS = {
     "reading": (LabelScope(targets=(NS,), shadows={SHADOW: (READ,)}), 3),
     "requested": (
@@ -156,6 +156,7 @@ FORMS = {
         LabelScope(targets=(NS,), own_only={SHADOW: frozenset({READ})}, own_actor="human:x@x.io"),
         2,
     ),
+    "requested_alone": (LabelScope(targets=(NS,), requested={SHADOW: (REQUEST,)}), 2),
     "none": (LabelScope(targets=(NS,)), 2),
 }
 
@@ -165,9 +166,10 @@ async def test_a_labelled_row_of_the_key_counts_for_a_reader_of_its_set_alone(
     monkeypatch: pytest.MonkeyPatch, form: str
 ) -> None:
     """Alice's labelled row of `home` counts its link for a caller whose labels read its
-    set, on any row or on the rows the caller wrote alone, and for no other caller; her
-    namespace row counts its two for every caller. Fails when the count reads the
-    namespace's links alone, which never counts the labelled row's."""
+    set, on any row or on the rows the caller wrote alone, and for no other caller,
+    including one an open publication request of the row names; her namespace row counts
+    its two for every caller. Fails when the count reads the namespace's links alone, which
+    never counts the labelled row's, or admits the version an open request names."""
     scope, links = FORMS[form]
     _labels(monkeypatch, scope)
     assert await _evidence_count(monkeypatch, RecordedCH(*TABLES, *ALICE_ROWS)) == links
@@ -195,6 +197,53 @@ async def test_a_memory_revised_under_a_label_counts_for_a_reader_of_the_revisio
         _link(NS, "home", BOB_HOME, 3),
     )
     assert await _evidence_count(monkeypatch, ch) == (3 if reads else 1)
+
+
+@pytest.mark.parametrize("reads", [True, False])
+async def test_a_turn_linked_under_both_names_counts_once(
+    monkeypatch: pytest.MonkeyPatch, reads: bool
+) -> None:
+    """Alice's memory was revised under a label: its earlier version links two turns in the
+    namespace, and the head links one of them again in the shadow, and a third. For a
+    reader of the head's set the key counts the three turns and bob's, the one linked under
+    both names once, as `memory.evidence` lists it once; any other reader counts bob's
+    alone. Fails when the count counts a link once per name it is stored under, which
+    reads five turns where four are."""
+    _labels(monkeypatch, None if reads else LabelScope(targets=(NS,)))
+    ch = RecordedCH(
+        *TABLES,
+        _memory(NS, "alice", "home", RELABELLED),
+        _memory(NS, "alice", "home", RELABELLED, version=2, tombstoned=True),
+        _memory(SHADOW, "alice", "home", RELABELLED, READ, version=3),
+        _link(NS, "home", RELABELLED, 1),
+        _link(NS, "home", RELABELLED, 2),
+        _link(SHADOW, "home", RELABELLED, 2),
+        _link(SHADOW, "home", RELABELLED, 3),
+        _memory(NS, "bob", "home", BOB_HOME),
+        _link(NS, "home", BOB_HOME, 4),
+    )
+    assert await _evidence_count(monkeypatch, ch) == (4 if reads else 1)
+
+
+@pytest.mark.parametrize("reads", [True, False])
+async def test_a_turn_two_memories_link_under_one_name_each_counts_once(
+    monkeypatch: pytest.MonkeyPatch, reads: bool
+) -> None:
+    """Alice's row of `home` in the namespace and her labelled row of it in the shadow are
+    two memories, and each links the same turn under its own name. A reader of the
+    labelled row's set counts that turn once, since the field counts distinct evidence
+    items; a reader of no set counts it once through the namespace row. Fails when the
+    count counts a link once per name it is stored under, or once per memory and turn,
+    either of which reads 2 for a reader of the set."""
+    _labels(monkeypatch, None if reads else LabelScope(targets=(NS,)))
+    ch = RecordedCH(
+        *TABLES,
+        _memory(NS, "alice", "home", HOME),
+        _link(NS, "home", HOME, 1),
+        _memory(SHADOW, "alice", "home", HOME_LABELLED, READ),
+        _link(SHADOW, "home", HOME_LABELLED, 1),
+    )
+    assert await _evidence_count(monkeypatch, ch) == 1
 
 
 # Alice's row of `home` and its two links, and what the key then counts: nothing once the

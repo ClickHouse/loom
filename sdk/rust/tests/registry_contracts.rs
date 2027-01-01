@@ -5724,6 +5724,11 @@ fn knowledge_delete() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.delete:marks_open"
     );
+    assert_eq!(
+        encoded["note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.delete:note"
+    );
 }
 #[test]
 fn knowledge_restore() {

@@ -929,9 +929,10 @@ def test_pg_trim_and_gap_check_one_scope() -> None:
         memory_key="mine",
         embedding=[1.0, 0.0],
         reach=0.3,
-        peer_ids=set(),
+        peers=[],
         user_id="-",
         write_scope=EVERYWHERE_KEY,
+        label=LabelScope(targets=("n",)),
     )
     assert check([near_other]) and not check([near_own])
     # A committed row whose tags were not read may be a peer: it is read again.

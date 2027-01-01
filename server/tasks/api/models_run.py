@@ -640,10 +640,10 @@ class RunCompleteOutput(HoldsPrivateNotes, PerItemRow, PerItemApplied):
     likely_used_applied: int = 0
     # memory_keys written under this run_id (derived from loom.memory).
     memories_written: list[str] = Field(default_factory=list)
-    # Distinct keys searches returned under the run that your labels read; -1 when the trace
-    # log is off (LOOM_SEARCH_TRACE_LOG_ENABLED), under the Postgres memory authority when
-    # ClickHouse lags past the wait, or when the server closed the run. Counted from the
-    # searches logged from a minute before the run's start.
+    # Distinct keys searches returned under the run that your labels read, counted from a
+    # minute before the run's start; -1 when the trace log is off
+    # (LOOM_SEARCH_TRACE_LOG_ENABLED), the server closed the run, or any wait for Postgres
+    # failed.
     recalled: int = -1
     # episodic observations (observe.record) tagged with this run_id.
     observations: int = 0
@@ -1013,6 +1013,10 @@ class RunRow(ProjectedRow):
     # The budget run.begin set; 0 = none.
     budget_usd: float = 0.0
     budget_seconds: int = 0
+    # True on a curator pass's row when your labels may hide a row of the namespace: the
+    # pass reads every row, so `completed_at` is "", `duration_ms` 0 and `metadata` holds
+    # only `mode`, not what the pass did. Absent on every other row.
+    counts_withheld: bool = Field(default=False, exclude_if=operator.not_)
 
 
 class RunGradeInput(BaseModel):
@@ -1162,7 +1166,7 @@ class RunGetOutput(HoldsPrivateNotes, AudienceEcho):
     # Summed model cost in USD of those turns; 0 as for `turns`.
     cost_usd: float = 0.0
     # Seconds from started_at to completed_at (to now while active), on the
-    # server's clock; not duration_ms.
+    # server's clock; not duration_ms. 0 on a curator pass whose `counts_withheld` is true.
     elapsed_seconds: int = 0
     # The budgets the run has gone past: `cost` (cost_usd > budget_usd) and
     # `time` (elapsed_seconds > budget_seconds). Empty when within budget or

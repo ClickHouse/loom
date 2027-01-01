@@ -410,7 +410,7 @@ async def test_a_gap_revision_whose_removal_lapsed_joins_no_verdict(
         user_id="-",
         write_scope=EVERYWHERE_KEY,
         deadline=1234.5,
-        label_set_id=0,
+        label=await pg_admission.peer_scope("test", NS, 0),
     )
     assert out is not None and [r["memory_key"] for r in out[1]] == ["shown"]
 

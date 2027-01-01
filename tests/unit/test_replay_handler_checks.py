@@ -2159,7 +2159,7 @@ _UNNOTED_CALLERS = {
         "`readable_rows` records the viewer check with `note_admitted` only for a namespace "
         "with a target the caller can read"
     ),
-    ("server/memory/app/id_namespace.py", "_apart_blocks"): (
+    ("server/memory/app/id_namespace.py", "apart_blocks"): (
         "the lookup builds scopes even for holders the caller cannot reach. The read that "
         "serves the row builds its scope again and records its checks"
     ),

@@ -856,13 +856,14 @@ views, the state of the keys that left over the rows the reader reads
 (`decision_targets.reader_states`); beside it, round
 two reads the namespaces the first five unknown bare keys of the parse record may be
 named in (`decision_mark_reads.namespace_hints`). Two kinds of entry read past round
-two: a key that left superseded reads its successor's key and then the successor's view,
-one after the other, and an unknown bare key reads the namespaces that hold it, then
-checks up to 10 of them one after another. A get whose answer cuts its frontmatter makes
-a third read after round two when one of the first five unknown bare keys the
-frontmatter it serves declares is not among those round two looked up, as when the cut
-text declares one of round two's five: it reads those of the five alone, as round two
-does, keeps round two's hints for the rest, and reads nothing for a key past them
+two: a key that left superseded reads its successor's key and then, when the reader may
+read the key's own view, the successor's view, one after the other, and an unknown bare
+key reads the namespaces that hold it, then checks up to 10 of them one after another. A
+get whose answer cuts its frontmatter makes a third read after round two when one of the
+first five unknown bare keys the frontmatter it serves declares is not among those round
+two looked up, as when the cut text declares one of round two's five: it reads those of
+the five alone, as round two does, keeps round two's hints for the rest, and reads nothing
+for a key past them
 (`decision_mark_reads.served_hints`). Search runs both rounds beside its own document
 read (`hit_documents.fill`), `context.pack` beside the read of its passages' documents
 (`hit_marks.mark_passages`), whose rows also give a worker copy's source state, and

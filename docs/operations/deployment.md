@@ -415,8 +415,10 @@ back.
     `LOOM_ENV_FILE=<dir>/loom.env` set, start Lite again and post the claim before it
     expires. With Lite running, a platform admin's `org.update` issues the claim.
   - **With a router:** `org.create` of the first org answers its claim.
-  - **Postgres with no router:** it keeps no org admins; its platform admins are its
-    org-wide authority.
+  - **Postgres with no router:** it keeps no org admin rows. An org admin holds `org_admin`
+    on a token the host mints for them,
+    `loom mint-token --org <org> --subject <subject> --namespaces '*' --roles org_admin`,
+    audited in the org.
 
 ### Public URL and clients
 

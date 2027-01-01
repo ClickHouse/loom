@@ -95,7 +95,7 @@ def backup_sql(database: str, target: str, base: str | None, backup_id: str) -> 
 async def start(
     c: ch.ContentShardClient, database: str, target: str, base: str | None, backup_id: str
 ) -> None:
-    await c.execute(backup_sql(database, target, base, backup_id))
+    await c.execute(backup_sql(database, target, base, backup_id), settings=ch.UNTIMED)
 
 
 async def _client(dest: Destination) -> Any:
