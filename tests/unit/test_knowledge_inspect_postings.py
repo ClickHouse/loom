@@ -23,6 +23,8 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import inspect as ki
@@ -311,6 +313,87 @@ def test_the_state_alone_says_whose_counts_a_search_reads() -> None:
     for state in ("", terms.UNCHECKED, terms.FILLING):
         assert terms.text_ranking_reason(state) == terms.TEXT_NOT_COMPLETE
         assert terms.text_ranking_reason(state, rankable=2, chunk_rows=2) == terms.TEXT_NOT_COMPLETE
+
+
+def _scoped(monkeypatch: pytest.MonkeyPatch, **held: Any) -> None:
+    """The request's label scope over the namespaces it asks for, with `held`'s fields;
+    a `fails` entry raises instead."""
+    fails = held.pop("fails", None)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        if fails is not None:
+            raise fails
+        return LabelScope(targets=tuple(targets or ()), **held)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+def _answered(out: Any) -> dict[str, Any]:
+    """What a report answers, but the time it was computed at."""
+    return out.model_dump(exclude={"computed_at"})
+
+
+# Two worlds of a large namespace a search ranks from its chunks' text: without and
+# with one more chunk, which a removal the caller does not hold hides from it.
+WORLDS = {
+    "without the hidden chunk": _row(state="filling", chunk_rows=10, rankable_chunks=200_000),
+    "with it": _row(state="filling", chunk_rows=10, rankable_chunks=200_001),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "held",
+    [{"unheld": {"ns": ("fin#0:default_label",)}}, {"summary_unread": True}],
+    ids=["a lapsed removal it does not hold", "removals unread"],
+)
+async def test_a_caller_whose_labels_may_hide_a_chunk_is_served_no_postings_counts(
+    stubs: Stubs,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    held: dict[str, Any],
+) -> None:
+    """The postings' counts and the finding count every chunk of the namespace's own name,
+    where the chunk counts take the caller's condition: their difference would count the
+    chunks its labels hide. Fails when such a caller, or one whose removals could not be
+    read, is served the block or the finding, when the postings are read for it, or when
+    the world with the hidden chunk answers otherwise than the one without it; and when a
+    caller that reads every row is not served the counts and the finding."""
+    _scoped(monkeypatch, **held)
+    answers = []
+    for rows in WORLDS.values():
+        stubs.answers["postings"] = rows
+        stubs.calls.clear()
+        out = await ki.handle_knowledge_inspect(_inp())
+        assert "postings" not in stubs.calls
+        answers.append(_answered(out))
+    assert answers[0] == answers[1]
+    (answered,) = answers[:1]
+    assert answered["postings"] is None
+    assert f"postings: {ki.POSTINGS_UNSERVED}" in answered["skipped"]
+    assert not any(char.isdigit() for char in ki.POSTINGS_UNSERVED)
+    assert ki.TEXT_RANKING not in {f["code"] for f in answered["findings"]}
+    assert answered["coverage"]["rules_skipped"] == [ki.TEXT_RANKING]
+
+    _scoped(monkeypatch)
+    stubs.answers["postings"] = WORLDS["with it"]
+    whole = await ki.handle_knowledge_inspect(_inp())
+    assert whole.postings is not None and whole.postings.rankable_chunks == 200_001
+    assert ki.TEXT_RANKING in {f.code for f in whole.findings}
+    assert not [line for line in whole.skipped if line.startswith("postings")]
+
+
+@pytest.mark.asyncio
+async def test_a_label_scope_that_cannot_be_read_serves_no_postings_counts(
+    stubs: Stubs,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a label state read that failed serves the block, reads the postings or
+    leaves the rule run."""
+    _scoped(monkeypatch, fails=RuntimeError("the label state is away"))
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert out.postings is None and "postings" not in stubs.calls
+    assert "postings: RuntimeError" in out.skipped
+    assert ki.TEXT_RANKING in out.coverage.rules_skipped
 
 
 @pytest.mark.asyncio

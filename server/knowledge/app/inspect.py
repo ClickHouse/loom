@@ -315,6 +315,12 @@ _TEXT_RANKING_REMEDY = (
     "again; it touches no chunk, and searches of the namespace rank from chunk text "
     "until the worker has refilled it."
 )
+# Why a caller whose label scope may leave rows of the namespace out is served no
+# postings block: its counts are of every chunk of the namespace's name.
+POSTINGS_UNSERVED = (
+    "not served to a caller whose labels may leave rows of the namespace out: its counts "
+    "are of every chunk of the namespace"
+)
 # The two commands are the operator's, and the remedy says so.
 _TEXT_RANKING_REFS = [
     "knowledge.search",
@@ -841,8 +847,23 @@ class _Inspect:
         rows than rankable chunks. The rule is the search's own
         (`terms.text_ranking_reason`) over the state and the counts read now, where a
         search keeps both for a while. A namespace that holds neither a chunk nor a
-        state row reads `none` with zero counts."""
+        state row reads `none` with zero counts. The block and the finding count every
+        chunk of the namespace's own name, so they go only to a caller whose label scope
+        leaves none of those rows out (`LabelScope.leaves_out`); any other caller, one
+        whose label state could not be read included, is answered a null block, the rule
+        skipped and a `skipped` line that names no count (`POSTINGS_UNSERVED`), decided
+        before the postings are read."""
         i = self.inp
+        scope = await self.guarded(
+            "postings", lambda: label_scope.scope(i.org, [i.namespace]), None
+        )
+        if scope is None:
+            self.rules.skip(TEXT_RANKING, "the label scope read failed")
+            return None, None
+        if scope.leaves_out(i.namespace):
+            self.skipped.append(f"postings: {POSTINGS_UNSERVED}")
+            self.rules.skip(TEXT_RANKING, POSTINGS_UNSERVED)
+            return None, None
         rows = await self.guarded(
             "postings",
             lambda: chunk_terms_store.postings(i.org, i.namespace, model=model),
