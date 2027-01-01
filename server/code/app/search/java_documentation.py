@@ -505,7 +505,11 @@ def _receiver_pair(
     # A word resembling the class name is insufficient. Require one
     # explicit declaration, with no later assignment to this variable.
     if (
-        not re.search(rf"(?<![\w$.]){root.owner}{_TYPE_ARGS} +{receiver} *=(?!=)", text)
+        # A line break after a dot can look like a sentence boundary.
+        # Check the full text for qualifiers discarded by _request.
+        re.search(rf"\. *{receiver} *\.", text)
+        or re.search(rf"\. +{root.owner}{_TYPE_ARGS} +{receiver} *=", text)
+        or not re.search(rf"(?<![\w$.]){root.owner}{_TYPE_ARGS} +{receiver} *=(?!=)", text)
         or len(re.findall(rf"\b{receiver} *=(?!=)", text)) != 1
         or _variable_type(text, receiver) != root.owner
     ):
