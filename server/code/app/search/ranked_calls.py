@@ -6,13 +6,20 @@ import re
 from itertools import pairwise
 
 from server.code.app.search import connectivity as graph
-from server.code.app.search.called_helpers import _SITES, _distinct_calls, _source, note_gap
+from server.code.app.search.called_helpers import (
+    _SCRIPT,
+    _SITES,
+    _distinct_calls,
+    _source,
+    note_gap,
+)
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _QUERY_STOPWORDS, _noise_path, query_names_file
 from server.code.app.search.public_import import imported_function
 from server.code.app.search.python_configuration import configuration, import_context
 from server.code.app.search.ranked_python import source_lines
 from server.code.app.search.related_methods import _eligible, _place
+from server.code.app.search.script_imports import place_script_imports
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.idents import spelled_names
@@ -209,6 +216,10 @@ async def place_ranked_calls(
         or not query.endswith("?")
     ):
         return ranked
+    if ranked[0].path.endswith(_SCRIPT) and "import" in query:
+        placed = await place_script_imports(repo, org, ns, st, ranked, query, duplicates)
+        if placed is not ranked or st.work.get("called_helpers_ms") is not None:
+            return placed
     context = query
     if ranked[0].path.endswith(".py") and "import " in query and query_names_file(query):
         context = import_context(query)
