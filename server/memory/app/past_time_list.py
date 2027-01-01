@@ -43,7 +43,7 @@ from server.memory.api.models_decision_filters import DECISION_FILTER_FIELDS
 from server.memory.api.models_kinds import kind_state
 from server.memory.app import past_time, rows_left_out
 from server.memory.app.get_output import item_fields
-from server.memory.app.past_time import KeyAnswer, ReadRule
+from server.memory.app.past_time import KeyAnswer
 from server.memory.app.read_receipts import note_served_rows
 from server.memory.app.served_superseded import served_flags
 from server.memory.domain import memory_stage, trust
@@ -314,7 +314,7 @@ async def list_at(
             after=after,
             limit=input.limit,
             stated_dates_only=input.stated_dates_only,
-            rule=ReadRule(served, served, expiry_applies=False),
+            served=served,
             lists=lists,
             keeps=None if label is None else serves,
         )

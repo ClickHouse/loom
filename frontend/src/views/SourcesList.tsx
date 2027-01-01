@@ -375,10 +375,12 @@ function SourceRow({
   // Its own rhythm is slower than a copy bound: every copy goes between two turns.
   const outside = assigned ? outsideBound(s.sync) : "";
   const privateSync = detailsHidden(s) || worker;
-  // The server sends a mirrored assignment's turn counts to no reader, and withholds a
-  // namespace assignment's from a caller whose labels may hide a document of the
-  // namespace (`syncCountsWithheld`): their zeros are no count, so no counts line is drawn.
-  const turnCounted = !(assigned && (syncCountsWithheld(s) || s.access === "mirrored"));
+  // The server sends a mirrored assignment's turn counts to no reader, and withholds those
+  // of a source whose turns count every document of the namespace, a shared one's or a
+  // namespace assignment's, from a caller whose labels may hide one (`syncCountsWithheld`):
+  // their zeros are no count, so no counts line is drawn.
+  const turnsWithheld = syncCountsWithheld(s);
+  const turnCounted = !(turnsWithheld || (assigned && s.access === "mirrored"));
   const counts = turnCounted ? syncCounts(s.sync) : "";
   const reasons = turnCounted ? unconvertedDetail(s.sync.unconverted_reasons) : "";
   // A recording source read by scope: where its listing stands, in days and users.
@@ -424,7 +426,7 @@ function SourceRow({
   const undated = daysLine ? (s.retention_unknown_time ?? 0) : 0;
   // The server did not count the source's documents for a caller whose labels may hide
   // one: its 0 is not a count.
-  const uncounted = !!daysLine && s.counts_withheld === true;
+  const uncounted = s.counts_withheld === true && (!!daysLine || turnsWithheld);
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds,
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
