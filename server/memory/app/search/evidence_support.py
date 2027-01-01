@@ -159,7 +159,7 @@ async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any])
     and bytes it reads grow with a row at a hit's key the caller is not served and with its
     links. Before it is sent, the request's store figures are held back by the scope it
     reads under (`request_work.withhold_store_parts_under`): always where its condition
-    reads a label column, else where the org may hold a labelled row, and it reads as
+    reads a label column, else where the org may hold a labelled row. It reads as
     `_counted_reads` says."""
     named: list[Any] = []
     copies: set[tuple[str, str]] = set()
