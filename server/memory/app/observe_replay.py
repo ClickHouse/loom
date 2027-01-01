@@ -148,8 +148,10 @@ async def _extract_replay(session: dict[str, Any], msgs: list[Any], observation_
     from what the step did, since the setting may have changed either way by the time the
     replay returns. A queued replay runs no step, so it records no skip. An observation
     names its writer and keeps no token's claims, so the replay is judged as no principal
-    (`deferred_reader.loader`): it reads the rows every reader of the namespace reads, and
-    retires, flags and names no row the session's writer may not read."""
+    (`deferred_reader.loader`): every read of it that takes the request's scope
+    (`label_scope.scope`), its conflict check's and its same-key supersession's among them,
+    reads only the rows every reader of the namespace reads, so it retires, flags and names
+    no row whose removal lapsed, whether the session's writer holds the entry or not."""
     if not msgs:
         return 0
     from server.auth import deferred_reader

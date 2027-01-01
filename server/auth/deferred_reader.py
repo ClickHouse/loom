@@ -1,19 +1,24 @@
 """The label scope a write that runs in no request is judged in: that of the token that asked
-for it, read when the write runs (docs/architecture/labels.md, "Reading labelled rows").
+for it while that token holds, else that of no principal, read when the write runs
+(docs/architecture/labels.md, "Reading labelled rows").
 
 A deferred `memory.set_from_messages`, which the extraction queue replays with no token
-bound, keeps the claims of the token that queued it (`kept`). Its replay is judged in the
+bound, keeps the claims of the token that queued it (`kept`), and a retry of it through
+`memory.extraction_retry_mine` those of the token that retries. Its replay is judged in the
 label scope those claims read when it runs (`loader`, `namespace_labels.principal_loader`):
 the org's removal entries, the grants and the gate's other state are read then, so a grant
 or a removal revoked since the request applies. The claims count only while the token would
 still be admitted (`jwt.refusal_now`, `jwt.check_admitted`). A token refused now (expired,
 revoked, its person deprovisioned, its consent withdrawn), one whose state cannot be read,
 claims this build cannot read whole, and a request that kept none (one an older build
-queued, or one whose audience narrowed what it read, which the replay does not bind) are
-judged as no principal: a reader that holds no lapsed entry, served the rows every reader
-of the namespace reads. So is a write whose asker no token names, the observe worker's
-extraction. Either way the write retires, flags and names no row its asker may not read.
-With auth off every caller reads every row, and so does such a write.
+queued, one an end user's token made, which is judged only at its request, or one whose
+audience narrowed what it read, which the replay does not bind) are judged as no principal:
+a reader that holds no lapsed entry, served the rows every reader of the namespace reads.
+So is the observe worker's extraction, which no token asked for. Every read of such a write
+that takes the request's scope (`label_scope.scope`), its conflict check's and its
+same-key supersession's among them, then leaves out each row the scope hides: the write
+retires, flags and names no row its asker's labels hide. With auth off every caller reads
+every row, and so does such a write.
 """
 
 from __future__ import annotations
@@ -28,27 +33,27 @@ from pydantic import TypeAdapter
 from server.auth import jwt, namespace_labels, reach
 from server.auth.jwt import AuthorizationClaims, TokenError
 from server.core import label_scope
+from server.core.principals import USER
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 _CLAIMS: Final = TypeAdapter(AuthorizationClaims)
-# Every claim but the key the token was verified with: the replay judges the token by its
-# revocations and the state its verification reads, and no request presents it again.
+# Every claim but the verifier's identity (signing authority): the replay judges the token by
+# its revocations and the state its verification reads, and no request presents it again.
 _KEPT: Final = frozenset(f.name for f in dataclasses.fields(AuthorizationClaims)) - {
     "signing_authority"
 }
 
 
 def kept(auth: AuthorizationClaims | None) -> dict[str, Any] | None:
-    """What a deferred request keeps of the token that made it (`_KEPT`), JSON-ready; None
-    with no token, and for a request whose audience narrows what it reads."""
-    if auth is None or reach.narrowed():
+    """What a deferred request keeps of the token that made it (`_KEPT`), for the queue's
+    JSON; None with no token, for an end user's token, which `jwt.refusal_now` refuses
+    outside its request, and for a request whose audience narrows what it reads."""
+    if auth is None or auth.subject.startswith(USER) or reach.narrowed():
         return None
     claims = dataclasses.asdict(auth)
-    # Through JSON, as the queue stores it: tuples read back as lists, roles as numbers.
-    stored: dict[str, Any] = json.loads(json.dumps({name: claims[name] for name in sorted(_KEPT)}))
-    return stored
+    return {name: claims[name] for name in sorted(_KEPT)}
 
 
 def claims_of(stored: object) -> AuthorizationClaims | None:

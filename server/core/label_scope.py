@@ -2601,13 +2601,21 @@ def installed() -> bool:
 _judged: ContextVar[Loader | None] = ContextVar("loom_label_judged", default=None)
 
 
+def scoped() -> bool:
+    """Whether `scope` answers through a loader here: the installed one, or the one
+    `judged_as` binds, in the workers child too. A read whose label scope was never
+    loaded is refused where it does, so it cannot take the plain filter by omission."""
+    return _loader is not None or _judged.get() is not None
+
+
 @contextmanager
 def judged_as(loader: Loader | None) -> Iterator[None]:
     """Every `scope` of the block answers through `loader`, ahead of the installed loader
-    and in a process with none (the workers child): a write that runs in no request (a
-    queued extraction's replay, the observe worker's) is judged in the label scope of the
-    principal that asked for it (`deferred_reader.loader`). None binds nothing, so the
-    block reads as any other."""
+    and in a process with none (the workers child), for a write that runs in no request
+    (`deferred_reader.loader`): a queued extraction's replay is judged in the label scope
+    of the token that queued it while that token holds, and the observe worker's in the
+    scope of no principal, which reads only the rows every reader of the namespace reads.
+    None binds nothing, so the block reads as any other."""
     if loader is None:
         yield
         return
@@ -2620,10 +2628,13 @@ def judged_as(loader: Loader | None) -> Iterator[None]:
 
 async def may_hold_labelled_rows(org: str) -> bool:
     """Whether a row of `org` may be one that not every reader of its namespace reads, as
-    the installed check answers it (True when it cannot read the org's label state).
-    False in a process with none installed, which has no loader either: every read there
-    takes the plain filter, so no row is hidden from any reader."""
-    return False if _labels_possible is None else await _labels_possible(org)
+    the installed check answers it (True when it cannot read the org's label state). In a
+    process with none installed, which has no loader either, False outside `judged_as`,
+    where every read takes the plain filter and no row is hidden from any reader, and True
+    inside it, where the bound loader may hide one, as `_every_org` answers."""
+    if _labels_possible is not None:
+        return await _labels_possible(org)
+    return _judged.get() is not None
 
 
 def readiness_check() -> readiness.CheckResult:

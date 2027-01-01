@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -147,10 +148,13 @@ def test_retry_changes_only_the_principals_failed_rows_in_scope(
     row = after["q1"]
     assert (row["status"], row["attempts"]) == ("pending", 2)
     assert row["updated_at"] == "2026-10-25 12:00:00.250"
-    changed = {"status", "attempts", "lease_until", "updated_at"}
+    changed = {"status", "attempts", "lease_until", "updated_at", "payload"}
     assert {k: v for k, v in row.items() if k not in changed} == {
         k: v for k, v in before["q1"].items() if k not in changed
     }
+    # The claims of the token that retries, none with no token bound, and the rest as it was.
+    stored = json.loads(before["q1"]["payload"])
+    assert json.loads(row["payload"]) == {**stored, q.ENQUEUER_CLAIMS_KEY: None}
     assert not ch.inserted
 
 

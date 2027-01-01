@@ -901,6 +901,7 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         "a principal-set digest, keyed by the token's own org",
     ),
     "server/auth/context.py::resolve_my_namespaces": (1, WHETHER),
+    "server/auth/deferred_reader.py::kept": (1, END_USER),
     "server/auth/delegation.py::_refuse_a_revoked_parent": (
         2,
         "the parent token's own revocation chain",

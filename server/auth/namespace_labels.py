@@ -1022,7 +1022,7 @@ async def principal_scope(
     are unread or past their bound, every row that carries one. An answer the gate could
     not verify holds nothing; it and unread removals make the scope
     `removals_unverified`. It holds no shadow's label set, so it reads no shadow row."""
-    return await _scope(_reads_of(principals, org), org, (target,), await _removals(org))
+    return await principal_loader(principals)(org, (target,))
 
 
 def principal_loader(principals: Sequence[AuthorizationClaims]) -> label_scope.Loader:
@@ -1038,30 +1038,21 @@ def principal_loader(principals: Sequence[AuthorizationClaims]) -> label_scope.L
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         found = memo.get((org, targets))
         if found is None:
-            removals = await _removals(org)
-            found = await _scope(_reads_of(principals, org), org, targets, removals)
+
+            async def reads(namespace: str) -> bool | None:
+                unverified = False
+                for principal in principals:
+                    verdict = await _gate_reads(principal, org, namespace)
+                    if verdict:
+                        return True
+                    unverified = unverified or verdict is None
+                return None if unverified else False
+
+            found = await _scope(reads, org, targets, await _removals(org))
             memo[(org, targets)] = found
         return found
 
     return load
-
-
-def _reads_of(
-    principals: Sequence[AuthorizationClaims], org: str
-) -> Callable[[str], Awaitable[bool | None]]:
-    """Whether the gate admits any of `principals` to a namespace of `org` (`_gate_reads`):
-    None where none did and a check of one could not verify."""
-
-    async def reads(namespace: str) -> bool | None:
-        unverified = False
-        for principal in principals:
-            verdict = await _gate_reads(principal, org, namespace)
-            if verdict:
-                return True
-            unverified = unverified or verdict is None
-        return None if unverified else False
-
-    return reads
 
 
 def _gate(auth: AuthInfo, org: str) -> Callable[[str], Awaitable[bool | None]]:
