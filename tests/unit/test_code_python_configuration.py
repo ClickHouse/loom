@@ -90,7 +90,7 @@ def _example(
 
 
 @pytest.mark.parametrize("split", [True, False])
-@pytest.mark.parametrize("kind", ["Text | Flag", "Union[Flag, Text]"])
+@pytest.mark.parametrize("kind", ["Text | Flag", "Union[Flag, Text]", "typing.Union[Flag, Text]"])
 async def test_the_registered_types_and_their_default_reach_the_page(
     split: bool, kind: str
 ) -> None:
@@ -110,6 +110,38 @@ async def test_the_registered_types_and_their_default_reach_the_page(
     cards, cost = budget_units(order[:5], 0, bodies="none")
     assert cost == sum(map(estimate_unit_tokens, cards))
     assert all(u.elided for u in cards)
+
+
+@pytest.mark.parametrize("position", [2, 3, 4])
+async def test_a_consumer_already_on_page_one_is_part_of_the_question(position: int) -> None:
+    repo, st, rows, _ = _example(split=False)
+    rows.insert(position, rows.pop(-2))
+    order = await place_ranked_calls(cast(Any, repo), "acme", "code-packets", st, rows, _QUERY, [])
+    assert order[:2] == rows[:2]
+    assert [u.symbol for u in order[2:4]] == [rows[position].symbol, rows[-1].symbol]
+    assert repo.reads
+
+
+@pytest.mark.parametrize("constructor", [False, True])
+async def test_an_explicit_replacement_of_the_consumer_blocks_the_walk(constructor: bool) -> None:
+    repo, st, rows, _ = _example(split=False)
+    rows.append(
+        rows[0].model_copy(
+            update={
+                "unit_id": "shadow",
+                "kind": "function" if constructor else "other",
+                "symbol": "lib.json::Box::__init__" if constructor else "",
+                "body": "    def __init__(self):\n        self.load = other\n"
+                if constructor
+                else "Box.load = alternate\n",
+                "start_line": 37,
+                "end_line": 38 if constructor else 37,
+            }
+        )
+    )
+    order = await place_ranked_calls(cast(Any, repo), "acme", "code-packets", st, rows, _QUERY, [])
+    assert order is rows
+    assert not repo.reads and not st.body_group
 
 
 @pytest.mark.parametrize("depth", [1, 3, 5, 8])
@@ -132,6 +164,11 @@ async def test_setup_and_consumer_keep_the_same_cursor_order(
         _QUERY.replace("Text | Flag", "Text | Other"),
         _QUERY.replace("Text | Flag", "Text"),
         _QUERY.replace("Text | Flag", "Text + Flag"),
+        _QUERY.replace("Text | Flag", "dict[Text, Flag]"),
+        _QUERY.replace("Text | Flag", "Union[Text, Flag, pkg.Other]"),
+        _QUERY.replace("Text | Flag", "Union[Text, Flag, None]"),
+        _QUERY.replace("Text | Flag", "Text | Flag | None"),
+        _QUERY.replace("Text | Flag", "Text | Flag, Flag | Number"),
         _QUERY.replace("What", "I use box = other. What"),
         _QUERY + " Which callers use it?",
         _QUERY + " Where is it defined?",
@@ -152,6 +189,8 @@ async def test_unrelated_questions_do_not_pay_for_a_walk(query: str) -> None:
     ("index", "before", "after"),
     [
         (0, "Text", "Other"),
+        (0, "Union", "dict"),
+        (0, "Flag, Number", "Flag, pkg.Other"),
         (0, "], instance", "], other"),
         (0, "instance.add(Number, num)", "register = other"),
         (0, "instance.add(Number, num)", "instance.load = other"),

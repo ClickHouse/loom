@@ -249,6 +249,10 @@ async def place_ranked_calls(
     # In a behavior request the caller can be part of an example. Keep
     # explicit requests for its definition on the ordinary lookup path.
     subject = re.sub(r"\bcaller(?= (?:invokes|calls|sends|passes|receives)\b)", "it", query)
+    subjects = tuple(u.unit_id for u in units)
+    if configured:
+        # The result method is a subject of the question, not a third graph edge.
+        subjects += (ranked[configured.method].unit_id,)
     if (
         any(len(sids) != 1 for sids in ids)
         or len({sids[0] for sids in ids}) != len(ids)
@@ -258,7 +262,7 @@ async def place_ranked_calls(
             for d in duplicates
             for u in (units[:2] if configured else units)
         )
-        or not group_subject(subject, ranked[:_FIRST_PAGE], tuple(u.unit_id for u in units))
+        or not group_subject(subject, ranked[:_FIRST_PAGE], subjects)
     ):
         return ranked
 

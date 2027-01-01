@@ -7,6 +7,7 @@ import re
 from typing import NamedTuple
 
 from server.code.app.search.factory_member import (
+    _available,
     _joined,
     _one,
     _production,
@@ -45,23 +46,33 @@ def import_context(query: str) -> str:
 
 
 def _types(nodes: list[ast.expr]) -> set[str]:
-    # A type collection can be written with a union operator or a subscript.
-    names: set[str] = set()
-    for arg in nodes:
-        if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.BitOr):
-            if not all(
-                isinstance(n, ast.BinOp | ast.Name | ast.Load | ast.BitOr | ast.Constant)
-                and (not isinstance(n, ast.Constant) or n.value is None)
-                for n in ast.walk(arg)
-            ):
-                return set()
-            names.update(n.id for n in ast.walk(arg) if isinstance(n, ast.Name))
-        elif (
-            isinstance(arg, ast.Subscript)
-            and isinstance(arg.value, ast.Name)
-            and isinstance(arg.slice, ast.Tuple)
+    # Match one complete union. Combining type arguments can invent coverage
+    # when the registration describes two independent conversions.
+    candidates = [n for n in nodes if isinstance(n, ast.BinOp | ast.Subscript)]
+    if len(candidates) != 1:
+        return set()
+    arg = candidates[0]
+    match arg:
+        case ast.Subscript(
+            value=ast.Name(id="Union") | ast.Attribute(value=ast.Name(id="typing"), attr="Union"),
+            slice=ast.Tuple(elts=members),
         ):
-            names.update(n.id for n in arg.slice.elts if isinstance(n, ast.Name))
+            pending = members.copy()
+        case ast.BinOp(op=ast.BitOr()):
+            pending = [arg]
+        case _:
+            return set()
+    names: set[str] = set()
+    while pending:
+        match pending.pop():
+            case ast.Name(id=name):
+                names.add(name)
+            case ast.Constant(value=None):
+                names.add("None")
+            case ast.BinOp(left=left, op=ast.BitOr(), right=right):
+                pending.extend((left, right))
+            case _:
+                return set()
     return names
 
 
@@ -208,6 +219,7 @@ def configuration(
         or not (operation := plain_function(ranked[member], []))
         or not (params := operation.args.posonlyargs + operation.args.args)
         or params[0].arg != "self"
+        or not _available(ranked[member], operation, [*ranked, *hidden], check_module=True)
         or len(matches) != 1
         or (helper := matches[0]) < _FIRST_PAGE
         or not (definition := _joined(ranked[helper], hidden))
