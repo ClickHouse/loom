@@ -290,39 +290,16 @@ def _valid_call(edge: _Row, root: CodeUnit, caller: CodeUnit, target: CodeUnit) 
     )
 
 
-async def _bodies(
+async def definition_units(
     repo: CodeRepo,
     org: str,
     ns: str,
     model: str,
     root: CodeUnit,
-    path: list[_Row],
-    known: set[str],
-    head: str,
-    callback: tuple[int, int] | None,
+    ids: list[str],
+    nodes: dict[str, _Row],
 ) -> list[CodeUnit]:
-    allow = graph._eligible(org, ns, "", "")
-    ids = [path[0]["from_symbol_id"], *(e["to_symbol_id"] for e in path)]
-    nodes = await graph._definitions(repo, org, ns, ids, allow)
-    if len(nodes) != len(ids) or any(_noise_path(n["path"], prose=True) for n in nodes.values()):
-        return []
-    calls: dict[tuple[str, str], str] = {}
-    graph._record(path, nodes, calls, None)
-    if len(calls) != len(path):
-        return []
-    files = await graph._verify_files(repo, org, ns, nodes)
-    compiler = sorted({n["path"] for n in nodes.values()}) if "scip" in calls.values() else []
-    if compiler and await repo.scip_stale_paths(org, ns, compiler):
-        raise graph._Gap("stale compiler index")
-    if root.path.endswith(".py"):
-        nested = nodes[ids.pop(1)]
-        if not (
-            nested["path"] == root.path
-            and (nested["start_line"], nested["end_line"]) == callback
-            and root.start_line < nested["start_line"] <= nested["end_line"] < root.end_line
-            and nested["qualified_name"] == f"{root.symbol}::{_site(path[0])[2]}"
-        ):
-            return []
+    """Check each chunk against its indexed extent, including the caller from fusion."""
     rows = await repo.definition_chunks(
         org, ns, model, [(nodes[s]["path"], nodes[s]["qualified_name"]) for s in ids]
     )
@@ -367,6 +344,45 @@ async def _bodies(
     helpers = [units[s] for s in ids[1:]]
     if sum(len(u.body) for u in helpers) > _BODY_CHARS:
         return []
+    return helpers
+
+
+async def _bodies(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    root: CodeUnit,
+    path: list[_Row],
+    known: set[str],
+    head: str,
+    callback: tuple[int, int] | None,
+) -> list[CodeUnit]:
+    allow = graph._eligible(org, ns, "", "")
+    ids = [path[0]["from_symbol_id"], *(e["to_symbol_id"] for e in path)]
+    nodes = await graph._definitions(repo, org, ns, ids, allow)
+    if len(nodes) != len(ids) or any(_noise_path(n["path"], prose=True) for n in nodes.values()):
+        return []
+    calls: dict[tuple[str, str], str] = {}
+    graph._record(path, nodes, calls, None)
+    if len(calls) != len(path):
+        return []
+    files = await graph._verify_files(repo, org, ns, nodes)
+    compiler = sorted({n["path"] for n in nodes.values()}) if "scip" in calls.values() else []
+    if compiler and await repo.scip_stale_paths(org, ns, compiler):
+        raise graph._Gap("stale compiler index")
+    if root.path.endswith(".py"):
+        nested = nodes[ids.pop(1)]
+        if not (
+            nested["path"] == root.path
+            and (nested["start_line"], nested["end_line"]) == callback
+            and root.start_line < nested["start_line"] <= nested["end_line"] < root.end_line
+            and nested["qualified_name"] == f"{root.symbol}::{_site(path[0])[2]}"
+        ):
+            return []
+    helpers = await definition_units(repo, org, ns, model, root, ids, nodes)
+    if not helpers:
+        return []
     caller = root
     for edge, unit in zip(path[-len(helpers) :], helpers, strict=True):
         if not _valid_call(edge, root, caller, unit):
@@ -377,7 +393,10 @@ async def _bodies(
     ):
         return []
     await graph.annotate_added(
-        repo, org, ns, {s: units[s] for s in ids[1:] if units[s].unit_id not in known}
+        repo,
+        org,
+        ns,
+        {s: u for s, u in zip(ids[1:], helpers, strict=True) if u.unit_id not in known},
     )
     return helpers
 
@@ -408,6 +427,16 @@ def _place(ranked: list[CodeUnit], index: int, helpers: list[CodeUnit]) -> list[
         added.append(unit.model_copy(update={"score": score}))
     moved = {u.unit_id for u in added}
     return keep + added + [u for u in ranked[index + 1 :] if u.unit_id not in moved]
+
+
+def note_gap(st: _SearchState, exc: graph._Gap) -> None:
+    degradations.unkeepable()
+    if exc.reason == "deadline":
+        st.work["called_helpers_deadline"] = 1
+        if st.result.budget and not graph.walk_budget_ms(
+            st.result.budget.left_ms(), metric="called_helpers"
+        ):
+            st.result.budget.drop("called helpers")
 
 
 async def place_called(
@@ -464,13 +493,7 @@ async def place_called(
     try:
         order, added = await graph.bounded_walk(repo, org, ns, st, build, metric="called_helpers")
     except graph._Gap as exc:
-        degradations.unkeepable()
-        if exc.reason == "deadline":
-            st.work["called_helpers_deadline"] = 1
-            if st.result.budget and not graph.walk_budget_ms(
-                st.result.budget.left_ms(), metric="called_helpers"
-            ):
-                st.result.budget.drop("called helpers")
+        note_gap(st, exc)
         return ranked
     if order is not ranked:
         st.body_group = tuple(u.unit_id for u in order[index : index + 1 + len(added)])
