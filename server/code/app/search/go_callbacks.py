@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Sequence
 from typing import Any, NamedTuple
 
-from server.code.app.search.go_evidence import _lines
+from server.code.app.search.go_evidence import _INERT, _lines
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, is_generated_file
 from server.code.app.search.state import _POOL
@@ -207,6 +207,9 @@ _Resolve = Callable[[str], _Function | None]
 
 
 def _constructor(setter: _Function, field: str) -> str:
+    # A value receiver assigns the field on a copy.
+    if not _text(_one(setter.node, "receiver"), "type").startswith("*"):
+        return ""
     param = _text(_one(setter.node, "parameters"), "name")
     body = _body(setter.node)
     target = f"{setter.receiver}.{field}"
@@ -253,6 +256,32 @@ def _installs(fn: _Function, member: str) -> bool:
     )
 
 
+def _setter(units: Sequence[CodeUnit], owner: str, field: str) -> str:
+    """A keyed or positional initializer can supply the field without a setter."""
+    keyed = re.compile(rf"\b{re.escape(field)}\s*:")
+    # A result type before the opening brace of a function is not a literal.
+    positional = re.compile(
+        rf"(?:^|[&=,:(\[\]{{]|\breturn|\bcase)[ \t\r]*{re.escape(owner)}\s*{{(?!\s*(?:}}|\w+\s*:))",
+        re.M,
+    )
+    writes = re.compile(rf"\.\s*{re.escape(field)}\b(?:\s*\.\s*\w+)?\s*(?:,|=(?!=))")
+    setter = ""
+    for unit in units:
+        if len(unit.body) > MAX_BODY_CHARS:
+            return ""
+        if field not in unit.body and (owner not in unit.body or "{" not in unit.body):
+            continue
+        # Comments separate tokens. A quoted value still occupies a field.
+        text = _INERT.sub(lambda m: " " if m[0].startswith("/") else "0", unit.body)
+        if keyed.search(text) or positional.search(text):
+            return ""
+        if writes.search(text):
+            if setter or not unit.symbol:
+                return ""
+            setter = bare_name(unit.symbol)
+    return setter
+
+
 def _renderer(units: Sequence[CodeUnit], getter: str, resolve: _Resolve) -> int | None:
     """A getter returns a function field. A single setter must supply its constructor."""
     if not (get := resolve(getter)) or not get.receiver or not (body := _body(get.node)):
@@ -274,15 +303,8 @@ def _renderer(units: Sequence[CodeUnit], getter: str, resolve: _Resolve) -> int 
     member = _text(selection, "field")
     if not member or _text(selection, "operand") != _text(checked):
         return None
-    if any(len(u.body) > MAX_BODY_CHARS for u in units):
-        return None
-    # Filter possible writes before parsing. Ambiguous text can only rule a setter out.
-    keyed = re.compile(rf"\b{re.escape(field)}\s*:")
-    if any(field in u.body and keyed.search(u.body) for u in units):
-        return None
-    writes = re.compile(rf"\.\s*{re.escape(field)}\b(?:\s*\.\s*\w+)?\s*(?:,|=(?!=))")
-    setters = [u for u in units if field in u.body and writes.search(u.body)]
-    if len(setters) != 1 or not (setter := resolve(bare_name(setters[0].symbol))):
+    owner = _text(_one(get.node, "receiver"), "type").removeprefix("*")
+    if not (candidate := _setter(units, owner, field)) or not (setter := resolve(candidate)):
         return None
     if (
         (name := _constructor(setter, field))

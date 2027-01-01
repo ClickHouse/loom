@@ -283,14 +283,39 @@ def test_the_constructor_needs_a_unique_getter_and_setter_even_below_the_page() 
 
 
 @pytest.mark.parametrize("path", ["defaults.go", "other/defaults.go"])
-def test_a_package_variable_can_initialize_the_field_outside_a_function(path: str) -> None:
-    source = b'package display\n\nvar defaultView = &View{format: backup("fallback")}\n'
+@pytest.mark.parametrize(
+    "initializer", ['format: backup("fallback")', 'nil, backup("fallback")', "/* note */ nil, nil"]
+)
+def test_a_package_variable_can_initialize_the_field_outside_a_function(
+    path: str, initializer: str
+) -> None:
+    source = f"package display\n\nvar defaultView = &View{{{initializer}}}\n".encode()
     chunks = chunk_file(parse_go(path, source))
     extra = next(unit_from_chunk(asdict(c)) for c in chunks if "defaultView" in c.content)
     assert extra.kind == "other" and not extra.symbol
     expected = (6, 4) if "/" in path else (6, 3)
     assert select_callback([*_POOL, extra], 0, 5) == expected
     assert select_callback(_POOL, 0, 5, [extra]) == expected
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "v.format /* fallback */ = backup(s)",
+        "v. /* note */ format = backup(s)",
+        "other := View{nil, backup(s)}",
+        "other := &View{format /* other */: backup(s)}",
+    ],
+)
+def test_other_visible_writes_compete_even_across_comments(statement: str) -> None:
+    extra = _unit("View::Reset", 75, f"func (v *View) Reset(s string) {{ {statement} }}")
+    assert select_callback([*_POOL, extra], 0, 5) == (6, 3)
+
+
+def test_setting_a_field_on_a_copy_does_not_supply_the_callers_callback() -> None:
+    units = _POOL.copy()
+    units[2] = _SET.model_copy(update={"body": _SET.body.replace("(v *View)", "(v View)")})
+    assert select_callback(units, 0, 5) == (6, 3)
 
 
 def test_only_a_local_constructor_that_installs_the_returned_field_counts() -> None:
