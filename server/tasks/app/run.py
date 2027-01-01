@@ -101,7 +101,13 @@ from server.tasks.api.models_run import (
     RunRow,
 )
 from server.tasks.app import per_item, run_as_served, run_text
-from server.tasks.app.run_privacy import STORE_WRITES, hide_store_writes, stamp_store_writes
+from server.tasks.app.run_privacy import (
+    STORE_WRITES,
+    decide_pass_figures,
+    hide_store_writes,
+    stamp_store_writes,
+    withhold_pass_figures,
+)
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_entries
 from server.tasks.domain.run_summary import (
@@ -122,6 +128,7 @@ from server.tasks.domain.session_runs import (
     REQUEST_GOAL,
     SESSION_RUN,
     is_curator_run_id,
+    is_pass_run_id,
     is_request_run_id,
     is_reserved_run_id,
     pass_run_id,
@@ -602,7 +609,7 @@ async def _page_served(input: RunListInput, keys: Collection[str], published: bo
     reads none, so neither the bound nor the ceiling applies to it. The label scope is
     taken first, on the request and outside the deadline."""
     label = await label_scope.scope(input.org, [input.namespace])
-    if not label.hides_none_of(input.namespace):
+    if not label_scope.keeps_every_row(label, input.namespace):
         keys = ()
     if not published:
         return set()
@@ -2537,6 +2544,15 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     # missing.
     if is_request_run_id(input.run_id):
         return RunGetOutput(found=False)
+    # Whether a pass's figures are served is decided by the id's shape and the caller's
+    # label state, before the row is read. The read of any other id holds its store
+    # figures back where the org may hold a labelled row: its granule can hold a request
+    # row, whose metadata the read takes before it drops the row.
+    if is_pass_run_id(input.run_id):
+        withheld = not await decide_pass_figures(input.org, input.namespace)
+    else:
+        withheld = False
+        await request_work.withhold_store_parts_in(input.org)
     ch = get_client()
     existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
     if existing is None:
@@ -2547,6 +2563,8 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     (existing,) = await per_item.lines_as_read(input.org, [existing], per_item.RUN_TEXT)
     run = _row_to_model(existing)
     await hide_store_writes([run], input.org, input.namespace)
+    if withheld:
+        withhold_pass_figures([run])
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
     # The traced keys and the stored ones are judged together, the stored ones kept in
@@ -2580,7 +2598,8 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     if stashed:
         recalled = _merge_recalled(recalled, stashed)
     since, until = _run_window(existing)
-    elapsed = max(0, int((until - since).total_seconds()))
+    # A withheld pass's close is not served, nor the time it took.
+    elapsed = 0 if withheld else max(0, int((until - since).total_seconds()))
     turns, unpriced, cost = 0, 0, 0.0
     if names_session(run.session_id):
         turns, unpriced, cost = await runs_store.run_cost(
@@ -2789,8 +2808,9 @@ def _reliance_item(item: Reliance, content: run_as_served.Content | None) -> Run
     )
 
 
-# The field a `run.list` row carries whatever `fields` names.
-_RUN_LIST_ALWAYS: Final = frozenset({"run_id"})
+# The fields a `run.list` row carries whatever `fields` names: its id, and on a curator
+# pass whose figures are withheld the mark that says the zeros are not counted.
+_RUN_LIST_ALWAYS: Final = frozenset({"run_id", "counts_withheld"})
 
 
 def _run_list_filters(input: RunListInput, *, unserved: bool) -> tuple[list[str], dict[str, Any]]:
@@ -2842,6 +2862,8 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     than `STORED_KEYS_JUDGED_MAX` distinct keys, they answer empty and `degraded` names
     `stored_keys_unread`, never unjudged. While the wait fails, `memory_activity` and the
     relied-on orders read every run's lists as empty, with the same note."""
+    # Decided before the first read, whatever the page holds: it orders the page too.
+    pass_figures = await decide_pass_figures(input.org, input.namespace)
     # The stored lists the fields serve, as `resolve` below projects them: it adds no list.
     lists = _served_lists(frozenset(input.fields) if input.fields else None)
     # One wait for Postgres serves the fold's check and the page's judgment alike, held
@@ -2879,6 +2901,7 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
             limit=limit,
             offset=offset,
             order_by=order_by,
+            pass_figures=pass_figures,
         )
         # The count reads the namespace's runs under FINAL, so it runs only where the page
         # cannot tell the total. The first page counts beside the page, even when the page
@@ -2903,6 +2926,8 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
         read = await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT, shown=shown)
         runs = [_row_to_model(r) for r in read]
         await hide_store_writes(runs, input.org, input.namespace)
+        if not pass_figures:
+            withhold_pass_figures(runs)
         # A row leaves out its recalled keys: nothing reads them from run.list, and up to
         # 500 a run would add up to 100,000 keys to the page's judgment below. run.get
         # serves a run's, judged.
@@ -3042,19 +3067,21 @@ def _curator_row(
     }
 
 
-async def close_pass(row: RunLedgerRow, *, failed: bool, metadata: dict[str, Any]) -> None:
+async def close_pass(
+    row: RunLedgerRow, *, failed: bool, metadata: dict[str, Any], duration_ms: int
+) -> None:
     """Write the closing version of the pass row `row`, as `open_pass` returned it or
-    `pass_rows` read it: `failed` or `completed`, with `metadata` in place of the row's
-    and the time since its start."""
-    now = _now()
+    `pass_rows` read it: `failed` or `completed`, with `metadata` in place of the row's,
+    `duration_ms` as the time it ran and its start plus that time as its end. A pass
+    starts at its tick's start, so the clock at the close would also count the work
+    the tick did before the pass."""
+    duration_ms = max(0, duration_ms)
     closed = RunLedgerRow(**row)
     closed.update(
         {
             "status": "failed" if failed else "completed",
-            "completed_at": now,
-            "duration_ms": max(
-                0, int((now - to_naive_utc(row["started_at"])).total_seconds() * 1000)
-            ),
+            "completed_at": to_naive_utc(row["started_at"]) + timedelta(milliseconds=duration_ms),
+            "duration_ms": duration_ms,
             "metadata": _dumps(metadata),
             "version": PASS_VERSION_BASE + time.time_ns(),
         }
@@ -3103,8 +3130,12 @@ async def take_request(row: RunLedgerRow, taken_s: int) -> RunLedgerRow:
 
 async def close_request(row: RunLedgerRow, *, failed: bool, metadata: dict[str, Any]) -> None:
     """Write the closing version of the request row `row`, as `close_pass` closes a
-    pass's: `failed` or `completed`, with `metadata` in place of the row's."""
-    await close_pass(row, failed=failed, metadata=metadata)
+    pass's: `failed` or `completed`, with `metadata` in place of the row's and the time
+    since its filing. No read of runs serves a request's row."""
+    ran = _now() - to_naive_utc(row["started_at"])
+    await close_pass(
+        row, failed=failed, metadata=metadata, duration_ms=int(ran.total_seconds() * 1000)
+    )
 
 
 async def run_tally(org: str, namespace: str) -> tuple[int, datetime | None]:

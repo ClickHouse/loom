@@ -230,7 +230,9 @@ async def write_receipt(
 ) -> None:
     """One `removals.COPIES_PURGED` audit row in the source's namespace, where its admins
     read the audit log: the source, the cause, the records removed and deferred, and when.
-    Ids, names, counts and times only. Raises when the row is not written."""
+    Ids, names, counts and times only, written whole; each read cuts the counts for a
+    caller who may not read every copy (`failure_reason.caller_audit_subject`). Raises when
+    the row is not written."""
     subject = removals.receipt_subject(
         source=src.name,
         source_id=src.source_id,

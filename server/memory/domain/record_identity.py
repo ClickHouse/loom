@@ -54,8 +54,20 @@ def _strip_marks(s: str) -> str:
     return "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
 
 
+def _digits(value: int) -> str:
+    """An integer's decimal digits, taken from the integer itself, so one past a float's
+    range has them. One of more digits than Python writes as decimal text, which no field
+    stores and the HTTP transport's JSON reader refuses, is written in hexadecimal."""
+    number = int(value)
+    try:
+        return str(number)
+    except ValueError:
+        return hex(number)
+
+
 def canonical_value(field_name: str, value: Any) -> str:
-    """Canonical text for one identity value; "" when the value is empty."""
+    """Canonical text for one identity value; "" when the value is empty. Total over the
+    values a record write sends: the write judges a value after it derives the key."""
     if value is None:
         return ""
     if isinstance(value, list | tuple | set):
@@ -63,8 +75,10 @@ def canonical_value(field_name: str, value: Any) -> str:
         return "|".join(p for p in parts if p)
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, int | float):
-        text = str(int(value)) if float(value).is_integer() else repr(float(value))
+    if isinstance(value, int):
+        text = _digits(value)
+    elif isinstance(value, float):
+        text = str(int(value)) if value.is_integer() else repr(float(value))
     else:
         text = str(value)
     raw = text

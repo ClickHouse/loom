@@ -1,7 +1,9 @@
 """What a ClickHouse memory insert checks of its keys' current heads inside its fences
 (`server/memory/store/write_fence.py::checked_write`): a write over a head a blacklist sweep
 deleted since the write read it starts over, and a live copy of a row deleted since the copy
-read it is refused, each before any other rule judges it."""
+read it is refused, each before any other rule judges it, a copy written only over the heads
+it read too, as the Postgres commit refuses it. An expected head written since is refused
+before the admission with `heads_first`, and after it otherwise."""
 
 from __future__ import annotations
 
@@ -12,8 +14,18 @@ from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX, is_sweep_tombstone
-from server.memory.store import MemoryRow, refusals, review_gate, suite_gate, write_fence
+from server.memory.store import (
+    MemoryRow,
+    lifecycle,
+    pg_memory,
+    pg_publish,
+    refusals,
+    review_gate,
+    suite_gate,
+    write_fence,
+)
 from server.memory.store.pg_memory import HeadMoved, SourceDeletedError
 from server.memory.store.rows import IdentityKey, build_memory_version_row, identity_key
 from server.memory.store.suite_gate import SuiteAnswer
@@ -186,3 +198,81 @@ async def test_a_wildcard_write_over_its_swept_key_lands_beside_another_agents_r
     fence.current = [other, _row(90, agent="*", **_SWEPT)]
     await fence.write(_row(104, agent="*"), other, starts_over=True)
     assert fence.admitted == 1
+
+
+@pytest.mark.parametrize("heads_first", [True, False])
+async def test_heads_first_refuses_a_moved_expected_head_before_the_admission(
+    fence: _Fence, monkeypatch: pytest.MonkeyPatch, heads_first: bool
+) -> None:
+    """A write over an expected head written since it was read, whose admission would refuse
+    the row over that head. Fails when a write with `heads_first` lets the admission judge
+    the moved head rather than refusing it as moved (`HeadChangedError`) first, or when one
+    without it does not let the admission judge it first (here a required suite's
+    refusal)."""
+    from server.core.errors import ChecksRequiredError
+    from server.memory.store.pg_memory import HeadChangedError
+
+    judged: list[MemoryRow] = []
+
+    def refused(_rows: Any, current: Mapping[IdentityKey, MemoryRow], **_: Any) -> None:
+        judged.extend(current.values())
+        raise ChecksRequiredError([])
+
+    monkeypatch.setattr(write_fence, "admit", refused)
+    fence.current = [_row(102, value="written since")]
+    new = build_memory_version_row(_row(104))
+    with pytest.raises(HeadChangedError if heads_first else ChecksRequiredError):
+        async with write_fence.checked_write(
+            [new],
+            expected_heads={identity_key(new): _row(100)},
+            ch=None,  # type: ignore[arg-type]
+            heads_first=heads_first,
+        ):
+            pass
+    assert [h.version for h in judged] == ([] if heads_first else [102])
+
+
+class _Unsent:
+    """A client every write below is refused before it sends to."""
+
+    async def insert(self, *_: Any, **__: Any) -> None:
+        raise AssertionError("a refused write sent its rows")
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize("checked", ["exact", "guarded"])
+async def test_a_copy_over_its_read_heads_of_a_row_deleted_since_answers_alike_on_both(
+    fence: _Fence, monkeypatch: pytest.MonkeyPatch, checked: str, authority: str
+) -> None:
+    """A copy written only over the heads it read (`exact`, or beside a guarded head, as a
+    status recompute and a judged conflict mark write), whose row was deleted after its read.
+    Fails when ClickHouse answers a moved head's 503 where the Postgres commit refuses the
+    deleted copy first: a batch would answer 503 on one authority and be written again from a
+    fresh read on the other (`protection_gate.rejudged`), and a touch at a named version
+    would not say that it may be sent again."""
+    read = _row(100)
+    beside = _row(100, memory_key="beside", memory_id="33333333-3333-3333-3333-333333333333")
+    fence.current = [_row(102, **_DELETED), beside]
+    if authority == "postgres":
+        current = {identity_key(h): build_memory_version_row(h) for h in fence.current}
+
+        async def commit(_rows: Any, *, admission: pg_memory.Admission, **_: Any) -> None:
+            # The commit's checks of its heads, in its order: a copy's deletion first.
+            pg_memory._refuse_deleted_copies(admission, current)
+            assert admission.recheck is not None
+            for key in admission.head_keys:
+                admission.recheck(key, current.get(key))
+            raise AssertionError("a refused write committed its rows")
+
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg_publish, "commit", commit)
+    with pytest.raises(SourceDeletedError):
+        await lifecycle.insert_versions_over_heads(
+            [build_memory_version_row(read, version=104)],
+            [read],
+            ch=_Unsent(),  # type: ignore[arg-type]
+            exact=checked == "exact",
+            guard_heads={identity_key(beside): beside} if checked == "guarded" else None,
+        )
+    # Before the rules, as `checked_write` orders a copy's check.
+    assert fence.admitted == 0

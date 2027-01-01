@@ -36,6 +36,10 @@ const CAPS_MAX_AGE: Duration = Duration::from_secs(60);
 /// The guide and the mentor's advice are fetched under a short timeout, so a
 /// call at startup does not stall on them.
 const ADVICE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A server closes a connection idle for 5 seconds unless `LOOM_KEEP_ALIVE_S` says
+/// otherwise. A call sent on one as it closes fails, and by default only an idempotent
+/// write is sent again.
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(4);
 
 fn advice_options() -> CallOptions {
     CallOptions::default().timeout(ADVICE_TIMEOUT)
@@ -1301,6 +1305,7 @@ impl ClientBuilder {
         let http = HttpClient::builder()
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
+            .pool_idle_timeout(POOL_IDLE_TIMEOUT)
             .build()
             .map_err(|e| Error::Transport(e.without_url()))?;
         Ok(Client {

@@ -47,11 +47,12 @@ from server.core.ifc import copied_class
 from server.core.listed_names import quoted_name
 from server.core.naming import is_shadow, shadow_of, target_of
 from server.core.per_item_scope import Rows
-from server.embedding.documents import fit_inputs
-from server.embedding.embedder import get_embedder, no_semantic_embedder
+from server.embedding.documents import document_vectors
+from server.embedding.embedder import Embedder, get_embedder, no_semantic_embedder
 from server.identity.app.namespace import namespace_is_own
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
+from server.llm.embedding_route import Stored
 from server.memory.api.models_instructions import (
     MAX_FILE_BYTES,
     RESTRICTED_MAX,
@@ -75,7 +76,7 @@ from server.memory.app.instructions import (
     normalise_repo,
     resolve_namespaces,
 )
-from server.memory.app.reinforcement import fetch_reinforcement
+from server.memory.app.reinforcement import fetch_folds
 from server.memory.domain import served_label
 from server.memory.domain.event_refs import EventFlag, phrase
 from server.memory.domain.instruction_lines import (
@@ -507,6 +508,11 @@ class _Planner:
     def _holds(self) -> str:
         return "holds" if len(self.namespaces) == 1 else "hold"
 
+    async def _label(self) -> label_scope.LabelScope:
+        """The request's label scope of the plan's namespaces with no requested version, as
+        the locate reads them (`locate_repo_keys`)."""
+        return label_scope.without_requested(await label_scope.scope(self.org, self.namespaces))
+
     async def read_refs(self) -> None:
         """The repository's refs under the names the locate reads, watermark rows left
         out: the plan's namespaces and their readable derived shadows, since a ref is
@@ -522,7 +528,7 @@ class _Planner:
         the op alone in its `log_comment` (`ch.uncounted_in_request`): counted, it would
         make the request's statements tell those rows. What it logs is logged once it
         ends."""
-        names = label_scope.read_names(await label_scope.scope(self.org, self.namespaces))
+        names = label_scope.read_names(await self._label(), table="loom.memory")
         with uncounted_in_request():
             read = await store.refs_for_repo(
                 self.org, self.tag.removeprefix("repo:"), names, scope=self.scope
@@ -566,7 +572,7 @@ class _Planner:
         read, so it runs uncounted in the request, as `read_refs` does, and with no span:
         its statements, rows and bytes, and whether it ran, would tell such a row. What it
         logs is logged once it ends."""
-        label = await label_scope.scope(self.org, self.namespaces)
+        label = await self._label()
         if not label.reads_labels:
             return
         marked = self.files.marked
@@ -576,7 +582,11 @@ class _Planner:
             return
         with uncounted_in_request():
             heads = await label_heads(identity_of(self.org, r) for r in rows)
-        hidden = {key for key, head in heads.items() if not label_scope.admits(head, label)}
+        hidden = {
+            key
+            for key, head in heads.items()
+            if not label_scope.admits(head, label, table="loom.memory")
+        }
         self.located = [r for r in self.located if identity_of(self.org, r) not in hidden]
         self.refs = {
             key: ref for key, ref in self.refs.items() if identity_of(self.org, ref) not in hidden
@@ -746,19 +756,19 @@ class _Planner:
         self.scanned.truncated |= len(self.auto) > HEAD_POOL
 
     async def _read_helped(self, memories: list[_Memory]) -> dict[Key, int]:
-        """Each memory's score as last folded, by the rule of `usage_score.helped_sql`: a
-        row folded for another memory of the key, in another session, is not its own."""
+        """Each memory's score as last folded, by the rule of `usage_score.helped_sql`: the
+        fold's row of that memory under the name it is stored in, never one of another copy
+        of its key, in another session, under the other name or under other labels. A
+        pinned memory ranks by its write's count."""
         helped = {m.key: m.reinforcement for m in memories}
-        unpinned = [m for m in memories if not m.pinned]
-        folded = await fetch_reinforcement(
-            get_client(),
-            org=self.org,
-            namespaces=[m.namespace for m in unpinned],
-            memory_keys=[m.memory_key for m in unpinned],
-        )
-        for m in unpinned:
-            hit = folded.get((m.namespace, m.agent, m.user_id, m.memory_key))
-            if hit is not None and hit.memory_id == m.memory_id:
+        ranked = {
+            (m.namespace, m.agent, m.user_id, m.memory_key, m.memory_id): m
+            for m in memories
+            if not m.pinned
+        }
+        folded = await fetch_folds(get_client(), org=self.org, keys=ranked)
+        for own, hit in folded.items():
+            if (m := ranked.get(own)) is not None:
                 helped[m.key] = max(m.reinforcement, hit.score)
         return helped
 
@@ -794,7 +804,8 @@ class _Planner:
         """The current version of each named, ranked and cited memory not read yet, deleted
         ones included; Postgres heads when that authority is on. The read is by key and
         holds no label condition, so each head is judged by the request's label scope
-        (`label_scope.admits`, inside the plan's per-item ceiling).
+        (`label_scope.admits`, inside the plan's per-item ceiling), which decides the
+        request's store figures too (`judged_under`).
 
         False when the scope leaves one out, which makes the pass void. Only a scope that
         reads a label column leaves a head out, and under one `forget_unreadable` judged
@@ -803,10 +814,12 @@ class _Planner:
         built on it is the one a plan gives without that memory."""
         wanted = [m for _, m in self.named] + self.pool + [c.memory for c in self.cited]
         keys = list(dict.fromkeys(m.identity for m in wanted if m.identity not in self.heads))
+        label = await self._label()
         with traced("instructions.heads"):
-            found = await memory_rows_by_identity_keys(keys, include_tombstoned=True)
-        label = await label_scope.scope(self.org, self.namespaces)
-        if not all(label_scope.admits(head, label) for head in found.values()):
+            found = await memory_rows_by_identity_keys(
+                keys, include_tombstoned=True, judged_under=label
+            )
+        if not all(label_scope.admits(head, label, table="loom.memory") for head in found.values()):
             return False
         self.heads |= found
         return True
@@ -822,7 +835,9 @@ class _Planner:
         nor is a set the request cannot read or this replica does not cache yet. Its label
         is read first, so no such version's text is read. A shadow with no live version
         leaves the memory deleted. Only a head deleted so is followed, so a plan whose
-        lines all stand reads nothing."""
+        lines all stand reads nothing. Both reads take the shadow's heads whatever the
+        scope admits, so the scope decides the request's store figures before them
+        (`request_work.withhold_store_parts_under`)."""
         moved = {
             (m.identity[0], shadow_of(m.namespace), *m.identity[2:]): m.identity
             for m in (c.memory for c in self.cited)
@@ -833,13 +848,18 @@ class _Planner:
         if not moved:
             return
         with traced("instructions.moved"):
+            label = await self._label()
+            await request_work.withhold_store_parts_under(self.org, label)
             stored = await label_heads_by_identity_keys(list(moved))
-            label = await label_scope.scope(self.org, self.namespaces)
-            readable = [key for key, row in stored.items() if label_scope.admits(row, label)]
+            readable = [
+                key
+                for key, row in stored.items()
+                if label_scope.admits(row, label, table="loom.memory")
+            ]
             found = await memory_rows_by_identity_keys(readable) if readable else {}
         for key in stored:
             row = found.get(key)
-            if row is not None and label_scope.admits(row, label):
+            if row is not None and label_scope.admits(row, label, table="loom.memory"):
                 self.heads[moved[key]] = row
             else:
                 self.moved.add(moved[key])
@@ -1196,7 +1216,7 @@ class _Planner:
         unnamed = [r for r in batch if not r.named]
         if not unnamed or not self.start_lines:
             return batch
-        vectors = await self._embed([r.text for r in unnamed] + [f.text for f in self.start_lines])
+        vectors = await self._embed(unnamed)
         if vectors is None:
             return batch
         rules = _unit(np.asarray(vectors[: len(unnamed)], dtype=np.float32))
@@ -1221,8 +1241,9 @@ class _Planner:
                 close_ids.add(rule.memory.memory_id)
         return [r for r in batch if r.memory.memory_id not in close_ids]
 
-    async def _embed(self, texts: list[str]) -> list[list[float]] | None:
-        """One vector per text, or None with the X3 line that says why."""
+    async def _embed(self, rules: list[_Rule]) -> list[list[float]] | None:
+        """One vector per rule, then one per startup line (`_vectors`), or None with the X3
+        line that says why."""
         if no_semantic_embedder():
             self.out.unavailable.append(
                 _gap(
@@ -1237,8 +1258,7 @@ class _Planner:
             with traced("instructions.embed"):
                 embedder = get_embedder()
                 return await asyncio.wait_for(
-                    embedder.embed_many(await fit_inputs(embedder, texts, path="memory")),
-                    timeout=EMBED_TIMEOUT_S,
+                    self._vectors(embedder, rules), timeout=EMBED_TIMEOUT_S
                 )
         except Exception as e:  # noqa: BLE001 — the close-match check is additive; lexical tiers stand
             degradations.partial(_PLAN, "close_match_unavailable", e)
@@ -1250,6 +1270,35 @@ class _Planner:
                 )
             )
             return None
+
+    async def _vectors(self, embedder: Embedder, rules: list[_Rule]) -> list[list[float]]:
+        """The rules' vectors, then the startup lines': one call per namespace the rules are
+        stored in, which an org's embedding route judges by that namespace and its rows'
+        label removals, as it judged their writes (`document_vectors`). The startup lines,
+        the client's own text, are judged as text of the plan's first namespace, the first
+        the request names, and go in its call, alone when no rule is stored there: which
+        route carries them never turns on how the rules rank. The calls run together,
+        within one timeout."""
+        first = self.namespaces[0]
+        stored: dict[str, list[int]] = {first: []}
+        for i, rule in enumerate(rules):
+            stored.setdefault(rule.memory.namespace, []).append(i)
+        calls = []
+        for namespace, positions in stored.items():
+            mine = [rules[i] for i in positions]
+            removals = {e for r in mine for e in self.heads[r.memory.identity].reach_removed}
+            texts = [r.text for r in mine]
+            if namespace == first:
+                texts += [f.text for f in self.start_lines]
+            where = Stored(self.org, namespace, sorted(removals))
+            calls.append(document_vectors(embedder, texts, path="memory", stored=where))
+        found = await gather_or_cancel(*calls)
+        vectors: list[list[float]] = [[] for _ in rules]
+        for positions, answer in zip(stored.values(), found, strict=True):
+            for n, i in enumerate(positions):
+                vectors[i] = answer[n]
+        # The first call's answer ends with the startup lines'.
+        return vectors + found[0][len(stored[first]) :]
 
     async def _threshold(self, rule: _Rule) -> float:
         """The close cut for the rule, read once per plan for its namespace and type: the
@@ -1352,7 +1401,7 @@ class _Planner:
             # A derived shadow has no directory row: its target is the one a caller owns.
             namespace_is_own(self.org, target_of(ns)),
             served_days_of(
-                self.org, ns, [e.memory_id for e in entries], window_days=SERVED_WINDOW_DAYS
+                self.org, [(ns, e.memory_id) for e in entries], window_days=SERVED_WINDOW_DAYS
             ),
         )
         for entry in entries:

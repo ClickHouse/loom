@@ -1112,6 +1112,7 @@ def _stored_pass(
             partial=ctx,
             state=supervisor.LoopState(),
             streak=streak,
+            next_wait=60.0,
         )
     return queued[0]
 

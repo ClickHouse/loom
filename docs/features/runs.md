@@ -49,7 +49,7 @@ It counts the distinct keys returned by the searches logged under the `run_id` f
 before the run began; a search labelled with the id more than a minute before its `run.begin`
 is not counted. Under the [Postgres memory authority](../architecture/storage-authority.md),
 `run.get` first waits for ClickHouse to hold what the namespace committed and answers 503
-when it lags past the wait, whatever keys the run recalled. `run.complete` with the log on
+when it lags past the wait, whatever keys the run was served. `run.complete` with the log on
 waits the same way but is never refused for it: when the wait fails, the close is stored as
 usual and answers `recalled: -1`.
 
@@ -2762,9 +2762,11 @@ these shapes stores the brief and fills no summary.
 
 `run.grade` on the id of a curator pass or of a request answers the same way, and a grade
 addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a pass's
-row to whoever may read the namespace's runs. Neither curator row is an agent's work, so
-three reads leave both out: `run.list(grade="ungraded")`, the run count of
-`namespace.inventory`, and the runs manifest of a context pack.
+row to whoever may read the namespace's runs, and its figures only to a reader whose
+labels hide no row of the namespace ([withheld figures](#withheld-figures-of-a-pass)).
+Neither curator row is an agent's work, so three reads leave both out:
+`run.list(grade="ungraded")`, the run count of `namespace.inventory`, and the runs
+manifest of a context pack.
 
 ### Curator passes
 
@@ -2772,14 +2774,15 @@ The curator's worker writes one row for each [scheduled pass](../architecture/cu
 over a namespace, so the ledger shows when the curator looked and how the pass ended.
 `run.list(agent="loom-curator")` lists a namespace's passes, newest first by default.
 
-| Field                               | A pass's row                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_id`                            | `cur-` and the pass's start in epoch seconds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `agent`, `user_id`, `session_id`    | `loom-curator`, `-`, `-`: the row is the worker's, filed under no user and no session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `environment`, `goal`               | `worker`, `Curator pass (scheduled)`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `status`                            | `active` while the pass runs, then `completed` or `failed`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `memories_used`, `memories_written` | Empty. `run.list(memory_activity="with")` therefore leaves a finished pass out.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `metadata`                          | `mode`, `outcome`, `counts` and `unavailable` by section, `duration_ms`, and `findings_stored`: whether the pass stored the namespace's [finding counts](../architecture/curator.md#the-finding-counts), none of which the row holds. It holds no key, value or question. A pass in `assist` mode adds how its model calls ended, the model's [opinions](../architecture/curator.md#the-pass-row) and the proposals it has no opinion on: proposal ids and codes, no value. It also adds `questions`: a count for each code of [the question walk](../architecture/curator.md#the-question-walk), and each question's code under a keyed hash of its gap's id, never the question. |
+| Field                                       | A pass's row                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_id`                                    | `cur-` and the pass's start in epoch seconds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `started_at`, `completed_at`, `duration_ms` | The start of the tick that ran the pass, the same for every pass of the tick; the start plus the time the pass ran; and that time, from the write of the row to the write that closed it, or for a row a later tick closed as `abandoned` from its start to the start of the pass that followed it. The worker reads the start before any work of the tick, so none of these times counts the requests and passes the tick ran before the pass. Which tick a pass runs in still follows the work ahead of it ([the pass's start](../architecture/curator.md#the-passs-start) lists what does).                                                                                     |
+| `agent`, `user_id`, `session_id`            | `loom-curator`, `-`, `-`: the row is the worker's, filed under no user and no session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `environment`, `goal`                       | `worker`, `Curator pass (scheduled)`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `status`                                    | `active` while the pass runs, then `completed` or `failed`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `memories_used`, `memories_written`         | Empty. `run.list(memory_activity="with")` therefore leaves a finished pass out.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `metadata`                                  | `mode`, `outcome`, `counts` and `unavailable` by section, `duration_ms`, and `findings_stored`: whether the pass stored the namespace's [finding counts](../architecture/curator.md#the-finding-counts), none of which the row holds. It holds no key, value or question. A pass in `assist` mode adds how its model calls ended, the model's [opinions](../architecture/curator.md#the-pass-row) and the proposals it has no opinion on: proposal ids and codes, no value. It also adds `questions`: a count for each code of [the question walk](../architecture/curator.md#the-question-walk), and each question's code under a keyed hash of its gap's id, never the question. |
 
 `agent` is a label any caller's `run.begin` can carry. A row is a pass when its
 `run_id` has the reserved shape.
@@ -2798,6 +2801,45 @@ one with no row, and a reference to a run under it, in a report, a suite's origi
 skill's evidence, reads as a reference to no run. The request's state is the `request`
 field of the `opinions` section of `curator.status`, which a namespace's administrators
 read.
+
+#### Withheld figures of a pass
+
+The worker has no caller and reads every row of the namespace, a row that carries a
+removal included, so what a pass's row records counts rows a reader may not be served:
+with a pending proposal the reader is not served, a pass counts one more proposal, asks
+a model about it, pays for the call, names it among its opinions and runs longer.
+`run.get` and `run.list` serve those figures only to a reader whose label scope keeps
+every row of the namespace and of its derived shadow, the rule
+[`curator.status`](../architecture/curator.md#withheld-figures) applies to the newest
+pass. A request with no caller, as under auth off, is served them.
+
+Any other reader, one whose label state cannot be read included, is served a pass's row
+with `completed_at` empty, `duration_ms` 0, `metadata` holding only `mode`, and
+`counts_withheld: true`. The row's id, agent, user, session, goal, environment, status
+and start are served as stored. `run.get` answers `elapsed_seconds` 0 for it. A sort by
+duration places such a pass as a run of 0 ms, so the order of a page says nothing of how
+long a pass ran, and `fields` keeps `counts_withheld` whatever it names. The answer
+holds its store figures back from `Server-Timing` and the request ledger, since they grow
+with the row's metadata. The decision is read from the reader's label state before the
+ledger is read: by `run.list` on every call, and by `run.get` when the id has a pass's
+shape. No other run's row carries `counts_withheld`.
+
+A reader served the figures has the store figures held back too where the org may hold a
+labelled row, and so has a `run.get` of any other id. A request's row sorts beside the
+passes, and the read takes its metadata, the proposals its filer chose, before it leaves
+the row out.
+
+The start and the status are still served, as `curator.status` serves them. A pass
+starts once the earlier requests and passes of the worker's
+[tick](../architecture/curator.md#a-tick) finish, so its start follows how long they
+took. Its status turns from `active` when it closes, so a reader who polls
+`run.list(status="active")` learns when a pass closed, and so how long it ran, to within
+the poll's interval.
+
+`loom runs show` prints a `figures` line under the start of such a pass, `withheld: your
+labels may hide a row of the namespace`, and `withheld` as its elapsed time. In the
+dashboard its duration reads "withheld", and its replay says "Figures withheld: your
+labels may hide a fact or document of this namespace."
 
 ## A link to a run
 

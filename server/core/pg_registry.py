@@ -126,6 +126,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("recall_per_item", "LowCardinality(String)"),
     ("bulk_per_item", "LowCardinality(String)"),
     ("mine_uploads", "Bool"),
+    ("embedding_route_host", "String"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)

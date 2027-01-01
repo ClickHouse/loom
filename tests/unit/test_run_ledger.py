@@ -721,7 +721,8 @@ def test_a_client_close_whose_recalled_count_fails_writes_nothing(env, monkeypat
 
     monkeypatch.setattr(key_holders, "trace_hits_read", trace_hits_read)
     fake.one.append(_run_row())
-    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky"}])  # key -> id
+    # key -> id
+    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky", "namespace": "n"}])
     close = RunCompleteInput(
         org="o", namespace="n", run_id="r1", status="completed", memories_used=["ci:flaky"]
     )
@@ -854,7 +855,8 @@ def test_a_close_whose_written_count_fails_credits_nothing(env, monkeypatch, rea
 
     monkeypatch.setattr(h.runs_store, read, refused)
     fake.one.append(_run_row())
-    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky"}])  # key -> id
+    # key -> id
+    fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky", "namespace": "n"}])
     close = RunCompleteInput(
         org="o", namespace="n", run_id="r1", status="completed", memories_used=["ci:flaky"]
     )
@@ -2114,7 +2116,15 @@ def test_list_memory_activity_keeps_off_record_and_active_runs() -> None:
     def listed(fold: str) -> tuple[list[str], int]:
         page = asyncio.run(
             runs_store.list_runs(
-                ch, "o", "n", where=[fold], params={}, limit=10, offset=0, order_by="started_desc"
+                ch,
+                "o",
+                "n",
+                where=[fold],
+                params={},
+                limit=10,
+                offset=0,
+                order_by="started_desc",
+                pass_figures=True,
             )
         )
         n = asyncio.run(runs_store.count_runs(ch, "o", "n", where=[fold], params={}))

@@ -249,9 +249,11 @@ operations.
 once `ops.capabilities` reads `write_labels: "enforced"`, every replica then storing a
 write under the label of what it was derived from. Until then such a call throws
 `NotAppliedError` (`fields` `["write_labels"]`, `stored` false) and sends nothing.
-`enforced` is kept for the transport's life and `pending` for 30 s. Every other write of
-content (`knowledge.add`, `memory.update`, `memory.update_by_id`) computes no label and
-is sent and stored unlabelled whatever the option.
+`enforced` is kept for the transport's life and `pending` for 30 s. Other writes of
+content are sent whatever the option: `knowledge.add` computes no label and is stored
+unlabelled, and `memory.update`, `memory.update_by_id`, `memory.amend` and a
+`memory.move` with a `value`, `tags` or `entities` store what they send under the
+writer's label joined with the row's.
 `Capabilities.writeLabels` holds the value a `capabilities()` call read.
 
 While `timeoutMs` is unset, an op the server declares a longer client timeout for

@@ -1,0 +1,22 @@
+<!--
+  CI only: a cluster whose one shard has this server and a replica that never answers
+  (nothing listens on port 1), for the tests of a statement ON CLUSTER that must fail
+  within its bound while a replica is down (`replica_down_since` in
+  tests/integration/_resources.py).
+-->
+<clickhouse>
+    <remote_servers>
+        <loom_replica_down>
+            <shard>
+                <replica>
+                    <host>localhost</host>
+                    <port>9000</port>
+                </replica>
+                <replica>
+                    <host>127.0.0.1</host>
+                    <port>1</port>
+                </replica>
+            </shard>
+        </loom_replica_down>
+    </remote_servers>
+</clickhouse>

@@ -16,13 +16,12 @@ import asyncio
 import dataclasses
 import logging
 from collections.abc import Sequence
-from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, TypedDict
 
+from server.auth.fail_closed import private_answer
 from server.code.domain.index.repo_documents import KIND_TAG
 from server.core import label_scope, leg_work
 from server.core.background import gather_or_cancel
-from server.core.diagnostics import private_work
 from server.core.read_envelope import CoverageNotes
 from server.core.ttl_cache import TtlCache
 from server.knowledge.api.models_knowledge import (
@@ -173,13 +172,13 @@ class RepoSearch:
 
     async def ordinary(self) -> KnowledgeSearchOutput:
         async with self._checking:
-            with private_work() if self.base.marked else nullcontext():
+            with private_answer(self.base.marked):
                 return await self._ordinary()
 
     async def current(self) -> KnowledgeSearchOutput:
         """Renew both legs without charging the base to the additive deadline."""
         async with self._checking:
-            with private_work() if self.base.marked else nullcontext():
+            with private_answer(self.base.marked):
                 if self.lost:
                     return await self._ordinary()
                 await self._renew_extra()
@@ -365,7 +364,7 @@ async def run_repo_search(request: RepoSearchRequest, plan: ReadPlan) -> RepoSea
 
     if any(child.input.org != plan.org for child in (request.base, request.extra) if child):
         raise ValueError("document read scope changed")
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         # A search that fails lists nothing its legs noted: the caller names the failure.
         with degradations.scoped() as legs:
             request = await _rewritten(request)
@@ -389,6 +388,7 @@ async def _rewritten(request: RepoSearchRequest) -> RepoSearchRequest:
     from server.embedding import get_embedder
     from server.knowledge.app import rewrite_leg
     from server.knowledge.app.knowledge_search import embed_query
+    from server.llm.embedding_route import Reads
 
     if (
         request.extra is None
@@ -398,9 +398,12 @@ async def _rewritten(request: RepoSearchRequest) -> RepoSearchRequest:
         return request
     loop = asyncio.get_running_loop()
     started = loop.time()
+    # Both searches read with the vector, the repository's documents included, before
+    # their plan says which mirrored copies they read: no org's route carries the query.
+    scope = Reads.unnamed(request.base.input.org)
     reads: tuple[Coroutine[Any, Any, Any], ...] = (
-        embed_query(get_embedder(), request.base.input.query),
-        rewrite_leg.resolve(request.base.input),
+        embed_query(get_embedder(), request.base.input.query, reads=scope),
+        rewrite_leg.resolve(request.base.input, reads=scope),
     )
     query_vec, rewrite = await gather_or_cancel(*reads)
     vec = tuple(query_vec)
@@ -441,7 +444,7 @@ async def knowledge_with_repo_docs(
 
     request = await resolve_repo_search(know_input, repo_namespace=repo_namespace)
     plan = await prepare(know_input.org, request.namespaces)
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         result = await run_repo_search(request, plan)
         output = await result.current()
         for proof in result.publication_proofs:

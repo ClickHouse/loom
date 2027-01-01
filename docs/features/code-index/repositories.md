@@ -435,9 +435,12 @@ branch has from the index it is added from:
 - `org_readable` lets every member of the org read the index; a restricted index is
   never org-readable, and an entry written restricted (a taken-back name included) stores
   it off. Restricting an entry later (`code.repo.set_access`) turns it off too, and setting
-  it back to standard does not turn it on again. Only an org admin of the entry's org may
-  name it, whatever `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` says; a platform admin
-  may not.
+  it back to standard does not turn it on again. Only an org admin of the entry's org, on
+  its own token (`authz.org_reach`), names it; platform_admin does not count. With
+  `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a token that wields platform_admin
+  adds (`code.repo.add`, `code.repo.add_branch`), so an add that names it needs the org
+  admin's own token that also wields platform_admin. An org admin changes it on an existing
+  entry with `code.repo.update`, which the setting does not cover.
 - `git_extra_branches` (comma-separated globs such as `release/*`) names further branches
   of the remote the entry's mirror carries, fetched at each pass, never indexed by the
   entry itself. Entries that share a mirror with different globs each fetch their own.
@@ -1229,15 +1232,19 @@ the brackets, as `code.repo.add` stores one, so the entry has the id a checkout 
 An entry whose remote is a path on the machine takes its id from its `repo`, read as
 the registry key reads a name: `host/owner/name` has the id a checkout of that
 repository names, and `owner/name` (letters, digits, `_` and `-`, and `.` in the name)
-the id of that owner and name on github.com. A `repo` that starts with an IPv6 address
-in brackets is a `host/owner/name` whose host is the address whole, as the name spells
-it, percent-decoded and lower-cased, written with a dotted quad or without
-(`[2001:db8::0.0.0.1]/owner/name`): the entry is keyed by that name and has the id a
-checkout names whose remote spells the address as the name spells it, percent-decoded. A
-`repo` that is neither has no id: one part, a host and one part such as
-`git.example/api`, or a `repo` that is itself written as a path on the machine. A first
-part that holds a `.` is read as a host, so `acme.team/api` is a host and one part and
-has no id. Name such an entry
+the id of that owner and name on github.com. A `repo` that is no URL and no
+`login@host:path` and whose first part holds a square bracket, written or
+percent-encoded, is keyed with that part whole, as the name spells it, percent-decoded
+and lower-cased, and the dot segments of the path after it folded. It is a
+`host/owner/name` where that part is one IPv6 address in brackets, written with a dotted
+quad or without (`[2001:db8::0.0.0.1]/owner/name`), with a zone of letters, digits, `_`,
+`.` and `-` or none and nothing or a `:`, with a port or without, after the brackets:
+the entry then has the id a checkout names whose remote spells the address as the name
+spells it, percent-decoded. A `repo` that is neither has no id: one part, a host and one
+part such as `git.example/api`, a first part of such a `repo` that holds a square
+bracket anywhere but around such an address, or a `repo` that is itself written as a
+path on the machine. A first part that holds a `.` is read as a host, so `acme.team/api`
+is a host and one part and has no id. Name such an entry
 `owner/name` or `host/owner/name`. A remote is a path on
 the machine when it starts, after any remote-helper prefix, with `/`, `~/`, `./`,
 `../`, `file://`, or one letter followed by `:` and a `/` or a `\`
@@ -1643,7 +1650,7 @@ maintainer. A member you already asked for shows "requested". The members you ca
 are counted, never named.
 
 **New group** opens a dialog with a name, an optional description and every branch you
-read. A group holds 2 to 16 branches, and you must maintain each one: **Create group**
+read. A group holds 2 to 64 branches, and you must maintain each one: **Create group**
 stays unavailable while a chosen branch is one you do not maintain, and **Ask to maintain**
 beside that branch requests the maintainer role through the join dialog. When a group you
 cannot see already has the name, the dialog says so on the name field; choose another.

@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from server.core import naming
 from server.knowledge.app import gap_drafts, report_questions
 from server.knowledge.app.gap_drafts import BuiltGap
 from server.knowledge.app.report_questions import ReportQuestion
@@ -76,8 +77,11 @@ def _gap(n: int, *samples: str) -> BuiltGap:
     return BuiltGap(gap_id(ORG, NS, head), head, samples)
 
 
-def _passage(text: str) -> SimpleNamespace:
-    return SimpleNamespace(context="Runbook", content=text)
+def _passage(text: str, **label: Any) -> SimpleNamespace:
+    """A passage the shared search answers, of a document every reader of the namespace
+    reads unless `label` gives its label columns."""
+    columns = {"namespace": NS, "label_set_id": 0, "reach_removed": (), **label}
+    return SimpleNamespace(context="Runbook", content=text, **columns)
 
 
 # The day every walk of these tests reads its report window for.
@@ -94,7 +98,14 @@ def _report(n: int, problem: str = "") -> ReportQuestion:
 def _hit(text: str) -> SimpleNamespace:
     """A passage of a shared document, as the draft step reads one."""
     return SimpleNamespace(
-        context="Handbook", content=text, source_uri="kb://refunds.md", revision=3, chunk_idx=0
+        context="Handbook",
+        content=text,
+        source_uri="kb://refunds.md",
+        revision=3,
+        chunk_idx=0,
+        namespace=NS,
+        label_set_id=0,
+        reach_removed=(),
     )
 
 
@@ -156,8 +167,9 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
     async def run_step(org: str, namespace: str, began: float) -> Any:
         return curator_opinions.ModelWork()
 
-    async def walk(org: str, namespace: str, began: float) -> Any:
-        # The worker names no day; the tests fix the one the window is read for.
+    async def walk(org: str, namespace: str, began: float, day: date) -> Any:
+        # The worker names the day its pass started; the tests fix the one the window is
+        # read for.
         q.walked = await _WALK(org, namespace, began, WINDOW)
         return q.walked
 
@@ -246,7 +258,7 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
             raise q.shared
         return q.shared
 
-    async def namespace_over_cap(org: str, namespace: str, **kw: Any) -> bool:
+    async def operation_over_share(org: str, namespace: str, **kw: Any) -> bool:
         return q.over_cap
 
     monkeypatch.setattr(curator_questions, "walk", walk)
@@ -261,7 +273,7 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
     monkeypatch.setattr(gates.capture_consent, "level_uncached", level_uncached)
     monkeypatch.setattr(gates.source_access, "has_active_per_item_sources", mirrored)
     monkeypatch.setattr(gates.document_reads, "has_shared_document", has_shared_document)
-    monkeypatch.setattr(gates, "namespace_over_cap", namespace_over_cap)
+    monkeypatch.setattr(gates, "operation_over_share", operation_over_share)
     monkeypatch.setattr(
         curator_questions, "emit_worker_cost_event_for", lambda **kw: q.cost_events.append(kw)
     )
@@ -340,6 +352,53 @@ async def test_the_steps_run_in_order_and_the_first_to_end_wins(
     # The reads stop at the step that ended the question, and come in the walk's order.
     assert asked.steps() == list(STEPS[: STEPS.index(step) + 1])
     assert (row["status"], row["metadata"]["outcome"]) == ("completed", "ok")
+
+
+# The label columns of a passage no draft rests on: a removal entry, a label set, a row
+# of the derived shadow.
+_LABELLED = (
+    {"reach_removed": ("finance#0:default_label",)},
+    {"label_set_id": 7},
+    {"namespace": naming.shadow_of(NS)},
+)
+
+
+def test_the_evidence_is_of_documents_a_derivation_may_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a passage of a document that carries a removal entry or a label set,
+    or of a shadow row, stays in the evidence, when one left out is not counted for the
+    curator, when a passage of a document every reader reads is left out, or when a
+    passage read without a label column is kept or dropped in silence."""
+    counted: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        curator_questions.derivations.metrics,
+        "count_labels_derivation_skipped",
+        lambda worker, n: counted.append((worker, n)),
+    )
+    plain, other = _passage("Deploys go out on Tuesdays."), _hit(ANSWERED)
+    removal, labelled, shadow = (_passage("Not for every reader.", **held) for held in _LABELLED)
+    assert curator_questions._derivable([removal, plain, labelled, other, shadow]) == [plain, other]
+    assert counted == [("curator", 3)]
+    for column in ("label_set_id", "reach_removed"):
+        with pytest.raises(KeyError):
+            curator_questions._derivable([_passage("Read with no label.", **{column: None})])
+    assert counted == [("curator", 3)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", _LABELLED, ids=["removal", "label set", "shadow row"])
+async def test_a_question_only_a_labelled_document_answers_has_no_evidence(
+    asked: _Questions, held: dict[str, Any]
+) -> None:
+    """Fails when the walk reads a question as draftable on the passages of a document
+    that carries a label: the draft step would write a candidate from them."""
+    gap = _gap(1, "how do we ship", "deploy steps")
+    asked.gaps = [gap]
+    asked.passages = {gap.head: [_passage("Deploys go out on Tuesdays.", **held)]}
+    row = await asked.tick()
+    assert _codes(row) == ["no_evidence"]
+    assert _questions(row)["counts"] == {"draftable": 0, "no_evidence": 1}
 
 
 @pytest.mark.asyncio

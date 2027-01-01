@@ -1,21 +1,14 @@
 // Who may add a grant readable outside the org, and why the control is disabled for anyone
-// else. Apart from role.ts, which the boot chunk holds: only the Share dialog and a
-// repository's card ask.
+// else. Kept apart from role.ts, which the boot chunk holds.
 import type { WhoAmI } from "../api";
-import { administersOrg, rolePerRow } from "./role";
-
-/** The org-wide view (`authz.org_reach`): `administersOrg` on a token its principal uses
- *  itself, never a scoped or delegated one (`rolePerRow`). A public grant and a group on a
- *  restricted repository take it. */
-export function orgWideAdmin(whoami: WhoAmI | null): boolean {
-  return administersOrg(whoami) && !(whoami && rolePerRow(whoami));
-}
+import { orgWideAdmin } from "./namespaceUpdate";
 
 /** Whether the caller may add a public grant (`grants.create` of `public` on a collection,
  *  `public` in a repository's `audience_grants`): an admin of the target who holds the
- *  org-wide view (`orgWideAdmin`). The server stays the guard and answers anyone else 403. */
-export function publicGrantAllowed(whoami: WhoAmI | null, adminOnTarget: boolean): boolean {
-  return adminOnTarget && orgWideAdmin(whoami);
+ *  org-wide view of the target's org (`orgWideAdmin`). The server stays the guard and
+ *  answers anyone else 403. */
+export function publicGrantAllowed(whoami: WhoAmI | null, org: string, adminOnTarget: boolean): boolean {
+  return adminOnTarget && orgWideAdmin(whoami, org);
 }
 
 /** Why a repository's public grant is disabled for a caller `publicGrantAllowed` refuses. */

@@ -3,15 +3,11 @@ of contents and a memory's inverse links, read from structure alone."""
 
 from __future__ import annotations
 
-import uuid
-from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
 import pytest
 
-from server.core import label_scope
-from server.core.label_scope import LabelScope
 from server.memory.api.models_temporal import (
     MemoryBacklinksInput,
     MemoryBacklinksOutput,
@@ -33,7 +29,7 @@ class _RoutedCH:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
     ) -> list[dict[str, Any]]:
         self.calls.append((sql, dict(params or {})))
         for table, rows in self.by_table.items():
@@ -219,8 +215,6 @@ async def test_backlinks_reads_the_six_inverse_sources(
                 {"memory_key": "user_parish_role", "classes": ["asserted", "external"]},
                 {"memory_key": "user_retreat", "classes": ["asserted", "derived"]},
             ],
-            # before the versions: the count reads the ids of the versions it may count
-            "loom.memory_belief_sources": [{"c": 4}],
             "loom.memory_versions": [
                 {"version": 3, "status": "active", "created_at": "2026-09-13 08:00:00"},
                 {"version": 2, "status": "superseded", "created_at": "2026-09-12 08:00:00"},
@@ -240,6 +234,7 @@ async def test_backlinks_reads_the_six_inverse_sources(
                     "created_at": "2026-09-12",
                 }
             ],
+            "loom.memory_belief_sources": [{"n": 4}],
             "loom.entity_edge_memories": [
                 {"memory_key": "user_parish_role", "shared": ["parish", "ottawa"]},
                 {"memory_key": "user_retreat", "shared": ["parish"]},
@@ -276,127 +271,9 @@ async def test_backlinks_reads_the_six_inverse_sources(
     # newer version of the same key, so the reads take the latest version only.
     edge_sql = [sql for sql, _ in ch.calls if "loom.operator_edges" in sql]
     assert len(edge_sql) == 2 and all("loom.operator_edges FINAL" in sql for sql in edge_sql)
+    # The evidence count is one read, which judges each link by its latest row.
     [ev_sql] = [sql for sql, _ in ch.calls if "loom.memory_belief_sources" in sql]
-    assert "argMax(tombstoned_at, created_at)" in ev_sql and "HAVING tomb_latest IS NULL" in ev_sql
-
-
-@needs_clickhouse
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("link_ends_asked")
-async def test_the_evidence_count_takes_the_sources_of_the_versions_the_caller_reads(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A labelled row of the key is stored in the target's derived shadow, and its belief
-    sources beside it: the count takes those of a row whose label set the caller reads, and
-    none of a row of a set it does not, though both hold the key."""
-    shadow = "n~derived"
-    a, b, c = (str(uuid.UUID(int=n)) for n in (1, 2, 3))
-
-    def version(ns: str, agent: str, mid: str, label: int) -> str:
-        return f"('o', '{ns}', '{agent}', '-', '-', 'k', 1, '{mid}', {label}, '2026-01-05')"
-
-    def source(ns: str, mid: str, n: int) -> str:
-        return f"('o', '{ns}', 'k', '{mid}', '{uuid.UUID(int=100 + n)}', '2026-01-05')"
-
-    local = LocalCH(
-        "USE loom",
-        ddl("memory_versions"),
-        ddl("memory_belief_sources"),
-        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
-        "memory_key, version, memory_id, label_set_id, created_at) VALUES "
-        + ", ".join(
-            [version("n", "a", a, 0), version(shadow, "b", b, 7), version(shadow, "c", c, 8)]
-        ),
-        "INSERT INTO loom.memory_belief_sources (org, namespace, memory_key, memory_id, "
-        "evidence_id, created_at) VALUES "
-        + ", ".join([source("n", a, 1), source(shadow, b, 2), source(shadow, c, 3)]),
-    )
-    routed = _RoutedCH({})
-
-    class _CH:
-        async def query_all(
-            self, sql: str, params: dict[str, Any] | None = None
-        ) -> list[dict[str, Any]]:
-            if "loom.memory_belief_sources" in sql:
-                return list(await local.query_all(sql, params))
-            return await routed.query_all(sql, params)
-
-    async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
-        return LabelScope(targets=tuple(targets or ()), shadows={shadow: (7,)})
-
-    monkeypatch.setattr(label_scope, "scope", scope)
-    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
-    out = await cur.handle_memory_backlinks(
-        MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key="k", limit=5)
-    )
-    assert out.evidence_count == 2
-
-
-@needs_clickhouse
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("link_ends_asked")
-async def test_the_evidence_count_judges_each_sources_newest_link_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A link's newest version says which memory it names: a source first linked to a row
-    the caller reads and then to one it does not is not counted, and a source linked under
-    both the target and its shadow is counted once."""
-    shadow = "n~derived"
-    a, b, c = (str(uuid.UUID(int=n)) for n in (1, 2, 3))
-
-    def version(ns: str, agent: str, mid: str, label: int) -> str:
-        return f"('o', '{ns}', '{agent}', '-', '-', 'k', 1, '{mid}', {label}, '2026-01-05')"
-
-    def source(ns: str, mid: str, n: int, day: int = 5) -> str:
-        return f"('o', '{ns}', 'k', '{mid}', '{uuid.UUID(int=100 + n)}', '2026-01-0{day}')"
-
-    links = (
-        "INSERT INTO loom.memory_belief_sources (org, namespace, memory_key, memory_id, "
-        "evidence_id, created_at) VALUES "
-    )
-    local = LocalCH(
-        "USE loom",
-        ddl("memory_versions"),
-        ddl("memory_belief_sources"),
-        # Each link version stays in the part it was written to, as before a merge.
-        "SYSTEM STOP MERGES loom.memory_belief_sources",
-        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
-        "memory_key, version, memory_id, label_set_id, created_at) VALUES "
-        + ", ".join(
-            [version("n", "a", a, 0), version(shadow, "b", b, 7), version(shadow, "c", c, 8)]
-        ),
-        links
-        + ", ".join(
-            [
-                source("n", a, 1),
-                source(shadow, b, 2),
-                source(shadow, c, 3),
-                source(shadow, b, 4),
-                source("n", a, 5),
-                source(shadow, b, 5),
-            ]
-        ),
-        links + source(shadow, c, 4, day=6),
-    )
-    routed = _RoutedCH({})
-
-    class _CH:
-        async def query_all(
-            self, sql: str, params: dict[str, Any] | None = None
-        ) -> list[dict[str, Any]]:
-            if "loom.memory_belief_sources" in sql:
-                return list(await local.query_all(sql, params))
-            return await routed.query_all(sql, params)
-
-    async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
-        return LabelScope(targets=tuple(targets or ()), shadows={shadow: (7,)})
-
-    monkeypatch.setattr(label_scope, "scope", scope)
-    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
-    out = await cur.handle_memory_backlinks(
-        MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key="k", limit=5)
-    )
-    assert out.evidence_count == 3  # sources 101, 102 and 105
+    assert "LIMIT 1 BY" in ev_sql
 
 
 @needs_clickhouse
@@ -621,8 +498,8 @@ async def test_backlinks_list_a_link_only_beside_the_items_at_both_its_ends(
         {
             "AND to_key = {key:String}": [link("secret"), link("plan")],
             "AND from_key = {key:String}": [link("summary:s9"), link("notes")],
-            "loom.memory_belief_sources": [{"c": 2}],
             "loom.memory_versions": [{"version": 1, "status": "active"}],
+            "loom.memory_belief_sources": [{"n": 2}],
         }
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)

@@ -9,7 +9,6 @@ import asyncio
 import json
 import math
 import os
-import subprocess
 import sys
 import time
 from collections.abc import Collection
@@ -42,6 +41,7 @@ from scripts.gates.testsupport.fault_gate.workload import (
     refused_for_good,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+from tests._inner_run import run_inner
 from tests.unit.clock_fake import ManualClock, idle_time
 
 # Refusals the server says may pass: a busy process, and a reach check a store did not answer.
@@ -1166,7 +1166,7 @@ def test_the_gate_finds_the_sdk_on_its_own() -> None:
     builds a person's erasure with it."""
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     argv = [sys.executable, "-m", "scripts.gates.fault_gate", "--help"]
-    done = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+    done = run_inner(argv, cwd=ROOT, env=env)
     assert done.returncode == 0, done.stderr
 
 

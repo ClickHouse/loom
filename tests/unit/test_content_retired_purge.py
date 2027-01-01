@@ -68,7 +68,7 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     async def writer_client(shard_id: int) -> str:
         return f"shard-{shard_id}"
 
-    async def placements(_c: Any, **_kw: Any) -> cm.Placements:
+    async def placements(_c: Any, _shard_id: int, **_kw: Any) -> cm.Placements:
         return cm.Placements(list(s.entries), [])
 
     async def read(entry: Entry) -> _Holds:
