@@ -1581,7 +1581,12 @@ key under the request's scope of the hits' targets, and then reads their links t
 `memory_id` index. Under the Postgres memory authority the ids are those of the authority's
 heads at those identities under the same scope (`pg_memory.served_ids_at`), the heads of the
 hits that hold a link are the authority's too, inside the read scope
-(`pg_memory.served_heads_at`), and ClickHouse is read for the links alone. The link table
+(`pg_memory.served_heads_at`), and ClickHouse is read for the links alone. There the memory
+heads by which a code answer's lessons, `memory.for_file` and the out-of-date marks judge a
+link or a mark, and those a path hint is judged by, are the authority's as well, each at the
+identity its row is stored at while it holds the id named there, under the request's scope
+of the targets of the names they are stored under and once the request has decided the same
+way (`pg_memory.heads_holding_at` and `pg_memory.listed_heads_holding_at`). The link table
 carries no label column, and the read takes the link of another namespace's memory stored
 under a hit's key only when that memory shares the id or links code beside a hit's link: a
 derived shadow's kept version and a copy restored into another namespace keep the memory id,

@@ -1623,17 +1623,19 @@ def test_a_probe_statement_quoted_in_the_doctors_line_shows_no_password(
     assert "sha256_password BY '…'" in detail and "Aa1-" not in detail
 
 
-def stub_doctor_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The doctor's client as a stand-in whose connect does nothing. A test patches
-    `doctor.disconnect` itself."""
+def stub_doctor_client(monkeypatch: pytest.MonkeyPatch, client: Any = None) -> None:
+    """The doctor's client as `client`, a bare stand-in by default, whose connect does
+    nothing. A test patches `doctor.disconnect` itself, or passes a `client` whose own
+    `disconnect` the real close awaits."""
     from server.cli import doctor
     from server.core import ch as ch_module
 
     async def connect(*_a: Any, **_k: Any) -> None:
         return None
 
+    stand_in = object() if client is None else client
     monkeypatch.setattr(doctor, "connect_declared", connect)
-    monkeypatch.setattr(ch_module, "get_client", lambda: object())
+    monkeypatch.setattr(ch_module, "get_client", lambda: stand_in)
 
 
 def slow_doctor_close(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[str]:

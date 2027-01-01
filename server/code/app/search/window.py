@@ -20,6 +20,7 @@ from server.code.app.search.go_effect import place_go_effect
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
+from server.code.app.search.python_callback import place_python_callback
 from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.registration_path import place_registration
 from server.code.app.search.related_methods import (
@@ -205,6 +206,8 @@ def _spread_files(
         grouped = place_java_context(st, ranked, query, duplicates)
         if grouped is ranked:
             grouped = place_python_operations(st, ranked, query, duplicates)
+        if grouped is ranked:
+            grouped = place_python_callback(st, ranked, query, duplicates)
         if grouped is not ranked:
             return grouped, "saturation=skipped(related_methods)" if 0.0 < decay < 1.0 else "", []
     if 0.0 < decay < 1.0:
