@@ -113,6 +113,10 @@ class _World:
         self.after_graph_ids: list[dict[str, Any]] = []
         self.by_id_left: set[str] = set()
         self.by_id: list[bool] = []
+        # The memory ids whose change requests the store a decision move carries the keys
+        # to lacks, and each read of them: the namespace, that store and the ids.
+        self.asks_left: set[str] = set()
+        self.asks_read: list[tuple[str, str, list[str]]] = []
 
 
 @pytest.fixture
@@ -265,6 +269,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         note("ids_elsewhere")
         return set(ids) & w.elsewhere
 
+    async def not_held_in(org: str, ns: str, held_in: str, ids: Any) -> set[str]:
+        note("asks")
+        w.asks_read.append((ns, held_in, sorted(ids)))
+        return set(ids) & w.asks_left
+
     async def edges_of_decisions(org: str, keys: list) -> dict:
         note("edges")
         return {k: w.edges.get(k, [_Edge(key=k, state="live")]) for k in keys}
@@ -385,6 +394,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "links_without_rows": links_without_rows,
     }.items():
         monkeypatch.setattr(app.store, name, fn)
+    monkeypatch.setattr(app.change_requests, "not_held_in", not_held_in)
     monkeypatch.setattr(app.entity_names, "prune_names", prune_names)
     monkeypatch.setattr(app.graph_write_marks, "wait_projections", wait_projections)
     monkeypatch.setattr(app.lease_writes, "fenced_many", fenced_many)
@@ -702,6 +712,60 @@ async def test_a_purge_under_the_callers_leases_deletes_only_the_heads_it_read(
     assert "pg@fence" in world.log and erased == [({"m-a"}, "docs")]
     world.heads = {}
     assert await app.purge_keys(ORG, keys, **args, held_at={"decision:a": 7}) == keys
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_moves_purge_deletes_no_change_request_the_other_store_lacks(
+    world: _World, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when a decision move's purge (`moved_to`) runs a ClickHouse delete while the
+    store it moves the decision to lacks a change request of the key's memory ids, such as
+    an ask filed after the move's copy, which the delete by id would take; when it reads
+    them outside the fence that holds a request's write back, or under Postgres, where a
+    request is a content send, before the wait that lets one in flight land; or when a purge
+    that carries nothing elsewhere reads them. Once that store holds them, the purge runs
+    and confirms."""
+
+    async def erase_purged(org: str, ns: str, keys: list[str], *_: Any, **__: Any) -> list[str]:
+        return list(keys)
+
+    monkeypatch.setattr(app.decision_lineage_links, "erase_purged", erase_purged)
+    monkeypatch.setattr(app.pg, "enabled", lambda: postgres)
+    ident = (ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a")
+    world.heads = {ident: _head("m-a")}
+    world.incarnations = {"decision:a": {"m-0", "m-a"}}
+    world.asks_left = {"m-a"}
+    args: dict[str, Any] = {
+        "identity": store.EXTRACTOR,
+        "lineage": True,
+        "cause": MOVED_CAUSE,
+        "pass_id": "p",
+        "vectors": "now",
+        "leased": {"m-a"},
+        "moved_to": "docs",
+        "held_at": {"decision:a": 7},
+    }
+    keys = [_key("team", "decision:a")]
+    with pytest.raises(app.AsksLeft) as left:
+        await app.purge_keys(ORG, keys, **args)
+    assert left.value.ids == {"decision:a": frozenset({"m-a"})}
+    assert world.asks_read == [("team", "docs", ["m-0", "m-a"])]
+    deletes = ("embeddings", "rows", "after_graph", "reviews", "heads_delete", "mutations")
+    assert not [step for step in world.log if step.startswith(deletes)]
+    assert world.edge_writes == [] and world.released == [True]
+    # Last before the ClickHouse deletes: inside the fence, past the wait for content sends.
+    fenced = [step for step in world.log if step.endswith("@fence")]
+    assert fenced[-1] == "asks@fence"
+    assert ("sends@fence" in fenced) == postgres
+    world.asks_left, world.asks_read = set(), []
+    world.log.clear()
+    assert await app.purge_keys(ORG, keys, **args) == keys
+    assert world.asks_read == [("team", "docs", ["m-0", "m-a"])]
+    fenced = [step for step in world.log if step.endswith("@fence")]
+    assert fenced.index("asks@fence") < fenced.index("embeddings:now@fence")
+    world.asks_read = []
+    await app.purge_keys(ORG, keys, **{**args, "moved_to": None})
+    assert world.asks_read == []
 
 
 async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _World) -> None:

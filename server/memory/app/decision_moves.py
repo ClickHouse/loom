@@ -44,7 +44,10 @@ decision's new owner, with the scope links it held, and the decision purge remov
 row of the key in the source namespace; its deletes run only while the source's head
 stands at the newest version the copy read, checked inside the fence that holds the key's
 writes back (`decision_purge.purge_keys`'s `held_at`), so a pin or an outcome, which take
-no review lease, written since the copy leaves the key `busy`. A decision's address names
+no review lease, written since the copy leaves the key `busy`. Nor do they delete a change
+request the target lacks, such as an ask filed after the copy, which takes no lease either:
+the purge names its key (`decision_purge.AsksLeft`), and the move copies the key's requests
+with their asks' labels and purges again (`_carry_asks`). A decision's address names
 the store that holds it and its key, so the purge sends each link another decision holds
 to the decision's source address with its target address (`purge_keys`'s `moved_to` and
 `renamed`), whichever store that decision is in and whenever it moves. A confirmed move
@@ -53,8 +56,10 @@ becomes of each table the purge deletes from.
 
 A move that stops after its copy began and before the source's deletes ran removes what it
 copied under the same leases (`_remove_held_strays`), a link to the copy naming the
-decision in the source again, and a widening removes, under the review leases, a copy
-such a removal left of a decision that stays in the mirror before that decision retires.
+decision in the source again and a change request filed on the copy carried to the source
+first, as the source's purge carries one to the target, and a widening removes, under the
+review leases, a copy such a removal left of a decision that stays in the mirror before
+that decision retires.
 Each removal is purged again while it is not confirmed, and one left unconfirmed is found
 again by its rows or its edges. A repeat runs every copy again, each landing on what the
 target holds (the versions and records copy only what it lacks or the source wrote
@@ -254,7 +259,8 @@ MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
     "loom.memory_event_refs": ("copied", "event references, by memory id"),
     "loom.memory_change_requests": (
         "copied",
-        "what agents asked to change, by memory id, each ask's label recorded at the target",
+        "what agents asked to change, by memory id, each ask's label recorded at the target;"
+        " one filed since the copy is copied before the purge deletes it (_carry_asks)",
     ),
     "loom.memory_instruction_refs": ("copied", "instruction references, by memory id"),
     "loom.memory_belief_sources": ("copied", "belief sources, by memory id"),
@@ -839,7 +845,9 @@ async def _remove_held_strays(
     that is not one of the source's own versions of the key under a memory id the source's
     key held (`_copied_head`) is a write made there since the copy, which keeps its rows,
     as does one written while the purge waits for its fence (`decision_purge.HeadsMoved`).
-    Where such a write finds only the decision's edges, a removal whose rows went before
+    A change request filed on the copy, whose decision stays in the source, is carried there
+    before the purge deletes it (`_purge`, `decision_purge.AsksLeft`). Where such a write
+    finds only the decision's edges, a removal whose rows went before
     the key was written again, those edges alone are written `deleted` (`_edges_deleted`):
     the purge would take the other write's rows with them. The purge is called again while
     a key is not confirmed, until `until` (`_purge`). The keys whose copy is left, their
@@ -1099,20 +1107,18 @@ async def _copy_keyed(
 ) -> None:
     """The keyed copies of the key at `to_key`, the edges after them and only once every
     other one wrote whole (`store.copy_rows`): RuntimeError naming what wrote short, so no
-    edge stands at the target beside rows written short. The label of each labelled ask of
-    a change request is recorded under the target before the copy (`_carry_ask_labels`).
-    Filing an ask (`memory.suggest_change`) takes no lease, so the target's labelled asks
-    are read after it, and the label of one filed since the first read is recorded then."""
-    with decision_reads(), own_write_reads():
-        first = frozenset(await change_requests.labelled_asks(org, from_store, ids))
-        await _carry_ask_labels(org, first, from_store=from_store, to_store=to_store)
+    edge stands at the target beside rows written short. The change requests among them go
+    with their asks' labels (`_with_ask_labels`)."""
+
+    async def rows() -> None:
         short = await store.copy_rows(
             org, memory_key, ids, from_namespace=from_store, to_namespace=to_store, to_key=to_key
         )
         if short:
             raise RuntimeError(f"copies written short: {', '.join(short)}")
-        at_target = frozenset(await change_requests.labelled_asks(org, to_store, ids))
-        await _carry_ask_labels(org, at_target - first, from_store=from_store, to_store=to_store)
+
+    await _with_ask_labels(org, ids, rows, from_store=from_store, to_store=to_store)
+    with decision_reads(), own_write_reads():
         if not await store.copy_edges(
             org,
             memory_key,
@@ -1122,6 +1128,62 @@ async def _copy_keyed(
             scope=scope,
         ):
             raise RuntimeError("edges written short")
+
+
+async def _with_ask_labels(
+    org: str,
+    ids: Collection[str],
+    copy: Callable[[], Awaitable[None]],
+    *,
+    from_store: str,
+    to_store: str,
+) -> None:
+    """Run `copy`, which copies the change requests of the memory ids `ids` from
+    `from_store` to `to_store`, with the label of each of their labelled asks recorded under
+    `to_store` first (`_carry_ask_labels`). Filing an ask (`memory.suggest_change`) takes no
+    lease, so the target's labelled asks are read after the copy, and the label of one filed
+    since the first read is recorded then. Raises what `copy` or a label raises."""
+    with decision_reads(), own_write_reads():
+        first = frozenset(await change_requests.labelled_asks(org, from_store, ids))
+        await _carry_ask_labels(org, first, from_store=from_store, to_store=to_store)
+        await copy()
+        at_target = frozenset(await change_requests.labelled_asks(org, to_store, ids))
+        await _carry_ask_labels(org, at_target - first, from_store=from_store, to_store=to_store)
+
+
+async def _carry_asks(
+    org: str,
+    ids: Mapping[str, Collection[str]],
+    *,
+    from_store: str,
+    to_store: str,
+    renamed: Mapping[str, str],
+) -> set[str]:
+    """Copy into `to_store` the change requests a purge of `from_store` found it lacks
+    (`decision_purge.AsksLeft`: key -> the memory ids holding them), each key's at the key
+    the move writes the decision at there (`_at`), with their asks' labels
+    (`_with_ask_labels`): an ask filed after the move's copy, or, for a removal of that
+    copy, one filed on the copy, whose decision stays in the source. The keys carried; one
+    whose copy or label failed, logged, is left for the next call, its purge not run."""
+    carried: set[str] = set()
+    for memory_key, of_key in sorted(ids.items()):
+        to_key = _at(renamed, memory_key)
+
+        async def copy(of_key: Collection[str] = of_key, to_key: str = to_key) -> None:
+            if not await store.copy_change_requests(
+                org, of_key, from_namespace=from_store, to_namespace=to_store, to_key=to_key
+            ):
+                raise RuntimeError("change requests written short")
+
+        try:
+            await _with_ask_labels(org, of_key, copy, from_store=from_store, to_store=to_store)
+        except Exception as e:  # noqa: BLE001 — a request not carried keeps its key's purge from running
+            log.warning(
+                "decision %s/%s: change requests not carried: %s", from_store, memory_key, e
+            )
+            continue
+        carried.add(memory_key)
+    return carried
 
 
 async def _carry_ask_labels(
@@ -1314,9 +1376,10 @@ async def _purge(
     is dropped). `held`: the head version of each key the caller read under the review
     leases it holds (`leased`, memory ids), at which the purge finds its head or deletes
     nothing of it (`decision_purge.purge_keys`). `with_ids`: memory ids found at each key
-    beyond its versions' and head's, taken with it (`decision_purge.purge_keys`). The keys
-    confirmed, and those whose head moved before any of their deletes ran: a write since
-    the read."""
+    beyond its versions' and head's, taken with it (`decision_purge.purge_keys`). A key
+    whose change requests `moved_to` lacks, such as an ask filed since the copy, is purged
+    only once they are carried there (`_carry_asks`). The keys confirmed, and those whose
+    head moved before any of their deletes ran: a write since the read."""
     left = sorted(memory_keys)
     confirmed: set[str] = set()
     stale: set[str] = set()
@@ -1344,6 +1407,18 @@ async def _purge(
             if not deleting:
                 stale.update(e.keys)
             left = [k for k in left if k not in e.keys]
+            continue
+        except decision_purge.AsksLeft as e:
+            if moved_to is None:
+                raise  # only a purge that carries its keys elsewhere checks their requests
+            # Under Postgres the authority's deletes ran before the check.
+            deleting = True
+            carried = await _carry_asks(
+                org, e.ids, from_store=namespace, to_store=moved_to, renamed=renamed
+            )
+            left = [k for k in left if k not in e.ids or k in carried]
+            if time.monotonic() > until:
+                break
             continue
         deleting = True
         confirmed |= {k[4] for k in done}

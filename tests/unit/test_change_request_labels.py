@@ -860,3 +860,42 @@ async def test_a_move_of_an_ask_whose_set_no_shadow_holds_fails_and_records_noth
     assert moved.carried == []
     assert moved.read == [(naming.shadow_of(COLLECTION), R_SET), (naming.shadow_of(MIRROR), R_SET)]
     assert await ch.query_all(_COPIES) == [{"namespace": COLLECTION, "requester": "r1"}]
+
+
+async def test_a_request_the_other_store_lacks_is_found_and_carried_with_its_label(
+    moved: Moved,
+) -> None:
+    """Fails when the check a decision move's purge runs before its deletes
+    (`change_requests.not_held_in`) misses a request of the decision's memory id that the
+    store it moves to lacks, one filed after the copy or one asked again since at a newer
+    version, or names one that store holds at the same or a newer version, or one of
+    another memory id; or when the carry (`decision_moves._carry_asks`) does not write it
+    there at the key the move writes the decision at, its label recorded there first. Each
+    carry leaves the check finding none."""
+    ch = moved.ch
+    moved.held[naming.shadow_of(MIRROR)] = {R_SET}
+    copied, newer = _ask(MIRROR, "r1"), _ask(MIRROR, "r2")
+    mid = copied["memory_id"]
+    another = {**_ask(MIRROR, "r9"), "memory_id": "5e0c0d1a-7b2f-4c3e-8d4a-9f1b2c3d4e5f"}
+    there = [{**copied, "namespace": COLLECTION}, {**newer, "namespace": COLLECTION, "version": 2}]
+    await ch.insert(domain.TABLE, [copied, newer, another, *there])
+    assert await change_store.not_held_in(ORG, MIRROR, COLLECTION, [mid]) == set()
+    late = _ask(MIRROR, "r3", input_namespaces=["r#5"], label_set_id=R_SET)
+    await ch.insert(domain.TABLE, [late])
+    assert await change_store.not_held_in(ORG, MIRROR, COLLECTION, [mid]) == {mid}
+    to = {OLD: "decision:moved"}
+    carry = decision_moves._carry_asks
+    assert await carry(ORG, {OLD: {mid}}, from_store=MIRROR, to_store=COLLECTION, renamed=to)
+    assert moved.labels() == [(COLLECTION, ("r#5",), R_SET)]
+    assert await change_store.not_held_in(ORG, MIRROR, COLLECTION, [mid]) == set()
+    await ch.insert(domain.TABLE, [{**copied, "version": 5}])
+    assert await change_store.not_held_in(ORG, MIRROR, COLLECTION, [mid]) == {mid}
+    assert await carry(ORG, {OLD: {mid}}, from_store=MIRROR, to_store=COLLECTION, renamed=to)
+    assert await change_store.not_held_in(ORG, MIRROR, COLLECTION, [mid]) == set()
+    held = await ch.query_all(
+        "SELECT requester, memory_key, version FROM loom.memory_change_requests FINAL"
+        " WHERE namespace = {ns:String} ORDER BY requester",
+        {"ns": COLLECTION},
+    )
+    assert [(r["requester"], r["version"]) for r in held] == [("r1", 5), ("r2", 2), ("r3", 1)]
+    assert {r["memory_key"] for r in held if r["requester"] in ("r1", "r3")} == {"decision:moved"}

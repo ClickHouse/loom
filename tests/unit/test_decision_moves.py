@@ -156,6 +156,12 @@ class _World:
     earlier: set[str] = field(default_factory=set)
     # Each read of records or edges: what it read, the store and the keys.
     read: list[tuple[str, str, list[str]]] = field(default_factory=list)
+    # The change requests each store holds of the decision, by name; those filed in a store
+    # once the move copied the edges, as an agent files one, taking no lease; and the
+    # label each labelled one carries.
+    asks: dict[str, set[str]] = field(default_factory=lambda: {MIRROR: set(), COLLECTION: set()})
+    filed_after_copy: dict[str, set[str]] = field(default_factory=dict)
+    labelled: dict[str, AskLabel] = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -261,16 +267,24 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def copy_rows(org: str, memory_key: str, ids: Any, **kw: Any) -> list[str]:
         w.log.append(("rows", sorted(ids), kw["to_namespace"]))
         w.written.append(("rows", kw["to_key"]))
+        w.asks[kw["to_namespace"]] |= w.asks[kw["from_namespace"]]
         return list(w.short)
 
     async def copy_edges(org: str, memory_key: str, **kw: Any) -> bool:
         w.log.append(("edges", kw["to_namespace"], kw["scope"]))
         w.written.append(("edges", kw["to_key"]))
         w.target_edges = True
+        for namespace, filed in w.filed_after_copy.items():
+            w.asks[namespace] |= filed
         return not w.edges_short
 
-    async def no_labelled_asks(*_a: Any, **_kw: Any) -> list[Any]:
-        return []  # no change request asks: `_carry_ask_labels` has no label to record
+    async def copy_asks(org: str, ids: Any, **kw: Any) -> bool:
+        w.log.append(("asks", kw["from_namespace"], kw["to_namespace"], kw["to_key"], sorted(ids)))
+        w.asks[kw["to_namespace"]] |= w.asks[kw["from_namespace"]]
+        return True
+
+    async def labelled_asks(org: str, namespace: str, ids: Any) -> list[AskLabel]:
+        return [w.labelled[a] for a in sorted(w.asks[namespace]) if a in w.labelled]
 
     async def ready() -> bool:
         return True
@@ -309,9 +323,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         for owner, held in w.links.items():
             w.links[owner] = merged(held, drop=() if to else gone.keys(), moved=to)
 
+    def asks_held(namespace: str, keys: list[Any], moved_to: str | None) -> None:
+        """The purge's deletes take every change request of the keys' ids, once the store
+        it moves them to holds each (`decision_purge.AsksLeft`)."""
+        if moved_to is not None and w.asks[namespace] - w.asks[moved_to]:
+            w.log.append(("asks left", namespace))
+            raise decision_purge.AsksLeft({k[4]: {ID} for k in keys})
+        w.asks[namespace] = set()
+
     async def purge_keys(org: str, keys: list[Any], **kw: Any) -> list[Any]:
         namespaces = sorted({k[0] for k in keys})
         if namespaces == [COLLECTION]:
+            asks_held(COLLECTION, keys, kw["moved_to"])
             w.undos += 1
             w.log.append(("undo", [k[4] for k in keys]))
             if w.undos <= w.undo_confirmed_after:
@@ -326,6 +349,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             raise decision_purge.HeadsMoved(moved)
         if w.moved_later and w.purges > 1:
             raise decision_purge.HeadsMoved([k[4] for k in keys])
+        asks_held(MIRROR, keys, kw["moved_to"])
         if w.purges <= w.confirmed_after:
             return []
         erase_links(MIRROR, [k[4] for k in keys], kw["moved_to"], kw.get("renamed"))
@@ -384,7 +408,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(m.store, "insert_proposals", insert_proposals)
     monkeypatch.setattr(m.store, "copy_rows", copy_rows)
     monkeypatch.setattr(m.store, "copy_edges", copy_edges)
-    monkeypatch.setattr(m.change_requests, "labelled_asks", no_labelled_asks)
+    monkeypatch.setattr(m.store, "copy_change_requests", copy_asks)
+    monkeypatch.setattr(m.change_requests, "labelled_asks", labelled_asks)
     monkeypatch.setattr(m.decision_purge, "purge_keys", purge_keys)
     monkeypatch.setattr(m.purge_store, "incarnations", ids_of)
     monkeypatch.setattr(m.purge_store, "record_ids", record_ids)
@@ -1023,6 +1048,107 @@ def test_a_write_since_the_copy_keeps_the_source_and_removes_the_copy(world: _Wo
     assert world.purges == 1
     assert "audit" not in _names(world)
     assert world.log[-2:] == [("undo", [KEY]), ("released", ID)]
+
+
+def _labels_carried(
+    monkeypatch: pytest.MonkeyPatch, world: _World, *, held_in: str | None
+) -> list[tuple[str, int]]:
+    """Each label `_carry_ask_labels` records, as (the store it records under, its set),
+    with the sets of asks read in `held_in`'s shadow alone (LabelStateUnavailable in every
+    shadow for None); each record logged as `label`."""
+    carried: list[tuple[str, int]] = []
+
+    async def items_of_set(org: str, shadow: str, label_set: int) -> tuple[int, tuple[()]]:
+        if held_in is None or shadow != shadow_of(held_in):
+            raise LabelStateUnavailable()
+        return label_set, ()
+
+    async def record_carried(org: str, target: str, label: Any, *, actor: str) -> None:
+        carried.append((target, label.item_set_id))
+        world.log.append(("label", target))
+
+    monkeypatch.setattr(decision_moves.labels, "items_of_set", items_of_set)
+    monkeypatch.setattr(decision_moves.labels, "record_carried", record_carried)
+    return carried
+
+
+def _purge_steps(world: _World) -> list[tuple[Any, ...]]:
+    """The log from the first purge of either store on."""
+    first = next(i for i, e in enumerate(world.log) if e[0] in ("purge", "asks left", "undo"))
+    return [e[:2] if e[0] in ("purge", "undo") else e for e in world.log[first:]]
+
+
+def test_an_ask_filed_after_the_copy_is_carried_before_the_source_is_purged(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the source's purge deletes an ask an agent filed at the source after the
+    move copied the change requests (filing one takes no lease), which the purge takes with
+    every request of the decision's memory ids. The purge deletes nothing while the target
+    lacks the ask; the move copies the key's requests there, at the key it moves to, the
+    ask's label recorded under the target first, then purges again and completes, all
+    under its lease."""
+    world.asks[MIRROR] = {"asked before"}
+    world.filed_after_copy = {MIRROR: {"asked after"}}
+    world.labelled = {"asked after": AskLabel(("r#5",), 7)}
+    carried = _labels_carried(monkeypatch, world, held_in=MIRROR)
+    assert _move(NEW_KEY) == decision_moves.Moved(KEY, "")
+    assert world.asks == {MIRROR: set(), COLLECTION: {"asked before", "asked after"}}
+    assert carried == [(COLLECTION, 7)]
+    assert _purge_steps(world) == [
+        ("purge", [MIRROR]),
+        ("asks left", MIRROR),
+        ("label", COLLECTION),
+        ("asks", MIRROR, COLLECTION, NEW_KEY, [ID]),
+        ("purge", [MIRROR]),
+        ("audit", COLLECTION, "moved", ID),
+        ("released", ID),
+    ]
+
+
+def test_an_ask_filed_on_the_copy_of_a_move_that_stops_is_carried_to_the_source(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the removal of a stopped move's copy deletes an ask an agent filed in the
+    target on the copy, whose head serves it there: the removal's purge takes every request
+    of the decision's memory ids. Its deletes wait while the source, where the decision
+    stays, lacks the ask; the move carries the copy's requests there, at the source's key,
+    the ask's label, which its own write recorded under the target's shadow, recorded under
+    the source's, and then removes the copy, all under its lease."""
+    world.asks[MIRROR] = {"asked before"}
+    world.filed_after_copy = {COLLECTION: {"asked on the copy"}}
+    world.labelled = {"asked on the copy": AskLabel(("q#5",), 9)}
+    world.copy_fails = RuntimeError("the store refused")
+    carried = _labels_carried(monkeypatch, world, held_in=COLLECTION)
+    assert _move(NEW_KEY) == decision_moves.Moved(KEY, "failed")
+    assert world.asks == {MIRROR: {"asked before", "asked on the copy"}, COLLECTION: set()}
+    assert carried == [(MIRROR, 9)]
+    assert _purge_steps(world) == [
+        ("asks left", COLLECTION),
+        ("label", MIRROR),
+        ("asks", COLLECTION, MIRROR, KEY, [ID]),
+        ("undo", [NEW_KEY]),
+        ("released", ID),
+    ]
+    assert (world.target_versions, world.target_edges, world.records_there) == ([], False, False)
+
+
+def test_an_ask_not_carried_keeps_the_source_and_the_copy(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the source is purged, or the copy removed, once an ask filed after the
+    copy could not be carried to the target (here its label set, which no shadow holds):
+    the purge would delete the ask, and a removal would take the copy while the source's
+    deletes may have run. The key is left `purging`, the ask and the copy in place, for the
+    next call, whose copy carries the ask."""
+    world.asks[MIRROR] = {"asked before"}
+    world.filed_after_copy = {MIRROR: {"asked after"}}
+    world.labelled = {"asked after": AskLabel(("r#5",), 7)}
+    carried = _labels_carried(monkeypatch, world, held_in=None)
+    assert _move() == decision_moves.Moved(KEY, "purging")
+    assert world.asks == {MIRROR: {"asked before", "asked after"}, COLLECTION: {"asked before"}}
+    assert carried == []
+    assert _purge_steps(world) == [("purge", [MIRROR]), ("asks left", MIRROR), ("released", ID)]
+    assert world.target_versions == [40, 41, 42]
 
 
 def test_a_head_moved_after_the_deletes_ran_keeps_the_copy(world: _World) -> None:

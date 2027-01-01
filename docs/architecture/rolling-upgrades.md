@@ -36900,6 +36900,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_change_request_labels.py` and `tests/unit/test_doctor_rollback.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1388. **A decision move's purge deletes no change request the other store lacks** (no
+      migration, no setting, no wire field). On N the purge of a move's source and the
+      removal of a stopped move's copy run their ClickHouse deletes only while the store
+      the decision stays in or lands in holds every ask and decision of its memory ids at a
+      version as new; one filed since the copy, at the source or on the copy, is copied
+      there first, each labelled ask's label recorded there. N-1's purge and removal take
+      every request of the ids, so while N-1 serves, an ask filed during a move an N-1
+      process runs, at the source after its copy or on its copy in the other store, still
+      goes with that purge or removal; a move N runs carries one whichever build filed it.
+      Both builds hold the decision's review lease through a move, so no N-1 and N move of
+      one decision overlap. The copied requests are rows of `loom.memory_change_requests`
+      as a move's first copy writes them, which N-1 reads as its own, and a rollback needs
+      no step. `tests/unit/test_decision_purge.py`, `tests/unit/test_decision_moves.py` and
+      `tests/unit/test_change_request_labels.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

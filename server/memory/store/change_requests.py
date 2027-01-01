@@ -14,6 +14,7 @@ from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
+from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.hashing import canonical_json, hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -52,6 +53,16 @@ _LABEL: Final = ", ".join(_LABEL_FIELDS)
 # An ask whose label names a namespace, a removal or an item, which a reader of the memory
 # may not be served; every reader of it is served any other.
 LABELLED_ASK: Final = f"{_ASKED} AND (label_set_id != 0 OR notEmpty(reach_removed))"
+# The memory ids of `ids` with a row in {ns}, one a memory id, change and requester as the
+# table keeps them, whose newest version is newer than any {to} holds of it.
+_NOT_HELD: Final = """
+SELECT DISTINCT toString(memory_id) AS mid FROM (
+  SELECT memory_id FROM loom.memory_change_requests
+  WHERE org = {org:String} AND namespace IN ({ns:String}, {to:String})
+    AND memory_id IN {ids:Array(UUID)}
+  GROUP BY memory_id, fingerprint, requester
+  HAVING maxIf(version, namespace = {ns:String}) > maxIf(version, namespace = {to:String}))
+LIMIT {lim:UInt32}"""
 
 
 def _newest(column: str, name: str = "") -> str:
@@ -233,6 +244,30 @@ async def labelled_asks(
         params={"org": org, "ns": namespace, "ids": sorted(memory_ids)},
     )
     return [AskLabel.of(r) for r in rows]
+
+
+async def not_held_in(
+    org: str,
+    namespace: str,
+    held_in: str,
+    memory_ids: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """The memory ids of `memory_ids` with an ask or a decision in `namespace` that
+    `held_in` holds at no version as new: what a decision move's purge of `namespace`, which
+    takes every row of the ids, would delete that `held_in`, the store the decision moves
+    to, lacks. A row `held_in` holds newer stands over it there. Read with sequential
+    consistency, as the purge's deletes follow it."""
+    if not memory_ids:
+        return set()
+    ids = sorted(set(memory_ids))
+    with sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            _NOT_HELD,
+            params={"org": org, "ns": namespace, "to": held_in, "ids": ids, "lim": len(ids)},
+        )
+    return {str(r["mid"]) for r in rows}
 
 
 def _group(r: Mapping[str, Any]) -> Group:

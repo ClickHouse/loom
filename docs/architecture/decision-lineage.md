@@ -2450,7 +2450,17 @@ what an earlier one left.
   the one that moved first. The purge's names are pruned and its deletes run only while
   the mirror's head stands at the newest version the copy read, checked before the prune
   and again inside the fence that holds the key's writes back: a pin or an outcome, which
-  take no review lease, written since the copy leaves the key `busy`. The purge is called
+  take no review lease, written since the copy leaves the key `busy`. Filing a change
+  request takes no review lease either, and the purge takes every request of the
+  decision's memory ids, so its ClickHouse deletes run only while the namespace holds each
+  of the mirror's requests at a version as new (`change_requests.not_held_in`), read last
+  before them: inside the fence, which holds a request's write back, and under the Postgres
+  authority, where a request is a content send that takes no fence, once the wait for the
+  namespace's content sends let those in flight land. A request filed since the copy
+  stops the purge (`decision_purge.AsksLeft`); the move copies the key's requests into the
+  namespace, each labelled ask's label recorded there first, and purges again. One it
+  cannot copy leaves the key `purging`, the mirror's rows and the copy in place. The purge
+  is called
   again while its mutations run, for up to 30 seconds or the rest of the widening's
   budget (else `purging`). A confirmed move leaves one hash-only `decision.version` audit
   row in the namespace (action `moved`), which carries the label of the decision as the
@@ -2468,7 +2478,9 @@ what an earlier one left.
   stores' stamps say nothing of which write came last. Any other head is a write made
   there since the copy, which keeps its rows; where it finds only the copy's edges, the
   removal writes those `deleted` and purges nothing, since the purge would take that
-  write's rows. A key that holds other decisions' history, records or edges with no row of
+  write's rows. A change request an agent filed in the namespace on the copy, whose head
+  serves it there, is carried back to the mirror, where the decision stays, before the
+  removal's deletes run, as the mirror's purge carries one the other way. A key that holds other decisions' history, records or edges with no row of
   theirs is purged whole instead (`decision_moves.purge_left`), with what the decision's
   own earlier move left there, and only while it holds no head but the copy that move
   made: under the review lease of every memory id the key's versions and edges carry, so a
