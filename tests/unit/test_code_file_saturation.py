@@ -152,8 +152,18 @@ def test_calls_with_leading_initials_can_name_a_type_or_a_method() -> None:
         "What does client.TLSVersion() return?",
     ):
         assert _calls_initialism(query, head)
-    for query in ("How does HTTPClient behave?", "TLSVersions()", "TLSVersion", "HTTPCLIENT()"):
+    for query in (
+        "How does HTTPClient behave?",
+        "Which HTTPClient (sync or async) is used?",
+        "How many HTTPClient(s) are active?",
+        "TLSVersion(es)",
+        "TLSVersions()",
+        "TLSVersion",
+        "HTTPCLIENT()",
+    ):
         assert not _calls_initialism(query, head)
+    head[0].symbol = "HTTPClient::TLSVersion"
+    assert _calls_initialism("What does HTTPClient() do?", head)
     head[0].kind = "comment_block"
     assert not _calls_initialism("What does HTTPClient() do?", head)
 

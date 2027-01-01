@@ -445,14 +445,14 @@ def _same_path_in_window(ranked: list[CodeUnit], top_k: int) -> int:
 
 # A leading initialism has no lower-to-upper transition. Require a call
 # and an exact match in code so words such as "URLs" stay ordinary prose.
-_INITIAL_CALL = re.compile(r"\b([A-Z]{2,}[a-z]{2}[a-zA-Z0-9]*)\s*\(")
+_INITIAL_CALL = re.compile(r"\b([A-Z]{2,}[a-z]{2}[a-zA-Z0-9]*)\((?!e?s\))")
 
 
 def _calls_initialism(query: str, distinct: list[CodeUnit]) -> bool:
     # A retry can ask for more hits. Check the same distinct prefix at every depth.
     calls = set(_INITIAL_CALL.findall(query))
     return bool(calls) and any(
-        u.kind in {"function", "class_skeleton"} and not calls.isdisjoint(u.symbol.split("::")[1:])
+        u.kind in {"function", "class_skeleton"} and not calls.isdisjoint(u.symbol.split("::"))
         for u in distinct[:_FIRST_PAGE]
     )
 
