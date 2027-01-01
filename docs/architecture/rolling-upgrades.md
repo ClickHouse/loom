@@ -38339,6 +38339,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_reminder_waiting.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1433. **The decision purge deletes the conflict rows that name a record it deletes** (no
+      migration, no setting, no stored form, no wire field; `decision_purge.delete_rows`).
+      N's decision purge, of extractor decisions and of derived rows alike, sends one more
+      lightweight `DELETE` for each part of a group that holds a record: the rows of
+      `loom.memory_record_conflicts` at the part's keys that name one of its records as
+      their prior or incoming record, by the record ids the purge read, before the records
+      go. A row that pairs such a record with another writer's record goes too, and one
+      between two other writers' records at the key stays. Then N sends the statement both
+      builds send, which deletes the conflict rows that name one of the keys' memory ids.
+      N-1's purge deletes a decision's conflict rows by memory id only. N stores nothing
+      N-1 does not and both builds send the same statements otherwise, so an upgrade and a
+      rollback need no step. `tests/unit/test_decision_purge_record_conflicts.py` and
+      `tests/integration/test_decision_purge.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
