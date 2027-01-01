@@ -82,7 +82,7 @@ from server.knowledge.domain.content_seal import (
     wrap,
 )
 from server.knowledge.domain.content_vectors import sign_code
-from server.knowledge.domain.hidden_text import HiddenSpan
+from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
 from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     HeldSet,
@@ -487,7 +487,7 @@ def test_a_batch_that_did_not_land_is_withdrawn_only_for_versions_with_no_head()
 
 
 def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
-    found = cp.postings(
+    postings, _ = cp.posting_rows(
         org_id=7,
         ns_id=NS_ID,
         doc_key=KEY,
@@ -495,10 +495,52 @@ def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
         group_index=0,
         chunks=[cp.Chunk(0, "alpha beta alpha")],
     )
-    [row] = cb.chunk_terms(KEY, found)
+    [row] = cb.chunk_terms(KEY, postings)
     assert row["doc_key"] == KEY and row["chunk_length"] == 3
     counts = dict(zip(row["terms"], row["tfs"], strict=True))
     assert counts == {cp.term_id("alpha") & 0xFFFFFFFF: 2, cp.term_id("beta") & 0xFFFFFFFF: 1}
+
+
+def test_a_versions_segments_give_its_postings_and_pairs_with_their_passages() -> None:
+    """The writer's and the cutover's rows of a version: each chunk's text is its window's,
+    and a hidden chunk takes its segment's passage, not the 0 of a mark built without one."""
+    segments = [
+        Segment(chunk=0, chunk_count=2, window_start=0, window_end=11, text="alpha beta "),
+        Segment(
+            chunk=1,
+            chunk_count=2,
+            window_start=11,
+            window_end=22,
+            text="gamma delta",
+            hidden=1,
+            hidden_reason="screen",
+            hidden_passage=77,
+        ),
+    ]
+    postings, pairs = cb.postings_and_pairs(
+        org_id=1,
+        ns_id=2,
+        doc_key=KEY,
+        content_version=3,
+        group_index=4,
+        segments=segments,
+        contexts=["ctx", ""],
+    )
+    assert {(p.term, p.chunk, p.group_index, p.hidden, p.hidden_passage) for p in pairs} == {
+        (cp.term_id("ctx alpha"), 0, 4, 0, 0),
+        (cp.term_id("alpha beta"), 0, 4, 0, 0),
+        (cp.term_id("gamma delta"), 1, 4, 1, 77),
+    }
+    # Both are the rows of the same chunks, with the segments' passages.
+    chunks = [
+        cp.Chunk(0, "alpha beta ", "ctx"),
+        cp.Chunk(1, "gamma delta", mark=ChunkMark("screen", hidden=1)),
+    ]
+    alone, paired = cp.posting_rows(
+        org_id=1, ns_id=2, doc_key=KEY, content_version=3, group_index=4, chunks=chunks
+    )
+    assert postings == [p._replace(hidden_passage=77 if p.chunk else 0) for p in alone]
+    assert pairs == [p._replace(hidden_passage=77 if p.chunk else 0) for p in paired]
 
 
 # -- the batch, on fakes ---------------------------------------------------------------------
@@ -697,7 +739,8 @@ async def test_a_batch_logs_first_inserts_before_its_heads_and_its_sync_entries_
     assert order[0] == "log"
     heads = order.index("heads")
     before = set(order[1:heads])
-    assert {"segments", "postings", "chunk_terms", "term_df", "held_keys"} <= before
+    assert {"segments", "postings", "pair_postings", "chunk_terms", "term_df"} <= before
+    assert "held_keys" in before
     assert {"access_groups", "embed_queue"} <= before and before <= set(cb.BEFORE_HEADS)
     assert order[heads + 1 :] == ["sync_entries"]
     names = [n for n, _ in fakes.calls]
@@ -726,12 +769,32 @@ async def test_the_batch_log_carries_every_row_but_codes_and_each_term_df_rows_t
     [log] = _logs(fakes)
     logged = cb.rows_of(log.payload)
     inserted = _inserted(fakes)
-    for table in ("segments", "postings", "chunk_terms", "embed_queue", "heads"):
+    for table in ("segments", "postings", "pair_postings", "chunk_terms", "embed_queue", "heads"):
         assert len(logged[table]) == len(inserted[table]), table
     tokens = {r.pop(cb.TERM_DF_TOKEN) for r in logged["term_df"]}
     [token] = tokens
     assert token.startswith(f"term_df:7:{NS_ID}:{KEY.hex()}:")
     assert logged["term_df"] == inserted["term_df"]
+
+
+async def test_a_writes_pairs_sit_beside_its_postings_and_count_in_no_term_statistic(
+    fakes: _Fakes,
+) -> None:
+    """A write inserts its version's pairs with its postings, under the same keys and group
+    index, and builds its `chunk_terms` rows and `term_df` deltas from its words alone."""
+    assert await cw.run(_bucket(), [_write()]) == [None]
+    inserted = _inserted(fakes)
+    words = [cp.Posting(**r) for r in inserted["postings"]]
+    pairs = [cp.Posting(**r) for r in inserted["pair_postings"]]
+    # "up" is no term: "quarterly numbers went up" pairs its first three words.
+    assert sorted(p.term for p in pairs) == sorted(
+        cp.term_id(t) for t in ("quarterly numbers", "numbers went")
+    )
+    ids = {(p.org_id, p.ns_id, p.doc_key8, p.content_version, p.group_index) for p in words}
+    assert {(p.org_id, p.ns_id, p.doc_key8, p.content_version, p.group_index) for p in pairs} == ids
+    assert inserted["chunk_terms"] == cb.chunk_terms(KEY, words)
+    counts = cp.term_counts(words, chunk_sign=1, posting_sign=1)
+    assert inserted["term_df"] == [c._asdict() for c in counts]
 
 
 async def test_a_metadata_change_writes_one_head_and_no_segment_vector_or_posting(
@@ -957,12 +1020,13 @@ async def test_a_restore_writes_a_live_head_and_indexes_its_version_again(fakes:
     )
     assert await cw.run(b, [restore]) == [None]
     order = _tables(fakes)
-    assert {"postings", "term_df", "chunk_terms"} <= set(order) and "segments" not in order
+    indexed = ("postings", "pair_postings", "chunk_terms")
+    assert {*indexed, "term_df"} <= set(order) and "segments" not in order
     assert _inserted(fakes)["heads"][0]["state"] == "live"
     # Its marker, naming the deleted head it read, is answered before any row of it goes,
     # so a masking delete that could take those rows reads it.
     names = [n for n, _ in fakes.calls]
-    assert names.index("pass_sets") < min(names.index(t) for t in ("postings", "chunk_terms"))
+    assert names.index("pass_sets") < min(names.index(t) for t in indexed)
     assert dict(fakes.calls)["pass_sets"] == [
         {
             **b.ids(),
@@ -4210,8 +4274,9 @@ async def test_a_restore_that_indexes_again_names_the_writers_bucket(fakes: _Fak
     assert await cw.run(b, [restore]) == [None]
     [head] = _inserted(fakes)["heads"]
     assert (head["state"], head["writer_bucket"], head["access_group"]) == ("live", 1, GROUP.id)
-    postings = _inserted(fakes)["postings"]
-    assert postings and {p["group_index"] for p in postings} <= set(index_range(1))
+    for table in ("postings", "pair_postings"):
+        found = _inserted(fakes)[table]
+        assert found and {p["group_index"] for p in found} <= set(index_range(1)), table
 
 
 def test_a_bucket_change_keeps_every_document_on_its_shard() -> None:

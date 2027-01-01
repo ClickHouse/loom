@@ -2954,7 +2954,9 @@ another org.
   cell asks the router with the `cell=<itself>` and `due=true` filters, so each cell, the
   first one included, starts only its own orgs. Each goes to `deleting` through the same
   delete write, which moves only an org still suspended past its `delete_after`, so one
-  reactivated between the list and the write stays active.
+  reactivated between the list and the write stays active. That write records an
+  `org_deleting` audit row in the router (`org.deleting` with no router), and so does a call
+  without `immediate` once `delete_after` has passed.
 - **The stop wait.** The worker runs on each cell, and with no router on the deployment. It
   finds the orgs deleting or deleted in the deployment's own record of them (a cell's
   `loom.orgs`), writes a record per org (`org_deletions`), and erases nothing before

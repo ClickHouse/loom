@@ -2650,14 +2650,22 @@ def scoped() -> bool:
     return _loader is not None or _judged.get() is not None
 
 
+def judging() -> bool:
+    """Whether a `judged_as` binding answers `scope` here: the block is a write that runs in
+    no request, judged as no principal, so a guard hides from it each row that scope leaves
+    out, as from a request that cannot read the row."""
+    return _judged.get() is not None
+
+
 @contextmanager
 def judged_as(loader: Loader | None) -> Iterator[None]:
     """Every `scope` of the block answers through `loader`, ahead of the installed loader
-    and in a process with none (the workers child), for a write that runs in no request: a
-    queued extraction's replay and the observe worker's distillation are judged in the
-    scope of no principal (`namespace_labels.unattended_loader`), which reads only the rows
-    every reader of the namespace reads. None binds nothing, so the block reads as any
-    other."""
+    and in a process with none (the workers child, the CLI), for a write that runs in no
+    request: a queued extraction's replay, the observe worker's distillation, the curator's
+    dry run of a drafted answer, `reflection_distill`'s contrast reflection and an instance
+    transfer's import are judged in the scope of no principal
+    (`namespace_labels.unattended_loader`), which reads only the rows every reader of the
+    namespace reads. None binds nothing, so the block reads as any other."""
     if loader is None:
         yield
         return
