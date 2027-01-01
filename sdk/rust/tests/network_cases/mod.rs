@@ -611,7 +611,7 @@ async fn a_connection_idle_for_four_seconds_is_not_used_again() {
         .build()
         .unwrap();
     client.get("first").await.unwrap();
-    client.get("at-once").await.unwrap();
+    client.get("right-after").await.unwrap();
     tokio::time::sleep(Duration::from_millis(4200)).await;
     client.get("after-idle").await.unwrap();
     server.join().unwrap();
