@@ -702,10 +702,11 @@ def _asserting_items(nl: NodeLinks, link: LogicalLink) -> tuple[item_links_read.
     node of the chain, read only in a namespace the reader's label scope leaves nothing
     out of (`decision_ends`): the leg that serves it notes it (`chain._decision_leg`). A
     per-item one is stored in its collection's mirror, where no leg reads it: its node
-    names the collection that shows it, where the leg finds no row of it, so the chain
-    drops it with its links. It still takes a place, its room or a count when the side is
-    cut, so the chain notes its row, which carries the item it governs from, wherever it
-    takes one (`_item_rows`)."""
+    names the collection that shows it, which holds no row of it unless a widening has
+    moved it there, so the handler drops it with its links (`chain.handle_memory_chain`).
+    It still takes a place, its room or a count when the side is cut, so the chain notes
+    its row, which carries the item it governs from, wherever it takes one
+    (`_item_rows`)."""
     return tuple(
         row
         for owner in link.owners

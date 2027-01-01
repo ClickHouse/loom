@@ -1267,9 +1267,9 @@ async def test_a_per_item_decision_the_chain_reaches_is_no_node_and_no_edge(
     """Fails when a per-item decision a lineage link reaches, which resolves under the
     collection that shows it while its rows live in the collection's mirror, is a node,
     leaves its edge or is walked past: the leg reads an end's rows in the namespace its
-    node names, where the decision holds none, so the chain serves nothing of it and its
-    leg notes nothing of it. The place it takes notes the item it governs from as read
-    (`decision_history._item_rows`)."""
+    node names, where the decision holds none, so the handler drops it with its link and
+    notes nothing of it. The place it takes in the walk notes the item it governs from as
+    read (`decision_history._item_rows`)."""
     from server.core.label_scope import ItemRef
 
     mirror, item = "acl-0123456789abcdef01234567", "chat://acme/general/1#source-1"

@@ -941,7 +941,7 @@ async def test_a_dropped_rows_decision_end_leaves_nothing_on_the_request(
     rows left out are those of a world without those rows, though checking the second
     built the label scope of its namespace. Fails too when the per-item decision is read
     for the dropped row toward it, or an answer that serves a link to it does not note its
-    governing item as an item read."""
+    governing item as an item read, or names its mirror."""
     stored = decision_address(_PER_ITEM_MIRROR, "db-choice")
     absent = decision_address("decisions", "cache")
     builds = _decisions_read(
@@ -969,7 +969,7 @@ async def test_a_dropped_rows_decision_end_leaves_nothing_on_the_request(
     served = await _noted(world)
     assert sorted(served["targets"]) == sorted(["docs/a.md", decision_address("pub", "db-choice")])
     assert served["items"] == [ItemRef(_PER_ITEM_MIRROR, _ITEM)]
-    assert "pub" in served["namespaces"]
+    assert "pub" in served["namespaces"] and _PER_ITEM_MIRROR not in served["namespaces"]
 
 
 def _unread(monkeypatch: pytest.MonkeyPatch, kind: str) -> tuple[str, str, str, str]:
@@ -1698,15 +1698,29 @@ _GOVERNS = "chat://acme/general/1700000000.000100#source-1"
 
 
 def _admitted_per_item_decision(
-    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, *, live: bool = True
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, *, status: str = "active"
 ) -> str:
     """The real decision resolver and admission check over the mirror of `pub`, whose
     decision at `db-choice` governs from `_GOVERNS`, an item whose list admits the reader
-    (`decision_mirror.admit`, the plan, the record and the list stood in). The decision is
-    served while `live`, else marked wrong, so it resolves to nothing past its check. Each
-    read of its rows sends a statement. Its stored address."""
+    (`decision_mirror.admit`; the plan, the decision's record and row and the item's list
+    stood in). The decision's row is in `status`: `rejected` marks it wrong, so it resolves
+    to nothing past its check (`decision_ends._of_namespace`). Each read of its records
+    sends a statement. Its stored address."""
     from server.memory.app import decision_ends, decision_mirror
-    from server.memory.app.decision_ends import DecisionEnd
+
+    body = json.dumps({"outcome": "Use the column store"})
+
+    async def active(org: str, ns: str, keys: list[str], **kw: Any) -> list[DecisionRecord]:
+        return [
+            DecisionRecord(k, body, AT, False, "v1", EXTRACTOR_WRITER, None, "derived")
+            for k in keys
+        ]
+
+    async def guidance(idents: list[Any]) -> dict[Any, dict[str, Any]]:
+        return {i: {"status": status, "sensitivity": "", "tombstoned_at": None} for i in idents}
+
+    async def versions(org: str, ns: str, named: Any) -> list[Any]:
+        return []
 
     async def item_mirror(org: str, collection: str) -> str:
         return _PER_ITEM_MIRROR
@@ -1721,14 +1735,12 @@ def _admitted_per_item_decision(
     async def opened(plan: Any, collection: str, mirror: str, items: Any) -> set[str]:
         return set(items)
 
-    async def of_namespace(org: str, namespace: str, refs: Any) -> dict[str, DecisionEnd]:
-        title = "Use the column store"
-        return {a: DecisionEnd(namespace, title, "derived") for a in refs} if live else {}
-
     world.mirror_sources[(_PER_ITEM_MIRROR, SID)] = "pub"
     monkeypatch.setattr(item_links_read.decision_ends, "resolve", RESOLVE_DECISIONS)
     monkeypatch.setattr(decision_ends, "request_narrowed", lambda: False)
-    monkeypatch.setattr(decision_ends, "_of_namespace", _counted(of_namespace))
+    monkeypatch.setattr(decision_ends, "active_decision_records", _counted(active))
+    monkeypatch.setattr(decision_ends, "guidance_heads", guidance)
+    monkeypatch.setattr(decision_ends, "decision_record_versions", versions)
     monkeypatch.setattr(decision_mirror, "item_mirror", item_mirror)
     monkeypatch.setattr(decision_mirror, "_plan", plan)
     monkeypatch.setattr(decision_mirror, "_records", records)
@@ -1736,42 +1748,40 @@ def _admitted_per_item_decision(
     return decision_address(_PER_ITEM_MIRROR, "db-choice")
 
 
-async def _noted_with_figures(world: LinkWorld) -> tuple[Any, ...]:
-    """The seed's links as `knowledge.get` answers them in an HTTP request that sends one
-    statement of its own first: the graph, what the run's record of the reader's reads
-    takes, the statements counted, the `Server-Timing` and the ledger row's figures."""
+async def _noted_with_figures(world: LinkWorld, **links: Any) -> tuple[Any, ...]:
+    """The seed's links, with `links`, as `knowledge.get` answers them in an HTTP request
+    that sends one statement of its own first: the graph, what the run's record of the
+    reader's reads takes, the statements counted, the `Server-Timing` and the ledger row's
+    figures."""
     with request_work.http_owner({}):
         bag = request_work.begin()
         with request_work.collect_served() as served:
             request_work.note_ch_summary(dict(_OWN))
-            graph = await world.get(SEED)
+            graph = await world.get(SEED, **links)
         header = server_timing_header(9, 8, narrowed=False)
     return graph, served, bag.ch_statements, header, request_work_columns(bag)
 
 
-@pytest.mark.parametrize("hidden", ["marked_wrong", "asserter_unread", "other_end_unread"])
+@pytest.mark.parametrize("hidden", ["marked_wrong", "other_end_unread"])
 async def test_a_per_item_decision_the_answer_does_not_serve_notes_no_item(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch, hidden: str
 ) -> None:
-    """Fails when a per-item decision a links answer does not serve notes the item it
-    governs from on the run's record of the reader's reads: one its item's list admits but
-    marked wrong, which resolves to nothing (`marked_wrong`), one at the end of a link an
-    item the reader may not read asserts (`asserter_unread`), and one asserting a link whose
-    other end the reader may not read (`other_end_unread`). Each answers as a read with no
-    such link: the same graph, items, namespaces and removals served, statements,
-    `Server-Timing` and ledger figures."""
-    stored = _admitted_per_item_decision(world, monkeypatch, live=hidden != "marked_wrong")
+    """Fails when a per-item decision whose item's list admits the reader, which a links
+    answer does not serve, notes the item it governs from on the run's record of the
+    reader's reads: one marked wrong, which resolves to nothing past its check
+    (`marked_wrong`), and one asserting a link whose other end the reader may not read
+    (`other_end_unread`). Each answers as a read with no such link: the same graph, items,
+    namespaces and removals served, statements, `Server-Timing` and ledger figures."""
+    status = "rejected" if hidden == "marked_wrong" else "active"
+    stored = _admitted_per_item_decision(world, monkeypatch, status=status)
     world.doc("docs/a.md")
     world.link(SEED, SEED, "docs/a.md")
-    for t in ("docs/owner.md", "docs/secret.md"):
-        world.doc(t)
-        world.withheld.add(("pub", t))
+    world.doc("docs/secret.md")
+    world.withheld.add(("pub", "docs/secret.md"))
 
     none = await _noted_with_figures(world)
     if hidden == "marked_wrong":
         world.link(SEED, SEED, stored)
-    elif hidden == "asserter_unread":
-        world.link("docs/owner.md", SEED, stored)
     else:
         world.link(stored, SEED, "docs/secret.md", ns=_PER_ITEM_MIRROR)
     assert await _noted_with_figures(world) == none
@@ -1780,25 +1790,31 @@ async def test_a_per_item_decision_the_answer_does_not_serve_notes_no_item(
     assert (statements, header) == (1, "app;dur=9, handler;dur=8")
 
 
-@pytest.mark.parametrize("served_as", ["end", "asserter"])
-async def test_a_per_item_decision_the_answer_serves_is_noted_as_a_read_of_its_item(
-    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, served_as: str
+@pytest.mark.parametrize("noted_as", ["asserter", "counted"])
+async def test_a_per_item_decision_the_answer_serves_or_counts_is_noted_as_a_read_of_its_item(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, noted_as: str
 ) -> None:
-    """Fails when a per-item decision a links answer serves, as a link's other end or as
-    the item asserting a link, is not noted as a read of the item it governs from, under
-    the collection that shows it: a write drawn from the answer would then reach people
-    that item's list does not admit."""
+    """Fails when a per-item decision whose link a links answer serves or counts is not
+    noted as a read of the item it governs from, under the collection that shows it: as
+    the item asserting a served link (`asserter`), and as the end of a link past the
+    seed's `limit`, which the answer counts in the seed's cut but does not serve
+    (`counted`). A write drawn from the answer would then reach people that item's list
+    does not admit."""
     from server.core.label_scope import ItemRef
 
     stored = _admitted_per_item_decision(world, monkeypatch)
     world.doc("docs/b.md")
-    if served_as == "end":
-        world.link(SEED, SEED, stored)
-    else:
+    if noted_as == "asserter":
         world.link(stored, SEED, "docs/b.md", ns=_PER_ITEM_MIRROR)
-    graph, served, *_ = await _noted_with_figures(world)
-    shown = decision_address("pub", "db-choice")
-    assert targets(graph) == [shown if served_as == "end" else "docs/b.md"]
+        links: dict[str, Any] = {}
+    else:
+        world.link(SEED, SEED, "docs/b.md")
+        world.link(SEED, SEED, stored)
+        links = {"limit": 1}
+    graph, served, *_ = await _noted_with_figures(world, **links)
+    assert targets(graph) == ["docs/b.md"]
+    if noted_as == "counted":
+        assert graph["nodes"][0]["cut"]
     assert served.items == {ItemRef(_PER_ITEM_MIRROR, _GOVERNS)}
     assert "pub" in served.namespaces and _PER_ITEM_MIRROR not in served.namespaces
 

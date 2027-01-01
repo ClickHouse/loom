@@ -836,13 +836,13 @@ def _address(row: HeadRow) -> Address:
 
 @dataclass(frozen=True, slots=True)
 class ServedRow:
-    """A row a links answer serves, as the run's record of its reads takes it
+    """A row a links answer serves or counts, as the run's record of its reads takes it
     (`request_work.note_served_row`): the namespace it is served from (a shadow's own
     name, a mirrored copy's registration), the label columns its head read selected, None
     where no head read selected them (a finding's record, a decision), which records what
-    any row of its namespace could carry, and the item it is recorded as an item read of
-    (`request_work.note_served_item`): for a mirrored copy, where it is stored, and for a
-    per-item decision, the item of its mirror it governs from (`_decision_row`)."""
+    any row of its namespace could carry, and `item`, the item whose read it is recorded
+    as (`request_work.note_served_item`): for a mirrored copy, where it is stored, and for
+    a per-item decision, the item of its mirror it governs from (`_decision_row`)."""
 
     namespace: str
     label_set_id: int | None = None
@@ -863,9 +863,10 @@ def served_row(scope: LinkScope, head: HeadRow) -> ServedRow:
 
 
 def note_served(rows: Iterable[ServedRow | None]) -> None:
-    """Note each of `rows` an answer serves, once, on the run's record of its reads: a
-    shadow row with its label set, every row with its removals, a mirrored copy as an
-    item read. A write drawn from the answer then carries the labels of what it served."""
+    """Note each of `rows` an answer serves or counts, once, on the run's record of its
+    reads: a shadow row with its label set, every row with its removals, a row's `item`, a
+    mirrored copy or a per-item decision's governing item, as an item read. A write drawn
+    from the answer then carries the labels of what it served."""
     for row in dict.fromkeys(r for r in rows if r is not None):
         request_work.note_served_row(
             row.namespace, label_set_id=row.label_set_id, reach_removed=row.reach_removed

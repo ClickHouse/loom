@@ -2160,12 +2160,13 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
 - **Links.** `knowledge.get`'s `decided_in` ends that name a mirror decision are shown
   under the collection at its address there (`decision:<collection>/<key>`) with
   `access: per_item`, never the mirror's; a walk reads the decision's own links at its
-  stored address. `memory.chain` reaches such an end under the collection too, and
-  serves none of it: its decision leg reads an end's rows in the namespace its node
-  names, the collection, which holds no row of a decision kept in its mirror, so the end
-  is no node and its link no edge. It still takes a place, its room or a count on a cut
-  side, so the chain notes the item it governs from as read. A chain does not walk past
-  such a decision.
+  stored address. `memory.chain` reaches such an end under the collection too. Its
+  decision leg reads an end's rows in the namespace its node names, the collection,
+  which holds no row of a decision kept in its mirror unless a widening has moved the
+  decision there, so the handler drops the end and its link; a moved decision is the
+  collection's own row and is shown as one. The walk still gives the end a place, its
+  room or a count on a cut side, so the chain notes the item it governs from as read. A
+  chain does not walk past such a decision.
 - **The request ledger.** A per-item key carries its list origin's digest, and a call's
   row in `loom.agent_events` is read by every reader of the collection it is filed in,
   admitted to the item or not. So the row of a call whose arguments, at any depth, the
