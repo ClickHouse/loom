@@ -31,6 +31,7 @@ from typing import Any, Final
 
 from server.core import pg
 from server.core.ch import decision_reads, sequential_reads
+from server.core.ch_params import folded_names
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store import pg_spellings
 from server.erasure.store.mutations import count_deadline
@@ -61,7 +62,7 @@ _SHARED: Final = (
     "SELECT DISTINCT namespace, memory_key FROM loom.memory_versions"
     " WHERE org = {org:String} AND agent = '-' AND user_id = '-' AND session_id = '-'"
     " AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}"
-    f" AND {ACTOR_SUBJECT} NOT IN {{spellings:Array(String)}}"
+    f" AND NOT has({folded_names('spellings')}, {ACTOR_SUBJECT})"
 )
 # The user's versions in the authority's heads and journal, counted by key, each table
 # named `pg:<table>` as its census key is, the user's storable spellings bound as `$2`.

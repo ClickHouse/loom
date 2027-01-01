@@ -491,10 +491,10 @@ export interface MemoryListResponse {
   total: number;
   // Of `total`, how many were created since UTC midnight today.
   today: number;
-  // The later of the namespace's newest memory version and the newest among the rows of
-  // its derived shadow the caller may read; send it back as `known_version` and, while it
-  // stands, the answer is `unchanged: true` with no rows, total or today. A decimal
-  // string: the value is above 2^53, which a JS number would round.
+  // The newest memory version among the rows of the namespace and of its derived shadow
+  // the caller may read; send it back as `known_version` and, while it stands, the answer
+  // is `unchanged: true` with no rows, total or today. A decimal string: the value is
+  // above 2^53, which a JS number would round.
   namespace_version?: string;
   unchanged?: boolean;
   // Inputs this server does not know (a release behind), named rather than refused.

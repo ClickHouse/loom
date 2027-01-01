@@ -51,6 +51,14 @@ def current_auth() -> AuthInfo | None:
     return current_auth_var.get()
 
 
+def reads_every_copy() -> bool:
+    """Whether the request reads every row a count may take: it has no principal (auth
+    off) and its read is not narrowed to an audience. A count of rows each reader reads
+    through its own grants (a source purge's copies at a mirror, an erasure's rows) goes
+    to such a request alone, since any other reader may not read every row it counts."""
+    return current_auth() is None and not reach.narrowed()
+
+
 def caller_in(org: str) -> str:
     """Who the request's token is in `org` (`subject_in`), as the rows it writes there name
     it; '' with no token or one that names no subject."""
@@ -1157,6 +1165,7 @@ __all__ = [
     "org_wide_read_shows",
     "readable_collections",
     "readable_named_claims",
+    "reads_every_copy",
     "reads_every_namespace",
     "reads_past_claims",
     "resolve_my_namespaces",

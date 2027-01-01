@@ -210,7 +210,7 @@ SERVED: dict[str, Read] = {
         ORG, NS, [KEY], 10, scope=WHOLE_NAMESPACE, ch=ch
     ),
     "past versions_naming": lambda ch: past_time.versions_naming(
-        ORG, NS, [(KEY, 1)], 10, scope=WHOLE_NAMESPACE, ch=ch
+        ORG, NS, [(KEY, 1)], whole=[(KEY, 1)], scope=WHOLE_NAMESPACE, ch=ch
     ),
     "past version_rows": lambda ch: past_time.version_rows(
         ORG, NS, [(KEY, 1)], scope=WHOLE_NAMESPACE, ch=ch
@@ -892,7 +892,8 @@ async def test_a_pin_section_beside_a_hidden_row_tells_none(
         monkeypatch.setattr(curator_store, "_default_client", lambda ch=ch: ch)
         monkeypatch.setattr(receipt_store, "_default_client", lambda ch=ch: ch)
         with _request():
-            answers.append((await curator_status._status(asked)).pin)
+            served = await curator_status._figures_served(ORG, NS, scope)
+            answers.append((await curator_status._status(asked, served=served)).pin)
             timing.append(server_timing_header(1, narrowed=False))
     alone, beside = answers
     assert alone == beside

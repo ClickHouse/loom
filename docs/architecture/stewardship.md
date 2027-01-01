@@ -94,8 +94,22 @@ long as a row of it is left to judge: under ClickHouse the memory retention wind
 an operator or the namespace's administrator sets one, removes a deleted key's rows once
 it passes, and the item then reads `missing` with its key.
 
+Every op decides the request's store figures before its first read of
+`loom.stewardship_events` (`request_work.withhold_store_parts_under`,
+[labels](labels.md#reading-labelled-rows)). The list decides by the scope its memory heads
+are read under, before it reads the namespace's items. `stewardship.get`,
+`stewardship.assign` and `stewardship.review` decide by the request's scope of the
+namespace, before they read their target's rows: its condition reads a label column
+wherever that of a memory's or a document's head read does. Only an assigned target's head
+is read, so `Server-Timing` and the request's ledger row would otherwise tell an assigned
+hidden target from a key nobody assigned. A read at a target's key prefix also takes its
+granule whole, so they would also tell a hidden target's rows sorted beside it from none.
+A scope that reads a label column holds them back. Under the plain filter an org that may
+hold a labelled row holds them back, and one with no label set and no removal entry keeps
+them.
+
 For a memory that `live_revisions` served no row for, the key's newest row under the
-namespace and under its shadow, a deleted one included, is judged by the same scope
+namespace and under its shadow, a deleted one included, is judged by the head's scope
 (`label_scope.admits` on `loom.memory`). That read (`label_heads_by_identity_keys`, the
 authority's heads under Postgres) takes the identity, the version, the deletion, the label
 columns and the writer of at most two rows a key, never a value, and runs only for the

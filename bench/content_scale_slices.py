@@ -19,9 +19,10 @@ best centre first, and after each list probed records its recall and the rows sc
 where the mean recall reaches `REACH`. A query's probe order does not depend on the reader,
 so one order serves every draw (`orders`).
 
-Before a slice is read, its writer's training is let settle: no training running, and
-none due at the rows the slice holds (`settled`). Every statement runs on the shard's
-search service but the waits, which read the writer's.
+Before a slice is read, its writer's training is let settle: no training running, none
+due at the rows the slice holds, and the earlier generations' code rows deleted
+(`settled`). Every statement runs on the shard's search service but the waits, which read
+the writer's.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from typing import Any
 import numpy as np
 from clickhouse_connect.driver.external import ExternalData
 
+from bench import content_scale_gates as gates
 from bench import content_scale_rig as rig
 from server.core import ch, content_directory
 from server.knowledge.domain import vector_lists
@@ -56,9 +58,9 @@ TRUTH_QUERIES = 32
 KEPT_ROWS = 6_400_000
 DEPTH_SLACK = 4  # a reader of share f is ranked 4 x 10 / f rows deep
 TRUTH_THREADS = 16
-# The bound of a statement that reads a slice's rows whole, a truth batch or a list count,
-# where the read class's is 30 s: a full batch over the largest H1 slice, about 2.6 x 10^8
-# rows, scores some 10^10 pairs of a row and a query.
+# The bound of a statement that reads a slice's rows whole, a truth batch, a list count or
+# a table's live rows, where the read class's is 30 s: a full batch over the largest H1
+# slice, about 2.6 x 10^8 rows, scores some 10^10 pairs of a row and a query.
 SCAN_S = 6 * 3600.0
 SETTLE_POLL_S = 30.0
 
@@ -151,6 +153,23 @@ _PARTS = (
     "WHERE database = currentDatabase() AND table = 'vector_codes' AND active "
     "AND partition_id = toString({ns_id:UInt64} % 64)"
 )
+
+
+def _bytes_sql(table: str) -> str:
+    """The slice's live rows in `table`, and their compressed bytes: per active part of its
+    partition, the part's compressed bytes times the share of its rows that are the slice's
+    and live. A lightweight delete, such as the one that drops a retrained slice's earlier
+    code rows, masks rows that its parts still count until they merge."""
+    return (
+        "/* content:ladder_bytes */ SELECT toInt64(sum(c.n)) AS rows, "
+        "toInt64(round(sum(c.n * p.bytes / p.rows))) AS bytes "
+        f"FROM (SELECT _part AS part, count() AS n FROM {table} "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+        "AND _partition_id = toString({ns_id:UInt64} % 64) GROUP BY part) AS c "
+        "INNER JOIN (SELECT name AS part, rows, data_compressed_bytes AS bytes "
+        "FROM system.parts WHERE database = currentDatabase() AND table = {table:String} "
+        "AND active AND rows > 0) AS p USING part"
+    )
 
 
 def query_table(queries: np.ndarray) -> ExternalData:
@@ -287,7 +306,8 @@ async def settled(
     client: ch.ContentShardClient, org_id: int, ns_id: int, model: str, wait_s: float
 ) -> Generation:
     """The slice's newest complete generation once its training has settled: no training
-    running, and none due at the rows its generation holds. RuntimeError past `wait_s`."""
+    running, none due at the rows its generation holds, and no code rows of another
+    generation, which a training deletes last. RuntimeError past `wait_s`."""
     deadline = time.monotonic() + wait_s
     while True:
         found = await store.generations(client, org_id, ns_id)
@@ -300,7 +320,9 @@ async def settled(
             exhaustive_rows=settings.content_exhaustive_rows,
             growth=settings.content_retrain_growth,
         )
-        if done is not None and not due and vector_lists.training(found, model) is None:
+        running = vector_lists.training(found, model) is not None
+        stale = any(m == model and g != current for m, g in coded)
+        if done is not None and not due and not running and not stale:
             return done
         if done is None and not due:
             raise RuntimeError(f"slice {ns_id} is below the exhaustive threshold: it has no lists")
@@ -313,3 +335,17 @@ async def parts(client: ch.ContentShardClient, ns_id: int) -> int:
     """The active parts of the code rows' partition that holds slice `ns_id`."""
     [row] = await client.query_all(_PARTS, {"ns_id": ns_id})
     return int(row["parts"])
+
+
+async def table_bytes(
+    client: ch.ContentShardClient, org_id: int, ns_id: int
+) -> dict[str, dict[str, int]]:
+    """Each of `gates.BYTES_TABLES`' live rows of slice `ns_id` and their compressed bytes
+    (`_bytes_sql`)."""
+    out = {}
+    for table in gates.BYTES_TABLES:
+        params = {"org_id": org_id, "ns_id": ns_id, "table": table}
+        with ch.statement_timeout(SCAN_S):
+            [row] = await client.query_all(_bytes_sql(table), params)
+        out[table] = {"bytes": int(row["bytes"]), "rows": int(row["rows"])}
+    return out

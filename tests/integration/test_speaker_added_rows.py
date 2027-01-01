@@ -15,11 +15,12 @@ A page whose matched line is edited after the preview refuses the confirmation 4
 request leaves out, and Preview again from the completed erasure carries that row and
 its leave-out while the erased row is answered missing. One synced document past what an
 answer lists, and one memory past what a page of keys holds: the rows are added over
-four pages and all previewed. Previewed again with every document and five of the
-memories, they are listed across two answers, the request names none of them, and one
-confirmation erases every one, the receipt counting them all; the memories not added
-stay. A synced document under a legal hold is listed held, waits with the census leaving
-it out, and goes at the hold's release, counted erased only then.
+four pages, and the preview lists each of them once across its answers. Previewed again
+with every document and five of the memories, they are listed across two answers, the
+request names none of them, and one confirmation erases every one, the receipt counting
+them all; the memories not added stay. A synced document under a legal hold is listed
+held, waits with the census leaving it out, and goes at the hold's release, counted
+erased only then.
 
 A defect these fail on: an added row erased from a stale text or labelled from the
 file's line, a row listed to a caller who does not read its namespace, a namespace
@@ -38,6 +39,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from secrets import token_hex
 from typing import Any
@@ -288,6 +290,22 @@ def test_a_row_changed_since_the_preview_refuses_and_preview_again_carries_its_l
     assert (carried["added_unrecorded"], carried["carried_next"]) == ([], None)
 
 
+def _listed(
+    url: str, token: str, org: str, answer: dict[str, Any], total: int
+) -> list[dict[str, Any]]:
+    """Every added row of a preview: the ones it answers and those of the pages after."""
+    listed = list(answer["added_rows"])
+    assert len(listed) == ADDED_LISTED
+    following = answer["added_next"]
+    while following is not None:
+        rest = _post(url, token, following["op"], {"org": org, **following["arguments"]})
+        # A call that only lists a later page counts the record's rows and answers no hash.
+        assert (rest["added_rows_total"], rest["preview_sha256"]) == (total, "")
+        listed += rest["added_rows"]
+        following = rest.get("added_next")
+    return listed
+
+
 @pytest.mark.slow
 def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_confirmation(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
@@ -326,6 +344,10 @@ def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_conf
     answer = _post(url, org_admin, "erasure.speaker_preview", {**request, "added_rows": pages})
     every = len(uris) + len(facts)
     assert (answer["added_unrecorded"], answer["added_rows_total"]) == ([], every)
+    found = Counter((r["kind"], r["key"]) for r in _listed(url, org_admin, org, answer, every))
+    assert found == Counter(
+        [("document", u) for u in uris] + [("memory", m) for p in pages[2:] for m in p["memories"]]
+    )
     # Each memory is purged by its own mutations, one after another, so the confirmation
     # adds every document and a few of the memories.
     few = {**pages[2], "memories": pages[2]["memories"][:5]}
@@ -333,15 +355,7 @@ def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_conf
     total = len(uris) + len(few["memories"])
     answer = _post(url, org_admin, "erasure.speaker_preview", {**request, "added_rows": pages})
     assert (answer["added_unrecorded"], answer["added_rows_total"]) == ([], total)
-    listed = list(answer["added_rows"])
-    assert len(listed) == ADDED_LISTED
-    following = answer["added_next"]
-    while following is not None:
-        rest = _post(url, org_admin, following["op"], {"org": org, **following["arguments"]})
-        # A call that only lists a later page counts the record's rows and answers no hash.
-        assert (rest["added_rows_total"], rest["preview_sha256"]) == (total, "")
-        listed += rest["added_rows"]
-        following = rest.get("added_next")
+    listed = _listed(url, org_admin, org, answer, total)
     documents = sorted(r["key"] for r in listed if r["kind"] == "document")
     assert (documents, len(listed)) == (uris, total)
     assert {(r["kind"], r["label"], r["synced"], r["not_searched"]) for r in listed} == {

@@ -1030,6 +1030,12 @@ def stored_label(replaced: RowLabel, computed: LabelSet | None) -> LabelSet | No
     )
 
 
+def set_id_of(label: LabelSet | None) -> int:
+    """The label set a row of `label` is stored with (`LabelSet.label_set_id`), 0 for an
+    unlabelled row."""
+    return label.label_set_id if label is not None else 0
+
+
 def refuse_labelled_copy(row: object, op: str, *, into: str | None) -> None:
     """Refuse `op`'s copy of `row` into `into` when the copy would be served wider than
     `row` is, or carry a removal out of its namespace (`label_scope.copy_widens`): the
@@ -1130,3 +1136,31 @@ def declassified(
     }
     left = {r for r in removed if r.rpartition(":")[0] not in drop}
     return tuple(sorted(kept)), tuple(sorted(left))
+
+
+def disclosed_label(label: LabelSet) -> LabelSet:
+    """`label` as a disclosure stores it: its namespace entries and removals, with neither
+    its item set nor a kept entry (`declassified` with `drop_items`)."""
+    entries, removed = declassified(label.entries, label.reach_removed, (), drop_items=True)
+    return LabelSet(
+        entries=entries,
+        reach_removed=removed,
+        writer_rule=label.writer_rule,
+        writer_kind=label.writer_kind,
+        derived_from_run=label.derived_from_run,
+        checked=label.checked,
+    )
+
+
+def disclosed_by_person(
+    entries: Sequence[str], removed: Sequence[str] = (), *, derived_from_run: str = ""
+) -> LabelSet:
+    """The label a disclosure stores a row of the label `entries` and the removals `removed`
+    under, written by a person (`disclosed_label`): a kept row's copy's
+    (`disclosure.copy_label`), and a labelled row's rewritten in place, which keeps the
+    row's run (`declassify.drop_items_label`)."""
+    return disclosed_label(
+        LabelSet(
+            tuple(entries), tuple(removed), "person", "person", derived_from_run=derived_from_run
+        )
+    )

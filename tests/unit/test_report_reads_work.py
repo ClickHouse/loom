@@ -4,7 +4,10 @@ figures, so the `ch` and `pg` parts of `Server-Timing` and the ledger row's `out
 `out_pg_*` columns never tell another person's report from none. Whether the caller
 administers the namespace is decided before the read, in both worlds; for anyone else
 the read runs as private work (`ch.uncounted_in_request`), since a report another person
-filed is theirs to read only as a maintainer. A maintainer's read stays counted.
+filed is theirs to read only as a maintainer. A maintainer's read stays counted, except
+that of `knowledge.reports.evidence`, which answers the reporter alone and is private work
+for every caller, and that of the report origins of suite cases, read in one statement,
+which is private work unless the caller administers every namespace it reads.
 
 The reads: `knowledge.reports.get` (whose rule `run.revision_runs` shares), the related
 reports it lists, the related reports a filing names, `knowledge.reports.evidence`, a
@@ -273,6 +276,53 @@ async def test_a_maintainer_s_read_of_a_report_stays_counted(
     else:
         assert ch_statements >= 1 and read_rows >= 1 and read_bytes >= 100
         assert "ch;dur=" in timing
+
+
+@pytest.mark.parametrize("postgres", _AUTHORITIES)
+async def test_a_maintainer_s_evidence_read_is_private_work(
+    world: _World, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when `knowledge.reports.evidence` counts its read of the report for a
+    maintainer: it answers the reporter alone, so a maintainer who is not the reporter is
+    answered as for no report, and the report's rows and bytes would tell it from none."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    world.rows[OTHERS] = _report(OTHERS, "alice")
+    _as(monkeypatch, "carol", Role.ADMIN)
+    answer, sent, _, _, _, _ = await _counted(world, _evidence)
+    assert answer[0] == "NotFoundError"
+    reads = [private for what, private in sent if what == "report"]
+    assert reads and all(reads)
+
+
+@pytest.mark.parametrize("postgres", _AUTHORITIES)
+async def test_suite_case_origins_are_counted_only_for_a_maintainer_of_every_namespace(
+    world: _World, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when the one statement that reads the report origins of suite cases is
+    counted for a caller who administers some of the namespaces it reads and not all,
+    where its rows and bytes would tell a report of a namespace they do not administer
+    from none; when it leaves the figures of a maintainer of every namespace it reads; or
+    when the administered namespace's report leaves the answer."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    world.rows[OTHERS] = _report(OTHERS, "alice")
+    _as(monkeypatch, "carol", Role.ADMIN)
+
+    async def reach(org: str, namespace: str, required_role: Role = Role.VIEWER) -> bool:
+        """carol administers `NS` and no other namespace."""
+        world.note("grant", 0)
+        return namespace == NS
+
+    monkeypatch.setattr(authz, "row_reach", reach)
+    answer, sent, *_ = await _counted(
+        world, lambda: reports_app.readable_by_caller(ORG, {(NS, OTHERS)})
+    )
+    assert answer == {(NS, OTHERS)}
+    assert ("reporters", False) in sent
+    answer, sent, *_ = await _counted(
+        world, lambda: reports_app.readable_by_caller(ORG, {(NS, OTHERS), ("other", OTHERS)})
+    )
+    assert answer == {(NS, OTHERS)}
+    assert ("reporters", True) in sent and ("reporters", False) not in sent
 
 
 @pytest.mark.parametrize("postgres", _AUTHORITIES)
