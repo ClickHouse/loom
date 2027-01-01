@@ -35574,6 +35574,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1346. **`memory.record.history` holds the request's store figures back by its label
+      scope** (no migration, setting, stored form or wire field;
+      `record_admission.admit_history_read`). For a request with no audience, before the
+      history's first statement, N holds the request's store figures back by its scope
+      (`request_work.withhold_store_parts_under`): always under a scope whose condition
+      reads a label column, and under the plain filter in an org that may hold a labelled
+      row, so its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
+      `out_ch_*` or `out_pg_*`. N-1 holds them back only for an audience or a narrowed
+      read scope, so while both serve, the figures N-1 reports for such a history grow
+      with a version of the namespace's derived shadow sorted beside the record's
+      versions, and tell a record the request may not read from an id no record holds.
+      An org that holds no labelled row, read under the plain filter, keeps its figures on
+      both builds. Both builds answer the same body, send the same statements and write
+      the same rows, so a rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_record_history_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

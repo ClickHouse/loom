@@ -58,7 +58,7 @@ from server.memory.api.models_records import (
     SchemaFieldOutput,
     SchemaLinkInput,
 )
-from server.memory.app import labels, past_time, record_publish
+from server.memory.app import labels, past_time, record_admission, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
@@ -2325,10 +2325,15 @@ async def handle_memory_record_history(
     no version served or counted, as memory.history drops a fenced key. That covers the
     erased user's records, the decision extractor's under a speaker erasure whose
     decisions reach the namespace, and every record under an erasure of the namespace
-    (`past_time.Fence.drops_writer`). A ledger that fails fails the request."""
+    (`past_time.Fence.drops_writer`). A ledger that fails fails the request. The read is
+    admitted under the request's label scope before its first statement
+    (`record_admission.admit_history_read`, which decides whether the store figures are
+    held back); for an audience the gate holds them back (`gates.read_scope`)."""
     started_s = int(time.time())
     ids = [input.record_id]
     if not reach.narrowed():
+        label = await label_scope.scope(input.org, [input.namespace])
+        await record_admission.admit_history_read(input.org, label)
         rows, states = await _record_rows(input.org, input.namespace, ids, history=True)
         fence = await past_time._fence(input.org, input.namespace, started_s)
         served = [_record_out(r, states) for r in _unfenced_versions(rows, fence)]
