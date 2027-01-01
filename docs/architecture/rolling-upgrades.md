@@ -34576,22 +34576,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1312. **A redaction keeps the reason an expiry stamped on the version it anonymized** (no
       migration, no setting, no wire field; `redaction._REDACTED_REASON`,
-      `pg_memory._scrubbed_row`, `redaction_lineage.caller_redaction_reason`). An
-      `anonymize` expiry stamps the version it writes with a `redaction_reason` that
-      starts with `expired:anonymize`, and a later copy of that version, such as a
-      delete's tombstone, carries the stamp. N's `memory.redact` of that version, once it
-      is no longer the key's live head, scrubs it and each such copy it reaches, stamps
-      them with the call's time and keeps their reason as stored, in `loom.memory` and
+      `pg_memory._scrubbed_row`, `redaction_lineage.caller_redaction_reason`,
+      `redaction.redacted_since`, `restore_reconcile.replay_redaction`). An `anonymize`
+      expiry stamps the version it writes with a `redaction_reason` that starts with
+      `expired:anonymize`, and a later copy of that version, such as a delete's tombstone,
+      carries the stamp. N's `memory.redact` of that version, once it is no longer the
+      key's live head, scrubs it and each such copy it reaches, stamps them with the
+      call's time and keeps their reason as stored, in `loom.memory` and
       `loom.memory_versions` and, under the Postgres memory authority, in the heads and
       the revision journal. Under that authority the version's `loom.memory_redactions`
       row keeps the call's time and reason; under ClickHouse alone the call's reason for
-      such a version is not stored, and the call's audit row keeps its length. A replay of
-      the redaction after a restore of the Postgres memory authority takes its reason from
-      the one the row stores, since the row holds no other. N refuses a `reason` that
-      starts with `expired:anonymize` (422 `VALIDATION_FAILED`). N-1 does not apply this
-      rule: send a redaction of a version an expiry anonymized once every replica runs N.
-      A rollback needs no step. `tests/unit/test_redact_anonymized_version.py` checks N's
-      side; the mixed-version gate does not check this rule ([scrubbing
+      such a version is not stored, and the call's audit row keeps its length. After a
+      restore of the Postgres memory authority, N's `loom reconcile` runs the redaction of
+      such a version again only where a redaction scrubbed its value, and with no reason
+      and no actor: each row an expiry stamped keeps its reason, and the version's
+      `loom.memory_redactions` row and each row the replay scrubs that no expiry stamped
+      store `|`. N refuses a `reason` that starts with `expired:anonymize` (422
+      `VALIDATION_FAILED`). N-1 does not apply this rule: send a redaction of a version an
+      expiry anonymized once every replica runs N, and run `loom reconcile` from N. A
+      rollback needs no step. `tests/unit/test_redact_anonymized_version.py` and
+      `tests/unit/test_restore_reconcile.py` check N's side; the mixed-version gate does
+      not check this rule ([scrubbing
       history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
 
 1313. **A version a call names is fenced as a read by key of that version** (no migration,
