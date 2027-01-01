@@ -36087,7 +36087,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_rows_private.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1357. **`memory.record.history` holds the request's store figures back by its label
+1363. **`memory.record.history` holds the request's store figures back by its label
       scope** (no migration, setting, stored form or wire field;
       `request_work.scope_and_withhold` in `records.handle_memory_record_history`). For a
       request with no audience, before the history's first statement, N holds the
