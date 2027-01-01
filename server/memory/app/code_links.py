@@ -168,12 +168,17 @@ async def _link_org(
 
 def _moved(heads: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, str]]:
     """The org, name and id where every one of `heads` stored there is the version a move
-    left (`labels.left_by_a_move`): a write that stored its key under the other name
-    deleted it. A live head there, or one a delete left, is a row of its own."""
+    left (`labels.left_by_a_move`), a write that stored its key under the other name
+    deleted it, and carries no removal entry. A live head there, or one a delete left, is
+    a row of its own. So is a move's tombstone that carries a removal entry: that entry is
+    the one thing that hides a row of a target from a reader of its shadow
+    (`label_scope.admits`), so a restore into the shadow may have tombstoned it unserved,
+    and its links' state would reach readers who do not hold the entry."""
     moved: set[tuple[str, str, str]] = set()
     held: set[tuple[str, str, str]] = set()
     for h in heads:
-        (moved if left_by_a_move(h) else held).add((str(h["org"]), *store.stored_at(h)))
+        left = left_by_a_move(h) and not h.get("reach_removed")
+        (moved if left else held).add((str(h["org"]), *store.stored_at(h)))
     return moved - held
 
 

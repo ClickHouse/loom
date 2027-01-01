@@ -36905,24 +36905,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `code_links._copied_across`, `code_links._moved`). N's linking pass copies the links
       of a row's id in the target to a row of its derived shadow only when every row of
       the id in the target is the version a move left, a tombstone with source trace
-      `superseded:label`, and links every other row anew from its own text, a row of the
-      target among them. This rule takes the place of rule 1379's statement that N copies
-      the old name's links to the new name when a read of the id's heads finds the old
-      name's row deleted; what rule 1379 says of the joins by name and id stands. N-1
-      copies in either direction whenever it finds no live row of the id under the other
-      name. So on N-1 a row written or restored with the text of the other row of its id,
-      in the batch that deleted that row, takes the deleted row's code state: the shared
-      row that of a person's kept version, or a kept version that of the shared row. A
-      row that comes into the target from the shadow, by a declassification, by a restore
-      of a key whose move its caller was not served, or by `namespace.restore`, takes the
-      shadow row's code state on N-1, which every reader of the target is then served,
-      and is linked anew on N with `fresh` links. While both builds run the link worker,
-      such a row holds copies or links of its own by the build whose pass read the
-      batch, and reads serve them until a write of the row links it again. N's read of
-      the heads of ids (`memory_heads`) selects `source_trace`, a column both builds
+      `superseded:label` that carries no removal entry, and links every other row anew
+      from its own text at the indexed head, as a new row is, a row of the target among
+      them. This rule takes the place of rule 1379's statement that N copies the old
+      name's links to the new name when a read of the id's heads finds the old name's row
+      deleted; what rule 1379 says of the joins by name and id stands. N-1 copies in
+      either direction whenever it finds no live row of the id under the other name. So
+      on N-1 a row written or restored with the text of the other row of its id, in the
+      batch that deleted that row, takes the deleted row's code state: the shared row that
+      of a person's kept version, or a kept version that of the shared row. A row that
+      comes into the target from the shadow, by a declassification, by a restore of a key
+      whose move its caller was not served, or by `namespace.restore`, takes the shadow
+      row's code state on N-1, which every reader of the target is then served. A row
+      restored into the shadow by a caller who does not hold a removal entry of the target
+      row, whose restore tombstones that row unserved, takes that row's code state on
+      N-1. N links both anew. While both builds run the link worker, such a row holds
+      copies or links of its own by the build whose pass read the batch, and reads serve
+      them until a write of the row links it again. N's read of the heads of ids
+      (`memory_heads`) selects `source_trace` and `reach_removed`, columns both builds
       store. Both builds read and write rows of the same shapes, so a rollback needs no
-      step, and no operator step is needed. `tests/unit/test_code_links_own_row.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      step, and no operator step is needed. `tests/unit/test_code_links_own_row.py` and
+      `tests/unit/test_memory_code_links_pg.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

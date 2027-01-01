@@ -722,11 +722,13 @@ _HEAD_FIELDS = (
     "verified_sha256", "verified_at", "confirmed_at", "sensitivity", "updated_at", "memory_type",
     "valid_to", "invalid_at", "temporal_anchor",
 )  # fmt: skip
-# `_HEADS` with the trace each head's row stores, which tells the tombstone a move leaves
-# from a delete's (`labels.left_by_a_move`): the link worker's read of the heads of ids
-# (`memory_heads`), not the request reads built on `_HEADS`.
-_TRACED_HEADS = _HEADS.replace("\nFROM", ",\n       source_trace\nFROM", 1)
-_TRACED_FIELDS = (*_HEAD_FIELDS, "source_trace")
+# `_HEADS` with what tells the tombstone a move leaves from a delete's (`source_trace`,
+# `labels.left_by_a_move`) and the removal entries that can hide a row of a target from a
+# reader of its shadow (`reach_removed`). `memory_heads` reads them: the link worker's passes,
+# and on requests `memory.redact` (`curation._live_link_inputs`) and `namespace.validate`
+# (`code_renames.planned`). The other reads built on `_HEADS` do not select them.
+_TRACED_HEADS = _HEADS.replace("\nFROM", ",\n       source_trace, reach_removed\nFROM", 1)
+_TRACED_FIELDS = (*_HEAD_FIELDS, "source_trace", "reach_removed")
 
 
 def _pg_head(row: Mapping[str, Any], fields: Sequence[str] = _HEAD_FIELDS) -> dict[str, Any]:
@@ -1045,11 +1047,12 @@ async def memory_heads(
     org: str, memory_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The head rows of these memories, in the shape `queued_memories` returns with the
-    trace each stores (`_TRACED_HEADS`): every head that holds one, a deleted one included,
-    so a move's tombstone is told from a delete's. Under Postgres, its heads, read durably:
-    the link worker writes ClickHouse links from them. Under ClickHouse the ids go through
-    the `memory_id` skip index without FINAL and FINAL reads only the keys they sit at: with
-    a plain `memory_id IN` it reads most of the table (`final_reads.keyed_by_index`)."""
+    trace and removal entries each stores (`_TRACED_HEADS`): every head that holds one, a
+    deleted one included, so a move's tombstone is told from a delete's. Under Postgres,
+    its heads, read durably: the link worker writes ClickHouse links from them. Under
+    ClickHouse the ids go through the `memory_id` skip index without FINAL and FINAL reads
+    only the keys they sit at: with a plain `memory_id IN` it reads most of the table
+    (`final_reads.keyed_by_index`)."""
     if not memory_ids:
         return []
     if pg.enabled():

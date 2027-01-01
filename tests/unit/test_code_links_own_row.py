@@ -82,6 +82,7 @@ def _head(who: dict[str, str], **over: Any) -> dict[str, Any]:
         "verified_at": None,
         "confirmed_at": None,
         "source_trace": "",
+        "reach_removed": [],
         **over,
     }
 
@@ -783,6 +784,30 @@ async def test_a_row_restored_in_the_target_over_a_hidden_move_takes_none_of_its
 
 @pytest.mark.asyncio
 @_PASSES
+@pytest.mark.parametrize("first", [True, False], ids=["with_the_tombstone", "before_it"])
+async def test_a_row_restored_in_the_shadow_over_a_target_row_with_a_removal_takes_none_of_its_state(
+    monkeypatch: pytest.MonkeyPatch, page: bool, first: bool
+) -> None:
+    """A caller who reads the shadow row's label and does not hold a removal entry of the
+    target row restores the shadow row, or `namespace.restore` brings it back: the restore
+    tombstones the target row it was not served with the move's trace, as private work.
+    That row's links hold its code state and tell that it existed, and a reader of the
+    shadow row may not hold its removal entry: the shadow row is linked from its own text
+    and nothing is copied, as is a labelled restatement of a target row that carries a
+    removal entry."""
+    left = _head(_SHARED, **_MOVED, reach_removed=["x#1:r"])
+    restored = _head(_KEPT)
+    was = _link(_SHARED, "changed", **_MARKED, **_FOLLOWED)
+    batch = [left, restored] if first else [restored]
+    rows, linking, _ = await _worker_writes(
+        monkeypatch, batch, [was], page=page, now=[left, restored]
+    )
+    dropped = [("n", "src/a.py", "changed", "c" * 40, 1, True)] if first else []
+    assert (rows, linking) == (dropped, [["n~derived/a"]])
+
+
+@pytest.mark.asyncio
+@_PASSES
 async def test_a_row_moved_with_another_text_is_linked_anew(
     monkeypatch: pytest.MonkeyPatch, page: bool
 ) -> None:
@@ -832,26 +857,31 @@ async def test_a_pass_over_a_restored_copy_leaves_the_shared_rows_code_state(
 @local_sql
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("left", "arrived"),
-    [(_SHARED, _KEPT), (_KEPT, _SHARED)],
-    ids=["into_the_shadow", "into_the_target"],
+    ("left", "arrived", "removed"),
+    [(_SHARED, _KEPT, []), (_KEPT, _SHARED, []), (_SHARED, _KEPT, ["x#1:r"])],
+    ids=["into_the_shadow", "into_the_target", "into_the_shadow_over_a_removal"],
 )
 async def test_a_moved_row_keeps_its_code_state_only_in_the_shadow(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, left: dict[str, str], arrived: dict[str, str]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    left: dict[str, str],
+    arrived: dict[str, str],
+    removed: list[str],
 ) -> None:
     """On the real head read, the old name's row is the tombstone a move left. A row moved
     into the derived shadow with its text takes copies of the old name's links, so
     `memory.get` of it reads the state they had. A row that arrives in the target from the
     shadow, as a restore over a hidden move, a declassification or `namespace.restore`
     brings it, is linked anew from its text: the shadow row's code state would reach every
-    reader of the target."""
+    reader of the target. So is a row of the shadow whose target row carries a removal
+    entry, which a reader of the shadow row may not hold."""
     ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_code_links"))
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     await ch.execute(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_id, value, status, tombstoned_at, source_trace, version) "
+        "memory_id, value, status, tombstoned_at, source_trace, reach_removed, version) "
         f"VALUES ('o', '{left['namespace']}', 'a', 'u', '-', 'k', '{_MID}', '\"v\"', "
-        f"'active', '2026-09-20 00:00:00', '{SUPERSEDED_TRACE}', 2)"
+        f"'active', '2026-09-20 00:00:00', '{SUPERSEDED_TRACE}', {removed!r}, 2)"
     )
     linked: list[str] = []
 
@@ -867,14 +897,14 @@ async def test_a_moved_row_keeps_its_code_state_only_in_the_shadow(
     _code_reads(monkeypatch)
     await store.insert([store.link_row(_link(left, "changed", **_MARKED))])
     await code_links._link_org("o", [_head(arrived)], code_link_pass.PassResult(), rereads=0)
-    if arrived == _KEPT:
+    if arrived == _KEPT and not removed:
         assert (linked, await _get_state(arrived)) == (
             [],
             {_MID: ("changed", "c" * 40, [("src/a.py", "changed")])},
         )
     else:
         assert (linked, await _get_state(arrived)) == (
-            ["n"],
+            [arrived["namespace"]],
             {_MID: ("fresh", "", [("src/a.py", "fresh")])},
         )
 
