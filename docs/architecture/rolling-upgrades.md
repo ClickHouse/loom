@@ -36515,7 +36515,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_memory_outline_backlinks_op.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1375. **A decision key's record history is one row a key, and a decision's view notes the
+1377. **A decision key's record history is one row a key, and a decision's view notes the
       writer's row its record was judged by** (no migration, no setting, no stored form, no
       wire field; `records.decision_record_history`, `records.active_decision_records`,
       `decision_targets.reader_view`). N's record history answers one row a key across the
