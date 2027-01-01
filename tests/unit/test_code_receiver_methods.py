@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from server.code.app.search.receiver_methods import select_receiver
+from server.code.app.search.related_methods import place_related
+from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.domain.units import CodeUnit
 
 _QUESTION = (
@@ -91,6 +93,25 @@ def test_the_called_method_and_its_iterator_follow_the_leader_in_call_order() ->
     assert select_receiver(rows, _QUESTION) == (0, 4, 2)
     assert select_receiver(rows, "What does Packet.render_text() do with join_parts?") == (0, 4, 2)
     assert rows == original
+
+
+@pytest.mark.parametrize("extra",["","header","method","constructor"])
+def test_the_named_type_keeps_its_place_before_the_inherited_helper(extra: str) -> None:
+    rows = _signed()
+    rows[0].via="both"
+    st = _SearchState(CodeSearchResult(), {"named_definitions":1}, "m", None, False, "issue","hybrid", True,True, fusion_signals=True)
+    st.definition_rows=[{"chunk_id":rows[1].unit_id,"symbol_ids":["t"]}]
+    duplicates=[]
+    if extra:
+        dupe={"header":rows[1], "method":rows[-1],"constructor":_method("__init__",1,"    def __init__(self): pass",owner="SignedPacket")}[extra]
+        duplicates.append(dupe.model_copy(update={"unit_id":"hidden"}))
+    result=place_related(st,rows,_SETTING,duplicates)
+    if extra:
+        assert result is rows
+        assert not st.body_group
+    else:
+        assert result[:3] == [rows[0],rows[1],rows[-1]]
+        assert st.body_group==(rows[0].unit_id,rows[-1].unit_id)
 
 
 def test_the_setting_selects_the_inherited_check_among_other_calls() -> None:
