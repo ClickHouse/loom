@@ -5308,22 +5308,20 @@ retires, a legal hold's document targets (`legal_holds._hidden_targets`,
 `sources.judged_document_addresses`) and a hold's page of documents and its counts per
 source (`documents.deleted_heads_and`, in the statement). For such a reader a form whose
 document was moved holds nothing, as a form that never held one, and a link moves on to
-its next form. A reader of the set still finds the tombstone. A
-person's kept version the reader does not read decides nothing, as a
-restore judges it: a shared document deleted beside another person's kept version is
-still a deleted document to that reader, as when no one kept a version. Each of those
-reads sends the label read under the namespace and under its shadow whatever the
-addresses hold, the shadow's uncounted in the request. In an org that holds no labelled
-row no shadow row can outrank a tombstone: such a read sends neither while the scope
-leaves no row of the namespace out, and the namespace's alone while it leaves rows out.
-A read of live heads alone needs none of this: the tombstone serves it nothing. Other
-reads that answer from a deleted head still answer the tombstone as a deleted document
-to a reader who does not read the set: `knowledge.get` and `knowledge.list` with
-`include_superseded` (`source_claims.served_document`,
+its next form. A reader of the set still finds the tombstone. A person's kept version the
+reader does not read decides nothing, as a restore judges it: a shared document deleted
+beside another person's kept version is still a deleted document to that reader, as when
+no one kept a version. Each of those reads sends the label read under the namespace and
+under its shadow whatever the addresses hold, the shadow's uncounted in the request. In
+an org that holds no labelled row no shadow row can outrank a tombstone: such a read
+sends neither while the scope leaves no row of the namespace out, and the namespace's
+alone while it leaves rows out. A read of live heads alone needs none of this: the
+tombstone serves it nothing. Other reads that answer from a deleted head still answer the
+tombstone as a deleted document to a reader who does not read the set: `knowledge.get`
+and `knowledge.list` with `include_superseded` (`source_claims.served_document`,
 `documents.list_with_chunk_counts`), `knowledge.inspect`'s document
-(`inspect.one_document`), a write's judgement of the head it lands over
-(`writes._seen`), a legal hold's document target, and a decision sample's item check
-(`documents.admitted_at`).
+(`inspect.one_document`), a write's judgement of the head it lands over (`writes._seen`)
+and a decision sample's item check (`documents.admitted_at`).
 
 A legal hold op loads the caller's label scope of its namespace before it reads a
 document or writes, its store figures held back first where the org may hold a labelled
@@ -5347,9 +5345,10 @@ caller is not answered is judged the same way for its title. Each of those reads
 the label read under the namespace and its shadow whatever the addresses hold; a caller
 who reads every row of the namespace and its shadow, a request with no caller and an org
 that holds no labelled row send neither. A caller whose scope cannot tell which rows of
-the shadow it reads (`shadows_unread`, or a capped shadow with no `admit`) has a
-document target taken as every address it may name, as a caller whose scope leaves rows
-of the namespace out does ([who sees a hold](legal-holds.md#who-sees-a-hold)).
+the shadow it reads (`label_scope.sets_unvouched`: `shadows_unread`, `items_unchecked`
+or `items_past_bound`; or a capped shadow with no `admit`) has a document target taken
+as every address it may name, as a caller whose scope leaves rows of the namespace out
+does ([who sees a hold](legal-holds.md#who-sees-a-hold)).
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and

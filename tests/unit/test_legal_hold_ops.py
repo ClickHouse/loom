@@ -2260,9 +2260,9 @@ def test_a_whole_reader_is_refused_an_empty_address_and_holds_a_link_as_its_addr
 
 
 SHADOW = naming.shadow_of(NS)
-# The label set a labelled write moved a document into the derived shadow under, and a set
-# of that shadow the admin reads.
-MOVED_SET, READ_SET = 7, 3
+# The label set a labelled write moved a document into the derived shadow under, a set of
+# that shadow the admin reads, and one no admin here reads, so each is judged.
+MOVED_SET, READ_SET, UNREAD_SET = 7, 3, 9
 # The kept entry of another person, whose kept version of a document the admin does not read.
 KEPT = label_scope.kept_entry("someone@acme.test")
 
@@ -2276,7 +2276,7 @@ def _moved_heads(
     scope: Callable[[LabelScope], LabelScope] = lambda s: s,
 ) -> None:
     """`_hidden_heads` for an admin whose labels hide no row of the namespace itself and who
-    reads the shadow sets `sets` of the two the process loaded, in an org that may hold a
+    reads the shadow sets `sets` of the three the process loaded, in an org that may hold a
     labelled row; `scope` changes the scope the loader answers. The label rows are read
     under either name from `w`'s documents, each read noted with its name: a shadow's under
     `MOVED_SET`, another person's kept version at an address in `kept`; a deleted head is a
@@ -2285,7 +2285,7 @@ def _moved_heads(
     deleted_at = naive_utc_now() - timedelta(days=1)
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        loaded = {SHADOW: frozenset({READ_SET, MOVED_SET})}
+        loaded = {SHADOW: frozenset({READ_SET, MOVED_SET, UNREAD_SET})}
         return scope(LabelScope(targets=targets, shadows={SHADOW: sets}, loaded=loaded))
 
     async def labelled(org: str) -> bool:
@@ -2433,13 +2433,15 @@ def test_another_person_s_kept_version_leaves_a_deleted_target_held(
 def test_a_reader_of_the_moved_set_is_held_the_tombstone_and_a_plain_org_sends_no_label_read(
     corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an admin who reads the set a labelled write moved a document under is
-    refused a hold at its address or is not told its title, or when an admin in an org
-    that may hold no labelled row sends a label read to take a document target."""
+    """Fails when an admin who reads the set a labelled write moved a document under, but
+    not every set of the shadow, so their hold ops judge the address, is refused a hold at
+    it or is not told its title, or when an admin in an org that may hold no labelled row
+    sends a label read to take a document target."""
     _moved_heads(monkeypatch, corpus, sets=(READ_SET, MOVED_SET))
     _move(corpus, _TYPED.hidden)
     out = place(_doc(_TYPED.value), dry_run=True)
     assert [(t.value, t.title) for t in out.hold.targets] == [(_TYPED.value, "Moved")]
+    assert f"label_rows {SHADOW}" in corpus.statements
     _hidden_heads(monkeypatch, corpus, hiding=False)
     corpus.statements.clear()
     place(_doc(_TYPED.value), dry_run=True)
@@ -2457,6 +2459,10 @@ _MOVED_READERS: dict[str, tuple[tuple[int, ...], Callable[[LabelScope], LabelSco
     ),
     # Past its bound, under the Postgres memory authority: the term binds the ids read.
     "capped shadow": ((READ_SET,), lambda s: dataclasses.replace(s, capped=frozenset({SHADOW}))),
+    # The moved set carries items, and was refused unchecked while an item check failed,
+    # or left out past the bound on what the request checks.
+    "items unchecked": ((READ_SET,), lambda s: dataclasses.replace(s, items_unchecked=True)),
+    "items past bound": ((READ_SET,), lambda s: dataclasses.replace(s, items_past_bound=True)),
     # Auth off: the plain scope reads no shadow set.
     "no caller": ((READ_SET,), lambda s: LabelScope(targets=s.targets)),
 }
@@ -2467,13 +2473,17 @@ def test_a_moved_target_stays_held_for_a_reader_of_its_set_and_a_scope_that_cann
     corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch, reader: str
 ) -> None:
     """Fails when a document a labelled write moved into the derived shadow is held less
-    than a judgement by label grants for an admin who reads its set, for a scope that cannot
-    tell which rows of the shadow its caller reads (its label sets unread, or a capped
-    shadow whose term binds only the ids the loader read), or for a request with no caller,
-    which has no reader to hide a row from: its address placed, a link to it placed and a
-    link to it removed each take the moved address, where judged under such a scope the
-    address is refused, the link holds its channel-day instead and the removal lets the
-    channel-day go. A hold errs toward holding more."""
+    than before the label judgement: for an admin who reads its set, judged, as they read
+    not every set of the shadow; for a scope that cannot tell which rows of the shadow its
+    caller reads (its label sets unread, a set that carries items unchecked or past the
+    bound, or a capped shadow whose term binds only the ids the loader read); or for a
+    request with no caller, which has no reader to hide a row from. Its address placed, a
+    link to it placed and a link to it removed each take the moved address, where judged
+    under such a scope the address is refused, the link holds its channel-day instead and
+    the removal lets the channel-day go: a hold errs toward holding more. The reader of
+    the set, judged, and the request with no caller, as one with nothing to hide, are told
+    the tombstone's title and have the link held as that one address; a scope that cannot
+    tell is told no title it cannot judge."""
     sets, scope = _MOVED_READERS[reader]
     _moved_heads(monkeypatch, corpus, sets=sets, scope=scope)
     if reader == "no caller":
@@ -2483,55 +2493,95 @@ def test_a_moved_target_stays_held_for_a_reader_of_its_set_and_a_scope_that_cann
     assert _THREAD.readable is not None
     corpus.doc(_THREAD.readable, "c", title="Readable")
     _seeded(corpus, _THREAD)
+    corpus.statements.clear()
+    title = "Moved" if reader in ("reads the set", "no caller") else None
     placed = place(_doc(_TYPED.value), dry_run=True)
-    assert _TYPED.hidden in {t.value for t in placed.hold.targets}
+    assert (_TYPED.hidden, title) in {(t.value, t.title) for t in placed.hold.targets}
     linked = place(_doc(_THREAD.value), dry_run=True)
-    assert _THREAD.hidden in {t.value for t in linked.hold.targets}
+    assert (_THREAD.hidden, title) in {(t.value, t.title) for t in linked.hold.targets}
+    if title is not None:
+        assert [t.value for t in linked.hold.targets] == [_THREAD.hidden]
     with request_work.bind(request_work.RequestWork()):
         asyncio.run(_confirmed("H-9", remove_targets=[_doc(_THREAD.value)])())
     assert ("document", _THREAD.hidden) not in {(k, v) for k, v, _ in corpus.head(9, NS)["targets"]}
+    label_reads = [s for s in corpus.statements if s.startswith("label_rows")]
+    assert bool(label_reads) == (reader != "no caller")
 
 
-async def test_a_stored_hold_whose_label_read_fails_answers_its_document_targets_untitled(
+class _AnswerReads:
+    """The document store as a hold's answer reads it (`legal_holds.documents_repo`), its
+    label read of the targets failing while `failing`; the reads that take a document
+    value go through `sources` and are not touched."""
+
+    def __init__(self) -> None:
+        self.failing = True
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(documents_repo, name)
+
+    async def label_hidden(self, *a: Any, **kw: Any) -> set[str]:
+        if self.failing:
+            raise RuntimeError("the label rows could not be read")
+        return await documents_repo.label_hidden(*a, **kw)
+
+
+async def test_a_failed_answer_label_read_refuses_a_read_and_degrades_a_stored_change(
     corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a placement or an update that stored its hold is refused because its
-    answer's label read of the document targets failed, so a retry places a second hold,
-    or answers a title that read did not judge, or `degraded` does not say so; or when a
-    dry run whose label read fails answers at all."""
+    """Fails when a hold answer's label read of its document targets, failing alone, does
+    not refuse a dry run, a get or a list, which store nothing; or when it refuses a
+    placement, an update or a release that stored its change, so a retry places a second
+    hold; or when such an answer gives a document target any title but `null`, which says
+    nothing of what is stored, or `degraded` does not name `hold_titles_unread`."""
     _moved_heads(monkeypatch, corpus)
     corpus.doc(_TYPED.hidden, "a", title="Payroll")
-    corpus.seed(7, ("source", "b"))
-    judged = documents_repo.label_hidden
-    stored = [0]  # the writes before the op: a read after its own write fails
-
-    async def label_hidden(*a: Any, **kw: Any) -> set[str]:
-        if len(corpus.writes) > stored[0]:
-            raise RuntimeError("the label rows could not be read")
-        return await judged(*a, **kw)
-
-    monkeypatch.setattr(documents_repo, "label_hidden", label_hidden)
+    corpus.seed(7, ("source", "b"), ("document", _TYPED.hidden))
+    reads = _AnswerReads()
+    monkeypatch.setattr(legal_holds, "documents_repo", reads)
     body = KnowledgeLegalHoldPlaceInput(
         org=ORG, namespace=NS, reason="Matter 2026-14", targets=[_doc(_TYPED.value)]
     )
+    refused = [
+        lambda: legal_holds.handle_knowledge_legal_hold_place(
+            body.model_copy(update={"dry_run": True})
+        ),
+        lambda: legal_holds.handle_knowledge_legal_hold_get(
+            KnowledgeLegalHoldGetInput(org=ORG, namespace=NS, hold_id="H-7")
+        ),
+        lambda: legal_holds.handle_knowledge_legal_hold_list(
+            KnowledgeLegalHoldListInput(org=ORG, namespace=NS)
+        ),
+    ]
+    for call in refused:
+        with pytest.raises(RuntimeError, match="the label rows could not be read"):
+            await call()
+    assert corpus.writes == []
+
+    def untitled(out: Any) -> bool:
+        noted = any("hold_titles_unread" in note for note in degradations.current())
+        return noted and [t.title for t in out.hold.targets if t.kind == "document"] == [None]
+
     degradations.begin()
-    placed = await legal_holds.handle_knowledge_legal_hold_place(body)
-    assert [(t.value, t.title) for t in placed.hold.targets] == [(_TYPED.value, None)]
-    assert any("hold_titles_unread" in note for note in degradations.current())
+    assert untitled(await legal_holds.handle_knowledge_legal_hold_place(body))
     degradations.begin()
-    stored[0] = len(corpus.writes)
-    changed = await legal_holds.handle_knowledge_legal_hold_update(
-        KnowledgeLegalHoldUpdateInput(
-            org=ORG, namespace=NS, hold_id="H-7", add_targets=[_doc(_TYPED.value)]
+    assert untitled(
+        await legal_holds.handle_knowledge_legal_hold_update(
+            KnowledgeLegalHoldUpdateInput(org=ORG, namespace=NS, hold_id="H-7", reason="M-15")
         )
     )
-    assert [t.title for t in changed.hold.targets if t.kind == "document"] == [None]
-    assert any("hold_titles_unread" in note for note in degradations.current())
-    assert [w["hold_no"] for w in corpus.writes] == [8, 7]
-    with pytest.raises(RuntimeError):
-        await legal_holds.handle_knowledge_legal_hold_place(
-            body.model_copy(update={"dry_run": True})
-        )
+    release = KnowledgeLegalHoldReleaseInput(org=ORG, namespace=NS, hold_id="H-7")
+    reads.failing = False  # the dry run's answer is read; the release's fails
+    dry = await legal_holds.handle_knowledge_legal_hold_release(
+        release.model_copy(update={"dry_run": True})
+    )
+    reads.failing = True
+    degradations.begin()
+    confirmed = {"confirm": "H-7", "preview_sha256": dry.would_run.preview_sha256}
+    released = await legal_holds.handle_knowledge_legal_hold_release(
+        release.model_copy(update=confirmed)
+    )
+    assert released.released and untitled(released)
+    assert [w["hold_no"] for w in corpus.writes] == [8, 7, 7]
 
 
 # A top-level message in the reply's channel and day, stored in that channel-day alone.

@@ -721,10 +721,10 @@ class _Counted:
         """The scope a document of `namespace` a hold names is judged under by its rows
         under the namespace and its derived shadow (`documents.label_hidden` with
         `deleted_heads`), or None where no such judgement is read: in an org that may hold
-        no labelled row (`labelled`), for a caller who reads every row of both (`whole`),
-        and for a request with no caller, which has no reader to hide a row from and whose
-        plain scope reads no shadow set."""
-        plain = not self.labelled or namespace in self.whole or self.waits is None
+        no labelled row (`labelled`), and for a caller who reads every row of both
+        (`whole`), a request with no caller among them, whose plain scope reads no shadow
+        set and which has no reader to hide a row from (`label_scope.keeps_every_row`)."""
+        plain = not self.labelled or namespace in self.whole
         return None if plain else self.scope
 
     def narrowed(self, namespace: str) -> bool:
@@ -741,19 +741,12 @@ class _Counted:
 
 def _judges_shadow(scope: LabelScope, namespace: str) -> bool:
     """Whether `scope` tells which rows of `namespace`'s derived shadow its caller reads:
-    its label sets were read (not `shadows_unread`), and a capped shadow's sets are judged
-    by what the request holds (`admit`), not by the ids the loader read alone, as a scope
-    under the Postgres memory authority keeps them."""
+    it lacks no set the request reads (`label_scope.sets_unvouched`: the sets or a grant
+    went unread, or a set that carries items went unchecked or past a bound), and a capped
+    shadow's sets are judged by what the request holds (`admit`), not by the ids the
+    loader read alone, as a scope under the Postgres memory authority keeps them."""
     capped = shadow_of(namespace) in scope.capped
-    return not scope.shadows_unread and not (capped and scope.admit is None)
-
-
-def _judged_by_shadow(scope: LabelScope, namespace: str) -> bool:
-    """`_Counted.judged` for a read of `namespace`'s held documents under `scope` that
-    builds no `_Counted` (`documents_on_hold`): a caller who may not read every row of the
-    namespace and its derived shadow."""
-    has_caller = auth_context.current_auth() is not None
-    return has_caller and not label_scope.keeps_every_row(scope, namespace)
+    return label_scope.sets_unvouched(scope) is None and not (capped and scope.admit is None)
 
 
 async def _counted(org: str, namespaces: Iterable[str], *, labelled: bool = True) -> _Counted:
@@ -857,8 +850,9 @@ async def _hidden_targets(
     org that may hold no labelled row, where no shadow row outranks a tombstone and the
     presence read leaves out each head the scope leaves out. `written` for the answer of a
     hold this call stored, which a refusal would say failed: a label read that fails
-    takes every document target it was to judge as hidden, untitled whatever is stored,
-    and `degraded` says so."""
+    takes every document target it was to judge as hidden, so each answers a `null` title
+    whatever is stored, and `degraded` names `hold_titles_unread`, under which such a
+    `null` means the title was not read. Otherwise the failure refuses the answer."""
     docs: dict[str, list[str]] = {}
     for h in holds:
         named = [t.value for t in h.targets if t.kind == "document"]
@@ -2416,15 +2410,15 @@ async def documents_on_hold(
 ) -> dict[str, int] | None:
     """Per source tag, the namespace's held documents carrying the tag that `scope`, the
     request's label scope of the namespace, keeps, a deleted one judged by its rows under
-    the derived shadow too where the caller may not read every row (`_judged_by_shadow`):
-    {} unread when it holds nothing; None on a failed read, noted in `degraded`, which
-    leaves the counts out rather than answering 0."""
+    the derived shadow too where the caller may not read every row of both
+    (`label_scope.keeps_every_row`, which a request with no caller does): {} unread when it
+    holds nothing; None on a failed read, noted in `degraded`, which leaves the counts out
+    rather than answering 0."""
     if held.empty():
         return {}
+    judged = not label_scope.keeps_every_row(scope, namespace)
     try:
-        return await store.on_hold_by_source(
-            org, namespace, scope=scope, deleted_heads=_judged_by_shadow(scope, namespace)
-        )
+        return await store.on_hold_by_source(org, namespace, scope=scope, deleted_heads=judged)
     except Exception as e:  # noqa: BLE001 — a read never fails on holds
         log.warning("documents on hold unread: %s", type(e).__name__)
         degradations.partial("knowledge", "hold_counts_unread", e)

@@ -3046,28 +3046,54 @@ async def deleted_heads_and(
 ) -> str:
     """' AND …' for a read of `namespace`'s own rows with `FINAL` that answers from a
     deleted head (a legal hold's page of documents and its counts per source), keeping a
-    row only where `label_hidden` with `deleted_heads` keeps its address: a live row; a
-    deleted one at an address the derived shadow holds no row at, or that is the deleted
-    row its address is judged by (`_judged_sql`); or a deleted one whose address's newest
-    shadow row `scope` admits. So the tombstone a labelled write left when it moved a
-    document into the shadow under a set the scope does not read is left out, as it is
-    outranked by that row, live or newer; a person's kept version the scope does not read
-    takes no part. The rows' own removal entries are the read's to test
-    (`label_scope.removals_and`). '' where no shadow row can outrank a tombstone
-    (`_judges_deleted_heads`: a reserved name, an org that holds no labelled row), so the
-    statement is decided by the name and the org's label state, never by a row. Its
-    values are set in `params`, beside `org`, under names that start with `jd_`, `uk_`
-    and `dh_`."""
+    row only where `label_hidden` with `deleted_heads` keeps its address. A live row is
+    kept. A deleted one is left out where the derived shadow's newest row at its address,
+    as `FINAL` resolves it, is one `scope` does not admit and no other person's kept
+    version the request does not read (`_unkept_sql`), and that row is live, or deleted
+    and judged over the namespace's row (`_judged_sql`: at its version or newer). So the
+    tombstone a labelled write left when it moved a document into the shadow under a set
+    the scope does not read is left out; a kept version the scope does not read takes no
+    part. The shadow's rows are read only at the addresses of the namespace's deleted rows,
+    and the namespace's rows at the addresses whose shadow row is deleted and hidden. The
+    rows' own removal entries are the read's to test (`label_scope.removals_and`). '' where
+    no shadow row can outrank a tombstone (`_judges_deleted_heads`: a reserved name, an org
+    that holds no labelled row), so the statement is decided by the name and the org's
+    label state, never by a row. Its values are set in `params`, beside `org`, under names
+    that start with `jd_`, `uk_` and `dh_`."""
     if not await _judges_deleted_heads(org, namespace):
         return ""
-    judged = _judged_sql(params, namespace, "", scope)
+    target, params["jd_shadow"] = key_names(namespace)
+    params["jd_target"] = target
+    deleted = (
+        "SELECT source_uri FROM loom.documents WHERE org = {org:String}"
+        " AND namespace = {jd_target:String} AND superseded_at IS NOT NULL"
+    )
     admitted = label_scope.namespaces_sql(scope, params, prefix="dh")
+    hidden = (
+        "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String}"
+        f" AND namespace = {{jd_shadow:String}} AND source_uri IN ({deleted})"
+        f" AND NOT {admitted}{_unkept_sql(params, scope, target)}"
+    )
+    judged = _judged_sql(
+        params, namespace, f" AND source_uri IN ({hidden} AND superseded_at IS NOT NULL)", scope
+    )
     return f"""
-          AND (superseded_at IS NULL OR (1{judged})
-               OR source_uri IN (
-                   SELECT source_uri FROM loom.documents FINAL
-                   WHERE org = {{org:String}} AND namespace = {{jd_shadow:String}}
-                     AND {admitted}))"""
+          AND (superseded_at IS NULL
+               OR (source_uri NOT IN ({hidden} AND superseded_at IS NULL){judged}))"""
+
+
+def _unkept_sql(params: dict[str, Any], label: label_scope.LabelScope, target: str) -> str:
+    """' AND …' leaving out a row of `target`'s derived shadow (`params["jd_shadow"]`) of a
+    kept set the request does not read (`label_scope.unkept_and`): where it reads no set
+    of the shadow, every kept set the loader found there, all another person's. Its values
+    are set in `params` under names that start with `uk_` and `jd_kept`."""
+    unkept = label_scope.unkept_and(label, target, params)
+    if unkept:
+        return unkept
+    kept = sorted(label.kept.get(params["jd_shadow"], frozenset()))
+    sets, bound = ch_params.one_of_unfolded("label_set_id", kept, "jd_kept", of="UInt64")
+    params |= bound
+    return f" AND NOT (namespace = {{jd_shadow:String}} AND {sets})"
 
 
 def _judged_sql(
@@ -3086,14 +3112,7 @@ def _judged_sql(
     target = key_names(namespace)[0]
     params["jd_names"] = key_names(namespace)
     params["jd_shadow"] = params["jd_names"][1]
-    unkept = label_scope.unkept_and(label, target, params)
-    if not unkept:
-        # The request reads no set of the shadow, so every kept set the loader found there
-        # is another person's.
-        kept = sorted(label.kept.get(params["jd_shadow"], frozenset()))
-        sets, bound = ch_params.one_of_unfolded("label_set_id", kept, "jd_kept", of="UInt64")
-        params |= bound
-        unkept = f" AND NOT (namespace = {{jd_shadow:String}} AND {sets})"
+    unkept = _unkept_sql(params, label, target)
     in_shadow = (
         "SELECT source_uri FROM loom.documents"
         f" WHERE org = {{org:String}} AND namespace = {{jd_shadow:String}}{prefixes}"

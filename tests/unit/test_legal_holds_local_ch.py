@@ -2354,3 +2354,59 @@ def test_an_org_that_holds_no_labelled_row_sends_the_statement_judged_by_removal
     assert asyncio.run(_heads_served(ch, _OTHER_SET)) == asyncio.run(
         _heads_served(ch, _OTHER_SET, deleted_heads=False)
     )
+
+
+# A document of source b at one address under both names, each row (name, version, deleted,
+# label set), and whether an admin who reads neither set 9 nor 11 is served the address in
+# a hold's page: the newest row under each name decides, a live one first, else the newer,
+# the shadow's at one version.
+_BOTH_NAMES = {
+    "moved, then deleted under the set": (
+        [("team", 1, False, 0), ("team", 2, True, 0), (SHADOW, 2, False, 9), (SHADOW, 3, True, 9)],
+        False,
+    ),
+    "deleted under the set, then written and deleted plainly": (
+        [(SHADOW, 1, False, 9), (SHADOW, 2, True, 9), ("team", 3, False, 0), ("team", 4, True, 0)],
+        True,
+    ),
+    "deleted under both names at one version": (
+        [("team", 1, False, 0), ("team", 2, True, 0), (SHADOW, 2, True, 9)],
+        False,
+    ),
+    "deleted beside a readable shadow row": (
+        [("team", 1, False, 0), ("team", 2, True, 0), (SHADOW, 3, True, 7)],
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_BOTH_NAMES))
+def test_a_deleted_head_is_judged_by_the_newest_row_under_either_name(
+    ch: clickhouse_local.KeptCH, labelled: None, case: str
+) -> None:
+    """Fails when a hold's page or its per-source counts judge a deleted head of the
+    namespace otherwise than `label_hidden` with `deleted_heads` judges its address, on
+    unmerged versions and after they fold: a deleted shadow row at the tombstone's version
+    or newer, of a set the admin does not read, hides it; an older one does not; and a
+    shadow row the admin reads serves it."""
+    rows, served = _BOTH_NAMES[case]
+    values = ", ".join(
+        f"('acme', '{ns}', 'docs://later', 'Later', ['source:b'], {label}, {version}, "
+        f"{'toDateTime(' + repr(f'2026-12-0{version} 10:00:00') + ')' if gone else 'NULL'}, "
+        f"'2026-12-0{version} 10:00:00')"
+        for ns, version, gone, label in rows
+    )
+    asyncio.run(
+        ch.execute(
+            "INSERT INTO loom.documents (org, namespace, source_uri, title, tags, label_set_id,"
+            f" version, superseded_at, ingested_at) SETTINGS optimize_on_insert = 0 VALUES {values}"
+        )
+    )
+    for _ in range(2):
+        got = asyncio.run(_heads_served(ch, _OTHER_SET))
+        assert ("docs://later" in got["page"], got["by_source"]["source:b"]) == (
+            served,
+            1 + served,
+        )
+        assert "docs://later" in asyncio.run(_heads_served(ch, _MOVED_SET))["page"]
+        asyncio.run(ch.execute("OPTIMIZE TABLE loom.documents FINAL"))

@@ -601,12 +601,14 @@ an address that holds nothing, with no title (`documents.label_hidden` with
 `deleted_heads`). A person's kept version the caller does not read hides nothing: a
 shared document deleted beside it is listed and titled as a deleted document. The labels
 of the document targets are read under both names whatever the addresses hold, and the
-page reads the shadow's rows at every address it holds in its one statement. A caller
-whose counts are answered reads every set of the shadow, and a request with no caller
-has no reader to hide a row from: neither sends such a read. A label read that fails
-refuses a dry run and a `get`; a placement, an update or a release that stored its
-change answers its document targets untitled, and `degraded` names
-`hold_titles_unread`.
+page and the counts read, in their one statement, the shadow's rows at the addresses of
+the namespace's deleted rows. A caller whose counts are answered reads every set of the
+shadow, and a request with no caller has no reader to hide a row from: neither sends
+such a read. A label read that fails refuses a dry run, a `get` and a `list`. A
+placement, an update or a release that stored its change answers instead, each document
+target it was to judge with a `null` title, and `degraded` names `hold_titles_unread`:
+under it, a `null` title means the title was not read, not that the address holds
+nothing. The answer's other reads after the write refuse it when they fail.
 
 `knowledge.source.list` and `knowledge.source.inspect` count `documents_on_hold` over the
 documents the caller is served (`on_hold_by_source` takes the caller's removal
@@ -690,11 +692,15 @@ deleted document. In an org that may hold a labelled row, each form of each docu
 value is so judged under the namespace and its shadow whatever the addresses hold, and
 an admin who reads the set is held the address as before. An admin who reads every set
 of the shadow, an org that holds no labelled row and a request with no caller send no
-label read. An admin whose scope cannot tell which rows of the shadow they read, as its
-label sets or a grant one names could not be read, or a capped shadow's term binds only
-the set ids the loader read, has each document value taken as every form, no document
-read, as an admin whose labels hide a row of the namespace does (`_Counted.narrowed`): a
-hold errs toward holding more. An admin whose labels may hide a row of the namespace is
+label read. An admin whose scope cannot tell which rows of the shadow they read has each
+document value taken as every form, no document read, as an admin whose labels hide a
+row of the namespace does (`_Counted.narrowed`): a hold errs toward holding more. Such
+a scope lacks a set the admin may read (`label_scope.sets_unvouched`): its label sets or
+a grant one names could not be read (`shadows_unread`), or a set that carries items was
+refused with an item check unread or unverified (`items_unchecked`) or past the bound on
+what the request checks (`items_past_bound`); or a capped shadow's term binds only the
+set ids the loader read. Their titles, `get`'s page and the counts are still judged
+under that scope, which serves them fewer rows. An admin whose labels may hide a row of the namespace is
 answered every count null ([counts and labels](#counts-and-labels)), and a document
 target's title as they are served its head, so a copy they cannot read answers as an
 address that holds nothing.
