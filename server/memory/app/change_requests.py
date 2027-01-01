@@ -106,7 +106,7 @@ from server.memory.domain.worklist import CHANGE_REQUEST, Caller, Entry
 from server.memory.store import change_requests as store
 from server.memory.store import history, reads, refusals
 from server.memory.store.pg_memory import ContendedBeforeCommitError
-from server.memory.store.rows import MemoryRow, key_in_namespace, next_version
+from server.memory.store.rows import MemoryRow, key_in_namespace
 from server.observability import audit, invocation
 from server.operations.base import Role
 
@@ -496,41 +496,38 @@ async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
     actor, agent = writer_actor(), named(input.agent) or ""
     label = await _asker_label(input.org, head, actor)
     asker = requester(actor, input.session_id, input.run_id, request_id_var.get() or "")
-    row = store.ask_row(
-        RefusedChange(
-            org=input.org,
-            namespace=input.namespace,
-            memory_id=str(head.memory_id),
-            memory_key=head.memory_key,
-            version=int(input.if_version or head.version),
-            action=input.action,
-            value=input.value,
-        ),
-        fingerprint=fp,
-        requester=asker,
-        identity={
-            "agent": head.agent,
-            "user_id": head.user_id,
-            "session_id": head.session_id,
-        },
-        reason=input.reason,
-        # "" for a version no longer stored: nobody knows what the asker read.
-        base_sha256=row_content_sha256(base) if base is not None else "",
-        asked_by=actor,
-        asked_agent=agent,
-        asked_session=named(input.session_id) or "",
-        now=naive_utc_now(),
-        label=label,
+    await store.put(
+        [
+            store.ask_row(
+                RefusedChange(
+                    org=input.org,
+                    namespace=input.namespace,
+                    memory_id=str(head.memory_id),
+                    memory_key=head.memory_key,
+                    version=int(input.if_version or head.version),
+                    action=input.action,
+                    value=input.value,
+                ),
+                fingerprint=fp,
+                requester=asker,
+                identity={
+                    "agent": head.agent,
+                    "user_id": head.user_id,
+                    "session_id": head.session_id,
+                },
+                reason=input.reason,
+                # "" for a version no longer stored: nobody knows what the asker read.
+                base_sha256=row_content_sha256(base) if base is not None else "",
+                asked_by=actor,
+                asked_agent=agent,
+                asked_session=named(input.session_id) or "",
+                now=naive_utc_now(),
+                label=label,
+            )
+        ],
+        # Once the write holds its place, before `put` versions the row.
+        admit=lambda: _head_stands(input.org, input.namespace, str(head.memory_id)),
     )
-
-    async def admit() -> None:
-        await _head_stands(input.org, input.namespace, str(head.memory_id))
-        # Drawn here, not as the row was built: a decision move draws its stamp once no
-        # write holding its place is left (`decision_purge.request_stamp`), so its copy
-        # reads every request versioned below the stamp.
-        row["version"] = next_version()
-
-    await store.put([row], admit=admit)
     _note(input.org, input.namespace, str(head.memory_id), [store.label_columns(label)])
     askers = {**past.askers, asker: agent}
     return SuggestChangeOutput(recorded=True, asked=len(askers), agents=len(set(askers.values())))
@@ -835,21 +832,20 @@ async def _record(input: ChangeRequestDecideInput, group: Group, state: State) -
     its write holds its place (`suggest`): a memory gone from the namespace meanwhile
     answers 404 and stores nothing."""
     now = naive_utc_now()
-    row = store.decision_row(
-        input.org,
-        input.namespace,
-        group,
-        state,
-        decided_by=deciding_actor(),
-        # An ask of this very millisecond was read, and is decided with the rest.
-        decided_at=max(now, group.last_asked),
+    await store.put(
+        [
+            store.decision_row(
+                input.org,
+                input.namespace,
+                group,
+                state,
+                decided_by=deciding_actor(),
+                # An ask of this very millisecond was read, and is decided with the rest.
+                decided_at=max(now, group.last_asked),
+            )
+        ],
+        admit=lambda: _head_stands(input.org, input.namespace, group.memory_id),
     )
-
-    async def admit() -> None:
-        await _head_stands(input.org, input.namespace, group.memory_id)
-        row["version"] = next_version()
-
-    await store.put([row], admit=admit)
 
 
 async def _accept(

@@ -55,7 +55,8 @@ _LABEL: Final = ", ".join(_LABEL_FIELDS)
 LABELLED_ASK: Final = f"{_ASKED} AND (label_set_id != 0 OR notEmpty(reach_removed))"
 # The memory ids of `ids` with a row in {ns} newer than {since}, one a memory id, change
 # and requester as the table keeps them, whose newest version is newer than any {to} holds
-# of it.
+# of it, unless that row is a `closed` decision: one store's verdict on a change against
+# its own head, which the other store reaches from its own.
 _NOT_HELD: Final = """
 SELECT DISTINCT toString(memory_id) AS mid FROM (
   SELECT memory_id FROM loom.memory_change_requests
@@ -63,7 +64,8 @@ SELECT DISTINCT toString(memory_id) AS mid FROM (
     AND memory_id IN {ids:Array(UUID)}
     AND (namespace = {to:String} OR version > {since:UInt64})
   GROUP BY memory_id, fingerprint, requester
-  HAVING maxIf(version, namespace = {ns:String}) > maxIf(version, namespace = {to:String}))
+  HAVING maxIf(version, namespace = {ns:String}) > maxIf(version, namespace = {to:String})
+    AND argMaxIf(state, version, namespace = {ns:String}) != 'closed')
 LIMIT {lim:UInt32}"""
 
 
@@ -117,8 +119,9 @@ def ask_row(
     now: datetime,
     label: LabelSet,
 ) -> dict[str, Any]:
-    """One session's request for `change`: every column set. `identity` is the memory's own
-    (agent, user_id, session_id), and `label` the label of what the asker read."""
+    """One session's request for `change`: every column set but its version, which `put`
+    draws. `identity` is the memory's own (agent, user_id, session_id), and `label` the
+    label of what the asker read."""
     return {
         "org": change.org,
         "namespace": change.namespace,
@@ -142,7 +145,6 @@ def ask_row(
         "state": "open",
         "decided_by": "",
         "decided_at": None,
-        "version": next_version(),
         **label_columns(label),
     }
 
@@ -159,7 +161,7 @@ def decision_row(
     """The decision on a change, with none of its text. A `closed` one, which a read of a
     settled change writes, is dated and versioned as the last ask: two readers write the
     same row, a person's decision made meanwhile stands over it, and a later ask opens the
-    change again."""
+    change again. Any other is versioned by `put`."""
     closed = state == "closed"
     return {
         "org": org,
@@ -183,7 +185,7 @@ def decision_row(
         "state": state,
         "decided_by": decided_by,
         "decided_at": group.last_asked if closed else decided_at,
-        "version": group.last_version if closed else next_version(),
+        **({"version": group.last_version} if closed else {}),
         # A decision is no ask: it carries no label.
         "input_namespaces": [],
         "label_set_id": 0,
@@ -201,12 +203,25 @@ async def put(
     """The table's one write path. 422 `forgotten` when a row holds a text that was deleted
     or erased for the memory's user, and 503 while an erasure that may reach a row is
     unfinished. `admit` runs once the write holds its place (`refusals.publication`), before
-    the rows are read for the insert; what it raises refuses them."""
-    if rows:
-        ch = ch or _default_client()
-        policy = [p for row in rows for p in _policy_rows(row)]
-        async with refusals.publication(ch, policy, content=True, admit=admit):
-            await ch.insert(TABLE, list(rows), settings=committed_insert_settings())
+    the rows are read for the insert; what it raises refuses them. Each row but a `closed`
+    one is versioned then, after `admit`: a decision move draws its stamp once no write
+    holding its place is left (`decision_purge.request_stamp`), so its copy reads every row
+    versioned below the stamp."""
+    if not rows:
+        return
+    ch = ch or _default_client()
+    sent = [dict(row) for row in rows]
+    policy = [p for row in sent for p in _policy_rows(row)]
+
+    async def placed() -> None:
+        if admit is not None:
+            await admit()
+        for row in sent:
+            if row["state"] != "closed":
+                row["version"] = next_version()
+
+    async with refusals.publication(ch, policy, content=True, admit=placed):
+        await ch.insert(TABLE, sent, settings=committed_insert_settings())
 
 
 def _policy_rows(row: Mapping[str, Any]) -> Iterator[dict[str, Any]]:

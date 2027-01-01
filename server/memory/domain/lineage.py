@@ -114,6 +114,10 @@ ERASURE_CAUSE: Final = "erasure"
 # whose rows were gone. The decision lives on in another namespace, or held no row
 # there already, so it was not deleted for good and no cascade count takes such an edge.
 MOVED_CAUSE: Final = "moved"
+# The control-state keys of the stamps decision moves keep (`decision_moves._keep_stamps`),
+# one a decision, `<prefix><org>/<memory id>`: an org's deletion deletes those of the org
+# (`org_scope.delete_control_state`).
+MOVE_STAMP_PREFIX: Final = "decision_move_stamp:"
 # The cause `decision.purge_orphaned` stamps on a retired edge of a per-item decision no one
 # can read: the cascade deletes the whole key (`decide`), whatever its head, under the
 # privacy cause behind it if any.

@@ -191,6 +191,11 @@ class _Control:
     async def read(self, key: str) -> control_state.Versioned | None:
         return self.keys.get(key)
 
+    async def read_prefix(
+        self, prefix: str, *, limit: int | None = None
+    ) -> list[control_state.Versioned]:
+        return [v for k, v in sorted(self.keys.items()) if k.startswith(prefix)][:limit]
+
     async def create(self, key: str, body: dict[str, Any]) -> int | bool:
         if self.fails:
             raise OverloadedError("the control state is busy")
@@ -1213,13 +1218,15 @@ def test_an_ask_filed_on_the_copy_of_a_move_that_stops_is_carried_to_the_source(
     of the decision's memory ids. Its deletes wait while the source, where the decision
     stays, lacks the ask; the move carries the copy's requests there, at the source's key,
     the ask's label, which its own write recorded under the target's shadow, recorded under
-    the source's, and then removes the copy, all under its lease."""
+    the source's, and then removes the copy, all under its lease. Fails too when the move's
+    stamp outlives the removal confirmed."""
     world.asks[MIRROR] = {"asked before": BEFORE}
     world.filed_after_copy = {COLLECTION: {"asked on the copy"}}
     world.labelled = {"asked on the copy": AskLabel(("q#5",), 9)}
     world.copy_fails = RuntimeError("the store refused")
     carried = _labels_carried(monkeypatch, world, held_in=COLLECTION)
     assert _move(NEW_KEY) == decision_moves.Moved(KEY, "failed")
+    assert world.control.keys == {}
     assert _asks(world) == {MIRROR: {"asked before", "asked on the copy"}, COLLECTION: set()}
     assert carried == [(MIRROR, 9)]
     assert _purge_steps(world) == [
@@ -1441,6 +1448,47 @@ def test_a_copy_whose_carry_failed_is_removed_by_a_later_widening_with_the_moves
     assert left == decision_moves._Strays()
     assert _asks(world) == {MIRROR: {"asked before", "asked on the copy"}, COLLECTION: set()}
     assert (world.target_versions, world.control.keys) == ([], {})
+
+
+@pytest.mark.parametrize("left", ["copy cut before its records", "edges", "head taken"])
+def test_a_key_gone_when_its_move_is_finished_leaves_no_stamp(world: _World, left: str) -> None:
+    """A move stored its stamp and stopped before its purge, and the source's rows went
+    since, by another writer. The next call finds at the target a copy cut before its
+    records, or only the copy's edges, and removes it, or a head another write put there
+    under another memory id, and writes the copy's edges `deleted`: the key is `gone`.
+    Fails when the stamp stays, which no later call of the move reads: it would hold the
+    decision's namespace and its org until the org's deletion."""
+    world.head, world.target_edges = None, True
+    world.there = {
+        "copy cut before its records": _row(namespace=COLLECTION),
+        "edges": None,
+        "head taken": _row(namespace=COLLECTION, memory_id=OTHER_ID),
+    }[left]
+    world.other_edge = left == "head taken"
+    key = f"decision_move_stamp:{ORG}/{ID}"
+    world.control.keys[key] = control_state.Versioned(
+        key, 1, "g", "", {"from": MIRROR, "since": STAMP}
+    )
+    assert _move() == decision_moves.Moved(KEY, "gone")
+    assert world.control.keys == {}
+
+
+def test_a_stamp_drop_deletes_only_the_stamp_its_call_used(control: _Control) -> None:
+    """`_finish_gone` deletes a stamp without the decision's review lease, so a move of the
+    same memory id holding it may have stored its own since. Fails when a drop deletes a
+    stamp other than the one it used: a stamp drawn later, or one of a move from the other
+    store; the one it used goes."""
+    key = f"decision_move_stamp:{ORG}/{ID}"
+    control.keys[key] = control_state.Versioned(key, 1, "g", "", {"from": MIRROR, "since": AFTER})
+
+    def drop(since: int, from_store: str) -> None:
+        asyncio.run(decision_moves._drop_stamps(ORG, {ID: since}, from_store=from_store))
+
+    drop(STAMP, MIRROR)
+    drop(AFTER, COLLECTION)
+    assert [v.body for v in control.keys.values()] == [{"from": MIRROR, "since": AFTER}]
+    drop(AFTER, MIRROR)
+    assert control.keys == {}
 
 
 def test_a_head_moved_after_the_deletes_ran_keeps_the_copy(world: _World) -> None:
