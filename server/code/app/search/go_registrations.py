@@ -9,7 +9,7 @@ from typing import Any, NamedTuple
 
 from server.code.app.search import called_helpers, script_bindings
 from server.code.app.search import connectivity as graph
-from server.code.app.search.go_callbacks import _body, _field, _one, _returned, _text
+from server.code.app.search.go_callbacks import _body, _field, _one, _parts, _returned, _text
 from server.code.app.search.go_evidence import _QUOTED, _declaration, go_source, package_selector
 from server.code.app.search.go_method_path import _members, receiver_body
 from server.code.app.search.go_observations import _SELECTOR
@@ -20,7 +20,9 @@ from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.go_implementors import compatible
 from server.code.domain.extract.go_receivers import GoReceiverTyper, go_receiver_chain
 from server.code.domain.extract.lang_go import go_build_constraint, parse_go
+from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.extract.treesitter import ParsedFile, Symbol
+from server.code.domain.index.overlay_merge import build_constrained
 from server.code.domain.index.state import IndexState
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
@@ -148,27 +150,40 @@ def _method_node(pf: ParsedFile, line: int) -> Any:
     )
 
 
-def _stored_receiver(node: Any, steps: list[Any], index: int, operand: str) -> bool:
-    """The delegate comes from this receiver, not another parameter of the same type."""
+def _receiver_field(receiver: str, operand: str) -> str:
+    """Both an indexed entry and one of its members come from the same receiver field."""
+    field = re.match(rf"{re.escape(receiver)}\.(\w+)", operand)
+    return field[1] if field and receiver not in {"", "_"} else ""
+
+
+def _stored_field(node: Any, steps: list[Any], index: int, operand: str) -> str:
     receiver = _text(_one(node, "receiver"), "name")
-    if receiver in {"", "_"}:
-        return False
-    if operand.startswith(receiver + "."):
-        return True
+    if field := _receiver_field(receiver, operand):
+        return field
     local = operand.partition(".")[0]
     for i, step in enumerate(steps[:index]):
         if (
             step.type == "short_var_declaration"
             and _text(step, "left").partition(",")[0] == local
             and (value := _one(step, "right"))
-            and _text(value).startswith(receiver + ".")
             and value.type in {"index_expression", "selector_expression"}
         ):
             # A second assignment can switch the selected entry before the call.
-            return not any(
-                re.search(rf"\b{re.escape(local)}\b", _text(s)) for s in steps[i + 1 : index]
-            )
-    return False
+            if any(re.search(rf"\b{re.escape(local)}\b", _text(s)) for s in steps[i + 1 : index]):
+                return ""
+            return _receiver_field(receiver, _text(value))
+    return ""
+
+
+def _registration_fields(pf: ParsedFile, node: Any) -> set[str]:
+    receiver = _text(_one(node, "receiver"), "name")
+    return {
+        field
+        for step in named_descendants(node, stop_at="func_literal")
+        if step.type == "assignment_statement"
+        for target in _parts(step, "left")
+        if (field := _receiver_field(receiver, go_receiver_chain(target, pf.source)))
+    }
 
 
 def _direct_call(step: Any) -> Any:
@@ -179,12 +194,13 @@ def _direct_call(step: Any) -> Any:
     return _returned(step)
 
 
-def _dispatch(pf: ParsedFile, action: CodeUnit, registration: Symbol) -> str:
+def _dispatch(parsed: dict[str, ParsedFile], action: CodeUnit, registration: Symbol) -> str:
     # Resolve the receiver at the call site. Two interfaces can both
     # declare this method, even in the same package.
     param = re.match(r"\(\w+ (\w+)[,)]", registration.signature)
     if not param or registration.kind != "function":
         return ""
+    pf = parsed[action.path]
     node = _method_node(pf, action.start_line)
     steps = _body(node)
     method = bare_name(action.symbol)
@@ -199,7 +215,12 @@ def _dispatch(pf: ParsedFile, action: CodeUnit, registration: Symbol) -> str:
         return ""
     index, call = calls[0]
     operand = go_receiver_chain(_field(_field(call, "function"), "operand"), pf.source)
-    if not operand or not _stored_receiver(node, steps, index, operand):
+    register = parsed[registration.path]
+    writer = _method_node(register, registration.start_line)
+    if not writer or not operand or not (field := _stored_field(node, steps, index, operand)):
+        return ""
+    # A wrapper can forward the write. An explicit write must agree with the read.
+    if (written := _registration_fields(register, writer)) and field not in written:
         return ""
     resolved = GoReceiverTyper(pf).type_of(call.start_point[0] + 1, operand)
     return resolved if resolved == param[1] else ""
@@ -229,7 +250,9 @@ def _input_helper(node: Any) -> str:
 
 
 def _steps(sources: dict[str, bytes], pair: _Comparison) -> list[Symbol]:
-    if any(go_build_constraint(data) for data in sources.values()):
+    if any(
+        build_constrained(path, ()) or go_build_constraint(data) for path, data in sources.items()
+    ):
         return []
     parsed = {path: parse_go(path, data) for path, data in sources.items()}
     if any(pf.tree is None or pf.tree.root_node.has_error for pf in parsed.values()):
@@ -242,9 +265,7 @@ def _steps(sources: dict[str, bytes], pair: _Comparison) -> list[Symbol]:
     owner, _, action = pair.action.symbol.rpartition("::")
     package = owner.partition("::")[0]
     register = unique.get(f"{owner}::{pair.choices[0].method}")
-    if not register or not (
-        interface := _dispatch(parsed[pair.action.path], pair.action, register)
-    ):
+    if not register or not (interface := _dispatch(parsed, pair.action, register)):
         return []
     required = unique.get(f"{package}::{interface}::{action}")
     if not required or required.kind != "method" or not (arg := _input_type(required.signature)):

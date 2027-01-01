@@ -306,3 +306,51 @@ async def test_implementations_keep_their_input_order_across_pages(
         assert st.work["called_helpers"] == 2
         page.extend(order)
     assert first[:3] + later[3:] == first == later
+
+
+@pytest.mark.parametrize(
+    "dispatch", ["r.fallback.Send(data)", "target := r.fallback; target.Send(data)"]
+)
+async def test_an_unrelated_field_can_implement_the_same_interface(
+    monkeypatch: pytest.MonkeyPatch, dispatch: str
+) -> None:
+    router = (
+        _SOURCES["router.go"]
+        .replace(b"entries map[string]slot", b"entries map[string]slot; fallback Sink")
+        .replace(b"target := r.entries[key]\n    target.out.Send(data)", dispatch.encode())
+    )
+    repo, st, rows = _case(monkeypatch, {**_SOURCES, "router.go": router})
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+    assert not st.body_group
+    repo.definition_chunks.assert_not_awaited()
+
+
+async def test_a_direct_dispatch_can_read_the_field_written_at_registration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    router = _SOURCES["router.go"].replace(
+        b"target := r.entries[key]\n    target.out.Send(data)", b"r.entries[key].out.Send(data)"
+    )
+    repo, st, rows = _case(monkeypatch, {**_SOURCES, "router.go": router})
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert [u.unit_id for u in order[2:5]] == ["folder::Send", "literal::Send", "transform"]
+
+
+@pytest.mark.parametrize(
+    ("fold", "plain"),
+    [("fold_linux.go", "plain_windows.go"), ("fold.go", "plain_arm64.go")],
+)
+async def test_platform_specific_files_cannot_establish_a_common_build(
+    monkeypatch: pytest.MonkeyPatch, fold: str, plain: str
+) -> None:
+    sources = {
+        "router.go": _SOURCES["router.go"],
+        fold: _SOURCES["fold.go"],
+        plain: _SOURCES["plain.go"],
+    }
+    repo, st, rows = _case(monkeypatch, sources)
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+    assert not st.body_group
+    repo.definition_chunks.assert_not_awaited()
