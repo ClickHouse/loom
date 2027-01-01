@@ -76,7 +76,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
 | `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
-| `columns` | `list[AnalysisColumn]` | The statement's result columns, each with its ClickHouse type. |
+| `columns` | `list[AnalysisColumn]` | The statement's result columns, each with its ClickHouse type and whether it counts (`counts`). |
 | `rows` | `list[list[Any]]` | One list per row, in `columns` order, read from ClickHouse's copy, which can trail a commit under the Postgres memory authority; dates, UUIDs and decimals as strings. |
 | `row_count` | `int` | How many rows `rows` holds, at most `limit`. |
 | `sql_digest` | `str` | The digest of `statement` (`sha256:<hex>/<length>`), which a citation of the statement is checked against; with no document set, the one the request ledger records for `sql`. |

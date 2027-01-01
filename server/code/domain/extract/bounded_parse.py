@@ -165,6 +165,31 @@ def _grammar(language: Any) -> str:
     raise LookupError(f"no grammar in bounded_parse._LOADERS loads {language!r}")
 
 
+def cold() -> bool:
+    """A scheduling hint only. A busy parser needs no help starting its child."""
+    return sys.platform != "win32" and _idle is None and not _LOCK.locked()
+
+
+def start_if_cold() -> bool:
+    """Start the shared child during source I/O, returning whether we launched it."""
+    global _idle
+    if sys.platform == "win32" or not _LOCK.acquire(blocking=False):
+        return False
+    try:
+        wait = LOCK_WAIT.get()
+        if _idle is not None or (wait and time.monotonic() >= wait.deadline):
+            return False
+        child = _start()
+        if wait and time.monotonic() >= wait.deadline:
+            child.kill()
+            _close(child)
+            return False
+        _idle = child
+        return True
+    finally:
+        _LOCK.release()
+
+
 def _check_in_child(grammar: str, source: bytes, budget: float, memory: int) -> None:
     """Return when the child parsed `source` in full within the limits; raise otherwise."""
     global _idle

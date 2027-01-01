@@ -89,6 +89,10 @@ dependencies = [
   # ClickHouse's `icu` tokenizer splits the stored text (server/core/bm25.py). The wheels
   # bundle ICU for Linux (glibc and musl, x86_64 and arm64), macOS and Windows.
   "icu4py>=1.2",
+  # The cl100k encoding the OpenAI, compatible, Gemini and Bedrock embedders count their
+  # inputs with (server/embedding/_provider.py). Its BPE file is not in the wheel: the
+  # image carries it, and a source install fetches it at first use into TIKTOKEN_CACHE_DIR.
+  "tiktoken>=0.14",
   # lemmagen3 (the English lemmatizer) is the `[lemma]` extra below, not a
   # core dep. The lockfile ships wheels for CPython 3.12 through 3.14 on
   # macOS, Linux x86_64 and Windows. A platform with no wheel, such as Linux
@@ -337,17 +341,13 @@ exclude = ["tests/"]
 
 # Optional packages imported lazily with a fallback, present in some
 # environments and not others: lemmagen3 comes with `[dev]` and `[lemma]`,
-# fastembed and tokenizers with `[local-embedder]`, and tiktoken is
-# undeclared (the embedders approximate token counts without it). mypy's error
-# for them would differ by environment; their call sites are typed through
-# local Protocols.
+# fastembed and tokenizers with `[local-embedder]`. mypy's error for them would
+# differ by environment; their call sites are typed through local Protocols.
 [[tool.mypy.overrides]]
 module = [
   "fastembed",
   "fastembed.*",
   "lemmagen3",
-  "tiktoken",
-  "tiktoken.*",
   "tokenizers",
   "tokenizers.*",
 ]

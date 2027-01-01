@@ -452,7 +452,8 @@ search, count instead: their ranked reads also rank the namespaces the audience 
 which the gate noted after the caller's own check passed, serve none of their rows, and
 count in `withheld.audience` those their ranking windows held ahead of the last row
 served. They count in `withheld.label` the rows of a namespace's shadow whose label the
-caller reads and the audience does not, ranked by their vector reads alone
+caller reads and the audience does not, ranked by their vector reads, or by the words or
+the date a documents search ranks by when it runs no vector leg
 ([labels](labels.md#reading-a-shadow)), and so do the two record reads, for the records
 their page would have held and the versions of the record asked. Such a leg stays
 `searched` unless the audience also cost it what no count covers (the mirrored copies of

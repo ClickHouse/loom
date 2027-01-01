@@ -280,7 +280,10 @@ async def _judged(
 
 async def _listed(org: str, kept: list[_Kept]) -> list[OrgSourceRow]:
     """The rows of `kept` with their listings: the sync-block check of each, then one
-    `source_passes.coverage` read per namespace of them (`_coverage`)."""
+    `source_passes.coverage` read per namespace of them (`_coverage`). A shared namespace
+    source's row in a namespace whose rows the caller's label scope may not all keep shows
+    no error, failed items or lagging container, as `knowledge.source.list` withholds them
+    there: its turn wrote them over every document, a hidden one's included."""
     srcs = [k.src for k in kept]
     synced = await sources.sync_blocks_shown(srcs)
     covered = await _coverage(org, srcs, {k.src.source_id: k.detail for k in kept}, synced)
@@ -291,17 +294,18 @@ async def _listed(org: str, kept: list[_Kept]) -> list[OrgSourceRow]:
         listings = covered[k.src.source_id]
         # And the last one's only where it shows an assigned source's turn counts: the age
         # pass clears it only where the source holds a copy (`sources._TURN_COUNTS`).
-        withheld = domain.is_assigned(k.src) and not listings.counts_shown
-        out.append(
-            k.row.model_copy(
-                update={
-                    "first_full_at": times.get(domain.FIRST_FULL_KEY, ""),
-                    "last_full_at": "" if withheld else times.get("last_full_at", ""),
-                    "progress": listings.progress,
-                    "last_good_pass": listings.last_good_pass,
-                }
-            )
-        )
+        withheld = not listings.counts_shown
+        update: dict[str, Any] = {
+            "first_full_at": times.get(domain.FIRST_FULL_KEY, ""),
+            "last_full_at": ""
+            if domain.is_assigned(k.src) and withheld
+            else times.get("last_full_at", ""),
+            "progress": listings.progress,
+            "last_good_pass": listings.last_good_pass,
+        }
+        if domain.served(k.src) and withheld:
+            update |= {"detail": "", "failed_counts": None, "lagging_container": ""}
+        out.append(k.row.model_copy(update=update))
     return out
 
 
@@ -316,7 +320,10 @@ async def _coverage(
     the ids in `synced`, whose sync block the caller is shown: one
     `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once, each
     after the namespace's counts decision (`source_passes.counts_decided`, which reads the
-    caller's label scope only for a namespace that holds a namespace assignment)."""
+    caller's label scope only for a namespace with a source whose counts every reader may
+    see). Each answer carries that decision for its source (`Coverage.counts_shown`):
+    a shared source's error, failed items and lagging container follow it, and an
+    assigned source's last full listing."""
     spaces: dict[str, list[domain.KnowledgeSource]] = {}
     for s in rows:
         spaces.setdefault(s.namespace, []).append(s)

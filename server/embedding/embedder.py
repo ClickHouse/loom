@@ -198,12 +198,13 @@ def cannot_embed(
 @dataclass(frozen=True)
 class SavedEmbedder:
     """The embedder a committed configuration saved in Settings → Models & keys serves, as
-    `loom doctor` reads it from the configuration's envelope or a server applied it, and
-    the `reason` it cannot embed in that process's environment (`saved_embedder`); None
-    when it can. `saved_empty`: that configuration saves the key empty, which the
-    environment's does not replace."""
+    `loom doctor` reads it from the configuration's envelope or a server applied it: its
+    model, its provider, and the `reason` it cannot embed in that process's environment
+    (`saved_embedder`); None when it can. `saved_empty`: that configuration saves the key
+    empty, which the environment's does not replace."""
 
     model: str
+    provider: str
     reason: KeysMissing | LocalExtraMissing | None
     saved_empty: bool = False
 
@@ -216,7 +217,7 @@ def saved_embedder(model: str, provider: str, held: Mapping[str, bool]) -> Saved
     the presence of the keys it installed (`applied_saved_embedder`)."""
     reason = cannot_embed(provider, lambda p: held.get(p, bool(environment_provider_key(p))))
     empty = isinstance(reason, KeysMissing) and held.get(provider) is False
-    return SavedEmbedder(model, reason, saved_empty=empty)
+    return SavedEmbedder(model, provider, reason, saved_empty=empty)
 
 
 def applied_saved_embedder() -> SavedEmbedder | None:
@@ -399,14 +400,23 @@ def served_refusal() -> EmbedderKeyMissing | EmbedderExtraMissing | None:
     it can, and for a model name no provider serves, which its build refuses on each use.
     The build (`_served`), the boot and `loom knowledge sync` refuse with this one answer,
     so none admits an embedder another refuses."""
-    model = settings.embedding_model
+    if (provider := served_provider()) is None or (reason := cannot_embed(provider)) is None:
+        return None
+    return embedder_refused(settings.embedding_model, provider, reason, applied_saved_embedder())
+
+
+def served_provider() -> str | None:
+    """The provider of the served embedder (`LOOM_EMBEDDING_MODEL`); None for a model name
+    no provider serves."""
     try:
-        provider = provider_for(served_model_label(model))
+        return provider_for(served_model_label(settings.embedding_model))
     except ValueError:
         return None
-    if (reason := cannot_embed(provider)) is None:
-        return None
-    return embedder_refused(model, provider, reason, applied_saved_embedder())
+
+
+# The providers whose embedders count their inputs with cl100k: their classes are
+# `_provider.Cl100kCount`s, as a unit test holds.
+CL100K_PROVIDERS = frozenset({"openai", "compatible", "gemini", "bedrock"})
 
 
 def served_space() -> str:
