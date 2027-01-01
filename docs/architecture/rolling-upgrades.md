@@ -37641,7 +37641,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_overlay.py` checks N's side; the mixed-version gate does not
       check this rule.
 
-1409. **`namespace.worklist` and `namespace.list_mine` count an open mark only on a document
+1411. **`namespace.worklist` and `namespace.list_mine` count an open mark only on a document
       their caller's labels serve** (no migration, no setting, no stored form, no wire
       field; `document_marks.open_count`, `open_oldest` and `namespace_open_counts` read
       under the caller's label scope, over the namespaces' own names). On N the
