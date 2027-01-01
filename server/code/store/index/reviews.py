@@ -119,7 +119,7 @@ class ReviewsMixin(CodeRepoBase):
               AND (NOT {{humans:Bool}} OR is_bot = false)
               AND length(body) >= 40
               {_pr_within_head()} {where_before}
-            ORDER BY comment_created_at DESC
+            ORDER BY comment_created_at DESC, comment_id DESC
             {one_each}
             LIMIT {{limit:UInt32}}
             """,

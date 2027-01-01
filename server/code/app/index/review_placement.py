@@ -62,7 +62,7 @@ async def _place(cfg: Any, wanted: list[tuple[int, ReviewComment]]) -> None:
         key = (c.original_commit_id, c.path)
         if key not in files:
             files[key] = await _definitions_at(cfg, git_dir, *key)
-        row = _innermost(_with_body(files[key]), c.original_line)
+        row = _innermost(files[key], c.original_line)
         if row:
             c.symbol, c.symbol_id = str(row["qualified_name"]), str(row["symbol_id"])
             c.symbol_overloaded = len(_ids_by_name(files[key])[c.symbol]) > 1
@@ -74,12 +74,6 @@ def _ids_by_name(rows: list[dict[str, Any]]) -> dict[str, set[str]]:
     for r in rows:
         ids.setdefault(str(r["qualified_name"]), set()).add(str(r["symbol_id"]))
     return ids
-
-
-def _with_body(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The rows a comment's line can be on. A body-less declaration takes none, and still
-    counts as a signature of its name; the index's rows do not say, and all stay."""
-    return [r for r in rows if r.get("has_body", True)]
 
 
 def _by_path(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -128,7 +122,6 @@ async def _definitions_at(cfg: Any, git_dir: str, sha: str, path: str) -> list[d
             "symbol_id": s.id,
             "start_line": s.start_line,
             "end_line": s.end_line,
-            "has_body": getattr(s, "has_body", True),
         }
         for s in parsed.symbols
         if s.kind in PLACED_KINDS
@@ -199,7 +192,6 @@ def _in_range(
     found: dict[tuple[str, str, str], None] = {}
     for path, rows in by_path.items():
         ids = _ids_by_name(rows)
-        rows = _with_body(rows)
         last = max((int(r.get("end_line") or 0) for r in rows), default=0)
         span = list(range(max(1, lines[0]), min(lines[1], last) + 1))
         for inside in definitions_at_lines(rows, span).values():

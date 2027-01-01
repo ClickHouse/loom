@@ -537,3 +537,37 @@ async def test_a_body_less_overload_counts_as_another_signature(
     )
     assert await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0) == []
     assert await _shown(repo, _CPP, (2, 2)) == ([], 1)
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "name"),
+    [
+        (_CPP, "struct S {\n    virtual int f(int a) = 0;\n};\n", "S::f"),
+        ("svc/a.py", "class P:\n    def f(self) -> int: ...\n", "P::f"),
+    ],
+    ids=["pure-virtual", "python-stub"],
+)
+async def test_a_comment_on_a_body_less_declaration_is_read_on_its_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, source: str, name: str
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, source, path, 2, "on_f")
+    assert c.symbol.endswith(name)
+    repo = _reviews_table(
+        *await _head_of(source, path), *map(_inserted, review_rows("o", "n", 7, [c]))
+    )
+    assert await _shown(repo, path, (2, 2)) == (["on_f"], 1)
+    at_commit = await review_placement.definitions_in_range_at(
+        mirror.cfg, mirror.git_dir, c.original_commit_id, [path], (2, 2)
+    )
+    at_index = await review_placement.definitions_in_range(repo, "o", "n", [path], (2, 2))
+    assert at_commit == at_index
+
+
+async def test_of_comments_left_in_one_second_the_newer_id_comes_first() -> None:
+    first, second = _comment(1, "a" * 40, 3), _comment(2, "a" * 40, 3)
+    first.author, second.author = "first", "second"
+    # the newer one written first: without a tie-break the older one comes back
+    repo = _reviews_table(*map(_inserted, review_rows("o", "n", 7, [second, first])))
+    rows = await repo.review_comments_for("o", "n", ["svc/a.py"], newest_per_definition=True)
+    assert [r["author"] for r in rows] == ["second"]
