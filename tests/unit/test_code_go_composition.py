@@ -50,6 +50,7 @@ def _hits() -> list[CodeUnit]:
         _SETUP,
         "I have QuotaGate{Next: &EntryGate{}}. ",
         "I use a QuotaGate with Next=&EntryGate{}. ",
+        "I use a QuotaGate with N=3, Delay=time.Hour and a fresh &EntryGate{} as Next. ",
     ],
 )
 async def test_explicit_field_assignment_keeps_both_implementations(setup: str) -> None:
@@ -118,6 +119,10 @@ async def test_an_unrelated_value_or_lookup_keeps_the_original_rank(query: str) 
         "I have QuotaGate{Next: &EntryGate{}}. Then I set q.Next = &OtherGate{}. ",
         "I use a QuotaGate with Next=&EntryGate{}. I change Next to nil. ",
         "I use a QuotaGate with Fallback.Next=&EntryGate{}. ",
+        "I have QuotaGate with Fallback set to a RetryGate with Next=&EntryGate{}. ",
+        "I have QuotaGate with Fallback set to a RetryGate with an EntryGate as Next. ",
+        "I use a QuotaGate with Next=&EntryGate{}. Then I set `q.Next` to nil. ",
+        "I use a QuotaGate with Next=&EntryGate{}. Then `q.Next` = nil. ",
         "I have a QuotaGate and a RetryGate with an EntryGate as Next. ",
     ],
 )

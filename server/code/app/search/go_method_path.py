@@ -221,6 +221,7 @@ def _assigned(prose: str, package: str, owner: str, peer: str, field: str) -> bo
         r"\b(?:instead|replace[sd]?|without|except|rather|not|ignore[sd]?)\b", prose, re.I
     ):
         return False
+    prose = prose.replace("`", "")
     setup = re.split(r"(?<=[.!])\s+", prose, maxsplit=1)[0]
     prefix = rf"(?<![\w.])(?:{re.escape(package)}\.)?"
     first = list(re.finditer(rf"{prefix}{owner}\b", setup))
@@ -243,10 +244,19 @@ def _assigned(prose: str, package: str, owner: str, peer: str, field: str) -> bo
     value = r"(?:\s*\{[^{}]*})?"
     if re.fullmatch(rf"\s*\{{(?:[^{{}}]*,)?\s*{field}\s*:\s*&?\s*", between):
         return bool(re.match(value + r"\s*[,}]", tail))
-    if not re.fullmatch(r"\s+with\s+[^{}]*", between):
+    # Prose can describe a nested owner too. Accept only simple sibling
+    # assignments before the field whose implementation we want.
+    prefix_match = re.match(r"\s+with\s+", between)
+    if not prefix_match:
         return False
-    if re.search(rf"(?<![.\w]){field}\s*[:=]\s*&?\s*$", between):
+    parts = re.split(r",\s*|\s+and\s+", between[prefix_match.end() :])
+    if any(not re.fullmatch(r"[A-Z]\w*\s*[:=]\s*[\w.]+", p.strip()) for p in parts[:-1]):
+        return False
+    last = parts[-1].strip()
+    if re.fullmatch(rf"{field}\s*[:=]\s*&?", last):
         return bool(re.match(value + r"\s*(?:[,.!]|$)", tail))
+    if not re.fullmatch(r"(?:an?\b\s*)?(?:(?:fresh|new)\b\s*)?&?", last):
+        return False
     return bool(re.match(value + rf"\s+as\s+{field}\b", tail))
 
 
