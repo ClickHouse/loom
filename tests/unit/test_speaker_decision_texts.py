@@ -685,6 +685,31 @@ async def test_a_found_decision_of_sensitivity_high_is_found_without_its_outcome
     assert high == replace(plain, outcome="")
 
 
+async def test_a_found_decision_reads_its_own_restore_whichever_edge_comes_first(
+    store: _Store,
+) -> None:
+    """A decision a person restored, its own edge at the meeting kept for the restore, is
+    found after an earlier incarnation's edge there kept for a restore of that row. Fails
+    when the earlier edge is read first: it names another row, so the decision is found
+    with no frozen reason."""
+    said = "We will ship the export on Friday after the review"
+    kept: dict[str, Any] = dict(state="kept", cause="deleted", kept_by="restored")
+    store.rows = {K1: _row(K1)}
+    store.edges = [
+        _edge(K1, (), memory_id="m-earlier", **kept),
+        _edge(K1, (_quote(said, turn_id=2),), **kept),
+    ]
+    [found] = await speaker_decisions.find_decisions(
+        "acme",
+        "eng",
+        {DOC: sm.quote_runs([said])},
+        person_labels={},
+        person_turn_ids={(DOC, 3): frozenset({2})},
+        needles=frozenset(),
+    )
+    assert found.frozen_by == "restored"
+
+
 async def test_a_listed_outcome_is_empty_for_a_decision_of_sensitivity_high(store: _Store) -> None:
     """`served_outcomes` lists a row of sensitivity `high` with an empty outcome beside its
     id and class, and a row of any other label with the first OUTCOME_CHARS characters of

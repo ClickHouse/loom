@@ -39237,7 +39237,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       an entry again.
       `tests/unit/test_decision_review_op.py` and `tests/unit/test_audit_label.py` check
       N's side; the mixed-version gate does not check this rule.
-
 1455. **The versions of a key a run's receipts are matched on count only those the caller
       may read toward the 512 they list of a writer under a name** (no migration, no
       setting, no wire field; `past_time.ladder`, `run_as_served`, `reliance.resolve`,
@@ -39432,7 +39431,80 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_audience_count.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1460. **`memory.history` serves `verified_sha256` only on a version whose served text it
+1460. **The access rows a read or review by the id of a per-item decision leaves under its
+      collection name the decision's key and carry the entry of its item** (no
+      migration, no setting, no wire field; `decision_mirror.note_admitted_item`,
+      `request_work.note_access_item`, `restricted_access.note_restricted_access`,
+      `restricted_access.note_platform_access`). Once the item's list admits the caller,
+      N's `namespace.restricted_access` row of such a call, and the
+      `namespace.platform_access` row of each platform grant that admitted one of its
+      checks of the collection, hold `memory_key` and, in `row_labels`, the item's entry by
+      the keyed hash of its address (`audit_label.item_entry`). The audit readers of either
+      build judge that entry as they judge the `memory.sensitive_read` row of a read of
+      such a decision, so they list N's rows only to a caller the decision's own check
+      admits through that item. N writes the rows of a call the item's list refuses, of
+      one that fails before the list admits its caller and of a repeat it answers from a
+      stored answer that served a mirrored item under an entry no label scope of either
+      build admits (`audit_label.unread_entry`), which no reader is served. A call N-1
+      serves writes these rows with neither field, as every earlier build did, a call the
+      item's list refuses included, so both builds list N-1's rows to every viewer of the
+      collection, a viewer the item's list leaves out included. A rollback needs no step:
+      N-1 writes the rows without an entry again. `tests/unit/test_per_item_access_rows.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1461. **A document's restore stamps a decision's `retired` edge before it restores the
+      row** (no migration, no setting, no wire field; a new value of an existing column:
+      `kept_by = document` on a `retired` edge of `loom.decision_sources`,
+      `lineage.DOCUMENT_RESTORE`). N's `knowledge.restore` and N's revive (R3) write it
+      under the decision's review lease before the row's restore and clear it with the live
+      write after, and N's `memory.restore` clears it before it writes the row, so a
+      `retired` edge with it marks no person's restore in N. N-1 ignores it: its frozen
+      rule reads `kept_by` of a `kept` edge alone, and its R7 and its check of a restore
+      read only the edges' states, so N-1 reads a stamped edge as `retired`. N-1's retire,
+      release, keep and mining rewrite replace the stamp, and N-1's restores write none.
+      While both builds serve, three cases differ from N alone: a row a restore cut short,
+      which N answers by its documents, is kept by N-1's R7 once every document is gone,
+      and N-1's keep writes its edges `kept_by = restored`, which N then reads as a
+      person's restore; an N-1 plan does the same; and N-1's `memory.restore` clears no
+      stamp, so a process that stops between a stamp and the row's restore, followed by a
+      person's restore of that row on N-1, leaves a row N answers by its documents: a
+      privacy mark that reaches the key purges it (R9), and R10 retires it once every
+      document is gone again, where that person's restore on N keeps it (R8). A rollback
+      needs no step: N-1 reads a stamped edge as `retired`.
+      `tests/unit/test_decision_cascade_legs.py`
+      (`test_a_document_restore_cut_short_answers_to_its_documents`,
+      `test_a_stamp_left_on_a_tombstoned_row_is_cleared_by_the_pass`),
+      `tests/unit/test_decision_lineage_app.py`
+      (`test_a_restore_stamps_the_edge_under_the_lease_before_it_restores_the_row`) and
+      `tests/unit/test_decision_person_restore.py`
+      (`test_a_persons_restore_clears_the_stamp_a_document_restore_cut_short_left`) check
+      N's side; the mixed-version gate does not check this rule.
+
+1462. **`ops.health`'s `embedding_stubs` and `procedure_plane` checks count only the rows
+      their caller's label scope admits** (no migration, no setting, no stored form, no
+      wire field; `ops._label_scope`, `ops_store.embedding_stub_count`,
+      `procedure_plane_health.procedure_plane`). N counts a stub and a procedure only
+      where the condition admits its row, and a run only where the caller is served a live
+      `active` or `conflicted` procedural row of its key, so in any org a run of a deleted
+      or superseded procedure counts for no caller; with no namespace it counts no derived
+      shadow's row, and with one it counts the rows of the shadow's label sets the caller
+      reads. N-1 counts every row of the namespace's own name, or of every name of the
+      org, and every run. Where such rows exist the builds answer differently: N's counts
+      can be lower, or higher for a namespace whose shadow the caller reads, and N's
+      `procedures_run` counts each namespace's key once where N-1's counts keys across
+      namespaces once. N answers both checks `warn` with `data.read` `unread` where the
+      caller's label scope cannot be read, where N-1 answers the counts, and N holds the
+      request's store figures back in an org that may hold a labelled row. On 1,300,000
+      memory rows (100,000 of them in derived shadows), 1,200,000 vector rows, 1,000,000
+      runs and 1,000,000 ledger rows, N's org-wide procedure read took 250 ms, 47 MB of
+      memory and 323 MB read where N-1's took 178 ms, 34 MB of memory and 306 MB read, and
+      its stub count took 27 ms, 13 MB of memory and 16 MB read where N-1's took 21 ms,
+      4.3 MB of memory and 4.8 MB read. A dashboard of either build renders either answer,
+      and neither build stores anything, so an upgrade and a rollback need no step.
+      `tests/unit/test_ops_health_label_counts_local_ch.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1463. **`memory.history` serves `verified_sha256` only on a version whose served text it
       names, and no `lock_reason`, set-aside note or label set from the text of a version
       it lists without its text** (no migration, no setting, no wire field; no stored row
       changes; `curation.history_row`). A revision carries its attestation forward, so a
@@ -39440,21 +39512,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `verified_sha256` where it is the hash of the text the version serves, which is
       where `memory.get` reads the version, as the head, as `human` or `process`, and `''`
       on every other version: one it lists without its text (redacted, at or below a
-      version an expiry anonymized, `withheld: "refused"`, or one whose value its read found no row of, which N also lists without its `rejection_reason`) and one that carries the
-      attestation of another text. Of a version it lists without its text N also serves
-      `''` as `lock_reason` and no `set-aside-note:`, `sensitivity:` or `attribute:` tag.
-      Both builds serve `verified_by`, `verified_at`, `lock_mode` and `lock_until` on
-      every version, and `namespace.snapshot` exports the stored columns on both. N-1
-      serves `verified_sha256`, `lock_reason` and those tags as stored on every version while it serves the call, so while both
-      builds serve, the same version can carry them in one answer and not in the next. The
-      dashboard of N shows `re-verified` for a hash only where it differs from the nearest
-      hash listed before it, and `lock updated` and, among the changed tags, a set-aside
-      note, a `sensitivity:` or `attribute:` label or a people tag only between two
-      versions listed with their text. A dashboard page loaded from N-1 compares each
-      version with the one before it, so over an answer of N it shows `re-verified` on a
-      version whose hash differs from the one before it, an empty one included, and,
-      beside a version listed without its text, `lock updated` where the lock has a reason
-      and each tag N leaves out there as a tag added or removed. A rollback needs no step.
+      version an expiry anonymized, `withheld: "refused"`, or one whose value its read
+      found no row of, which N also lists without its `rejection_reason`) and one that
+      carries the attestation of another text. Of a version it lists without its text N
+      also serves `''` as `lock_reason` and no `set-aside-note:`, `sensitivity:` or
+      `attribute:` tag. Both builds serve `verified_by`, `verified_at`, `lock_mode` and
+      `lock_until` on every version, and `namespace.snapshot` exports the stored columns
+      on both. N-1 serves `verified_sha256`, `lock_reason` and those tags as stored on
+      every version while it serves the call, so while both builds serve, the same version
+      can carry them in one answer and not in the next. The dashboard of N shows
+      `re-verified` for a hash only where it differs from the nearest hash listed before
+      it, and `lock updated` and, among the changed tags, a set-aside note, a
+      `sensitivity:` or `attribute:` label or a people tag only between two versions
+      listed with their text. A dashboard page loaded from N-1 compares each version with
+      the one before it, so over an answer of N it shows `re-verified` on a version whose
+      hash differs from the one before it, an empty one included, and, beside a version
+      listed without its text, `lock updated` where the lock has a reason and each tag N
+      leaves out there as a tag added or removed. A rollback needs no step.
       `tests/unit/test_history_fields_served_with_the_text.py` and
       `frontend/src/lib/historyChange.test.ts` check N's side; the mixed-version gate does
       not check this rule.
