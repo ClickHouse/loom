@@ -3084,7 +3084,7 @@ async def gap(
             parked.append(namespace)
     newest = {n: max(int(m["marker"]) for m in found) for n, found in markers_of.items()}
     # Markers read past the bound (`_read_gap`) are confirmed up to the newest the probe
-    # read, whoever's: up to the newest kept, the confirm would leave as many as the wait
+    # read, whoever's: up to the newest kept, the confirm could leave as many as the wait
     # over the caller's revisions reads (`unpublished`), and one marker more would hold it.
     past = {n for n, found in markers_of.items() if any(m.get("past") for m in found)}
     for r in probed if past else ():
